@@ -74,7 +74,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "43f17ebe5f72",
+    "config_hash": "45f0d79a1487",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -412,7 +412,7 @@
       "portfolio_allocator": "v5_live_graduated",
       "scores": {},
       "tier0_apr_pct": 5.0,
-      "vol_floor_pct": 2.0,
+      "vol_floor_pct": 8.0,
       "vol_scale": 1.0,
       "weights": {
        "cex_dex_paper": 0.1,
@@ -978,7 +978,7 @@
      0.0,
      false,
      "dev",
-     "43f17ebe5f72"
+     "45f0d79a1487"
     ]
    ]
   },
@@ -1753,7 +1753,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "43f17ebe5f72",
+   "config_hash": "45f0d79a1487",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -2091,7 +2091,7 @@
      "portfolio_allocator": "v5_live_graduated",
      "scores": {},
      "tier0_apr_pct": 5.0,
-     "vol_floor_pct": 2.0,
+     "vol_floor_pct": 8.0,
      "vol_scale": 1.0,
      "weights": {
       "cex_dex_paper": 0.1,

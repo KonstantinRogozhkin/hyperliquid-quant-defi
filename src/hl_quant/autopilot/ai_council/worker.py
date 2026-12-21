@@ -274,7 +274,7 @@ def run_ai_council_tick(
     with frozen_inputs(data_root, dict(market)) as frozen:
         sleeves = _read_tick_sleeves(frozen, cfg)
         btc_dvol_val = market.get("btc_dvol") if isinstance(market, dict) else None
-        closes_map_val = market.get("closes_map") if isinstance(market, dict) else None
+        closes_map_val = (market.get("closes") or market.get("closes_map")) if isinstance(market, dict) else None
         spec_packets: dict[str, Any] = {}
         for spec in specs:
             policy = spec.policy
@@ -389,6 +389,34 @@ def run_ai_council_tick(
                 continue
         if policy.strategy_kind == "median":
             cohort_solos = solo_cache_by_cohort.setdefault(spec.cohort, {})
+            for solo_spec in specs:
+                if (
+                    solo_spec.cohort != spec.cohort
+                    or not isinstance(solo_spec.policy, AiDecisionPolicy)
+                    or solo_spec.policy.strategy_kind != "solo"
+                    or solo_spec.id in cohort_solos
+                ):
+                    continue
+                prev_solo = read_json_safe(_decision_path(data_root, solo_spec.id))
+                if (
+                    isinstance(prev_solo, dict)
+                    and prev_solo.get("safety_passed") is True
+                    and not prev_solo.get("fallback_reason")
+                    and as_int(prev_solo.get("valid_until_ms"), 0) > ts_ms
+                    and isinstance(prev_solo.get("weights"), dict)
+                    and prev_solo["weights"]
+                ):
+                    cohort_solos[solo_spec.id] = CouncilRunResult(
+                        strategy_kind="solo",
+                        packet_hash=str(prev_solo.get("packet_hash") or pkt.packet_hash),
+                        final_decision=DecisionOutput(
+                            action=str(prev_solo.get("action") or "HOLD"),
+                            target_weights={str(k): float(v) for k, v in prev_solo["weights"].items()},
+                            confidence=float((prev_solo.get("decision") or {}).get("confidence") or 0.5),
+                        ),
+                        safety_passed=True,
+                        fallback_reason=None,
+                    )
             if not cohort_solos:
                 for mid, client in eff_clients.items():
                     cohort_solos[mid] = run_solo(pkt, client, role_name=mid)

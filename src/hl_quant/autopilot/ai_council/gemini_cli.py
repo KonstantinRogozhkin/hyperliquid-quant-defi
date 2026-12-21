@@ -62,7 +62,7 @@ _MODEL_NOT_FOUND_MARKERS: tuple[str, ...] = (
 def gemini_cli_oauth_creds_path() -> Path:
     """Return the primary path where Antigravity CLI stores OAuth credentials."""
     home = env_str("GEMINI_CLI_HOME") or str(Path.home())
-    return Path(home) / ".gemini" / "jetski-standalone-oauth-token"
+    return Path(home) / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified"
 
 
 def _is_nonempty_file(path: Path, min_bytes: int = 20) -> bool:
@@ -79,8 +79,10 @@ def has_gemini_cli_oauth_creds() -> bool:
     """
     home = env_str("GEMINI_CLI_HOME") or str(Path.home())
     gemini_dir = Path(home) / ".gemini"
-    if _is_nonempty_file(gemini_dir / "jetski-standalone-oauth-token") or _is_nonempty_file(
-        gemini_dir / "antigravity-cli" / "jetski_state.pbtxt"
+    if (
+        _is_nonempty_file(gemini_dir / "antigravity-cli" / "antigravity-oauth-token-unified")
+        or _is_nonempty_file(gemini_dir / "jetski-standalone-oauth-token")
+        or _is_nonempty_file(gemini_dir / "antigravity-cli" / "jetski_state.pbtxt")
     ):
         return True
     cli_bin = resolve_gemini_cli_bin()

@@ -221,6 +221,41 @@ def test_lab_v5_dvol_vrp_halves_active_sleeves_and_validates_params() -> None:
         parse_portfolio(bad_doc, "bad_vrp.yaml")
 
 
+def test_v5_vol_target_sharpe_floor_does_not_cap_below_target_and_configs_use_8pct() -> None:
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
+    for pid in ("autopilot", "lab_v5_dvol_vrp"):
+        pol = specs[pid].policy
+        assert isinstance(pol, VolTargetSharpePolicy)
+        assert pol.vol_floor_pct == pytest.approx(8.0)
+
+    # Single-sleeve vol_floor_pct=12.0 > target_ann_vol_pct=9.5 must NOT shrink vol_scale when est_port_vol_pct < 9.5
+    pol = VolTargetSharpePolicy(
+        name="test_vf",
+        core=(("hyperevm_yield_stack", 0.40),),
+        reserve_floor=0.05,
+        active_budget=0.55,
+        max_sleeve_weight=0.35,
+        target_ann_vol_pct=9.5,
+        vol_floor_pct=12.0,
+        min_vol_scale=0.25,
+        sharpe_blend=0.0,
+        min_history_days=7,
+        lookback_days=30,
+        selection=specs["autopilot"].policy.selection,  # type: ignore[attr-defined]
+    )
+    sleeves = {
+        "hyperevm_yield_stack": {"active": True},
+        "tier0_lending_reserve": {"active": True},
+        "cex_dex_paper": {"active": True, "returns": [0.0005, -0.0002] * 10, "returns_dt_hours": [24.0] * 20},
+        "micro_alpha_paper": {"active": True, "returns": [0.0001, -0.0001] * 10, "returns_dt_hours": [24.0] * 20},
+        "xs_funding_shock_paper": {"active": True, "returns": [0.002, -0.001] * 10, "returns_dt_hours": [24.0] * 20},
+    }
+    base = {k: 0.0 for k in sleeves}
+    _w, rec = pol.allocate(sleeves, base, tier0_apr_pct=7.0, min_tier0_weight=0.05)
+    assert rec["est_port_vol_pct"] < 9.5
+    assert rec["vol_scale"] == pytest.approx(1.0)
+
+
 def test_xs_meta_combiner_persists_v5_core_netting_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from hl_quant import hl_xs_meta_combiner as xsmc
 

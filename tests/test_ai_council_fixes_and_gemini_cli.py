@@ -203,7 +203,20 @@ def test_gemini_backend_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     auto_legacy_only = providers.build_client_for_spec("gemini:gemini-4-neon")
     assert isinstance(auto_legacy_only, providers.GeminiClient)
 
+    # agy v1.6.1 unified token file detected in 0ms without spawning subprocess
+    def _fail_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("subprocess must not be called when unified token file exists")
+
+    monkeypatch.setattr(gemini_cli.subprocess, "run", _fail_run)
+    agy_dir = creds_dir / "antigravity-cli"
+    agy_dir.mkdir()
+    (agy_dir / "antigravity-oauth-token-unified").write_text('{"access_token":"unified","refresh_token":"ref"}', encoding="utf-8")
+    assert gemini_cli.has_gemini_cli_oauth_creds() is True
+    auto_with_unified = providers.build_client_for_spec("gemini:gemini-4-neon")
+    assert isinstance(auto_with_unified, gemini_cli.GeminiCliClient)
+
     # auto with jetski-standalone-oauth-token -> GeminiCliClient
+    (agy_dir / "antigravity-oauth-token-unified").unlink()
     (creds_dir / "jetski-standalone-oauth-token").write_text('{"access_token":"tok","refresh_token":"ref"}', encoding="utf-8")
     auto_with_creds = providers.build_client_for_spec("gemini:gemini-4-neon")
     assert isinstance(auto_with_creds, gemini_cli.GeminiCliClient)
@@ -338,6 +351,89 @@ def test_docker_gemini_cli_privilege_isolation() -> None:
     assert "node:22" not in df_text
     assert "COPY --from=agy-cli" in worker_stage
     assert "USER appuser" in worker_stage
+
+
+def test_worker_closes_key_and_median_hydrates_cached_solos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    now_ms = 1_800_000_000_000
+    snap_market = {"closes": {"BTC": _synthetic_btc_closes()}, "btc_dvol": 30.0}
+    monkeypatch.setattr(worker, "read_tick_snapshot", lambda *_a, **_kw: (now_ms, snap_market, AutopilotConfig(max_yield_stack_weight=0.55)))
+    monkeypatch.setattr(
+        worker,
+        "_read_tick_sleeves",
+        lambda *_a, **_kw: {
+            "hyperevm_yield_stack": {"active": True},
+            "tier0_lending_reserve": {"active": True, "apr_pct": 7.0},
+            "cex_dex_paper": {"active": True, "expected_net_apr_pct": 11.0, "deployed_frac": 0.9},
+            "micro_alpha_paper": {"active": True, "expected_net_apr_pct": 10.0, "deployed_frac": 0.5},
+            "promoted_alpha_pool_paper": {"active": True, "equity_usd": 50_000.0, "starting_capital_usd": 50_000.0},
+        },
+    )
+    valid_w = {
+        "hyperevm_yield_stack": 0.45,
+        "tier0_lending_reserve": 0.15,
+        "cex_dex_paper": 0.15,
+        "micro_alpha_paper": 0.05,
+        "promoted_alpha_pool_paper": 0.20,
+    }
+    for solo_id in ("arena_llm_claude", "arena_llm_gpt"):
+        p = worker._decision_path(tmp_path, solo_id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "portfolio_id": solo_id,
+                    "generated_at_ms": now_ms - 1_000,  # not_due
+                    "valid_until_ms": now_ms + 3_600_000,
+                    "packet_hash": "abc",
+                    "action": "HOLD",
+                    "weights": valid_w,
+                    "decision": {"confidence": 0.8},
+                    "safety_passed": True,
+                    "fallback_reason": None,
+                }
+            ),
+            encoding="utf-8",
+        )
+    for other_id in ("arena_llm_gemini", "arena_llm_gemini_helium", "arena_council_3stage_6h", "arena_council_3stage_12h"):
+        p = worker._decision_path(tmp_path, other_id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"generated_at_ms": now_ms - 1_000, "valid_until_ms": now_ms + 3_600_000}), encoding="utf-8")
+    # Use a client that fails if invoked so we prove Median Blend hydrated from disk with 0 LLM calls.
+    no_call = _SeqClient("claude", "claude-test", [])
+
+    def _boom(**_kw: Any) -> LLMCallResult:
+        raise AssertionError("Median blend must hydrate fresh solo decisions from disk without calling LLM")
+
+    no_call.generate_with_tools = _boom  # type: ignore[method-assign]
+    monkeypatch.setenv("HL_AI_COUNCIL_EVENT_DRIVEN", "false")
+    worker.run_ai_council_tick(tmp_path, config_root=REPO_CONFIG, now_ms=now_ms, force=False, clients={"claude": no_call})
+    median_doc = json.loads(worker._decision_path(tmp_path, "arena_ensemble_median").read_text(encoding="utf-8"))
+    assert median_doc["fallback_reason"] is None
+    assert median_doc["safety_passed"] is True
+
+    # Verify episode snapshot captured BTC DVOL-VRP from market["closes"]
+    ep_files = list((tmp_path / "hl_ai_council" / "episodes").rglob("*.json*"))
+    assert ep_files
+    ep_doc = json.loads(ep_files[0].read_text(encoding="utf-8"))
+    assert ep_doc["packet"]["cross_structure"]["btc_dvol_vrp_pct"] < 0.0
+
+
+def test_portfolio_compare_marks_disabled_metamodel_paused(tmp_path: Path) -> None:
+    from hl_quant import hl_portfolio_compare as pc
+
+    (tmp_path / "hl_worker_status.json").write_text(
+        json.dumps({"jobs": [{"name": "metamodel_paper", "enabled": False, "state": "disabled"}]}),
+        encoding="utf-8",
+    )
+    payload = pc.build_portfolio_compare_payload(
+        tmp_path,
+        analytics={"leaderboard": [{"id": "metamodel", "name": "MetaModel", "equity_usd": 99_500.0}], "curves": {}},
+        now_ms=1_800_000_000_000,
+        portfolio_specs=[],
+    )
+    mm = next(p for p in payload["portfolios"] if p["id"] == "metamodel")
+    assert mm["status"] == "paused"
 
 
 def test_ai_arena_specs_still_load_cleanly() -> None:

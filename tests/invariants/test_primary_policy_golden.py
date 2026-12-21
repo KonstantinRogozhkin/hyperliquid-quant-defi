@@ -71,7 +71,7 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
         )
     ),
     target_ann_vol_pct=9.5,
-    vol_floor_pct=2.0,
+    vol_floor_pct=8.0,
     min_vol_scale=0.25,
     sharpe_blend=0.50,
     reserve_floor=0.05,
