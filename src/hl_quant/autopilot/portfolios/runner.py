@@ -166,6 +166,8 @@ def run_portfolio_ticks(
                 policy=arena_specs[0].policy if arena_specs else None,
                 ts_ms=now_ms,
                 netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+                btc_dvol=market.get("btc_dvol") if isinstance(market, dict) else None,
+                daily_closes=(market.get("closes") or market.get("closes_map")) if isinstance(market, dict) else None,
             )
             record_episode_snapshot(data_root, pkt, ts_ms=now_ms)
         except Exception as exc:  # noqa: BLE001 - episode archiving must never break portfolio ticks

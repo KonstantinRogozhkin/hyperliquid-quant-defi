@@ -837,7 +837,7 @@ export function StrategyPipelineWorkspace({
         )}
       </section>
 
-      <PipelineForwardPaperCard summary={data?.forward_paper_summary ?? null} />
+      <PipelineForwardPaperCard summary={data?.forward_paper_summary ?? null} uwFeedSummary={data?.uw_feed_summary ?? null} />
       <PipelineDailyStatsTable models={models} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
       <PipelineModelTable
         models={models}

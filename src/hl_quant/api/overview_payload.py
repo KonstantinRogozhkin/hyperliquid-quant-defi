@@ -104,9 +104,11 @@ def build_overview_base(
     payload["hlp_flow_liq_paper"] = api._read_json(data_root / "hl_hlp_flow_liq_paper" / "state.json")
     from hl_quant.hl_promoted_alpha_pool import build_promoted_alphas_view
     from hl_quant.alpha.forward_paper import build_forward_paper_view
+    from hl_quant.data.uw_feed import build_uw_feed_view
 
     payload["promoted_alpha_pool_summary"] = build_promoted_alphas_view(data_root)
     payload["forward_paper_summary"] = build_forward_paper_view(data_root)
+    payload["uw_feed_summary"] = build_uw_feed_view(data_root)
     if payload.get("yield_stack") is None:
         payload["yield_stack"] = api._read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     if payload.get("hlp_hedge") is None:

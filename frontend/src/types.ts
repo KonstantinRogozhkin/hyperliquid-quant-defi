@@ -626,6 +626,7 @@ export interface OverviewPayload {
   promoted_alpha_pool_paper?: AlphaPaperState | null;
   promoted_alpha_pool_summary?: PromotedAlphaPoolSummary | null;
   forward_paper_summary?: ForwardPaperSummary | null;
+  uw_feed_summary?: UwFeedSummary | null;
   hlp_hedge?: Record<string, unknown> | null;
   hlp_metrics?: Record<string, unknown> | null;
   system_health_flags?: SystemHealthFlags | null;
@@ -2736,4 +2737,30 @@ export interface ForwardPaperSummary {
   capital_weight_pct: number;
   venue_health: Record<string, { status?: string; coins_ok?: number; coins_err?: number; last_error?: string | null }>;
   candidates: ForwardPaperCandidate[];
+}
+
+export interface UwVintageAuditDataset {
+  vintage_days: number;
+  matched_rows: number;
+  changed_rows: number;
+  revision_rate_pct: number;
+  max_abs_diff: number;
+}
+
+export interface UwFeedSummary {
+  schema?: string | null;
+  status: string;
+  updated_at_utc?: string | null;
+  tickers_fetched: number;
+  errors_count: number;
+  crypto_proxy_gex?: {
+    as_of_date?: string | null;
+    cp_gex_z?: number | null;
+    cp_gex_ema3?: number | null;
+    n_tickers?: number;
+  } | null;
+  vintage_audit: Record<string, UwVintageAuditDataset>;
+  active_earnings_blackouts: Array<{ ticker: string; report_date: string; offset_days: number }>;
+  hard_to_borrow_tickers: Array<{ ticker: string; fee_rate_pct: number; borrow_date?: string | null }>;
+  upcoming_earnings: Array<{ ticker: string; report_date: string; offset_days: number }>;
 }
