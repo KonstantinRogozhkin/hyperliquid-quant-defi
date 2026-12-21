@@ -1,6 +1,6 @@
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { ForwardPaperCandidate, ForwardPaperSummary } from "../types";
+import type { ForwardPaperCandidate, ForwardPaperSummary, UwFeedSummary } from "../types";
 
 const DEFAULT_CANDIDATES: ForwardPaperCandidate[] = [
   {
@@ -59,6 +59,34 @@ const DEFAULT_CANDIDATES: ForwardPaperCandidate[] = [
     next_rebalance_utc: null,
     gate_ready: false,
   },
+  {
+    candidate_id: "UW_gex_beta_tilt_24h",
+    label_en: "UW Crypto-Proxy GEX Beta Tilt (24h · 50% Gross)",
+    label_ru: "UW GEX Beta-Тилт крипто-прокси (24ч · 50% gross)",
+    venues: ["unusual_whales", "hyperliquid"],
+    rebalance_hours: 24,
+    status: "pending",
+    capital_weight_pct: 0,
+    isolated_from_capital: true,
+    initial_capital_usd: 25000,
+    nav_usd: 25000,
+    maker_nav_usd: 25000,
+    net_return_pct: 0,
+    maker_return_pct: 0,
+    fee_drag_pct: 0,
+    funding_pnl_usd: 0,
+    ann_sharpe: null,
+    max_dd_pct: 0,
+    corr_with_pap: null,
+    live_hours: 0,
+    rebalance_cycles: 0,
+    target_cycles: 30,
+    active_positions: 0,
+    gross_exposure_pct: 0,
+    last_rebalance_utc: null,
+    next_rebalance_utc: null,
+    gate_ready: false,
+  },
 ];
 
 function venueTag(v: string): string {
@@ -71,6 +99,10 @@ function venueTag(v: string): string {
       return "UP";
     case "bitfinex":
       return "BF";
+    case "unusual_whales":
+      return "UW";
+    case "hyperliquid":
+      return "HL";
     default:
       return v.toUpperCase().slice(0, 3);
   }
@@ -78,8 +110,10 @@ function venueTag(v: string): string {
 
 export function PipelineForwardPaperCard({
   summary,
+  uwFeedSummary = null,
 }: {
   summary: ForwardPaperSummary | null;
+  uwFeedSummary?: UwFeedSummary | null;
 }) {
   const { lang, t } = useLang();
   const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_CANDIDATES;
@@ -98,8 +132,8 @@ export function PipelineForwardPaperCard({
           </h2>
           <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
             {t(
-              "Live 48h multi-venue tracking outside PAP registry. Graduation gate: 30–60d (15+ cycles), OOS Sharpe > 1.0, |r| with PAP < 0.20.",
-              "Живой 48ч трекер на данных 4 бирж вне реестра PAP. Ворота допуска: 30–60д (15+ циклов), OOS Sharpe > 1.0, |r| с PAP < 0.20.",
+              "Isolated 48h C3 multi-venue & 24h UW GEX tracking outside PAP registry. Graduation gate: OOS Sharpe > 1.0, |r| with PAP < 0.20.",
+              "Изолированный трекинг 48ч C3 (4 биржи) и 24ч UW GEX вне реестра PAP. Ворота допуска: OOS Sharpe > 1.0, |r| с PAP < 0.20.",
             )}
           </p>
         </div>
@@ -184,13 +218,76 @@ export function PipelineForwardPaperCard({
                   {t("Paper NAV", "Бумажный NAV")}: {fmtUsd(c.nav_usd)} ({t("funding", "фандинг")} {fmtSignedUsd(c.funding_pnl_usd)})
                 </span>
                 <span>
-                  {c.next_rebalance_utc ? `${t("Next 48h", "След. 48ч")}: ${c.next_rebalance_utc.slice(5, 16).replace("T", " ")} UTC` : t("0% capital risk", "0% риска капитала")}
+                  {c.next_rebalance_utc
+                    ? `${t("Next", "След.")} ${fmtInt(c.rebalance_hours)}${t("h", "ч")}: ${c.next_rebalance_utc.slice(5, 16).replace("T", " ")} UTC`
+                    : t("0% capital risk", "0% риска капитала")}
                 </span>
               </div>
             </div>
           );
         })}
       </div>
+
+      {uwFeedSummary && (
+        <div
+          data-testid="uw-feed-guards-strip"
+          style={{
+            marginTop: 10,
+            padding: "10px 12px",
+            borderRadius: 10,
+            border: "1px solid var(--border)",
+            background: "var(--surface-2, rgba(255,255,255,0.02))",
+            fontSize: 12,
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 14,
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <strong>{t("Unusual Whales Feed", "Фид Unusual Whales")}</strong>
+            <span className="pill" style={{ fontSize: 11 }}>{uwFeedSummary.status}</span>
+            {uwFeedSummary.crypto_proxy_gex?.cp_gex_z != null && (
+              <span className="muted">
+                cp_gex_z {fx(uwFeedSummary.crypto_proxy_gex.cp_gex_z, 2)}
+                {uwFeedSummary.crypto_proxy_gex.cp_gex_ema3 != null
+                  ? ` · EMA3 ${fx(uwFeedSummary.crypto_proxy_gex.cp_gex_ema3, 2)}`
+                  : ""}
+              </span>
+            )}
+            {uwFeedSummary.vintage_audit?.greek_exposure && (
+              <span className="muted">
+                {t("Vintage GEX", "Слепки GEX")}: {fmtInt(uwFeedSummary.vintage_audit.greek_exposure.vintage_days)}{t("d", "д")} ·{" "}
+                {t("rev", "рев.")} {fmtPct(uwFeedSummary.vintage_audit.greek_exposure.revision_rate_pct)}
+              </span>
+            )}
+            {uwFeedSummary.vintage_audit?.borrow && (
+              <span className="muted">
+                {t("Borrow", "Borrow")}: {fmtInt(uwFeedSummary.vintage_audit.borrow.vintage_days)}{t("d", "д")} ·{" "}
+                {t("rev", "рев.")} {fmtPct(uwFeedSummary.vintage_audit.borrow.revision_rate_pct)}
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+            <span className="muted">
+              {t("Earnings blackout", "Блокаут отчётов")}:{" "}
+              {uwFeedSummary.active_earnings_blackouts.length > 0
+                ? uwFeedSummary.active_earnings_blackouts.map((b) => b.ticker).join(", ")
+                : t("none", "нет")}
+            </span>
+            <span className="muted">
+              {t("Hard-to-borrow", "Дорогой шорт")}:{" "}
+              {uwFeedSummary.hard_to_borrow_tickers.length > 0
+                ? uwFeedSummary.hard_to_borrow_tickers
+                    .slice(0, 4)
+                    .map((h) => `${h.ticker} ${fmtPct(h.fee_rate_pct)}`)
+                    .join(", ")
+                : t("none", "нет")}
+            </span>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

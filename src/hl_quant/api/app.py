@@ -256,6 +256,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
         ("fund_portfolios", "hl_portfolios/last_run.json"),
         ("forward_paper", "hl_forward_paper/state.json"),
+        ("uw_feed", "hl_uw_feed/snapshot.json"),
     ]
 )
 
@@ -474,6 +475,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "fund_portfolios": 150,
     "ai_council_tick": 420,
     "forward_paper": 360,
+    "uw_feed": 1800,
 }
 
 ARTIFACT_TO_JOB_NAME: dict[str, str] = {
@@ -497,6 +499,7 @@ ARTIFACT_TO_JOB_NAME: dict[str, str] = {
     "fund_portfolios": "fund_portfolios",
     "ai_council_tick": "ai_council_tick",
     "forward_paper": "forward_paper_tracker",
+    "uw_feed": "uw_feed_daily",
 }
 
 _TESTNET_ARTIFACT_KEYS: frozenset[str] = frozenset(

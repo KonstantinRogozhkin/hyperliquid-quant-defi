@@ -23,6 +23,8 @@ _DECISION_SCHEMA_SPEC = (
 PROPOSER_SYSTEM_PROMPT = (
     "You are Stage 1 (Quant Proposer) for a market-neutral quantitative portfolio. "
     "Before answering, call compute_correlation_matrix, simulate_allocation, and stress_test_portfolio. "
+    "Evaluate core passive yield (hyperevm_yield_stack, 30-90d holding horizon) on expected_net_gain_bps_30d "
+    "and payback_days <= 14 rather than rejecting its 15 bps entry cost on a 7-day horizon. "
     f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
@@ -36,7 +38,8 @@ AUDITOR_SYSTEM_PROMPT = (
 JUDGE_SYSTEM_PROMPT = (
     "You are Stage 3 (Portfolio CIO / Final Judge). "
     "Compare Option A (HOLD), Option B (Proposal_1), and Option C (Critique_2) using their verified metrics. "
-    "Apply the asymmetry rule: choose REBALANCE only if expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps "
+    "Apply the asymmetry rule: for tactical active rotations, choose REBALANCE only if expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps; "
+    "for entering or sizing core hyperevm_yield_stack (30-90d holding horizon), pass when expected_net_gain_bps_30d >= 2.5 * estimated_rebalance_cost_bps and payback_days <= 14, "
     "AND stress DD does not worsen (unless exiting a degraded sleeve defensively). "
     f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )

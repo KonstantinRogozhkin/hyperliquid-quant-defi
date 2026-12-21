@@ -508,6 +508,21 @@ class ForwardPaperSummaryModel(_FlexibleModel):
     candidates: list[ForwardPaperCandidateModel] = Field(default_factory=list)
 
 
+class UwFeedSummaryModel(_FlexibleModel):
+    """Read-only summary of Unusual Whales daily feed, vintage revision audit, and HIP-3 guards."""
+
+    schema_name: str | None = Field(default=None, alias="schema")
+    status: str = "unconfigured"
+    updated_at_utc: str | None = None
+    tickers_fetched: int = 0
+    errors_count: int = 0
+    crypto_proxy_gex: dict[str, Any] | None = None
+    vintage_audit: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    active_earnings_blackouts: list[dict[str, Any]] = Field(default_factory=list)
+    hard_to_borrow_tickers: list[dict[str, Any]] = Field(default_factory=list)
+    upcoming_earnings: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class OverviewResponse(_FlexibleModel):
     """``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.
 
@@ -529,6 +544,7 @@ class OverviewResponse(_FlexibleModel):
     autopilot_trial: dict[str, Any] | None = None
     fund_portfolios: FundPortfoliosSummaryModel | None = None
     forward_paper_summary: ForwardPaperSummaryModel | None = None
+    uw_feed_summary: UwFeedSummaryModel | None = None
     payback: PaybackResponse | None = None
     circuit_breaker: dict[str, Any] | None = None
     reconciliation: dict[str, Any] | None = None

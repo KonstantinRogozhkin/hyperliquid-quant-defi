@@ -1781,6 +1781,16 @@
               ],
               "title": "Testnet Risk"
             },
+            "uw_feed_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UwFeedSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "worker_status": {
               "anyOf": [
                 {
@@ -3781,6 +3791,95 @@
             "active_quoting_uptime_pct"
           ],
           "title": "UniverseSelectorAuditItem",
+          "type": "object"
+        },
+        "UwFeedSummaryModel": {
+          "additionalProperties": true,
+          "description": "Read-only summary of Unusual Whales daily feed, vintage revision audit, and HIP-3 guards.",
+          "properties": {
+            "active_earnings_blackouts": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Active Earnings Blackouts",
+              "type": "array"
+            },
+            "crypto_proxy_gex": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Crypto Proxy Gex"
+            },
+            "errors_count": {
+              "default": 0,
+              "title": "Errors Count",
+              "type": "integer"
+            },
+            "hard_to_borrow_tickers": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Hard To Borrow Tickers",
+              "type": "array"
+            },
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Schema"
+            },
+            "status": {
+              "default": "unconfigured",
+              "title": "Status",
+              "type": "string"
+            },
+            "tickers_fetched": {
+              "default": 0,
+              "title": "Tickers Fetched",
+              "type": "integer"
+            },
+            "upcoming_earnings": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Upcoming Earnings",
+              "type": "array"
+            },
+            "updated_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Updated At Utc"
+            },
+            "vintage_audit": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Vintage Audit",
+              "type": "object"
+            }
+          },
+          "title": "UwFeedSummaryModel",
           "type": "object"
         },
         "V2ArchitectureResponse": {
@@ -7585,6 +7684,16 @@
               ],
               "title": "Testnet Risk"
             },
+            "uw_feed_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UwFeedSummaryModel"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "worker_status": {
               "anyOf": [
                 {
@@ -9585,6 +9694,95 @@
             "active_quoting_uptime_pct"
           ],
           "title": "UniverseSelectorAuditItem",
+          "type": "object"
+        },
+        "UwFeedSummaryModel": {
+          "additionalProperties": true,
+          "description": "Read-only summary of Unusual Whales daily feed, vintage revision audit, and HIP-3 guards.",
+          "properties": {
+            "active_earnings_blackouts": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Active Earnings Blackouts",
+              "type": "array"
+            },
+            "crypto_proxy_gex": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Crypto Proxy Gex"
+            },
+            "errors_count": {
+              "default": 0,
+              "title": "Errors Count",
+              "type": "integer"
+            },
+            "hard_to_borrow_tickers": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Hard To Borrow Tickers",
+              "type": "array"
+            },
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Schema"
+            },
+            "status": {
+              "default": "unconfigured",
+              "title": "Status",
+              "type": "string"
+            },
+            "tickers_fetched": {
+              "default": 0,
+              "title": "Tickers Fetched",
+              "type": "integer"
+            },
+            "upcoming_earnings": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Upcoming Earnings",
+              "type": "array"
+            },
+            "updated_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Updated At Utc"
+            },
+            "vintage_audit": {
+              "additionalProperties": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Vintage Audit",
+              "type": "object"
+            }
+          },
+          "title": "UwFeedSummaryModel",
           "type": "object"
         },
         "V2ArchitectureResponse": {
