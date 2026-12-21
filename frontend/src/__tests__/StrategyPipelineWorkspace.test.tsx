@@ -802,3 +802,11 @@ it("shows portal tooltips on headers/status and reveals PRO columns when proMode
   await user.hover(quarBadge);
   expect(await screen.findByRole("tooltip")).toHaveTextContent("live_max_dd_breach(-6.4%)");
 });
+
+it("keeps the frozen forward cohorts visible without mock pool allocations", () => {
+  render(<LangProvider><StrategyPipelineWorkspace data={null} proMode={false} /></LangProvider>);
+  const panel = screen.getByRole("region", { name: /Paper forward candidates|Кандидаты бумажного форварда/ });
+  expect(within(panel).getAllByRole("listitem")).toHaveLength(10);
+  expect(within(panel).getAllByText("surprise")).toHaveLength(2);
+  expect(within(panel).getByText(/Awaiting verified settlement|Ожидается проверенный расчёт/)).toBeInTheDocument();
+});

@@ -7,6 +7,7 @@ import { splitIntegrityErrors } from "../pipelineDailyStats";
 import { FundGoal } from "./FundPace";
 import { PipelineDailyStatsTable } from "./PipelineDailyStatsTable";
 import { PipelineIntegrityNotice } from "./PipelineIntegrityNotice";
+import { PipelineForwardResearch } from "./PipelineForwardResearch";
 import { PipelineModelTable } from "./PipelineModelTable";
 import { useLang } from "../i18n";
 import type { OverviewPayload, WorkspaceId } from "../types";
@@ -72,7 +73,6 @@ export function StrategyPipelineWorkspace({
   const currentStageId: PipelineStageId =
     grad?.stage === "core" ? "core" : grad?.stage === "sandbox" ? "sandbox" : "shadow";
 
-  // Closed by default: details open ONLY when the user clicks a stage, readiness drawer, or model
   const [selectedStage, setSelectedStage] = useState<PipelineStageId | null>(null);
   const [showStageTech, setShowStageTech] = useState<boolean>(false);
   const [showReadinessDetails, setShowReadinessDetails] = useState<boolean>(false);
@@ -836,10 +836,10 @@ export function StrategyPipelineWorkspace({
         )}
       </section>
 
-      {/* 2.5 Daily Pipeline Cohort Statistics Table */}
+      <PipelineForwardResearch />
+
       <PipelineDailyStatsTable models={models} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
 
-      {/* 3. Sortable Models Table with Filters, Tooltips & On-Click Passport */}
       <PipelineModelTable
         models={models}
         counts={counts}
