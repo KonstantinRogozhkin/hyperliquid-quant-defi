@@ -115,11 +115,12 @@ def _stage_cost_usd(st: dict[str, Any]) -> float:
     """Reprice paid API stages at current official rates; keep free CLI stages at $0."""
     recorded = float(opt_finite_float(st.get("estimated_cost_usd")) or 0.0)
     in_tok = int(opt_finite_float(st.get("input_tokens")) or 0)
+    cached_in = int(opt_finite_float(st.get("cached_input_tokens")) or 0)
     out_tok = int(opt_finite_float(st.get("output_tokens")) or 0)
     provider = str(st.get("provider") or "").strip()
     model = str(st.get("model") or "").strip()
     if recorded > 0.0 and provider and (in_tok > 0 or out_tok > 0):
-        return _estimate_cost_usd(provider, in_tok, out_tok, model=model)
+        return _estimate_cost_usd(provider, in_tok, out_tok, model=model, cached_input_tokens=cached_in)
     return round(recorded, 6)
 
 

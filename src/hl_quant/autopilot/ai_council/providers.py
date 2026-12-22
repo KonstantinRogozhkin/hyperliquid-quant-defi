@@ -98,6 +98,7 @@ class LLMCallResult(BaseModel):
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     latency_ms: int = 0
     input_tokens: int = 0
+    cached_input_tokens: int = 0
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
     error: str | None = None
@@ -416,6 +417,7 @@ class OpenAIClient(_BaseHttpLLMClient):
                 tool_calls=tool_records,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
+                cached_input_tokens=cached_in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(
                     self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
@@ -430,6 +432,7 @@ class OpenAIClient(_BaseHttpLLMClient):
             tool_calls=tool_records,
             latency_ms=int((time.monotonic() - t0) * 1000),
             input_tokens=in_tok,
+            cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
             estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
         )
@@ -526,6 +529,7 @@ class OpenAIClient(_BaseHttpLLMClient):
                 tool_calls=tool_records,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
+                cached_input_tokens=cached_in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(
                     self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
@@ -540,6 +544,7 @@ class OpenAIClient(_BaseHttpLLMClient):
             tool_calls=tool_records,
             latency_ms=int((time.monotonic() - t0) * 1000),
             input_tokens=in_tok,
+            cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
             estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
         )
@@ -639,6 +644,7 @@ class AnthropicClient(_BaseHttpLLMClient):
                 tool_calls=tool_records,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
+                cached_input_tokens=cached_in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(
                     self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
@@ -653,6 +659,7 @@ class AnthropicClient(_BaseHttpLLMClient):
             tool_calls=tool_records,
             latency_ms=int((time.monotonic() - t0) * 1000),
             input_tokens=in_tok,
+            cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
             estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
         )
@@ -742,6 +749,7 @@ class GeminiClient(_BaseHttpLLMClient):
                 tool_calls=tool_records,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
+                cached_input_tokens=cached_in_tok,
                 output_tokens=out_tok,
                 estimated_cost_usd=_estimate_cost_usd(
                     self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
@@ -756,6 +764,7 @@ class GeminiClient(_BaseHttpLLMClient):
             tool_calls=tool_records,
             latency_ms=int((time.monotonic() - t0) * 1000),
             input_tokens=in_tok,
+            cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
             estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
         )

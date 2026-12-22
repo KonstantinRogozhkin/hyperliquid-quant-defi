@@ -222,3 +222,31 @@ def test_common_day_delta_clean_hold_rate_repricing_and_word_truncation(tmp_path
     summary = claude["latest_decision"]["rationale_summary"]
     assert summary.endswith("…")
     assert summary.endswith("spreads…") or summary.endswith("while…") or " …" not in summary
+
+    # Cached input tokens preserve their discounted rate when repricing stages.
+    cached_doc = {
+        "action": "REBALANCE",
+        "fallback_reason": None,
+        "safety_passed": True,
+        "total_cost_usd": 0.44,
+        "stages": [
+            {
+                "stage": "gpt:gpt-6.3-astra@xhigh",
+                "provider": "gpt",
+                "model": "gpt-6.3-astra",
+                "input_tokens": 100_000,
+                "cached_input_tokens": 80_000,
+                "output_tokens": 0,
+                "estimated_cost_usd": 0.44,
+                "decision": {"rationale_summary": "ok"},
+            }
+        ],
+    }
+    gpt_audit = tmp_path / "hl_ai_council" / "decisions" / "arena_llm_gpt" / "audit.jsonl"
+    gpt_audit.parent.mkdir(parents=True, exist_ok=True)
+    gpt_audit.write_text(json.dumps(cached_doc) + "\n", encoding="utf-8")
+    payload2 = build_ai_arena_payload(tmp_path, [], specs)
+    assert payload2 is not None
+    gpt = next(p for p in payload2["participants"] if p["id"] == "arena_llm_gpt")
+    # 20k * $8/1M + 80k * $0.40/1M = $0.16 + $0.032 = $0.192
+    assert gpt["api_cost_usd"] == 0.192

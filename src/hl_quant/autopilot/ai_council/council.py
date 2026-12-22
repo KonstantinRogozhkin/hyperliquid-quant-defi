@@ -55,6 +55,7 @@ class StageTrace(BaseModel):
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     latency_ms: int = 0
     input_tokens: int = 0
+    cached_input_tokens: int = 0
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
     valid_constraints: bool = True
@@ -178,6 +179,7 @@ def _repair_once(
         tool_calls=[*base_res.tool_calls, *rep_res.tool_calls],
         latency_ms=base_res.latency_ms + rep_res.latency_ms,
         input_tokens=base_res.input_tokens + rep_res.input_tokens,
+        cached_input_tokens=base_res.cached_input_tokens + rep_res.cached_input_tokens,
         output_tokens=base_res.output_tokens + rep_res.output_tokens,
         estimated_cost_usd=round(base_res.estimated_cost_usd + rep_res.estimated_cost_usd, 6),
         error=rep_res.error,
@@ -260,6 +262,7 @@ def run_solo(
         tool_calls=res.tool_calls,
         latency_ms=res.latency_ms,
         input_tokens=res.input_tokens,
+        cached_input_tokens=res.cached_input_tokens,
         output_tokens=res.output_tokens,
         estimated_cost_usd=res.estimated_cost_usd,
         valid_constraints=valid,
@@ -385,6 +388,7 @@ def run_three_stage_council(
             tool_calls=p_tool_calls,
             latency_ms=p_res.latency_ms,
             input_tokens=p_res.input_tokens,
+            cached_input_tokens=p_res.cached_input_tokens,
             output_tokens=p_res.output_tokens,
             estimated_cost_usd=p_res.estimated_cost_usd,
             valid_constraints=p_valid,
@@ -416,6 +420,7 @@ def run_three_stage_council(
         tool_calls=a_res.tool_calls,
         latency_ms=a_res.latency_ms,
         input_tokens=a_res.input_tokens,
+        cached_input_tokens=a_res.cached_input_tokens,
         output_tokens=a_res.output_tokens,
         estimated_cost_usd=a_res.estimated_cost_usd,
         valid_constraints=a_valid,
@@ -538,6 +543,7 @@ def run_three_stage_council(
         tool_calls=j_res.tool_calls,
         latency_ms=j_res.latency_ms,
         input_tokens=j_res.input_tokens,
+        cached_input_tokens=j_res.cached_input_tokens,
         output_tokens=j_res.output_tokens,
         estimated_cost_usd=j_res.estimated_cost_usd,
         valid_constraints=safety_passed,
