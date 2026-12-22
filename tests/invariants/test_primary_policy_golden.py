@@ -40,7 +40,7 @@ PRIMARY_SCENARIOS = (
 )
 # Live paper fund policy in config/portfolios/autopilot.yaml: graduation-gated V5 Graduated.
 REFERENCE_PRIMARY = VolTargetSharpePolicy(
-    xs_cap=0.15,
+    xs_cap=0.20,
     cta_cap=0.02,
     coin_cap=0.035,
     coin_cap_headroom=0.95,

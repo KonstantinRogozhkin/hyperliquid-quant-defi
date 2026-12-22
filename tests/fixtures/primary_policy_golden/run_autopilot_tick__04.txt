@@ -74,7 +74,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "2d95e0d6ebef",
+    "config_hash": "30c7c974fc1e",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -464,7 +464,7 @@
       "net_delta_pct": 0.0,
       "opening_net_usd": 250000.0,
       "peak_net_usd": 250000.0,
-      "xs_limit_pct": 15.0
+      "xs_limit_pct": 20.0
      },
      "matched_internal_volume_usd": 0.0,
      "max_weight_drift_pct": 0.0,
@@ -976,7 +976,7 @@
      0.0,
      false,
      "dev",
-     "2d95e0d6ebef"
+     "30c7c974fc1e"
     ]
    ]
   },
@@ -1751,7 +1751,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "2d95e0d6ebef",
+   "config_hash": "30c7c974fc1e",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -2141,7 +2141,7 @@
      "net_delta_pct": 0.0,
      "opening_net_usd": 250000.0,
      "peak_net_usd": 250000.0,
-     "xs_limit_pct": 15.0
+     "xs_limit_pct": 20.0
     },
     "matched_internal_volume_usd": 0.0,
     "max_weight_drift_pct": 0.0,

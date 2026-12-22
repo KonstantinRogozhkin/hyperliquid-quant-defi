@@ -24,7 +24,7 @@
     "xs_funding_vr_paper"
   ],
   "limits": {
-    "xs_cap": 0.15,
+    "xs_cap": 0.2,
     "coin_cap": 0.035,
     "coin_risk_cap": 0.0015,
     "net_delta_cap": 0.03,

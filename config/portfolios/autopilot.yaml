@@ -11,13 +11,13 @@ runner: primary
 description: >
   Live paper fund on graduation-gated Vol-Target Sharpe (V5 Graduated): 40% HyperEVM Yield Stack core,
   5% Tier-0 reserve floor, up to 55% active Vol-Target Sharpe at 4% target vol. XS sleeves (Funding Shock,
-  Funding VR, CLV Pressure) take at most 15% together, sized by the coins they hold now, plus CEX x DEX and Micro-Alpha,
+  Funding VR, CLV Pressure) take at most 20% together, sized by the coins they hold now, plus CEX x DEX and Micro-Alpha,
   0% sub-Tier-0 Spot+Perp, graduation-gated Promoted Alpha Pool (0% in shadow, <=6% sandbox, <=15% core),
   no Portable Alpha Overlay (cap 0), and anti-churn 14d payback + non-protective regime_shift_guard.
   All limits stay within SAFETY_CEILINGS.
 # Every limit of the fund, spelled out. Owner-approved profile F ceilings.
 limits:
-  xs_cap: 0.15
+  xs_cap: 0.20
   cta_cap: 0.02
   coin_cap: 0.035
   coin_cap_headroom: 0.95
