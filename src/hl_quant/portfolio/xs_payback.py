@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 import math
 from typing import Any
 
@@ -68,6 +68,7 @@ def xs_aligned_shrunk_apr(
     days = float(daily.size)
     w_obs = days / (days + shrink_days)
     shrunk = res_apr + w_obs * (raw_mean_apr - res_apr)
+    uncapped = round(max(apr_floor_pct, shrunk), 3)
     est = round(max(apr_floor_pct, min(apr_cap_pct, shrunk)), 3)
     return est, {
         "days": days,
@@ -76,8 +77,38 @@ def xs_aligned_shrunk_apr(
         "w_obs": round(w_obs, 4),
         "shrink_days": round(shrink_days, 2),
         "lookback_days": int(xs_lookback_days),
+        "uncapped_shrunk_apr_pct": uncapped,
         "expected_apr_pct": est,
     }
+
+
+def xs_internal_flow_shares(
+    actual_weights: Mapping[str, float],
+    planned_weights: Mapping[str, float],
+    xs_sleeves: Collection[str],
+) -> dict[str, float]:
+    """Fraction of each XS sleeve's rebalance leg matched by an opposite XS leg (XS<->XS rotation).
+
+    Pure ``Tier-0 -> XS`` flows receive ``0.0`` (kept under the conservative APR cap); pure
+    ``XS_a -> XS_b`` rotations receive ``1.0`` (compared on uncapped shrunk APRs so two strong XS
+    sleeves do not tie at the cap); mixed rebalances decompose linearly.
+    """
+    deltas = {
+        k: float(planned_weights.get(k, 0.0) or 0.0) - float(actual_weights.get(k, 0.0) or 0.0)
+        for k in xs_sleeves
+    }
+    xs_in = sum(dw for dw in deltas.values() if dw > 1e-12)
+    xs_out = sum(-dw for dw in deltas.values() if dw < -1e-12)
+    internal = min(xs_in, xs_out)
+    if internal <= 1e-12:
+        return {}
+    out: dict[str, float] = {}
+    for k, dw in deltas.items():
+        if dw > 1e-12 and xs_in > 1e-12:
+            out[k] = internal / xs_in
+        elif dw < -1e-12 and xs_out > 1e-12:
+            out[k] = internal / xs_out
+    return out
 
 
 def xs_aligned_uncertainty_sleeve_view(

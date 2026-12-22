@@ -632,19 +632,22 @@ def test_packet_expected_apr_matches_executor_payback_and_champion_parity() -> N
     assert by_id["xs_funding_vr_paper"].expected_apr_pct == pytest.approx(expected_exec)
     assert by_id["xs_funding_vr_paper"].expected_apr_pct < 200.0
 
-    # Arm L (champion) must keep the same payback and EWMA limits as other Arena arms.
+    # Arm L (champion) shares the same unified rebalance rules as other Arena arms (PR #425).
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     champ = specs["arena_ai_champion"]
+    claude = specs["arena_llm_claude"]
     assert isinstance(champ.policy, AiDecisionPolicy)
+    assert isinstance(claude.policy, AiDecisionPolicy)
     base_cfg = AutopilotConfig(
         max_rebalance_payback_days=14.0,
         min_rebalance_gain_to_cost_ratio=2.0,
         target_weight_ewma_alpha=0.5,
     )
     champ_cfg = champ.policy.configure(base_cfg)
-    assert champ_cfg.max_rebalance_payback_days == pytest.approx(14.0)
-    assert champ_cfg.min_rebalance_gain_to_cost_ratio == pytest.approx(2.0)
-    assert champ_cfg.target_weight_ewma_alpha == pytest.approx(0.5)
+    claude_cfg = claude.policy.configure(base_cfg)
+    assert champ_cfg.max_rebalance_payback_days == pytest.approx(claude_cfg.max_rebalance_payback_days)
+    assert champ_cfg.min_rebalance_gain_to_cost_ratio == pytest.approx(claude_cfg.min_rebalance_gain_to_cost_ratio)
+    assert champ_cfg.target_weight_ewma_alpha == pytest.approx(claude_cfg.target_weight_ewma_alpha)
 
     # Official API pricing: Opus 5.5 ($4/$20), GPT-6.3 Astra ($8/$40), legacy Opus 4 ($15/$75).
     assert _estimate_cost_usd("claude", 1_000_000, 1_000_000, model="claude-opus-5-5") == pytest.approx(24.0)

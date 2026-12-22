@@ -1359,11 +1359,24 @@ def test_xs_to_xs_rotation_symmetric_uncertainty_and_telemetry_match():
         cfg=cfg,
         tier0_apr_pct=7.0,
     )
-    # Telemetry breakdown matches the exact APR used by the payback gate.
+    # Telemetry breakdown stays capped at 45% (for Tier-0 entry & golden parity), while pure
+    # XS<->XS rotations compare uncapped shrunk APRs so two strong XS books do not tie at 45%.
     for k in ("xs_funding_shock_paper", "xs_clv_pressure_paper"):
         exp = explain_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=7.0)
         assert exp["source"] == "aligned_xs_shrunk"
-        assert exp["expected_apr_pct"] == pytest.approx(diag["contributions"][k]["net_apr_pct"], abs=1e-3)
-    # Symmetric penalty lets lower-vol CLV beat higher-vol funding_shock when both are capped at 45%.
-    assert diag["contributions"]["xs_clv_pressure_paper"]["adjusted_apr_pct"] > diag["contributions"]["xs_funding_shock_paper"]["adjusted_apr_pct"]
-    assert daily > 0.0
+        assert exp["expected_apr_pct"] == pytest.approx(45.0, abs=1e-3)
+        assert diag["contributions"][k]["net_apr_pct"] > exp["expected_apr_pct"]
+    # Both legs receive symmetric uncertainty adjustment; higher uncapped shrunk APR leads.
+    assert diag["contributions"]["xs_funding_shock_paper"]["adjusted_apr_pct"] > diag["contributions"]["xs_clv_pressure_paper"]["adjusted_apr_pct"]
+    assert daily < 0.0
+
+    # Rotating in the opposite direction (CLV -> funding_shock) yields strictly positive uplift.
+    rev_daily, _ = compute_rebalance_expected_daily_carry_usd(
+        {"xs_funding_shock_paper": 0.07, "xs_clv_pressure_paper": 0.13, RESERVE: 0.80},
+        {"xs_funding_shock_paper": 0.10, "xs_clv_pressure_paper": 0.10, RESERVE: 0.80},
+        sleeves,
+        gross_equity_usd=250_000.0,
+        cfg=cfg,
+        tier0_apr_pct=7.0,
+    )
+    assert rev_daily > 0.0

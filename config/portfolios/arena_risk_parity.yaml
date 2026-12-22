@@ -15,6 +15,9 @@ allocator:
     max_sleeve_weight: 0.20
     min_history_days: 7
     lookback_days: 60
+    max_rebalance_payback_days: 0.0
+    min_rebalance_gain_to_cost_ratio: 0.0
+    target_weight_ewma_alpha: 1.0
 selection:
   allowed:
     - cex_dex_paper

@@ -56,6 +56,7 @@ class InstrumentQuote:
     days_to_maturity: float | None
     borrow_apr_pct: float | None = None
     tradable: bool = True
+    unverified_borrow: bool = False
 
 
 def split_pt_loop(instrument_id: str) -> tuple[str, float]:
@@ -107,6 +108,7 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
         days_to_maturity=days,
         borrow_apr_pct=borrow if borrow > 0.0 else None,
         tradable=not blocked,
+        unverified_borrow="unverified" in rate_type,
     )
 
 
@@ -286,6 +288,17 @@ def loop_depeg_scenarios(
     return out
 
 
+def _is_unverified_pt_loop(instrument_id: str, quotes: Mapping[str, InstrumentQuote]) -> bool:
+    """True when a held PT loop has no tradable quote and all matching loop quotes are unverified."""
+    base, lev = split_pt_loop(instrument_id)
+    if lev <= 1.0:
+        return False
+    loop_quotes = [q for k, q in quotes.items() if q.borrow_apr_pct is not None and split_pt_loop(k)[0] == base]
+    if not loop_quotes or any(q.tradable for q in loop_quotes):
+        return False
+    return all(q.unverified_borrow for q in loop_quotes)
+
+
 def _blocked_loop_unlevered_breach(
     lots: Mapping[str, Mapping[str, Any]],
     drifted: Mapping[str, float],
@@ -369,11 +382,29 @@ def resolve_held_mix(
     #    adopted at its best quote now, like a first tick.
     lots: dict[str, dict[str, Any]] = {}
     rets: dict[str, float] = {}
+    delevered_unverified: list[str] = []
     for p in held:
         lot = dict(held_lots[p]) if held_lots and isinstance(held_lots.get(p), Mapping) else _new_lot(
             p, q_map, protocol_aprs.get(p, tier0_apr_pct), prev_ms or now_ms
         )
         inst = str(lot.get("instrument") or "")
+        base_inst, loop_lev = split_pt_loop(inst)
+        if loop_lev > 1.0 and _is_unverified_pt_loop(inst, q_map):
+            base_q = q_map.get(base_inst)
+            plain_apr = base_q.apr_pct if base_q is not None else float(lot.get("pt_yield_pct") or lot.get("mark_apr_pct") or 0.0)
+            maturity_val = lot.get("maturity_ms")
+            lot = {
+                "instrument": base_inst,
+                "fixed": bool(maturity_val),
+                "chain": str(lot.get("chain") or (base_q.chain if base_q is not None else "")),
+                "maturity_ms": maturity_val,
+                "entry_apr_pct": round(plain_apr, 4),
+                "mark_apr_pct": round(plain_apr, 4),
+            }
+            rets[p] = plain_apr / 100.0 / HOURS_PER_YEAR * hours
+            lots[p] = lot
+            delevered_unverified.append(p)
+            continue
         mark_prev = float(lot.get("mark_apr_pct") or 0.0)
         if inst and inst in q_map:
             mark_now = q_map[inst].apr_pct
@@ -507,5 +538,10 @@ def resolve_held_mix(
     uplift_daily_usd = (target_apr_pct - held_apr) / 100.0 * alloc_usd / 365.0
     if changes and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
         return _switch("switch_payback")
+    hold_reason = (
+        f"delevered_unverified_pt_loop({','.join(sorted(delevered_unverified))})"
+        if delevered_unverified
+        else ("matured" if matured else "held")
+    )
     return YieldStackMix(drifted, round(held_apr, 4), dict(target_fractions), target_apr_pct, 0.0, False,
-                         "matured" if matured else "held", lots, period_ret, matured)
+                         hold_reason, lots, period_ret, matured)

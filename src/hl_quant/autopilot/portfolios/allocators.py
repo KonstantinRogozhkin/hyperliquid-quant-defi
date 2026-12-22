@@ -132,6 +132,27 @@ class EvidencePortfolioPolicy(EvidencePolicy):
 
     name: str = "evidence"
     selection: SleeveSelection = SleeveSelection()
+    max_rebalance_payback_days: float | None = None
+    min_rebalance_gain_to_cost_ratio: float | None = None
+    target_weight_ewma_alpha: float | None = None
+
+    def epoch_fields(self) -> dict[str, Any]:
+        out = super().epoch_fields()
+        for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
+            if getattr(self, key) is None:
+                out.pop(key, None)
+        return out
+
+    def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        base_cfg = super().configure(cfg)
+        updates: dict[str, float] = {}
+        if self.max_rebalance_payback_days is not None:
+            updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
+        if self.min_rebalance_gain_to_cost_ratio is not None:
+            updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
+        if self.target_weight_ewma_alpha is not None:
+            updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
         self,
@@ -172,6 +193,27 @@ class StatisticalPolicy(PaperRiskPolicy):
     incubation_weight: float = 0.01
     # Mean returns shrink toward 0 by n / (n + mean_shrink_days): noisy short tracks earn little weight.
     mean_shrink_days: float = 30.0
+    max_rebalance_payback_days: float | None = None
+    min_rebalance_gain_to_cost_ratio: float | None = None
+    target_weight_ewma_alpha: float | None = None
+
+    def epoch_fields(self) -> dict[str, Any]:
+        out = super().epoch_fields()
+        for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
+            if getattr(self, key) is None:
+                out.pop(key, None)
+        return out
+
+    def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        base_cfg = super().configure(cfg)
+        updates: dict[str, float] = {}
+        if self.max_rebalance_payback_days is not None:
+            updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
+        if self.min_rebalance_gain_to_cost_ratio is not None:
+            updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
+        if self.target_weight_ewma_alpha is not None:
+            updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
         self,
@@ -307,7 +349,12 @@ class AiDecisionPolicy(PaperRiskPolicy):
     selection: SleeveSelection = SleeveSelection()
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
-        cfg = super().configure(cfg)
+        cfg = replace(
+            super().configure(cfg),
+            target_weight_ewma_alpha=1.0,
+            max_rebalance_payback_days=0.0,
+            min_rebalance_gain_to_cost_ratio=0.0,
+        )
         if not self.base_weights or self.bounded_tilt_max is None:
             return cfg
         from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT
@@ -327,7 +374,6 @@ class AiDecisionPolicy(PaperRiskPolicy):
         )
         t0_floor = min(cfg.min_tier0_reserve_weight, base_map.get(RESERVE, cfg.min_tier0_reserve_weight))
         lt_t0_floor = min(cfg.min_lookthrough_tier0_weight, base_map.get(RESERVE, cfg.min_lookthrough_tier0_weight))
-        bypass_payback = self.strategy_kind != "champion"
         return replace(
             cfg,
             fixed_sleeve_caps=fixed_caps,
@@ -344,9 +390,6 @@ class AiDecisionPolicy(PaperRiskPolicy):
                 if self.portable_alpha_overlay_cap > 0.0
                 else cfg.max_rebalance_step_weight
             ),
-            target_weight_ewma_alpha=1.0 if bypass_payback else cfg.target_weight_ewma_alpha,
-            max_rebalance_payback_days=0.0 if bypass_payback else cfg.max_rebalance_payback_days,
-            min_rebalance_gain_to_cost_ratio=0.0 if bypass_payback else cfg.min_rebalance_gain_to_cost_ratio,
         )
 
     def allocate(
@@ -472,8 +515,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     reserve_floor: float = 0.05
     prior_weights: tuple[tuple[str, float], ...] = ()
     allow_shadow_sleeves: bool = False
-    max_rebalance_payback_days: float = 0.0
-    min_rebalance_gain_to_cost_ratio: float = 0.0
+    max_rebalance_payback_days: float = 0.0  # type: ignore[assignment]
+    min_rebalance_gain_to_cost_ratio: float = 0.0  # type: ignore[assignment]
     enable_regime_shift_guard: bool = False
     enable_dvol_vrp_filter: bool = False
     dvol_vrp_threshold_pct: float = 0.0
@@ -489,6 +532,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         out = super().epoch_fields()
         if not self.enable_xs_payback_alignment:
             out.pop("enable_xs_payback_alignment", None)
+        if self.target_weight_ewma_alpha is None:
+            out.pop("target_weight_ewma_alpha", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
