@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -118,3 +119,75 @@ def test_linear_ema_is_opt_in_and_leaves_live_configs_alone() -> None:
     assert "linear_target_ema" not in asdict(SHOCK)
     assert {k: v for k, v in asdict(linear).items() if k != "linear_target_ema"} == asdict(SHOCK)
     assert xsfs.default_xs_funding_shock_config() == SHOCK
+
+
+def _step(market: dict[str, Any], cfg: xsec.XSecAlphaConfig, **kw: Any) -> tuple[dict[str, float], dict[str, Any]]:
+    i = WARMUP_H
+    candles = {c: rows[: i + 1] for c, rows in market["candles"].items()}
+    ctxs = {
+        c: {"mark_px": rows[-1]["c"], "oi_usd": 5e7, "day_vol_usd": 5e7, "impact_spread_bps": 5.0}
+        for c, rows in candles.items()
+    }
+    funding = {c: rows[: i + 1] for c, rows in market["funding"].items()}
+    return compute_xsec_target_weights(
+        live_ctxs=ctxs, candles_by_coin=candles, funding_by_coin=funding, now_ms=T0 + (i + 1) * HOUR + 300_000,
+        cfg=cfg, equity_usd=50_000.0, **kw,
+    )
+
+
+def test_a_dropped_coin_leaves_the_average_and_the_book(market: dict[str, Any]) -> None:
+    linear = with_linear_ema(SHOCK)
+    _, meta = _step(market, linear)
+    prev = meta["latent_weights"]
+    coin = max((c for c in prev if c != "BTC"), key=lambda c: abs(prev[c]))
+    weights, meta = _step(market, linear, prev_weights=prev, cooldown_coins={coin})
+    assert coin not in weights and coin not in meta["latent_weights"]
+    assert abs(sum(weights.values())) < 1e-6
+    assert sum(map(abs, weights.values())) <= sum(map(abs, meta["latent_weights"].values())) + 1e-9
+
+
+def test_a_defensive_gross_cut_limits_the_output_but_not_the_average(market: dict[str, Any]) -> None:
+    linear = with_linear_ema(SHOCK)
+    prev = _step(market, linear)[1]["latent_weights"]
+    for state in (None, prev):  # the first tick and a running average
+        full, full_meta = _step(market, linear, prev_weights=state)
+        half, half_meta = _step(market, linear, prev_weights=state, effective_gross_leverage=0.5)
+        assert half_meta["latent_weights"] == full_meta["latent_weights"]
+        assert sum(map(abs, half.values())) <= 0.5 + 1e-9 < sum(map(abs, full.values()))
+
+
+def test_the_flag_switches_the_linear_ema_off(market: dict[str, Any]) -> None:
+    prev, _ = _step(market, SHOCK)
+    prev = {c: -w for c, w in prev.items()}
+    off, meta = _step(market, replace(with_linear_ema(SHOCK), linear_target_ema=False), prev_weights=prev)
+    assert "latent_weights" not in meta
+    assert off == _step(market, SHOCK, prev_weights=prev)[0]
+
+
+def test_books_that_cancel_out_close_the_basket_and_restart_the_average(tmp_path: Path) -> None:
+    now = 1_796_500_000_000
+    linear = with_linear_ema(SHOCK)
+
+    def tick(ts: int) -> dict[str, Any]:
+        ctxs, candles, funding = make_synthetic_market(ts, n_hours=300)
+        return xsec.run_xsec_alpha_paper_tick(
+            state_dir=tmp_path, cfg=linear, now_ms=ts, live_ctxs=ctxs, candles_by_coin=candles, funding_by_coin=funding
+        )["state"]
+
+    assert tick(now)["positions"]
+    ts = now + HOUR
+    ctxs, candles, funding = make_synthetic_market(ts, n_hours=300)
+    fresh, _ = compute_xsec_target_weights(
+        live_ctxs=ctxs, candles_by_coin=candles, funding_by_coin=funding, now_ms=ts, cfg=linear, equity_usd=50_000.0
+    )
+    a = SHOCK.weight_ema_alpha
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    state["latent_target_weights"] = {c: -w * a / (1 - a) for c, w in fresh.items()}
+    path.write_text(json.dumps(state))
+
+    cancelled = tick(ts)
+    assert cancelled["last_signal_meta"]["reason"] == "linear_ema_cancelled"
+    assert not cancelled["positions"]
+    assert cancelled["latent_target_weights"] == {}
+    assert tick(ts + HOUR)["positions"]

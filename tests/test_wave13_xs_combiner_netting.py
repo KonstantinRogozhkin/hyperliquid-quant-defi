@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,8 @@ import pytest
 from hl_quant import hl_portfolio_netting as pn
 from hl_quant import hl_xs_meta_combiner as xsmc
 from hl_quant import hl_xsec_alpha_paper as xsec
+from hl_quant.alpha.xsec.config import LinearEmaXSecConfig, SelectivePAPConfig, with_linear_ema
+from hl_quant.hl_diagnostics_doctor import compute_config_hash
 from tests.synthetic_xs import make_synthetic_market as _make_synthetic_market
 
 
@@ -454,3 +457,15 @@ def test_slow_shadow_keeps_the_ema_time_constant_and_widens_the_deadband() -> No
     assert (1 - slow.weight_ema_alpha) == pytest.approx((1 - cfg.weight_ema_alpha) ** 4, abs=1e-6)
     assert slow.rebalance_deadband_frac == pytest.approx(2 * cfg.rebalance_deadband_frac)
     assert xsmc.rebalance_shadow_configs(cfg)["baseline"] == cfg
+
+
+def test_linear_ema_shadow_differs_from_the_baseline_only_in_the_ema() -> None:
+    cfg = replace(xsmc.XS_SLEEVE_SPECS[1][2](), enable_realistic_alo_fill_model=True)
+    variants = xsmc.rebalance_shadow_configs(cfg)
+    linear = variants["linear_ema"]
+    assert isinstance(linear, LinearEmaXSecConfig)
+    assert {k: v for k, v in asdict(linear).items() if k != "linear_target_ema"} == asdict(variants["baseline"])
+    assert linear.enable_realistic_alo_fill_model
+    assert compute_config_hash(asdict(linear)) != compute_config_hash(asdict(cfg))
+    with pytest.raises(TypeError):
+        with_linear_ema(SelectivePAPConfig())

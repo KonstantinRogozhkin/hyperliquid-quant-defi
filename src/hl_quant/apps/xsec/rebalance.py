@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from hl_quant.common.http import make_client
 
-from hl_quant.alpha.xsec.config import MS_PER_HOUR, XSecAlphaConfig, _int_safe
+from hl_quant.alpha.xsec.config import MS_PER_HOUR, LinearEmaXSecConfig, XSecAlphaConfig, _int_safe
 from hl_quant.alpha.xsec.features import _compute_coin_liquidity_cap, _compute_one_way_cost_bps
 from hl_quant.alpha.xsec.projection import _clamp_directional_exposure_targets
 from hl_quant.alpha.xsec.risk import _normalize_dvol_snapshot, _project_post_deadband_targets, _suppress_dust_resizes
@@ -241,6 +241,9 @@ def plan_targets(
                     }
                     if parsed_latent:
                         ema_prev_weights = parsed_latent
+                elif isinstance(raw_latent, dict) and isinstance(cfg, LinearEmaXSecConfig) and cfg.linear_target_ema:
+                    # An emptied average restarts from the fresh book, never from executed positions.
+                    ema_prev_weights = {}
             target_weights, rebalance.sig_meta = weight_model(
                 live_ctxs=ctxs,
                 candles_by_coin=candles,
@@ -256,6 +259,11 @@ def plan_targets(
                 state_dir=state_dir,
             )
             linear_latent = rebalance.sig_meta.pop("latent_weights", None)
+            if linear_latent is not None:
+                # Linear EMA: the unprojected average is the state; the projected target is only its output.
+                state["latent_target_weights"] = {
+                    c: round(float(w), 8) for c, w in linear_latent.items() if abs(float(w)) > 1e-8
+                }
             if cfg.enable_dvol_spike_guard:
                 rebalance.sig_meta = {**rebalance.sig_meta, "dvol_guard": dvol_guard_info}
             if not target_weights and rebalance.sig_meta.get("reason") in (
@@ -298,13 +306,10 @@ def plan_targets(
                     raw_abs = abs(w_chk * valuation.mid_equity)
                     if c_oi_chk > 0.0 and raw_abs > c_oi_chk * cfg.max_coin_oi_share:
                         oi_scale = min(oi_scale, (c_oi_chk * cfg.max_coin_oi_share) / raw_abs)
-            if intentional_flatten and not target_weights:
+            if linear_latent is not None:
+                pass  # already stored above, unprojected
+            elif intentional_flatten and not target_weights:
                 state["latent_target_weights"] = {}
-            elif linear_latent is not None:
-                # Linear EMA: the unprojected average is the state; the projected target is only its output.
-                state["latent_target_weights"] = {
-                    c: round(float(w), 8) for c, w in linear_latent.items() if abs(float(w)) > 1e-8
-                }
             elif target_weights:
                 state["latent_target_weights"] = {
                     c: round(float(w) * oi_scale, 8)

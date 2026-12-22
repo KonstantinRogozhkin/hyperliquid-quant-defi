@@ -179,6 +179,8 @@ class LinearEmaXSecConfig(XSecAlphaConfig):
 
 
 def with_linear_ema(cfg: XSecAlphaConfig) -> LinearEmaXSecConfig:
+    if type(cfg) not in (XSecAlphaConfig, LinearEmaXSecConfig):
+        raise TypeError(f"with_linear_ema would drop the extra fields of {type(cfg).__name__}")
     return LinearEmaXSecConfig(**{f.name: getattr(cfg, f.name) for f in fields(XSecAlphaConfig)})
 
 
