@@ -83,7 +83,6 @@ MAX_ACTIVE_SLEEVE_WEIGHT = 0.40
 
 
 # Leave a buffer below coin/net-delta caps (default 1%; live V5 opts into 5% via coin_cap_headroom=0.95).
-DEFAULT_COIN_CAP_HEADROOM = 0.99
 
 
 @dataclass(frozen=True)
@@ -110,7 +109,7 @@ class PaperRiskPolicy:
     # Optional bounded Portable Alpha overlay cap on top of yield-bearing collateral (0 disables).
     portable_alpha_overlay_cap: float = 0.0
     # Fraction of coin_cap / net_delta_cap that a trim targets (0.99 default; 0.95 leaves 5% buffer).
-    coin_cap_headroom: float = DEFAULT_COIN_CAP_HEADROOM
+    coin_cap_headroom: float = 0.99
 
     def quarantined_sleeves(self) -> frozenset[str]:
         """Sleeves blocked by this risk policy (primary keeps full QUARANTINE)."""
@@ -119,7 +118,7 @@ class PaperRiskPolicy:
     def epoch_fields(self) -> dict[str, Any]:
         """Policy fields that identify the fund's config epoch (unset opt-ins stay out)."""
         out = dict(vars(self))
-        if abs(float(self.coin_cap_headroom) - DEFAULT_COIN_CAP_HEADROOM) <= 1e-9:
+        if abs(float(self.coin_cap_headroom) - 0.99) <= 1e-9:
             out.pop("coin_cap_headroom", None)
         return out
 
