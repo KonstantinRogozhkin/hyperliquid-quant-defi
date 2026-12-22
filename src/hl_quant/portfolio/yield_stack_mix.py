@@ -442,10 +442,38 @@ def resolve_held_mix(
     missing = sorted(p for p in drifted if p not in protocol_aprs)
     if missing:
         return _switch(f"forced_missing({','.join(missing)})")
+    def _trim_over_cap(breached: list[str], reason: str) -> YieldStackMix:
+        # Trim only the excess above each breached issuer's cap; keep healthy lots and locked rates untouched.
+        new_fracs = dict(drifted)
+        new_lots = dict(lots)
+        trim_cost_frac = 0.0
+        for p in breached:
+            held_f = new_fracs.get(p, 0.0)
+            cap_f = (
+                max(0.0, min(held_f, protocol_cap(p) / max(alloc_weight, 1e-9)))
+                if alloc_weight > 0.0
+                else 0.0
+            )
+            trim_f = max(0.0, held_f - cap_f)
+            trim_cost_frac += trim_f * policy.leg_cost_bps(new_lots.get(p))
+            if cap_f > 1e-9:
+                new_fracs[p] = cap_f
+            else:
+                new_fracs.pop(p, None)
+                new_lots.pop(p, None)
+        new_held_apr = sum(f * float(new_lots[p]["mark_apr_pct"]) for p, f in new_fracs.items()) + max(
+            0.0, 1.0 - sum(new_fracs.values())
+        ) * tier0_apr_pct
+        trim_cost_usd = alloc_usd * trim_cost_frac / 1e4
+        return YieldStackMix(
+            new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
+            trim_cost_usd, trim_cost_frac > 1e-12, reason, new_lots, period_ret, matured,
+        )
+
     tol = 1.0 + max(0.0, policy.cap_tolerance)
     over_cap = sorted(p for p, f in drifted.items() if f * alloc_weight > protocol_cap(p) * tol + 1e-9)
     if over_cap:
-        return _switch(f"forced_cap({','.join(over_cap)})")
+        return _trim_over_cap(over_cap, f"forced_cap({','.join(over_cap)})")
     def _exit_blocked_loops(breached: list[str], reason: str) -> YieldStackMix:
         # Exit/replace only the breached issuer(s); leave healthy held lots untouched at zero cost.
         new_fracs = dict(drifted)

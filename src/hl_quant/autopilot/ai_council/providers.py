@@ -37,7 +37,10 @@ _MODEL_COST_TIERS: tuple[tuple[str, tuple[float, float]], ...] = (
     ("flash", (0.30, 2.50)),
     ("mini", (0.40, 1.60)),
     ("haiku", (0.80, 4.00)),
+    ("opus-5", (4.0, 20.0)),
     ("opus", (15.0, 75.0)),
+    ("gpt-6.3", (8.0, 40.0)),
+    ("gpt-6", (8.0, 40.0)),
 )
 _ANTHROPIC_V5_RE = re.compile(r"-(?:5(?:$|-))")
 _TEMPERATURE_UNSUPPORTED_OPENAI_PREFIXES: tuple[str, ...] = ("gpt-5.5", "gpt-5.6", "gpt-6", "o1", "o3", "o4")
@@ -146,6 +149,7 @@ def _estimate_cost_usd(
     output_tokens: int,
     *,
     model: str = "",
+    cached_input_tokens: int = 0,
 ) -> float:
     low = model.lower()
     in_rate, out_rate = _COST_PER_1M_TOKENS.get(provider, (2.0, 10.0))
@@ -153,7 +157,12 @@ def _estimate_cost_usd(
         if marker in low:
             in_rate, out_rate = rates
             break
-    return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0, 6)
+    total_in = max(0, int(input_tokens))
+    cached = max(0, min(int(cached_input_tokens), total_in))
+    uncached = total_in - cached
+    in_cost = uncached * in_rate + cached * (in_rate * 0.05)
+    out_cost = max(0, int(output_tokens)) * out_rate
+    return round((in_cost + out_cost) / 1_000_000.0, 6)
 
 
 def supports_temperature(provider: str, model: str) -> bool:
@@ -331,6 +340,7 @@ class OpenAIClient(_BaseHttpLLMClient):
         tools = _openai_responses_tool_schemas()
         tool_records: list[ToolCallRecord] = []
         in_tok = 0
+        cached_in_tok = 0
         out_tok = 0
         content = ""
         prev_id: str | None = None
@@ -368,6 +378,9 @@ class OpenAIClient(_BaseHttpLLMClient):
                     data = resp.json()
                     usage = data.get("usage") or {}
                     in_tok += int(usage.get("input_tokens") or 0)
+                    in_details = usage.get("input_tokens_details") or {}
+                    if isinstance(in_details, dict):
+                        cached_in_tok += int(in_details.get("cached_tokens") or 0)
                     out_tok += int(usage.get("output_tokens") or 0)
                     output_items = data.get("output") or []
                     fcs = [item for item in output_items if isinstance(item, dict) and item.get("type") == "function_call"]
@@ -404,7 +417,9 @@ class OpenAIClient(_BaseHttpLLMClient):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+                estimated_cost_usd=_estimate_cost_usd(
+                    self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+                ),
                 error=describe_provider_error(exc),
             )
         return LLMCallResult(
@@ -443,6 +458,7 @@ class OpenAIClient(_BaseHttpLLMClient):
         ]
         tool_records: list[ToolCallRecord] = []
         in_tok = 0
+        cached_in_tok = 0
         out_tok = 0
         content = ""
         try:
@@ -483,6 +499,9 @@ class OpenAIClient(_BaseHttpLLMClient):
                     data = resp.json()
                     usage = data.get("usage") or {}
                     in_tok += int(usage.get("prompt_tokens") or 0)
+                    prompt_details = usage.get("prompt_tokens_details") or {}
+                    if isinstance(prompt_details, dict):
+                        cached_in_tok += int(prompt_details.get("cached_tokens") or 0)
                     out_tok += int(usage.get("completion_tokens") or 0)
                     msg = (data.get("choices") or [{}])[0].get("message") or {}
                     messages.append(msg)
@@ -508,7 +527,9 @@ class OpenAIClient(_BaseHttpLLMClient):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+                estimated_cost_usd=_estimate_cost_usd(
+                    self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+                ),
                 error=describe_provider_error(exc),
             )
         return LLMCallResult(
@@ -548,6 +569,7 @@ class AnthropicClient(_BaseHttpLLMClient):
         messages: list[dict[str, Any]] = [{"role": "user", "content": user_prompt}]
         tool_records: list[ToolCallRecord] = []
         in_tok = 0
+        cached_in_tok = 0
         out_tok = 0
         content = ""
         try:
@@ -587,7 +609,10 @@ class AnthropicClient(_BaseHttpLLMClient):
                     resp.raise_for_status()
                     data = resp.json()
                     usage = data.get("usage") or {}
-                    in_tok += int(usage.get("input_tokens") or 0)
+                    uncached_in = int(usage.get("input_tokens") or 0)
+                    cache_read = int(usage.get("cache_read_input_tokens") or 0)
+                    in_tok += uncached_in + cache_read
+                    cached_in_tok += cache_read
                     out_tok += int(usage.get("output_tokens") or 0)
                     blocks = data.get("content") or []
                     messages.append({"role": "assistant", "content": blocks})
@@ -615,7 +640,9 @@ class AnthropicClient(_BaseHttpLLMClient):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+                estimated_cost_usd=_estimate_cost_usd(
+                    self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+                ),
                 error=describe_provider_error(exc),
             )
         return LLMCallResult(
@@ -655,6 +682,7 @@ class GeminiClient(_BaseHttpLLMClient):
         contents: list[dict[str, Any]] = [{"role": "user", "parts": [{"text": user_prompt}]}]
         tool_records: list[ToolCallRecord] = []
         in_tok = 0
+        cached_in_tok = 0
         out_tok = 0
         content = ""
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
@@ -715,7 +743,9 @@ class GeminiClient(_BaseHttpLLMClient):
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 input_tokens=in_tok,
                 output_tokens=out_tok,
-                estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+                estimated_cost_usd=_estimate_cost_usd(
+                    self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+                ),
                 error=describe_provider_error(exc),
             )
         return LLMCallResult(

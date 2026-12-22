@@ -1606,7 +1606,7 @@
     "return_gross_pct": 0.42,
     "return_7d_pct": null,
     "apy_pct": null,
-    "excess_vs_tier0_pct": 0.3867,
+    "excess_vs_tier0_pct": 0.42,
     "sharpe": null,
     "sortino": null,
     "max_drawdown_pct": 0.0,

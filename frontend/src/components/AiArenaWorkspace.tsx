@@ -4,7 +4,12 @@ import { fmtCostUsd, fmtDuration, fmtInt, fmtPct, fmtSignedUsd, fx, signCls } fr
 import { useLang } from "../i18n";
 import type { AiArenaParticipant, PortfolioComparePayload } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
-import { AiArenaInspector } from "./AiArenaInspector";
+import {
+  AiArenaInspector,
+  fallbackBadgeClass,
+  fallbackBadgeLabel,
+  leaderBlockLabel,
+} from "./AiArenaInspector";
 import { MultiSeriesChart, type SeriesLine } from "./Charts";
 
 const REFRESH_MS = 60_000;
@@ -126,24 +131,37 @@ export function AiArenaWorkspace({
     return { aiCount: aiArms.length, decisions, violations, cleanPct };
   }, [participants]);
 
+  const colorById = useMemo(() => {
+    const map = new Map<string, string>();
+    participants.forEach((p, idx) => {
+      map.set(p.id, PALETTE[idx % PALETTE.length]);
+    });
+    return map;
+  }, [participants]);
+
+  const excludedCount = useMemo(
+    () => participants.filter((p) => p.leader_eligible === false && Boolean(p.leader_block_reason)).length,
+    [participants],
+  );
+
   const chartData = useMemo<{ series: SeriesLine[]; dates: string[] }>(() => {
     const byId = new Map((payload?.portfolios ?? []).map((r) => [r.id, r]));
     const dateSet = new Set<string>();
     const series: SeriesLine[] = [];
-    filtered.forEach((p, idx) => {
+    filtered.forEach((p) => {
       const curve = byId.get(p.row_id)?.curve;
       if (!curve || curve.dates.length < 2 || curve.return_pct.length < 2) return;
       curve.dates.forEach((d) => dateSet.add(d));
       series.push({
         id: p.id,
         name: `${p.arm} · ${resolveModelLabel(p)}`,
-        color: PALETTE[idx % PALETTE.length],
+        color: colorById.get(p.id) ?? PALETTE[0],
         values: curve.return_pct.map((v) => Number(v)),
         dates: curve.dates,
       });
     });
     return { series, dates: [...dateSet].sort() };
-  }, [filtered, payload]);
+  }, [filtered, payload, colorById]);
 
   const days = arena?.days ?? 0;
   const review = Math.max(1, arena?.review_days ?? 30);
@@ -187,6 +205,14 @@ export function AiArenaWorkspace({
                 {leader ? `${leader.arm} · ${leader.name}` : "—"}
               </div>
               {leader && <code className="muted" style={{ fontSize: 11 }}>{resolveModelLabel(leader)}</code>}
+              {excludedCount > 0 && (
+                <small className="muted" style={{ display: "block", marginTop: 2 }}>
+                  {t(
+                    `${fmtInt(excludedCount)} arm(s) excluded (fallbacks)`,
+                    `${fmtInt(excludedCount)} арма искл. (сбои/фолбэки)`,
+                  )}
+                </small>
+              )}
             </div>
             <div className="kpi-card">
               <div className="kpi-label">{t("Promotion gate", "Promotion Gate")}</div>
@@ -237,7 +263,7 @@ export function AiArenaWorkspace({
                     type="button"
                     role="tab"
                     aria-selected={filter === key}
-                    className={filter === key ? "active" : undefined}
+                    className={`btn btn-sm ${filter === key ? "tab-active" : ""}`}
                     onClick={() => setFilter(key)}
                   >
                     {label} ({fmtInt(count)})
@@ -246,7 +272,27 @@ export function AiArenaWorkspace({
               </div>
             </div>
             {chartData.series.length > 0 ? (
-              <MultiSeriesChart series={chartData.series} dates={chartData.dates} height={260} />
+              <>
+                <MultiSeriesChart series={chartData.series} dates={chartData.dates} height={260} />
+                <div className="arena-chart-legend" data-testid="ai-arena-chart-legend">
+                  {chartData.series.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className={`arena-legend-item ${selected?.id === s.id ? "is-active" : ""}`}
+                      onClick={() => setSelectedId(s.id)}
+                    >
+                      <span
+                        className="pf-dot"
+                        style={{ background: s.color }}
+                        data-testid={`ai-arena-legend-dot-${s.id}`}
+                        aria-hidden="true"
+                      />
+                      <span>{s.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
             ) : (
               <div className="muted">{t("Not enough tick history for equity curves yet.", "Пока недостаточно истории тиков для построения кривых.")}</div>
             )}
@@ -260,21 +306,21 @@ export function AiArenaWorkspace({
               <small className="muted">{t("Click any row to inspect its latest decision, tools, and history.", "Нажмите на строку, чтобы открыть подробный разбор решения, инструментов и истории.")}</small>
             </div>
             <div className="table-wrap">
-              <table className="trial-board-table">
+              <table className="trial-board-table arena-leaderboard-table">
                 <thead>
                   <tr>
                     <th>{t("Participant", "Участник")}</th>
                     <th>{t("Model / Stack", "Модель / стек")}</th>
                     <th>{t("Type", "Тип")}</th>
                     <th>{t("Last action", "Посл. решение")}</th>
-                    <th className="num">{t("Net APY", "Net APY")}</th>
-                    <th className="num">{t("Return", "Доходность")}</th>
-                    <th className="num">{t("Excess", "Сверх Tier-0")}</th>
-                    <th className="num">{t("vs Fixed V2", "к Fixed V2")}</th>
-                    <th className="num">{t("2x Cost", "Стресс 2x")}</th>
+                    <th className="num">{t("Net APY", "APY")}</th>
+                    <th className="num">{t("Return", "Доходн.")}</th>
+                    <th className="num">{t("Excess", "Сверх T0")}</th>
+                    <th className="num">{t("vs V2", "к V2")}</th>
+                    <th className="num">{t("2x Cost", "2x")}</th>
                     <th className="num">{t("Sharpe", "Sharpe")}</th>
-                    <th className="num">{t("Max DD", "Макс. DD")}</th>
-                    <th className="num">{t("HOLD %", "HOLD %")}</th>
+                    <th className="num">{t("DD", "DD")}</th>
+                    <th className="num">{t("HOLD", "HOLD")}</th>
                     <th className="num">{t("API $", "API $")}</th>
                   </tr>
                 </thead>
@@ -283,6 +329,8 @@ export function AiArenaWorkspace({
                     const isSelected = selected?.id === p.id;
                     const modelLabel = resolveModelLabel(p);
                     const ld = p.latest_decision;
+                    const errReason = ld?.fallback_reason ?? p.last_fallback_reason ?? null;
+                    const rowColor = colorById.get(p.id) ?? PALETTE[0];
                     return (
                       <tr
                         key={p.id}
@@ -291,44 +339,52 @@ export function AiArenaWorkspace({
                         onClick={() => setSelectedId(p.id)}
                         data-testid={`ai-arena-row-${p.id}`}
                       >
-                        <td>
+                        <td className="arena-col-participant">
+                          <span className="pf-dot" style={{ background: rowColor }} aria-hidden="true" />
                           <b>{p.arm}</b> {p.name}
                           {p.id === arena.leader_id && (
                             <span className="badge badge-ok trial-live">{t("leader", "лидер")}</span>
                           )}
+                          {p.leader_eligible === false && p.leader_block_reason && (
+                            <span
+                              className="badge badge-warn trial-live"
+                              title={`${t("Excluded from leader ranking", "Исключён из рейтинга лидеров")}: ${p.leader_block_reason}`}
+                              data-testid={`ai-arena-excluded-${p.id}`}
+                            >
+                              {leaderBlockLabel(p.leader_block_reason, t)}
+                            </span>
+                          )}
                         </td>
-                        <td>
-                          <code style={{ fontSize: 12, whiteSpace: "nowrap" }}>{modelLabel}</code>
+                        <td className="arena-col-model">
+                          <code>{modelLabel}</code>
                         </td>
-                        <td className="muted" style={{ whiteSpace: "nowrap" }}>
+                        <td className="muted arena-col-type">
                           {strategyKindLabel(p.strategy_kind, t)}
                           {p.cadence_hours ? ` · ${fmtDuration(p.cadence_hours, "h", 0)}` : ""}
                         </td>
-                        <td style={{ whiteSpace: "nowrap" }}>
+                        <td className="arena-col-action">
                           {ld ? (
-                            <>
-                              <span className={`badge ${ld.action === "REBALANCE" ? "badge-cyan" : "badge-ok"}`}>
+                            <div className="arena-action-badges">
+                              <span
+                                className={`badge ${
+                                  errReason
+                                    ? fallbackBadgeClass(errReason)
+                                    : ld.action === "REBALANCE"
+                                      ? "badge-cyan"
+                                      : "badge-ok"
+                                }`}
+                              >
                                 {ld.action}
                               </span>
                               {!ld.safety_passed && (
-                                <span className="badge badge-err" style={{ marginLeft: 4 }}>
-                                  {t("blocked", "блок")}
+                                <span className="badge badge-err">{t("blocked", "блок")}</span>
+                              )}
+                              {errReason && (
+                                <span className={`badge ${fallbackBadgeClass(errReason)}`} title={errReason}>
+                                  {fallbackBadgeLabel(errReason, t)}
                                 </span>
                               )}
-                              {p.last_fallback_reason?.startsWith("provider_error") && (
-                                <span
-                                  className="badge badge-err"
-                                  style={{ marginLeft: 4 }}
-                                  title={p.last_fallback_reason}
-                                >
-                                  {p.last_fallback_reason.includes(":402")
-                                    ? t("API 402", "API 402")
-                                    : p.last_fallback_reason.includes(":429")
-                                      ? t("API 429", "API 429")
-                                      : t("API err", "API err")}
-                                </span>
-                              )}
-                            </>
+                            </div>
                           ) : (
                             <span className="muted">—</span>
                           )}

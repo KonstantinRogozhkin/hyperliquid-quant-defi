@@ -8088,3 +8088,14 @@ tr.deal-row:focus-visible .deal-chevron {
 .pf-limit dt { margin: 0; }
 .pf-limit dd { margin: 0; white-space: nowrap; }
 .pf-gate-meter { margin-bottom: 12px; }
+
+/* AI Arena leaderboard & chart legend */
+.arena-chart-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.arena-legend-item { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border, rgba(148, 163, 184, 0.25)); background: transparent; color: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; }
+.arena-legend-item .pf-dot { margin-right: 0; }
+.arena-legend-item:hover, .arena-legend-item.is-active { border-color: var(--cyan, #38bdf8); background: rgba(56, 189, 248, 0.12); }
+.arena-leaderboard-table th, .arena-leaderboard-table td { padding: 6px 6px; font-size: 12.5px; }
+.arena-leaderboard-table .arena-col-model { max-width: 210px; white-space: normal; word-break: break-word; }
+.arena-leaderboard-table .arena-col-model code { font-size: 11px; white-space: normal; }
+.arena-leaderboard-table .arena-col-type { white-space: normal; font-size: 12px; }
+.arena-leaderboard-table .arena-action-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }

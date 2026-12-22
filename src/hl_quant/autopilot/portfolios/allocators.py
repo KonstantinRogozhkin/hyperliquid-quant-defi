@@ -327,6 +327,7 @@ class AiDecisionPolicy(PaperRiskPolicy):
         )
         t0_floor = min(cfg.min_tier0_reserve_weight, base_map.get(RESERVE, cfg.min_tier0_reserve_weight))
         lt_t0_floor = min(cfg.min_lookthrough_tier0_weight, base_map.get(RESERVE, cfg.min_lookthrough_tier0_weight))
+        bypass_payback = self.strategy_kind != "champion"
         return replace(
             cfg,
             fixed_sleeve_caps=fixed_caps,
@@ -343,9 +344,9 @@ class AiDecisionPolicy(PaperRiskPolicy):
                 if self.portable_alpha_overlay_cap > 0.0
                 else cfg.max_rebalance_step_weight
             ),
-            target_weight_ewma_alpha=1.0,
-            max_rebalance_payback_days=0.0,
-            min_rebalance_gain_to_cost_ratio=0.0,
+            target_weight_ewma_alpha=1.0 if bypass_payback else cfg.target_weight_ewma_alpha,
+            max_rebalance_payback_days=0.0 if bypass_payback else cfg.max_rebalance_payback_days,
+            min_rebalance_gain_to_cost_ratio=0.0 if bypass_payback else cfg.min_rebalance_gain_to_cost_ratio,
         )
 
     def allocate(
