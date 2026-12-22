@@ -276,7 +276,9 @@ def _mark_portfolio(
                         quotes={
                             str(k): InstrumentQuote(**q)
                             for k, q in dict_or_empty(ys_t0.get("yield_stack_instrument_quotes")).items()
-                            if isinstance(q, dict) and set(q) == set(InstrumentQuote.__slots__)
+                            if isinstance(q, dict)
+                            and set(q) <= set(InstrumentQuote.__slots__)
+                            and {"instrument_id", "group", "apr_pct", "fixed", "chain", "days_to_maturity"} <= set(q)
                         },
                         held_lots=dict_or_empty(state.get("yield_stack_held_lots")),
                         now_ms=ts_ms,

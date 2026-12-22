@@ -287,8 +287,7 @@ def _price_rotation(
                 if cfg.min_rebalance_gain_to_cost_ratio > 0.0
                 else True
             )
-            min_7d_uplift_ok = 7.0 * uplift_d >= 2.0 * est_rebal_cost_usd
-            rebal_payback_ok = payback_ok and gain_ratio_ok and min_7d_uplift_ok
+            rebal_payback_ok = payback_ok and gain_ratio_ok
             # Break the brand-new-epoch / cold-start policy-floor deadlock: when an explicit
             # policy-floor alpha sleeve sits at ~0% actual weight (e.g. freshly upgraded RL ensemble
             # with obs_days <= 1 whose uncertainty LCB collapses to Tier-0 < Yield Stack APR), allow
