@@ -31,6 +31,13 @@ MS_PER_YEAR = 365.0 * MS_PER_DAY
 HOME_CHAINS = frozenset({"", "hyperevm", "hyperliquid", "hypercore"})
 _PT_DAYS_RE = re.compile(r",?\s*(\d+(?:\.\d+)?)d\)")
 _PT_LOOP_RE = re.compile(r"\s+Loop\s+(\d+(?:\.\d+)?)x")
+_ANY_LOOP_RE = re.compile(r"\bloop\s+(\d+(?:\.\d+)?)x", re.IGNORECASE)
+
+
+def instrument_leverage(instrument: object) -> float:
+    """Collateral held per $1 of equity, parsed from ``Loop 2x`` / ``Loop 2.5x`` in any instrument name."""
+    m = _ANY_LOOP_RE.search(str(instrument or ""))
+    return max(1.0, float(m.group(1))) if m else 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +261,7 @@ def loop_depeg_scenarios(
     """
     loops: dict[str, tuple[float, float]] = {}
     for issuer, frac in fractions.items():
-        leverage = split_pt_loop((lots.get(issuer) or {}).get("instrument") or "")[1]
+        leverage = instrument_leverage((lots.get(issuer) or {}).get("instrument"))
         if leverage > 1.0 and float(frac or 0.0) > 0.0:
             loops[str(issuer)] = (stack_usd * float(frac or 0.0), leverage)
     if not loops:
@@ -439,9 +446,36 @@ def resolve_held_mix(
     over_cap = sorted(p for p, f in drifted.items() if f * alloc_weight > protocol_cap(p) * tol + 1e-9)
     if over_cap:
         return _switch(f"forced_cap({','.join(over_cap)})")
+    def _exit_blocked_loops(breached: list[str], reason: str) -> YieldStackMix:
+        # Exit/replace only the breached issuer(s); leave healthy held lots untouched at zero cost.
+        new_fracs = dict(drifted)
+        new_lots = dict(lots)
+        exit_cost_frac = 0.0
+        for p in breached:
+            held_f = new_fracs.get(p, 0.0)
+            held_lot = new_lots.get(p)
+            exit_cost_frac += held_f * policy.leg_cost_bps(held_lot)
+            tgt_lot = target_lots.get(p)
+            if tgt_lot is not None and tgt_lot.get("instrument") != (held_lot or {}).get("instrument"):
+                rep_f = min(held_f, protocol_cap(p) / max(alloc_weight, 1e-9)) if alloc_weight > 0.0 else held_f
+                exit_cost_frac += rep_f * policy.leg_cost_bps(tgt_lot)
+                new_fracs[p] = rep_f
+                new_lots[p] = dict(tgt_lot)
+            else:
+                new_fracs.pop(p, None)
+                new_lots.pop(p, None)
+        new_held_apr = sum(f * float(new_lots[p]["mark_apr_pct"]) for p, f in new_fracs.items()) + max(
+            0.0, 1.0 - sum(new_fracs.values())
+        ) * tier0_apr_pct
+        exit_cost_usd = alloc_usd * exit_cost_frac / 1e4
+        return YieldStackMix(
+            new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
+            exit_cost_usd, exit_cost_frac > 1e-12, reason, new_lots, period_ret, matured,
+        )
+
     blocked_exit = _blocked_loop_unlevered_breach(lots, drifted, q_map, policy.blocked_loop_min_spread_over_unlevered_pct)
     if blocked_exit:
-        return _switch(f"forced_blocked_loop({','.join(blocked_exit)})")
+        return _exit_blocked_loops(blocked_exit, f"forced_blocked_loop({','.join(blocked_exit)})")
     uplift_daily_usd = (target_apr_pct - held_apr) / 100.0 * alloc_usd / 365.0
     if changes and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
         return _switch("switch_payback")
