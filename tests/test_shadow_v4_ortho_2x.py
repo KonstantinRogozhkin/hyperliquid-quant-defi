@@ -37,6 +37,7 @@ def test_primary_portfolio_rejects_allow_shadow_sleeves() -> None:
             "xs_cap": 0.45,
             "cta_cap": 0.02,
             "coin_cap": 0.035,
+            "coin_cap_headroom": 0.95,
             "net_delta_cap": 0.03,
             "freeze_loss": 0.003,
             "defensive_loss": 0.006,

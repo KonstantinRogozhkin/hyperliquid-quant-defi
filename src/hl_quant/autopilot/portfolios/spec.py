@@ -217,6 +217,8 @@ def check_safety_ceilings(policy: PaperRiskPolicy, where: str, *, primary: bool)
             raise PortfolioConfigError(f"{where}: {key} must be a finite number >= 0")
         if value > ceiling:
             raise PortfolioConfigError(f"{where}: {key}={value:g} is above its safety ceiling {ceiling:g}")
+    if not (0.5 < float(policy.coin_cap_headroom) <= 1.0):
+        raise PortfolioConfigError(f"{where}: coin_cap_headroom must be in (0.5, 1.0]")
     if policy.sleeve_dd_scale <= 0.0:
         raise PortfolioConfigError(f"{where}: sleeve_dd_scale must be above 0")
     if primary and policy.net_delta_cap <= 0.0:
@@ -361,13 +363,15 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "enable_dvol_vrp_filter",
             "dvol_vrp_threshold_pct",
             "dvol_vrp_negative_scale",
+            "enable_xs_payback_alignment",
         }
         unknown = set(params) - vts_params
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
-        if "enable_dvol_vrp_filter" in vts and not isinstance(vts["enable_dvol_vrp_filter"], bool):
-            raise PortfolioConfigError(f"{where}: allocator.params.enable_dvol_vrp_filter must be true or false")
+        for flag in ("enable_dvol_vrp_filter", "enable_xs_payback_alignment"):
+            if flag in vts and not isinstance(vts[flag], bool):
+                raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
         if "dvol_vrp_threshold_pct" in vts:
             raw_thr = vts["dvol_vrp_threshold_pct"]
             if isinstance(raw_thr, bool) or not isinstance(raw_thr, (int, float)) or not math.isfinite(raw_thr):

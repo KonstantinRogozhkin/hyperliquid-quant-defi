@@ -43,6 +43,7 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
     xs_cap=0.55,
     cta_cap=0.02,
     coin_cap=0.035,
+    coin_cap_headroom=0.95,
     freeze_loss=0.004,
     defensive_loss=0.008,
     defensive_drawdown=0.025,
@@ -77,6 +78,7 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
     reserve_floor=0.05,
     max_rebalance_payback_days=14.0,
     enable_regime_shift_guard=True,
+    enable_xs_payback_alignment=True,
     prior_weights=(
         ("cex_dex_paper", 0.10),
         ("micro_alpha_paper", 0.05),

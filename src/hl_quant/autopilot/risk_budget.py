@@ -82,6 +82,9 @@ SAFETY_CEILINGS = MappingProxyType(
 MAX_ACTIVE_SLEEVE_WEIGHT = 0.40
 
 
+# Leave a buffer below coin/net-delta caps (default 1%; live V5 opts into 5% via coin_cap_headroom=0.95).
+
+
 @dataclass(frozen=True)
 class PaperRiskPolicy:
     xs_cap: float = 0.15
@@ -105,10 +108,19 @@ class PaperRiskPolicy:
     cta_below_reserve_exit: bool = False
     # Optional bounded Portable Alpha overlay cap on top of yield-bearing collateral (0 disables).
     portable_alpha_overlay_cap: float = 0.0
+    # Fraction of coin_cap / net_delta_cap that a trim targets (0.99 default; 0.95 leaves 5% buffer).
+    coin_cap_headroom: float = 0.99
 
     def quarantined_sleeves(self) -> frozenset[str]:
         """Sleeves blocked by this risk policy (primary keeps full QUARANTINE)."""
         return QUARANTINE
+
+    def epoch_fields(self) -> dict[str, Any]:
+        """Policy fields that identify the fund's config epoch (unset opt-ins stay out)."""
+        out = dict(vars(self))
+        if abs(float(self.coin_cap_headroom) - 0.99) <= 1e-9:
+            out.pop("coin_cap_headroom", None)
+        return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         override = self.override_config_caps
@@ -380,8 +392,9 @@ class AllocationBudget:
                 net = abs(sum(delta.values()))
                 ratio = max(ratio, net / net_cap if net_cap > 0 else (float("inf") if net > 0 else 0.0))
             if ratio > 1.0:
+                headroom = max(0.5, min(1.0, float(self.policy.coin_cap_headroom)))
                 for key in self.exposures.keys() & w.keys():
-                    w[key] *= 0.99 / ratio
+                    w[key] *= headroom / ratio
         w[RESERVE] = max(0.0, 1.0 - sum(v for k, v in w.items() if k != RESERVE))
         if self.reserve_blocked:
             # A defensive sale must not become a new loan in an impaired reserve.
@@ -398,7 +411,8 @@ class AllocationBudget:
         worst = max(delta, key=lambda c: abs(delta[c]), default="")
         if abs(delta.get(worst, 0.0)) <= cap + 1e-10:
             return True
-        factor = 0.99 * cap / abs(delta[worst])
+        headroom = max(0.5, min(1.0, float(self.policy.coin_cap_headroom)))
+        factor = headroom * cap / abs(delta[worst])
         for key, legs in self.exposures.items():
             if key in w and legs.get(worst):
                 w[key] *= factor
@@ -419,7 +433,8 @@ class AllocationBudget:
         }
         total = abs(sum(adding.values()))
         # The sleeves on the side of the net delta hold at least all of it, so one cut is exact.
-        cut = min(1.0, (abs(net) - 0.99 * cap) / total) if total > 0 else 0.0
+        headroom = max(0.5, min(1.0, float(self.policy.coin_cap_headroom)))
+        cut = min(1.0, (abs(net) - headroom * cap) / total) if total > 0 else 0.0
         for key in adding:
             w[key] *= 1.0 - cut
         return False
