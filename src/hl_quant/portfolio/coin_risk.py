@@ -2,8 +2,9 @@
 
 The live returns of three XS baskets can look unrelated while their current books hold the same coins on
 the same side. So the fund also measures the books it holds: today's coin weights on past daily closes.
-The closes live in ``hl_benchmarks/coin_closes.json``. The fund's tick refreshes them once per UTC day; the
-minute risk watch and the virtual portfolios only read them.
+The closes live in ``hl_benchmarks/coin_closes.json``; the benchmark closes the tick already collects fill in
+for coins missing there. The fund's tick refreshes the file once per UTC day; the minute risk watch and the
+virtual portfolios only read it.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from hl_quant.common.num import as_float
 from hl_quant.hl_portfolio_netting import risk_underlying
 
 COIN_CLOSES = Path("hl_benchmarks") / "coin_closes.json"
+BENCHMARK_CLOSES = Path("hl_benchmarks") / "daily_closes.json"
 WINDOWS_DAYS = (30, 90)
 MIN_RETURNS = 30
 # A coin without a month of closes is treated as a volatile alt, never as a calm one.
@@ -45,8 +47,13 @@ class CoinRisk:
     def book_vol_pct(self, book: Mapping[str, float]) -> float:
         """Annual volatility (%) of a signed coin book, given as shares of NAV."""
         known = [coin for coin in book if coin in self.returns]
-        # Days before a listing count as flat here; the 30-day window is always complete, so it still binds.
-        path = sum((float(book[c]) * np.nan_to_num(self.returns[c]) for c in known), np.zeros(max(WINDOWS_DAYS)))
+        path = np.zeros(0)
+        if known:
+            days = np.column_stack([self.returns[coin] for coin in known])
+            # End on the last day every coin has: a day not fetched yet must not pass for a calm one.
+            # Gaps and the days before a listing do count as flat.
+            end = min(int(np.flatnonzero(np.isfinite(days[:, i]))[-1]) for i in range(len(known))) + 1
+            path = np.nan_to_num(days[:end]) @ np.array([float(book[coin]) for coin in known])
         # Unknown coins get no credit for hedging one another or the rest of the book.
         unknown = sum(abs(float(w)) for coin, w in book.items() if coin not in self.returns) * UNKNOWN_DAILY_VOL
         return 100.0 * math.sqrt(DAYS_PER_YEAR) * (_worst_rms(path) + unknown)
@@ -58,18 +65,28 @@ def cap_usage(delta: float, cap: float) -> float:
 
 
 def _worst_rms(series: np.ndarray) -> float:
-    out = 0.0
-    for days in WINDOWS_DAYS:
-        tail = series[-days:]
-        tail = tail[np.isfinite(tail)]
-        if tail.size >= MIN_RETURNS:
-            out = max(out, float(np.sqrt(np.mean(tail**2))))
+    """Volatility over the last 30 and 90 days that have a price, whichever is higher."""
+    seen = series[np.isfinite(series)]
+    return max((float(np.sqrt(np.mean(seen[-days:] ** 2))) for days in WINDOWS_DAYS if seen.size), default=0.0)
+
+
+def _last_day(rows: Any) -> str:
+    last = rows[-1] if isinstance(rows, list) and rows else None
+    return str(last.get("date") or "") if isinstance(last, dict) else ""
+
+
+def _stored_closes(root: Path) -> dict[str, Any]:
+    """Coin closes plus the benchmark ones; for a coin in both files the fresher history wins."""
+    out = dict(dict_or_empty(dict_or_empty(read_json_safe(root / BENCHMARK_CLOSES)).get("benchmarks")))
+    for symbol, rows in dict_or_empty(dict_or_empty(read_json_safe(root / COIN_CLOSES)).get("closes")).items():
+        if _last_day(rows) >= _last_day(out.get(symbol)):
+            out[symbol] = rows
     return out
 
 
 def load_coin_risk(root: Path, now_ms: int) -> CoinRisk:
     """Read the stored closes. A coin with a short, broken or stale history is left out (so it counts as unknown)."""
-    stored = dict_or_empty(dict_or_empty(read_json_safe(root / COIN_CLOSES)).get("closes"))
+    stored = _stored_closes(root)
     today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
     size = max(WINDOWS_DAYS)
     out: dict[str, np.ndarray] = {}
@@ -89,13 +106,18 @@ def load_coin_risk(root: Path, now_ms: int) -> CoinRisk:
 
 
 def held_symbols(root: Path, folders: Iterable[str]) -> list[str]:
-    """Symbols with an open position in the given child books."""
+    """Symbols with an open position in the given child books, hedges of the Micro-Alpha book included."""
     out: dict[str, None] = {}
     for folder in folders:
         child = dict_or_empty(read_json_safe(root / folder / "state.json"))
-        for key, pos in dict_or_empty(child.get("positions")).items():
-            if isinstance(pos, dict) and (as_float(pos.get("qty")) or as_float(pos.get("notional_usd"))):
-                out[str(pos.get("coin") or key)] = None
+        for book in ("positions", "settlement_positions"):
+            for key, pos in dict_or_empty(child.get(book)).items():
+                if not isinstance(pos, dict) or pos.get("status") == "resting_alo":
+                    continue
+                if any(as_float(pos.get(size)) for size in ("qty", "notional_usd", "signed_notional_usd")):
+                    out[str(pos.get("coin") or key)] = None
+                    if pos.get("beta_hedged") and pos.get("hedge_coin"):
+                        out[str(pos["hedge_coin"])] = None
     return list(out)
 
 
@@ -111,15 +133,24 @@ def refresh_coin_closes(
     ``fetch(symbols, days)`` returns completed daily ``{date, close}`` bars per symbol.
     """
     path = root / COIN_CLOSES
-    stored = dict_or_empty(dict_or_empty(read_json_safe(path)).get("closes"))
+    doc = dict_or_empty(read_json_safe(path))
+    own = dict_or_empty(doc.get("closes"))
+    tried = {str(s): as_float(ms) for s, ms in dict_or_empty(doc.get("tried_ms")).items()}
     today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
-    last = {s: str(rows[-1].get("date")) for s, rows in stored.items() if isinstance(rows, list) and rows}
-    stale = [s for s in dict.fromkeys(symbols) if last.get(s, "") < str(today - timedelta(days=1))]
+    stored = _stored_closes(root)
+    stale = [s for s in dict.fromkeys(symbols) if _last_day(stored.get(s)) < str(today - timedelta(days=1))]
     if not stale:
         return
-    fresh = fetch(tuple(stale[:MAX_FETCH_PER_TICK]), max(WINDOWS_DAYS) + 1)
-    if not fresh:
-        return
+    # Longest-waiting first, so coins that keep failing cannot hold every slot.
+    batch = sorted(stale, key=lambda s: tried.get(s, 0.0))[:MAX_FETCH_PER_TICK]
+    fresh = fetch(tuple(batch), max(WINDOWS_DAYS) + 1)
     oldest = str(today - timedelta(days=MAX_AGE_DAYS))
-    kept: dict[str, Any] = {s: rows for s, rows in stored.items() if last.get(s, "") >= oldest}
-    write_json_atomic(path, {"updated_ms": now_ms, "closes": {**kept, **fresh}})
+    kept = {s: rows for s, rows in own.items() if _last_day(rows) >= oldest}
+    write_json_atomic(
+        path,
+        {
+            "updated_ms": now_ms,
+            "closes": {**kept, **fresh},
+            "tried_ms": {s: now_ms if s in batch else tried.get(s, 0.0) for s in stale},
+        },
+    )

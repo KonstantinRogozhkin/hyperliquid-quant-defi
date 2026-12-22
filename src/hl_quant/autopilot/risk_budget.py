@@ -84,7 +84,7 @@ SAFETY_CEILINGS = MappingProxyType(
 MAX_ACTIVE_SLEEVE_WEIGHT = 0.40
 
 
-# Leave a buffer below coin/net-delta caps (default 1%; live V5 opts into 5% via coin_cap_headroom=0.95).
+# Leave a buffer below coin/net-delta/XS caps (default 1%; live V5 opts into 5% via coin_cap_headroom=0.95).
 
 
 @dataclass(frozen=True)
@@ -110,7 +110,7 @@ class PaperRiskPolicy:
     cta_below_reserve_exit: bool = False
     # Optional bounded Portable Alpha overlay cap on top of yield-bearing collateral (0 disables).
     portable_alpha_overlay_cap: float = 0.0
-    # Fraction of coin_cap / net_delta_cap that a trim targets (0.99 default; 0.95 leaves 5% buffer).
+    # Fraction of coin_cap / net_delta_cap / xs_cap that a trim targets (0.99 default; 0.95 leaves 5% buffer).
     coin_cap_headroom: float = 0.99
     # Limit on one coin's net delta times its daily volatility (NAV share). It tightens ``coin_cap`` for
     # volatile coins, never loosens it. 0 disables it.
@@ -398,7 +398,7 @@ class AllocationBudget:
         if total_xs > self.policy.xs_cap:
             for key in XS:
                 if key in w:
-                    w[key] *= 0.99 * self.policy.xs_cap / total_xs
+                    w[key] *= self.policy.coin_cap_headroom * self.policy.xs_cap / total_xs
 
         # Scale whole baskets. Never trade one leg of a hedge to meet a portfolio cap.
         # Rechecking after each cut also catches an offset removed on another coin or a cut that

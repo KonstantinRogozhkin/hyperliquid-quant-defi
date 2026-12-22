@@ -388,7 +388,8 @@ def _load_tick_market(
                 funded = dict_or_empty(state.get("sleeve_allocations_usd"))
                 # The promoted pool holds dozens of coins; read them only once the fund owns a share of it.
                 books = [k for k in XS if k != "promoted_alpha_pool_paper" or as_float(funded.get(k)) > 0.0]
-                symbols = held_symbols(data_root, [f"hl_{name}" for name in books])
+                # The coin limit covers every sleeve with a net coin delta, Micro-Alpha included.
+                symbols = held_symbols(data_root, [f"hl_{name}" for name in (*books, "micro_alpha_paper")])
                 refresh_coin_closes(
                     data_root,
                     symbols,

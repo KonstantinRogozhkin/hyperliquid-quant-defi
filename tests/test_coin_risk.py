@@ -11,7 +11,9 @@ import numpy as np
 import pytest
 
 from hl_quant.portfolio.coin_risk import (
+    BENCHMARK_CLOSES,
     COIN_CLOSES,
+    MAX_FETCH_PER_TICK,
     UNKNOWN_DAILY_VOL,
     CoinRisk,
     held_symbols,
@@ -220,10 +222,73 @@ def test_closes_are_fetched_once_a_day_and_survive_a_failed_fetch(tmp_path: Path
         refresh(midnight + 86_400_000 - 1)
         assert asked == []  # same UTC day
         down["on"] = True
-        stored = read_json_safe(tmp_path / COIN_CLOSES)
+        stored = read_json_safe(tmp_path / COIN_CLOSES)["closes"]
         refresh(midnight + 86_400_000 + 60_000)
-        assert set(asked) == {"ZEC", "ETH"} and read_json_safe(tmp_path / COIN_CLOSES) == stored
+        assert set(asked) == {"ZEC", "ETH"} and read_json_safe(tmp_path / COIN_CLOSES)["closes"] == stored
         assert load_coin_risk(tmp_path, midnight + 86_400_000 + 60_000).daily_vol("ZEC") < 0.02
+
+
+def test_a_day_not_fetched_yet_does_not_hide_a_volatile_month(tmp_path: Path) -> None:
+    """Between midnight and the first tick, or after failed fetches, the 30-day window must still bind."""
+    waking = _wave(0.02, 60) + _wave(0.12, 30)
+    for ago in (1, 2, 7):
+        _store(tmp_path, ZEC=_rows(waking, last_day_ago=ago), BTC=_rows(_wave(0.0001), last_day_ago=1))
+        risk = load_coin_risk(tmp_path, NOW)
+        assert risk.daily_vol("ZEC") == pytest.approx(0.12), ago
+        # A coin that is up to date does not turn the missing days of the other into calm ones.
+        assert risk.book_vol_pct({"ZEC": 0.1, "BTC": 1e-9}) == pytest.approx(0.1 * 0.12 * 100 * 365**0.5, rel=1e-6), ago
+
+
+def test_benchmark_closes_fill_in_for_coins_missing_in_the_own_file(tmp_path: Path) -> None:
+    write_json_atomic(
+        tmp_path / BENCHMARK_CLOSES,
+        {"benchmarks": {"BTC": _rows(_wave(0.03)), "ETH": _rows(_wave(0.09), last_day_ago=5), "SOL": _rows(_wave(0.05))}},
+    )
+    _store(tmp_path, ETH=_rows(_wave(0.04)), SOL=_rows(_wave(0.09), last_day_ago=5))
+    risk = load_coin_risk(tmp_path, NOW)
+    assert [risk.daily_vol(c) for c in ("BTC", "ETH", "SOL")] == pytest.approx([0.03, 0.04, 0.05])
+    asked: list[str] = []
+    refresh_coin_closes(tmp_path, ["BTC", "ETH", "SOL", "NEAR"], lambda coins, _: asked.extend(coins) or {}, now_ms=NOW)
+    assert asked == ["NEAR"]
+
+
+def test_failing_coins_do_not_starve_the_rest_and_a_broken_file_does_not_stop_the_tick(tmp_path: Path) -> None:
+    dead = [f"DEAD{i}" for i in range(MAX_FETCH_PER_TICK)]
+    calls: list[tuple[str, ...]] = []
+
+    def fetch(coins: tuple[str, ...], _days: int) -> dict:
+        calls.append(coins)
+        return {c: _rows(_wave(0.05)) for c in coins if not c.startswith("DEAD")}
+
+    write_json_atomic(tmp_path / COIN_CLOSES, {"closes": {"BAD": ["not a bar"], "WORSE": 7}, "tried_ms": "nope"})
+    refresh_coin_closes(tmp_path, [*dead, "ZEC", "BAD"], fetch, now_ms=NOW)
+    refresh_coin_closes(tmp_path, [*dead, "ZEC", "BAD"], fetch, now_ms=NOW + 3_600_000)
+    assert calls[0] == tuple(dead) and calls[1][:2] == ("ZEC", "BAD")
+    assert load_coin_risk(tmp_path, NOW).daily_vol("ZEC") == pytest.approx(0.05)
+
+
+def test_open_coins_of_micro_alpha_are_priced_too(tmp_path: Path) -> None:
+    write_json_atomic(
+        tmp_path / "hl_micro_alpha_paper" / "state.json",
+        {
+            "positions": {
+                "a": {"coin": "DOGE", "notional_usd": 500, "beta_hedged": True, "hedge_coin": "BTC"},
+                "b": {"coin": "LTC", "notional_usd": 500, "status": "resting_alo"},
+            },
+            "settlement_positions": {"SUI": {"notional_usd": 300}},
+        },
+    )
+    write_json_atomic(tmp_path / f"hl_{VR}" / "state.json", {"positions": {"ZEC": {"signed_notional_usd": -900}}})
+    assert held_symbols(tmp_path, [f"hl_{VR}", "hl_micro_alpha_paper"]) == ["ZEC", "DOGE", "BTC", "SUI"]
+
+
+def test_xs_trim_leaves_the_same_headroom_as_the_coin_trim() -> None:
+    policy = PaperRiskPolicy(xs_cap=0.20, coin_cap_headroom=0.95)
+    held = {VR: 0.12, CLV: 0.10, RESERVE: 0.78}
+    limited = AllocationBudget(policy, {}, "normal", 1).limit(held, held)
+    assert limited[VR] + limited[CLV] == pytest.approx(0.19)
+    default = AllocationBudget(replace(policy, coin_cap_headroom=0.99), {}, "normal", 1).limit(held, held)
+    assert default[VR] + default[CLV] == pytest.approx(0.198)
 
 
 def test_live_fund_must_keep_the_coin_risk_limit_and_stay_under_its_ceiling() -> None:
