@@ -22,6 +22,8 @@ def test_pendle_pt_loop_2x_generates_lifted_fixed_lot() -> None:
         morpho_feusd_apy_pct=4.80,
         hyperlend_usdc_utilization_pct=89.75,
         hlp_apr_pct=3.67,
+        verified_borrow_apr_pct=4.80 / 0.8975,
+        verified_borrow_available_usd=500_000.0,
     )
     assert kwargs is not None
     assert kwargs["allocatable"] is True
@@ -51,6 +53,8 @@ def test_pendle_pt_loop_allows_live_6_58_borrow_with_positive_spread() -> None:
         morpho_feusd_apy_pct=5.91,
         hyperlend_usdc_utilization_pct=89.75,  # 5.91 / 0.8975 = 6.58% <= 9.5% and spread +6.29% >= 2.0%
         hlp_apr_pct=3.67,
+        verified_borrow_apr_pct=5.91 / 0.8975,
+        verified_borrow_available_usd=500_000.0,
     )
     assert kwargs is not None
     assert kwargs["allocatable"] is True
@@ -71,6 +75,8 @@ def test_pendle_pt_loop_blocks_when_borrow_exceeds_9_5_or_spread_too_thin() -> N
         morpho_feusd_apy_pct=8.5,
         hyperlend_usdc_utilization_pct=85.0,  # 8.5 / 0.85 = 10.0% > 9.5%
         hlp_apr_pct=3.67,
+        verified_borrow_apr_pct=10.0,
+        verified_borrow_available_usd=500_000.0,
     )
     assert high_borrow is not None
     assert high_borrow["allocatable"] is False
@@ -88,6 +94,8 @@ def test_pendle_pt_loop_blocks_when_borrow_exceeds_9_5_or_spread_too_thin() -> N
         morpho_feusd_apy_pct=5.9,
         hyperlend_usdc_utilization_pct=89.0,  # borrow ~6.63%, spread ~0.97% < 2.0%
         hlp_apr_pct=3.67,
+        verified_borrow_apr_pct=5.9 / 0.89,
+        verified_borrow_available_usd=500_000.0,
     )
     assert thin_spread is not None
     assert thin_spread["allocatable"] is False
@@ -165,5 +173,6 @@ def test_compute_yield_stack_strategies_includes_pt_loop_row() -> None:
     assert "Pendle PT-sUSDx (Ethereum, 96d)" in names
     assert "Pendle PT-sUSDx Loop 2.5x (Ethereum, 96d)" in names
     loop_row = next(r for r in rows if "Loop 2.5x" in r.name)
-    assert loop_row.allocatable is True
-    assert loop_row.net_deposit_apr_pct > 18.0
+    # No verified PT-specific borrow market/liquidity is wired yet -> must stay blocked.
+    assert loop_row.allocatable is False
+    assert loop_row.rate_type == "Blocked (Unverified PT Borrow)"

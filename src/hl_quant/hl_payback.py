@@ -78,7 +78,6 @@ _HYPEREVM_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
 
 _CROSS_CHAIN_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
     ("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),
-    ("eth_fluid_lite_usdc_apy_pct", "eth_fluid_lite_usdc_tvl_usd"),
 )
 
 

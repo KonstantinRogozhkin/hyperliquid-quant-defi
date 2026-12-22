@@ -40,6 +40,8 @@ def test_pendle_pt_loop_25x_and_limusd_loop_2x() -> None:
         hyperlend_usdc_utilization_pct=80.0,
         hlp_apr_pct=3.7,
         eth_fluid_lite_usdc_apy_pct=4.5,
+        verified_borrow_apr_pct=4.5 / 0.85,
+        verified_borrow_available_usd=500_000.0,
     )
     assert pt_row is not None and pt_row["allocatable"] is True and pt_row["perp_leverage"] == 2.5
     assert pt_row["net_deposit_apr_pct"] > 22.0

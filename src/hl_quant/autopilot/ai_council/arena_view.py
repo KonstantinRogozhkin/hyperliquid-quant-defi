@@ -89,7 +89,7 @@ def _resolve_model_label(
     return kind
 
 
-def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
+def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | None = None) -> dict[str, Any]:
     path = Path(data_root) / "hl_ai_council" / "decisions" / portfolio_id / "audit.jsonl"
     if not path.is_file():
         return {
@@ -121,6 +121,10 @@ def _read_audit_stats(data_root: Path, portfolio_id: str) -> dict[str, Any]:
             continue
         if not isinstance(doc, dict):
             continue
+        if min_ts_ms is not None:
+            doc_ts = int(opt_finite_float(doc.get("generated_at_ms")) or 0)
+            if doc_ts < min_ts_ms:
+                continue
         parsed_docs.append(doc)
         decisions += 1
         if str(doc.get("action") or "") == "HOLD":
@@ -316,6 +320,8 @@ def build_ai_arena_payload(
         return None
     summary_doc = read_json_safe(cohort_summary_path(data_root, AI_ARENA_COHORT))
     summary_doc = summary_doc if isinstance(summary_doc, dict) else {}
+    reset_ms_raw = opt_finite_float(summary_doc.get("cohort_reset_ms"))
+    cohort_reset_ms = int(reset_ms_raw) if reset_ms_raw is not None and reset_ms_raw > 0 else None
     raw_profiles = dict_or_empty(summary_doc.get("profiles"))
     paired = dict_or_empty(summary_doc.get("paired"))
     by_row_id = {str(p.get("id") or ""): p for p in portfolios if isinstance(p, dict)}
@@ -353,7 +359,7 @@ def build_ai_arena_payload(
         pair_key = f"{arm}-{BASELINE_ARM}"
         pair_test = dict_or_empty(paired.get(pair_key))
         ci = pair_test.get("simultaneous_ci95_usd")
-        audit = _read_audit_stats(data_root, spec.id)
+        audit = _read_audit_stats(data_root, spec.id, min_ts_ms=cohort_reset_ms)
         total_api_cost += float(audit.get("api_cost_usd") or 0.0)
         latest_decision = latest_by_id.get(spec.id)
         excess_usd = opt_finite_float(prof.get("excess_usd"))
@@ -411,6 +417,7 @@ def build_ai_arena_payload(
     leader_id, leader_score_usd, leader_window_days = _pick_leader(leader_candidates)
     return {
         "cohort": AI_ARENA_COHORT,
+        **({"cohort_reset_ms": cohort_reset_ms} if cohort_reset_ms is not None else {}),
         "status": str(summary_doc.get("status") or "collecting"),
         "days": int(opt_finite_float(paired.get("days")) or 0),
         "review_days": REVIEW_DAYS,

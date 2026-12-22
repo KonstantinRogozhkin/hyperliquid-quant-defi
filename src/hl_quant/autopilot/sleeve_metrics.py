@@ -886,10 +886,7 @@ def collect_desk_sleeve_metrics(
         cand_tvl = ys_inputs.get(tvl_key)
         if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
             tier0_candidates.append(min(25.0, cand_apy))
-    for apy_key, tvl_key in (
-        ("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),
-        ("eth_fluid_lite_usdc_apy_pct", "eth_fluid_lite_usdc_tvl_usd"),
-    ):
+    for apy_key, tvl_key in (("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),):
         cand_apy = as_float(ys_inputs.get(apy_key))
         cand_tvl = ys_inputs.get(tvl_key)
         if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):

@@ -16,6 +16,9 @@ allocator:
     max_sleeve_weight: 0.20
     incubation_weight: 0.01
     max_incubation_total: 0.05
+    max_rebalance_payback_days: 0.0
+    min_rebalance_gain_to_cost_ratio: 0.0
+    target_weight_ewma_alpha: 1.0
 selection:
   allowed:
     - cex_dex_paper

@@ -39,6 +39,8 @@ def _loop_row(*, fluid_supply_apy: float, implied: float = 13.27) -> dict:
         pt_sym="PT-sUSDx", pt_chain="Ethereum", pt_group="axis", pt_days=93.0, pt_liq=2_300_000.0,
         pt_implied=implied, pt_drag=0.4, hyperlend_usdc_apy_pct=5.0, morpho_feusd_apy_pct=5.0,
         hyperlend_usdc_utilization_pct=80.0, hlp_apr_pct=8.0, eth_fluid_lite_usdc_apy_pct=fluid_supply_apy,
+        verified_borrow_apr_pct=fluid_supply_apy / 0.85,
+        verified_borrow_available_usd=500_000.0,
     )
     assert row is not None
     return row
