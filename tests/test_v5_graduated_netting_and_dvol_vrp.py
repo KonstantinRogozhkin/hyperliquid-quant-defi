@@ -54,8 +54,8 @@ def test_v5_graduated_limits_and_overlay_governors() -> None:
     assert live_cfg.enable_portable_alpha_overlay is False
     assert live_cfg.max_portable_alpha_overlay_weight == 0.0
 
-    # The governors a non-zero cap would switch on.
-    cfg = replace(policy, portable_alpha_overlay_cap=0.25).configure(
+    # The governors a non-zero cap would switch on, at the volatility target the overlay was run with.
+    cfg = replace(policy, portable_alpha_overlay_cap=0.25, target_ann_vol_pct=9.5).configure(
         AutopilotConfig(max_portable_alpha_overlay_weight=0.15)
     )
     assert cfg.enable_portable_alpha_overlay is True

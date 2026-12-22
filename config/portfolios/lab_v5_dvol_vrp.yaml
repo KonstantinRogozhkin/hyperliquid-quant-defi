@@ -3,9 +3,9 @@ name: "V5 Lab · DVOL-VRP Regime Filter"
 runner: virtual
 enabled: true
 description: >
-  Shadow V5 challenger matching Autopilot · V5 Graduated limits and sleeves, adding the causal
+  Shadow V5 challenger with the limits and sleeves of v5_study_control, adding the causal
   D1_dvol_vrp_filter_lag1 regime overlay (halves active risk into Tier-0 when BTC DVOL - RV21 < 0)
-  to compare MaxDD and risk-adjusted return against the unfiltered V5 primary fund.
+  to compare MaxDD and risk-adjusted return against that unfiltered V5 control.
 risk_profile: neutral
 limits:
   xs_cap: 0.55

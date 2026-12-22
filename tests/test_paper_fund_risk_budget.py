@@ -70,7 +70,7 @@ def test_budget_protects_paired_hedges_and_limits_net_coin(tmp_path):
                 "positions": {"BTC": {"signed_notional_usd": sign * 20000}},
             },
         )
-    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, {"weights": {"ETH": 0.4}}, "normal", 0.99)
+    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, {"weights": {"ETH": 0.4}}, "normal", 0.99, now_ms=T0)
     w = {XS[0]: 0.17, XS[1]: 0.03, "crisis_cta": 0.10, "cex_dex_paper": 0.30, "stat_arb_paper": 0.20, RESERVE: 0.20}
     result = budget.limit(w, w)
     assert result["cex_dex_paper"] == 0.30
@@ -425,7 +425,7 @@ def test_risk_combines_builders_but_execution_preserves_contracts(tmp_path):
     )
     cta = {"weights": {"xyz:NVDA": 0.245}}
     held = {"crisis_cta": 0.04, "hip3_paper": 0.1, RESERVE: 0.86}
-    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, cta, "normal", 1)
+    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, cta, "normal", 1, now_ms=T0)
     assert coin_weights(held, budget.exposures) == pytest.approx({"NVDA": 0.0101})
     assert budget.needs_reduction(held)
     assert coin_weights(budget.limit(held, held), budget.exposures)["NVDA"] <= 0.01

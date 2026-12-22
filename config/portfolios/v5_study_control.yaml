@@ -3,7 +3,7 @@ name: "V5 Study · Control"
 runner: virtual
 enabled: true
 description: >
-  V5 study control. Same limits and allocator as the live fund, on its own $250k ledger.
+  V5 study control. The limits and allocator the live fund had until 2026-12-22, on its own $250k ledger.
 risk_profile: neutral
 limits:
   xs_cap: 0.55

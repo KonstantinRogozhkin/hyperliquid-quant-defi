@@ -397,6 +397,12 @@ def _record_netting(
             budget_state["max_coin_pct"] = round(100 * max(map(abs, net_coins.values()), default=0.0), 6)
             budget_state["forced_reduction"] = limits.budget_breach
             budget_state["coin_limit_pct"] = 100 * ctx.risk_policy.coin_cap
+            if ctx.risk_policy.coin_risk_cap > 0.0:
+                risks = {c: abs(d) * limits.budget.coin_risk.daily_vol(c) for c, d in net_coins.items() if d}
+                worst = max(risks, key=risks.__getitem__, default="")
+                budget_state["max_coin_risk"] = worst
+                budget_state["max_coin_risk_pct"] = round(100 * risks.get(worst, 0.0), 6)
+                budget_state["coin_risk_limit_pct"] = 100 * ctx.risk_policy.coin_risk_cap
             budget_state["xs_limit_pct"] = 100 * ctx.risk_policy.xs_cap
             budget_state["net_delta_pct"] = round(100 * sum(net_coins.values()), 6)
             budget_state["net_delta_limit_pct"] = 100 * ctx.risk_policy.net_delta_cap

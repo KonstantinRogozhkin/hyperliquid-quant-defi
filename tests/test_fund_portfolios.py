@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -91,16 +91,18 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     assert primary.policy is not None
     for f in dc_fields(PaperRiskPolicy):
         assert getattr(astra.policy, f.name) == getattr(v3_base, f.name), f.name
-    # lab_v5_dvol_vrp matches every limit of primary Autopilot · V5 Graduated.
+    # The V5 challengers keep the limits the live fund had before it measured its XS books by coin (Dec 22).
+    v5_base = specs["v5_study_control"].policy
+    assert v5_base is not None
     lab_v5 = specs["lab_v5_dvol_vrp"]
     assert lab_v5.enabled and not lab_v5.is_primary and lab_v5.policy is not None
     for f in dc_fields(PaperRiskPolicy):
-        assert getattr(lab_v5.policy, f.name) == getattr(primary.policy, f.name), f.name
+        assert getattr(lab_v5.policy, f.name) == getattr(v5_base, f.name), f.name
     for spec in specs.values():
         if spec.id in V5_ARMS:
             assert spec.enabled and not spec.is_primary and spec.policy is not None
             for f in dc_fields(PaperRiskPolicy):
-                expected = 0.18 if (spec.id, f.name) == ("v5_study_half_xs", "xs_cap") else getattr(primary.policy, f.name)
+                expected = 0.18 if (spec.id, f.name) == ("v5_study_half_xs", "xs_cap") else getattr(v5_base, f.name)
                 assert getattr(spec.policy, f.name) == expected, (spec.id, f.name)
             continue
         if spec.id in FUNDING_ARMS:
@@ -568,7 +570,7 @@ def test_primary_v5_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -
     cfg = replace(policy, portable_alpha_overlay_cap=0.25).configure(AutopilotConfig())
     assert "promoted_alpha_pool_paper" not in dict(cfg.fixed_sleeve_caps)
     assert cfg.max_portable_alpha_overlay_weight == pytest.approx(0.25)
-    assert cfg.portable_alpha_target_port_vol_pct >= 9.5
+    assert cfg.portable_alpha_target_port_vol_pct >= policy.target_ann_vol_pct
     assert cfg.portable_alpha_max_single_sleeve_weight >= 0.12
     assert cfg.portable_alpha_zero_netting_margin_cap >= 0.55
 
@@ -666,13 +668,17 @@ def test_funding_study_isolated_and_public(tmp_path: Path) -> None:
     assert public_study(root) == {"days": 1, "current": {}, "min_days": 30}
 
 
-def test_v5_study_arms_differ_from_the_live_fund_only_in_xs(tmp_path: Path) -> None:
+def test_v5_study_arms_differ_from_their_control_only_in_xs(tmp_path: Path) -> None:
     from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
 
-    live = primary_policy(REPO_CONFIG)
-    assert isinstance(live, VolTargetSharpePolicy)
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG) if s.id in V5_ARMS}
     assert set(specs) == set(V5_ARMS)
+    live = specs["v5_study_control"].policy
+    assert isinstance(live, VolTargetSharpePolicy)
+    # The study compares sizes of XS under one rule. The live fund has since tightened that rule.
+    fund = primary_policy(REPO_CONFIG)
+    changed = {f.name for f in fields(live) if getattr(live, f.name) != getattr(fund, f.name)}
+    assert changed == {"name", "xs_cap", "coin_risk_cap", "target_ann_vol_pct", "limit_holdings_vol"}
     xs = {"xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper"}
 
     def _without(sleeves: set[str], **changes):
@@ -683,7 +689,6 @@ def test_v5_study_arms_differ_from_the_live_fund_only_in_xs(tmp_path: Path) -> N
             **changes,
         )
 
-    assert specs["v5_study_control"].policy == replace(live, name="v5_study_control")
     assert specs["v5_study_half_xs"].policy == replace(live, name="v5_study_half_xs", xs_cap=0.18)
     assert specs["v5_study_no_shock"].policy == _without({"xs_funding_shock_paper"}, name="v5_study_no_shock")
     assert specs["v5_study_no_xs"].policy == _without(xs, name="v5_study_no_xs", active_budget=0.20)

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FundWikiWorkspace } from "../components/FundWikiWorkspace";
 import { BLUEPRINT_EDGES, BLUEPRINT_NODES } from "../fundGuideData";
 import policy from "../fundPolicy.json";
-import { fundTickHours, liveScenario, policyStartWeights, TIER0, weightsUnder } from "../fundWikiModel";
+import { fundTickHours, liveScenario, policyStartWeights, share, TIER0, weightsUnder, xsWeight } from "../fundWikiModel";
 import { LangProvider } from "../i18n";
 import { pathToRoute, routeToPath } from "../routes";
 import type { OverviewPayload } from "../types";
@@ -84,7 +84,7 @@ describe("FundWikiWorkspace", () => {
     expect(row).toHaveTextContent("5.7%");
     expect(row).toHaveTextContent("5.5%");
     expect(within(table).queryByText(/stat arb/i)).not.toBeInTheDocument();
-    expect(screen.getByText("18.8% of 55% allowed")).toBeInTheDocument();
+    expect(screen.getByText(`18.8% of ${share(policy.limits.xs_cap)} allowed`)).toBeInTheDocument();
     expect(screen.getByText("every hour")).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
@@ -143,9 +143,10 @@ describe("FundWikiWorkspace", () => {
 describe("fund wiki model", () => {
   it("keeps every share: start weights and the defensive cut both add up to 100%", () => {
     const start = policyStartWeights();
+    expect(xsWeight(start)).toBeLessThanOrEqual(policy.limits.xs_cap + 1e-9);
     const sum = (w: Record<string, number>) => Object.values(w).reduce((a, b) => a + b, 0);
     expect(sum(start)).toBeCloseTo(1, 9);
-    expect(start[TIER0]).toBeCloseTo(policy.reserve_floor, 9);
+    expect(start[TIER0]).toBeGreaterThanOrEqual(policy.reserve_floor - 1e-9);
     expect(sum(weightsUnder("defensive", start))).toBeCloseTo(1, 9);
     expect(weightsUnder("circuit_breaker", start)).toEqual(start);
   });

@@ -74,7 +74,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "44317346dff5",
+    "config_hash": "30c7c974fc1e",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -403,6 +403,12 @@
        "xs_funding_vr_paper": "inactive"
       },
       "est_port_vol_pct": 0.0,
+      "holdings_vol": {
+       "scale": 1.0,
+       "unpriced_coins": [],
+       "xs_book_vol_pct": 0.0,
+       "xs_book_vol_unscaled_pct": 0.0
+      },
       "incubating": [
        "cex_dex_paper"
       ],
@@ -444,18 +450,21 @@
      "look_through_hlp_weight_pct": 0.0,
      "loss_budget": {
       "coin_limit_pct": 3.5000000000000004,
+      "coin_risk_limit_pct": 0.15,
       "cta_limit_pct": 2.0,
       "daily_pnl_usd": 0.0,
       "day_utc": 19675,
       "drawdown_pct": 0.0,
       "forced_reduction": false,
       "max_coin_pct": 0.0,
+      "max_coin_risk": "",
+      "max_coin_risk_pct": 0.0,
       "mode": "normal",
       "net_delta_limit_pct": 3.0,
       "net_delta_pct": 0.0,
       "opening_net_usd": 250000.0,
       "peak_net_usd": 250000.0,
-      "xs_limit_pct": 55.00000000000001
+      "xs_limit_pct": 20.0
      },
      "matched_internal_volume_usd": 0.0,
      "max_weight_drift_pct": 0.0,
@@ -967,7 +976,7 @@
      0.0,
      false,
      "dev",
-     "44317346dff5"
+     "30c7c974fc1e"
     ]
    ]
   },
@@ -1742,7 +1751,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "44317346dff5",
+   "config_hash": "30c7c974fc1e",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -2071,6 +2080,12 @@
       "xs_funding_vr_paper": "inactive"
      },
      "est_port_vol_pct": 0.0,
+     "holdings_vol": {
+      "scale": 1.0,
+      "unpriced_coins": [],
+      "xs_book_vol_pct": 0.0,
+      "xs_book_vol_unscaled_pct": 0.0
+     },
      "incubating": [
       "cex_dex_paper"
      ],
@@ -2112,18 +2127,21 @@
     "look_through_hlp_weight_pct": 0.0,
     "loss_budget": {
      "coin_limit_pct": 3.5000000000000004,
+     "coin_risk_limit_pct": 0.15,
      "cta_limit_pct": 2.0,
      "daily_pnl_usd": 0.0,
      "day_utc": 19675,
      "drawdown_pct": 0.0,
      "forced_reduction": false,
      "max_coin_pct": 0.0,
+     "max_coin_risk": "",
+     "max_coin_risk_pct": 0.0,
      "mode": "normal",
      "net_delta_limit_pct": 3.0,
      "net_delta_pct": 0.0,
      "opening_net_usd": 250000.0,
      "peak_net_usd": 250000.0,
-     "xs_limit_pct": 55.00000000000001
+     "xs_limit_pct": 20.0
     },
     "matched_internal_volume_usd": 0.0,
     "max_weight_drift_pct": 0.0,

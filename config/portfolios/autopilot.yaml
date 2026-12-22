@@ -10,17 +10,19 @@ name: "Autopilot · V5 Graduated"
 runner: primary
 description: >
   Live paper fund on graduation-gated Vol-Target Sharpe (V5 Graduated): 40% HyperEVM Yield Stack core,
-  5% Tier-0 reserve floor, 55% active Vol-Target Sharpe at 9.5% target vol focused on proven Curated
-  Core XS sleeves (XS Funding Shock, XS Funding VR, XS CLV Pressure) plus CEX x DEX and Micro-Alpha,
+  5% Tier-0 reserve floor, up to 55% active Vol-Target Sharpe at 4% target vol. XS sleeves (Funding Shock,
+  Funding VR, CLV Pressure) take at most 20% together, sized by the coins they hold now, plus CEX x DEX and Micro-Alpha,
   0% sub-Tier-0 Spot+Perp, graduation-gated Promoted Alpha Pool (0% in shadow, <=6% sandbox, <=15% core),
   no Portable Alpha Overlay (cap 0), and anti-churn 14d payback + non-protective regime_shift_guard.
   All limits stay within SAFETY_CEILINGS.
 # Every limit of the fund, spelled out. Owner-approved profile F ceilings.
 limits:
-  xs_cap: 0.55
+  xs_cap: 0.20
   cta_cap: 0.02
   coin_cap: 0.035
   coin_cap_headroom: 0.95
+  # One coin's weight times its daily volatility (the higher of 30 and 90 days). Tightens coin_cap for jumpy coins.
+  coin_risk_cap: 0.0015
   net_delta_cap: 0.03
   freeze_loss: 0.004
   defensive_loss: 0.008
@@ -39,7 +41,8 @@ allocator:
     reserve_floor: 0.05
     active_budget: 0.55
     max_sleeve_weight: 0.30
-    target_ann_vol_pct: 9.5
+    target_ann_vol_pct: 4.0
+    limit_holdings_vol: true
     vol_floor_pct: 8.0
     min_vol_scale: 0.25
     sharpe_blend: 0.50

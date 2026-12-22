@@ -41,6 +41,7 @@ _FILES = {
     "latest_summary.json",
     "latest_snapshot.json",
     "daily_closes.json",
+    "coin_closes.json",
     "pool_summary.json",
 }
 

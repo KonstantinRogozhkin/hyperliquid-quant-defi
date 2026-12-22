@@ -26,6 +26,7 @@ from hl_quant.autopilot.market_data import (
     fetch_mid_prices,
 )
 from hl_quant.autopilot.risk_budget import (
+    XS,
     PaperRiskPolicy,
     marked_xs_book,
 )
@@ -34,6 +35,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.portfolio.coin_risk import CoinRisk, held_symbols, load_coin_risk, refresh_coin_closes
 
 # Registry order also defines the stable order of floating-point sums in the rebalance plan.
 _ALPHA_SLEEVES = (
@@ -295,6 +297,7 @@ class TickMarket:
     live_funding_map: dict[str, float]
     btc_dvol: float | None
     xs_exposures: dict[str, dict[str, float]] | None
+    coin_risk: CoinRisk
     xs_marks: dict[str, Any] | None
 
 
@@ -381,6 +384,20 @@ def _load_tick_market(
                     {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
                 )
             closes_map = {c: [float(p["close"]) for p in pts[-75:]] for c, pts in dated_bars.items() if pts}
+            if risk_policy is not None and risk_policy.needs_coin_risk():
+                funded = dict_or_empty(state.get("sleeve_allocations_usd"))
+                # The promoted pool holds dozens of coins; read them only once the fund owns a share of it.
+                books = [k for k in XS if k != "promoted_alpha_pool_paper" or as_float(funded.get(k)) > 0.0]
+                # The coin limit covers every sleeve with a net coin delta, Micro-Alpha included.
+                symbols = held_symbols(data_root, [f"hl_{name}" for name in (*books, "micro_alpha_paper")])
+                refresh_coin_closes(
+                    data_root,
+                    symbols,
+                    lambda coins, days: fetch_hypercore_daily_closes_with_dates(
+                        http_client, coins, lookback_days=days, now_ms=ts_ms, info_url=info_url
+                    ),
+                    now_ms=ts_ms,
+                )
             builder_dexes = builder_venues(cta_coins)
             live_marks = fetch_mid_prices(http_client, info_url, builder_dexes)
             # Fetch live HyperCore + HIP-3 builder perp funding rates so CTA shorts/longs accrue exact signed funding
@@ -464,6 +481,9 @@ def _load_tick_market(
         live_funding_map=live_funding_map,
         btc_dvol=btc_dvol,
         xs_exposures=xs_exposures,
+        coin_risk=(
+            load_coin_risk(data_root, ts_ms) if risk_policy is not None and risk_policy.needs_coin_risk() else CoinRisk()
+        ),
         xs_marks=xs_marks,
     )
 
