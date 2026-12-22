@@ -1272,3 +1272,46 @@ def test_overlay_scale_counts_the_overlay_in_coin_net_delta_and_xs_limits():
     many = {"cex_dex_paper": {f"C{i}": 0.02 for i in range(10)}}
     net = AllocationBudget(policy, many, "normal", 1)
     assert net.overlay_scale({"cex_dex_paper": 0.10}, {"cex_dex_paper": 0.10}) == pytest.approx(0.495)
+
+
+def test_coin_cap_headroom_095_leaves_buffer_against_small_moves():
+    from dataclasses import replace
+
+    policy = replace(NEUTRAL, coin_cap=0.035, coin_cap_headroom=0.95)
+    exposures = {"xs_funding_shock_paper": {"ONDO": 0.40, "BTC": -0.40}}
+    budget = AllocationBudget(policy, exposures, "normal", 1.0)
+    proposed = {"xs_funding_shock_paper": 0.10, RESERVE: 0.90}
+    trimmed = budget.limit(proposed, {})
+    assert coin_weights(trimmed, exposures)["ONDO"] == pytest.approx(0.95 * 0.035)
+    # A subsequent +3% move on the coin still fits inside the cap without triggering another trim.
+    drifted_exposures = {"xs_funding_shock_paper": {"ONDO": 0.40 * 1.03, "BTC": -0.40}}
+    assert not AllocationBudget(policy, drifted_exposures, "normal", 1.0).needs_reduction(trimmed)
+    # Default 0.99 headroom stays omitted from epoch_fields so existing profiles keep their config hash.
+    assert "coin_cap_headroom" not in NEUTRAL.epoch_fields()
+    assert policy.epoch_fields()["coin_cap_headroom"] == 0.95
+
+
+def test_xs_payback_alignment_uses_full_returns_shrunk_mean():
+    from hl_quant.autopilot.expected_returns import compute_rebalance_expected_daily_carry_usd
+
+    cfg = AutopilotConfig(payback_mean_shrink_days=21.0, payback_xs_lookback_days=45)
+    sleeves = {
+        "xs_funding_shock_paper": {
+            # Short negative current epoch vs strong full track
+            "returns": [-0.002] * 5,
+            "returns_dt_hours": [24.0] * 5,
+            "full_returns": [0.005] * 20,
+            "full_returns_dt_hours": [24.0] * 20,
+            "reserve_apr_pct": 7.0,
+        },
+        RESERVE: {"apr_pct": 7.0},
+    }
+    daily, _diag = compute_rebalance_expected_daily_carry_usd(
+        {RESERVE: 1.0, "xs_funding_shock_paper": 0.0},
+        {RESERVE: 0.9, "xs_funding_shock_paper": 0.1},
+        sleeves,
+        gross_equity_usd=100_000.0,
+        cfg=cfg,
+        tier0_apr_pct=7.0,
+    )
+    assert daily > 0.0

@@ -190,3 +190,72 @@ def test_before_netting_cost_includes_yield_stack_flow_cost() -> None:
     )
     assert ys_cost == pytest.approx(15.0)
     assert quote.est_naive_cost_usd + quote.est_yield_stack_cost_usd >= quote.est_rebal_cost_usd
+
+
+def test_blocked_pt_loop_holds_above_unlevered_spread_and_exits_below() -> None:
+    from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, loop_depeg_scenarios, resolve_held_mix
+
+    # 1. Spread = +2.37% >= 1.0% -> hold blocked loop without churn
+    held_lot = {
+        "instrument": LEGACY_LOT["instrument"],
+        "fixed": True,
+        "chain": "Ethereum",
+        "maturity_ms": T0 + 90 * 86_400_000,
+        "entry_apr_pct": 19.8,
+        "mark_apr_pct": 14.99,
+        "pt_yield_pct": 12.62,
+        "borrow_apr_pct": 9.85,
+    }
+    blocked_q = _quotes(fluid_supply_apy=8.381, implied=13.02)
+    mix_hold = resolve_held_mix(
+        target_fractions={"axis": 1.0},
+        target_apr_pct=12.62,
+        protocol_aprs={"axis": 12.62},
+        tier0_apr_pct=7.0,
+        protocol_cap=lambda _p: 1.0,
+        alloc_weight=0.40,
+        alloc_usd=100_000.0,
+        held_fractions={"axis": 1.0},
+        policy=YieldStackSwitchPolicy(blocked_loop_min_spread_over_unlevered_pct=1.0),
+        quotes=blocked_q,
+        held_lots={"axis": dict(held_lot)},
+        now_ms=T0 + H_MS,
+        prev_ms=T0,
+        accrual_hours=1.0,
+    )
+    assert mix_hold.reason == "held"
+    assert mix_hold.switched is False
+
+    # 2. Borrow spikes -> net loop APR < unlevered (12.62%) + 1.0% = 13.62% -> forced exit
+    spike_q = _quotes(fluid_supply_apy=11.0, implied=13.02)
+    mix_exit = resolve_held_mix(
+        target_fractions={"axis": 0.0},
+        target_apr_pct=7.0,
+        protocol_aprs={"axis": 12.62},
+        tier0_apr_pct=7.0,
+        protocol_cap=lambda _p: 1.0,
+        alloc_weight=0.40,
+        alloc_usd=100_000.0,
+        held_fractions={"axis": 1.0},
+        policy=YieldStackSwitchPolicy(blocked_loop_min_spread_over_unlevered_pct=1.0),
+        quotes=spike_q,
+        held_lots={"axis": dict(held_lot)},
+        now_ms=T0 + H_MS,
+        prev_ms=T0,
+        accrual_hours=1.0,
+    )
+    assert mix_exit.reason == "forced_blocked_loop(axis)"
+    assert mix_exit.switched is True
+
+    # 3. Stress scenarios for held 2x loop
+    scs = loop_depeg_scenarios(
+        {"axis": 0.5, "liminal": 0.5},
+        {"axis": held_lot, "liminal": {"instrument": "Liminal Basis (LIMUSD, Unlevered)"}},
+        100_000.0,
+    )
+    assert [s["scenario"] for s in scs] == ["pt_loop_depeg_neg5", "pt_loop_depeg_neg10"]
+    assert scs[0]["loop_equity_usd"] == pytest.approx(50_000.0)
+    assert scs[0]["loop_collateral_usd"] == pytest.approx(100_000.0)
+    assert scs[0]["portfolio_pnl_usd"] == pytest.approx(-5_000.0)
+    assert scs[1]["portfolio_pnl_usd"] == pytest.approx(-10_000.0)
+    assert scs[0]["largest_issuer"] == "axis"

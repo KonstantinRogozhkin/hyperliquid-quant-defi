@@ -1082,3 +1082,29 @@ def test_l2_inv08_leg_signs_unified_checks_and_paper_only_alo_drift(tmp_path: Pa
     assert checks["ALO_ASYMMETRIC_LEG_DRIFT"]["metric_value"] is None
     assert "paper-only" in checks["ALO_ASYMMETRIC_LEG_DRIFT"]["summary"].lower()
     assert math.isfinite(invs["INV-04"]["metric_value"])
+
+
+def test_risk_stress_includes_pt_loop_depeg_scenarios(tmp_path: Path) -> None:
+    from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
+
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "gross_equity_usd": 250_000.0,
+            "net_equity_usd": 250_000.0,
+            "sleeve_allocations_usd": {"hyperevm_yield_stack": 100_000.0, "tier0_lending_reserve": 150_000.0},
+            "yield_stack_held_mix": {"axis": 0.5, "liminal": 0.5},
+            "yield_stack_held_lots": {
+                "axis": {"instrument": "Pendle PT-sUSDx Loop 2x (Ethereum)"},
+                "liminal": {"instrument": "Liminal Basis (LIMUSD, Unlevered)"},
+            },
+        },
+    )
+    payload = build_risk_stress_payload(tmp_path)
+    by_id = {s["scenario"]: s for s in payload["scenarios"]}
+    assert "pt_loop_depeg_neg5" in by_id and "pt_loop_depeg_neg10" in by_id
+    neg5 = by_id["pt_loop_depeg_neg5"]
+    assert neg5["loop_equity_usd"] == pytest.approx(50_000.0)
+    assert neg5["loop_collateral_usd"] == pytest.approx(100_000.0)
+    assert neg5["portfolio_pnl_usd"] == pytest.approx(-5_000.0)
+    assert neg5["largest_issuer"] == "axis"

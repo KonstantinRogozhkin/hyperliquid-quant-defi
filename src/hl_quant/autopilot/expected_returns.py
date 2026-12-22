@@ -592,7 +592,49 @@ def compute_rebalance_expected_daily_carry_usd(
     ``cfg.enable_uncertainty_adjusted_payback`` is enabled, only non-reserve sleeves being
     INCREASED (``dw_k > 0``) are evaluated at their conservative lower-confidence-bound APR;
     decreasing/risk-reducing flows and Tier-0/reserve parking are never penalized.
+    With ``cfg.payback_mean_shrink_days`` an XS sleeve's point APR is its winsorized mean excess
+    shrunk by ``days / (days + N)``, matching the allocator's view. When
+    ``cfg.payback_xs_lookback_days > 0``, the daily track is sliced from ``full_returns`` (falling
+    back to ``_select_payback_return_series``) so weights and payback evaluate the same history.
     """
+    shrink_days = float(cfg.payback_mean_shrink_days)
+    xs_lookback = int(cfg.payback_xs_lookback_days)
+
+    def _xs_daily_series(s_info: dict[str, Any]) -> tuple[list[float], list[float] | None]:
+        if xs_lookback > 0:
+            full = s_info.get("full_returns")
+            if isinstance(full, list) and len(full) >= 2:
+                f_rets = [float(r) for r in full if isinstance(r, (int, float)) and math.isfinite(float(r))]
+                raw_dts = s_info.get("full_returns_dt_hours")
+                f_dts = [float(d) for d in raw_dts] if isinstance(raw_dts, list) and len(raw_dts) == len(f_rets) else None
+                if len(f_rets) >= 3:
+                    return f_rets, f_dts
+        return _select_payback_return_series(s_info)
+
+    def _point_apr(k_name: str) -> float:
+        if shrink_days > 0.0 and k_name in _XSEC_ALPHA_SLEEVES:
+            s_info = sleeves.get(k_name) or {}
+            raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
+            res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
+            rets, dts = _xs_daily_series(s_info)
+            daily = np.asarray(_bucket_returns_by_day(rets, dts), dtype=float)
+            if xs_lookback > 0 and daily.size > xs_lookback:
+                daily = daily[-xs_lookback:]
+            if daily.size >= 2:
+                vol_floor_pct = _PORTABLE_ALPHA_VOL_FLOOR_PCT.get(k_name, 5.0)
+                floor_daily = vol_floor_pct / 100.0 / math.sqrt(365.0)
+                med = float(np.median(daily))
+                mad_sigma = 1.4826 * float(np.median(np.abs(daily - med)))
+                scale = max(mad_sigma, floor_daily)
+                clipped = np.clip(daily, med - _XS_ROBUST_WINSOR_K * scale, med + _XS_ROBUST_WINSOR_K * scale)
+                mean_apr = max(
+                    _XS_ROBUST_APR_FLOOR_PCT,
+                    min(_XS_ROBUST_APR_CAP_PCT, float(np.mean(clipped)) * 365.0 * 100.0),
+                )
+                days = float(daily.size)
+                return round(res_apr + days / (days + shrink_days) * (mean_apr - res_apr), 3)
+        return estimate_sleeve_expected_apr_pct(k_name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
+
     if gross_equity_usd <= 0.0:
         return 0.0, {
             "enabled": bool(cfg.enable_uncertainty_adjusted_payback),
@@ -612,7 +654,7 @@ def compute_rebalance_expected_daily_carry_usd(
         dw = as_float(planned_weights.get(k), 0.0) - as_float(actual_weights.get(k), 0.0)
         if abs(dw) <= 1e-12:
             continue
-        point_apr = estimate_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
+        point_apr = _point_apr(k)
         point_delta_daily += gross_equity_usd * dw * (point_apr / 100.0) / 365.0
         if cfg.enable_uncertainty_adjusted_payback and dw > 1e-9 and k not in _PAYBACK_EXEMPT_RESERVE_SLEEVES:
             eff_apr, diag = compute_uncertainty_adjusted_apr_pct(

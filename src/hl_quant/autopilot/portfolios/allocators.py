@@ -477,9 +477,18 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     enable_dvol_vrp_filter: bool = False
     dvol_vrp_threshold_pct: float = 0.0
     dvol_vrp_negative_scale: float = 0.50
+    # Opt-in: align the payback gate's XS view (shrunk winsorized mean over full_returns[-lookback_days:])
+    # with this allocator's own history and shrinkage so weights and payback never disagree.
+    enable_xs_payback_alignment: bool = False
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
+
+    def epoch_fields(self) -> dict[str, Any]:
+        out = super().epoch_fields()
+        if not self.enable_xs_payback_alignment:
+            out.pop("enable_xs_payback_alignment", None)
+        return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
@@ -519,6 +528,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             target_weight_ewma_alpha=0.5,
             max_rebalance_payback_days=float(self.max_rebalance_payback_days),
             min_rebalance_gain_to_cost_ratio=float(self.min_rebalance_gain_to_cost_ratio),
+            payback_mean_shrink_days=float(self.mean_shrink_days) if self.enable_xs_payback_alignment else 0.0,
+            payback_xs_lookback_days=int(self.lookback_days) if self.enable_xs_payback_alignment else 0,
             enable_regime_shift_guard=bool(self.enable_regime_shift_guard),
             portable_alpha_target_port_vol_pct=pa_vol_target,
             portable_alpha_max_single_sleeve_weight=pa_single_cap,

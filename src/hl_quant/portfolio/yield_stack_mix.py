@@ -125,6 +125,8 @@ class YieldStackSwitchPolicy:
     floating_cost_bps: float = 5.0
     cross_chain_cost_bps: float = 10.0
     pt_cost_bps: float = 10.0
+    # Exit a held blocked PT loop once its net APR falls below unlevered PT yield + this risk premium.
+    blocked_loop_min_spread_over_unlevered_pct: float = 1.0
 
     def leg_cost_bps(self, lot: Mapping[str, Any] | None) -> float:
         if not lot or not str(lot.get("instrument") or ""):
@@ -240,6 +242,67 @@ def _new_lot(group: str, quotes: Mapping[str, InstrumentQuote], fallback_apr: fl
         if pt_yield is not None and borrow is not None:
             lot |= {"pt_yield_pct": round(pt_yield, 4), "borrow_apr_pct": round(borrow, 4)}
     return lot
+
+
+def loop_depeg_scenarios(
+    fractions: Mapping[str, Any], lots: Mapping[str, Any], stack_usd: float
+) -> list[dict[str, Any]]:
+    """Loss of the Yield Stack's looped lots when the stable behind the collateral loses its peg.
+
+    A loop holds ``L`` dollars of collateral per dollar of its own money and owes the rest in another
+    stable, so a drop ``d`` of the collateral costs ``L * d`` of the lot, at most all of it.
+    """
+    loops: dict[str, tuple[float, float]] = {}
+    for issuer, frac in fractions.items():
+        leverage = split_pt_loop((lots.get(issuer) or {}).get("instrument") or "")[1]
+        if leverage > 1.0 and float(frac or 0.0) > 0.0:
+            loops[str(issuer)] = (stack_usd * float(frac or 0.0), leverage)
+    if not loops:
+        return []
+    out = []
+    for drop in (0.05, 0.10):
+        losses = {issuer: usd * min(1.0, leverage * drop) for issuer, (usd, leverage) in loops.items()}
+        worst = max(losses, key=lambda issuer: losses[issuer])
+        out.append(
+            {
+                "scenario": f"pt_loop_depeg_neg{round(drop * 100)}",
+                "label": f"PT Loop Collateral Depeg (-{round(drop * 100)}%)",
+                "portfolio_pnl_usd": round(-sum(losses.values()), 2),
+                "loop_equity_usd": round(sum(usd for usd, _ in loops.values()), 2),
+                "loop_collateral_usd": round(sum(usd * leverage for usd, leverage in loops.values()), 2),
+                "largest_issuer": worst,
+                "largest_issuer_pnl_usd": round(-losses[worst], 2),
+                "notes": "All looped PT / LIMUSD lots lose the peg together while the borrowed stable holds; "
+                "largest_issuer_pnl_usd is the same drop for one issuer only",
+            }
+        )
+    return out
+
+
+def _blocked_loop_unlevered_breach(
+    lots: Mapping[str, Mapping[str, Any]],
+    drifted: Mapping[str, float],
+    quotes: Mapping[str, InstrumentQuote],
+    min_spread_pct: float,
+) -> list[str]:
+    """Issuers holding a blocked PT loop whose net APR no longer clears unlevered PT + risk premium."""
+    breached: list[str] = []
+    req_spread = max(0.0, float(min_spread_pct))
+    for p in sorted(drifted):
+        lot = lots.get(p) or {}
+        inst = str(lot.get("instrument") or "")
+        base, lev = split_pt_loop(inst)
+        if lev <= 1.0:
+            continue
+        loop_quotes = [q for k, q in quotes.items() if q.borrow_apr_pct is not None and split_pt_loop(k)[0] == base]
+        if not loop_quotes or any(q.tradable for q in loop_quotes):
+            continue
+        unlevered_apr = quotes[base].apr_pct if base in quotes else lot.get("pt_yield_pct")
+        if unlevered_apr is None:
+            continue
+        if float(lot.get("mark_apr_pct") or 0.0) < float(unlevered_apr) + req_spread:
+            breached.append(p)
+    return breached
 
 
 def target_mix(
@@ -376,6 +439,9 @@ def resolve_held_mix(
     over_cap = sorted(p for p, f in drifted.items() if f * alloc_weight > protocol_cap(p) * tol + 1e-9)
     if over_cap:
         return _switch(f"forced_cap({','.join(over_cap)})")
+    blocked_exit = _blocked_loop_unlevered_breach(lots, drifted, q_map, policy.blocked_loop_min_spread_over_unlevered_pct)
+    if blocked_exit:
+        return _switch(f"forced_blocked_loop({','.join(blocked_exit)})")
     uplift_daily_usd = (target_apr_pct - held_apr) / 100.0 * alloc_usd / 365.0
     if changes and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
         return _switch("switch_payback")
