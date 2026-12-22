@@ -1,6 +1,6 @@
-# Операции, 32 задачи `worker`, Кроны и Agent Skills
+# Операции: задачи `worker`, кроны и Agent Skills
 
-Практическое руководство по запуску, контейнерному планировщику (`32` UTC-задачи), локальным кронам, диагностике и проектным скиллам для ИИ-агентов (`.agents/skills/`).
+Практическое руководство по запуску, контейнерному планировщику (45 UTC-задач), локальным кронам, диагностике и проектным скиллам для ИИ-агентов (`.agents/skills/`).
 
 ---
 
@@ -17,7 +17,67 @@
 
 ---
 
-## 2. Все 7 локальных Cron-контуров
+## 2. Задачи контейнера `worker`
+
+Расписание задаёт `src/hl_quant/scheduling/specs.py`. В таблице значения по умолчанию; задачи с флагом или ключом в скобках без него выключены.
+
+| Группа | Задача | Cron (UTC) | Назначение |
+|---|---|---|---|
+| **Фонд и портфели** | `autopilot_allocator` | `40 */4 * * *` | Тик фонда. В проде каждый час (`HL_AUTOPILOT_HOURLY=true`) |
+|  | `fund_portfolios` | `55 * * * *` | Виртуальные портфели и forward trial сразу после тика фонда; слот `:55` догоняет пропуск |
+|  | `ai_council_tick` | `48 */3 * * *` | Решения AI Арены (`HL_AI_COUNCIL_ENABLED`) |
+|  | `allocation_archive` | `46 * * * *` | Архив весов, позиций и рыночного контекста |
+| **Книги стратегий** | `cex_dex_paper` | `19,49 * * * *` | Фандинг Hyperliquid против CEX |
+|  | `cross_dex_paper` | `22,52 * * * *` | Hyperliquid × Lighter × Extended |
+|  | `spot_perp_paper` | `27,57 * * * *` | Спот + перп на HyperCore |
+|  | `hip3_paper` | `24,54 * * * *` | Кросс-билдер арбитраж HIP-3 |
+|  | `boros_paper` | `23 * * * *` | Pendle Boros: фиксированная ставка против плавающей |
+|  | `micro_alpha_paper` | `1,5,15,56 * * * *` | Окна часового фандинга и отскоки от стен ликвидаций |
+|  | `stat_arb_paper` | `29 * * * *` | Парный возврат к среднему |
+|  | `xsec_alpha_paper` | `34 * * * *` | XS: остаточный разворот к BTC |
+|  | `xs_funding_shock_paper` | `3 * * * *` | XS: шок фандинга |
+|  | `xs_session_vol_paper` | `11 * * * *` | XS: сессия США и всплеск объёма |
+|  | `xs_clv_pressure_paper` | `6 * * * *` | XS: давление свечей CLV-14 |
+|  | `xs_funding_vr_paper` | `16 * * * *` | XS: фандинг / волатильность и variance ratio |
+|  | `promoted_alpha_pool_paper` | `12 * * * *` | Пул отобранных альф в песочнице |
+|  | `listing_short_paper` | `38 * * * *` | Шорт новых листингов |
+|  | `mm_paper_queue` | `11-59/15 * * * *` | Пассивный MM, очередь L2 |
+| **Исследовательские книги, 0% фонда** | `metamodel_paper` | `5 */4 * * *` | Метамодель (`HL_ENABLE_METAMODEL_PAPER`) |
+|  | `options_vrp_paper` | `21 * * * *` | Премия за волатильность опционов BTC/ETH |
+|  | `hip3_tradfi_mm_paper` | `28 * * * *` | MM на акциях HIP-3 |
+|  | `hip3_equity_rv_paper` | `33 * * * *` | Относительная стоимость акций HIP-3 |
+|  | `cex_dex_basis_paper` | `36 * * * *` | Возврат базиса CEX и Hyperliquid |
+|  | `crowding_fade_paper` | `43 * * * *` | Против перегруженных позиций |
+|  | `hlp_flow_liq_paper` | `48 * * * *` | Инвентарь HLP и стены ликвидаций |
+|  | `forward_paper_tracker` | `50 */4 * * *` | OOS-проверка кандидатов C3 |
+| **Быстрые выходы** | `carry_risk_monitor` | `12,42 * * * *` | Carry-книги, только выход |
+|  | `stat_arb_exit_monitor` | `14,44,59 * * * *` | Stat-Arb, только выход |
+| **Данные и сканеры** | `market_snapshot` | `50 * * * *` | Рынки Hyperliquid и прогноз фандинга |
+|  | `onchain_events` | `*/15 * * * *` | События H2/H4/H5/H6 и PnL HLP |
+|  | `cross_dex_scan` | `25,55 * * * *` | Фандинг и глубина на 5 DEX |
+|  | `frontier_persistence` | `20,50 * * * *` | HIP-3, Boros и Yield Stack |
+|  | `hyperevm_defi_scan` | `32 */4 * * *` | HyperEVM: L1Read, пулы, HLP |
+|  | `hlp_delta_hedge` | `31 */4 * * *` | Нетто-дельта HLP |
+|  | `liq_funding_alpha` | `35 */4 * * *` | Кластеры ликвидаций и окно `:00` |
+|  | `mm_calibration` | `18 */2 * * *` | Калибровка κ по WebSocket |
+|  | `settlement_study` | `34 5 * * *` | OOS-исследование фандинга `:00` |
+|  | `uw_feed_daily` | `45 21 * * *` | Unusual Whales (`UW_API_KEY`) |
+| **Testnet** | `testnet_executor` | `10 */4 * * *` | ALO-ребалансер (`HL_ENABLE_TESTNET_EXECUTION`) |
+|  | `testnet_orphan_watchdog` | `7,22,37,52 * * * *` | Закрытие лишних позиций, reduce-only |
+|  | `mm_testnet_live` | `8,23,38,53 * * * *` | MM на отдельном счёте |
+|  | `testnet_risk_probe` | `2-59/15 * * * *` | Капитал, просадка, цена против оракула |
+|  | `testnet_reconciliation` | `9-59/15 * * * *` | Сверка журнала с биржей |
+|  | `testnet_attribution` | `22 */4 * * *` | Пост-трейд атрибуция |
+
+В проде включён `HL_USE_XS_META_COMBINER=true`: книги `xs*` и пул альф не имеют своих слотов, их считает одна задача `xs_meta_combiner` (`5 * * * *`). Поэтому `/api/v1/scheduler/status` показывает меньше задач.
+
+Живое состояние задач: раздел «Система» на Live Desk или `GET /api/v1/scheduler/status`.
+
+---
+
+## 2a. Семь локальных кронов (без Docker)
+
+Нужны только там, где не запущен `worker`. На машине с кронами и воркером одновременно тики задвоятся.
 
 | Расписание | Обёртка (`scripts/ops/`) | Назначение | Артефакты (`data/paper/`) |
 |---|---|---|---|
@@ -62,10 +122,10 @@ make bench-mm
 .venv/bin/python scripts/analytics/run_hl_frontier_persistence_tick.py
 .venv/bin/python scripts/analytics/run_hl_hip3_paper_tick.py
 
-# Безопасный перенос локальных macOS-кронов на 21-джобовый Dokploy worker (с бэкапом)
+# Безопасный перенос локальных macOS-кронов на Dokploy worker (с бэкапом)
 python3 scripts/ops/cutover_local_crons_to_dokploy.py --public-url https://hl-quant.example.com --apply
 
-# Пересборка автономного HTML-дашборда и 30-панельного Grafana JSON
+# Пересборка автономного HTML-дашборда и Grafana JSON
 make dashboard
 .venv/bin/python scripts/ops/build_grafana_dashboard.py
 
@@ -91,8 +151,9 @@ zsh scripts/ops/publish_wiki.sh
 
 ## 4. Проектные скиллы для ИИ-агентов (`.agents/skills/`)
 
-Репозиторий включает **4 модульных runbook-скилла** (автоматически обнаруживаются Antigravity, Claude Code, Codex и Gemini CLI по принципу progressive disclosure):
+Репозиторий включает **5 модульных runbook-скиллов** (автоматически обнаруживаются Antigravity, Claude Code, Codex и Gemini CLI по принципу progressive disclosure):
 1. **`hl-mm-and-microstructure`** (`.agents/skills/hl-mm-and-microstructure/SKILL.md`) — запись `bbo + l2Book`, калибровка $(\kappa, \kappa_{\text{non-adv}})$ и `replenishment_half_life_sec`, обучение `< 20 µs` `T-KAN` (`hl_lob_tkan.py`), запуск MM / `ALO` экзекутора с `STP`, `surveillance_meta` и `ex-BTC` атрибуцией.
-2. **`hl-carry-hip3-and-boros`** (`.agents/skills/hl-carry-hip3-and-boros/SKILL.md`) — дельта-нейтральные рукава (`Spot+Perp`, `5-DEX`, `CEX×DEX` с `maker_subslot_lvr_bps`, `Stat-Arb`), `HIP-3` split-margin и сессии `23x5`/`KRX`, `Pendle Boros` TTM-пороги, логит-котирование `[0, 1]` и `Autopilot` (`CTA -3.0σ` guard, HLP sweep, `Payback`).
-3. **`hl-live-desk-and-observability`** (`.agents/skills/hl-live-desk-and-observability/SKILL.md`) — разработка и проверка 25 маршрутов FastAPI (`ARTIFACT_SLA_MINUTES`), метрик OpenMetrics, 30-панельной Grafana и 4 рабочих пространств React SPA (`Simple/PRO`, `Real/Demo`, `SIWE`, `Sandbox`).
+2. **`hl-carry-hip3-and-boros`** (`.agents/skills/hl-carry-hip3-and-boros/SKILL.md`) — дельта-нейтральные рукава (`Spot+Perp`, `5-DEX`, `CEX×DEX` с `maker_subslot_lvr_bps`, `Stat-Arb`), `HIP-3` split-margin и сессии `23x5`/`KRX`, `Pendle Boros` TTM-пороги, логит-котирование `[0, 1]`, политика фонда `Autopilot`, Yield Stack и `Payback`.
+3. **`hl-live-desk-and-observability`** (`.agents/skills/hl-live-desk-and-observability/SKILL.md`) — маршруты FastAPI (`ARTIFACT_SLA_MINUTES`), метрики OpenMetrics, Grafana, Live Desk (`Simple/PRO`, `SIWE`), страница `/wiki` и хроника `/whats-new`.
 4. **`hl-pr-release-and-dokploy`** (`.agents/skills/hl-pr-release-and-dokploy/SKILL.md`) — работа в изолированном `git worktree` при грязном дереве, прохождение обязательных проверок `Protect main (PR + CI)`, публикация Wiki и выкатка/откат неизменяемых образов `:sha-*` в Dokploy.
+5. **`hl-alpha-research-protocol`** (`.agents/skills/hl-alpha-research-protocol/SKILL.md`) — поиск новых источников доходности с лимитом попыток, трёхэтапным отбором и проверкой пользы для фонда.

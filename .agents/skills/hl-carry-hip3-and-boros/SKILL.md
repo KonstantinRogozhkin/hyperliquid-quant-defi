@@ -3,7 +3,8 @@ name: hl-carry-hip3-and-boros
 description: >-
   Guides delta-neutral funding carry sleeves (Spot+Perp, 5-DEX, CEXxDEX, Stat-Arb),
   HIP-3 cross-builder split-margin arbitrage, Pendle Boros TTM fixed-rate locks, bounded
-  [0, 1] logit outcome MM, and Autopilot / Capital & Payback allocation. Use when working
+  [0, 1] logit outcome MM, the live fund policy (config/portfolios/*.yaml), Yield Stack and
+  Capital & Payback. Use when working
   on hl_spot_perp_arb.py, hl_cross_dex_paper.py, hl_cex_dex_paper.py, hl_stat_arb_paper.py,
   hl_hip3_builder_arb.py, hl_hip3_paper.py, hl_boros_fixed_funding.py, hl_autopilot.py (facade over
   src/hl_quant/autopilot/*.py), or hl_payback.py.
@@ -27,8 +28,13 @@ description: >-
    - Boros denominates `notionalOI` and `volume24h` in each market's collateral token (`WBTC`, `WETH`, `USDT0`, `BNB`, `HYPE`) — always convert via `fetch_boros_collateral_assets` before applying USD liquidity floors (`>= $10k` 24h vol, `>= $100k` OI).
    - Use `compute_boros_ttm_lock_hurdle_apr` (`use_dynamic_boros_ttm_hurdle`) to account for variance compression $\sqrt{\text{days}/28}$ and amortized fee/jump drag near maturity.
    - For bounded binary/prediction contracts `(0, 1)`, quote in logit space via `compute_logit_outcome_quotes` (`hl_mm_avellaneda_stoikov.py`) so Jacobian $p(1-p)$ spread compression and expiry jump skew prevent boundary violations.
-5. **Autopilot, `CEX × DEX` & Universe Selection:**
-   - Keep `crisis_cta` hard-capped at `<= 10.0%` of Autopilot NAV (user-authorized Wave-2 calibration via `HL_AP_MAX_DIRECTIONAL_WEIGHT=0.10`), and apply the `CTA -3.0σ` `enable_cta_squeeze_guard` haircut **after** `cta_max_asset_weight` clamping when `tsmom_zscore <= -3.0` and `funding_apr <= -25%`.
+5. **Live Fund Policy, `CEX × DEX` & Universe Selection:**
+   - `config/portfolios/autopilot.yaml` **is** the live paper fund's policy (allocator `v5_live_graduated`, class `VolTargetSharpePolicy`). Read limits from it, never from memory or older docs. `SAFETY_CEILINGS` / `MAX_ACTIVE_SLEEVE_WEIGHT` in `autopilot/risk_budget.py` reject a file above them; raising a ceiling is a separate reviewed code change.
+   - Changing the policy also means updating `REFERENCE_PRIMARY` and the golden snapshots (`tests/invariants/test_primary_policy_golden.py`), `frontend/src/fundPolicy.json` and the policy table in the Autopilot wiki page.
+   - Test an idea as a virtual portfolio first (`config/portfolios/<id>.yaml`, `runner: virtual`). It ticks in `fund_portfolios` on the fund's own snapshot, and `promotion.py` scores it. `ready` never switches the fund: the owner does, in a PR.
+   - `promoted_alpha_pool_paper` gets 0% until its live record graduates it (`promoted_alpha_pool_graduation` in `config/strategies/autopilot.yaml`). Research metrics alone never give it capital.
+   - `defensive` mode zeroes every `RISK_ON` sleeve: XS baskets, the promoted pool **and** `micro_alpha_paper`. Cut whole baskets, never one leg of a hedge.
+   - `crisis_cta` is capped by the policy's `cta_cap` and has no place in the V5 allocator. When working on it, apply the `enable_cta_squeeze_guard` haircut (`tsmom_zscore <= -3.0` and `funding_apr <= -25%`; off in the production config) **after** `cta_max_asset_weight` clamping.
    - Keep `metamodel_paper` isolated in the **Sandbox** (`0%` Autopilot allocation while Sharpe `< 0.50` at measured `5.0 bps` HL cost).
    - In `CEX × DEX` (`hl_cex_dex_paper.py`), enforce `max_single_cex_venue_share <= 0.25` and model passive HyperCore pick-off drag via `maker_subslot_lvr_bps` (`estimate_subslot_maker_lvr_bps` in `execution_stress.py`).
    - In `universe_selection.py`, compute `compute_volume_decay_ratio` strictly on `hour_ms < split_hour_ms` (zero test leakage).
@@ -45,6 +51,12 @@ description: >-
    - Pass `project_final=False` from `hl_xsec_alpha_paper.py` into `compute_rl_alpha_ensemble_snapshot` so dollar/beta/liquidity-cap projection runs once cleanly; align `scheduler.py` CLI defaults (`$5M/$5M/15bps`) with `default_rl_alpha_ensemble_config()`.
    - Never write forbidden external monorepo names (`BackTesterv2`, `ResearchLAB`) in `src/` or `scripts/analytics/` (including docstrings — enforced by `test_zero_external_monorepo_env_paths_in_src_and_analytics_scripts`).
 
+9. **Yield Stack (`portfolio/yield_stack_mix.py`, `portfolio/pt_loop.py`):**
+   - The stack holds per-issuer lots. Never re-optimize it for free: a switch must repay bridge, swap and mint costs, and a breach of an issuer cap trims only the excess (`forced_cap`), not the whole mix.
+   - A Pendle PT loop earns leverage only with a verified PT borrow market and enough free liquidity. Otherwise it stays blocked, and a held loop is de-levered to the plain PT. Do not credit cross-chain borrow proxies.
+   - Mark a loop from its two parts (PT yield and borrow rate), never from the net loop APR.
+   - Allocator weights, the payback gate and AI Arena packets must read the same expected APR (`portfolio/xs_payback.py`, `estimate_sleeve_expected_apr_pct`); diverging estimates block or fake rotations.
+
 ## Validation Commands
 
 ```bash
@@ -58,6 +70,10 @@ make scan-spot-perp
   tests/test_pr4_cex_dex_paper.py tests/test_hl_hip3_builder_arb.py tests/test_hl_hip3_paper.py \
   tests/test_hl_boros_fixed_funding.py tests/test_hl_autopilot.py \
   tests/test_payback_cex_dex_and_stat_arb.py tests/test_q4_2026_w2_regimes_stp.py
+
+# Fund policy, Yield Stack lots and the /wiki mirror
+.venv/bin/pytest -q tests/invariants/test_primary_policy_golden.py tests/test_yield_stack_held_mix.py \
+  tests/test_pendle_pt_loop.py tests/invariants/test_fund_wiki_policy_mirror.py
 
 # 5-gate OOU causality/LOCO/lag/orthogonality check on local xsec cache
 .venv/bin/python scripts/analytics/validate_rl_alpha_candidate.py --candidate rl_alpha_ensemble --no-require-orthogonality

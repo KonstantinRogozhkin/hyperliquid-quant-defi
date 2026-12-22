@@ -1,8 +1,8 @@
 ---
 name: hl-live-desk-and-observability
 description: >-
-  Guides changes to the FastAPI read-only & SIWE backend, 4-workspace React/Vite/TypeScript
-  Live Desk SPA (Simple/PRO, Real/Demo, Live Account, Sandbox), OpenMetrics telemetry, and
+  Guides changes to the FastAPI read-only & SIWE backend, the React/Vite/TypeScript Live Desk
+  SPA (Simple/PRO, SIWE wallet, /wiki guide, /whats-new), OpenMetrics telemetry, and
   Grafana/Prometheus assets. Use when editing src/hl_quant/api/app.py, src/hl_quant/api/routers/*.py, src/hl_quant/live_desk.py,
   src/hl_quant/metrics.py, src/hl_quant/telemetry/, frontend/, or docs/grafana/.
 ---
@@ -16,10 +16,14 @@ description: >-
    - MetaMask **SIWE** (`src/hl_quant/live_desk.py`, `/api/v1/auth/*`, `/api/v1/live/account`) verifies EIP-191 wallet signatures solely to read public Hyperliquid clearinghouse/fill state for the signed-in user's address — never request signing of Hyperliquid L1 trading actions or private keys.
 2. **Artifact Freshness SLAs (`ARTIFACT_SLA_MINUTES`):**
    - Every scheduled job's output artifact has an explicit staleness SLA in `src/hl_quant/api/app.py` (4h jobs require `>= 300` min SLA to absorb jitter/retries without false stale alarms). Whenever adding a new job in `src/hl_quant/scheduler.py`, register its artifact SLA in `app.py` and gauge in the matching `src/hl_quant/telemetry/collectors/*.py` module.
-3. **4-Workspace React/TS SPA (`frontend/`):**
-   - Preserve the 4 human-centric workspaces (`Portfolio`, `Strategies`, `Live Account`, `Analytics & Risk`) plus dual view toggles: **`Simple / PRO`** progressive complexity and **`Real / Demo`** data source clarity.
-   - Keep observation-only / negative-expectancy research sleeves (such as the `5.0 bps` 6-family metamodel) isolated inside the **Sandbox** section (`tests/test_experiments_separation.py`) so headline portfolio KPIs only aggregate capital-eligible sleeves.
-   - Maintain complete **EN + RU** localization parity in `frontend/src/i18n.ts` (`src/__tests__/i18n.test.ts` enforces matching keys).
+3. **Live Desk SPA (`frontend/`):**
+   - Navigation lives in `NAV_GROUPS` (PRO: Overview, Portfolio, Markets, Strategies, Tools) and `SIMPLE_NAV` (short client menu) in `frontend/src/App.tsx`; paths live in `frontend/src/routes.ts`. A new section needs an entry in each, plus `WorkspaceId` in `types.ts`.
+   - Keep observation-only / negative-expectancy research sleeves (such as the `5.0 bps` 6-family metamodel) out of headline portfolio KPIs (`tests/test_experiments_separation.py`).
+   - Every text exists in **EN and RU**: inline `t("en", "ru")` from `frontend/src/i18n.tsx`, or `{ en, ru }` objects in data files. Labels in `glossary.ts` need a tooltip in both `glossaryTipsEn.ts` and `glossaryTipsRu.ts` (enforced by `tsc`).
+   - Numbers go through the formatters in `helpers.ts` (`numericPolicyGate.test.ts`), and components may only shrink (`componentSizeRatchet.test.ts`): put new code in a new component instead of raising a baseline.
+   - Global table styles set `min-width` and `white-space: nowrap`. Reset both in a table meant for narrow screens, and check 375, 1024 and 1440 px for horizontal scroll.
+   - Never show an invented value while data is loading: render `—` or say that live data is missing.
+   - **`/wiki` explains the live fund policy.** Its numbers come only from `frontend/src/fundPolicy.json`; texts are in `fundGuideData.ts`, logic in `fundWikiModel.ts`. When `config/portfolios/autopilot.yaml`, the rebalance flags or a guard constant changes, update the JSON, the texts it affects and the table in `docs/wiki/Autopilot-Payback-and-Q4-2026-Quant-Upgrades.md` in the same PR (`tests/invariants/test_fund_wiki_policy_mirror.py` fails otherwise).
 4. **Prometheus & Grafana Sync (`docs/grafana/`):**
    - Never hand-edit `docs/grafana/hyperliquid_quant_defi_dashboard.json` without updating its generator `scripts/ops/build_grafana_dashboard.py`.
    - Every PromQL metric referenced in `hyperliquid_quant_defi_dashboard.json`, `prometheus_alerts.yml`, or `grafana_alert_rules.yml` must be emitted by the `/metrics` exporter (`src/hl_quant/metrics.py` facade over `src/hl_quant/telemetry/collectors/*`; `tests/test_grafana_assets.py` enforces 100% parity).
@@ -36,7 +40,7 @@ description: >-
    ```bash
    .venv/bin/python scripts/ops/build_grafana_dashboard.py
    ```
-3. Update TypeScript interfaces in `frontend/src/types.ts`, EN/RU strings in `frontend/src/i18n.ts`, and workspace components in `frontend/src/components/`.
+3. Update TypeScript interfaces in `frontend/src/types.ts`, EN/RU strings next to the component, and workspace components in `frontend/src/components/`.
 4. Verify all backend, Grafana, and frontend checks before opening a PR:
    ```bash
    make lint

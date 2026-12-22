@@ -33,6 +33,8 @@ description: >-
    - Live P&L comes from the exchange (`mm_testnet_ledger.update_mm_testnet_ledger`: equity − net USDC flows), never from the simulator; its drawdown halt latches until `reset_halt`.
    - Paper MM marks: a builder-dex price jump ≥1.5× / ≤1/1.5 between observations is a split (`is_corporate_action_price_jump`) — rebase without MTM.
 
+> **Where the code lives:** `hl_mm_avellaneda_stoikov.py` and `hl_testnet_executor.py` are stable entry points. Implementation is split across `src/hl_quant/alpha/mm/`, `apps/mm_paper/`, `apps/mm_calibration/`, `apps/testnet_executor/` and `execution/`. Edit there and keep the entry-point imports working.
+
 ## Domain Workflows
 
 ### 1. Record Mainnet Microstructure & Measure Book Replenishment

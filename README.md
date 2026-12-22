@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="hyperliquid-quant-defi — Hyperliquid quantitative trading, adverse-aware Avellaneda-Stoikov market making, T-KAN LOB microprice, HIP-3 Growth Mode arbitrage, Pendle Boros fixed funding, and 4-workspace Live Quant Desk">
+  <img src="./assets/readme/hero.svg" width="100%" alt="hyperliquid-quant-defi — Hyperliquid quantitative trading, adverse-aware Avellaneda-Stoikov market making, T-KAN LOB microprice, HIP-3 Growth Mode arbitrage, Pendle Boros fixed funding, and the Live Quant Desk">
 </p>
 
 <p align="center">
@@ -12,17 +12,36 @@
 
 ---
 
-## What It Is & Verified Architecture (`2026-12-06` Snapshot)
+## What It Is
 
-Standalone full-stack Hyperliquid quantitative DeFi research, market-making, execution, and live desk suite: Python package **`hl_quant`** (`src/hl_quant/`, reusable modules, zero external monorepo or DuckDB dependencies, a full `pytest` unit, invariant & security suite), **43-route FastAPI backend** (read-only desk telemetry at `/api/v1/analytics`, `/api/v1/overview` with `include=all|summary|anomalies|scheduler|payback`, `/api/v1/trades` across **13 paper strategies**, `/api/v1/metrics` & `/metrics` OpenMetrics with optional Bearer auth via `HL_METRICS_BEARER_TOKEN`, `/api/v1/payback`, `/api/v1/diagnostics/doctor` with 12 system invariants `INV-01..INV-12`, `/api/v1/diagnostics/gates`, `/api/v1/autopilot/attribution`, `/api/v1/live/reconciliation-bridge`, `/api/v1/risk/stress`, MetaMask **SIWE** + Read-Only `hlro_...` Bearer API tokens with `jti` revocation, and **17-venue Arb Spreads** across Hyperliquid, 9 CEXs, and 7 DEXs including `venue=v1:v2` cross-venue history), **4-Workspace React + Vite + TypeScript Live Desk SPA** (Vitest suite, EN/RU i18n, `Simple / PRO` & `Real / Demo` modes, **Mainnet Go-Live Gate**, and **Anti-Leakage Sandbox + 7-Day Forward Judge**), **45-job Docker `worker` scheduler** (including 5 cross-sectional `xs_*` market-neutral sleeves, `Portable Alpha Overlay`, 30m `carry_risk_monitor`, 4h `mm_calibration`, cooldown-gated Telegram alerts, daily payback digest, `Idle HLP Auto-Sweep`, and `Testnet Thin-Book Guards`), and immutable `:sha-<commit>` **GHCR + Dokploy CI/CD** behind a protected PR-only `main` branch (`tests` + `frontend` required checks).
+A standalone full-stack Hyperliquid suite for quantitative DeFi research, market making, paper trading and Testnet execution. It does not depend on external monorepos, PyTorch or DuckDB.
 
-> **Live Telemetry Note:** Live rolling metrics, readiness scores, invariants (`INV-01..INV-12`), and PSR telemetry are served continuously at [`https://hl.rogozhkin.com`](https://hl.rogozhkin.com) via [`/api/v1/analytics`](https://hl.rogozhkin.com/api/v1/analytics), [`/api/v1/overview`](https://hl.rogozhkin.com/api/v1/overview), [`/api/v1/diagnostics/doctor`](https://hl.rogozhkin.com/api/v1/diagnostics/doctor), and [`/api/v1/metrics`](https://hl.rogozhkin.com/api/v1/metrics).
+- **Python package `hl_quant`** (`src/hl_quant/`): strategies, microstructure, market making, the fund allocator, risk controls and diagnostics.
+- **43-route FastAPI backend**: read-only telemetry (`/api/v1/overview`, `/analytics`, `/portfolios`, `/trades`, `/payback`, `/diagnostics/doctor` with invariants `INV-01..INV-12`), OpenMetrics at `/metrics`, MetaMask **SIWE** sessions and revocable read-only `hlro_...` tokens.
+- **React + TypeScript Live Desk**: EN/RU, a short **Simple** menu and a full **PRO** menu, funding spreads across 17 venues, strategy catalog, portfolio comparison and AI Arena.
+- **45-job Docker `worker`** (`hl_quant.scheduler`): paper books, scanners, the fund tick, virtual portfolios, Testnet probes and Telegram alerts. A separate `market-data` daemon streams live prices.
+- **CI/CD**: protected `main`, required checks `tests` and `frontend`, immutable `:sha-<commit>` images in GHCR, deployment through Dokploy.
 
-| Module | Scope | Verified Result (`2026-11-26`) | Report / Proof |
+### The live paper fund
+
+The fund runs the **V5 Graduated** policy (`v5_live_graduated`): a stablecoin yield core, market-neutral active strategies weighted by return and volatility, and a liquid Tier-0 reserve. The unfunded Portable Alpha overlay is off.
+
+- [`config/portfolios/autopilot.yaml`](config/portfolios/autopilot.yaml) **is** the policy. A change of allocator or limit is a reviewed PR to this file; ceilings in code (`SAFETY_CEILINGS`) cannot be exceeded from config.
+- The other files in `config/portfolios/` are virtual portfolios: forward-trial profiles, statistical allocators, AI Arena models and councils. They decide on the same snapshot of the books and never touch the fund's money.
+- A candidate can replace the policy only after the **Promotion Gate** (30 aligned days and four more checks) and a manual PR.
+- Plain-language guide with live shares: [hl.rogozhkin.com/wiki](https://hl.rogozhkin.com/wiki). Limits and mechanics: [Autopilot wiki page](docs/wiki/Autopilot-Payback-and-Q4-2026-Quant-Upgrades.md).
+
+> **Live telemetry:** [`/api/v1/overview`](https://hl.rogozhkin.com/api/v1/overview), [`/api/v1/analytics`](https://hl.rogozhkin.com/api/v1/analytics), [`/api/v1/diagnostics/doctor`](https://hl.rogozhkin.com/api/v1/diagnostics/doctor), [`/api/v1/metrics`](https://hl.rogozhkin.com/api/v1/metrics).
+
+## Research Results (`2026-11-26` Snapshot)
+
+These are dated measurements, not current performance. Current numbers are on the Live Desk.
+
+| Module | Scope | Result | Report / Proof |
 |---|---|---|---|
 | **Avellaneda–Stoikov MM v3 + T-KAN LOB** | Mainnet WS $(\kappa, \kappa_{\text{non-adv}})$ + Testnet `BTC+ETH` + pure-NumPy `T-KAN` (supersedes MM v2) | `ETH κ=0.544`, `BTC κ=0.327`; **100% Maker, `+$0.0165` net PnL, ETH `+4.51 bps` 5s markout**; MM **`p50 = 6.62 µs`** & `T-KAN` **`p50 = 7.46 µs`** (`RollingAlphaDecayMonitor` IC gate); Lalor–Swishchuk adverse/non-adverse split & Broker-Trader asymmetric $\alpha_{\text{tox}}$ | [Calibration Report](docs/reports/2026-11-26/hl_mm_ws_calibration.md) · [MM Wiki](docs/wiki/Avellaneda-Stoikov-Market-Making.md) |
 | **Testnet `ALO` Executor, `STP` & Attribution** | 4h `Alo` rebalancer + 15m risk/recon probes + BTC-deconfounded audit | **95.7% real `ALO` Fill Rate (`22/23`)**, VW Markout **`+2.33 bps`** (+ causal **ex-BTC de-confounded markout**), cross-subaccount **Self-Trade Prevention (`STP`)**, pre-trade `surveillance_meta`, concave-impact child slicing, exact `isolated`/`cross` `ADL Rank` | [Execution & Attr Wiki](docs/wiki/Hyperliquid-Testnet-Execution-and-Attribution.md) |
-| **Autopilot Allocator, Stat-Arb & Payback** | 80–85% neutral core + `<=5%` `Crisis-CTA` + Capital & Payback | Shrinkage risk-parity + deadband rebalancing, **Citadel `-3.0σ` Crowded-Short Squeeze Guard** (`50%` short haircut when `z <= -3.0` & `funding <= -25% APR`), Zero-Beta HyperCore Pairs Stat-Arb, cross-sleeve delta netting, `Idle HLP Sweep` (up to `65%`), rolling **Mainnet Go-Live Gate** | [Autopilot & 2026 R&D Wiki](docs/wiki/Autopilot-Payback-and-Q4-2026-Quant-Upgrades.md) |
+| **Autopilot Allocator & Payback** | Fund allocator, cross-sleeve netting, Capital & Payback | Vol-target Sharpe allocator with graduation gates, rebalances only when fees pay back, opposing coin orders netted before rounding, per-coin and net-delta limits, rolling **Mainnet Go-Live Gate** | [Autopilot Wiki](docs/wiki/Autopilot-Payback-and-Q4-2026-Quant-Upgrades.md) |
 | **8-Venue Carry (`5-DEX` + `CEX×DEX` + `Spot+Perp`)** | 810 DEX perps + `HL × {OKX, Bybit, Binance}` + native Spot+Perp | Persistence Gate (`>=2` spaced ticks), tight L2 VWAP cap (`<=4–5 bps`), `<=25%` single-CEX concentration cap, sub-second `maker_subslot_lvr_bps` stress (`arXiv:2601.00738`), **H1 Basis+Carry** live on Extended (`NEAR +18.8% APR`, **2h payback**) | [5-DEX Scan](docs/reports/2026-11-26/hl_cross_dex_v2_scan.md) · [Paper v2 Log](docs/reports/2026-11-26/hl_cross_dex_paper_live.md) |
 | **HIP-3 Builder-Perps (`xyz`/`io`/`para`)** | **10 builders, 178 markets, `$2.68B/24h`** + Split-Margin Paper | Zero-bridge same-chain arb in **Growth Mode (`0.90 bps` taker / `0.30 bps` maker, independent DEX margin)**: `MU` `83.9% APR` (`3.1h` payback), `NVDA` `41.3% APR` (`7.2h` payback), **`SKHX` (`30–46 bps` oracle div blocked)**, US `23x5` / `KRX` off-hours & crowded-short convexity | [HIP-3 Live](docs/reports/2026-11-26/hl_hip3_builder_arb_live.md) · [Frontier Persistence](docs/reports/2026-11-26/hl_frontier_persistence_live.md) |
 | **Pendle Boros TTM & Bounded Outcome MM** | `249` Boros markets (`22` active) + `kHYPE/Felix/HyperLend` + Logit `[0,1]` MM | Dynamic time-to-maturity (`TTM`) lock hurdle (`compute_boros_ttm_lock_hurdle_apr`), `HYPE +8.94%` / `BTC +6.69%` fixed locks & `HL-Gate ETH` spread; logit-space binary/outcome MM quotes (`compute_logit_outcome_quotes`, Jacobian $p(1-p)$ + expiry jump skew) | [Boros Live](docs/reports/2026-11-26/hl_boros_fixed_funding_live.md) · [Yield Stack](docs/reports/2026-11-26/hl_hyperevm_yield_stack_live.md) |
@@ -51,23 +70,25 @@ flowchart LR
         EVM["HyperEVM Chain 999<br/>L1Read · V3 Pools · Boros · HLP"]
     end
 
-    subgraph Worker["Docker Worker (32 UTC Jobs · hl_quant.scheduler)"]
+    subgraph Worker["Docker Worker (45 UTC Jobs · hl_quant.scheduler)"]
         MM["A-S MM v3.1 + T-KAN LOB<br/>Non-Adv κ · asym α_tox · <8µs"]
         EXEC["Testnet ALO Executor<br/>STP · IOC Hedge · Concave Slicing"]
         CARRY["Spot+Perp · 5-DEX · CEXxDEX<br/>Stat-Arb · HIP-3 · 5 XS Sleeves"]
-        AUTO["Autopilot + Portable Alpha<br/>CTA -3σ Guard · HLP ≤5% · Netting"]
+        AUTO["Autopilot V5 Graduated<br/>Risk Limits · Payback · Netting"]
+        VIRT["Virtual Portfolios<br/>Forward Trial · AI Arena · Promotion Gate"]
         EVENT["15m On-Chain & Doctor Probes<br/>H2–H6 · INV-01..12 · Recon · Sandbox"]
     end
 
     subgraph Web["Dokploy Stack (GHCR Immutable :sha-*)"]
         VOL[("Shared Volume<br/>/app/data (Atomic Parquet/JSON)")]
         API["FastAPI Backend (:8000)<br/>43 Routes · SIWE · Bearer · /metrics (opt. Bearer)"]
-        SPA["4-Workspace React/TS SPA (:80)<br/>Portfolio · Strategies · Live Account · Sandbox"]
+        SPA["React/TS Live Desk (:80)<br/>Fund · Markets · Strategies · Tools"]
     end
 
     HL --> MM --> VOL
     HL --> EXEC --> VOL
     VEN17 --> CARRY --> AUTO --> VOL
+    AUTO -->|same snapshot| VIRT --> VOL
     HIP3 --> CARRY
     EVM --> EVENT --> VOL
     HL --> EVENT
@@ -84,12 +105,12 @@ Requires **Python >= 3.11.5** (and **Node >= 22** or **Docker** for the live web
 # 1. Install Python environment, dev tools & optional Testnet SDK
 uv sync --all-extras
 
-# 2. Run linter, 1,999 Python unit tests, and 104 Frontend Vitest checks
+# 2. Run the linter, the Python suite and the frontend suite
 make lint
 make test
 make frontend-test
 
-# 3. Preview full stack (Nginx + 4-Workspace React SPA + FastAPI) on http://localhost:8080
+# 3. Preview full stack (Nginx + React SPA + FastAPI) on http://localhost:8080
 make docker-up
 
 # 4. Safe 100% read-only live scans & microsecond MM latency benchmark (no API keys required)
@@ -112,8 +133,8 @@ Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discov
 | Skill | Purpose |
 |---|---|
 | [`hl-mm-and-microstructure`](.agents/skills/hl-mm-and-microstructure/SKILL.md) | Record Mainnet `bbo + l2Book`, calibrate $(\kappa, \kappa_{\text{non-adv}})$ & book replenishment, fit `<20 µs` `T-KAN`, run Testnet MM / `ALO` with `STP` & ex-BTC attribution |
-| [`hl-carry-hip3-and-boros`](.agents/skills/hl-carry-hip3-and-boros/SKILL.md) | Operate & extend `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3` split-margin, `Pendle Boros` TTM locks, logit `[0,1]` outcome MM, and `Autopilot` / `Payback` |
-| [`hl-live-desk-and-observability`](.agents/skills/hl-live-desk-and-observability/SKILL.md) | Extend FastAPI SLA-gated routes, OpenMetrics gauges, Grafana dashboards, and the 4-Workspace React/TS SPA (`Simple/PRO`, `Real/Demo`, `SIWE`, `Sandbox`) |
+| [`hl-carry-hip3-and-boros`](.agents/skills/hl-carry-hip3-and-boros/SKILL.md) | Operate & extend `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3` split-margin, `Pendle Boros` TTM locks, logit `[0,1]` outcome MM, and the `Autopilot` fund policy / `Payback` |
+| [`hl-live-desk-and-observability`](.agents/skills/hl-live-desk-and-observability/SKILL.md) | Extend FastAPI SLA-gated routes, OpenMetrics gauges, Grafana dashboards, and the React/TS Live Desk (`Simple/PRO`, `SIWE`, the `/wiki` guide) |
 | [`hl-pr-release-and-dokploy`](.agents/skills/hl-pr-release-and-dokploy/SKILL.md) | Execute protected-`main` PR workflows (isolated worktrees, CI gates), sync `docs/wiki/` to GitHub Wiki, and deploy/rollback immutable `:sha-*` stacks on Dokploy |
 | [`hl-alpha-research-protocol`](.agents/skills/hl-alpha-research-protocol/SKILL.md) | Run broad-spectrum alpha discovery and candidate refinement with anti-loop budgets, 3-stage screening, and disk hygiene |
 
@@ -121,10 +142,15 @@ Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discov
 
 ## Repository Layout
 
-- `src/hl_quant/` — reusable modules (MM v3, pure-NumPy `hl_lob_tkan.py`, Testnet `ALO` executor + `STP` + `surveillance_meta`, BTC-deconfounded attribution, `Autopilot` + `Capital & Payback`, 13 paper sleeves including `Spot+Perp`, `5-DEX`, `CEX×DEX`, `Stat-Arb`, `HIP-3`, `Pendle Boros`, `Micro-Alpha`, 5 `xs_*` market-neutral sleeves & `listing_short_paper`, `HyperEVM` + `HLP` delta-hedge, OpenMetrics `metrics.py`, 43-route FastAPI `api/` with optional Bearer `/metrics`, and 45-job `scheduler.py`).
-- `frontend/` — **React + Vite + TypeScript Live Desk SPA** (`Overview`, `Autopilot Fund`, `My Wallet` SIWE, **17-Venue Market Radar**, `Strategy Catalog & Guide`, `Analytics`, `Testnet & R&D`, `What's New` `/whats-new` timeline, `Activity Log`, `Read-Only API`, `System`, EN/RU i18n, `⌘K` palette, Vitest suite).
+- `src/hl_quant/` — Python package. Main parts:
+  - `autopilot/` — the fund: tick, risk budget, reserve guard, rebalance decision; `autopilot/portfolios/` — portfolio files, allocators, Promotion Gate; `autopilot/ai_council/` — AI Arena.
+  - `apps/`, `alpha/`, `portfolio/` — paper books by strategy, signals and shared portfolio math.
+  - `scheduling/`, `api/`, `telemetry/`, `diagnostics/`, `execution/` — worker jobs, FastAPI routers, metrics, invariants and Testnet execution.
+  - Root `hl_*.py` files are mostly stable entry points over these packages.
+- `config/portfolios/` — the live fund policy and every virtual portfolio; `config/strategies/` — strategy defaults and their `HL_*` overrides.
+- `frontend/` — Live Desk. Sections: Overview; Portfolio (`Autopilot Fund`, `Compare portfolios`, `AI Arena`, `My Wallet`); Markets (`Market Radar`); Strategies (`Catalog`, `Pipeline`, `Performance & Risk`, `Testnet & R&D`); Tools (`How It Works`, `What's New`, `Activity Log`, `Read-Only API`, `System`).
 - `.agents/skills/`, `AGENTS.md` & [`SECURITY.md`](SECURITY.md) — workspace agent rules, security review policy, and 5 progressive-disclosure domain runbooks.
-- `docker/`, `docs/grafana/` & `docker-compose*.yml` — multi-stage `backend`/`worker`/`frontend` containers, Prometheus alert rules, and generated 30-panel Grafana dashboard.
+- `docker/`, `docs/grafana/` & `docker-compose*.yml` — multi-stage `backend`/`worker`/`frontend` containers, Prometheus alert rules, and the generated Grafana dashboard.
 - `scripts/analytics/` & `scripts/ops/` — thin CLI entrypoints, lock-aware cron wrappers, Grafana builder, data backup rotation, Wiki publisher, and Dokploy SHA deployer.
 - `tests/` — **automated unit, invariant, security & integration tests**, enforced alongside `frontend` on GitHub Actions.
 - `docs/` — Dokploy runbook (`DEPLOYMENT_DOKPLOY.md`), threat model ([`threat-model.md`](docs/threat-model.md)), **11-page Wiki mirror** (`docs/wiki/`), and reproducible dated research reports (`docs/reports/`).

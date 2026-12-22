@@ -25,6 +25,8 @@ from hl_quant.hl_circuit_breaker import CircuitBreakerConfig
 
 ROOT = Path(__file__).resolve().parents[2]
 MIRROR = ROOT / "frontend" / "src" / "fundPolicy.json"
+WIKI_PAGE = ROOT / "docs" / "wiki" / "Autopilot-Payback-and-Q4-2026-Quant-Upgrades.md"
+TABLE_START, TABLE_END = "<!-- fund-policy:start -->\n", "<!-- fund-policy:end -->"
 
 
 def _live_policy() -> dict[str, Any]:
@@ -112,3 +114,37 @@ def test_wiki_label_names_the_live_portfolio() -> None:
     doc = yaml.safe_load((ROOT / "config" / "portfolios" / "autopilot.yaml").read_text(encoding="utf-8"))
     label = json.loads(MIRROR.read_text(encoding="utf-8"))["policy_label"]
     assert doc["name"].endswith(label), f"/wiki calls the policy {label!r}, the config names it {doc['name']!r}"
+
+
+def _pct(fraction: float) -> str:
+    return f"{fraction * 100:g}%"
+
+
+def _policy_table(p: dict[str, Any]) -> str:
+    """The policy table of the Autopilot wiki page, built from the mirror."""
+    lim, reb, pool = p["limits"], p["rebalance"], p["pool"]
+    overlay = lim["portable_alpha_overlay_cap"]
+    rows = [
+        ("Аллокатор", f"`{p['policy_id']}`, цель по волатильности {p['target_ann_vol_pct']:g}% годовых"),
+        ("Ядро Yield Stack", _pct(p["yield_stack_weight"])),
+        ("Активные стратегии", f"до {_pct(p['active_budget'])}, каждая до {_pct(p['max_sleeve_weight'])}"),
+        ("Резерв Tier-0", f"не меньше {_pct(p['reserve_floor'])}"),
+        ("Portable Alpha overlay", f"до {_pct(overlay)}" if overlay else "выключен"),
+        ("Пул альф: тень → Sandbox → Core", f"0% → до {_pct(pool['sandbox_cap'])} → до {_pct(pool['core_cap'])}"),
+        ("Все XS-корзины и пул альф", f"не больше {_pct(lim['xs_cap'])}"),
+        ("Одна монета / нетто-дельта", f"{_pct(lim['coin_cap'])} / {_pct(lim['net_delta_cap'])}"),
+        ("Убыток за день: freeze / defensive", f"{_pct(lim['freeze_loss'])} / {_pct(lim['defensive_loss'])}"),
+        ("Просадка от пика: defensive", _pct(lim["defensive_drawdown"])),
+        ("Просадка стратегии: вес ×½ / 0", f"{p['sleeve_dd_warn_pct']:g}% / {p['sleeve_dd_stop_pct']:g}%"),
+        ("Коридор: одна стратегия / сумма", f"{reb['deadband_pct']:g}% / {reb['l1_deadband_pct']:g}%"),
+        ("Пауза / шаг ребаланса", f"{reb['min_interval_hours']:g} ч / {_pct(reb['max_step_weight'])}"),
+        ("Окупаемость комиссий", f"не дольше {reb['max_payback_days']:g} дней"),
+    ]
+    return "| Правило | Значение |\n|---|---|\n" + "".join(f"| {name} | {value} |\n" for name, value in rows)
+
+
+def test_autopilot_wiki_page_quotes_the_live_policy() -> None:
+    page = WIKI_PAGE.read_text(encoding="utf-8")
+    expected = _policy_table(json.loads(MIRROR.read_text(encoding="utf-8")))
+    actual = page.split(TABLE_START, 1)[1].split(TABLE_END, 1)[0]
+    assert actual == expected, f"replace the policy table in {WIKI_PAGE.name} with:\n{expected}"

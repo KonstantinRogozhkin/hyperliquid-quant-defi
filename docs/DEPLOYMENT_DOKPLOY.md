@@ -2,7 +2,7 @@
 
 This repository ships as a Docker Compose stack (three main containers plus the `market-data` daemon) behind Dokploy Traefik:
 
-- **`frontend`** (`nginx:1.27-alpine` + React/Vite/TS 4-Workspace Live Desk SPA): serves the live quant desk UI, `/build-info.json`, and proxies `/api/*` → `http://backend:8000` (single public domain, zero CORS setup).
+- **`frontend`** (`nginx:1.27-alpine` + React/Vite/TS Live Desk SPA): serves the live quant desk UI, `/build-info.json`, and proxies `/api/*` → `http://backend:8000` (single public domain, zero CORS setup).
 - **`backend`** (`python:3.11-slim` + `FastAPI`/`uvicorn`): 43-route read-only telemetry, SIWE wallet session & analytics API (`/api/v1/overview`, `/api/v1/analytics`, `/api/v1/payback`, `/api/v1/spot-perp`, `/api/v1/autopilot`, `/api/v1/live/arb-spreads`, `/api/v1/live/account`, `/metrics`, `/api/v1/metrics`, `/healthz`, `/build-info.json`) mounted on `/app/data:ro`, never receives wallet private keys or Telegram tokens.
 - **`worker`** (`python:3.11-slim` + `hl_quant.scheduler` + `--extra testnet`, `stop_grace_period: 30s`): runs all **45 UTC jobs** (including `spot_perp_paper`, `cross_dex_paper`, `cex_dex_paper`, `stat_arb_paper`, `hip3_paper`, `mm_paper_queue`, `autopilot_allocator`, `hlp_delta_hedge`, 4h `testnet_attribution`, and 15m `testnet_risk_probe` + `testnet_reconciliation` + `onchain_events`, plus read-only scanners `cross_dex_scan`, `hyperevm_defi_scan`, `liq_funding_alpha`, `mm_calibration`, and `settlement_study`), drains active child process groups cleanly on `SIGTERM` within the `30s` stop grace window (recording interrupted jobs as `interrupted` rather than `failed`), supports safe ad-hoc `python -m hl_quant.scheduler --run-once <job>` runs with per-job kernel `flock` and lock-merged status updates into `hl_worker_status.json` (preserving the live daemon's `heartbeat_utc` and sibling job states), sends cooldown-gated Telegram alerts on job failure/recovery, writes atomically to shared volume `hl-data:/app/data:rw`, and seeds any missing read-only artifacts in the background on startup.
 - **`market-data`** (worker image, no secrets, read-only to the exchange): the WebSocket market-data daemon (`scripts/ops/run_hl_market_data_daemon.py --snapshot-dir /app/data/paper/hl_live_marks`). It subscribes to BTC/ETH/SOL plus every coin held in the paper books (`HL_MARKET_DATA_POSITION_COINS=1`) and writes `hl_live_marks/snapshot.json` every 2.5 s. The backend reads it for `/api/v1/portfolios/live` (live open P&L on `/portfolio/compare`), and the worker's live stop watch (`HL_LIVE_STOP_WATCH=true`) reads it to start an `--exit-only` tick of an `xs*` book when a leg breaks its stop between hourly ticks. With `HL_USE_XS_META_COMBINER=true` that tick (`run_hl_xs_sleeve_exit_only_tick.py --sleeve <book>`) runs under the combiner's job lock and with the combiner's config; the promoted pool is never watched. Without the daemon both fall back to tick prices.
@@ -46,6 +46,12 @@ HL_TELEGRAM_ENABLED=true
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 TELEGRAM_THREAD_ID=
+
+# Fund tick every hour at :40 (compose default true; without the flag the code runs it every 4 hours)
+HL_AUTOPILOT_HOURLY=true
+
+# Optional AI Arena decisions for virtual portfolios (OFF by default, never moves the live fund)
+HL_AI_COUNCIL_ENABLED=false
 
 # Optional Hyperliquid Testnet execution (strictly OFF by default)
 HL_ENABLE_TESTNET_EXECUTION=false
@@ -129,7 +135,7 @@ Single-executor guard: the script exits with code 2 and leaves the crontab untou
 
 ## 6. Optional Architecture v2.2 3-Plane Process Split
 
-By default, the production `worker` container runs with `HL_WORKER_PLANE=all` (single process executing all 32 scheduled jobs). When scaling toward Mainnet or isolating heavy batch calibration (`mm_calibration`, analytics, stress tests) from low-latency quoting and execution, you can run the optional `v2-planes` profile locally or replicate the same command split in Dokploy:
+By default, the production `worker` container runs with `HL_WORKER_PLANE=all` (a single process running all 45 UTC jobs). When scaling toward Mainnet or isolating heavy batch calibration (`mm_calibration`, analytics, stress tests) from low-latency quoting and execution, you can run the optional `v2-planes` profile locally or replicate the same command split in Dokploy:
 
 ```bash
 # Start frontend + read-only backend + isolated Data / Execution / Batch planes locally
