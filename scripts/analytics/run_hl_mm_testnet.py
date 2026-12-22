@@ -28,6 +28,7 @@ if str(SRC) not in sys.path:
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
+from hl_quant.execution.mm_testnet_halted import halted_status_payload  # noqa: E402
 from hl_quant import mm_testnet_ledger as mtl  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
@@ -190,8 +191,7 @@ def main(
                 raise typer.BadParameter(f"--execute-testnet needs a dedicated MM account: {acct_reason}")
             halted, halt_reason = mtl.is_halted(output_dir)
             if halted:
-                typer.echo(json.dumps({"status": "halted", "halt_reason": halt_reason}))
-                return
+                typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, halt_reason, live_ledger and replay_l2 is None, max_drawdown_pct))); return
             priv_key = os.getenv(mm_acct.key_env, "").strip()
             if mm_acct.vault_address is not None:
                 adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, vault_address=mm_acct.vault_address)

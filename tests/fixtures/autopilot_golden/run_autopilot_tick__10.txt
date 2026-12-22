@@ -372,7 +372,7 @@
      ],
      "dynamic_idle_floor_release": {},
      "emergency_breach_triggers": [],
-     "est_rebalance_cost_before_netting_usd": 1.25,
+     "est_rebalance_cost_before_netting_usd": 23.7502,
      "est_rebalance_cost_usd": 23.7502,
      "expected_7d_yield_uplift_usd": 19.1782,
      "expected_apr_breakdown": {
@@ -1202,7 +1202,7 @@
     ],
     "dynamic_idle_floor_release": {},
     "emergency_breach_triggers": [],
-    "est_rebalance_cost_before_netting_usd": 1.25,
+    "est_rebalance_cost_before_netting_usd": 23.7502,
     "est_rebalance_cost_usd": 23.7502,
     "expected_7d_yield_uplift_usd": 19.1782,
     "expected_apr_breakdown": {

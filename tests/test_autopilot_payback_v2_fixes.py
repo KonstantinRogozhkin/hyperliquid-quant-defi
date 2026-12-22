@@ -737,6 +737,64 @@ def test_h10_l2_payback_carry_separation_span_churn_equities_dd_cta_and_statarb(
     assert cta_pos["status_code"] == "flat"
 
 
+def test_autopilot_payback_uses_realized_sleeve_cum_pnl_over_live_ratio(tmp_path: Path) -> None:
+    """Realized sleeve_cum_pnl_usd (including 0%-weight closed sleeves) beats lifetime * live_ratio."""
+    now = datetime(2026, 12, 22, 15, 0, tzinfo=timezone.utc)
+    now_ms = int(now.timestamp() * 1000)
+
+    _write_json(
+        tmp_path / "hl_xs_clv_pressure_paper" / "state.json",
+        {
+            "starting_capital_usd": 50_000.0,
+            "equity_usd": 53_000.0,
+            "cum_price_pnl_usd": 3_000.0,
+            "cum_funding_usd": 0.0,
+            "cum_costs_usd": 50.0,
+            "positions": {},
+        },
+    )
+    (tmp_path / "hl_xs_clv_pressure_paper").mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {"tick_ms": now_ms - 10 * 86_400_000, "equity_usd": 50_000.0},
+            {"tick_ms": now_ms, "equity_usd": 53_000.0},
+        ]
+    ).to_parquet(tmp_path / "hl_xs_clv_pressure_paper" / "ticks.parquet", index=False)
+    (tmp_path / "hl_autopilot").mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        [
+            {"tick_ms": now_ms - 10 * 86_400_000, "net_equity_usd": 250_000.0, "rebalance_cost_usd": 0.0},
+            {"tick_ms": now_ms, "net_equity_usd": 249_550.0, "rebalance_cost_usd": 0.0},
+        ]
+    ).to_parquet(tmp_path / "hl_autopilot" / "ticks.parquet", index=False)
+    ov: dict[str, Any] = {
+        "autopilot": {
+            "starting_capital_usd": 250_000.0,
+            "gross_equity_usd": 249_550.0,
+            "net_equity_usd": 249_550.0,
+            "cum_tier0_lending_yield_usd": 200.0,
+            "cum_hlp_savings_yield_usd": 50.0,
+            "cum_rebalance_cost_usd": 100.0,
+            "sleeve_cum_pnl_usd": {
+                "xs_clv_pressure_paper": -250.0,
+                "stat_arb_paper": -350.0,
+                "hlp_savings_reserve": 50.0,
+            },
+            "sleeves": [
+                {"name": "xs_clv_pressure_paper", "allocation_usd": 35_000.0, "actual_weight_pct": 14.0},
+            ],
+        },
+    }
+    payload = pb.build_payback_payload(tmp_path, overview=ov, now_utc=now)
+    ap_row = next(s for s in payload["strategies"] if s["strategy_id"] == "autopilot")
+    assert ap_row["alpha_price_pnl_by_sleeve_usd"]["xs_clv_pressure_paper"] == pytest.approx(-250.0)
+    assert ap_row["alpha_price_pnl_by_sleeve_usd"]["stat_arb_paper"] == pytest.approx(-350.0)
+    assert ap_row["alpha_price_pnl_usd"] == pytest.approx(-600.0)
+    assert ap_row["earned_carry_usd"] == pytest.approx(250.0)
+    assert ap_row["sunk_entry_fees_usd"] == pytest.approx(100.0)
+    assert ap_row["basis_mtm_usd"] == pytest.approx(0.0, abs=0.01)
+
+
 # =========================================================================== M3: UnifiedPortfolio & ShadowRunner
 
 

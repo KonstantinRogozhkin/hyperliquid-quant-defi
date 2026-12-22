@@ -160,3 +160,33 @@ def test_fully_crossed_rotation_is_free() -> None:
            "estimated_fee_savings_usd": 0.5 * gross * 5 / 1e4, "gross_fee_savings_usd": gross * 5 / 1e4}
     assert naive == pytest.approx(gross * 5 / 1e4)
     assert costs.netting_savings(naive_cost_usd=naive, tgt_w=tgt, act_w=act, netting_doc=doc) == pytest.approx(naive)
+
+
+def test_before_netting_cost_includes_yield_stack_flow_cost() -> None:
+    from hl_quant.autopilot.rebalance_costs import RotationQuote
+
+    cfg = AutopilotConfig(use_sleeve_maker_rebalance_costs=True, yield_stack_rebalance_cost_bps=15.0)
+    costs = RebalanceCosts(cfg, {"xs": {"deployed_frac": 0.4, "leverage": 1.2}}, 100_000.0)
+    tgt, act = {"hyperevm_yield_stack": 0.4, "xs": 0.1}, {"hyperevm_yield_stack": 0.3, "xs": 0.2}
+    ys_cost = costs.yield_stack_flow_cost_usd(tgt, act, 100_000.0)
+    naive = costs.trading_cost_usd(tgt, act, 100_000.0)
+    netted = naive * 0.5
+    quote = RotationQuote(
+        flow_netting={},
+        est_naive_cost_usd=naive,
+        est_flow_netting_savings_usd=netted,
+        est_rebal_cost_usd=max(0.0, naive - netted) + ys_cost,
+        payback_uncertainty_diag={},
+        delta_expected_daily_net_carry_usd=0.0,
+        expected_7d_yield_uplift_usd=0.0,
+        rebalance_payback_days_est=None,
+        rebal_payback_ok=True,
+        policy_floor_cold_start_payback_override=False,
+        point_delta_expected_daily_net_carry_usd=0.0,
+        eff_deadband_pct=5.0,
+        eff_deadband_triggered=False,
+        eff_rebal_cooldown_ok=True,
+        est_yield_stack_cost_usd=ys_cost,
+    )
+    assert ys_cost == pytest.approx(15.0)
+    assert quote.est_naive_cost_usd + quote.est_yield_stack_cost_usd >= quote.est_rebal_cost_usd

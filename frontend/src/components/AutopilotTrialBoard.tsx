@@ -30,7 +30,7 @@ export function AutopilotTrialBoard({ trial }: { trial?: AutopilotTrial | null }
   const days = num(trial.days) ?? 0;
   const review = Math.max(1, num(trial.review_days) ?? 30);
   const progress = Math.min(1, days / review);
-  const headline = trial.comparisons.find((c) => c.candidate === live);
+  const headline = live ? trial.comparisons.find((c) => c.candidate === live) : undefined;
   const since = trial.start_ms ? new Date(trial.start_ms).toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
   const statusText =
     trial.status === "review"

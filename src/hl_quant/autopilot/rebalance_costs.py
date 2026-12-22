@@ -161,6 +161,7 @@ class RotationQuote:
     eff_deadband_pct: float
     eff_deadband_triggered: bool
     eff_rebal_cooldown_ok: bool
+    est_yield_stack_cost_usd: float = 0.0
 
 
 def _price_rotation(
@@ -215,11 +216,12 @@ def _price_rotation(
         act_w=actual_weights,
         netting_doc=flow_netting,
     )
-    est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd) + (
+    est_yield_stack_cost_usd = (
         costs.yield_stack_flow_cost_usd(planned_exec_weights, actual_weights, gross_before_rebal)
         if not is_initial
         else 0.0
     )
+    est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd) + est_yield_stack_cost_usd
 
     delta_expected_daily_net_carry_usd = 0.0
     payback_uncertainty_diag: dict[str, Any] = {
@@ -399,4 +401,5 @@ def _price_rotation(
         eff_deadband_pct=eff_deadband_pct,
         eff_deadband_triggered=eff_deadband_triggered,
         eff_rebal_cooldown_ok=eff_rebal_cooldown_ok,
+        est_yield_stack_cost_usd=est_yield_stack_cost_usd,
     )

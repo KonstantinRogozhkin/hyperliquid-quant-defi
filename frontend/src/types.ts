@@ -2379,7 +2379,7 @@ export interface AutopilotTrialComparison {
 
 export interface AutopilotTrial {
   status: "collecting" | "review" | "invalid_coverage" | string;
-  live_profile: string;
+  live_profile: string | null;
   start_ms: number | null;
   last_ms: number | null;
   days: number;

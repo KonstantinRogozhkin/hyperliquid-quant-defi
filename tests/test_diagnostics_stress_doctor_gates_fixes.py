@@ -1005,6 +1005,7 @@ def test_m5_inv02_and_allocator_churn_since_deploy_and_overlay_cost(tmp_path: Pa
     assert invs["INV-02"]["metric_value"] == pytest.approx(5_000.0)
     assert invs["INV-02"]["evidence"]["overlay_rebal_cost_24h_usd"] == pytest.approx(18.0)
     assert invs["INV-02"]["evidence"]["rebalance_cost_24h_usd"] == pytest.approx(20.5)
+    assert invs["INV-02"]["evidence"]["window_pnl_24h_usd"] == pytest.approx(-18.0)
 
 
 def test_m5_l2_non_carry_open_trades_and_limit_zero(tmp_path: Path) -> None:

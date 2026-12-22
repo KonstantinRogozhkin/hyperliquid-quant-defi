@@ -521,7 +521,7 @@
      "emergency_breach_triggers": [
       "cusum_quarantine"
      ],
-     "est_rebalance_cost_before_netting_usd": 4.9126,
+     "est_rebalance_cost_before_netting_usd": 18.788,
      "est_rebalance_cost_usd": 16.6705,
      "expected_7d_yield_uplift_usd": 0.8428,
      "expected_apr_breakdown": {
@@ -1778,7 +1778,7 @@
     "emergency_breach_triggers": [
      "cusum_quarantine"
     ],
-    "est_rebalance_cost_before_netting_usd": 4.9126,
+    "est_rebalance_cost_before_netting_usd": 18.788,
     "est_rebalance_cost_usd": 16.6705,
     "expected_7d_yield_uplift_usd": 0.8428,
     "expected_apr_breakdown": {

@@ -248,15 +248,20 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
 def _leader_block_reason(spec: PortfolioSpec, audit: dict[str, Any], daily: dict[int, float] | None) -> str | None:
     """Why an arm cannot be the arena leader, or ``None`` when it can.
 
-    An LLM arm whose every recorded decision is a provider-error HOLD never allocated anything itself:
-    its result is just the weights it happened to start with, so it must not lead the board.
+    An AI/champion arm whose recorded decisions are missing, all provider errors, all fallbacks, or
+    majority fallbacks did not earn its weights on its own, so it must not lead the board.
     """
-    if spec.allocator == "ai_decision" and getattr(spec.policy, "strategy_kind", "") != "champion":
+    if spec.allocator == "ai_decision":
         decisions = int(audit.get("decisions") or 0)
         if decisions <= 0:
             return "no_decisions"
         if int(audit.get("provider_errors") or 0) >= decisions:
             return "provider_errors_only"
+        fallbacks = int(audit.get("fallbacks") or 0)
+        if fallbacks >= decisions:
+            return "fallbacks_only"
+        if fallbacks * 2 > decisions:
+            return "majority_fallbacks"
     if daily is not None and not daily:
         return "collecting"
     return None
