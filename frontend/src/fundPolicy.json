@@ -1,0 +1,64 @@
+{
+  "policy_id": "v5_live_graduated",
+  "policy_label": "V5 Graduated",
+  "yield_stack_weight": 0.4,
+  "reserve_floor": 0.05,
+  "active_budget": 0.55,
+  "max_sleeve_weight": 0.3,
+  "target_ann_vol_pct": 9.5,
+  "min_history_days": 7,
+  "lookback_days": 45,
+  "prior_weights": {
+    "cex_dex_paper": 0.1,
+    "micro_alpha_paper": 0.05,
+    "promoted_alpha_pool_paper": 0.0,
+    "xs_clv_pressure_paper": 0.1,
+    "xs_funding_shock_paper": 0.16,
+    "xs_funding_vr_paper": 0.14
+  },
+  "risk_on_sleeves": [
+    "micro_alpha_paper",
+    "promoted_alpha_pool_paper",
+    "xs_clv_pressure_paper",
+    "xs_funding_shock_paper",
+    "xs_funding_vr_paper"
+  ],
+  "limits": {
+    "xs_cap": 0.55,
+    "coin_cap": 0.035,
+    "net_delta_cap": 0.03,
+    "freeze_loss": 0.004,
+    "defensive_loss": 0.008,
+    "defensive_drawdown": 0.025,
+    "portable_alpha_overlay_cap": 0.0
+  },
+  "max_active_sleeve_ceiling": 0.4,
+  "sleeve_dd_warn_pct": 6.0,
+  "sleeve_dd_stop_pct": 12.0,
+  "rebalance": {
+    "deadband_pct": 5.0,
+    "l1_deadband_pct": 10.0,
+    "min_interval_hours": 12.0,
+    "max_step_weight": 0.12,
+    "max_payback_days": 14.0
+  },
+  "pool": {
+    "sandbox_cap": 0.06,
+    "sandbox_min_days": 7,
+    "core_cap": 0.15,
+    "core_min_days": 14
+  },
+  "guards": {
+    "peg_limit_bps": 50.0,
+    "peg_ttl_minutes": 5,
+    "protocol_ttl_hours": 5,
+    "stop_poll_seconds": 15,
+    "stop_cooldown_minutes": 15,
+    "breaker_cooldown_minutes": 60,
+    "breaker_oracle_dev_pct": 5.0
+  },
+  "promotion": {
+    "min_days": 30,
+    "max_drawdown_pct": 0.5
+  }
+}
