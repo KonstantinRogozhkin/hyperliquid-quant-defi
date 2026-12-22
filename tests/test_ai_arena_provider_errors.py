@@ -109,3 +109,34 @@ def test_provider_error_only_arm_cannot_lead_and_window_is_common(tmp_path: Path
 
     # An LLM arm with no recorded decisions at all is not a leader either.
     assert by_id["arena_llm_gemini"]["leader_block_reason"] == "no_decisions"
+
+
+def test_champion_all_fallbacks_and_majority_fallback_llm_cannot_lead(tmp_path: Path) -> None:
+    specs = load_portfolio_specs(REPO_CONFIG)
+    profiles = {
+        "A": _profile({DAY0: 10.0, DAY0 + 1: 20.0}),
+        "L": _profile({DAY0: 500.0, DAY0 + 1: 400.0}),
+        "K": _profile({DAY0: 300.0, DAY0 + 1: 250.0}),
+    }
+    write_json_atomic(cohort_summary_path(tmp_path, AI_ARENA_COHORT), {"status": "collecting", "profiles": profiles})
+    _write_audit(tmp_path, "arena_ai_champion", ["fallback_collecting"] * 15)
+    _write_audit(
+        tmp_path,
+        "arena_llm_gemini_helium",
+        [None] * 4 + ["provider_error:HTTPStatusError"] * 10 + ["empty_or_invalid_json"],
+    )
+
+    payload = build_ai_arena_payload(tmp_path, [], specs)
+    assert payload is not None
+    by_id = {p["id"]: p for p in payload["participants"]}
+
+    champ = by_id["arena_ai_champion"]
+    assert champ["leader_eligible"] is False
+    assert champ["leader_block_reason"] == "fallbacks_only"
+
+    helium = by_id["arena_llm_gemini_helium"]
+    assert helium["leader_eligible"] is False
+    assert helium["leader_block_reason"] == "majority_fallbacks"
+
+    assert payload["leader_id"] == "arena_fixed_v2"
+    assert payload["leader_score_usd"] == 30.0

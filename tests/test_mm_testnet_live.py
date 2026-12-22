@@ -297,11 +297,25 @@ def test_runner_skips_quoting_while_halted(tmp_path: Path, monkeypatch: pytest.M
     _live_env(monkeypatch)
     (tmp_path / mtl.LEDGER_FILE).write_text(json.dumps({"halted": True, "halt_reason": "drawdown 6% >= 5%"}))
     built: list[Any] = []
+    ledger_calls: list[dict[str, Any]] = []
     monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *a, **k: built.append((a, k)))
+
+    def _fake_update(_out_dir: Path, *, address: str, now_ms: int, max_drawdown_pct: float) -> dict[str, Any]:
+        ledger_calls.append({"address": address, "now_ms": now_ms, "max_drawdown_pct": max_drawdown_pct})
+        return {"equity_usd": 332.27, "open_positions_count": 0, "drawdown_pct": 5.12}
+
+    monkeypatch.setattr(mtl, "update_mm_testnet_ledger", _fake_update)
     res = CliRunner().invoke(testnet_cli.app, ["--coins", "BTC", "--execute-testnet", "--output-dir", str(tmp_path)])
     assert res.exit_code == 0, res.output
-    assert json.loads(res.output.strip().splitlines()[-1]) == {"status": "halted", "halt_reason": "drawdown 6% >= 5%"}
+    assert json.loads(res.output.strip().splitlines()[-1]) == {
+        "status": "halted",
+        "halt_reason": "drawdown 6% >= 5%",
+        "equity_usd": 332.27,
+        "open_positions_count": 0,
+        "drawdown_pct": 5.12,
+    }
     assert built == []
+    assert len(ledger_calls) == 1
 
 
 def test_runner_quotes_on_subaccount_and_updates_live_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

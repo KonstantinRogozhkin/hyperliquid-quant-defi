@@ -62,7 +62,7 @@
   "days": 3,
   "environment_revision_count": 0,
   "last_ms": 1771581600000.0,
-  "live_profile": "N",
+  "live_profile": null,
   "profiles": {
    "A": {
     "allocator": "model",
@@ -227,7 +227,7 @@
     "double_cost_excess_usd": 855.82,
     "evidence_sufficient": false,
     "excess_usd": 1316.42,
-    "is_live": true,
+    "is_live": false,
     "max_drawdown_pct": 0.0327,
     "mean_daily_excess_ci95_usd": null,
     "net_pnl_usd": 1466.29
@@ -354,7 +354,7 @@
   "days": 3,
   "environment_revision_count": 0,
   "last_ms": 1771581600000.0,
-  "live_profile": "N",
+  "live_profile": null,
   "profiles": {
    "A": {
     "allocator": "model",
@@ -519,7 +519,7 @@
     "double_cost_excess_usd": 855.82,
     "evidence_sufficient": false,
     "excess_usd": 1316.42,
-    "is_live": true,
+    "is_live": false,
     "max_drawdown_pct": 0.0327,
     "mean_daily_excess_ci95_usd": null,
     "net_pnl_usd": 1466.29
@@ -635,7 +635,7 @@
   "days": 3,
   "environment_revision_count": 0,
   "last_ms": 1771581600000.0,
-  "live_profile": "N",
+  "live_profile": null,
   "profiles": {
    "A": {
     "allocator": "model",
@@ -800,7 +800,7 @@
     "double_cost_excess_usd": 855.82,
     "evidence_sufficient": false,
     "excess_usd": 1316.42,
-    "is_live": true,
+    "is_live": false,
     "max_drawdown_pct": 0.0327,
     "mean_daily_excess_ci95_usd": null,
     "net_pnl_usd": 1466.29

@@ -1735,7 +1735,7 @@
   ],
   "trial": {
    "status": "collecting",
-   "live_profile": "N",
+   "live_profile": null,
    "start_ms": 1797168000000.0,
    "last_ms": 1797600000000.0,
    "days": 2,

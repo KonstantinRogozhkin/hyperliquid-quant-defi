@@ -448,7 +448,7 @@
      "emergency_breach_triggers": [
       "hlp_cap"
      ],
-     "est_rebalance_cost_before_netting_usd": 0.0,
+     "est_rebalance_cost_before_netting_usd": 22.5002,
      "est_rebalance_cost_usd": 22.5002,
      "expected_7d_yield_uplift_usd": 1.8986,
      "expected_apr_breakdown": {
@@ -1384,7 +1384,7 @@
     "emergency_breach_triggers": [
      "hlp_cap"
     ],
-    "est_rebalance_cost_before_netting_usd": 0.0,
+    "est_rebalance_cost_before_netting_usd": 22.5002,
     "est_rebalance_cost_usd": 22.5002,
     "expected_7d_yield_uplift_usd": 1.8986,
     "expected_apr_breakdown": {
