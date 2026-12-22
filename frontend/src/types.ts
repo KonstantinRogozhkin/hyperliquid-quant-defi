@@ -1208,6 +1208,8 @@ export interface AutopilotState {
     nav_guard_triggered?: boolean;
     policy_floor_cold_start_payback_override?: boolean | null;
     portable_alpha?: Record<string, unknown> | null;
+    /** Record of the portfolio allocator that produced the last targets. */
+    evidence_allocation?: { portfolio_allocator?: string; [key: string]: unknown } | null;
   };
 }
 

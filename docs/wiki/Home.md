@@ -1,11 +1,13 @@
 # `hyperliquid-quant-defi` (`hl_quant`) — Техническая Wiki
 
-Добро пожаловать в полную инженерную документацию автономного full-stack стека **`hyperliquid-quant-defi`**:
-- **`src/hl_quant/` (`70` модулей)** — без внешних монорепозиториев и DuckDB;
-- **FastAPI Backend (`40` маршрутов)** — read-only телеметрия, OpenMetrics `/metrics`, `/api/v1/payback`, `/api/v1/diagnostics/doctor` (`INV-01..INV-12`), `/api/v1/diagnostics/gates`, `/api/v1/autopilot/attribution`, `/api/v1/live/reconciliation-bridge`, `/api/v1/risk/stress`, MetaMask **SIWE** + Read-Only Bearer-токены (`stats:read`, отзыв по `jti`) и живые 8-площадочные спреды (`/api/v1/live/arb-spreads`);
-- **4-пространственное React + Vite + TypeScript SPA** — режимы `Simple / PRO` и `Real / Demo`, рабочие зоны `Portfolio`, `Strategies`, `Live Account` (`SIWE`), `Analytics & Risk` и **Anti-Leakage Sandbox + 7-Day Forward Judge** для исследовательских контуров;
-- **Docker `worker` (`32` UTC-задачи)** — атомарные Parquet/JSON леджеры, 5 кросс-секционных `xs_*` рукавов, `Portable Alpha Overlay`, Telegram-алерты с cooldown, `Idle HLP Auto-Sweep` и утренний дайджест окупаемости;
-- **CI/CD & Agent Skills** — **`1 999` unit-тестов `pytest`** (`190` файлов) + **`104` проверки `Vitest`**, неизменяемые образы `:sha-<commit>` в GHCR / Dokploy и **4 специализированных скилла для ИИ-агентов** в `.agents/skills/`.
+Инженерная документация автономного full-stack стека **`hyperliquid-quant-defi`**. Проект не зависит от внешних монорепозиториев, PyTorch и DuckDB.
+
+- **`src/hl_quant/`** — Python-пакет: стратегии, микроструктура, маркет-мейкинг, фонд, риск и диагностика.
+- **FastAPI Backend (43 маршрута `/api/v1`)** — read-only телеметрия, OpenMetrics `/metrics`, `/api/v1/portfolios`, `/api/v1/payback`, `/api/v1/diagnostics/doctor` (`INV-01..INV-12`), MetaMask **SIWE** и read-only Bearer-токены `hlro_...` с отзывом по `jti`, спреды фандинга по 17 площадкам.
+- **Live Desk (React + TypeScript)** — короткое меню «Простой» и полное PRO: фонд, сравнение портфелей, AI Арена, сканер рынка, каталог и конвейер стратегий, доходность и риски, Testnet. Простое объяснение фонда с живыми долями — [hl.rogozhkin.com/wiki](https://hl.rogozhkin.com/wiki).
+- **Docker `worker` (45 UTC-задач)** — paper-книги, сканеры, тик фонда, виртуальные портфели, проверки Testnet и Telegram-алерты. Рядом работает демон `market-data` с живыми ценами.
+- **Фонд** — бумажный, политика **V5 Graduated** из `config/portfolios/autopilot.yaml`.
+- **CI/CD** — защищённый `main`, обязательные проверки `tests` и `frontend`, неизменяемые образы `:sha-<commit>` в GHCR, выкатка через Dokploy; 5 скиллов для ИИ-агентов в `.agents/skills/`.
 
 ---
 
@@ -16,26 +18,28 @@ flowchart LR
     subgraph Feeds["Live Market & On-Chain Feeds"]
         HL["HyperCore L1<br/>WS bbo + l2Book + trades + REST"]
         HIP3["HIP-3 Builders<br/>xyz · io · para (Growth Mode · 23x5)"]
-        VEN8["Lighter · Extended · dYdX · Paradex<br/>+ OKX · Bybit · Binance"]
+        VEN["9 CEX + 7 DEX<br/>фандинг, стаканы, базис"]
         EVM["HyperEVM Chain 999<br/>L1Read · V3 Pools · Boros · HLP"]
     end
 
-    subgraph Engine["hl_quant Core (70 Modules · 32 UTC Jobs)"]
+    subgraph Engine["hl_quant worker (45 UTC Jobs)"]
         MM["A-S MM v3.1 + T-KAN LOB<br/>Non-Adv κ · asym α_tox · <8µs"]
         EXEC["Testnet ALO Executor<br/>STP · IOC Hedge · Concave Slicing"]
         CARRY["Spot+Perp · 5-DEX · CEXxDEX<br/>Stat-Arb · HIP-3 · 5 XS Sleeves"]
-        AUTO["Autopilot + Portable Alpha<br/>CTA -3σ Guard · HLP ≤5% · Netting"]
+        AUTO["Autopilot V5 Graduated<br/>Risk Limits · Payback · Netting"]
+        VIRT["Virtual Portfolios<br/>Forward Trial · AI Arena · Promotion Gate"]
         EVENT["15m On-Chain & Doctor Probes<br/>H2–H6 · INV-01..12 · Recon · Sandbox"]
     end
 
-    subgraph Desk["Observability & 4-Workspace SPA"]
-        API["FastAPI (:8000)<br/>40 Routes · SIWE · Bearer · OpenMetrics"]
-        SPA["React/TS Live Desk + Grafana<br/>Simple/PRO · Real/Demo · Sandbox"]
+    subgraph Desk["API & Live Desk"]
+        API["FastAPI (:8000)<br/>43 Routes · SIWE · Bearer · OpenMetrics"]
+        SPA["React/TS Live Desk + Grafana<br/>Simple/PRO · EN/RU"]
     end
 
     HL --> MM --> API
     HL --> EXEC --> EVENT --> API
-    VEN8 --> CARRY --> AUTO --> API
+    VEN --> CARRY --> AUTO --> API
+    AUTO -->|same snapshot| VIRT --> API
     HIP3 --> CARRY
     EVM --> EVENT
     API --> SPA
@@ -47,7 +51,7 @@ flowchart LR
 
 | Раздел | О чём страница |
 |---|---|
-| [🧭 Autopilot, Окупаемость и Q4 2026 Quant R&D](Autopilot-Payback-and-Q4-2026-Quant-Upgrades) | Мастер-аллокатор `Autopilot` (`CTA -3.0σ` squeeze guard, HLP sweep, кросс-неттинг), `Stat-Arb`, `CEX×DEX` LVR-стресс, `Capital & Payback`, Go-Live Gate и проектные скиллы |
+| [🧭 Autopilot, Окупаемость и Q4 2026 Quant R&D](Autopilot-Payback-and-Q4-2026-Quant-Upgrades) | Политика фонда V5 Graduated: лимиты, тик по шагам, окупаемость, защита; виртуальные портфели, AI Арена и Promotion Gate; неттинг, Go-Live Gate и симулятор сценариев |
 | [📐 Маркет-мейкер Avellaneda–Stoikov v3 и `T-KAN`](Avellaneda-Stoikov-Market-Making) | Разделение `adverse` / `non-adverse` филлов ($\kappa_{\text{non-adv}}$), непрерывная асимметрия $\alpha_{\text{tox}}$, pure-NumPy `T-KAN` (`p50 = 7.46 µs`) + `RollingAlphaDecayMonitor`, логит-котирование исходов `[0, 1]` |
 | [🧪 Testnet `ALO` экзекутор, `STP` и `ex-BTC` атрибуция](Hyperliquid-Testnet-Execution-and-Attribution) | `95.7%` `ALO` fill rate, адаптивная нарезка под вогнутый импакт, межрукавный `STP`, pre-trade `surveillance_meta`, 15м сверка и очищенный от `BTC`-беты markout |
 | [🏛️ HIP-3 (`23x5`, Split-Margin), Pendle Boros TTM и Yield Stack](HIP3-Boros-and-HyperEVM-Yield-Stack) | `xyz/io/para` арбитраж (`MU +83.9%`, `NVDA +41.3%`, `SKHX` блок оракула), сессии США `23x5` и `KRX`, динамический TTM-порог `Boros` и `kHYPE+Boros` vs `HLP` |
@@ -55,8 +59,8 @@ flowchart LR
 | [⛓️ HyperEVM Chain 999 (`L1Read`, `USDT0`) и HLP Hedge](HyperEVM-DeFi-and-HLP-Scanner) | Прямые `eth_call` чтения V3 пулов, `L1Read` (`0.00 б.п.`), поправка на пег `USDT0/USDC` и дельта-хедж анализатор дочерних волтов HLP |
 | [🏆 Карта ликвидаций, `:00` OOS (`60 370` расчётов) и H6](Liquidation-Heatmap-Funding-Alpha-and-Tear-Sheet) | Направленные киты H2 (`ETH $52M`), 3 режима H6 (`CROWDED_FUNDING_BASIS`), deposit-clean HLP `pnlHistory` и 52-дневное OOS исследование `:00` фандинга |
 | [🧬 Альфа-фабрика и изоляция в Sandbox (`1.5 → 5.0 б.п.`)](Hyperliquid-Alpha-Research-and-Metamodel) | 58 гипотез в 6 семействах, 60-мин `bbo` аудит реальной цены исполнения `5.0 б.п.` (`55%` fill), честный вынос высокооборотной метамодели в UI `Sandbox` |
-| [🐳 Docker, Dokploy & Full-Stack CI/CD](Docker-Dokploy-Fullstack-CICD) | 3 контейнера (`frontend`, `backend`, `worker` с 32 джобами), неизменяемые образы `:sha-*` в GHCR, 30-панельная Grafana и Ruleset `Protect main` |
-| [⚙️ Операции, 32 задачи `worker` и Agent Skills](Operations-Crons-and-Runbook) | Полная таблица 32 контейнерных задач и 7 локальных кронов, диагностические CLI, бэкапы `data/` и 4 скилла `.agents/skills/` |
+| [🐳 Docker, Dokploy & Full-Stack CI/CD](Docker-Dokploy-Fullstack-CICD) | Контейнеры `frontend`, `backend`, `worker` и `market-data`, неизменяемые образы `:sha-*` в GHCR и Ruleset `Protect main` |
+| [⚙️ Операции, задачи `worker` и Agent Skills](Operations-Crons-and-Runbook) | Таблица всех 45 задач воркера, 7 локальных кронов, диагностические CLI, бэкапы `data/` и 5 скиллов `.agents/skills/` |
 
 ---
 
@@ -66,6 +70,6 @@ flowchart LR
 uv sync --all-extras
 make lint           # ruff check src scripts tests (0 warnings)
 make test           # full pytest unit, invariant & security suite
-make frontend-test  # Vitest suite (React 4-Workspace SPA)
+make frontend-test  # Vitest suite (Live Desk)
 make docker-up      # local Nginx + React SPA + FastAPI on http://localhost:8080
 ```

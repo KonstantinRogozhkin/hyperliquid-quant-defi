@@ -2,7 +2,7 @@
 name: hl-alpha-research-protocol
 description: >-
   Guides disciplined, broad-spectrum alpha discovery, candidate refinement, and
-  execution/carry/overlay research for the Hyperliquid quant fund (V3/V4/V5)
+  execution/carry/overlay research for the Hyperliquid quant fund (live policy: V5 Graduated)
   without data-mining loops or quota exhaustion. Use when searching for new
   uncorrelated alphas, refining overnight candidates, or planning autonomous
   `/goal` research sessions. Excludes routine production PR merges, frontend
@@ -11,7 +11,7 @@ description: >-
 
 # Alpha Research & Anti-Loop Protocol
 
-Run wide, hypothesis-driven research aimed at **real net fund APR/Sharpe uplift** (`V3`/`V4`/`V5`) rather than generating hundreds of correlated 4h-candle variants.
+Run wide, hypothesis-driven research aimed at **real net APR/Sharpe uplift of the live fund** (`config/portfolios/autopilot.yaml`, currently V5 Graduated; `V3`/`V4` survive only as virtual portfolios and in older notes) rather than generating hundreds of correlated 4h-candle variants.
 
 ## 1. Session Budgets & Stop-Conditions (Anti-Loop for `/goal`)
 
@@ -31,10 +31,12 @@ Run wide, hypothesis-driven research aimed at **real net fund APR/Sharpe uplift*
    - Test on **both** the liquid top-26 universe and expanded alt universe (never exclude top-26 by default).
    - Run fee stress (`10–20 bps`), entry-time/day shifts, leave-one-coin-out, and **session-wide** multiple-testing adjustment covering *every* tested variant across families.
 3. **Stage 2 — Fund Integration & Forward Lock (top 1–3 only)**
+   - Measure uplift against the live policy, not V3. `PAP` (`promoted_alpha_pool_paper`) holds 0% of the fund until its live record graduates it, so adding a model to PAP alone moves fund APR by zero.
    - Evaluate all **3 integration modes**, not just "replace 10% of PAP":
-     - **(a) Sleeve substitution:** swap a slice of `PAP` or underperforming carry sleeve.
+     - **(a) Sleeve substitution:** swap a slice of an XS or carry sleeve the fund actually holds.
      - **(b) Margin overlay:** deploy on idle collateral with realistic margin/liquidation headroom.
-     - **(c) Leg/engine upgrade:** replace ordinary spot with LST, add cross-sleeve netting, or scale `PAP`/`V3` risk by a regime overlay.
+     - **(c) Leg/engine upgrade:** replace ordinary spot with LST, add cross-sleeve netting, or scale the active sleeves' risk by a regime overlay.
+   - Prove a fund-level change as a virtual portfolio (`config/portfolios/<id>.yaml`); the Promotion Gate scores it against the live fund.
    - Freeze `forward.json` only for the top 1–3 locked candidates that pass Stage 1.
 
 ## 3. Six Orthogonal Return-Source Classes
@@ -44,7 +46,7 @@ Spread session effort across genuinely different economic engines:
 - **Class A — Execution & Cost Alpha:** cross-sleeve netting *before* order rounding, maker ALO execution (`1.5` vs `4.5–10 bps`), small-trade deadbands, reserve-guard hysteresis to avoid churn.
 - **Class B — Structural Carry & Capital Efficiency:** hedged LST staking (`WBETH`, `BNSOL`, `kHYPE`/`stHYPE`) as an upgrade to `Spot+Perp`, idle collateral yield in Tier-0/Yield Stack, cross-venue funding/basis, HIP-3 split-margin, Pendle Boros fixed-rate locks.
 - **Class C — Short-Horizon Microstructure & Cross-Venue (5m–48h):** perp/spot basis reversion (`12h–48h`), first-exit mean-reversion (`24h`), L2 book recovery, liquidation absorption (`flow_capture`), multi-exchange whale spot/perp volume (`Coinbase + Kraken + Upbit + Bitfinex`).
-- **Class D — Portfolio Risk & Regime Overlays:** macro/vol term structure (`Cboe VIX/VIX3M`, `VVIX/VIX` with realistic `0–1d` close lag) and crypto options (`Deribit IV/skew/gamma`, US crypto-equity OI) used as a **risk scaler or drawdown hedge** for `PAP`/`V3`, not only as a tiny standalone alt basket.
+- **Class D — Portfolio Risk & Regime Overlays:** macro/vol term structure (`Cboe VIX/VIX3M`, `VVIX/VIX` with realistic `0–1d` close lag) and crypto options (`Deribit IV/skew/gamma`, US crypto-equity OI) used as a **risk scaler or drawdown hedge** for the live fund, not only as a tiny standalone alt basket.
 - **Class E — Event-Driven Flows:** listings, token unlocks, options expiries, stablecoin/ETF net flows.
 - **Class F — Cross-Sectional Alpha (cap <= 20% of session budget):** use realistic gross exposure (not `3–7%` diluted residuals) and keep liquid top-26 instruments in scope.
 

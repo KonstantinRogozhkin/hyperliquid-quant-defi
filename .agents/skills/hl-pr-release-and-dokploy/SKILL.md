@@ -55,7 +55,7 @@ After merging, remove the temporary worktree (`git worktree remove --force .neir
 
 ## 2. Synchronizing the GitHub Wiki (`docs/wiki/`)
 
-`docs/wiki/` is the version-controlled source of truth for the 11-page GitHub Wiki (`Home.md`, `_Sidebar.md`, `_Footer.md`, and 10 topic pages). After merging `docs/wiki/` changes into `main`:
+`docs/wiki/` is the version-controlled source of truth for the 11-page GitHub Wiki (`Home.md`, `_Sidebar.md`, `_Footer.md`, and 10 topic pages). Counts, the worker job table and the fund policy table are checked against code by `tests/invariants/test_docs_metrics_consistency.py` and `test_fund_wiki_policy_mirror.py`; do not write test or module totals into docs. After merging `docs/wiki/` changes into `main`:
 
 ```bash
 zsh scripts/ops/publish_wiki.sh
@@ -75,7 +75,7 @@ On merge to `main`, `.github/workflows/release.yml` verifies tests, smoke-tests 
 
 ### Post-deploy verification checklist
 1. `GET /build-info.json` and `GET /api/v1/build-info.json` match `<40-char-git-sha>`.
-2. `GET /api/v1/scheduler/status` shows `worker_status.build_sha == <40-char-git-sha>` and fresh `heartbeat_utc` across the 45 UTC jobs.
+2. `GET /api/v1/scheduler/status` shows `worker_status.build_sha == <40-char-git-sha>` and fresh `heartbeat_utc`. The code defaults to 45 UTC jobs; production lists fewer because `HL_USE_XS_META_COMBINER=true` folds the `xs*` books and the promoted pool into `xs_meta_combiner`.
 3. For migrating macOS local crons to the Dokploy worker:
    ```bash
    python3 scripts/ops/cutover_local_crons_to_dokploy.py --public-url https://<your-domain> --apply

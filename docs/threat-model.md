@@ -33,7 +33,7 @@ flowchart LR
     end
 
     subgraph Worker["Zone 4: Privileged Worker"]
-        Sched["worker container\n(21-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
+        Sched["worker container\n(45-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
     end
 
     subgraph External["Zone 5: External APIs & Exchanges"]
@@ -93,17 +93,20 @@ flowchart LR
 | `/`, `/index.html`, `/assets/*`, `/build-info.json`, `/nginx-health` | `GET` | Public | Path, headers | Static Nginx serving, strict CSP, `nosniff`, `SAMEORIGIN`. |
 | `/healthz`, `/api/v1/healthz`, `/api/v1/build-info.json` | `GET` | Public | Headers | Read-only status, `Cache-Control: no-store`. |
 | `/metrics`, `/api/v1/metrics` | `GET` | Optional Bearer (`HL_METRICS_BEARER_TOKEN`) or fail-closed 403 (`HL_REQUIRE_METRICS_AUTH=true`) | `Authorization` header | Constant-time `hmac.compare_digest`, Nginx `limit_req`, input sanitization when unauthenticated. |
-| `/api/v1/overview`, `/analytics`, `/payback`, `/spot-perp`, `/autopilot`, `/metamodel/positions`, `/hip3/persistence`, `/events/latest`, `/attribution`, `/scheduler/status` | `GET` | Public | Headers | Read-only snapshots via `sanitize_json`, 2s fingerprint cache, `limit_req`. |
+| `/api/v1/overview`, `/analytics`, `/payback`, `/spot-perp`, `/autopilot`, `/autopilot/attribution`, `/metamodel/positions`, `/hip3/persistence`, `/events/latest`, `/attribution`, `/scheduler/status`, `/promoted-alphas`, `/portfolios`, `/portfolios/live`, `/diagnostics/doctor`, `/diagnostics/gates`, `/mm/diagnostics`, `/risk/stress`, `/live/reconciliation-bridge`, `/v2/architecture` | `GET` | Public | Headers | Read-only snapshots via `sanitize_json`, 2s fingerprint cache, `limit_req`. |
 | `/api/v1/strategies/{strategy_id}`, `/export.csv`, `/api/v1/updates` | `GET` | Public | `strategy_id`, `limit` | Allowlist lookup, length/range clamping, bounded `subroute_cache` (no `None` caching), sanitized `Content-Disposition`. |
-| `/api/v1/live/arb-spreads` | `GET` | Public | `min_day_vol_usd`, `limit`, `force` | Clamped query bounds, 4-5s TTL cache + in-flight deduplication, fixed venue allowlist (no URL input). |
+| `/api/v1/live/arb-spreads`, `/arb-depth`, `/arb-history` | `GET` | Public | Venue, symbol, `min_day_vol_usd`, `limit`, `force` | `_enforce_live_fanout_rate_limit`, clamped query bounds, 4-5s TTL cache + in-flight deduplication, fixed venue allowlist (no URL input). |
 | `/api/v1/auth/nonce` | `GET` | Public | `chain_id`, `Host` | Stateless HMAC-signed 50-char hex nonce (5m TTL, domain-bound), DoS-resistant against cache eviction. |
 | `/api/v1/auth/verify`, `/api/v1/auth/logout` | `POST` | Public / Cookie | JSON `{address, message, signature}`, `Origin`, `Host` | `_enforce_same_origin`, EIP-191 recovery, domain/URI/time validation, bounded `_used_nonces` replay guard, `HttpOnly; SameSite=Strict` cookie. |
 | `/api/v1/auth/session` | `GET` | Optional Cookie | `hl_desk_session` cookie | Constant-time HMAC verification, expiry & `HL_ADMIN_WALLETS` re-check. |
-| `/api/v1/live/account` | `GET` | **SIWE Cookie Required** | `network`, `address`, `force` | `401` if unauthenticated, `normalize_evm_address`, `can_access_address` IDOR check (`403`), `network in {"mainnet","testnet"}`. |
+| `/api/v1/auth/api-token` | `POST` | **SIWE Cookie Required** | `ttl_days`, `Origin`, `Host` | `_enforce_same_origin`, clamped TTL, read-only `hlro_` token kept in an `HttpOnly; SameSite=Strict` cookie. |
+| `/api/v1/auth/api-token/current`, `/api/v1/auth/api-token/verify` | `GET` | SIWE cookie / Bearer | Cookies, `Authorization` header | Token shown only to a session of the same wallet; HMAC, expiry and `jti` revocation checks. |
+| `/api/v1/trades`, `/trades/{trade_id}/timeline`, `/positions/spread-history`, `/scanner/pair-history`, `/portfolios/{portfolio_id}`, `/activity` | `GET` | Public | IDs, symbols, `strategy`, `status`, `window`, `limit` | Allowlisted ids, strict regex on symbols (no path input), clamped limits, unknown ids never cached, `sanitize_json` redaction. |
+| `/api/v1/live/account` | `GET` | **SIWE Cookie or read-only Bearer Required** | `network`, `address`, `force` | `401` if unauthenticated, `normalize_evm_address`, `can_access_address` IDOR check (`403`), `network in {"mainnet","testnet"}`. |
 | `/api/docs`, `/api/openapi.json` | `GET` | Public (opt-in only) | Query/headers | Disabled by default (`HL_ENABLE_API_DOCS=false`). |
 
 ### B. Background Worker, CLI & Ops Entrypoints
-- `src/hl_quant/scheduler.py`: Runs 21 scheduled UTC jobs as child subprocesses with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
+- `src/hl_quant/scheduler.py`: Runs 45 UTC jobs, most of them as child subprocesses, with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
 - `src/hl_quant/ops_lock.py` & `scripts/ops/*.sh`: Kernel `flock` wrapper for local cron execution.
 - `scripts/analytics/run_hl_testnet_executor.py`, `scripts/analytics/run_hl_mm_testnet.py`, `src/hl_quant/cross_usdc_micro_execution.py`: Explicit CLI order-execution entrypoints (the Testnet executor CLI delegates to `src/hl_quant/apps/testnet_executor/`).
 - `scripts/ops/deploy_dokploy.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`, `scripts/ops/backup_hl_data.py`, `scripts/ops/publish_wiki.sh`: Infrastructure deployment, cron migration, backup, and wiki sync tooling.

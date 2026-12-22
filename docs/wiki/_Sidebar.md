@@ -10,4 +10,4 @@
 * [🏆 Whale Liq Map, :00 OOS & H6](Liquidation-Heatmap-Funding-Alpha-and-Tear-Sheet)
 * [🧬 Alpha Factory & Sandbox Cost Audit](Hyperliquid-Alpha-Research-and-Metamodel)
 * [🐳 Docker, Dokploy & Full-Stack CI/CD](Docker-Dokploy-Fullstack-CICD)
-* [⚙️ Operations, 21 Jobs & Agent Skills](Operations-Crons-and-Runbook)
+* [⚙️ Operations, Worker Jobs & Agent Skills](Operations-Crons-and-Runbook)

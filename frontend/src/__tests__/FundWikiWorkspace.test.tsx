@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FundWikiWorkspace } from "../components/FundWikiWorkspace";
+import { BLUEPRINT_EDGES, BLUEPRINT_NODES } from "../fundGuideData";
+import policy from "../fundPolicy.json";
+import { fundTickHours, liveScenario, policyStartWeights, TIER0, weightsUnder } from "../fundWikiModel";
 import { LangProvider } from "../i18n";
 import { pathToRoute, routeToPath } from "../routes";
 import type { OverviewPayload } from "../types";
@@ -16,6 +19,43 @@ function renderWiki(data: OverviewPayload | null = null, onNavigate = vi.fn()) {
   };
 }
 
+const sleeve = (name: string, actual: number, target = actual) => ({
+  name,
+  actual_weight_pct: actual,
+  target_weight_pct: target,
+});
+
+function livePayload(overrides: Record<string, unknown> = {}): OverviewPayload {
+  return {
+    generated_at_utc: "2026-12-22 17:38 UTC",
+    autopilot: {
+      net_equity_usd: 251_234,
+      observed_at_utc: "2026-12-22 16:40 UTC",
+      sleeves: [
+        sleeve("hyperevm_yield_stack", 40),
+        sleeve("xs_funding_shock_paper", 5.7, 5.5),
+        sleeve("xs_clv_pressure_paper", 13.1),
+        sleeve("cex_dex_paper", 10.8),
+        sleeve("micro_alpha_paper", 8.7),
+        sleeve("stat_arb_paper", 0),
+        sleeve("tier0_lending_reserve", 21.7),
+      ],
+      risk_telemetry: { evidence_allocation: { portfolio_allocator: policy.policy_id } },
+    },
+    autopilot_watch: {
+      budget: { mode: "normal" },
+      next_loss_buffer_usd: 1390.74,
+      reserve_guard: { blocked: false },
+    },
+    circuit_breaker: { tripped: false, severity: "ok" },
+    worker_status: {
+      heartbeat_utc: "2026-12-22 17:38:18 UTC",
+      jobs: [{ name: "autopilot_allocator", cron_expr: "40 * * * *" }],
+    },
+    ...overrides,
+  } as unknown as OverviewPayload;
+}
+
 describe("FundWikiWorkspace", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -23,57 +63,119 @@ describe("FundWikiWorkspace", () => {
 
   it("maps /wiki and aliases to the wiki workspace", () => {
     expect(routeToPath({ workspace: "wiki" })).toBe("/wiki");
-    expect(pathToRoute("/wiki")).toEqual({ workspace: "wiki" });
-    expect(pathToRoute("/guide")).toEqual({ workspace: "wiki" });
-    expect(pathToRoute("/how-it-works")).toEqual({ workspace: "wiki" });
-    expect(pathToRoute("/help")).toEqual({ workspace: "wiki" });
-    expect(pathToRoute("/ops/wiki")).toEqual({ workspace: "wiki" });
+    for (const path of ["/wiki", "/guide", "/how-it-works", "/help", "/ops/wiki"]) {
+      expect(pathToRoute(path)).toEqual({ workspace: "wiki" });
+    }
   });
 
-  it("renders gracefully without live data and allows node inspection + deep links", () => {
+  it("invents no live values without data and says the weights are the policy's", () => {
+    renderWiki(null);
+    expect(screen.getByText("How the fund works")).toBeInTheDocument();
+    expect(screen.getByText(policy.policy_label)).toBeInTheDocument();
+    expect(screen.queryByText(/\$250/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("fw-capital-source")).toHaveTextContent("No live data yet");
+    expect(screen.queryByText("now")).not.toBeInTheDocument();
+  });
+
+  it("shows live shares, the limit usage and the fund's own schedule", () => {
+    const { onNavigate } = renderWiki(livePayload());
+    const table = screen.getByTestId("fw-capital-table");
+    const row = within(table).getByRole("button", { name: /Funding-Shock/ }).closest("tr")!;
+    expect(row).toHaveTextContent("5.7%");
+    expect(row).toHaveTextContent("5.5%");
+    expect(within(table).queryByText(/stat arb/i)).not.toBeInTheDocument();
+    expect(screen.getByText("18.8% of 55% allowed")).toBeInTheDocument();
+    expect(screen.getByText("every hour")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    fireEvent.click(within(row).getByRole("button"));
+    expect(onNavigate).toHaveBeenCalledWith("strategies", "strategy:xs_funding_shock_paper");
+  });
+
+  it("warns when the fund runs another policy than the page describes", () => {
+    const data = livePayload();
+    data.autopilot!.risk_telemetry!.evidence_allocation = { portfolio_allocator: "v6_next" };
+    renderWiki(data);
+    expect(screen.getByRole("status")).toHaveTextContent("v6_next");
+  });
+
+  it("reads the worker heartbeat instead of always reporting a stale watch", () => {
+    renderWiki(livePayload());
+    expect(screen.getByTestId("fw-node-paper_risk_watch")).toHaveTextContent("running");
+  });
+
+  it("opens block details, follows links between blocks and deep-links to the desk", () => {
     const { onNavigate } = renderWiki(null);
-    expect(screen.getByTestId("fund-wiki-workspace")).toBeInTheDocument();
-    expect(screen.getByText("How the Fund Makes Decisions")).toBeInTheDocument();
-    expect(screen.getByText("fixed_v3")).toBeInTheDocument();
-
-    const circuitNode = screen.getByTestId("fw-node-circuit_breaker");
-    fireEvent.click(circuitNode);
+    fireEvent.click(screen.getByTestId("fw-node-circuit_breaker"));
     const inspector = screen.getByTestId("fw-node-inspector");
-    expect(within(inspector).getByText("Circuit Breaker")).toBeInTheDocument();
-
-    fireEvent.click(within(inspector).getByRole("button", { name: /Inspect Breaker State/i }));
+    expect(within(inspector).getByRole("heading", { name: "Circuit breaker" })).toBeInTheDocument();
+    fireEvent.click(within(inspector).getByRole("button", { name: /Open breaker state/ }));
     expect(onNavigate).toHaveBeenCalledWith("system", undefined);
+
+    fireEvent.click(within(inspector).getByRole("button", { name: /Entry checks/ }));
+    expect(screen.getByTestId("fw-node-precheck")).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(screen.getByTestId("fw-node-inspector")).getByRole("heading", { name: "Entry checks" }),
+    ).toBeInTheDocument();
   });
 
-  it("switches risk simulator scenarios and shows live telemetry chips when data is provided", () => {
-    const liveData = {
-      autopilot: { net_equity_usd: 251_234 },
-      autopilot_watch: { budget: { mode: "freeze" } },
-      circuit_breaker: { severity: "ok" },
-      worker_status: { state: "ok", heartbeat_age_s: 12 },
-    } as unknown as OverviewPayload;
-
-    renderWiki(liveData);
-    expect(screen.getAllByText("FREEZE").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText(/\$251[\s\u202F]234/).length).toBeGreaterThanOrEqual(2);
+  it("starts the simulator in the live mode and applies the defensive cut to live shares", () => {
+    renderWiki(livePayload({ autopilot_watch: { budget: { mode: "freeze" } } }));
+    expect(screen.getByTestId("fw-scenario-freeze")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("fw-scenario-freeze")).toHaveTextContent("now");
 
     fireEvent.click(screen.getByTestId("fw-scenario-defensive"));
-    const sim = screen.getByTestId("fw-sim-panel");
-    expect(within(sim).getByText("Cut to 0% (RISK_ON)")).toBeInTheDocument();
-    expect(within(sim).getByText("0% (hard off)")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("fw-scenario-reserve_blocked"));
-    expect(within(sim).getByText("uninvested_cash (not Tier-0)")).toBeInTheDocument();
+    expect(screen.getByTestId("fw-sim-micro_alpha_paper")).toHaveTextContent("8.7% → 0%");
+    expect(screen.getByTestId("fw-sim-xs_clv_pressure_paper")).toHaveTextContent("13.1% → 0%");
+    expect(screen.getByTestId("fw-sim-cex_dex_paper")).toHaveTextContent("10.8%No buying");
+    expect(screen.getByTestId("fw-sim-tier0_lending_reserve")).toHaveTextContent("22% → 49%");
   });
 
-  it("supports Russian localization and lane filtering", () => {
+  it("renders in Russian", () => {
     window.localStorage.setItem("hl_desk_lang", "ru");
-    renderWiki(null);
-    expect(screen.getByText("Как в фонде принимаются решения")).toBeInTheDocument();
-    expect(screen.getByText("Интерактивная архитектура решений")).toBeInTheDocument();
+    renderWiki(livePayload());
+    expect(screen.getByText("Как работает фонд")).toBeInTheDocument();
+    expect(screen.getByText("каждый час")).toBeInTheDocument();
+    expect(screen.getByTestId("fw-scenario-normal")).toHaveTextContent("Обычныйсейчас");
+  });
+});
 
-    const realtimeBtn = screen.getByRole("button", { name: /Защита в реальном времени/i });
-    fireEvent.click(realtimeBtn);
-    expect(realtimeBtn).toHaveAttribute("aria-pressed", "true");
+describe("fund wiki model", () => {
+  it("keeps every share: start weights and the defensive cut both add up to 100%", () => {
+    const start = policyStartWeights();
+    const sum = (w: Record<string, number>) => Object.values(w).reduce((a, b) => a + b, 0);
+    expect(sum(start)).toBeCloseTo(1, 9);
+    expect(start[TIER0]).toBeCloseTo(policy.reserve_floor, 9);
+    expect(sum(weightsUnder("defensive", start))).toBeCloseTo(1, 9);
+    expect(weightsUnder("circuit_breaker", start)).toEqual(start);
+  });
+
+  it("ranks the breaker over the loss budget and the budget over the reserve", () => {
+    const watch = { budget: { mode: "defensive" }, reserve_guard: { blocked: true } };
+    expect(liveScenario(null)).toBeNull();
+    expect(liveScenario(livePayload())).toBe("normal");
+    expect(liveScenario(livePayload({ autopilot_watch: watch }))).toBe("defensive");
+    expect(
+      liveScenario(livePayload({ autopilot_watch: { ...watch, budget: { mode: "normal" } } })),
+    ).toBe("reserve_blocked");
+    expect(
+      liveScenario(livePayload({ autopilot_watch: watch, circuit_breaker: { tripped: true, severity: "degraded" } })),
+    ).toBe("circuit_breaker");
+  });
+
+  it("reads the tick interval from cron", () => {
+    const withCron = (cron_expr: string) =>
+      livePayload({ worker_status: { jobs: [{ name: "autopilot_allocator", cron_expr }] } });
+    expect(fundTickHours(withCron("40 * * * *"))).toBe(1);
+    expect(fundTickHours(withCron("40 */4 * * *"))).toBe(4);
+    expect(fundTickHours(withCron("40 3 * * *"))).toBeNull();
+    expect(fundTickHours(null)).toBeNull();
+  });
+
+  it("links only existing blocks and leaves none unconnected", () => {
+    const ids = new Set(BLUEPRINT_NODES.map((n) => n.id));
+    const linked = new Set(BLUEPRINT_EDGES.flatMap((e) => [e.from, e.to]));
+    expect([...linked].filter((id) => !ids.has(id))).toEqual([]);
+    expect([...ids].filter((id) => !linked.has(id))).toEqual([]);
   });
 });
