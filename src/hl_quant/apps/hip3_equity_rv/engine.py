@@ -14,8 +14,13 @@ from hl_quant.apps.hip3_equity_rv.config import DEFAULT_CLUSTERS, HL_INFO_URL, H
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
+from hl_quant.data.uw_feed import check_earnings_blackout, load_uw_snapshot
 
 HOURS_PER_YEAR = 8760.0
+
+
+def _base_symbol(sym: str) -> str:
+    return str(sym or "").split(":", 1)[-1].strip().upper()
 
 
 def _utc_label(ts_ms: int) -> str:
@@ -117,6 +122,7 @@ def compute_sector_neutral_targets(
     cfg: Hip3EquityRvConfig,
     *,
     clusters: dict[str, tuple[str, ...]] | None = None,
+    blackout_symbols: set[str] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute dollar- and cluster-neutral target weights from MR + funding dispersion."""
     eff_clusters = clusters or DEFAULT_CLUSTERS
@@ -131,6 +137,8 @@ def compute_sector_neutral_targets(
         fund: dict[str, float] = {}
         vol_h: dict[str, float] = {}
         for sym in syms:
+            if blackout_symbols and sym in blackout_symbols:
+                continue
             ctx = market_ctx.get(sym)
             closes = closes_by_sym.get(sym) or []
             if not ctx:
@@ -179,7 +187,12 @@ def compute_sector_neutral_targets(
         cluster_meta[cname] = {"active": True, "symbols": len(ret24)}
 
     if not raw_by_cluster:
-        return {}, {"clusters": cluster_meta, "active_clusters": 0, "symbol_cluster": symbol_cluster}
+        return {}, {
+            "clusters": cluster_meta,
+            "active_clusters": 0,
+            "symbol_cluster": symbol_cluster,
+            "uw_earnings_blackouts": sorted(blackout_symbols or ()),
+        }
 
     n_clusters = len(raw_by_cluster)
     combined: dict[str, float] = {}
@@ -210,6 +223,7 @@ def compute_sector_neutral_targets(
         "symbol_cluster": symbol_cluster,
         "gross_weight": round(sum(abs(v) for v in combined.values()), 4),
         "net_weight": round(sum(combined.values()), 6),
+        "uw_earnings_blackouts": sorted(blackout_symbols or ()),
     }
 
 
@@ -248,6 +262,7 @@ def _init_state(cfg: Hip3EquityRvConfig, ts_ms: int) -> dict[str, Any]:
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
         "signal_snapshot": {},
+        "uw_earnings_blackouts": [],
     }
 
 
@@ -259,6 +274,7 @@ def run_hip3_equity_rv_paper_tick(
     now_ms: int | None = None,
     market_ctx: dict[str, dict[str, float]] | None = None,
     closes_by_sym: dict[str, list[float]] | None = None,
+    uw_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent paper tick for the HIP-3 equity/RWA sector-neutral RV sleeve."""
     eff_cfg = cfg or Hip3EquityRvConfig()
@@ -363,10 +379,36 @@ def run_hip3_equity_rv_paper_tick(
         kept_positions = []
         pos_by_coin = {}
 
-    # 4. Compute signals & rebalance when due
-    targets, sig_meta = compute_sector_neutral_targets(eff_ctx, eff_closes, eff_cfg)
+    # 4. Resolve proactive UW earnings blackout and rebalance when due
+    eff_uw: dict[str, Any] | None = (
+        uw_snapshot
+        if uw_snapshot is not None
+        else (load_uw_snapshot(state_dir.parent, now_ms=ts_ms) if eff_cfg.enable_uw_earnings_blackout else None)
+    )
+    blackout_syms: set[str] = set()
+    if eff_cfg.enable_uw_earnings_blackout and isinstance(eff_uw, dict):
+        for sym in sorted(set(all_syms) | set(pos_by_coin)):
+            blocked, _ = check_earnings_blackout(
+                eff_uw,
+                _base_symbol(sym),
+                ts_ms,
+                days_before=eff_cfg.uw_earnings_days_before,
+                days_after=eff_cfg.uw_earnings_days_after,
+            )
+            if blocked:
+                blackout_syms.add(sym)
+
+    targets, sig_meta = compute_sector_neutral_targets(
+        eff_ctx,
+        eff_closes,
+        eff_cfg,
+        blackout_symbols=blackout_syms,
+    )
+    open_blackout_coins = sorted(c for c in pos_by_coin if c in blackout_syms)
     rebal_due = (not halted) and (
-        is_cold_start or (ts_ms - last_rebal_ms) >= eff_cfg.rebalance_interval_hours * 3_600_000.0
+        is_cold_start
+        or bool(open_blackout_coins)
+        or (ts_ms - last_rebal_ms) >= eff_cfg.rebalance_interval_hours * 3_600_000.0
     )
     if rebal_due and targets:
         sym_cluster = sig_meta.get("symbol_cluster") or {}
@@ -380,7 +422,7 @@ def run_hip3_equity_rv_paper_tick(
             mark_px = as_float((eff_ctx.get(coin) or {}).get("mark_px"), as_float((cur_pos or {}).get("mark_px")))
             if mark_px <= 0.0:
                 continue
-            if abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight and cur_pos is not None:
+            if coin not in blackout_syms and abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight and cur_pos is not None:
                 next_positions.append(cur_pos)
                 continue
             tgt_ntl = tgt_w * equity
@@ -410,6 +452,17 @@ def run_hip3_equity_rv_paper_tick(
         kept_positions = next_positions
         rebal_cnt += 1
         last_rebal_ms = ts_ms
+    elif (not halted) and open_blackout_coins:
+        remaining: list[dict[str, Any]] = []
+        for pos in kept_positions:
+            coin = str(pos.get("coin") or "")
+            if coin in blackout_syms:
+                fee = as_float(pos.get("notional_usd")) * cost_rate
+                equity -= fee
+                cum_costs += fee
+                continue
+            remaining.append(pos)
+        kept_positions = remaining
 
     start_eq = as_float(state.get("starting_capital_usd"), eff_cfg.starting_capital_usd)
     ret_pct = round((equity / max(start_eq, 1.0) - 1.0) * 100.0, 4)
@@ -435,6 +488,7 @@ def run_hip3_equity_rv_paper_tick(
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
         "signal_snapshot": sig_meta,
+        "uw_earnings_blackouts": sorted(blackout_syms),
     }
     write_json_atomic(state_path, new_state)
     _append_tick(

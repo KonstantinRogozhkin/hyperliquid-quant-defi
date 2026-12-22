@@ -63,6 +63,9 @@ class Hip3EquityRvConfig:
     max_dd_stop_pct: float = 6.0
     earnings_max_1h_ret_pct: float = 8.0
     earnings_max_24h_ret_pct: float = 15.0
+    enable_uw_earnings_blackout: bool = True
+    uw_earnings_days_before: int = 2
+    uw_earnings_days_after: int = 1
     tier0_idle_apr_pct: float = 4.5
     min_tick_interval_ms: int = 300_000
     strategy_id: str = STRATEGY_ID
