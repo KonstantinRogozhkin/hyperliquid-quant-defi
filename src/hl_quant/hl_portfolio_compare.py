@@ -18,7 +18,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from hl_quant.portfolio.compare_equity import anchor_virtual_curve, cumulative_pnl, virtual_excess_pct
+from hl_quant.portfolio.compare_equity import anchor_virtual_curve, cumulative_pnl
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -28,9 +28,9 @@ from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.funding_study import public_study
-from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field
+from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field, virtual_excess_pct
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
-from hl_quant.hl_analytics_risk import compute_series_performance
+from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
 from hl_quant.hl_strategy_updates import read_strategy_positions
 
 # A book whose artifacts have not changed for this long is shown as "stale" instead of "running".
@@ -299,7 +299,7 @@ def virtual_performance(spec: PortfolioSpec, state: dict[str, Any], ticks: pd.Da
         intraday_net_shares=history.tick_net,
     )
     row["mode"] = "paper"
-    dates, gross, net = anchor_virtual_curve(history.dates, history.gross, history.net)
+    dates, gross, net = anchor_virtual_curve(history.dates, history.gross, history.net, _with_inception_anchor)
     return {
         "version": PERFORMANCE_VERSION,
         "last_tick_ms": int(opt_finite_float(state.get("last_tick_ms")) or 0),

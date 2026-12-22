@@ -33,6 +33,7 @@ from hl_quant.autopilot.portfolios.excess import (
     max_drawdown_pct,
     paired_delta_usd,
     score_excess,
+    virtual_excess_pct,
 )
 from hl_quant.autopilot.portfolios.spec import PRIMARY_ID
 
@@ -101,4 +102,4 @@ def promotion_field(spec: Any, candidate_ticks: pd.DataFrame | None, primary_tic
     return {"promotion": promotion_gate(candidate_ticks, primary_ticks, has_limits=spec.policy is not None)}
 
 
-__all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_field", "promotion_gate"]
+__all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_field", "promotion_gate", "virtual_excess_pct"]
