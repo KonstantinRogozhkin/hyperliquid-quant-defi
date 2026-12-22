@@ -229,6 +229,8 @@ def check_safety_ceilings(policy: PaperRiskPolicy, where: str, *, primary: bool)
         raise PortfolioConfigError(f"{where}: sleeve_dd_scale must be above 0")
     if primary and policy.net_delta_cap <= 0.0:
         raise PortfolioConfigError(f"{where}: the live fund needs net_delta_cap above 0 (0 disables the limit)")
+    if primary and policy.coin_risk_cap <= 0.0:
+        raise PortfolioConfigError(f"{where}: the live fund needs coin_risk_cap above 0 (0 disables the limit)")
     weights: list[tuple[str, float]] = []
     if isinstance(policy, FixedTargetPolicy):
         weights += list(policy.targets)
@@ -381,12 +383,13 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "dvol_vrp_negative_scale",
             "enable_xs_payback_alignment",
             "freeze_allows_carry_swaps",
+            "limit_holdings_vol",
         }
         unknown = set(params) - vts_params
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
-        for flag in ("enable_dvol_vrp_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps"):
+        for flag in ("enable_dvol_vrp_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
             if flag in vts and not isinstance(vts[flag], bool):
                 raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
         if "dvol_vrp_threshold_pct" in vts:

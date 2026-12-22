@@ -147,6 +147,8 @@ def _model_targets(
                 min_tier0_weight=eff_cfg.min_tier0_reserve_weight,
                 btc_dvol=cta.eff_btc_dvol,
                 daily_closes=market.closes_map,
+                xs_exposures=market.xs_exposures,
+                coin_risk=market.coin_risk,
             )
         else:
             target_weights, evidence_allocation = allocate(

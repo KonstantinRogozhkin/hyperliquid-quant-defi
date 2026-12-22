@@ -32,8 +32,9 @@ import numpy as np
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
-from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, PaperRiskPolicy
+from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, XS, PaperRiskPolicy, coin_weights
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine
+from hl_quant.portfolio.coin_risk import CoinRisk
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
@@ -527,16 +528,22 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     enable_xs_payback_alignment: bool = False
     # Opt-in: in freeze, hedged carry may take over what the same rotation pulls out of directional sleeves.
     freeze_allows_carry_swaps: bool = False
+    # Opt-in: hold the volatility target on the coins the XS baskets own now, not only on their past returns.
+    # Baskets with unrelated histories can end up in the same trade; their returns show it only afterwards.
+    limit_holdings_vol: bool = False
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
+
+    def needs_coin_risk(self) -> bool:
+        return self.limit_holdings_vol or super().needs_coin_risk()
 
     def freeze_swap_sleeves(self) -> frozenset[str]:
         return frozenset(strategy_ids_by_engine("carry")) if self.freeze_allows_carry_swaps else frozenset()
 
     def epoch_fields(self) -> dict[str, Any]:
         out = super().epoch_fields()
-        for flag in ("enable_xs_payback_alignment", "freeze_allows_carry_swaps"):
+        for flag in ("enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
             if not getattr(self, flag):
                 out.pop(flag, None)
         if self.target_weight_ewma_alpha is None:
@@ -598,6 +605,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         min_tier0_weight: float = 0.0,
         btc_dvol: float | None = None,
         daily_closes: Mapping[str, Sequence[float]] | None = None,
+        xs_exposures: dict[str, dict[str, float]] | None = None,
+        coin_risk: CoinRisk | None = None,
     ) -> tuple[dict[str, float], dict[str, Any]]:
         out = {key: 0.0 for key in base}
         for key, weight in self.core:
@@ -666,6 +675,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             combined = blend * tang_n + (1.0 - blend) * inv_vol_n
             raw_scores = {k: float(s) for k, s in zip(estimated, combined, strict=True)}
             w_mat = _water_fill(raw_scores, mature_budget, self.max_sleeve_weight)
+            if self.limit_holdings_vol:
+                # Measure the baskets at the size the XS limit lets through, or carry pays for risk nobody takes.
+                self._cap_xs(w_mat)
             w_vec = np.array([w_mat.get(k, 0.0) for k in estimated], dtype=float)
             ann_cov = cov * DAYS_PER_YEAR
             est_var = float(w_vec @ ann_cov @ w_vec)
@@ -685,6 +697,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         scale = room / total if total > room + 1e-12 and total > 0 else 1.0
         for key in active:
             out[key] *= scale
+        holdings_diag: dict[str, Any] | None = None
+        if self.limit_holdings_vol:
+            holdings_diag = self._limit_holdings_vol(out, xs_exposures or {}, coin_risk or CoinRisk())
         vrp_diag: dict[str, Any] | None = None
         if self.enable_dvol_vrp_filter:
             vrp_diag = evaluate_dvol_vrp_scale(
@@ -715,7 +730,38 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         }
         if vrp_diag is not None:
             record["dvol_vrp_filter"] = vrp_diag
+        if holdings_diag is not None:
+            record["holdings_vol"] = holdings_diag
         return out, record
+
+    def _cap_xs(self, weights: dict[str, float]) -> None:
+        """Aim a little under the XS limit: a target on the limit itself is trimmed after every small gain."""
+        total = sum(weights.get(key, 0.0) for key in XS)
+        room = self.xs_cap * float(self.coin_cap_headroom)
+        if total > room:
+            for key in XS:
+                if key in weights:
+                    weights[key] *= room / total
+
+    def _limit_holdings_vol(
+        self, out: dict[str, float], xs_exposures: dict[str, dict[str, float]], coin_risk: CoinRisk
+    ) -> dict[str, Any]:
+        """Shrink the XS baskets together until the coins they hold fit the volatility target.
+
+        Hedged carry keeps its weight: its legs cancel out, so it is not the source of this risk.
+        """
+        self._cap_xs(out)
+        held = {key: out[key] for key in XS if out.get(key, 0.0) > 0.0}
+        before = coin_risk.book_vol_pct(coin_weights(held, xs_exposures))
+        scale = min(1.0, float(self.target_ann_vol_pct) / before) if before > 0.0 else 1.0
+        for key in held:
+            out[key] *= scale
+        return {
+            "xs_book_vol_pct": round(before * scale, 3),
+            "xs_book_vol_unscaled_pct": round(before, 3),
+            "scale": round(scale, 4),
+            "unpriced_coins": sorted({c for k in held for c in xs_exposures.get(k, {}) if c not in coin_risk.returns}),
+        }
 
 
 def policy_label(policy: PaperRiskPolicy | None) -> str:

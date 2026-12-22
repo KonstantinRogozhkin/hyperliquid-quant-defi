@@ -36,6 +36,7 @@ const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitKind }> 
   defensive_drawdown: { en: "Drawdown that turns on defensive mode", ru: "Просадка для защитного режима", kind: "frac" },
   net_delta_cap: { en: "Net directional exposure cap", ru: "Лимит чистой направленной позиции", kind: "frac" },
   coin_cap: { en: "Per-coin exposure cap", ru: "Лимит на одну монету", kind: "frac" },
+  coin_risk_cap: { en: "Per-coin cap on weight × daily volatility", ru: "Лимит на монету: вес × дневная волатильность", kind: "frac" },
   xs_cap: { en: "Cross-sectional baskets cap", ru: "Лимит XS-корзин", kind: "frac" },
   cta_cap: { en: "CTA sleeve cap", ru: "Лимит рукава CTA", kind: "frac" },
   sleeve_dd_scale: { en: "Sleeve drawdown scaling", ru: "Масштаб просадки рукава", kind: "mult" },
@@ -48,8 +49,7 @@ const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitKind }> 
   override_config_caps: { en: "Policy caps override the config", ru: "Лимиты политики важнее конфига", kind: "bool" },
   cta_below_reserve_exit: { en: "CTA exits below the reserve", ru: "CTA выходит ниже резерва", kind: "bool" },
 };
-/** Keys that name the policy rather than limit it. */
-const LIMIT_META_KEYS = new Set(["name", "method"]);
+const LIMIT_META_KEYS = new Set(["name", "method"]); // name the policy, limit nothing
 
 function limitValue(value: number | boolean | string, kind: LimitKind | null, t: T): string {
   if (typeof value === "boolean") return value ? t("yes", "да") : t("no", "нет");

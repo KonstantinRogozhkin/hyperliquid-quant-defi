@@ -3,7 +3,7 @@ name: "V5 Study · Half XS"
 runner: virtual
 enabled: true
 description: >
-  V5 with the XS cluster cap at 0.18, about half of what the live fund targets.
+  V5 with the XS cluster cap at 0.18, about half of what the control targets.
 risk_profile: neutral
 limits:
   xs_cap: 0.18

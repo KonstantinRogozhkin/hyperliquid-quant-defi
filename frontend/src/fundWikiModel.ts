@@ -30,9 +30,11 @@ export function share(fraction: number): string {
   return fmtPct(fraction * 100, 1, false);
 }
 
-/** The weights a fresh fund starts from: the core, the allocator's priors and the reserve. */
+/** The weights a fresh fund starts from: the core, the allocator's priors under the XS limit and the reserve. */
 export function policyStartWeights(): FundWeights {
-  const priors = policy.prior_weights as FundWeights;
+  const raw = policy.prior_weights as FundWeights;
+  const cut = Math.min(1, policy.limits.xs_cap / Math.max(xsWeight(raw), 1e-9));
+  const priors = Object.fromEntries(Object.entries(raw).map(([id, w]) => [id, isXs(id) ? w * cut : w]));
   const active = Object.values(priors).reduce((sum, w) => sum + w, 0);
   return { [YIELD_STACK]: policy.yield_stack_weight, ...priors, [TIER0]: 1 - policy.yield_stack_weight - active };
 }
@@ -68,8 +70,12 @@ export function bookRows(weights: FundWeights): Array<{ id: string; color: strin
 /** Combined weight of the baskets under the shared XS limit (the promoted pool counts, Micro-Alpha does not). */
 export function xsWeight(weights: FundWeights): number {
   return policy.risk_on_sleeves
-    .filter((id) => id !== "micro_alpha_paper")
+    .filter(isXs)
     .reduce((sum, id) => sum + (weights[id] ?? 0), 0);
+}
+
+function isXs(id: string): boolean {
+  return isRiskOn(id) && id !== "micro_alpha_paper";
 }
 
 export function isRiskOn(id: string): boolean {

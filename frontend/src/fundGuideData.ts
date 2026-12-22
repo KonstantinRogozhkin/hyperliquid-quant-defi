@@ -210,8 +210,8 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
     title: { en: "Target weights", ru: "Целевые веса" },
     subtitle: { en: "Return against volatility", ru: "Доходность против колебаний" },
     summary: {
-      en: `Strategies are compared by their return above the Tier-0 rate and by how much they swing, over the last ${policy.lookback_days} days. Calmer and more profitable ones get more. With less than ${policy.min_history_days} days of history a strategy gets its starting weight.`,
-      ru: `Стратегии сравниваются по доходности сверх ставки Tier-0 и по размаху колебаний за последние ${policy.lookback_days} дней. Больше получают спокойные и прибыльные. Если истории меньше ${policy.min_history_days} дней, стратегия получает стартовый вес.`,
+      en: `Strategies are compared by their return above the Tier-0 rate and by how much they swing, over the last ${policy.lookback_days} days. Calmer and more profitable ones get more. XS baskets are also checked by the coins they hold right now: if they are all in the same trade, they shrink together. With less than ${policy.min_history_days} days of history a strategy gets its starting weight.`,
+      ru: `Стратегии сравниваются по доходности сверх ставки Tier-0 и по размаху колебаний за последние ${policy.lookback_days} дней. Больше получают спокойные и прибыльные. XS-корзины проверяются ещё и по монетам, которые держат сейчас: если все они в одной сделке, их уменьшают вместе. Если истории меньше ${policy.min_history_days} дней, стратегия получает стартовый вес.`,
     },
     rules: [
       {
@@ -251,6 +251,10 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
     rules: [
       { label: { en: "All XS baskets together", ru: "Все XS-корзины вместе" }, value: same(`≤ ${share(limits.xs_cap)}`) },
       { label: { en: "One coin", ru: "Одна монета" }, value: same(`≤ ${share(limits.coin_cap)}`) },
+      {
+        label: { en: "One coin × its daily swing", ru: "Одна монета × её дневной размах" },
+        value: same(`≤ ${fmtPct(limits.coin_risk_cap * 100, 2, false)}`),
+      },
       { label: { en: "Net delta", ru: "Нетто-дельта" }, value: same(`≤ ${share(limits.net_delta_cap)}`) },
       { label: { en: "Day loss: freeze / defensive", ru: "Убыток за день: заморозка / защита" }, value: same(DAY_LOSS) },
       { label: { en: "Drop from the peak: defensive", ru: "Падение от пика: защита" }, value: same(PEAK_LOSS) },

@@ -66,6 +66,7 @@ def _live_policy() -> dict[str, Any]:
             for key in (
                 "xs_cap",
                 "coin_cap",
+                "coin_risk_cap",
                 "net_delta_cap",
                 "freeze_loss",
                 "defensive_loss",
@@ -133,6 +134,7 @@ def _policy_table(p: dict[str, Any]) -> str:
         ("Пул альф: тень → Sandbox → Core", f"0% → до {_pct(pool['sandbox_cap'])} → до {_pct(pool['core_cap'])}"),
         ("Все XS-корзины и пул альф", f"не больше {_pct(lim['xs_cap'])}"),
         ("Одна монета / нетто-дельта", f"{_pct(lim['coin_cap'])} / {_pct(lim['net_delta_cap'])}"),
+        ("Одна монета: вес × дневная волатильность", f"не больше {_pct(lim['coin_risk_cap'])}"),
         ("Убыток за день: freeze / defensive", f"{_pct(lim['freeze_loss'])} / {_pct(lim['defensive_loss'])}"),
         ("Просадка от пика: defensive", _pct(lim["defensive_drawdown"])),
         ("Просадка стратегии: вес ×½ / 0", f"{p['sleeve_dd_warn_pct']:g}% / {p['sleeve_dd_stop_pct']:g}%"),

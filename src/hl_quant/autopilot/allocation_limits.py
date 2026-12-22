@@ -390,6 +390,7 @@ def _constrain_weights(
             marked_net / max(1.0, gross_before_rebal),
             market.xs_exposures,
             reserve_blocked=ctx.reserve_blocked,
+            now_ms=ctx.ts_ms,
         )
         # Use exact weights for enforcement. Four-decimal UI weights can hide cap breaches.
         held = {k: as_float(book.alloc_usd.get(k)) / max(gross_before_rebal, 1.0) for k in target_weights}

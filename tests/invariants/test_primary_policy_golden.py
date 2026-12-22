@@ -40,10 +40,11 @@ PRIMARY_SCENARIOS = (
 )
 # Live paper fund policy in config/portfolios/autopilot.yaml: graduation-gated V5 Graduated.
 REFERENCE_PRIMARY = VolTargetSharpePolicy(
-    xs_cap=0.55,
+    xs_cap=0.15,
     cta_cap=0.02,
     coin_cap=0.035,
     coin_cap_headroom=0.95,
+    coin_risk_cap=0.0015,
     freeze_loss=0.004,
     defensive_loss=0.008,
     defensive_drawdown=0.025,
@@ -71,7 +72,8 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
             "xs_funding_vr_paper",
         )
     ),
-    target_ann_vol_pct=9.5,
+    target_ann_vol_pct=4.0,
+    limit_holdings_vol=True,
     vol_floor_pct=8.0,
     min_vol_scale=0.25,
     sharpe_blend=0.50,
@@ -132,7 +134,7 @@ def test_yaml_policy_tick_is_bit_identical(name: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "change",
-    [{"name": "fixed_v2"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"active_budget": 0.45}],
+    [{"name": "fixed_v2"}, {"coin_cap": 0.01}, {"xs_cap": 0.10}, {"freeze_loss": 0.0001}, {"active_budget": 0.45}, {"coin_risk_cap": 0.0001}],
     ids=lambda c: next(iter(c)),
 )
 def test_golden_tells_policies_apart(change: dict, tmp_path: Path) -> None:

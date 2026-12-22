@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -17,6 +17,7 @@ from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, load_coin_risk
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 
 DAY_MS = 86_400_000
@@ -63,12 +64,13 @@ DEFENSIVE_DRAWDOWN = 0.005
 # included. They sit at profile F, the largest risk budget the fund owner approved (2026-12-16). A file
 # above any of them is rejected (PortfolioConfigError) and the fund does not tick on it: raising a ceiling
 # is a reviewed code change, never a config edit. A limit of 0 is the tightest setting, except
-# net_delta_cap, where 0 disables the limit and the live fund must keep it on.
+# net_delta_cap and coin_risk_cap, where 0 disables the limit and the live fund must keep it on.
 SAFETY_CEILINGS = MappingProxyType(
     {
         "xs_cap": 0.55,
         "cta_cap": 0.10,
         "coin_cap": 0.035,
+        "coin_risk_cap": 0.0025,
         "net_delta_cap": 0.03,
         "freeze_loss": 4 * FREEZE_LOSS,
         "defensive_loss": 4 * DEFENSIVE_LOSS,
@@ -110,10 +112,17 @@ class PaperRiskPolicy:
     portable_alpha_overlay_cap: float = 0.0
     # Fraction of coin_cap / net_delta_cap that a trim targets (0.99 default; 0.95 leaves 5% buffer).
     coin_cap_headroom: float = 0.99
+    # Limit on one coin's net delta times its daily volatility (NAV share). It tightens ``coin_cap`` for
+    # volatile coins, never loosens it. 0 disables it.
+    coin_risk_cap: float = 0.0
 
     def quarantined_sleeves(self) -> frozenset[str]:
         """Sleeves blocked by this risk policy (primary keeps full QUARANTINE)."""
         return QUARANTINE
+
+    def needs_coin_risk(self) -> bool:
+        """The policy reads the price history of the coins held by the XS baskets."""
+        return self.coin_risk_cap > 0.0
 
     def freeze_swap_sleeves(self) -> frozenset[str]:
         """Hedged carry sleeves that may take over capital a frozen fund pulls out of riskier ones."""
@@ -124,6 +133,8 @@ class PaperRiskPolicy:
         out = dict(vars(self))
         if abs(float(self.coin_cap_headroom) - 0.99) <= 1e-9:
             out.pop("coin_cap_headroom", None)
+        if self.coin_risk_cap <= 0.0:
+            out.pop("coin_risk_cap", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
@@ -342,6 +353,7 @@ class AllocationBudget:
     mode: str
     nav_ratio: float
     reserve_blocked: bool = False
+    coin_risk: CoinRisk = field(default_factory=CoinRisk)
 
     @classmethod
     def from_book(
@@ -354,10 +366,19 @@ class AllocationBudget:
         xs_exposures: dict[str, dict[str, float]] | None = None,
         *,
         reserve_blocked: bool = False,
+        now_ms: int,
     ) -> AllocationBudget:
         exposures, _ = extract_sleeve_exposures_per_usd(root, cta_state=cta, include_hedges=True)
         exposures.update(xs_exposures or {})
-        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)), reserve_blocked)
+        risk = load_coin_risk(root, now_ms) if policy.coin_risk_cap > 0.0 else CoinRisk()
+        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)), reserve_blocked, risk)
+
+    def cap_for(self, coin: str) -> float:
+        """Largest net delta one coin may have now, as a share of gross equity."""
+        cap = self.policy.coin_cap
+        if self.policy.coin_risk_cap > 0.0:
+            cap = min(cap, self.policy.coin_risk_cap / max(self.coin_risk.daily_vol(coin), 1e-6))
+        return cap * self.nav_ratio
 
     def limit(self, proposed: dict[str, float], held: dict[str, float]) -> dict[str, float]:
         w = dict(proposed)
@@ -382,18 +403,16 @@ class AllocationBudget:
         # Scale whole baskets. Never trade one leg of a hedge to meet a portfolio cap.
         # Rechecking after each cut also catches an offset removed on another coin or a cut that
         # moved the book's net delta.
-        cap = self.policy.coin_cap * self.nav_ratio
         net_cap = self.policy.net_delta_cap * self.nav_ratio
         for _ in range(8):
-            coin_ok = self._limit_worst_coin(w, cap)
+            coin_ok = self._limit_worst_coin(w)
             net_ok = self._limit_net_delta(w, net_cap)
             if coin_ok and net_ok:
                 break
         else:
             # Overlapping baskets can converge slowly. One common factor is exact for both limits.
             delta = coin_weights(w, self.exposures)
-            peak = max(map(abs, delta.values()), default=0.0)
-            ratio = peak / cap if cap > 0 else (float("inf") if peak > 0 else 0.0)
+            ratio = max((cap_usage(d, self.cap_for(coin)) for coin, d in delta.items()), default=0.0)
             if self.policy.net_delta_cap > 0:
                 net = abs(sum(delta.values()))
                 ratio = max(ratio, net / net_cap if net_cap > 0 else (float("inf") if net > 0 else 0.0))
@@ -428,10 +447,11 @@ class AllocationBudget:
         for key, extra in want.items():
             w[key] += extra * min(1.0, freed / total)
 
-    def _limit_worst_coin(self, w: dict[str, float], cap: float) -> bool:
-        """Cut every basket on the coin with the largest net delta. True when nothing was over."""
+    def _limit_worst_coin(self, w: dict[str, float]) -> bool:
+        """Cut every basket on the coin furthest over its own cap. True when nothing was over."""
         delta = coin_weights(w, self.exposures)
-        worst = max(delta, key=lambda c: abs(delta[c]), default="")
+        worst = max(delta, key=lambda c: cap_usage(delta[c], self.cap_for(c)), default="")
+        cap = self.cap_for(worst)
         if abs(delta.get(worst, 0.0)) <= cap + 1e-10:
             return True
         headroom = max(0.5, min(1.0, float(self.policy.coin_cap_headroom)))
@@ -470,7 +490,7 @@ class AllocationBudget:
         """
         base = coin_weights(held, self.exposures)
         extra = coin_weights(overlay, self.exposures)
-        limits = [(base.get(coin, 0.0), leg, self.policy.coin_cap * self.nav_ratio) for coin, leg in extra.items()]
+        limits = [(base.get(coin, 0.0), leg, self.cap_for(coin)) for coin, leg in extra.items()]
         if self.policy.net_delta_cap > 0.0:
             limits.append((sum(base.values()), sum(extra.values()), self.policy.net_delta_cap * self.nav_ratio))
         limits.append(
@@ -684,7 +704,8 @@ def check_paper_book(
     guard = reserve_guard(root, now_ms)
     last_guard = (state.get("risk_telemetry") or {}).get("reserve_guard") or {}
     limits = AllocationBudget.from_book(
-        policy, root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked
+        policy, root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked,
+        now_ms=now_ms,
     )
     overlay_usd = sum(max(0.0, as_float(v)) for v in (state.get("portable_alpha_overlay_usd") or {}).values())
     overlay_weight = overlay_usd / max(1.0, gross + change)
