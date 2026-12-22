@@ -157,13 +157,15 @@ def run_portfolio_ticks(
             from hl_quant.common.io import read_json_safe
 
             arena_specs = list(cohort_arms(todo, AI_ARENA_COHORT).values())
+            arena_policy = arena_specs[0].policy if arena_specs else None
+            ep_cfg = arena_policy.configure(cfg) if arena_policy is not None else cfg
             primary_state = portfolio_store(data_root).read_state() or {}
             netting_snap = read_json_safe(portfolio_store(data_root).netting_snapshot)
             pkt = build_fund_state_packet(
                 sleeves=sleeves,
                 state=primary_state,
-                cfg=cfg,
-                policy=arena_specs[0].policy if arena_specs else None,
+                cfg=ep_cfg,
+                policy=arena_policy,
                 ts_ms=now_ms,
                 netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
                 btc_dvol=market.get("btc_dvol") if isinstance(market, dict) else None,

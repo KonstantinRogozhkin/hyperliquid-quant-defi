@@ -2,6 +2,7 @@ import { useState } from "react";
 import { fmtBps, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AiArenaParticipant, AiArenaPayload } from "../types";
+import { leaderBlockLabel } from "./AiArenaInspector";
 
 export function AiArenaBoard({ arena, onOpenArena }: { arena?: AiArenaPayload | null; onOpenArena?: () => void }) {
   const { t } = useLang();
@@ -92,6 +93,14 @@ export function AiArenaBoard({ arena, onOpenArena }: { arena?: AiArenaPayload | 
                     <b>{p.arm}</b> {p.name}
                     {p.id === arena.leader_id && (
                       <span className="badge badge-ok trial-live">{t("leader", "лидер")}</span>
+                    )}
+                    {p.leader_eligible === false && p.leader_block_reason && (
+                      <span
+                        className="badge badge-warn trial-live"
+                        title={`${t("Excluded from leader ranking", "Исключён из рейтинга лидеров")}: ${p.leader_block_reason}`}
+                      >
+                        {leaderBlockLabel(p.leader_block_reason, t)}
+                      </span>
                     )}
                     {isSelected && <span className="badge badge-cyan trial-live">{t("trace", "разбор")}</span>}
                     {p.safety_violations > 0 && (

@@ -374,3 +374,55 @@ def test_tick_marks_a_held_pt_lot_and_keeps_its_locked_rate(tmp_path: Path) -> N
     hourly = lambda apr: apr / 100.0 / 8760.0  # noqa: E731
     expected = 40_000.0 * (0.375 * pt_ret + 0.3125 * hourly(10.0) + 0.3125 * hourly(11.0))
     assert st["sleeve_cum_pnl_usd"]["hyperevm_yield_stack"] == pytest.approx(expected, abs=1e-3)
+
+
+def test_forced_cap_trims_only_breaching_issuer_without_rebuilding_stack() -> None:
+    from hl_quant.portfolio.yield_stack_mix import InstrumentQuote, YieldStackSwitchPolicy, resolve_held_mix
+
+    # Mirror Gemini Neon (E): 51.3% stack where usdai (5% cap) drifted to 5.7% NAV while 2.5x loops are quoted.
+    held_fracs = {"axis": 0.40, "tori": 0.35, "usdai": 0.1111}
+    held_lots = {
+        "axis": {"instrument": "Pendle PT-sUSDx Loop 2x (Ethereum)", "fixed": True, "chain": "Ethereum",
+                 "maturity_ms": 1_805_000_000_000, "entry_apr_pct": 18.8, "mark_apr_pct": 15.0},
+        "tori": {"instrument": "Pendle PT-strUSD Loop 2x (Monad)", "fixed": True, "chain": "Monad",
+                 "maturity_ms": 1_802_000_000_000, "entry_apr_pct": 15.4, "mark_apr_pct": 15.4},
+        "usdai": {"instrument": "Pendle PT-sUSDai Loop 2x (Arbitrum)", "fixed": True, "chain": "Arbitrum",
+                  "maturity_ms": 1_803_000_000_000, "entry_apr_pct": 15.2, "mark_apr_pct": 14.9},
+    }
+    quotes = {
+        "Pendle PT-sUSDx (Ethereum)": InstrumentQuote("Pendle PT-sUSDx (Ethereum)", "axis", 12.6, True, "Ethereum", 90.0),
+        "Pendle PT-strUSD Loop 2.5x (Monad)": InstrumentQuote("Pendle PT-strUSD Loop 2.5x (Monad)", "tori", 17.7, True, "Monad", 60.0),
+        "Pendle PT-sUSDai Loop 2.5x (Arbitrum)": InstrumentQuote("Pendle PT-sUSDai Loop 2.5x (Arbitrum)", "usdai", 17.1, True, "Arbitrum", 70.0),
+    }
+    alloc_w = 0.513
+    alloc_usd = 128_000.0
+    caps = {"axis": 0.25, "tori": 0.25, "usdai": 0.05}
+    mix = resolve_held_mix(
+        target_fractions={"axis": 0.33, "tori": 0.39, "usdai": 0.097},
+        target_apr_pct=15.0,
+        protocol_aprs={"axis": 12.6, "tori": 17.7, "usdai": 17.1},
+        tier0_apr_pct=7.14,
+        protocol_cap=lambda p: caps[p],
+        alloc_weight=alloc_w,
+        alloc_usd=alloc_usd,
+        held_fractions=held_fracs,
+        policy=YieldStackSwitchPolicy(),
+        quotes=quotes,
+        held_lots=held_lots,
+        now_ms=1_797_900_000_000,
+        prev_ms=1_797_896_400_000,
+        accrual_hours=0.0,
+    )
+    assert mix.reason == "forced_cap(usdai)"
+    assert mix.switched is True
+    # Only usdai trimmed to cap; healthy axis & tori lots remain untouched.
+    assert mix.fractions["usdai"] == pytest.approx(0.05 / alloc_w, abs=1e-6)
+    assert mix.fractions["axis"] == pytest.approx(0.40, abs=1e-6)
+    assert mix.fractions["tori"] == pytest.approx(0.35, abs=1e-6)
+    assert mix.lots["axis"]["instrument"] == held_lots["axis"]["instrument"]
+    assert mix.lots["tori"]["instrument"] == held_lots["tori"]["instrument"]
+    assert mix.lots["usdai"]["instrument"] == held_lots["usdai"]["instrument"]
+    expected_trim = 0.1111 - (0.05 / alloc_w)
+    # 25 bps exit leg cost on the trimmed excess only (~$4 vs ~$540 full rebuild).
+    assert mix.switch_cost_usd == pytest.approx(alloc_usd * expected_trim * 25.0 / 1e4, abs=0.05)
+    assert mix.switch_cost_usd < 15.0

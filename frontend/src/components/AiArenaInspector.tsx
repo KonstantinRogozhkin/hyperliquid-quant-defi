@@ -18,6 +18,39 @@ function modelLabelFor(p: AiArenaParticipant): string {
   return p.model_id || p.allocator;
 }
 
+export function fallbackBadgeLabel(reason: string, t: (en: string, ru: string) => string): string {
+  if (reason.startsWith("provider_error")) {
+    if (reason.includes(":402")) return t("API 402", "API 402");
+    if (reason.includes(":429")) return t("API 429", "API 429");
+    return t("API err", "API err");
+  }
+  if (reason === "empty_or_invalid_json") return t("parse err", "ошибка JSON");
+  if (reason === "fallback_collecting") return t("collecting", "сбор");
+  return t("fallback", "фолбэк");
+}
+
+export function fallbackBadgeClass(reason?: string | null): string {
+  if (!reason) return "badge-ok";
+  return reason === "fallback_collecting" ? "badge-warn" : "badge-err";
+}
+
+export function leaderBlockLabel(reason: string, t: (en: string, ru: string) => string): string {
+  switch (reason) {
+    case "provider_errors_only":
+      return t("excl: API errors", "искл.: ошибки API");
+    case "fallbacks_only":
+      return t("excl: fallbacks", "искл.: фолбэки");
+    case "majority_fallbacks":
+      return t("excl: >50% fallbacks", "искл.: >50% сбоев");
+    case "no_decisions":
+      return t("excl: no decisions", "искл.: нет решений");
+    case "collecting":
+      return t("excl: collecting", "искл.: сбор данных");
+    default:
+      return t("excl.", "искл.");
+  }
+}
+
 export function AiArenaInspector({
   participant,
   onOpenPortfolio,
@@ -73,7 +106,17 @@ export function AiArenaInspector({
             <div className="kpi-card">
               <div className="kpi-label">{t("Action", "Решение")}</div>
               <div className="kpi-value">
-                <span className={`badge ${ld.action === "REBALANCE" ? "badge-cyan" : "badge-ok"}`}>{ld.action}</span>
+                <span
+                  className={`badge ${
+                    ld.fallback_reason
+                      ? fallbackBadgeClass(ld.fallback_reason)
+                      : ld.action === "REBALANCE"
+                        ? "badge-cyan"
+                        : "badge-ok"
+                  }`}
+                >
+                  {ld.action}
+                </span>
               </div>
             </div>
             <div className="kpi-card">
@@ -209,7 +252,13 @@ export function AiArenaInspector({
                       {tools.length > 0 && (
                         <details style={{ marginTop: 8 }}>
                           <summary className="muted" style={{ cursor: "pointer", fontSize: 12 }}>
-                            {t("Inspect QuantToolset calls", "Показать вызовы QuantToolset")} ({fmtInt(tools.length)})
+                            {t("Inspect QuantToolset calls", "Показать вызовы QuantToolset")}{" "}
+                            {st.tool_calls_count > tools.length
+                              ? t(
+                                  `(showing ${fmtInt(tools.length)} of ${fmtInt(st.tool_calls_count)})`,
+                                  `(показано ${fmtInt(tools.length)} из ${fmtInt(st.tool_calls_count)})`,
+                                )
+                              : `(${fmtInt(tools.length)})`}
                           </summary>
                           <div style={{ display: "grid", gap: 6, marginTop: 6 }}>
                             {tools.map((tc, ti) => (
@@ -220,6 +269,14 @@ export function AiArenaInspector({
                                 </div>
                               </div>
                             ))}
+                            {st.tool_calls_count > tools.length && (
+                              <div className="muted" style={{ fontSize: 11 }}>
+                                {t(
+                                  `First ${fmtInt(tools.length)} of ${fmtInt(st.tool_calls_count)} calls shown.`,
+                                  `Показаны первые ${fmtInt(tools.length)} из ${fmtInt(st.tool_calls_count)} вызовов.`,
+                                )}
+                              </div>
+                            )}
                           </div>
                         </details>
                       )}

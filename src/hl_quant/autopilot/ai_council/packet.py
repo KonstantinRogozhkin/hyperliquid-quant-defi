@@ -15,9 +15,14 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from hl_quant.autopilot.caps import _evaluate_promoted_pool_for_autopilot
-from hl_quant.autopilot.config import SLEEVE_REBALANCE_COST_BPS, AutopilotConfig
+from hl_quant.autopilot.config import (
+    SLEEVE_REBALANCE_COST_BPS,
+    AutopilotConfig,
+    _EVENT_ALPHA_SLEEVES,
+    _XSEC_ALPHA_SLEEVES,
+)
 from hl_quant.autopilot.evidence_allocation import _complete_daily_returns
-from hl_quant.autopilot.expected_returns import _select_payback_return_series
+from hl_quant.autopilot.expected_returns import _select_payback_return_series, estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.risk_budget import (
     MAX_ACTIVE_SLEEVE_WEIGHT,
     QUARANTINE,
@@ -381,10 +386,11 @@ def build_fund_state_packet(
         if k not in ("uninvested_cash", "cash") and (allowed_set is None or k in allowed_set)
     )
 
+    sleeves_dict: dict[str, dict[str, Any]] = {str(k): dict(v) for k, v in sleeves.items()}
     tracks: dict[str, np.ndarray] = {}
     rows: list[SleeveStateRow] = []
     for name in sleeve_names:
-        info = sleeves.get(name) or {}
+        info = sleeves_dict.get(name) or {}
         track = _safe_daily_track(info)
         tracks[name] = track
         windows = {
@@ -409,14 +415,30 @@ def build_fund_state_packet(
             if name == RESERVE
             else float(SLEEVE_REBALANCE_COST_BPS.get(name, cfg.rebalance_cost_bps))
         )
-        expected_apr = as_float(
-            info.get("expected_net_apr_pct"),
-            as_float(info.get("apr_pct"), windows["30d"].apr_pct if windows["30d"].days >= 3 else 0.0),
-        )
         if name == RESERVE:
             expected_apr = tier0_apr
         elif name == "hyperevm_yield_stack" and ys_apr > 0.0:
             expected_apr = ys_apr
+        else:
+            has_obs_inputs = (
+                info.get("apr_pct") is not None
+                or bool(info.get("returns"))
+                or bool(info.get("full_returns"))
+                or (
+                    name in (_XSEC_ALPHA_SLEEVES | _EVENT_ALPHA_SLEEVES)
+                    and as_float(info.get("equity_usd"), 0.0) > 0.0
+                    and as_float(info.get("starting_capital_usd"), 0.0) > 0.0
+                )
+            )
+            if has_obs_inputs:
+                expected_apr = estimate_sleeve_expected_apr_pct(
+                    name, sleeves_dict, cfg=cfg, tier0_apr_pct=tier0_apr
+                )
+            else:
+                expected_apr = as_float(
+                    info.get("expected_net_apr_pct"),
+                    windows["30d"].apr_pct if windows["30d"].days >= 3 else 0.0,
+                )
         grad_stage: str | None = None
         if name == "promoted_alpha_pool_paper" and (
             isinstance(info.get("pool_tick_metrics"), Mapping)

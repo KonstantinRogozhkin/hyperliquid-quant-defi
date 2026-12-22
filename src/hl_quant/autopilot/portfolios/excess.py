@@ -136,6 +136,14 @@ def track_totals(ticks: pd.DataFrame | None, capital: float) -> dict[str, float]
     }
 
 
+def virtual_excess_pct(own: Mapping[str, Any] | None, start_cap: float | None) -> float | None:
+    """Compute exact virtual portfolio excess (%) over Tier-0 from its tick ledger."""
+    if own is None or own.get("ticks") is None or not start_cap or start_cap <= 0.0:
+        return None
+    totals = track_totals(own["ticks"], start_cap)
+    return (totals["excess_usd"] / start_cap) * 100.0 if totals is not None else None
+
+
 def max_drawdown_pct(ticks: pd.DataFrame | None, start_ms: int, end_ms: int) -> float:
     """Peak-to-trough drawdown (%) of the ledger's net equity between two tick times."""
     df = clean_ledger(ticks)

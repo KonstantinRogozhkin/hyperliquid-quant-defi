@@ -218,3 +218,37 @@ def test_stale_book_and_position_cap(tmp_path: Path) -> None:
     assert row["positions"][0]["label"] == f"C{MAX_POSITIONS + 4}"
     # The Promotion Gate belongs to the fund's virtual portfolios only.
     assert all("promotion" not in p for p in payload["portfolios"] if not p["id"].startswith("pf_"))
+
+
+def test_virtual_performance_does_not_prepend_prior_day_anchor() -> None:
+    import pandas as pd
+    from hl_quant.autopilot.portfolios.spec import PortfolioSpec
+    from hl_quant.hl_portfolio_compare import PERFORMANCE_VERSION, virtual_performance
+
+    spec = PortfolioSpec(
+        id="arena_fixed_v2",
+        name="Arena A",
+        runner="virtual",
+        description="test",
+        enabled=True,
+        allocator="fixed",
+        capital_usd=250_000.0,
+        policy=None,
+    )
+    ticks = pd.DataFrame(
+        [
+            {"tick_ms": 1_797_636_575_000, "equity_usd": 250_000.0, "net_equity_usd": 250_000.0, "tier0_lending_apr_pct": 7.0},
+            {"tick_ms": 1_797_722_975_000, "equity_usd": 250_200.0, "net_equity_usd": 250_190.0, "tier0_lending_apr_pct": 7.0},
+        ]
+    )
+    doc = virtual_performance(
+        spec,
+        {"starting_capital_usd": 250_000.0, "last_tick_ms": 1_797_722_975_000},
+        ticks,
+        "2026-12-20",
+    )
+    assert doc is not None
+    assert doc["version"] == PERFORMANCE_VERSION
+    assert doc["version"] >= 2
+    # Must start on the actual first tick UTC date (2026-12-18), never phantom 2026-12-17.
+    assert doc["curve"]["dates"][0] == "2026-12-18"
