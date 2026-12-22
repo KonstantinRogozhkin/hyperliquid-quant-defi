@@ -23,7 +23,7 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
     _is_non_crypto_symbol,
 )
 from hl_quant.common.portfolio_store import portfolio_store
-from hl_quant.portfolio.yield_stack_mix import loop_depeg_scenarios
+from hl_quant.portfolio.yield_stack_mix import loop_depeg_scenarios, stack_depeg_scenarios
 
 
 def _compute_venue_margin_headroom(data_root: Path, overview: dict[str, Any] | None) -> dict[str, float]:
@@ -340,13 +340,11 @@ def build_risk_stress_payload(
                 "notes": "Simultaneous idiosyncratic dispersion / correlation breakdown hurting XSec & Stat-Arb long/short legs (-5% of Autopilot-scaled gross notional)",
             }
         )
-    scenarios.extend(
-        loop_depeg_scenarios(
-            dict_or_empty((ap or {}).get("yield_stack_held_mix")),
-            dict_or_empty((ap or {}).get("yield_stack_held_lots")),
-            max(0.0, _f(alloc_map.get("hyperevm_yield_stack"))),
-        )
-    )
+    held_mix = dict_or_empty((ap or {}).get("yield_stack_held_mix"))
+    held_lots = dict_or_empty((ap or {}).get("yield_stack_held_lots"))
+    stack_usd = max(0.0, _f(alloc_map.get("hyperevm_yield_stack")))
+    scenarios.extend(loop_depeg_scenarios(held_mix, held_lots, stack_usd))
+    scenarios.extend(stack_depeg_scenarios(held_mix, held_lots, stack_usd))
     for sc in scenarios:
         sc["portfolio_pnl_pct"] = round((sc["portfolio_pnl_usd"] / master_eq) * 100.0, 2) if master_eq > 0 else 0.0
 

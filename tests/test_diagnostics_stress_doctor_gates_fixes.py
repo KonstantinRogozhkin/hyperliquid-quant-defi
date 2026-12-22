@@ -1108,3 +1108,19 @@ def test_risk_stress_includes_pt_loop_depeg_scenarios(tmp_path: Path) -> None:
     assert neg5["loop_collateral_usd"] == pytest.approx(100_000.0)
     assert neg5["portfolio_pnl_usd"] == pytest.approx(-5_000.0)
     assert neg5["largest_issuer"] == "axis"
+
+
+def test_stack_depeg_still_counts_unlevered_pt() -> None:
+    from hl_quant.portfolio.yield_stack_mix import loop_depeg_scenarios, stack_depeg_scenarios
+
+    mix = {"axis": 0.6, "liminal": 0.4, "tori": 0.0}
+    lots = {"axis": {"instrument": "Pendle PT-sUSDx (Ethereum)"}, "liminal": {"instrument": "Liminal Basis (LIMUSD, Unlevered)"}}
+    assert loop_depeg_scenarios(mix, lots, 100_000.0) == []
+    neg5, neg10 = stack_depeg_scenarios(mix, lots, 100_000.0)
+    assert (neg5["scenario"], neg10["scenario"]) == ("yield_stack_depeg_neg5", "yield_stack_depeg_neg10")
+    assert (neg5["portfolio_pnl_usd"], neg10["portfolio_pnl_usd"]) == (-5_000.0, -10_000.0)
+    assert (neg10["largest_issuer"], neg10["largest_issuer_pnl_usd"]) == ("axis", -6_000.0)
+    # A loop takes the drop on its whole collateral.
+    lots["axis"]["instrument"] = "Pendle PT-sUSDx Loop 2x (Ethereum)"
+    assert stack_depeg_scenarios(mix, lots, 100_000.0)[0]["portfolio_pnl_usd"] == -8_000.0
+    assert stack_depeg_scenarios(mix, lots, 0.0) == [] and stack_depeg_scenarios({}, lots, 100_000.0) == []

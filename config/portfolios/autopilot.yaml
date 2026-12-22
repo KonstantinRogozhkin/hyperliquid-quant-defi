@@ -50,6 +50,7 @@ allocator:
     max_rebalance_payback_days: 14.0
     enable_regime_shift_guard: true
     enable_xs_payback_alignment: true
+    freeze_allows_carry_swaps: true
     prior_weights:
       xs_funding_shock_paper: 0.16
       xs_funding_vr_paper: 0.14

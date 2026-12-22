@@ -1,4 +1,7 @@
-"""Independent, read-only comparison of six fixed virtual allocations. No policy writes."""
+"""Independent, read-only comparisons of same-start virtual allocations. No policy writes.
+
+The first arm of a study is its control, the last one its reserve reference.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +20,9 @@ from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, portfolio_store
 
 FUNDING_ARMS = ("funding_control", "funding_vr25", "funding_vr5", "funding_vr7", "funding_mix", "funding_reserve")
+# How much of the live V5 fund's result comes from its XS baskets, and from funding shock alone.
+V5_ARMS = ("v5_study_control", "v5_study_half_xs", "v5_study_no_shock", "v5_study_no_xs")
+STUDIES = {"funding_study": FUNDING_ARMS, "v5_study": V5_ARMS}
 SLEEVES = tuple(dict.fromkeys([*(k for k, _ in V1_TARGETS), *XS]))
 
 
@@ -39,12 +45,12 @@ def _snapshot(root: Path, pid: str, now_ms: int) -> dict[str, Any]:
     }
 
 
-def funding_report(root: Path, now_ms: int) -> dict[str, Any]:
-    ledgers = {pid: pd.read_parquet(portfolio_store(root, pid).ticks) for pid in FUNDING_ARMS}
+def funding_report(root: Path, now_ms: int, arms: tuple[str, ...] = FUNDING_ARMS) -> dict[str, Any]:
+    ledgers = {pid: pd.read_parquet(portfolio_store(root, pid).ticks) for pid in arms}
     if any(df.empty or df.tick_ms.max() != now_ms for df in ledgers.values()):
         return {"as_of_ms": now_ms, "complete": False, "days": 0}
-    report = compare_lab(ledgers, now_ms, arms=FUNDING_ARMS)
-    report["current"] = {pid: _snapshot(root, pid, now_ms) for pid in FUNDING_ARMS}
+    report = compare_lab(ledgers, now_ms, arms=arms)
+    report["current"] = {pid: _snapshot(root, pid, now_ms) for pid in arms}
     report["complete"] = True
     if not report["days"]:
         return report
@@ -56,9 +62,9 @@ def funding_report(root: Path, now_ms: int) -> dict[str, Any]:
     for n, window in report["windows"].items():
         days = list(range(end - int(n), end))
         for pid, row in window.items():
-            arm = daily[pid]
-            delta = paired_delta_usd(arm, daily[FUNDING_ARMS[0]], days)
-            excess = sum(arm[d]["excess"] * arm[d]["open_usd"] for d in days)
+            own = daily[pid]
+            delta = paired_delta_usd(own, daily[arms[0]], days)
+            excess = sum(own[d]["excess"] * own[d]["open_usd"] for d in days)
             costs = row["costs_usd"]
             row.update(
                 excess_vs_tier0_usd=excess,
@@ -66,14 +72,14 @@ def funding_report(root: Path, now_ms: int) -> dict[str, Any]:
                 delta_vs_control_usd=float(sum(delta)),
                 delta_without_best_day_usd=float(sum(delta) - max(delta)) if len(days) > 1 else None,
                 delta_after_double_costs_usd=None if costs is None else float(sum(delta) - costs),
-                delta_vs_reserve_usd=float(sum(paired_delta_usd(arm, daily[FUNDING_ARMS[-1]], days))),
+                delta_vs_reserve_usd=float(sum(paired_delta_usd(own, daily[arms[-1]], days))),
             )
     return report
 
 
-def public_study(root: Path) -> dict[str, Any] | None:
+def public_study(root: Path, study: str = "funding_study") -> dict[str, Any] | None:
     """Project only scalar study statistics, with no raw state, config, paths or worker errors."""
-    doc = dict_or_empty(read_json_safe(root / PORTFOLIOS_DIR / "funding_study.json"))
+    doc = dict_or_empty(read_json_safe(root / PORTFOLIOS_DIR / f"{study}.json"))
     if not doc:
         return None
     keys = {
@@ -106,7 +112,7 @@ def public_study(root: Path) -> dict[str, Any] | None:
         "mean_daily_delta_usd",
         "simultaneous_ci95_usd",
         "evidence_sufficient",
-        *FUNDING_ARMS,
+        *STUDIES[study],
         *SLEEVES,
     }
 

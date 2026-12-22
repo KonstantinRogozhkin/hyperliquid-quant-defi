@@ -27,7 +27,7 @@ from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path,
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
-from hl_quant.autopilot.portfolios.funding_study import public_study
+from hl_quant.autopilot.portfolios.funding_study import STUDIES, public_study
 from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field, virtual_excess_pct
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
 from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
@@ -539,7 +539,7 @@ def build_portfolio_compare_payload(
         "portfolios": portfolios,
         "benchmarks": benchmarks,
         "trial": trial,
-        **({"funding_study": study} if (study := public_study(data_root)) else {}),
+        **{name: doc for name in STUDIES if (doc := public_study(data_root, name))},
         "ai_arena": build_ai_arena_payload(data_root, portfolios, specs),
         "gaps": ["curves_are_daily"],
     }

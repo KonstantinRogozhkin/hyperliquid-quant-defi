@@ -33,6 +33,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, PaperRiskPolicy
+from hl_quant.domain.strategy_registry import strategy_ids_by_engine
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
@@ -524,14 +525,20 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     # Opt-in: align the payback gate's XS view (shrunk winsorized mean over full_returns[-lookback_days:])
     # with this allocator's own history and shrinkage so weights and payback never disagree.
     enable_xs_payback_alignment: bool = False
+    # Opt-in: in freeze, hedged carry may take over what the same rotation pulls out of directional sleeves.
+    freeze_allows_carry_swaps: bool = False
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
 
+    def freeze_swap_sleeves(self) -> frozenset[str]:
+        return frozenset(strategy_ids_by_engine("carry")) if self.freeze_allows_carry_swaps else frozenset()
+
     def epoch_fields(self) -> dict[str, Any]:
         out = super().epoch_fields()
-        if not self.enable_xs_payback_alignment:
-            out.pop("enable_xs_payback_alignment", None)
+        for flag in ("enable_xs_payback_alignment", "freeze_allows_carry_swaps"):
+            if not getattr(self, flag):
+                out.pop(flag, None)
         if self.target_weight_ewma_alpha is None:
             out.pop("target_weight_ewma_alpha", None)
         return out

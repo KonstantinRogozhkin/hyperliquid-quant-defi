@@ -22,7 +22,7 @@ from hl_quant.autopilot.portfolios.allocators import (
     StatisticalPolicy,
     track_stats,
 )
-from hl_quant.autopilot.portfolios.funding_study import FUNDING_ARMS, public_study
+from hl_quant.autopilot.portfolios.funding_study import FUNDING_ARMS, V5_ARMS, public_study
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio, primary_policy
 from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.metrics import render_prometheus_metrics
@@ -97,6 +97,12 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     for f in dc_fields(PaperRiskPolicy):
         assert getattr(lab_v5.policy, f.name) == getattr(primary.policy, f.name), f.name
     for spec in specs.values():
+        if spec.id in V5_ARMS:
+            assert spec.enabled and not spec.is_primary and spec.policy is not None
+            for f in dc_fields(PaperRiskPolicy):
+                expected = 0.18 if (spec.id, f.name) == ("v5_study_half_xs", "xs_cap") else getattr(primary.policy, f.name)
+                assert getattr(spec.policy, f.name) == expected, (spec.id, f.name)
+            continue
         if spec.id in FUNDING_ARMS:
             assert spec.enabled and not spec.is_primary and spec.cohort is None and spec.capital_usd == 250_000
             assert isinstance(spec.policy, FixedTargetPolicy)
@@ -658,3 +664,37 @@ def test_funding_study_isolated_and_public(tmp_path: Path) -> None:
     assert report["current"]["funding_control"]["net_equity_usd"] > 240_000
     write_json_atomic(root / "hl_portfolios/funding_study.json", {"error": "private", "days": 1, "current": {"foo": 1}})
     assert public_study(root) == {"days": 1, "current": {}, "min_days": 30}
+
+
+def test_v5_study_arms_differ_from_the_live_fund_only_in_xs(tmp_path: Path) -> None:
+    from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
+
+    live = primary_policy(REPO_CONFIG)
+    assert isinstance(live, VolTargetSharpePolicy)
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG) if s.id in V5_ARMS}
+    assert set(specs) == set(V5_ARMS)
+    xs = {"xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper"}
+
+    def _without(sleeves: set[str], **changes):
+        return replace(
+            live,
+            selection=SleeveSelection(allowed=tuple(k for k in live.selection.allowed if k not in sleeves)),
+            prior_weights=tuple((k, w) for k, w in live.prior_weights if k not in sleeves),
+            **changes,
+        )
+
+    assert specs["v5_study_control"].policy == replace(live, name="v5_study_control")
+    assert specs["v5_study_half_xs"].policy == replace(live, name="v5_study_half_xs", xs_cap=0.18)
+    assert specs["v5_study_no_shock"].policy == _without({"xs_funding_shock_paper"}, name="v5_study_no_shock")
+    assert specs["v5_study_no_xs"].policy == _without(xs, name="v5_study_no_xs", active_budget=0.20)
+
+    root = tmp_path / "paper"
+    _seed(root)
+    out = run_portfolio_ticks(root, AutopilotConfig(), MARKET, list(specs.values()), now_ms=T0)
+    assert all(r["status"] == "ok" for r in out.values()), out
+    assert public_study(root) is None  # the funding study needs its own arms
+    report = public_study(root, "v5_study")
+    assert report and report["complete"] and set(report["current"]) == set(specs)
+    assert all(report["current"]["v5_study_no_xs"]["effective_pct"][k] == 0 for k in xs)
+    payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=list(specs.values()))
+    assert payload["v5_study"] == report and "funding_study" not in payload

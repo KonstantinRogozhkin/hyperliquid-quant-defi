@@ -288,6 +288,38 @@ def loop_depeg_scenarios(
     return out
 
 
+def stack_depeg_scenarios(
+    fractions: Mapping[str, Any], lots: Mapping[str, Any], stack_usd: float
+) -> list[dict[str, Any]]:
+    """Loss of the whole Yield Stack when its issuers' stables lose the peg, with or without a loop.
+
+    ``loop_depeg_scenarios`` is empty once every loop is unwound, but a plain PT still takes the full drop.
+    """
+    held = {
+        str(issuer): (stack_usd * float(frac or 0.0), instrument_leverage((lots.get(issuer) or {}).get("instrument")))
+        for issuer, frac in fractions.items()
+        if float(frac or 0.0) > 0.0
+    }
+    if not held or stack_usd <= 0.0:
+        return []
+    out = []
+    for drop in (0.05, 0.10):
+        losses = {issuer: usd * min(1.0, leverage * drop) for issuer, (usd, leverage) in held.items()}
+        worst = max(losses, key=lambda issuer: losses[issuer])
+        out.append(
+            {
+                "scenario": f"yield_stack_depeg_neg{round(drop * 100)}",
+                "label": f"Yield Stack Issuer Depeg (-{round(drop * 100)}%)",
+                "portfolio_pnl_usd": round(-sum(losses.values()), 2),
+                "largest_issuer": worst,
+                "largest_issuer_pnl_usd": round(-losses[worst], 2),
+                "notes": "All Yield Stack issuers lose the peg together, each at its own leverage (1x without a loop); "
+                "largest_issuer_pnl_usd is the same drop for one issuer only",
+            }
+        )
+    return out
+
+
 def _is_unverified_pt_loop(instrument_id: str, quotes: Mapping[str, InstrumentQuote]) -> bool:
     """True when a held PT loop has no tradable quote and all matching loop quotes are unverified."""
     base, lev = split_pt_loop(instrument_id)

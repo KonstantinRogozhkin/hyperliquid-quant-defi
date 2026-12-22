@@ -557,8 +557,8 @@ export const RISK_SCENARIOS: RiskScenario[] = [
     cash: { en: "Tier-0 reserve", ru: "Резерв Tier-0" },
     recovery: { en: "At 00:00 UTC", ru: "В 00:00 UTC" },
     summary: {
-      en: "On a bad day the fund does not add to positions: no strategy may grow above its current share. Nothing is sold because of the mode itself.",
-      ru: "В плохой день фонд не добирает риск: ни одна стратегия не растёт выше текущей доли. Сам по себе режим ничего не продаёт.",
+      en: "On a bad day the fund does not add to positions: no strategy may grow above its current share, except that hedged carry may take over what the same rebalance takes out of directional strategies. Nothing is sold because of the mode itself.",
+      ru: "В плохой день фонд не добирает риск: ни одна стратегия не растёт выше текущей доли. Исключение: хеджированный carry может занять то, что этот же ребаланс забрал у направленных стратегий. Сам по себе режим ничего не продаёт.",
     },
     riskOn: NO_BUYS,
     yieldStack: NO_BUYS,

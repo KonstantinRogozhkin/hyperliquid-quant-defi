@@ -1380,3 +1380,27 @@ def test_xs_to_xs_rotation_symmetric_uncertainty_and_telemetry_match():
         tier0_apr_pct=7.0,
     )
     assert rev_daily > 0.0
+
+
+def test_frozen_fund_may_swap_directional_weight_into_hedged_carry():
+    from dataclasses import replace
+
+    live = primary_policy()
+    held = {"promoted_alpha_pool_paper": 0.20, "cex_dex_paper": 0.10, "hyperevm_yield_stack": 0.40, RESERVE: 0.30}
+    want = {
+        "promoted_alpha_pool_paper": 0.14, "cex_dex_paper": 0.25, "hyperevm_yield_stack": 0.45,
+        "xs_funding_vr_paper": 0.10, RESERVE: 0.06,
+    }
+    freeze = AllocationBudget(live, {}, "freeze", 1).limit(want, held)
+    # Carry grows by exactly what the pool gave up; XS and the stack do not grow; the reserve keeps the rest.
+    assert freeze["cex_dex_paper"] == pytest.approx(0.16)
+    assert freeze["promoted_alpha_pool_paper"] == pytest.approx(0.14)
+    assert freeze["xs_funding_vr_paper"] == 0.0 and freeze["hyperevm_yield_stack"] == pytest.approx(0.40)
+    assert freeze[RESERVE] == pytest.approx(0.30)
+    # Nothing given up, nothing swapped; and never in defensive mode or without the opt-in.
+    idle = {**want, "promoted_alpha_pool_paper": 0.20}
+    assert AllocationBudget(live, {}, "freeze", 1).limit(idle, held)["cex_dex_paper"] == pytest.approx(0.10)
+    assert AllocationBudget(live, {}, "defensive", 1).limit(want, held)["cex_dex_paper"] == pytest.approx(0.10)
+    off = replace(live, freeze_allows_carry_swaps=False)
+    assert AllocationBudget(off, {}, "freeze", 1).limit(want, held)["cex_dex_paper"] == pytest.approx(0.10)
+    assert "freeze_allows_carry_swaps" not in off.epoch_fields() and "freeze_allows_carry_swaps" in live.epoch_fields()
