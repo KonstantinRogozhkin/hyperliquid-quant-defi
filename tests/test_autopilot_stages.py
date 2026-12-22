@@ -52,7 +52,7 @@ def test_registry_preserves_original_rebalance_order_and_readiness_aliases():
     }
 
 
-def test_netting_only_credits_participating_trades_at_their_deployed_fraction():
+def test_netting_only_credits_participating_trades_at_their_traded_notional():
     model = RebalanceCosts(
         AutopilotConfig(
             use_sleeve_maker_rebalance_costs=False, rebalance_cost_bps=10, min_rebalance_cost_deployed_frac=0
@@ -60,9 +60,9 @@ def test_netting_only_credits_participating_trades_at_their_deployed_fraction():
         {"a": {"deployed_frac": 0.5}, "b": {"deployed_frac": 1.0}},
         100_000,
     )
-    # Only half of the 20% rotation in a is deployed. Gross flow offsets 30% of this cost.
+    # a trades 50% of its $20k move at 10 bps = $10; b is not in the crossing. Gross flow offsets 30% of it.
     savings = model.netting_savings(
-        naive_cost_usd=15,
+        naive_cost_usd=30,
         act_w={"a": 0.1, "b": 0.3},
         tgt_w={"a": 0.3, "b": 0.1},
         netting_doc={
@@ -72,7 +72,7 @@ def test_netting_only_credits_participating_trades_at_their_deployed_fraction():
             "participating_sleeves": ["a"],
         },
     )
-    assert savings == pytest.approx(1.5)
+    assert savings == pytest.approx(3.0)
 
 
 def test_live_dvol_is_fetched_once_and_frozen_for_replays(tmp_path, monkeypatch):

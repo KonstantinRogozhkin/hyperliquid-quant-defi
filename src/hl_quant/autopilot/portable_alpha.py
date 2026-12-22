@@ -472,7 +472,8 @@ def compute_portable_alpha_overlay(
             "dd_brake_mult": round(dd_mult, 4),
             "zero_netting_margin_mult": round(margin_mult, 4),
             "mmr_guard_mult": round(mmr_mult, 4),
-            "portfolio_dd_pct": round(max(0.0, as_float(portfolio_dd_pct, 0.0)), 3),
+            # Snap float noise first: a value on a rounding tie must not depend on the platform's last ulp.
+            "portfolio_dd_pct": round(round(max(0.0, as_float(portfolio_dd_pct, 0.0)), 9), 3),
             "ex_ante_port_vol_pct": ex_ante_vol,
             "target_port_vol_pct": round(float(cfg.portable_alpha_target_port_vol_pct), 2),
             "zero_netting_margin_util_pct": round((zero_net_m_phys + zero_net_m_ov) * 100.0, 2),

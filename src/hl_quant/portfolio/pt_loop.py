@@ -139,5 +139,6 @@ def build_pendle_pt_loop_row_kwargs(
         "allocatable": not blocked,
         "issuer_group": pt_group,
         "chain": pt_chain,
+        "borrow_apr_pct": round(borrow_apr, 4),
         "liquidity_usd": round(float(pt_liq), 2),
     }

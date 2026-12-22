@@ -22,12 +22,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+import pytest
 
 from hl_quant.api.app import create_app
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.portfolios.excess import paired_test, score_excess
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
+from hl_quant.autopilot.rebalance_costs import RebalanceCosts
 from hl_quant.autopilot.trial_view import COMPARISONS, trial_scoreboard
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.portfolio_store import cohort_summary_path
@@ -92,7 +94,26 @@ def test_bootstrap_statistics_are_unchanged() -> None:
     assert_close(tests, {key: GOLDEN["paired"][key] for key in pairs})
 
 
-def test_trial_arms_replayed_as_portfolios_give_the_recorded_scoreboard(tmp_path: Path) -> None:
+def _recorded_cost_basis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fees as they were when the fixture was recorded: half of each leg, on locked margin instead of notional.
+
+    The fixture proves that the arms' move into portfolios kept the ledger; the fee basis changed after it.
+    """
+    full = RebalanceCosts.trading_cost_usd
+    monkeypatch.setattr(RebalanceCosts, "traded_notional_per_usd", RebalanceCosts.deployed)
+    monkeypatch.setattr(RebalanceCosts, "trading_cost_usd", lambda self, *a, **kw: 0.5 * full(self, *a, **kw))
+    credit = RebalanceCosts.netting_savings
+
+    def one_sided_credit(self: RebalanceCosts, *, netting_doc: dict[str, Any], **kw: Any) -> float:
+        return credit(self, netting_doc={**netting_doc, "gross_fee_savings_usd": 0.0}, **kw)
+
+    monkeypatch.setattr(RebalanceCosts, "netting_savings", one_sided_credit)
+
+
+def test_trial_arms_replayed_as_portfolios_give_the_recorded_scoreboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _recorded_cost_basis(monkeypatch)
     specs = [s for s in load_portfolio_specs(REPO_CONFIG) if s.cohort == "forward_trial"]
     assert sorted(s.arm for s in specs) == sorted(GOLDEN["scoreboard"]["profiles"])
     for i in range(TICKS):
