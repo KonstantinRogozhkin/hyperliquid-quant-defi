@@ -153,6 +153,7 @@ def plan_targets(
     if rebalance.rebal_due:
         # Drawdown brake: halve leverage above dd_half_leverage_pct, flatten above dd_halt_entries_pct
         eff_gross = 0.0
+        linear_latent: dict[str, float] | None = None
         dvol_guard_active = False
         if valuation.dd_cur >= cfg.dd_halt_entries_pct:
             target_weights: dict[str, float] = {}
@@ -254,6 +255,7 @@ def plan_targets(
                 cooldown_coins=stops.active_stop_excluded,
                 state_dir=state_dir,
             )
+            linear_latent = rebalance.sig_meta.pop("latent_weights", None)
             if cfg.enable_dvol_spike_guard:
                 rebalance.sig_meta = {**rebalance.sig_meta, "dvol_guard": dvol_guard_info}
             if not target_weights and rebalance.sig_meta.get("reason") in (
@@ -298,6 +300,11 @@ def plan_targets(
                         oi_scale = min(oi_scale, (c_oi_chk * cfg.max_coin_oi_share) / raw_abs)
             if intentional_flatten and not target_weights:
                 state["latent_target_weights"] = {}
+            elif linear_latent is not None:
+                # Linear EMA: the unprojected average is the state; the projected target is only its output.
+                state["latent_target_weights"] = {
+                    c: round(float(w), 8) for c, w in linear_latent.items() if abs(float(w)) > 1e-8
+                }
             elif target_weights:
                 state["latent_target_weights"] = {
                     c: round(float(w) * oi_scale, 8)

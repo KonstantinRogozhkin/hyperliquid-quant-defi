@@ -436,7 +436,7 @@ def test_rebalance_shadows_trade_less_on_live_inputs_without_touching_live_sleev
         )
     shadows = res["state"]["rebalance_shadow"]
     assert set(shadows) == {
-        f"{sid}__{variant}" for sid in xsmc.ACTIVE_FUNDING_CORE_SLEEVES for variant in ("baseline", "slow4h")
+        f"{sid}__{variant}" for sid in xsmc.ACTIVE_FUNDING_CORE_SLEEVES for variant in ("baseline", "slow4h", "linear_ema")
     }
     for key, row in shadows.items():
         assert "error" not in row, key
