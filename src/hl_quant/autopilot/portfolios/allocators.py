@@ -390,9 +390,6 @@ class AiDecisionPolicy(PaperRiskPolicy):
                 if self.portable_alpha_overlay_cap > 0.0
                 else cfg.max_rebalance_step_weight
             ),
-            target_weight_ewma_alpha=1.0,
-            max_rebalance_payback_days=0.0,
-            min_rebalance_gain_to_cost_ratio=0.0,
         )
 
     def allocate(

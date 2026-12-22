@@ -18,7 +18,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from hl_quant.portfolio.compare_equity import cumulative_pnl
+from hl_quant.portfolio.compare_equity import anchor_virtual_curve, cumulative_pnl
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -28,7 +28,7 @@ from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.funding_study import public_study
-from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field
+from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field, virtual_excess_pct
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
 from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
 from hl_quant.hl_strategy_updates import read_strategy_positions
@@ -262,7 +262,7 @@ def _load_specs(config_root: Path) -> list[PortfolioSpec]:
         return []
 
 
-PERFORMANCE_VERSION = 1
+PERFORMANCE_VERSION = 2
 
 
 def virtual_performance(spec: PortfolioSpec, state: dict[str, Any], ticks: pd.DataFrame | None, today: str) -> dict[str, Any] | None:
@@ -299,7 +299,7 @@ def virtual_performance(spec: PortfolioSpec, state: dict[str, Any], ticks: pd.Da
         intraday_net_shares=history.tick_net,
     )
     row["mode"] = "paper"
-    dates, gross, net = _with_inception_anchor(history.dates, history.gross, history.net)
+    dates, gross, net = anchor_virtual_curve(history.dates, history.gross, history.net, _with_inception_anchor)
     return {
         "version": PERFORMANCE_VERSION,
         "last_tick_ms": int(opt_finite_float(state.get("last_tick_ms")) or 0),
@@ -443,8 +443,8 @@ def build_portfolio_compare_payload(
             cta_pnl = opt_finite_float(dict_or_empty((ap_state or {}).get("cta_state")).get("cum_pnl_usd"))
             pnl = cta_pnl if cta_pnl is not None else pnl
         curve = _curve(curves.get(pid))
-        excess = None
-        if curve and ret_all is not None and len(curve["dates"]) >= 2:
+        excess = virtual_excess_pct(own, start_cap)
+        if excess is None and curve and ret_all is not None and len(curve["dates"]) >= 2:
             t0_ret = _tier0_return_between(tier0_shares, curve["dates"][0], curve["dates"][-1])
             excess = None if t0_ret is None else ret_all - t0_ret
         gross_notional = sum(abs(c.get("notional_usd") or 0.0) for c in open_rows)

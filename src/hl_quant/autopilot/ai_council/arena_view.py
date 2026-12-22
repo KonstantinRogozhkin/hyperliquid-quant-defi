@@ -6,7 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from hl_quant.autopilot.ai_council.providers import DEFAULT_MODELS, parse_model_spec_with_effort
+from hl_quant.autopilot.ai_council.providers import (
+    DEFAULT_MODELS,
+    _estimate_cost_usd,
+    parse_model_spec_with_effort,
+)
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
@@ -89,6 +93,44 @@ def _resolve_model_label(
     return kind
 
 
+def _truncate_text(text: str, max_chars: int) -> str:
+    """Truncate text at a clean word boundary with an ellipsis instead of cutting mid-word."""
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 1:
+        return cleaned[:max_chars]
+    cutoff = max_chars - 1
+    min_cut = int(max_chars * 0.6)
+    space_idx = cleaned.rfind(" ", 0, cutoff + 1)
+    if space_idx >= min_cut:
+        head = cleaned[:space_idx]
+    else:
+        head = cleaned[:cutoff]
+    head = head.rstrip(" ,;:-")
+    return f"{head}…"
+
+
+def _stage_cost_usd(st: dict[str, Any]) -> float:
+    """Reprice paid API stages at current official rates; keep free CLI stages at $0."""
+    recorded = float(opt_finite_float(st.get("estimated_cost_usd")) or 0.0)
+    in_tok = int(opt_finite_float(st.get("input_tokens")) or 0)
+    cached_in = int(opt_finite_float(st.get("cached_input_tokens")) or 0)
+    out_tok = int(opt_finite_float(st.get("output_tokens")) or 0)
+    provider = str(st.get("provider") or "").strip()
+    model = str(st.get("model") or "").strip()
+    if recorded > 0.0 and provider and (in_tok > 0 or out_tok > 0):
+        return _estimate_cost_usd(provider, in_tok, out_tok, model=model, cached_input_tokens=cached_in)
+    return round(recorded, 6)
+
+
+def _decision_cost_usd(doc: dict[str, Any]) -> float:
+    stages = [st for st in (doc.get("stages") or []) if isinstance(st, dict)]
+    if stages and any((opt_finite_float(st.get("estimated_cost_usd")) or 0.0) > 0.0 for st in stages):
+        return round(sum(_stage_cost_usd(st) for st in stages), 6)
+    return round(float(opt_finite_float(doc.get("total_cost_usd")) or 0.0), 6)
+
+
 def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | None = None) -> dict[str, Any]:
     path = Path(data_root) / "hl_ai_council" / "decisions" / portfolio_id / "audit.jsonl"
     if not path.is_file():
@@ -104,7 +146,9 @@ def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | No
             "recent_decisions": [],
         }
     decisions = 0
+    valid_decisions = 0
     holds = 0
+    voluntary_holds = 0
     fallbacks = 0
     provider_errors = 0
     violations = 0
@@ -127,15 +171,20 @@ def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | No
                 continue
         parsed_docs.append(doc)
         decisions += 1
+        has_fallback = bool(doc.get("fallback_reason"))
         if str(doc.get("action") or "") == "HOLD":
             holds += 1
-        if doc.get("fallback_reason"):
+            if not has_fallback:
+                voluntary_holds += 1
+        if has_fallback:
             fallbacks += 1
             if str(doc.get("fallback_reason")).startswith(PROVIDER_ERROR_PREFIX):
                 provider_errors += 1
+        else:
+            valid_decisions += 1
         if not bool(doc.get("safety_passed", True)):
             violations += 1
-        cost += float(opt_finite_float(doc.get("total_cost_usd")) or 0.0)
+        cost += _decision_cost_usd(doc)
 
     recent: list[dict[str, Any]] = []
     for doc in reversed(parsed_docs[-_MAX_RECENT_DECISIONS:]):
@@ -154,16 +203,16 @@ def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | No
                 "estimated_rebalance_cost_bps": opt_finite_float(dec_root.get("estimated_rebalance_cost_bps")),
                 "total_latency_ms": int(opt_finite_float(doc.get("total_latency_ms")) or 0),
                 "total_tokens": int(opt_finite_float(doc.get("total_tokens")) or 0),
-                "total_cost_usd": round(float(opt_finite_float(doc.get("total_cost_usd")) or 0.0), 6),
+                "total_cost_usd": _decision_cost_usd(doc),
                 "tool_calls_total": tools_total,
-                "rationale_summary": str(dec_root.get("rationale_summary") or "")[:240],
+                "rationale_summary": _truncate_text(str(dec_root.get("rationale_summary") or ""), 300),
             }
         )
 
     return {
         "decisions": decisions,
         "holds": holds,
-        "hold_rate_pct": round(holds / decisions * 100.0, 1) if decisions > 0 else None,
+        "hold_rate_pct": round(voluntary_holds / valid_decisions * 100.0, 1) if valid_decisions > 0 else None,
         "fallbacks": fallbacks,
         "provider_errors": provider_errors,
         "last_fallback_reason": (parsed_docs[-1].get("fallback_reason") or None) if parsed_docs else None,
@@ -212,7 +261,7 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
                     for k, v in dict_or_empty(dec.get("target_weights")).items()
                     if opt_finite_float(v) is not None
                 },
-                "rationale_summary": str(dec.get("rationale_summary") or "")[:600],
+                "rationale_summary": _truncate_text(str(dec.get("rationale_summary") or ""), 1200),
                 "valid_constraints": bool(st.get("valid_constraints", True)),
                 "fallback_reason": st.get("fallback_reason"),
                 "tool_calls_count": len(raw_tools),
@@ -220,7 +269,7 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
                 "input_tokens": int(opt_finite_float(st.get("input_tokens")) or 0),
                 "output_tokens": int(opt_finite_float(st.get("output_tokens")) or 0),
                 "latency_ms": int(opt_finite_float(st.get("latency_ms")) or 0),
-                "estimated_cost_usd": round(float(opt_finite_float(st.get("estimated_cost_usd")) or 0.0), 6),
+                "estimated_cost_usd": _stage_cost_usd(st),
             }
         )
     dec_root = dict_or_empty(doc.get("decision"))
@@ -232,7 +281,7 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
         "expected_net_gain_bps_7d": opt_finite_float(dec_root.get("expected_net_gain_bps_7d")),
         "estimated_rebalance_cost_bps": opt_finite_float(dec_root.get("estimated_rebalance_cost_bps")),
         "confidence": opt_finite_float(dec_root.get("confidence")),
-        "rationale_summary": str(dec_root.get("rationale_summary") or "")[:600],
+        "rationale_summary": _truncate_text(str(dec_root.get("rationale_summary") or ""), 1200),
         "risk_flags": [str(f) for f in (dec_root.get("risk_flags") or [])][:10],
         "weights": {
             str(k): round(float(v), 4)
@@ -241,7 +290,7 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
         },
         "total_latency_ms": int(opt_finite_float(doc.get("total_latency_ms")) or 0),
         "total_tokens": int(opt_finite_float(doc.get("total_tokens")) or 0),
-        "total_cost_usd": round(float(opt_finite_float(doc.get("total_cost_usd")) or 0.0), 6),
+        "total_cost_usd": _decision_cost_usd(doc),
         "safety_passed": bool(doc.get("safety_passed", True)),
         "fallback_reason": doc.get("fallback_reason"),
         "stages": stages_out,
@@ -350,6 +399,9 @@ def build_ai_arena_payload(
     participants: list[dict[str, Any]] = []
     total_api_cost = 0.0
     leader_candidates: list[tuple[str, float | None, dict[int, float] | None]] = []
+    base_prof = dict_or_empty(raw_profiles.get(BASELINE_ARM))
+    base_excess = opt_finite_float(base_prof.get("excess_usd"))
+    base_daily = _daily_excess_by_day(base_prof)
 
     for spec in sorted(arena_specs, key=lambda s: str(s.arm or s.id)):
         row_id = VIRTUAL_PREFIX + spec.id
@@ -367,10 +419,20 @@ def build_ai_arena_payload(
         block_reason = _leader_block_reason(spec, audit, daily_by_day)
         if block_reason is None and excess_usd is not None:
             leader_candidates.append((spec.id, excess_usd, daily_by_day))
-        base_excess = opt_finite_float(dict_or_empty(raw_profiles.get(BASELINE_ARM)).get("excess_usd"))
-        delta_vs_base = (
-            round(excess_usd - base_excess, 2) if excess_usd is not None and base_excess is not None else None
-        )
+        if arm == BASELINE_ARM:
+            delta_vs_base = 0.0 if excess_usd is not None else None
+        elif daily_by_day and base_daily:
+            common_days = set(daily_by_day) & set(base_daily)
+            if common_days:
+                delta_vs_base = round(sum(daily_by_day[d] - base_daily[d] for d in common_days), 2)
+            else:
+                delta_vs_base = (
+                    round(excess_usd - base_excess, 2) if excess_usd is not None and base_excess is not None else None
+                )
+        else:
+            delta_vs_base = (
+                round(excess_usd - base_excess, 2) if excess_usd is not None and base_excess is not None else None
+            )
         promo = dict_or_empty(row.get("promotion"))
         raw_model_id = getattr(spec.policy, "model_id", None) if spec.allocator == "ai_decision" else None
         participants.append(

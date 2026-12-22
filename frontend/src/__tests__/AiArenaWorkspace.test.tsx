@@ -330,4 +330,74 @@ describe("AiArenaWorkspace", () => {
 
     await waitFor(() => expect(screen.getByText("API 402")).toBeTruthy());
   });
+
+  it("renders styled filters, stable legend colors, parse error badge, exclusion badge, and tool truncation notice", async () => {
+    const baseArena = MOCK_PAYLOAD.ai_arena;
+    if (!baseArena) throw new Error("missing ai_arena fixture");
+    const richPayload = {
+      ...MOCK_PAYLOAD,
+      portfolios: MOCK_PAYLOAD.portfolios.map((pf) => ({
+        ...pf,
+        curve: { dates: ["2026-12-18", "2026-12-19", "2026-12-20"], return_pct: [0, 0.1, 0.2] },
+      })),
+      ai_arena: {
+        ...baseArena,
+        participants: baseArena.participants.map((p) => {
+          if (p.id === "arena_llm_gpt") {
+            return {
+              ...p,
+              leader_eligible: false,
+              leader_block_reason: "majority_fallbacks",
+              last_fallback_reason: "empty_or_invalid_json",
+              latest_decision: p.latest_decision
+                ? {
+                    ...p.latest_decision,
+                    action: "HOLD",
+                    fallback_reason: "empty_or_invalid_json",
+                    stages: p.latest_decision.stages.map((st) => ({
+                      ...st,
+                      tool_calls_count: 19,
+                      tool_calls: Array.from({ length: 12 }, (_, i) => ({
+                        name: `tool_${i}`,
+                        arguments: {},
+                        result_summary: {},
+                      })),
+                    })),
+                  }
+                : null,
+            };
+          }
+          return p;
+        }),
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => richPayload }),
+    );
+
+    render(
+      <LangProvider>
+        <AiArenaWorkspace />
+      </LangProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("ai-arena-chart-legend")).toBeTruthy());
+    // Filter buttons use shared .btn .btn-sm .tab-active styles.
+    const allTab = screen.getByRole("tab", { name: /All/i });
+    expect(allTab.className).toContain("tab-active");
+
+    const colorBefore = screen.getByTestId("ai-arena-legend-dot-arena_llm_gpt").getAttribute("style");
+    fireEvent.click(screen.getByRole("tab", { name: /LLM & Councils/i }));
+    const colorAfter = screen.getByTestId("ai-arena-legend-dot-arena_llm_gpt").getAttribute("style");
+    expect(colorAfter).toBe(colorBefore);
+
+    // Parse error and exclusion badges shown cleanly.
+    expect(screen.getByText("parse err")).toBeTruthy();
+    expect(screen.getByTestId("ai-arena-excluded-arena_llm_gpt")).toBeTruthy();
+
+    // Truncated tool calls note is shown in the inspector.
+    fireEvent.click(screen.getByTestId("ai-arena-row-arena_llm_gpt"));
+    expect(screen.getByText(/showing 12 of 19/i)).toBeTruthy();
+  });
 });

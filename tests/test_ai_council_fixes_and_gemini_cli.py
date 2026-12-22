@@ -600,3 +600,62 @@ def test_ai_arena_specs_still_load_cleanly() -> None:
     specs = load_portfolio_specs(REPO_CONFIG)
     ai_specs = [s for s in specs if isinstance(s.policy, AiDecisionPolicy)]
     assert len(ai_specs) >= 8
+
+
+def test_packet_expected_apr_matches_executor_payback_and_champion_parity() -> None:
+    from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
+    from hl_quant.autopilot.ai_council.providers import _estimate_cost_usd
+
+    daily_rets = [0.005] * 10 + [0.025, 0.03]  # raw annualized ~200%+
+    sleeves = {
+        "tier0_lending_reserve": {"active": True, "apr_pct": 7.14},
+        "xs_funding_vr_paper": {
+            "active": True,
+            "returns": daily_rets,
+            "returns_dt_hours": [24.0] * len(daily_rets),
+            "full_returns": daily_rets,
+            "full_returns_dt_hours": [24.0] * len(daily_rets),
+            "deployed_frac": 0.45,
+        },
+    }
+    cfg = AutopilotConfig(enable_robust_xs_expected_apr=True, xs_expected_apr_z=1.0)
+    pkt = packet.build_fund_state_packet(
+        sleeves=sleeves,
+        state={"net_equity_usd": 250_000.0, "actual_weights": {"tier0_lending_reserve": 1.0}},
+        cfg=cfg,
+        ts_ms=1_800_000_000_000,
+    )
+    by_id = {s.sleeve_id: s for s in pkt.sleeves}
+    expected_exec = estimate_sleeve_expected_apr_pct(
+        "xs_funding_vr_paper", sleeves, cfg=cfg, tier0_apr_pct=7.14
+    )
+    assert by_id["xs_funding_vr_paper"].expected_apr_pct == pytest.approx(expected_exec)
+    assert by_id["xs_funding_vr_paper"].expected_apr_pct < 200.0
+
+    # Arm L (champion) shares the same unified rebalance rules as other Arena arms (PR #425).
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
+    champ = specs["arena_ai_champion"]
+    claude = specs["arena_llm_claude"]
+    assert isinstance(champ.policy, AiDecisionPolicy)
+    assert isinstance(claude.policy, AiDecisionPolicy)
+    base_cfg = AutopilotConfig(
+        max_rebalance_payback_days=14.0,
+        min_rebalance_gain_to_cost_ratio=2.0,
+        target_weight_ewma_alpha=0.5,
+    )
+    champ_cfg = champ.policy.configure(base_cfg)
+    claude_cfg = claude.policy.configure(base_cfg)
+    assert champ_cfg.max_rebalance_payback_days == pytest.approx(claude_cfg.max_rebalance_payback_days)
+    assert champ_cfg.min_rebalance_gain_to_cost_ratio == pytest.approx(claude_cfg.min_rebalance_gain_to_cost_ratio)
+    assert champ_cfg.target_weight_ewma_alpha == pytest.approx(claude_cfg.target_weight_ewma_alpha)
+
+    # Official API pricing: Opus 5.5 ($4/$20), GPT-6.3 Astra ($8/$40), legacy Opus 4 ($15/$75).
+    assert _estimate_cost_usd("claude", 1_000_000, 1_000_000, model="claude-opus-5-5") == pytest.approx(24.0)
+    assert _estimate_cost_usd(
+        "claude", 1_000_000, 0, model="claude-opus-5-5", cached_input_tokens=1_000_000
+    ) == pytest.approx(0.20)
+    assert _estimate_cost_usd("gpt", 1_000_000, 1_000_000, model="gpt-6.3-astra") == pytest.approx(48.0)
+    assert _estimate_cost_usd(
+        "gpt", 1_000_000, 0, model="gpt-6.3-astra", cached_input_tokens=1_000_000
+    ) == pytest.approx(0.40)
+    assert _estimate_cost_usd("claude", 1_000_000, 1_000_000, model="claude-opus-4-20250514") == pytest.approx(90.0)
