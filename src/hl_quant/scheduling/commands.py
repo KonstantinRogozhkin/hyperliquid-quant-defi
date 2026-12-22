@@ -1118,7 +1118,7 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
     else:
         cmd.append("--no-include-promoted-pool")
     cmd.append(_xs_realistic_alo_fill_flag())
-    # Research: a 4h-rebalance shadow of the funding core against its standalone baseline.
+    # Research: 4h-rebalance and linear-EMA shadows of the funding core against its standalone baseline.
     if _env_flag("HL_XS_REBALANCE_SHADOWS", True):
         cmd.append("--rebalance-shadows")
     return cmd

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -164,6 +164,24 @@ class SelectivePAPConfig(XSecAlphaConfig):
     """Isolate the paper experiment without changing existing config hashes."""
 
     minor_rotation_edge_cost_ratio: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class LinearEmaXSecConfig(XSecAlphaConfig):
+    """Carry the target EMA as a plain linear average of the fresh books, outside the projection.
+
+    The default EMA feeds its own projected output back in. When most coins sit at their caps, the
+    rescale to full gross undoes nearly the whole EMA step, so old signs stay for weeks and the book
+    depends on its start date. A separate type keeps existing config hashes unchanged.
+    """
+
+    linear_target_ema: bool = True
+
+
+def with_linear_ema(cfg: XSecAlphaConfig) -> LinearEmaXSecConfig:
+    if type(cfg) not in (XSecAlphaConfig, LinearEmaXSecConfig):
+        raise TypeError(f"with_linear_ema would drop the extra fields of {type(cfg).__name__}")
+    return LinearEmaXSecConfig(**{f.name: getattr(cfg, f.name) for f in fields(XSecAlphaConfig)})
 
 
 def default_rl_alpha_ensemble_config() -> XSecAlphaConfig:

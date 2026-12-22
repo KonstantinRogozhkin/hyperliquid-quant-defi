@@ -41,7 +41,7 @@ def main(
     rebalance_shadows: bool = typer.Option(
         False,
         "--rebalance-shadows/--no-rebalance-shadows",
-        help="Also advance standalone baseline and 4h-rebalance shadow books of the funding-core sleeves",
+        help="Also advance standalone baseline, 4h-rebalance and linear-EMA shadow books of the funding-core sleeves",
     ),
 ) -> None:
     with make_client(timeout=15.0, retries=2) as client:

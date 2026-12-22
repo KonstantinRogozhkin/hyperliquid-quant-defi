@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from hl_quant.alpha.xsec.config import MS_PER_HOUR, XSecAlphaConfig
+from hl_quant.alpha.xsec.config import MS_PER_HOUR, LinearEmaXSecConfig, XSecAlphaConfig
 from hl_quant.alpha.xsec.features import (
     _compute_coin_liquidity_cap,
     _cross_sectional_rank_scores,
@@ -39,7 +39,11 @@ def compute_xsec_target_weights(
     cooldown_coins: set[str] | frozenset[str] | None = None,
     state_dir: Path | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
-    """Compute strictly causal cross-sectional target weights and diagnostic metadata."""
+    """Compute strictly causal cross-sectional target weights and diagnostic metadata.
+
+    With ``LinearEmaXSecConfig`` the metadata also carries ``latent_weights``: the EMA before
+    projection. Pass it back as ``prev_weights`` on the next tick instead of the returned targets.
+    """
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
     cd_set = {str(c).strip().upper() for c in (cooldown_coins or ()) if str(c).strip()}
     target_gross = (
@@ -588,10 +592,14 @@ def compute_xsec_target_weights(
             raw_w = dict(rl_snap.weights)
             scores_by_coin = {c: round(float(v), 6) for c, v in rl_snap.weights.items()}
 
+    # The linear EMA averages books at nominal gross; a drawdown or DVOL cut limits only its output, so
+    # the average depends on the market alone and not on this ledger's high-water mark.
+    linear_ema = isinstance(cfg, LinearEmaXSecConfig) and cfg.linear_target_ema
+    signal_gross = max(0.0, min(cfg.max_gross_leverage, float(cfg.target_gross_leverage))) if linear_ema else target_gross
     fresh_weights = _project_dollar_and_beta_neutral(
         raw_w,
         betas,
-        target_gross=target_gross,
+        target_gross=signal_gross,
         max_single_weight=eff_max_single_w,
         btc_beta_neutralize=cfg.btc_beta_neutralize,
         allow_btc_hedge=btc_eligible,
@@ -610,17 +618,23 @@ def compute_xsec_target_weights(
     # EMA smoothing against prior drifted weights to control rebalance turnover (floor 0.01 allows slow hourly 0.03-0.04 smoothing)
     alpha = max(0.01, min(1.0, float(cfg.weight_ema_alpha)))
     prev_w = dict(prev_weights or {})
+    latent_weights = dict(fresh_weights)
     if prev_w and alpha < 1.0:
         blended: dict[str, float] = {}
         for c in set(fresh_weights.keys()) | set(prev_w.keys()):
             if c not in eligible_coins:
                 continue  # dropped from liquid universe -> exit cleanly to 0
             blended[c] = alpha * fresh_weights.get(c, 0.0) + (1.0 - alpha) * prev_w.get(c, 0.0)
-        # Re-project lightly to preserve neutrality and gross leverage after EMA blend
+        latent_weights = blended
+    if linear_ema or (prev_w and alpha < 1.0):
+        # Re-project to preserve neutrality and gross leverage after EMA blend. The linear EMA is held to
+        # its own gross (sum |w| before the neutrality step) instead of being scaled up to target_gross:
+        # books that disagree over time cancel out and the sleeve holds less.
+        latent_gross = sum(abs(w) for w in latent_weights.values())
         target_weights = _project_dollar_and_beta_neutral(
-            blended,
+            latent_weights,
             betas,
-            target_gross=target_gross,
+            target_gross=min(target_gross, latent_gross) if linear_ema else target_gross,
             max_single_weight=eff_max_single_w,
             btc_beta_neutralize=cfg.btc_beta_neutralize,
             allow_btc_hedge=btc_eligible,
@@ -680,6 +694,11 @@ def compute_xsec_target_weights(
         },
         "rejected": rejected,
     }
+    if linear_ema:
+        meta["latent_weights"] = latent_weights
+        if not target_weights:  # the averaged books cancelled out: close the basket, do not freeze it
+            meta["reason"] = "linear_ema_cancelled"
+            meta["intentional_flatten"] = True
     if extra_neutral_loadings:
         meta["extra_neutral_loadings"] = extra_neutral_loadings
     if cfg.alt_index_neutralize:
