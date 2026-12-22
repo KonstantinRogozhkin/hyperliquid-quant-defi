@@ -259,3 +259,70 @@ def test_blocked_pt_loop_holds_above_unlevered_spread_and_exits_below() -> None:
     assert scs[0]["portfolio_pnl_usd"] == pytest.approx(-5_000.0)
     assert scs[1]["portfolio_pnl_usd"] == pytest.approx(-10_000.0)
     assert scs[0]["largest_issuer"] == "axis"
+
+
+def test_forced_blocked_loop_exits_only_breached_issuer_and_stress_counts_limusd_loop() -> None:
+    from hl_quant.portfolio.yield_stack_mix import (
+        YieldStackSwitchPolicy,
+        instrument_leverage,
+        loop_depeg_scenarios,
+        resolve_held_mix,
+    )
+
+    axis_lot = {
+        "instrument": LEGACY_LOT["instrument"],
+        "fixed": True,
+        "chain": "Ethereum",
+        "maturity_ms": T0 + 90 * 86_400_000,
+        "entry_apr_pct": 19.8,
+        "mark_apr_pct": 14.99,
+        "pt_yield_pct": 12.62,
+        "borrow_apr_pct": 9.85,
+    }
+    tori_lot = {
+        "instrument": "Pendle PT-strUSD Loop 2x (Monad)",
+        "fixed": True,
+        "chain": "Monad",
+        "maturity_ms": T0 + 40 * 86_400_000,
+        "entry_apr_pct": 16.0,
+        "mark_apr_pct": 15.5,
+        "pt_yield_pct": 11.0,
+        "borrow_apr_pct": 6.5,
+    }
+    # Only axis breaches (borrow spikes); tori is healthy and MUST stay untouched.
+    spike_q = _quotes(fluid_supply_apy=11.0, implied=13.02)
+    mix = resolve_held_mix(
+        target_fractions={"tori": 0.5, "liminal": 0.5},
+        target_apr_pct=13.0,
+        protocol_aprs={"axis": 12.62, "tori": 15.5, "liminal": 10.1},
+        tier0_apr_pct=7.0,
+        protocol_cap=lambda _p: 1.0,
+        alloc_weight=0.40,
+        alloc_usd=100_000.0,
+        held_fractions={"axis": 0.4, "tori": 0.6},
+        policy=YieldStackSwitchPolicy(blocked_loop_min_spread_over_unlevered_pct=1.0),
+        quotes=spike_q,
+        held_lots={"axis": dict(axis_lot), "tori": dict(tori_lot)},
+        now_ms=T0 + H_MS,
+        prev_ms=T0,
+        accrual_hours=1.0,
+    )
+    assert mix.reason == "forced_blocked_loop(axis)"
+    assert mix.switched is True
+    assert "axis" not in mix.fractions
+    assert "tori" in mix.fractions
+    assert mix.lots["tori"]["instrument"] == tori_lot["instrument"]
+    # Exit cost covers ONLY axis (0.4 * $100k * 25 bps = $100), not tori!
+    assert mix.switch_cost_usd == pytest.approx(100.0, abs=0.5)
+
+    # Non-PT LIMUSD Loop 2x is now recognized by instrument_leverage and loop_depeg_scenarios.
+    limusd_name = "Liminal Basis (LIMUSD) Loop 2x (HyperEVM)"
+    assert instrument_leverage(limusd_name) == 2.0
+    scs = loop_depeg_scenarios(
+        {"liminal": 0.5},
+        {"liminal": {"instrument": limusd_name}},
+        100_000.0,
+    )
+    assert [s["scenario"] for s in scs] == ["pt_loop_depeg_neg5", "pt_loop_depeg_neg10"]
+    assert scs[0]["loop_collateral_usd"] == pytest.approx(100_000.0)
+    assert scs[0]["portfolio_pnl_usd"] == pytest.approx(-5_000.0)

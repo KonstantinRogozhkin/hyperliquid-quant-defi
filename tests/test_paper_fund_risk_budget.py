@@ -1315,3 +1315,55 @@ def test_xs_payback_alignment_uses_full_returns_shrunk_mean():
         tier0_apr_pct=7.0,
     )
     assert daily > 0.0
+
+
+def test_xs_to_xs_rotation_symmetric_uncertainty_and_telemetry_match():
+    from hl_quant.autopilot.expected_returns import (
+        compute_rebalance_expected_daily_carry_usd,
+        explain_sleeve_expected_apr_pct,
+    )
+
+    cfg = AutopilotConfig(
+        payback_mean_shrink_days=21.0,
+        payback_xs_lookback_days=45,
+        enable_uncertainty_adjusted_payback=True,
+        payback_uncertainty_z=1.0,
+        payback_min_eff_days=14.0,
+    )
+    # Both sleeves exceed 45% raw mean, but CLV has much lower vol than funding_shock.
+    # Alternating returns give realistic annualized vols: ~38% vs ~11%.
+    shock_r = [0.024, -0.014] * 10
+    clv_r = [0.008, -0.002] * 10
+    sleeves = {
+        "xs_funding_shock_paper": {
+            "returns": [-0.002] * 5,
+            "returns_dt_hours": [24.0] * 5,
+            "full_returns": shock_r,
+            "full_returns_dt_hours": [24.0] * 20,
+            "reserve_apr_pct": 7.0,
+        },
+        "xs_clv_pressure_paper": {
+            "returns": [0.002] * 5,
+            "returns_dt_hours": [24.0] * 5,
+            "full_returns": clv_r,
+            "full_returns_dt_hours": [24.0] * 20,
+            "reserve_apr_pct": 7.0,
+        },
+        RESERVE: {"apr_pct": 7.0},
+    }
+    daily, diag = compute_rebalance_expected_daily_carry_usd(
+        {"xs_funding_shock_paper": 0.10, "xs_clv_pressure_paper": 0.10, RESERVE: 0.80},
+        {"xs_funding_shock_paper": 0.07, "xs_clv_pressure_paper": 0.13, RESERVE: 0.80},
+        sleeves,
+        gross_equity_usd=250_000.0,
+        cfg=cfg,
+        tier0_apr_pct=7.0,
+    )
+    # Telemetry breakdown matches the exact APR used by the payback gate.
+    for k in ("xs_funding_shock_paper", "xs_clv_pressure_paper"):
+        exp = explain_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=7.0)
+        assert exp["source"] == "aligned_xs_shrunk"
+        assert exp["expected_apr_pct"] == pytest.approx(diag["contributions"][k]["net_apr_pct"], abs=1e-3)
+    # Symmetric penalty lets lower-vol CLV beat higher-vol funding_shock when both are capped at 45%.
+    assert diag["contributions"]["xs_clv_pressure_paper"]["adjusted_apr_pct"] > diag["contributions"]["xs_funding_shock_paper"]["adjusted_apr_pct"]
+    assert daily > 0.0
