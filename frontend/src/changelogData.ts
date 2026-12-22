@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 5150, // 4,869 backend + 281 frontend
+  automatedTests: 5209, // 4,925 backend + 284 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–20, 2026", ru: "18–20 дек 2026" },
+    range: { en: "Dec 18–21, 2026", ru: "18–21 дек 2026" },
     label: {
-      en: "AI Arena, Clean Strategy Waves & 30% Target Portfolios",
-      ru: "AI Арена, волны чистых стратегий и портфели к 30% годовых",
+      en: "V5 Live Fund, Proactive Earnings Protection & Zero-Cost AI Council",
+      ru: "Боевой фонд V5, защита от отчётности акций и бесплатный Совет ИИ",
     },
     subtitle: {
-      en: "Portfolio V2 live, Shadow V4/V5, 67 clean models (40-leader pool), 9 isolated V3 test portfolios & /wiki guide",
-      ru: "Портфель V2 в работе, теневые V4/V5, 67 чистых моделей (лимит 40), 9 тестовых портфелей V3 и гид /wiki",
+      en: "Live V5 Graduated fund, 58% cheaper rebalances, US-equity earnings shields, 67 clean models & zero-cost AI Arena",
+      ru: "Боевой портфель V5, снижение затрат на перекладки на 58%, щиты перед отчётами акций, 67 моделей и Совет ИИ без затрат",
     },
     accent: "violet",
   },
@@ -517,16 +517,231 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "9 тестовых портфелей V3, расширение пула до 40 лидеров (+6,51% чистыми), фильтр сделок и честная Арена",
     },
   },
+  {
+    date: "2026-12-21",
+    shortLabel: "21 Dec",
+    prs: 16,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "V5 Graduated live, -58% rebalance cost, 2.4× capital to top strategies, earnings exit shields & -33% lighter dashboard",
+      ru: "Боевой фонд V5, -58% цены перекладок, в 2,4× больше капитала лидерам, щиты на отчётность и -33% веса сводки",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-21",
+    era: "ai-arena-v3",
+    date: "2026-12-21",
+    versionTag: "2026-12-21 · 16 PRs",
+    categories: ["yield", "safety", "ui", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Live fund upgraded to V5 Graduated, 58% lower rebalance costs, earnings shields & zero-cost AI Council",
+      ru: "Боевой фонд переведён на V5 Graduated, затраты на перекладки снижены на 58%, защита от отчётности и бесплатный Совет ИИ",
+    },
+    summary: {
+      en: "Closed the root cause of a -$729 live drawdown (-$776 peak) by barring unproven strategy pools from live and overlay capital—first switching to V4 Graduated and then launching Autopilot · V5 Graduated with 40% in the core yield reserve and 55% concentrated in proven cross-exchange leaders (lifting top-strategy allocation 2.4× from 14.8% to 35.6%). A new 14-day fee-payback guard cut rebalance turnover in half ($74\u202F980 → $37\u202F490) and rebalance cost by 58% ($10.65 → $4.47), instant between-cycle stop-loss enforcement now protects the 12% limit, proactive earnings blackout shields exit all three US-equity strategies 2 days before corporate reports (where -10%+ drops are 4.06× more frequent), AI Council gained zero-cost direct access plus realistic 30-day reserve math, and the main dashboard became 702 KB (33%) lighter.",
+      ru: "Устранена причина дневной просадки -$729 (пик -$776) и остановки живого фонда: непроверенный пул стратегий полностью исключён из основного и дополнительного капитала. Фонд сначала перешёл на V4 Graduated, а затем на боевой портфель V5 Graduated (40% в доходном резерве и 55% в проверенных лидерах, где после исправления порога колебаний доля лучших стратегий выросла в 2,4× — с 14,8% до 35,6%). Новый фильтр 14-дневной окупаемости сократил оборот перекладок вдвое ($74\u202F980 → $37\u202F490) и стоимость на 58% ($10,65 → $4,47), мгновенные стопы заработали между часовыми циклами, защитные окна перед квартальной отчётностью автоматически закрывают сделки во всех трёх стратегиях на акциях США (где риск обвала -10% выше в 4,06×), Совет ИИ получил бесплатное подключение и честный 30-дневный расчёт резерва, а главная сводка похудела на 702 КБ (-33%).",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "Upgraded the live fund out of legacy allocations that held ~44.5% of capital in an ungraduated pool—moving first to V4 Graduated and then launching Autopilot · V5 Graduated (40% Yield Stack core, 5% liquid cash reserve, 55% across proven leaders, 0% in unproven pools). Fixing volatility sizing (floor raised from 2% to 8%) boosted capital in the top three cross-exchange strategies 2.4× (from 14.8% to 35.6%) and added pre-trade order netting plus a 72-hour evaluation window (up to 48 models) inside the Strategy Pool.",
+        ru: "Живой фонд выведен из прежней схемы, державшей ~44,5% капитала в непрошедшем отбор пуле: выполнен переход на V4 Graduated, а затем запущен боевой V5 Graduated (40% в доходном резерве, 5% в ликвидном буфере, 55% в проверенных лидерах и 0% в непроверенных пулах). Поднятие минимальной оценки колебаний (с 2% до 8%) увеличило долю трёх лучших стратегий в 2,4× (с 14,8% до 35,6%), а внутри пула добавлен взаимозачёт встречных сделок и честное 72-часовое окно отбора (до 48 моделей).",
+      },
+      {
+        category: "safety",
+        en: "Activated the Fee-Leak Guard (requiring 14-day fee payback and a 24-hour cooldown on costly non-protective regime shifts while never blocking emergency exits), cutting test-replay turnover by 50% ($74\u202F980 → $37\u202F490) and rebalance cost by 58% ($10.65 → $4.47). Instant between-cycle stop-loss checks now fire immediately for unified strategies, extra overlay positions count strictly toward per-coin caps (and stay at 0% in V5), a market-volatility guard halves active risk into cash reserve during calm-implied-vol regimes (tracked 1-to-1 in a shadow V5 lab), and staking loops enforce a 7.5% borrow ceiling.",
+        ru: "Включён контур «Анти-слив комиссий» (порог окупаемости перекладки до 14 дней и суточная пауза для не-защитных смен режима без задержки экстренных выходов): на контрольном прогоне оборот упал вдвое ($74\u202F980 → $37\u202F490), а расходы — на 58% ($10,65 → $4,47). Мгновенные стопы на 12% теперь срабатывают между часовыми циклами, дополнительные слои учитываются в лимите на монету (в боевом V5 лимит 0%), фильтр рыночной волатильности вдвое снижает риск в спокойные фазы (с отдельной теневой лабораторией V5), а циклы доходности ограничены ставкой заимствования ≤7,5%.",
+      },
+      {
+        category: "safety",
+        en: "Launched an autonomous daily institutional feed from Unusual Whales with a tamper-proof historical archive and deployed proactive earnings blackout shields (-2 to +1 days around reports) across all three live US-equity strategies—automatically flattening open trades before earnings (where historical price swings are 1.84× wider and -10%+ drops occur 4.06× more often across 471 earnings days), blocking costly short trades above 15% borrow fee, and adding options-positioning signals for 10 crypto-linked stocks and 5 major ETFs (including IBIT, FBTC, ETHA, SPY, QQQ).",
+        ru: "Запущен автономный ежедневный сбор данных Unusual Whales с неизменяемым архивом и проактивной защитой от квартальных отчётов (окно от -2 до +1 дня) сразу во всех трёх стратегиях на акциях США: открытые позиции автоматически закрываются до публикации отчёта (где разброс цен выше в 1,84×, а провалы глубже -10% случаются в 4,06× чаще на выборке 471 дня), дорогие шорты со ставкой выше 15% блокируются, а в аналитику добавлены индикаторы крупного опционного позиционирования по 10 акциям и 5 крупным ETF (IBIT, FBTC, ETHA, SPY, QQQ).",
+      },
+      {
+        category: "yield",
+        en: "Fixed three AI Council decision blind spots so advisors now see the true ~17% blended Yield Stack return (instead of 0%), receive accurate market-volatility gaps (-33.3%) and genuine cross-strategy correlations, and evaluate long-horizon reserve additions on a fair 30-day payback rule (keeping the strict 7-day bar for short-term trades). Migrated AI Council to a zero-cost direct provider connection with automatic self-repair and healthy backup failover, and launched three 0%-risk forward trackers in Strategy Pipeline (covering Coinbase, Kraken, Upbit, Bitfinex, Hyperliquid, and an options-flow candidate with +36.85% offline return and 0.96 risk-adjusted score) under a strict 6-class research protocol.",
+        ru: "Устранены три слепые зоны Совета ИИ: советники теперь видят реальную доходность резерва (~17% вместо 0%), актуальный сдвиг волатильности (-33,3%) и неискажённую матрицу связей между стратегиями, а входы в долгосрочный резерв оцениваются по 30-дневной окупаемости (при сохранении жёсткого 7-дневного фильтра для коротких сделок). Подключение ИИ переведено на бесплатный прямой канал с самоисправлением ошибок и резервным переключением, а в конвейере стратегий без риска для капитала (0%) запущены три живых трекера по четырём мировым биржам и опционным потокам (офлайн-результат кандидата +36,85% при устойчивости 0,96) по новому строгому протоколу отбора.",
+      },
+      {
+        category: "ui",
+        en: "Cut main dashboard summary payload size by 702 KB (33% lighter) without changing any visible portfolio charts, added clear API-error badges in AI Arena, fixed false stale warnings on paused strategies, surfaced a live protection and ETF-positioning strip in Strategy Pipeline with continuous archive revision auditing (<0.5% alert rule) and exchange rate-limit backoff, and grew automated verification to 5\u202F209 checks.",
+        ru: "Главная сводка кабинета стала легче на 702 КБ (-33%) без потери графиков, на AI Арене появились понятные индикаторы сбоев внешних провайдеров, отключённая метамодель больше не помечается ложно устаревшей, на экране конвейера заработала лента защитных фильтров и индикаторов ETF с непрерывным аудитом архива (порог тревоги 0,5%) и защитой от ограничений биржи Bitfinex, а число автопроверок выросло до 5\u202F209.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Rebalance cost", ru: "Цена перекладки" }, value: "$10.65 → $4.47 (-58%)", tone: "ok" },
+      { label: { en: "Top-XS budget", ru: "Доля лидеров V5" }, value: "14.8% → 35.6% (2.4×)", tone: "ok" },
+      { label: { en: "Unproven pool cap", ru: "Риск нового пула" }, value: "44.5% → 0%", tone: "info" },
+      { label: { en: "Dashboard weight", ru: "Вес главной сводки" }, value: "-702 KB (-33%)", tone: "violet" },
+      { label: { en: "Automated checks", ru: "Автопроверки" }, value: "5\u202F150 → 5\u202F209", tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Lower trading costs, 2.4× capital in proven leaders & leaner dashboard",
+          ru: "Ниже расходы на сделки, в 2,4× больше капитала в лидерах и быстрее загрузка",
+        },
+        subtitle: {
+          en: "Measured improvements from live V5 Graduated sizing, 14-day fee-payback controls, shadow-pool removal, and overview trimming.",
+          ru: "Подтверждённые изменения после запуска боевого V5 Graduated, 14-дневного фильтра комиссий, вывода лишнего пула и облегчения сводки.",
+        },
+        rows: [
+          {
+            label: { en: "Capital allocated to top proven strategies", ru: "Доля капитала в лучших проверенных стратегиях" },
+            beforeLabel: "14.8%",
+            afterLabel: "35.6%",
+            beforePct: 42,
+            afterPct: 100,
+            deltaLabel: { en: "2.4× active share", ru: "в 2,4× больше" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Cost per portfolio rebalance cycle", ru: "Стоимость одной перекладки портфеля" },
+            beforeLabel: "$10.65",
+            afterLabel: "$4.47",
+            beforePct: 100,
+            afterPct: 42,
+            deltaLabel: { en: "-58% cost", ru: "-58% расходов" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Live & overlay share in unproven pool", ru: "Доля живого фонда в непроверенном пуле" },
+            beforeLabel: "44.5%",
+            afterLabel: "0%",
+            beforePct: 100,
+            afterPct: 4,
+            deltaLabel: { en: "0% unproven risk", ru: "0% лишнего риска" },
+            tone: "info",
+          },
+          {
+            label: { en: "Main dashboard summary payload weight", ru: "Объём данных главной сводки кабинета" },
+            beforeLabel: "100%",
+            afterLabel: "67%",
+            beforePct: 100,
+            afterPct: 67,
+            deltaLabel: { en: "-702 KB (-33%)", ru: "-702 КБ (-33%)" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Automated verification coverage", ru: "Автоматические проверки надёжности" },
+            beforeLabel: "5\u202F150",
+            afterLabel: "5\u202F209",
+            beforePct: 99,
+            afterPct: 100,
+            deltaLabel: { en: "+59 checks", ru: "+59 проверок" },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "How the upgraded V5 fund protects capital and filters every trade",
+          ru: "Как обновлённый боевой фонд V5 защищает капитал и отбирает каждую сделку",
+        },
+        subtitle: {
+          en: "Four continuous layers screen earnings risk, stop fee churn, empower zero-cost AI reviews, and direct capital into proven strategies.",
+          ru: "Четыре рубежа отсекают риск отчётности акций, гасят лишние комиссии, помогают Совету ИИ и направляют капитал в проверенные стратегии.",
+        },
+        steps: [
+          {
+            label: { en: "Earnings & market shield", ru: "Щит от отчётов и просадок" },
+            value: { en: "4.06× tail guard", ru: "Защита от -10%" },
+            detail: { en: "Exits US stocks before earnings (-2d to +1d) & halves risk in calm markets", ru: "Закрывает акции за 2 дня до отчёта и снижает риск при затишье" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Fee-leak & instant stops", ru: "Фильтр комиссий и стопы" },
+            value: { en: "≤14d payback · -58%", ru: "≤14д окупаемость" },
+            detail: { en: "Halves turnover, nets core trades & enforces instant 12% stop-losses", ru: "Режет оборот вдвое, взаимозачитывает сделки и держит 12% стопы" },
+            tone: "info",
+          },
+          {
+            label: { en: "Zero-cost AI & OOS lab", ru: "Совет ИИ и тесты без риска" },
+            value: { en: "17% yield · 30d view", ru: "Резерв 17% · 30д" },
+            detail: { en: "Sees real reserve yield, recovers on errors & tracks 3 ideas at 0% capital", ru: "Видит реальную ставку, обходит сбои и ведёт 3 трекера на 0% капитала" },
+            tone: "violet",
+          },
+          {
+            label: { en: "V5 Graduated live fund", ru: "Боевой фонд V5" },
+            value: { en: "40% core · 55% top XS", ru: "40% ядро · 55% лидеры" },
+            detail: { en: "0% unproven pools, 2.4× capital in winners & 33% lighter overview", ru: "0% в сырых пулах, в 2,4× больше в лидерах и на 33% быстрее сводка" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "16 updates by business focus", ru: "16 обновлений по направлениям" },
+        totalLabel: { en: "16 PRs merged", ru: "16 PR влито" },
+        diffSummary: { en: "115 files updated", ru: "115 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 10,
+            detail: {
+              en: "V5 Graduated launch, 58% lower rebalance cost, instant stops, earnings exit shields, AI math & 0%-risk trackers",
+              ru: "Запуск V5, -58% цены перекладки, мгновенные стопы, защита от отчётов, расчёты ИИ и трекеры на 0% капитала",
+            },
+          },
+          {
+            category: "architecture",
+            count: 3,
+            detail: {
+              en: "33% lighter main dashboard, exchange rate-limit backoff, zero-cost AI connection & research protocol",
+              ru: "На 33% легче сводка, защита от лимитов биржи, бесплатный канал ИИ и строгий протокол исследований",
+            },
+          },
+          {
+            category: "ui",
+            count: 2,
+            detail: {
+              en: "5 major ETF positioning tags, live protection strip & continuous archive revision audit",
+              ru: "Индикаторы 5 крупных ETF, лента защитных фильтров и постоянный аудит чистоты архива данных",
+            },
+          },
+          {
+            category: "safety",
+            count: 1,
+            detail: {
+              en: "Hard safety gates blocking costly non-protective shifts and risky staking borrow loops",
+              ru: "Жёсткие барьеры против дорогих не-защитных переключений и рисковых циклов доходности",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 418, title: "feat(hip3-rv,hip3-mm): extend proactive UW earnings blackout [-2d, +1d] to RV & TradFi MM", date: "2026-12-21" },
+      { number: 417, title: "fix(ai-arena,api,forward-paper): 30d-фильтр Yield Stack в совете ИИ, -702 KB из /overview и backoff для Bitfinex", date: "2026-12-21" },
+      { number: 415, title: "feat(uw-feed,doctor): add ETF GEX (IBIT/FBTC/ETHA/SPY/QQQ) & vintage integrity check", date: "2026-12-21" },
+      { number: 414, title: "fix(ai-arena): вернуть DVOL-VRP в эпизоды, починить матрицу корреляций и добавить 30d payback для Yield Stack", date: "2026-12-21" },
+      { number: 413, title: "feat(uw-feed,ui): continuous vintage revision audit, uw_feed_summary API & Live Desk strip", date: "2026-12-21" },
+      { number: 411, title: "fix(autopilot): живые стопы XS под meta-combiner и оверлей внутри лимита на монету", date: "2026-12-21" },
+      { number: 410, title: "feat(uw-feed): standalone UW daily feed, immutable vintage, HIP-3 guards & GEX forward paper", date: "2026-12-21" },
+      { number: 409, title: "fix(autopilot,ai-arena): исправить 5 прод-ошибок V5 vol_floor, AI Council и stale metamodel", date: "2026-12-21" },
+      { number: 408, title: "feat(ai-arena): заменить устаревший gemini-cli на Antigravity CLI (agy)", date: "2026-12-21" },
+      { number: 406, title: "feat(ai-arena): fix Yield Stack APR, add Gemini CLI OAuth client, and upgrade AI Council", date: "2026-12-21" },
+      { number: 405, title: "feat(autopilot): V5 Graduated + XS core pre-rounding netting + DVOL-VRP shadow lab", date: "2026-12-21" },
+      { number: 404, title: "feat(autopilot): включить 14d payback и regime_shift_guard в боевом V4 Graduated", date: "2026-12-21" },
+      { number: 403, title: "feat(forward-paper): изолированный 48h OOS-трекер C3 в воркере и /strategies/pipeline", date: "2026-12-21" },
+      { number: 402, title: "fix: перевод живого фонда на V4 Graduated, запрет overlay на shadow PAP и фикс прунера (72ч / 48 мод.)", date: "2026-12-21" },
+      { number: 401, title: "feat(risk): защитные гейты для regime_shift и LST-цикла kHYPE/stHYPE", date: "2026-12-21" },
+      { number: 400, title: "feat(skills): протокол поиска альфы и бэклог доработки кандидатов", date: "2026-12-21" },
+    ],
+  },
   {
     id: "daily-2026-12-20",
     era: "ai-arena-v3",
     date: "2026-12-20",
     versionTag: "2026-12-20 · 4 PRs",
     categories: ["yield", "safety", "ui", "architecture"],
-    isFeatured: true,
     title: {
       en: "9 isolated V3 portfolio trials, 40-leader Strategy Pool, stricter trade filter & fair AI Arena",
       ru: "9 тестовых портфелей V3, пул из 40 лидеров, строгий фильтр сделок и честная AI Арена",

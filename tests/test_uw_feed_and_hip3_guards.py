@@ -14,7 +14,10 @@ from hl_quant.alpha.forward_paper.tracker import run_forward_paper_tick
 from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot
 from hl_quant.data.uw_feed import (
+    CRYPTO_AND_MACRO_ETF_TICKERS,
     CRYPTO_PROXY_TICKERS,
+    audit_uw_vintage_revisions,
+    build_uw_feed_view,
     check_earnings_blackout,
     get_borrow_fee_pct,
     load_uw_snapshot,
@@ -307,3 +310,186 @@ def test_uw_gex_beta_tilt_causality_and_forward_paper_isolation(tmp_path: Path) 
     st2 = run_forward_paper_tick(tmp_path, now_utc=now + timedelta(hours=24), fetcher=lambda _p, _dt: snap)
     gex_cand2 = next(c for c in st2["candidates"] if c["candidate_id"] == "UW_gex_beta_tilt_24h")
     assert gex_cand2["rebalance_cycles"] == 2
+
+
+def test_uw_vintage_revision_audit_detects_vendor_changes(tmp_path: Path) -> None:
+    feed_dir = tmp_path / "hl_uw_feed"
+    v_gex_dir = feed_dir / "vintage" / "greek_exposure"
+    v_bor_dir = feed_dir / "vintage" / "borrow"
+    v_gex_dir.mkdir(parents=True)
+    v_bor_dir.mkdir(parents=True)
+
+    base_gex = pd.DataFrame(
+        [
+            {"ticker": "COIN", "date": "2026-12-18", "call_gamma": 100.0, "put_gamma": -20.0},
+            {"ticker": "MSTR", "date": "2026-12-18", "call_gamma": 200.0, "put_gamma": -40.0},
+        ]
+    )
+    base_bor = pd.DataFrame(
+        [
+            {"ticker": "COIN", "date": "2026-12-18", "fee_rate_last": 1.25, "short_shares_available_last": 500000.0},
+            {"ticker": "TSLA", "date": "2026-12-18", "fee_rate_last": 0.40, "short_shares_available_last": 900000.0},
+        ]
+    )
+    base_gex.to_parquet(v_gex_dir / "2026-12-21.parquet", index=False)
+    base_bor.to_parquet(v_bor_dir / "2026-12-21.parquet", index=False)
+
+    # Identical current tables -> 0% revision rate.
+    clean = audit_uw_vintage_revisions(feed_dir, base_gex, base_bor)
+    assert clean["greek_exposure"]["vintage_days"] == 1
+    assert clean["greek_exposure"]["changed_rows"] == 0
+    assert clean["greek_exposure"]["revision_rate_pct"] == 0.0
+    assert clean["borrow"]["changed_rows"] == 0
+
+    # Mutate 1 of 2 greek_exposure rows -> exact 50% revision rate detected.
+    mut_gex = base_gex.copy()
+    mut_gex.loc[mut_gex["ticker"] == "COIN", "call_gamma"] = 125.0
+    rev = audit_uw_vintage_revisions(feed_dir, mut_gex, base_bor)
+    assert rev["greek_exposure"]["matched_rows"] == 2
+    assert rev["greek_exposure"]["changed_rows"] == 1
+    assert rev["greek_exposure"]["revision_rate_pct"] == 50.0
+    assert rev["greek_exposure"]["max_abs_diff"] == 25.0
+    assert rev["borrow"]["changed_rows"] == 0
+
+
+def test_uw_feed_view_and_overview_api(tmp_path: Path) -> None:
+    import json
+    from fastapi.testclient import TestClient
+    from hl_quant.api.app import create_app
+
+    # Missing snapshot -> clean unconfigured fallback.
+    empty_view = build_uw_feed_view(tmp_path)
+    assert empty_view["status"] == "unconfigured"
+    assert empty_view["active_earnings_blackouts"] == []
+
+    now = datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc)
+    uw_dir = tmp_path / "hl_uw_feed"
+    uw_dir.mkdir(parents=True)
+    snap = {
+        "schema": "hl_uw_feed_v1",
+        "status": "ok",
+        "updated_at_utc": "2026-12-21T21:45:34Z",
+        "updated_at_ms": int(now.timestamp() * 1000),
+        "tickers_fetched": 32,
+        "errors_count": 0,
+        "crypto_proxy_gex": {"as_of_date": "2026-12-20", "cp_gex_z": 0.42, "cp_gex_ema3": 0.31, "n_tickers": 10},
+        "vintage_audit": {
+            "greek_exposure": {"vintage_days": 3, "matched_rows": 300, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+            "borrow": {"vintage_days": 3, "matched_rows": 900, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+        },
+        "by_ticker": {
+            "NVDA": {"fee_rate_pct": 0.4, "borrow_date": "2026-12-21", "earnings_dates": ["2026-12-22"]},  # offset=-1 -> active blackout
+            "AAPL": {"fee_rate_pct": 0.5, "borrow_date": "2026-12-21", "earnings_dates": ["2026-12-23"]},  # offset=-2 -> active blackout (NOT upcoming!)
+            "MSFT": {"fee_rate_pct": 0.3, "borrow_date": "2026-12-21", "earnings_dates": ["2026-12-28"]},  # +7d -> upcoming
+            "TSLA": {"fee_rate_pct": 22.5, "borrow_date": "2026-12-21", "earnings_dates": []},
+            "MSTR": {"fee_rate_pct": 35.0, "borrow_date": "2026-12-21", "earnings_dates": []},
+        },
+    }
+    (uw_dir / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
+
+    view = build_uw_feed_view(tmp_path, now_utc=now, max_borrow_fee_pct=15.0)
+    assert view["status"] == "ok"
+    assert [b["ticker"] for b in view["active_earnings_blackouts"]] == ["AAPL", "NVDA"]
+    assert [u["ticker"] for u in view["upcoming_earnings"]] == ["MSFT"]
+    assert [h["ticker"] for h in view["hard_to_borrow_tickers"]] == ["MSTR", "TSLA"]
+
+    app = create_app(data_root=tmp_path)
+    resp = TestClient(app).get("/api/v1/overview?include=summary")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["uw_feed_summary"]["status"] == "ok"
+    assert body["uw_feed_summary"]["crypto_proxy_gex"]["cp_gex_z"] == 0.42
+
+
+def test_uw_feed_fetches_crypto_and_macro_etfs_without_polluting_proxy_gex(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 21, 21, 45, tzinfo=timezone.utc)
+    all_tks = (*CRYPTO_PROXY_TICKERS, *CRYPTO_AND_MACRO_ETF_TICKERS)
+    rng = np.random.default_rng(19)
+    idx = pd.date_range("2026-07-01", periods=160, freq="D", tz="UTC")
+    greek_rows: dict[str, list[dict]] = {}
+    for tk in all_tks:
+        is_etf = tk in CRYPTO_AND_MACRO_ETF_TICKERS
+        rows = []
+        for i, d in enumerate(idx):
+            val = float(1_000_000.0 + 100_000.0 * rng.standard_normal())
+            if i >= 150:
+                val += -3_500_000.0 if is_etf else 3_500_000.0
+            rows.append(
+                {
+                    "date": d.strftime("%Y-%m-%d"),
+                    "call_gamma": val,
+                    "put_gamma": -0.1 * val,
+                    "call_delta": 1.0,
+                    "put_delta": -1.0,
+                    "call_charm": 0.0,
+                    "put_charm": 0.0,
+                    "call_vanna": 0.0,
+                    "put_vanna": 0.0,
+                }
+            )
+        greek_rows[tk] = rows
+
+    requested_greek: list[str] = []
+    requested_earnings: list[str] = []
+
+    def _mock_fetch(path: str, _params: dict | None):
+        if path.endswith("/greek-exposure"):
+            tk = path.split("/")[2]
+            requested_greek.append(tk)
+            return {"data": greek_rows.get(tk, [])}
+        if path.startswith("/earnings/"):
+            requested_earnings.append(path.split("/")[2])
+            return {"data": []}
+        return {"data": []}
+
+    snap = run_uw_feed_sync(tmp_path, now_utc=now, max_tickers=12, endpoint_fetcher=_mock_fetch, environ={"UW_API_KEY": "secret-etf-test-token"})
+    assert set(requested_greek) == set(all_tks)
+    assert len(requested_greek) == 15
+    # ETFs must NOT be polled on /earnings/
+    for etf in CRYPTO_AND_MACRO_ETF_TICKERS:
+        assert etf not in requested_earnings
+    assert snap["crypto_proxy_gex"]["cp_gex_z"] > 0.0
+    assert snap["etf_gex"]["crypto_etf_gex_z"] < 0.0
+    assert snap["etf_gex"]["macro_etf_gex_z"] < 0.0
+    assert set(snap["etf_gex"]["by_etf"].keys()) == set(CRYPTO_AND_MACRO_ETF_TICKERS)
+
+
+def test_doctor_uw_vintage_integrity_check_and_anomaly(tmp_path: Path) -> None:
+    import json
+    from hl_quant.diagnostics.reconciliation import build_doctor_diagnostics_payload
+
+    # 1. No hl_uw_feed/snapshot.json -> check omitted (keeps 10 legacy baseline checks intact).
+    doc_empty = build_doctor_diagnostics_payload(tmp_path)
+    assert doc_empty["summary"]["total_checks"] == 10
+    assert all(c["check_id"] != "uw_vintage_integrity" for c in doc_empty["checks"])
+
+    # 2. Clean snapshot with 0.0% revision rate -> OK check, no anomaly.
+    uw_dir = tmp_path / "hl_uw_feed"
+    uw_dir.mkdir(parents=True)
+    snap_ok = {
+        "schema": "hl_uw_feed_v1",
+        "status": "ok",
+        "updated_at_utc": "2026-12-21T21:45:34Z",
+        "vintage_audit": {
+            "greek_exposure": {"vintage_days": 5, "matched_rows": 500, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+            "borrow": {"vintage_days": 5, "matched_rows": 1500, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+        },
+        "by_ticker": {},
+    }
+    (uw_dir / "snapshot.json").write_text(json.dumps(snap_ok), encoding="utf-8")
+    doc_ok = build_doctor_diagnostics_payload(tmp_path)
+    chk_ok = next(c for c in doc_ok["checks"] if c["check_id"] == "uw_vintage_integrity")
+    assert chk_ok["status"] == "OK"
+    assert not any(a.get("id") == "uw_vintage_integrity" for a in doc_ok["active_anomalies"])
+
+    # 3. Vendor revision > 0.5% -> WARN check AND warning anomaly surfaced.
+    snap_warn = dict(snap_ok)
+    snap_warn["vintage_audit"] = {
+        "greek_exposure": {"vintage_days": 5, "matched_rows": 500, "changed_rows": 12, "revision_rate_pct": 2.4, "max_abs_diff": 12345.0},
+        "borrow": {"vintage_days": 5, "matched_rows": 1500, "changed_rows": 0, "revision_rate_pct": 0.0, "max_abs_diff": 0.0},
+    }
+    (uw_dir / "snapshot.json").write_text(json.dumps(snap_warn), encoding="utf-8")
+    doc_warn = build_doctor_diagnostics_payload(tmp_path)
+    chk_warn = next(c for c in doc_warn["checks"] if c["check_id"] == "uw_vintage_integrity")
+    assert chk_warn["status"] == "WARN"
+    assert any(a.get("id") == "uw_vintage_integrity" for a in doc_warn["active_anomalies"])

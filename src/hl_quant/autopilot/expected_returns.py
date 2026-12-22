@@ -233,6 +233,29 @@ def explain_sleeve_expected_apr_pct(
                 out["capped_by_quote"] = bool(parts["blended_apr_pct"] > max(quote - drag, quote))
         _add_track_calibration(out, s_info)
         return out
+    if k_name in _XSEC_ALPHA_SLEEVES and float(cfg.payback_mean_shrink_days) > 0.0:
+        from hl_quant.portfolio.xs_payback import xs_aligned_shrunk_apr
+
+        raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
+        res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
+        aligned = xs_aligned_shrunk_apr(
+            k_name,
+            s_info,
+            res_apr=res_apr,
+            shrink_days=float(cfg.payback_mean_shrink_days),
+            xs_lookback_days=int(cfg.payback_xs_lookback_days),
+            vol_floor_pct=_PORTABLE_ALPHA_VOL_FLOOR_PCT.get(k_name, 5.0),
+            winsor_k=_XS_ROBUST_WINSOR_K,
+            apr_floor_pct=_XS_ROBUST_APR_FLOOR_PCT,
+            apr_cap_pct=_XS_ROBUST_APR_CAP_PCT,
+            bucket_daily=_bucket_returns_by_day,
+            fallback_series=_select_payback_return_series,
+        )
+        if aligned is not None:
+            aligned_meta = {mk: mv for mk, mv in aligned[1].items() if mk != "uncapped_shrunk_apr_pct"}
+            out.update(source="aligned_xs_shrunk", reserve_apr_pct=round(res_apr, 3), **aligned_meta)
+            _add_track_calibration(out, s_info)
+            return out
     if k_name in _XSEC_ALPHA_SLEEVES and bool(cfg.enable_robust_xs_expected_apr):
         raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
         res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
@@ -592,25 +615,45 @@ def compute_rebalance_expected_daily_carry_usd(
     ``cfg.enable_uncertainty_adjusted_payback`` is enabled, only non-reserve sleeves being
     INCREASED (``dw_k > 0``) are evaluated at their conservative lower-confidence-bound APR;
     decreasing/risk-reducing flows and Tier-0/reserve parking are never penalized.
-
-    With ``cfg.payback_mean_shrink_days`` an XS sleeve's point APR is its winsorized mean excess shrunk by
-    ``days / (days + N)``, the allocator's own view. The z-score lower bound of
-    ``robust_xs_expected_apr_pct`` pins a few weeks of any volatile track to the reserve rate, so the
-    gate would reject every rotation the allocator asks for once its cost is priced honestly.
+    With ``cfg.payback_mean_shrink_days`` an XS sleeve's point APR is its winsorized mean excess
+    shrunk by ``days / (days + N)``, matching the allocator's view. When
+    ``cfg.payback_xs_lookback_days > 0``, the daily track is sliced from ``full_returns`` (falling
+    back to ``_select_payback_return_series``) so weights and payback evaluate the same history.
     """
     shrink_days = float(cfg.payback_mean_shrink_days)
+    xs_lookback = int(cfg.payback_xs_lookback_days)
+    from hl_quant.portfolio.xs_payback import (
+        xs_aligned_shrunk_apr,
+        xs_aligned_uncertainty_sleeve_view,
+        xs_internal_flow_shares,
+    )
 
-    def _point_apr(k_name: str) -> float:
+    xs_internal_shares = (
+        xs_internal_flow_shares(actual_weights, planned_weights, _XSEC_ALPHA_SLEEVES) if shrink_days > 0.0 else {}
+    )
+
+    def _point_apr_pair(k_name: str) -> tuple[float, float]:
         if shrink_days > 0.0 and k_name in _XSEC_ALPHA_SLEEVES:
             s_info = sleeves.get(k_name) or {}
             raw_res_apr = as_float(s_info.get("reserve_apr_pct"), 0.0)
             res_apr = raw_res_apr if raw_res_apr > 0.0 else tier0_apr_pct
-            robust = robust_xs_expected_apr_pct(k_name, *_select_payback_return_series(s_info), res_apr=res_apr, cfg=cfg)
-            if robust is not None:
-                days = robust[1]["days"]
-                mean_apr = max(_XS_ROBUST_APR_FLOOR_PCT, min(_XS_ROBUST_APR_CAP_PCT, robust[1]["mean_apr_pct"]))
-                return round(res_apr + days / (days + shrink_days) * (mean_apr - res_apr), 3)
-        return estimate_sleeve_expected_apr_pct(k_name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
+            aligned = xs_aligned_shrunk_apr(
+                k_name,
+                s_info,
+                res_apr=res_apr,
+                shrink_days=shrink_days,
+                xs_lookback_days=xs_lookback,
+                vol_floor_pct=_PORTABLE_ALPHA_VOL_FLOOR_PCT.get(k_name, 5.0),
+                winsor_k=_XS_ROBUST_WINSOR_K,
+                apr_floor_pct=_XS_ROBUST_APR_FLOOR_PCT,
+                apr_cap_pct=_XS_ROBUST_APR_CAP_PCT,
+                bucket_daily=_bucket_returns_by_day,
+                fallback_series=_select_payback_return_series,
+            )
+            if aligned is not None:
+                return aligned[0], as_float(aligned[1].get("uncapped_shrunk_apr_pct"), aligned[0])
+        est = estimate_sleeve_expected_apr_pct(k_name, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct)
+        return est, est
 
     if gross_equity_usd <= 0.0:
         return 0.0, {
@@ -631,13 +674,40 @@ def compute_rebalance_expected_daily_carry_usd(
         dw = as_float(planned_weights.get(k), 0.0) - as_float(actual_weights.get(k), 0.0)
         if abs(dw) <= 1e-12:
             continue
-        point_apr = _point_apr(k)
+        capped_pt, uncapped_pt = _point_apr_pair(k)
+        int_share = xs_internal_shares.get(k, 0.0)
+        point_apr = (1.0 - int_share) * capped_pt + int_share * uncapped_pt
         point_delta_daily += gross_equity_usd * dw * (point_apr / 100.0) / 365.0
-        if cfg.enable_uncertainty_adjusted_payback and dw > 1e-9 and k not in _PAYBACK_EXEMPT_RESERVE_SLEEVES:
-            eff_apr, diag = compute_uncertainty_adjusted_apr_pct(
-                k, point_apr, sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct
+        is_aligned_xs_leg = shrink_days > 0.0 and k in _XSEC_ALPHA_SLEEVES
+        if (
+            cfg.enable_uncertainty_adjusted_payback
+            and k not in _PAYBACK_EXEMPT_RESERVE_SLEEVES
+            and (dw > 1e-9 or (is_aligned_xs_leg and dw < -1e-9))
+        ):
+            eff_sleeves = (
+                {
+                    **sleeves,
+                    k: xs_aligned_uncertainty_sleeve_view(
+                        sleeves.get(k) or {},
+                        xs_lookback_days=xs_lookback,
+                        fallback_series=_select_payback_return_series,
+                    ),
+                }
+                if is_aligned_xs_leg
+                else sleeves
             )
-            adjustments[k] = diag
+            eff_capped, diag = compute_uncertainty_adjusted_apr_pct(
+                k, capped_pt, eff_sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct
+            )
+            if int_share > 1e-12 and abs(uncapped_pt - capped_pt) > 1e-9:
+                eff_uncapped, _ = compute_uncertainty_adjusted_apr_pct(
+                    k, uncapped_pt, eff_sleeves, cfg=cfg, tier0_apr_pct=tier0_apr_pct
+                )
+                eff_apr = (1.0 - int_share) * eff_capped + int_share * eff_uncapped
+            else:
+                eff_apr = eff_capped
+            if dw > 1e-9:
+                adjustments[k] = diag
         else:
             eff_apr = point_apr
         contribution = gross_equity_usd * dw * eff_apr / 36_500.0

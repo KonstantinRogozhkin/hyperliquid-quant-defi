@@ -205,10 +205,12 @@ def evaluate_system_invariants(
     rebal_cost_from_log = sum(abs(_f(r.get("cost_usd"))) for r in rebal_24h)
     overlay_cost_24h = 0.0
     ticks_rebal_cost_24h = 0.0
+    window_pnl_24h_usd: float | None = None
     ap_ticks_path = portfolio_store(data_root).ticks
     if ap_ticks_path.is_file():
         try:
             from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
+            from hl_quant.domain.share_history import fund_ledger
 
             ap_tdf = _read_parquet_cached(ap_ticks_path)
             if ap_tdf is not None and not ap_tdf.empty:
@@ -228,6 +230,10 @@ def evaluate_system_invariants(
                                 non_reb_mask = ~df_w["rebalanced"].fillna(False).astype(bool)
                                 non_rebal_cost = float(df_w.loc[non_reb_mask, "rebalance_cost_usd"].fillna(0.0).abs().sum())
                         overlay_cost_24h = max(explicit_ov, non_rebal_cost)
+                ledger = fund_ledger(ap_tdf, ap_state)
+                bounds = ledger.bounds(eff_inv02_cutoff_ms) if ledger else None
+                if bounds is not None:
+                    window_pnl_24h_usd = round(bounds[1] - bounds[0], 2)
         except Exception:
             pass
     rebal_cost_24h = round(max(rebal_cost_from_log + overlay_cost_24h, ticks_rebal_cost_24h), 2)
@@ -255,6 +261,7 @@ def evaluate_system_invariants(
         ts_sorted = sorted(int(_f(r.get("ts_ms"))) for r in rebal_24h if int(_f(r.get("ts_ms"))) > 0)
         if len(ts_sorted) >= 2:
             span_min = round((ts_sorted[-1] - ts_sorted[0]) / 60_000.0, 0)
+    pnl_24h_label = f"${window_pnl_24h_usd:.2f}" if window_pnl_24h_usd is not None else "n/a"
     invariants.append(
         _make_invariant(
             "INV-02",
@@ -265,7 +272,7 @@ def evaluate_system_invariants(
             formula="rebalance_turnover_24h < 0.5 * NAV and no reversal within 6h",
             message=(
                 f"{len(rebal_24h)} rebalances in {span_min:.0f}m (${turnover_24h_usd / 1000.0:.1f}k turnover); "
-                f"rebalance cost (${rebal_cost_24h:.2f}) vs gross sleeve PnL (${sum_sleeve_pnl:.2f}); "
+                f"rebalance cost (${rebal_cost_24h:.2f}) vs 24h net PnL ({pnl_24h_label}); "
                 f"{len(ping_pong_events)} ping-pong reversal(s) <6h"
                 if (inv02_fail or inv02_warn)
                 else f"Autopilot 24h rebalance turnover ${turnover_24h_usd:,.2f} < ${inv02_thresh:,.2f} with zero <6h reversals"
@@ -277,6 +284,7 @@ def evaluate_system_invariants(
                 "turnover_24h_usd": turnover_24h_usd,
                 "rebalance_cost_24h_usd": rebal_cost_24h,
                 "overlay_rebal_cost_24h_usd": round(overlay_cost_24h, 2),
+                "window_pnl_24h_usd": window_pnl_24h_usd,
                 "ping_pong_reversals_count": len(ping_pong_events),
             },
         )

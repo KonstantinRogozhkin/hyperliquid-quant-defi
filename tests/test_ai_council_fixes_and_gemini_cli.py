@@ -436,7 +436,226 @@ def test_portfolio_compare_marks_disabled_metamodel_paused(tmp_path: Path) -> No
     assert mm["status"] == "paused"
 
 
+def test_anonymize_preserves_dvol_vrp_and_corr_matrix_avoids_shrinkage_collapse() -> None:
+    import numpy as np
+
+    pkt = _sample_packet()
+    assert pkt.cross_structure.btc_dvol_vrp_pct is not None
+    anon, _ = packet.anonymize_packet(pkt)
+    assert anon.cross_structure.btc_dvol_vrp_pct == pytest.approx(pkt.cross_structure.btc_dvol_vrp_pct)
+    packet.assert_anonymized_clean(anon)
+
+    # Low-vol sleeve (0.5% ann) vs high-vol sleeve (30% ann) with real negative correlation
+    rng = np.arange(16, dtype=float)
+    base = np.sin(rng * 0.9)
+    tracks = {
+        "low_vol": base * 0.00025,
+        "high_vol": -base * 0.015,
+        "constant": np.zeros(16, dtype=float),
+    }
+    corr, n_eff = packet._corr_matrix(tracks, 30)
+    assert corr["low_vol"]["high_vol"] < -0.4
+    assert corr["low_vol"]["high_vol"] == pytest.approx(corr["high_vol"]["low_vol"])
+    assert corr["low_vol"]["constant"] == 0.0
+    assert corr["constant"]["constant"] == 1.0
+    assert 1.0 <= n_eff <= 3.0
+
+
+def test_simulate_allocation_reports_30d_yield_stack_payback() -> None:
+    pkt = _sample_packet()
+    toolset = QuantToolset(pkt)
+    cur = hold_weights(pkt)
+    cand = dict(cur)
+    cand["hyperevm_yield_stack"] = cur["hyperevm_yield_stack"] + 0.10
+    cand["tier0_lending_reserve"] = cur["tier0_lending_reserve"] - 0.10
+    sim = toolset.simulate_allocation(cand)
+    assert "gross_gain_bps_30d" in sim
+    assert "expected_net_gain_bps_30d" in sim
+    assert "double_cost_net_gain_bps_30d" in sim
+    assert sim["gross_gain_bps_30d"] > sim["gross_gain_bps_7d"]
+    assert sim["expected_net_gain_bps_30d"] > 0.0
+    assert sim["payback_days"] is not None and sim["payback_days"] < 14.0
+
+
+def test_three_stage_council_asymmetry_gate_allows_core_yield_stack_and_blocks_tactical_or_piggyback() -> None:
+    class _StaticLLM:
+        def __init__(self, weights: dict[str, float]) -> None:
+            self.provider = "mock"
+            self.model = "mock-1"
+            self._weights = weights
+
+        def generate_with_tools(
+            self,
+            *,
+            system_prompt: str,
+            user_prompt: str,
+            toolset: QuantToolset,
+            max_rounds: int = 4,
+        ) -> LLMCallResult:
+            dec = {
+                "action": "REBALANCE",
+                "target_weights": self._weights,
+                "expected_net_gain_bps_7d": 10.0,
+                "estimated_rebalance_cost_bps": 1.0,
+                "confidence": 0.8,
+                "rationale_summary": "test allocation",
+                "risk_flags": [],
+            }
+            return LLMCallResult(
+                provider=self.provider,
+                model=self.model,
+                content=json.dumps(dec),
+                parsed_json=dec,
+            )
+
+    def _make_pkt(*, ys_apr: float, ys_cost_bps: float = 15.0) -> packet.FundStatePacket:
+        sleeves = {
+            "hyperevm_yield_stack": {"active": True},
+            "tier0_lending_reserve": {"active": True, "apr_pct": 5.0},
+            "cex_dex_paper": {"active": True, "expected_net_apr_pct": 8.0, "deployed_frac": 0.9},
+            "micro_alpha_paper": {"active": True, "expected_net_apr_pct": 6.0, "deployed_frac": 0.9},
+        }
+        state = {
+            "net_equity_usd": 250_000.0,
+            "yield_stack_apr_pct": ys_apr,
+            "actual_weights": {
+                "hyperevm_yield_stack": 0.25,
+                "tier0_lending_reserve": 0.55,
+                "cex_dex_paper": 0.10,
+                "micro_alpha_paper": 0.10,
+            },
+        }
+        pkt = packet.build_fund_state_packet(
+            sleeves=sleeves,
+            state=state,
+            cfg=AutopilotConfig(max_yield_stack_weight=0.55),
+            ts_ms=1_800_000_000_000,
+            btc_dvol=30.0,
+            daily_closes={"BTC": _synthetic_btc_closes()},
+        )
+        new_sleeves = [
+            s.model_copy(update={"rebalance_cost_bps_oneway": ys_cost_bps})
+            if s.sleeve_id == "hyperevm_yield_stack"
+            else (
+                s.model_copy(update={"rebalance_cost_bps_oneway": 10.0})
+                if s.sleeve_id == "cex_dex_paper"
+                else s
+            )
+            for s in pkt.sleeves
+        ]
+        new_constraints = pkt.constraints.model_copy(update={"max_step_change": 0.25})
+        return pkt.model_copy(update={"sleeves": new_sleeves, "constraints": new_constraints})
+
+    # 1) Core hyperevm_yield_stack entry: +10% shift from tier0 (5% APR) into YS (20% APR) at 15 bps one-way cost
+    #    gross_7d ~ 2.88 bps < 2.5 * 1.5 = 3.75 bps, but net_30d ~ 10.83 bps >= 3.75 bps and payback ~ 3.65d <= 14d -> ALLOW
+    pkt_ok = _make_pkt(ys_apr=20.0, ys_cost_bps=15.0)
+    w_ok = {
+        "hyperevm_yield_stack": 0.35,
+        "tier0_lending_reserve": 0.45,
+        "cex_dex_paper": 0.10,
+        "micro_alpha_paper": 0.10,
+    }
+    sim_ok = QuantToolset(pkt_ok).simulate_allocation(w_ok)
+    assert sim_ok["gross_gain_bps_7d"] < 2.5 * sim_ok["rebalance_cost_bps"]
+    assert sim_ok["expected_net_gain_bps_30d"] >= 2.5 * sim_ok["rebalance_cost_bps"]
+    assert sim_ok["payback_days"] is not None and sim_ok["payback_days"] <= 14.0
+    llm_ok = _StaticLLM(w_ok)
+    res_ok = council.run_three_stage_council(pkt_ok, llm_ok, llm_ok, llm_ok)
+    assert res_ok.final_decision.action == "REBALANCE"
+    assert res_ok.fallback_reason is None
+
+    # 2) Pure tactical rotation failing 7d 2.5x rule -> STILL BLOCKED
+    w_tac = {
+        "hyperevm_yield_stack": 0.25,
+        "tier0_lending_reserve": 0.45,
+        "cex_dex_paper": 0.20,
+        "micro_alpha_paper": 0.10,
+    }
+    llm_tac = _StaticLLM(w_tac)
+    res_tac = council.run_three_stage_council(pkt_ok, llm_tac, llm_tac, llm_tac)
+    assert res_tac.final_decision.action == "HOLD"
+    assert res_tac.fallback_reason == "asymmetry_rule_hold"
+
+    # 3) Piggyback rotation: tiny +1% YS bump alongside a large 9% tactical shift (delta_ys < 0.5 * turnover) -> BLOCKED
+    w_piggy = {
+        "hyperevm_yield_stack": 0.26,
+        "tier0_lending_reserve": 0.45,
+        "cex_dex_paper": 0.19,
+        "micro_alpha_paper": 0.10,
+    }
+    llm_piggy = _StaticLLM(w_piggy)
+    res_piggy = council.run_three_stage_council(pkt_ok, llm_piggy, llm_piggy, llm_piggy)
+    assert res_piggy.final_decision.action == "HOLD"
+    assert res_piggy.fallback_reason == "asymmetry_rule_hold"
+
+    # 4) Core YS entry with payback_days > 14 -> BLOCKED
+    pkt_slow = _make_pkt(ys_apr=10.0, ys_cost_bps=25.0)
+    llm_slow = _StaticLLM(w_ok)
+    res_slow = council.run_three_stage_council(pkt_slow, llm_slow, llm_slow, llm_slow)
+    assert res_slow.final_decision.action == "HOLD"
+    assert res_slow.fallback_reason == "asymmetry_rule_hold"
+
+
 def test_ai_arena_specs_still_load_cleanly() -> None:
     specs = load_portfolio_specs(REPO_CONFIG)
     ai_specs = [s for s in specs if isinstance(s.policy, AiDecisionPolicy)]
     assert len(ai_specs) >= 8
+
+
+def test_packet_expected_apr_matches_executor_payback_and_champion_parity() -> None:
+    from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
+    from hl_quant.autopilot.ai_council.providers import _estimate_cost_usd
+
+    daily_rets = [0.005] * 10 + [0.025, 0.03]  # raw annualized ~200%+
+    sleeves = {
+        "tier0_lending_reserve": {"active": True, "apr_pct": 7.14},
+        "xs_funding_vr_paper": {
+            "active": True,
+            "returns": daily_rets,
+            "returns_dt_hours": [24.0] * len(daily_rets),
+            "full_returns": daily_rets,
+            "full_returns_dt_hours": [24.0] * len(daily_rets),
+            "deployed_frac": 0.45,
+        },
+    }
+    cfg = AutopilotConfig(enable_robust_xs_expected_apr=True, xs_expected_apr_z=1.0)
+    pkt = packet.build_fund_state_packet(
+        sleeves=sleeves,
+        state={"net_equity_usd": 250_000.0, "actual_weights": {"tier0_lending_reserve": 1.0}},
+        cfg=cfg,
+        ts_ms=1_800_000_000_000,
+    )
+    by_id = {s.sleeve_id: s for s in pkt.sleeves}
+    expected_exec = estimate_sleeve_expected_apr_pct(
+        "xs_funding_vr_paper", sleeves, cfg=cfg, tier0_apr_pct=7.14
+    )
+    assert by_id["xs_funding_vr_paper"].expected_apr_pct == pytest.approx(expected_exec)
+    assert by_id["xs_funding_vr_paper"].expected_apr_pct < 200.0
+
+    # Arm L (champion) shares the same unified rebalance rules as other Arena arms (PR #425).
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
+    champ = specs["arena_ai_champion"]
+    claude = specs["arena_llm_claude"]
+    assert isinstance(champ.policy, AiDecisionPolicy)
+    assert isinstance(claude.policy, AiDecisionPolicy)
+    base_cfg = AutopilotConfig(
+        max_rebalance_payback_days=14.0,
+        min_rebalance_gain_to_cost_ratio=2.0,
+        target_weight_ewma_alpha=0.5,
+    )
+    champ_cfg = champ.policy.configure(base_cfg)
+    claude_cfg = claude.policy.configure(base_cfg)
+    assert champ_cfg.max_rebalance_payback_days == pytest.approx(claude_cfg.max_rebalance_payback_days)
+    assert champ_cfg.min_rebalance_gain_to_cost_ratio == pytest.approx(claude_cfg.min_rebalance_gain_to_cost_ratio)
+    assert champ_cfg.target_weight_ewma_alpha == pytest.approx(claude_cfg.target_weight_ewma_alpha)
+
+    # Official API pricing: Opus 5.5 ($4/$20), GPT-6.3 Astra ($8/$40), legacy Opus 4 ($15/$75).
+    assert _estimate_cost_usd("claude", 1_000_000, 1_000_000, model="claude-opus-5-5") == pytest.approx(24.0)
+    assert _estimate_cost_usd(
+        "claude", 1_000_000, 0, model="claude-opus-5-5", cached_input_tokens=1_000_000
+    ) == pytest.approx(0.20)
+    assert _estimate_cost_usd("gpt", 1_000_000, 1_000_000, model="gpt-6.3-astra") == pytest.approx(48.0)
+    assert _estimate_cost_usd(
+        "gpt", 1_000_000, 0, model="gpt-6.3-astra", cached_input_tokens=1_000_000
+    ) == pytest.approx(0.40)
+    assert _estimate_cost_usd("claude", 1_000_000, 1_000_000, model="claude-opus-4-20250514") == pytest.approx(90.0)

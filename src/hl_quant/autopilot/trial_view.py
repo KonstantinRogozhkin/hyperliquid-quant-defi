@@ -14,9 +14,9 @@ from hl_quant.common.num import opt_finite_float
 # then the allocation rule (D), the coin limit (E) and the doubled risk budget (F) against B,
 # and the market-neutral profile (N) against F, the profile it replaced in production.
 COMPARISONS = (("B", "A"), ("C", "A"), ("D", "B"), ("E", "B"), ("F", "B"), ("N", "F"))
-# The trial profile closest to the live paper fund. Since 2026-12-17 the fund runs portfolio V1
-# (config/portfolios/autopilot.yaml): N's limits with fixed weights, which the trial does not replay.
-LIVE_PROFILE = "N"
+# Live paper fund runs V5 Graduated (config/portfolios/autopilot.yaml), which is not part of the
+# A-N forward-trial profiles, so none of the trial profiles is marked live.
+LIVE_PROFILE: str | None = None
 # The trial reaches its pre-registered review after this many aligned UTC days.
 REVIEW_DAYS = 30
 

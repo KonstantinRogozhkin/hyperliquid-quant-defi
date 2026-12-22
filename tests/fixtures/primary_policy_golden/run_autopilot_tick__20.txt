@@ -127,8 +127,8 @@
      55.0,
      0.0,
      15.0,
-     -115.2816,
-     -16.4688,
+     -323.5419,
+     -46.2203,
      null,
      false,
      94.0,
@@ -139,7 +139,7 @@
      28.1173,
      249903.75,
      "dev",
-     "0af66027d3ca",
+     "bf23a1c444da",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.15, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.36, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.3599991123310545, \"uninvested_cash\": 0.15000088766894548, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}"
     ]
@@ -172,7 +172,7 @@
     },
     "bootstrap_cost_usd": 68.75,
     "build_sha": "dev",
-    "config_hash": "0af66027d3ca",
+    "config_hash": "bf23a1c444da",
     "cta_marks_ts_ms": 1796658800000,
     "cta_state": {
      "assets": {},
@@ -384,7 +384,7 @@
       "warn_sleeves": []
      },
      "dd_brake_actions": {},
-     "delta_expected_daily_net_carry_usd": -16.4688,
+     "delta_expected_daily_net_carry_usd": -46.2203,
      "directional_sleeve_pct": 0.0,
      "dust_unwound_sleeves": [],
      "dynamic_idle_floor_release": {
@@ -399,7 +399,7 @@
       "readiness_zero_cap"
      ],
      "est_rebalance_cost_before_netting_usd": 90.6003,
-     "est_rebalance_cost_usd": 87.405,
+     "est_rebalance_cost_usd": 84.2098,
      "evidence_allocation": {
       "active_budget": 0.55,
       "active_scale": 1.0,
@@ -425,7 +425,7 @@
        "tier0_lending_reserve": 0.6
       }
      },
-     "expected_7d_yield_uplift_usd": -115.2816,
+     "expected_7d_yield_uplift_usd": -323.5419,
      "expected_apr_breakdown": {
       "hlp_savings_reserve": {
        "churn_fee_drag_apr_pct": 0.0,
@@ -435,11 +435,18 @@
        "source": "quote"
       },
       "promoted_alpha_pool_paper": {
-       "expected_apr_pct": 55.0,
-       "expected_minus_track_pp": -788.331,
-       "source": "model",
+       "clipped_days": 0.0,
+       "days": 8.0,
+       "expected_apr_pct": 45.0,
+       "expected_minus_track_pp": -798.331,
+       "lookback_days": 45,
+       "mean_apr_pct": 737.0,
+       "reserve_apr_pct": 5.0,
+       "shrink_days": 21.0,
+       "source": "aligned_xs_shrunk",
        "track_apr_pct": 843.331,
-       "track_days": 7.5
+       "track_days": 7.5,
+       "w_obs": 0.2759
       },
       "spot_perp_paper": {
        "blended_apr_pct": 53.571,
@@ -521,7 +528,7 @@
      "netting_fee_savings_usd": 0.0,
      "perf_fee_hurdle_tier0": false,
      "perf_fee_pct": 10.0,
-     "point_delta_expected_daily_net_carry_usd": -16.4688,
+     "point_delta_expected_daily_net_carry_usd": -46.2203,
      "policy_floor_cold_start_payback_override": false,
      "portable_alpha": {
       "active": false,
@@ -629,9 +636,9 @@
      },
      "rebalance_contributions": {
       "promoted_alpha_pool_paper": {
-       "adjusted_apr_pct": 16.034,
-       "daily_delta_usd": -16.468798,
-       "net_apr_pct": 16.034,
+       "adjusted_apr_pct": 45.0,
+       "daily_delta_usd": -46.220277,
+       "net_apr_pct": 45.0,
        "weight_delta_pct": -15.0
       },
       "spot_perp_paper": {
@@ -1087,7 +1094,7 @@
      5.0,
      false,
      "dev",
-     "0af66027d3ca",
+     "bf23a1c444da",
      0.3138,
      0.0,
      0.0,
@@ -2695,7 +2702,7 @@
    },
    "bootstrap_cost_usd": 68.75,
    "build_sha": "dev",
-   "config_hash": "0af66027d3ca",
+   "config_hash": "bf23a1c444da",
    "cta_marks_ts_ms": 1796658800000,
    "cta_state": {
     "assets": {},
@@ -2907,7 +2914,7 @@
      "warn_sleeves": []
     },
     "dd_brake_actions": {},
-    "delta_expected_daily_net_carry_usd": -16.4688,
+    "delta_expected_daily_net_carry_usd": -46.2203,
     "directional_sleeve_pct": 0.0,
     "dust_unwound_sleeves": [],
     "dynamic_idle_floor_release": {
@@ -2922,7 +2929,7 @@
      "readiness_zero_cap"
     ],
     "est_rebalance_cost_before_netting_usd": 90.6003,
-    "est_rebalance_cost_usd": 87.405,
+    "est_rebalance_cost_usd": 84.2098,
     "evidence_allocation": {
      "active_budget": 0.55,
      "active_scale": 1.0,
@@ -2948,7 +2955,7 @@
       "tier0_lending_reserve": 0.6
      }
     },
-    "expected_7d_yield_uplift_usd": -115.2816,
+    "expected_7d_yield_uplift_usd": -323.5419,
     "expected_apr_breakdown": {
      "hlp_savings_reserve": {
       "churn_fee_drag_apr_pct": 0.0,
@@ -2958,11 +2965,18 @@
       "source": "quote"
      },
      "promoted_alpha_pool_paper": {
-      "expected_apr_pct": 55.0,
-      "expected_minus_track_pp": -788.331,
-      "source": "model",
+      "clipped_days": 0.0,
+      "days": 8.0,
+      "expected_apr_pct": 45.0,
+      "expected_minus_track_pp": -798.331,
+      "lookback_days": 45,
+      "mean_apr_pct": 737.0,
+      "reserve_apr_pct": 5.0,
+      "shrink_days": 21.0,
+      "source": "aligned_xs_shrunk",
       "track_apr_pct": 843.331,
-      "track_days": 7.5
+      "track_days": 7.5,
+      "w_obs": 0.2759
      },
      "spot_perp_paper": {
       "blended_apr_pct": 53.571,
@@ -3044,7 +3058,7 @@
     "netting_fee_savings_usd": 0.0,
     "perf_fee_hurdle_tier0": false,
     "perf_fee_pct": 10.0,
-    "point_delta_expected_daily_net_carry_usd": -16.4688,
+    "point_delta_expected_daily_net_carry_usd": -46.2203,
     "policy_floor_cold_start_payback_override": false,
     "portable_alpha": {
      "active": false,
@@ -3152,9 +3166,9 @@
     },
     "rebalance_contributions": {
      "promoted_alpha_pool_paper": {
-      "adjusted_apr_pct": 16.034,
-      "daily_delta_usd": -16.468798,
-      "net_apr_pct": 16.034,
+      "adjusted_apr_pct": 45.0,
+      "daily_delta_usd": -46.220277,
+      "net_apr_pct": 45.0,
       "weight_delta_pct": -15.0
      },
      "spot_perp_paper": {

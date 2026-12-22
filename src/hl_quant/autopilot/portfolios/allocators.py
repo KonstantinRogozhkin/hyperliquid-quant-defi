@@ -133,6 +133,27 @@ class EvidencePortfolioPolicy(EvidencePolicy):
 
     name: str = "evidence"
     selection: SleeveSelection = SleeveSelection()
+    max_rebalance_payback_days: float | None = None
+    min_rebalance_gain_to_cost_ratio: float | None = None
+    target_weight_ewma_alpha: float | None = None
+
+    def epoch_fields(self) -> dict[str, Any]:
+        out = super().epoch_fields()
+        for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
+            if getattr(self, key) is None:
+                out.pop(key, None)
+        return out
+
+    def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        base_cfg = super().configure(cfg)
+        updates: dict[str, float] = {}
+        if self.max_rebalance_payback_days is not None:
+            updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
+        if self.min_rebalance_gain_to_cost_ratio is not None:
+            updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
+        if self.target_weight_ewma_alpha is not None:
+            updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
         self,
@@ -173,6 +194,27 @@ class StatisticalPolicy(PaperRiskPolicy):
     incubation_weight: float = 0.01
     # Mean returns shrink toward 0 by n / (n + mean_shrink_days): noisy short tracks earn little weight.
     mean_shrink_days: float = 30.0
+    max_rebalance_payback_days: float | None = None
+    min_rebalance_gain_to_cost_ratio: float | None = None
+    target_weight_ewma_alpha: float | None = None
+
+    def epoch_fields(self) -> dict[str, Any]:
+        out = super().epoch_fields()
+        for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
+            if getattr(self, key) is None:
+                out.pop(key, None)
+        return out
+
+    def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
+        base_cfg = super().configure(cfg)
+        updates: dict[str, float] = {}
+        if self.max_rebalance_payback_days is not None:
+            updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
+        if self.min_rebalance_gain_to_cost_ratio is not None:
+            updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
+        if self.target_weight_ewma_alpha is not None:
+            updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
         self,
@@ -308,7 +350,12 @@ class AiDecisionPolicy(PaperRiskPolicy):
     selection: SleeveSelection = SleeveSelection()
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
-        cfg = super().configure(cfg)
+        cfg = replace(
+            super().configure(cfg),
+            target_weight_ewma_alpha=1.0,
+            max_rebalance_payback_days=0.0,
+            min_rebalance_gain_to_cost_ratio=0.0,
+        )
         if not self.base_weights or self.bounded_tilt_max is None:
             return cfg
         from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT
@@ -344,9 +391,6 @@ class AiDecisionPolicy(PaperRiskPolicy):
                 if self.portable_alpha_overlay_cap > 0.0
                 else cfg.max_rebalance_step_weight
             ),
-            target_weight_ewma_alpha=1.0,
-            max_rebalance_payback_days=0.0,
-            min_rebalance_gain_to_cost_ratio=0.0,
         )
 
     def allocate(
@@ -472,15 +516,16 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     reserve_floor: float = 0.05
     prior_weights: tuple[tuple[str, float], ...] = ()
     allow_shadow_sleeves: bool = False
-    max_rebalance_payback_days: float = 0.0
-    min_rebalance_gain_to_cost_ratio: float = 0.0
+    max_rebalance_payback_days: float = 0.0  # type: ignore[assignment]
+    min_rebalance_gain_to_cost_ratio: float = 0.0  # type: ignore[assignment]
     enable_regime_shift_guard: bool = False
     enable_dvol_vrp_filter: bool = False
     dvol_vrp_threshold_pct: float = 0.0
     dvol_vrp_negative_scale: float = 0.50
-    # Price rotations on traded notional, and let the payback gate value XS sleeves at this allocator's
-    # own shrunk mean. One switch: honest costs against the z-score lower bound would block every XS entry.
-    enable_notional_rebalance_costs: bool = False
+    # Opt-in: align the payback gate's XS view (shrunk winsorized mean over full_returns[-lookback_days:])
+    # with this allocator's own history and shrinkage so weights and payback never disagree.
+    enable_xs_payback_alignment: bool = False
+    # Opt-in: in freeze, hedged carry may take over what the same rotation pulls out of directional sleeves.
     freeze_allows_carry_swaps: bool = False
 
     def quarantined_sleeves(self) -> frozenset[str]:
@@ -490,8 +535,13 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         return frozenset(strategy_ids_by_engine("carry")) if self.freeze_allows_carry_swaps else frozenset()
 
     def epoch_fields(self) -> dict[str, Any]:
-        opt_in = ("enable_notional_rebalance_costs", "freeze_allows_carry_swaps")
-        return {k: v for k, v in vars(self).items() if v or k not in opt_in}
+        out = super().epoch_fields()
+        for flag in ("enable_xs_payback_alignment", "freeze_allows_carry_swaps"):
+            if not getattr(self, flag):
+                out.pop(flag, None)
+        if self.target_weight_ewma_alpha is None:
+            out.pop("target_weight_ewma_alpha", None)
+        return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
@@ -531,9 +581,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             target_weight_ewma_alpha=0.5,
             max_rebalance_payback_days=float(self.max_rebalance_payback_days),
             min_rebalance_gain_to_cost_ratio=float(self.min_rebalance_gain_to_cost_ratio),
+            payback_mean_shrink_days=float(self.mean_shrink_days) if self.enable_xs_payback_alignment else 0.0,
+            payback_xs_lookback_days=int(self.lookback_days) if self.enable_xs_payback_alignment else 0,
             enable_regime_shift_guard=bool(self.enable_regime_shift_guard),
-            enable_notional_rebalance_costs=bool(self.enable_notional_rebalance_costs),
-            payback_mean_shrink_days=float(self.mean_shrink_days) if self.enable_notional_rebalance_costs else 0.0,
             portable_alpha_target_port_vol_pct=pa_vol_target,
             portable_alpha_max_single_sleeve_weight=pa_single_cap,
             portable_alpha_zero_netting_margin_cap=pa_zero_net_cap,

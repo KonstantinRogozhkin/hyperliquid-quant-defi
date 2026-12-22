@@ -19,7 +19,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
-from hl_quant.portfolio.yield_stack_mix import parse_instrument_quote
+from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
 from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns
 from hl_quant.autopilot.market_data import _metamodel_position_gross
@@ -886,10 +886,7 @@ def collect_desk_sleeve_metrics(
         cand_tvl = ys_inputs.get(tvl_key)
         if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
             tier0_candidates.append(min(25.0, cand_apy))
-    for apy_key, tvl_key in (
-        ("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),
-        ("eth_fluid_lite_usdc_apy_pct", "eth_fluid_lite_usdc_tvl_usd"),
-    ):
+    for apy_key, tvl_key in (("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),):
         cand_apy = as_float(ys_inputs.get(apy_key))
         cand_tvl = ys_inputs.get(tvl_key)
         if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):
@@ -977,6 +974,8 @@ def collect_desk_sleeve_metrics(
             ys_protocol_aprs[_proto_key] = _ys_row_apr
         _ys_q = parse_instrument_quote(_ys_row, _proto_key)
         ys_instrument_quotes[_ys_q.instrument_id] = asdict(_ys_q)
+    for _ys_q in mark_only_quotes((ys.get("strategies") or []) if isinstance(ys, dict) else []):
+        ys_instrument_quotes.setdefault(_ys_q.instrument_id, asdict(_ys_q))
     ys_healthy = bool(peg_healthy and ys_strategies and ys_apr > 0.0)
 
     out["tier0_lending_reserve"] = {
@@ -986,7 +985,7 @@ def collect_desk_sleeve_metrics(
         "yield_stack_healthy": ys_healthy,
         "yield_stack_protocol_count": len(ys_protocol_aprs),
         "yield_stack_protocol_aprs": {k: round(v, 4) for k, v in ys_protocol_aprs.items()},
-        # Every allocatable instrument by id, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
+        # Every allocatable instrument by id, plus blocked PT loops for their borrow rate, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
         "yield_stack_instrument_quotes": ys_instrument_quotes,
         "live_hyperliquid_earn_usdc_apy_pct": round(as_float(ys_inputs.get("hyperliquid_earn_usdc_apy_pct"), 0.0), 4),
         "live_susde_apr_pct": round(as_float(ys_inputs.get("susde_live_apr_pct"), 0.0), 4),

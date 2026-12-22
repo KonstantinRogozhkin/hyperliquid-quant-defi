@@ -94,27 +94,55 @@ def build_pendle_pt_loop_row_kwargs(
     hlp_apr_pct: float,
     eth_fluid_lite_usdc_apy_pct: float = 0.0,
     arb_morpho_gtusdgp_apy_pct: float = 0.0,
+    verified_borrow_apr_pct: float | None = None,
+    verified_borrow_available_usd: float | None = None,
+    min_verified_borrow_available_usd: float = 100_000.0,
 ) -> dict[str, Any] | None:
-    """Return kwargs for ``YieldStackStrategyRow`` for a 2.5x Pendle PT loop, or ``None`` if ineligible."""
+    """Return kwargs for ``YieldStackStrategyRow`` for a 2.5x Pendle PT loop, or ``None`` if ineligible.
+
+    Until a real PT-specific borrow market and its available liquidity are verified
+    (``verified_borrow_apr_pct`` > 0 and liquidity >= ``min_verified_borrow_available_usd``),
+    the loop stays blocked (``allocatable=False``, ``rate_type="Blocked (Unverified PT Borrow)"``)
+    and the synthetic cross-chain borrow proxy is kept strictly for diagnostics.
+    """
     if pt_liq < MIN_PT_LOOP_LIQUIDITY_USD or pt_days < MIN_PT_LOOP_DAYS or pt_implied <= 0.0:
         return None
-    borrow_apr = estimate_stable_borrow_apr_pct(
-        hyperlend_usdc_apy_pct=hyperlend_usdc_apy_pct,
-        morpho_feusd_apy_pct=morpho_feusd_apy_pct,
-        hyperlend_usdc_utilization_pct=hyperlend_usdc_utilization_pct,
-        pt_chain=pt_chain,
-        eth_fluid_lite_usdc_apy_pct=eth_fluid_lite_usdc_apy_pct,
-        arb_morpho_gtusdgp_apy_pct=arb_morpho_gtusdgp_apy_pct,
+    borrow_verified = (
+        verified_borrow_apr_pct is not None
+        and float(verified_borrow_apr_pct) > 0.0
+        and (
+            verified_borrow_available_usd is None
+            or float(verified_borrow_available_usd) >= float(min_verified_borrow_available_usd)
+        )
     )
+    if borrow_verified:
+        borrow_apr = float(verified_borrow_apr_pct)  # type: ignore[arg-type]
+    else:
+        borrow_apr = estimate_stable_borrow_apr_pct(
+            hyperlend_usdc_apy_pct=hyperlend_usdc_apy_pct,
+            morpho_feusd_apy_pct=morpho_feusd_apy_pct,
+            hyperlend_usdc_utilization_pct=hyperlend_usdc_utilization_pct,
+            pt_chain=pt_chain,
+            eth_fluid_lite_usdc_apy_pct=eth_fluid_lite_usdc_apy_pct,
+            arb_morpho_gtusdgp_apy_pct=arb_morpho_gtusdgp_apy_pct,
+        )
     unlev_net = max(0.0, float(pt_implied) - max(0.0, float(pt_drag)))
     loop_net = unlev_net * PT_LOOP_LEVERAGE - borrow_apr * (PT_LOOP_LEVERAGE - 1.0) - PT_LOOP_FRICTION_PCT
-    blocked = (
+    neg_carry_blocked = (
         borrow_apr > PT_LOOP_MAX_BORROW_APR_PCT
         or (unlev_net - borrow_apr) < PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT
         or loop_net <= unlev_net + PT_LOOP_MIN_UPLIFT_PCT
     )
+    blocked = (not borrow_verified) or neg_carry_blocked
     clamped_net = round(max(0.0, loop_net), 2)
-    if blocked:
+    if not borrow_verified:
+        rate_type = "Blocked (Unverified PT Borrow)"
+        risks = (
+            f"PT LOOP BLOCKED: рынок займа и свободная ликвидность не подтверждены "
+            f"(прокси-ставка {borrow_apr:.2f}%, расчёт {loop_net:.2f}% vs unlev {unlev_net:.2f}%); "
+            f"держим PT без плеча!"
+        )
+    elif neg_carry_blocked:
         rate_type = "Blocked (Neg-Carry PT Loop)"
         risks = (
             f"PT LOOP BLOCKED (borrow {borrow_apr:.2f}% / net {loop_net:.2f}% vs unlev {unlev_net:.2f}%); "
@@ -139,5 +167,6 @@ def build_pendle_pt_loop_row_kwargs(
         "allocatable": not blocked,
         "issuer_group": pt_group,
         "chain": pt_chain,
+        "borrow_apr_pct": round(borrow_apr, 4),
         "liquidity_usd": round(float(pt_liq), 2),
     }

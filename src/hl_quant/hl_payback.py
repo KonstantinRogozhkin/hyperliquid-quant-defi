@@ -16,6 +16,7 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, resolve_hlp_reserve_earned_usd
 from hl_quant.common.num import strict_float
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
@@ -77,7 +78,6 @@ _HYPEREVM_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
 
 _CROSS_CHAIN_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
     ("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),
-    ("eth_fluid_lite_usdc_apy_pct", "eth_fluid_lite_usdc_tvl_usd"),
 )
 
 
@@ -2663,6 +2663,7 @@ def build_payback_payload(
     ap_rt_pb_top = (autopilot.get("risk_telemetry") or {}) if isinstance(autopilot, dict) else {}
     eff_tier0_apr_ap = max(0.0, _sf(ap_rt_pb_top.get("tier0_lending_apr_pct"), 5.0))
     reserve_blocked = dict_or_empty(ap_rt_pb_top.get("reserve_guard")).get("blocked") is True
+    _ap_attributed_cum_sleeves: set[str] = set()
     if ap_sleeves:
         for sl in ap_sleeves:
             if not isinstance(sl, dict):
@@ -2679,14 +2680,8 @@ def build_payback_payload(
                     ap_cx_ratio += live_ratio
                 ap_gross_daily += b_daily * live_ratio
                 ap_rotation_daily += b_rotation * live_ratio
-                ap_earned_carry += b_carry * live_ratio * hist_overlap
-                if s_name in sleeve_alpha_price_pnl:
-                    _s_alpha_pnl = sleeve_alpha_price_pnl[s_name] * live_ratio * hist_overlap
-                    ap_alpha_price_pnl += _s_alpha_pnl
-                    ap_alpha_price_pnl_by_sleeve[s_name] = round(
-                        ap_alpha_price_pnl_by_sleeve.get(s_name, 0.0) + _s_alpha_pnl, 2
-                    )
-                ap_sunk_fees += max(b_open_c * live_ratio, b_costs * live_ratio * hist_overlap)
+                _cd, _ad, _sd = attribute_active_sleeve_pnl(s_name, sleeve_cum_pnl=ap_sleeve_cum_pnl, attributed=_ap_attributed_cum_sleeves, alpha_by_sleeve=ap_alpha_price_pnl_by_sleeve, sleeve_alpha_price_pnl=sleeve_alpha_price_pnl, b_carry=b_carry, b_costs=b_costs, b_open_c=b_open_c, live_ratio=live_ratio, hist_overlap=hist_overlap)
+                ap_earned_carry += _cd; ap_alpha_price_pnl += _ad; ap_sunk_fees += _sd
                 ap_exit_cost += b_exit * live_ratio
                 ap_active_ntl += b_act * live_ratio
                 ap_reserve_ntl += b_res * live_ratio
@@ -2694,7 +2689,7 @@ def build_payback_payload(
             elif s_name == "uninvested_cash":
                 ap_reserve_ntl += alloc_usd
             elif s_name == "tier0_lending_reserve":
-                eff_tier0_apr = 0.0 if reserve_blocked else eff_tier0_apr_ap
+                _ap_attributed_cum_sleeves.add(s_name); eff_tier0_apr = 0.0 if reserve_blocked else eff_tier0_apr_ap
                 t0_dir_daily = alloc_usd * (eff_tier0_apr / 100.0) / 365.0
                 if isinstance(autopilot, dict) and "cum_tier0_lending_yield_usd" in autopilot:
                     t0_dir_earned = max(0.0, _sf(autopilot.get("cum_tier0_lending_yield_usd"), 0.0))
@@ -2735,8 +2730,9 @@ def build_payback_payload(
                     },
                 )
             elif s_name == "hlp_savings_reserve":
+                _ap_attributed_cum_sleeves.add(s_name)
                 hlp_dir_daily = alloc_usd * (eff_hlp_apr / 100.0) / 365.0
-                hlp_dir_earned = hlp_dir_daily * ap_days if (ap_ticks_df is not None and not ap_ticks_df.empty) else 0.0
+                hlp_dir_earned = resolve_hlp_reserve_earned_usd(autopilot, ap_sleeve_cum_pnl, hlp_dir_daily * ap_days if (ap_ticks_df is not None and not ap_ticks_df.empty) else 0.0)
                 ap_gross_daily += hlp_dir_daily
                 ap_earned_carry += hlp_dir_earned
                 ap_reserve_ntl += alloc_usd
@@ -2765,7 +2761,7 @@ def build_payback_payload(
                     },
                 )
             elif s_name == "hyperevm_yield_stack":
-                from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
+                from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy; _ap_attributed_cum_sleeves.add(s_name)
 
                 ys_blended_ap = _sf((autopilot or {}).get("yield_stack_apr_pct"), 0.0)
                 if reserve_blocked:
@@ -2798,7 +2794,7 @@ def build_payback_payload(
                 ap_earned_carry += ys_dir_earned
                 ap_reserve_ntl += alloc_usd
             elif s_name == "crisis_cta":
-                from hl_quant.hl_autopilot import _load_local_funding_apr_map
+                from hl_quant.hl_autopilot import _load_local_funding_apr_map; _ap_attributed_cum_sleeves.add(s_name)
 
                 cta_lev = abs(_sf(cta_st.get("gross_leverage"), 0.0))
                 cta_ntl = alloc_usd * cta_lev
@@ -2934,6 +2930,8 @@ def build_payback_payload(
                 ap_active_ntl += b_act * ov_ratio
                 ap_reserve_ntl = max(0.0, ap_reserve_ntl - ov_m_u)
             ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_portable_alpha_net_pnl_usd"), 0.0))
+        _ex_c, _ex_a = attribute_remaining_autopilot_pnl(autopilot, ap_sleeve_cum_pnl, _ap_attributed_cum_sleeves, ap_alpha_price_pnl_by_sleeve)
+        ap_earned_carry += _ex_c; ap_alpha_price_pnl += _ex_a
     else:
         ap_gross_daily = (
             sp_gross_daily * (85_000.0 / max(sp_eq, 1.0))

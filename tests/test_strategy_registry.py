@@ -80,6 +80,7 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
     ("fund_portfolios", "hl_portfolios/last_run.json"),
     ("forward_paper", "hl_forward_paper/state.json"),
+    ("uw_feed", "hl_uw_feed/snapshot.json"),
 ]
 
 GOLDEN_API_ROUTE_ALIASES: list[tuple[str, str]] = [

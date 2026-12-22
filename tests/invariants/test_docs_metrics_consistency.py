@@ -20,17 +20,31 @@ DOC_FILES: tuple[Path, ...] = (
     ROOT / "README.md",
     ROOT / "AGENTS.md",
     ROOT / "docs" / "DEPLOYMENT_DOKPLOY.md",
+    ROOT / "docs" / "threat-model.md",
     *sorted((ROOT / "docs" / "wiki").glob("*.md")),
     *sorted((ROOT / ".agents" / "skills").glob("*/SKILL.md")),
 )
 
-JOB_RE = re.compile(r"\b(\d+)(?:-job\b| UTC jobs\b| UTC worker jobs\b| jobs,)")
-ROUTE_RE = re.compile(r"\b(\d+)(?:-route\b| FastAPI/ops routes\b)")
-WIKI_PAGES_RE = re.compile(r"\b(\d+)(?:-page\b| pages\))")
-SKILLS_RE = re.compile(r"\b(\d+) (?:specialized project skills|progressive-disclosure)")
-VOLATILE_RE = re.compile(
-    r"\b\d[\d,]*\+? (?:passing |automated )?`?(?:pytest|Vitest|unit tests|reusable modules|automated)\b"
+# Counts may be wrapped in backticks or bold (`32` UTC-задачи), and the wiki is in Russian.
+_Q = r"[`*]*"
+JOB_RE = re.compile(
+    rf"\b(\d+){_Q}(?:-job\b| UTC jobs\b| UTC worker jobs\b| scheduled (?:UTC )?jobs\b| jobs,"
+    rf"| UTC-задач| контейнерных задач| задач[аи]? (?:`worker`|воркера)|-джобов| джоб)",
+    re.IGNORECASE,
 )
+ROUTE_RE = re.compile(rf"\b(\d+){_Q}(?:-route\b| routes\b| FastAPI/ops routes\b| маршрут)", re.IGNORECASE)
+WIKI_PAGES_RE = re.compile(r"\b(\d+)(?:-page\b| pages\))")
+SKILLS_RE = re.compile(
+    rf"\b(\d+){_Q} (?:specialized project skills|progressive-disclosure|(?:[\w-]+ )?скилл|(?:модульных |специализированных )\S*скилл)"
+)
+VOLATILE_RE = re.compile(
+    rf"\b\d[\d,\u00a0\u202f ]*\+?{_Q} (?:passing |automated )?`?"
+    r"(?:pytest|Vitest|unit tests|unit-тест|Python unit tests|Frontend Vitest|тест(?:ов|а)\b|модул(?:ей|я|ь)\b"
+    r"|reusable modules|automated)"
+    rf"|\b\d+{_Q}(?:-panel\b|-панельн)",
+)
+WORKER_TABLE_PAGE = ROOT / "docs" / "wiki" / "Operations-Crons-and-Runbook.md"
+WORKER_ROW_RE = re.compile(r"^\|[^|]*\| `(\w+)` \| `([^`]+)` \|", re.MULTILINE)
 
 
 def _doc_texts() -> dict[str, str]:
@@ -88,3 +102,24 @@ def test_doc_wiki_page_and_skill_counts_match_repo() -> None:
 def test_docs_do_not_hardcode_volatile_test_or_module_counts() -> None:
     hits = [(name, m.group(0)) for name, text in _doc_texts().items() for m in VOLATILE_RE.finditer(text)]
     assert not hits, f"remove fast-drifting counts from docs (they go stale every PR): {hits}"
+
+
+def test_runbook_job_table_lists_every_default_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in list(os.environ):
+        if key.startswith("HL_"):
+            monkeypatch.delenv(key, raising=False)
+    from hl_quant.scheduler import build_job_specs
+
+    documented = dict(WORKER_ROW_RE.findall(WORKER_TABLE_PAGE.read_text(encoding="utf-8")))
+    assert documented == {job.name: job.cron_expr for job in build_job_specs()}
+
+
+def test_drift_patterns_catch_the_wordings_that_went_stale() -> None:
+    for text in ("**`worker` (`32` UTC-задачи)**", "Worker (32 UTC Jobs)", "all 32 scheduled jobs", "с 32 джобами", "21-джобовый"):
+        assert JOB_RE.search(text), text
+    for text in ("(`40` маршрутов)", "**25 маршрутов**", "40 Routes"):
+        assert ROUTE_RE.search(text), text
+    for text in ("**4 модульных runbook-скилла**", "**4 специализированных скилла"):
+        assert SKILLS_RE.search(text), text
+    for text in ("1,999 Python unit tests", "**1 999 тестов**", "`70` модулей", "104 Frontend Vitest", "30-панельная"):
+        assert VOLATILE_RE.search(text), text

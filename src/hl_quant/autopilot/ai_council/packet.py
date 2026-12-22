@@ -15,9 +15,14 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from hl_quant.autopilot.caps import _evaluate_promoted_pool_for_autopilot
-from hl_quant.autopilot.config import SLEEVE_REBALANCE_COST_BPS, AutopilotConfig
+from hl_quant.autopilot.config import (
+    SLEEVE_REBALANCE_COST_BPS,
+    AutopilotConfig,
+    _EVENT_ALPHA_SLEEVES,
+    _XSEC_ALPHA_SLEEVES,
+)
 from hl_quant.autopilot.evidence_allocation import _complete_daily_returns
-from hl_quant.autopilot.expected_returns import _select_payback_return_series
+from hl_quant.autopilot.expected_returns import _select_payback_return_series, estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.risk_budget import (
     MAX_ACTIVE_SLEEVE_WEIGHT,
     QUARANTINE,
@@ -31,7 +36,6 @@ from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
-from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 
 PACKET_VERSION = "1.0"
 DAYS_PER_YEAR = 365.0
@@ -275,9 +279,21 @@ def _corr_matrix(tracks: Mapping[str, np.ndarray], window_days: int) -> tuple[di
     if n < 3:
         return {k: {k: 1.0} for k in eligible}, float(len(eligible))
     mat = np.column_stack([tracks[k][-n:] for k in eligible])
-    cov, _ = ledoit_wolf_shrink_cov(mat)
-    vols = np.sqrt(np.maximum(np.diag(cov), 1e-16))
-    corr = cov / np.outer(vols, vols)
+    p = mat.shape[1]
+    stds = np.std(mat, axis=0, ddof=1)
+    valid = stds > 1e-12
+    z = np.zeros_like(mat, dtype=float)
+    z[:, valid] = (mat[:, valid] - np.mean(mat[:, valid], axis=0)) / stds[valid]
+    sample_corr = (z.T @ z) / max(n - 1, 1)
+    sample_corr = np.clip(sample_corr, -1.0, 1.0)
+    sample_corr[~valid, :] = 0.0
+    sample_corr[:, ~valid] = 0.0
+    np.fill_diagonal(sample_corr, 1.0)
+    # Bounded finite-sample shrinkage toward Identity on standardized returns
+    # (prevents heterogeneous-vol Ledoit-Wolf from collapsing correlations to +/-0.02).
+    alpha = min(0.50, max(0.10, p / (p + 2.0 * n)))
+    corr = (1.0 - alpha) * sample_corr + alpha * np.eye(p, dtype=float)
+    corr = 0.5 * (corr + corr.T)
     corr = np.clip(corr, -1.0, 1.0)
     np.fill_diagonal(corr, 1.0)
     out: dict[str, dict[str, float]] = {}
@@ -370,10 +386,11 @@ def build_fund_state_packet(
         if k not in ("uninvested_cash", "cash") and (allowed_set is None or k in allowed_set)
     )
 
+    sleeves_dict: dict[str, dict[str, Any]] = {str(k): dict(v) for k, v in sleeves.items()}
     tracks: dict[str, np.ndarray] = {}
     rows: list[SleeveStateRow] = []
     for name in sleeve_names:
-        info = sleeves.get(name) or {}
+        info = sleeves_dict.get(name) or {}
         track = _safe_daily_track(info)
         tracks[name] = track
         windows = {
@@ -398,14 +415,30 @@ def build_fund_state_packet(
             if name == RESERVE
             else float(SLEEVE_REBALANCE_COST_BPS.get(name, cfg.rebalance_cost_bps))
         )
-        expected_apr = as_float(
-            info.get("expected_net_apr_pct"),
-            as_float(info.get("apr_pct"), windows["30d"].apr_pct if windows["30d"].days >= 3 else 0.0),
-        )
         if name == RESERVE:
             expected_apr = tier0_apr
         elif name == "hyperevm_yield_stack" and ys_apr > 0.0:
             expected_apr = ys_apr
+        else:
+            has_obs_inputs = (
+                info.get("apr_pct") is not None
+                or bool(info.get("returns"))
+                or bool(info.get("full_returns"))
+                or (
+                    name in (_XSEC_ALPHA_SLEEVES | _EVENT_ALPHA_SLEEVES)
+                    and as_float(info.get("equity_usd"), 0.0) > 0.0
+                    and as_float(info.get("starting_capital_usd"), 0.0) > 0.0
+                )
+            )
+            if has_obs_inputs:
+                expected_apr = estimate_sleeve_expected_apr_pct(
+                    name, sleeves_dict, cfg=cfg, tier0_apr_pct=tier0_apr
+                )
+            else:
+                expected_apr = as_float(
+                    info.get("expected_net_apr_pct"),
+                    windows["30d"].apr_pct if windows["30d"].days >= 3 else 0.0,
+                )
         grad_stage: str | None = None
         if name == "promoted_alpha_pool_paper" and (
             isinstance(info.get("pool_tick_metrics"), Mapping)
@@ -575,6 +608,7 @@ def anonymize_packet(packet: FundStatePacket) -> tuple[FundStatePacket, dict[str
         yield_stack_rates={
             issuer_map[k]: v for k, v in packet.cross_structure.yield_stack_rates.items() if k in issuer_map
         },
+        btc_dvol_vrp_pct=packet.cross_structure.btc_dvol_vrp_pct,
     )
     anon_constraints = packet.constraints.model_copy(
         update={

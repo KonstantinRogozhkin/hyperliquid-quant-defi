@@ -1274,6 +1274,114 @@ def test_overlay_scale_counts_the_overlay_in_coin_net_delta_and_xs_limits():
     assert net.overlay_scale({"cex_dex_paper": 0.10}, {"cex_dex_paper": 0.10}) == pytest.approx(0.495)
 
 
+def test_coin_cap_headroom_095_leaves_buffer_against_small_moves():
+    from dataclasses import replace
+
+    policy = replace(NEUTRAL, coin_cap=0.035, coin_cap_headroom=0.95)
+    exposures = {"xs_funding_shock_paper": {"ONDO": 0.40, "BTC": -0.40}}
+    budget = AllocationBudget(policy, exposures, "normal", 1.0)
+    proposed = {"xs_funding_shock_paper": 0.10, RESERVE: 0.90}
+    trimmed = budget.limit(proposed, {})
+    assert coin_weights(trimmed, exposures)["ONDO"] == pytest.approx(0.95 * 0.035)
+    # A subsequent +3% move on the coin still fits inside the cap without triggering another trim.
+    drifted_exposures = {"xs_funding_shock_paper": {"ONDO": 0.40 * 1.03, "BTC": -0.40}}
+    assert not AllocationBudget(policy, drifted_exposures, "normal", 1.0).needs_reduction(trimmed)
+    # Default 0.99 headroom stays omitted from epoch_fields so existing profiles keep their config hash.
+    assert "coin_cap_headroom" not in NEUTRAL.epoch_fields()
+    assert policy.epoch_fields()["coin_cap_headroom"] == 0.95
+
+
+def test_xs_payback_alignment_uses_full_returns_shrunk_mean():
+    from hl_quant.autopilot.expected_returns import compute_rebalance_expected_daily_carry_usd
+
+    cfg = AutopilotConfig(payback_mean_shrink_days=21.0, payback_xs_lookback_days=45)
+    sleeves = {
+        "xs_funding_shock_paper": {
+            # Short negative current epoch vs strong full track
+            "returns": [-0.002] * 5,
+            "returns_dt_hours": [24.0] * 5,
+            "full_returns": [0.005] * 20,
+            "full_returns_dt_hours": [24.0] * 20,
+            "reserve_apr_pct": 7.0,
+        },
+        RESERVE: {"apr_pct": 7.0},
+    }
+    daily, _diag = compute_rebalance_expected_daily_carry_usd(
+        {RESERVE: 1.0, "xs_funding_shock_paper": 0.0},
+        {RESERVE: 0.9, "xs_funding_shock_paper": 0.1},
+        sleeves,
+        gross_equity_usd=100_000.0,
+        cfg=cfg,
+        tier0_apr_pct=7.0,
+    )
+    assert daily > 0.0
+
+
+def test_xs_to_xs_rotation_symmetric_uncertainty_and_telemetry_match():
+    from hl_quant.autopilot.expected_returns import (
+        compute_rebalance_expected_daily_carry_usd,
+        explain_sleeve_expected_apr_pct,
+    )
+
+    cfg = AutopilotConfig(
+        payback_mean_shrink_days=21.0,
+        payback_xs_lookback_days=45,
+        enable_uncertainty_adjusted_payback=True,
+        payback_uncertainty_z=1.0,
+        payback_min_eff_days=14.0,
+    )
+    # Both sleeves exceed 45% raw mean, but CLV has much lower vol than funding_shock.
+    # Alternating returns give realistic annualized vols: ~38% vs ~11%.
+    shock_r = [0.024, -0.014] * 10
+    clv_r = [0.008, -0.002] * 10
+    sleeves = {
+        "xs_funding_shock_paper": {
+            "returns": [-0.002] * 5,
+            "returns_dt_hours": [24.0] * 5,
+            "full_returns": shock_r,
+            "full_returns_dt_hours": [24.0] * 20,
+            "reserve_apr_pct": 7.0,
+        },
+        "xs_clv_pressure_paper": {
+            "returns": [0.002] * 5,
+            "returns_dt_hours": [24.0] * 5,
+            "full_returns": clv_r,
+            "full_returns_dt_hours": [24.0] * 20,
+            "reserve_apr_pct": 7.0,
+        },
+        RESERVE: {"apr_pct": 7.0},
+    }
+    daily, diag = compute_rebalance_expected_daily_carry_usd(
+        {"xs_funding_shock_paper": 0.10, "xs_clv_pressure_paper": 0.10, RESERVE: 0.80},
+        {"xs_funding_shock_paper": 0.07, "xs_clv_pressure_paper": 0.13, RESERVE: 0.80},
+        sleeves,
+        gross_equity_usd=250_000.0,
+        cfg=cfg,
+        tier0_apr_pct=7.0,
+    )
+    # Telemetry breakdown stays capped at 45% (for Tier-0 entry & golden parity), while pure
+    # XS<->XS rotations compare uncapped shrunk APRs so two strong XS books do not tie at 45%.
+    for k in ("xs_funding_shock_paper", "xs_clv_pressure_paper"):
+        exp = explain_sleeve_expected_apr_pct(k, sleeves, cfg=cfg, tier0_apr_pct=7.0)
+        assert exp["source"] == "aligned_xs_shrunk"
+        assert exp["expected_apr_pct"] == pytest.approx(45.0, abs=1e-3)
+        assert diag["contributions"][k]["net_apr_pct"] > exp["expected_apr_pct"]
+    # Both legs receive symmetric uncertainty adjustment; higher uncapped shrunk APR leads.
+    assert diag["contributions"]["xs_funding_shock_paper"]["adjusted_apr_pct"] > diag["contributions"]["xs_clv_pressure_paper"]["adjusted_apr_pct"]
+    assert daily < 0.0
+
+    # Rotating in the opposite direction (CLV -> funding_shock) yields strictly positive uplift.
+    rev_daily, _ = compute_rebalance_expected_daily_carry_usd(
+        {"xs_funding_shock_paper": 0.07, "xs_clv_pressure_paper": 0.13, RESERVE: 0.80},
+        {"xs_funding_shock_paper": 0.10, "xs_clv_pressure_paper": 0.10, RESERVE: 0.80},
+        sleeves,
+        gross_equity_usd=250_000.0,
+        cfg=cfg,
+        tier0_apr_pct=7.0,
+    )
+    assert rev_daily > 0.0
+
+
 def test_frozen_fund_may_swap_directional_weight_into_hedged_carry():
     from dataclasses import replace
 
@@ -1295,49 +1403,4 @@ def test_frozen_fund_may_swap_directional_weight_into_hedged_carry():
     assert AllocationBudget(live, {}, "defensive", 1).limit(want, held)["cex_dex_paper"] == pytest.approx(0.10)
     off = replace(live, freeze_allows_carry_swaps=False)
     assert AllocationBudget(off, {}, "freeze", 1).limit(want, held)["cex_dex_paper"] == pytest.approx(0.10)
-    assert not {"freeze_allows_carry_swaps", "enable_notional_rebalance_costs"} & set(PaperRiskPolicy().epoch_fields())
-
-
-def test_notional_costs_and_the_payback_estimate_switch_on_together():
-    from dataclasses import replace
-
-    from hl_quant.autopilot.expected_returns import compute_rebalance_expected_daily_carry_usd
-    from hl_quant.autopilot.rebalance_costs import RebalanceCosts
-
-    base = AutopilotConfig(
-        use_sleeve_maker_rebalance_costs=True, min_rebalance_cost_deployed_frac=0.25,
-        enable_robust_xs_expected_apr=True, enable_uncertainty_adjusted_payback=True,
-    )
-    live = primary_policy()
-    cfg = live.configure(base)
-    old = replace(live, enable_notional_rebalance_costs=False).configure(base)
-    assert (cfg.enable_notional_rebalance_costs, cfg.payback_mean_shrink_days) == (True, 21.0)
-    assert (old.enable_notional_rebalance_costs, old.payback_mean_shrink_days) == (False, 0.0)
-    assert not {"enable_notional_rebalance_costs", "payback_mean_shrink_days"} & set(old.to_dict())
-
-    key = "xs_funding_vr_paper"
-    noisy = [0.012, -0.007, 0.010, -0.005, 0.009, -0.006, 0.011, -0.004, 0.008, -0.006, 0.010, -0.005] * 2
-    sleeves = {
-        key: {
-            "deployed_frac": 0.45, "leverage": 1.35, "returns": noisy, "returns_dt_hours": [24.0] * len(noisy),
-            "equity_usd": 53_000.0, "starting_capital_usd": 50_000.0, "positions_count": 10,
-        },
-        "micro_alpha_paper": {"deployed_frac": 0.0, "leverage": 1.0},
-        RESERVE: {"apr_pct": 7.0},
-    }
-    tgt, act = {key: 0.10, RESERVE: 0.90}, {RESERVE: 1.0}
-    # $25k of capital trades 1.35x its size at 2.5 bps. The old formula charged half of the margin share.
-    assert RebalanceCosts(cfg, sleeves, 250_000.0).flow_cost_usd(tgt, act) == pytest.approx(25_000 * 1.35 * 2.5e-4)
-    assert RebalanceCosts(old, sleeves, 250_000.0).flow_cost_usd(tgt, act) == pytest.approx(25_000 * 0.225 * 2.5e-4)
-    # Closing a flat sleeve trades nothing, whatever its default leverage says.
-    flat = RebalanceCosts(replace(cfg, sweep_all_idle_cash=True), sleeves, 250_000.0)
-    assert flat.flow_cost_usd({"micro_alpha_paper": 0.0}, {"micro_alpha_paper": 0.05}) == 0.0
-
-    def uplift(c):
-        return compute_rebalance_expected_daily_carry_usd(act, tgt, sleeves, gross_equity_usd=250_000.0, cfg=c, tier0_apr_pct=7.0)[0]
-
-    assert uplift(old) == pytest.approx(0.0, abs=1e-6)  # the lower bound of a noisy winner is the reserve rate
-    assert uplift(cfg) > 0.0
-    sleeves[key]["returns"] = [-r for r in noisy]
-    sleeves[key]["equity_usd"] = 47_000.0
-    assert uplift(cfg) < 0.0  # a loser still cannot pay for its own entry
+    assert "freeze_allows_carry_swaps" not in off.epoch_fields() and "freeze_allows_carry_swaps" in live.epoch_fields()

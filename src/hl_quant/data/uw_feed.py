@@ -56,6 +56,10 @@ CRYPTO_PROXY_TICKERS: tuple[str, ...] = (
     "CRCL",
 )
 
+CRYPTO_ETF_TICKERS: tuple[str, ...] = ("IBIT", "FBTC", "ETHA")
+MACRO_ETF_TICKERS: tuple[str, ...] = ("SPY", "QQQ")
+CRYPTO_AND_MACRO_ETF_TICKERS: tuple[str, ...] = CRYPTO_ETF_TICKERS + MACRO_ETF_TICKERS
+
 DEFAULT_HIP3_US_EQUITIES: tuple[str, ...] = (
     "NVDA",
     "GOOGL",
@@ -487,6 +491,7 @@ def _build_snapshot(
     borrow_df: pd.DataFrame,
     earnings_df: pd.DataFrame,
     equity_tickers: Sequence[str],
+    vintage_audit: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     now_d = now.date()
     win_lo = (now_d - timedelta(days=14)).isoformat()
@@ -544,6 +549,37 @@ def _build_snapshot(
             "n_tickers": int(last_row["n_tickers"]),
         }
 
+    etf_gex: dict[str, Any] = {
+        "crypto_etf_gex_z": None,
+        "crypto_etf_gex_ema3": None,
+        "macro_etf_gex_z": None,
+        "macro_etf_gex_ema3": None,
+        "by_etf": {},
+    }
+    for key_prefix, tk_group in (
+        ("crypto_etf", CRYPTO_ETF_TICKERS),
+        ("macro_etf", MACRO_ETF_TICKERS),
+    ):
+        ep = compute_cp_gex_series(greek_df, as_of_utc=pd.Timestamp(now), lag_days=1, tickers=tk_group)
+        ev = ep.dropna(subset=["cp_gex_z"])
+        if not ev.empty:
+            row = ev.iloc[-1]
+            etf_gex[f"{key_prefix}_gex_z"] = round(float(row["cp_gex_z"]), 4)
+            etf_gex[f"{key_prefix}_gex_ema3"] = round(float(row["cp_gex_ema3"]), 4)
+    by_etf: dict[str, dict[str, Any]] = {}
+    for etf in CRYPTO_AND_MACRO_ETF_TICKERS:
+        ep = compute_cp_gex_series(greek_df, as_of_utc=pd.Timestamp(now), lag_days=1, tickers=(etf,))
+        ev = ep.dropna(subset=["cp_gex_z"])
+        if not ev.empty:
+            last_dt = ev.index[-1]
+            row = ev.iloc[-1]
+            by_etf[etf] = {
+                "as_of_date": last_dt.strftime("%Y-%m-%d"),
+                "gex_z": round(float(row["cp_gex_z"]), 4),
+                "gex_ema3": round(float(row["cp_gex_ema3"]), 4),
+            }
+    etf_gex["by_etf"] = by_etf
+
     return {
         "schema": UW_FEED_SCHEMA,
         "status": status,
@@ -552,7 +588,9 @@ def _build_snapshot(
         "tickers_fetched": int(tickers_fetched),
         "errors_count": int(errors_count),
         "vintage_files_written": int(vintage_files_written),
+        "vintage_audit": vintage_audit if vintage_audit is not None else {},
         "crypto_proxy_gex": gex_summary,
+        "etf_gex": etf_gex,
         "by_ticker": by_ticker,
     }
 
@@ -619,7 +657,8 @@ def run_uw_feed_sync(
                 return endpoint_fetcher(path, params)
             return _uw_get_json(client, path, token=token, params=params)
 
-        for tk in proxy_tickers:
+        greek_tickers = list(dict.fromkeys([*proxy_tickers, *CRYPTO_AND_MACRO_ETF_TICKERS]))
+        for tk in greek_tickers:
             tf = "1y" if existing_greek_counts.get(tk, 0) < 150 else "3m"
             try:
                 payload = _fetch(f"/stock/{tk}/greek-exposure", {"timeframe": tf})
@@ -677,6 +716,7 @@ def run_uw_feed_sync(
         manifest["updated_at_utc"] = fetched_at_utc
         write_json_atomic(manifest_path, manifest)
 
+    vintage_audit = audit_uw_vintage_revisions(feed_dir, greek_df, borrow_df)
     status = "ok" if errors_count == 0 else ("degraded" if tickers_ok else "error")
     snapshot = _build_snapshot(
         now=now,
@@ -689,6 +729,7 @@ def run_uw_feed_sync(
         borrow_df=borrow_df,
         earnings_df=earnings_df,
         equity_tickers=equity_tickers,
+        vintage_audit=vintage_audit,
     )
     write_json_atomic(feed_dir / "snapshot.json", snapshot)
     return snapshot
@@ -767,3 +808,214 @@ def get_borrow_fee_pct(
     if val is None:
         val = _opt_float(entry.get("fee_rate_last"))
     return val
+
+
+def _audit_one_vintage_dataset(
+    vintage_dir: Path,
+    current_df: pd.DataFrame,
+    cols: tuple[str, ...],
+    *,
+    tol: float = 1e-9,
+) -> dict[str, Any]:
+    empty = {
+        "vintage_days": 0,
+        "matched_rows": 0,
+        "changed_rows": 0,
+        "revision_rate_pct": 0.0,
+        "max_abs_diff": 0.0,
+    }
+    if not vintage_dir.is_dir():
+        return empty
+    files = sorted(p for p in vintage_dir.glob("*.parquet") if p.is_file())
+    if not files:
+        return empty
+    if current_df.empty or "ticker" not in current_df.columns or "date" not in current_df.columns:
+        return {**empty, "vintage_days": len(files)}
+
+    frames: list[pd.DataFrame] = []
+    keep_cols = ["ticker", "date", *[c for c in cols if c in current_df.columns]]
+    for fp in files:
+        try:
+            vdf = pd.read_parquet(fp)
+            if vdf.empty or "ticker" not in vdf.columns or "date" not in vdf.columns:
+                continue
+            avail = [c for c in keep_cols if c in vdf.columns]
+            if len(avail) <= 2:
+                continue
+            sub = vdf[avail].copy()
+            sub["ticker"] = sub["ticker"].astype(str).str.upper()
+            sub["date"] = sub["date"].astype(str).str[:10]
+            frames.append(sub)
+        except Exception as exc:
+            logger.debug("Skipping unreadable vintage parquet %s: %s", fp, exc)
+
+    if not frames:
+        return {**empty, "vintage_days": len(files)}
+
+    # Keep earliest archived vintage per (ticker, date).
+    arch = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["ticker", "date"], keep="first")
+    cur = current_df[keep_cols].copy()
+    cur["ticker"] = cur["ticker"].astype(str).str.upper()
+    cur["date"] = cur["date"].astype(str).str[:10]
+    cur = cur.drop_duplicates(subset=["ticker", "date"], keep="last")
+
+    merged = arch.merge(cur, on=["ticker", "date"], how="inner", suffixes=("_v", "_c"))
+    matched = int(len(merged))
+    if matched == 0:
+        return {**empty, "vintage_days": len(files)}
+
+    changed_mask = np.zeros(matched, dtype=bool)
+    max_diff = 0.0
+    for c in cols:
+        cv, cc = f"{c}_v", f"{c}_c"
+        if cv not in merged.columns or cc not in merged.columns:
+            continue
+        av = pd.to_numeric(merged[cv], errors="coerce").to_numpy(dtype=float)
+        ac = pd.to_numeric(merged[cc], errors="coerce").to_numpy(dtype=float)
+        both_na = np.isnan(av) & np.isnan(ac)
+        one_na = np.isnan(av) ^ np.isnan(ac)
+        diff = np.where(both_na | one_na, 0.0, np.abs(av - ac))
+        if diff.size:
+            local_max = float(np.nanmax(diff))
+            if math.isfinite(local_max):
+                max_diff = max(max_diff, local_max)
+        changed_mask |= one_na | (diff > tol)
+
+    changed = int(changed_mask.sum())
+    rev_pct = round((changed / matched) * 100.0, 4) if matched > 0 else 0.0
+    return {
+        "vintage_days": int(len(files)),
+        "matched_rows": matched,
+        "changed_rows": changed,
+        "revision_rate_pct": rev_pct,
+        "max_abs_diff": round(max_diff, 8),
+    }
+
+
+def audit_uw_vintage_revisions(
+    feed_dir: Path,
+    greek_df: pd.DataFrame,
+    borrow_df: pd.DataFrame,
+) -> dict[str, dict[str, Any]]:
+    """Compare earliest immutable vintage snapshots against current tables to detect vendor revisions."""
+    vintage_root = feed_dir / "vintage"
+    return {
+        "greek_exposure": _audit_one_vintage_dataset(
+            vintage_root / "greek_exposure",
+            greek_df,
+            ("call_gamma", "put_gamma"),
+        ),
+        "borrow": _audit_one_vintage_dataset(
+            vintage_root / "borrow",
+            borrow_df,
+            ("fee_rate_last", "short_shares_available_last"),
+        ),
+    }
+
+
+def _fallback_vintage_counts(feed_dir: Path) -> dict[str, dict[str, Any]]:
+    """Derive vintage day counts from ``vintage/manifest.json`` when snapshot predates ``vintage_audit``."""
+    out: dict[str, dict[str, Any]] = {}
+    manifest = read_json_safe(feed_dir / "vintage" / "manifest.json")
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if not isinstance(files, dict):
+        return out
+    for ds in ("greek_exposure", "borrow"):
+        count = sum(1 for k in files if str(k).startswith(f"{ds}/"))
+        out[ds] = {
+            "vintage_days": int(count),
+            "matched_rows": 0,
+            "changed_rows": 0,
+            "revision_rate_pct": 0.0,
+            "max_abs_diff": 0.0,
+        }
+    return out
+
+
+def build_uw_feed_view(
+    data_root: Path,
+    *,
+    now_utc: datetime | None = None,
+    max_borrow_fee_pct: float = 15.0,
+    days_before: int = 2,
+    days_after: int = 1,
+) -> dict[str, Any]:
+    """Read-only API projection of Unusual Whales feed health, vintage audit, and HIP-3 guards."""
+    feed_dir = data_root / UW_FEED_DIR_NAME
+    snap_path = feed_dir / "snapshot.json"
+    raw = read_json_safe(snap_path) if snap_path.is_file() else None
+    if not isinstance(raw, dict):
+        return {
+            "schema": UW_FEED_SCHEMA,
+            "status": "unconfigured",
+            "updated_at_utc": None,
+            "tickers_fetched": 0,
+            "errors_count": 0,
+            "crypto_proxy_gex": None,
+            "etf_gex": None,
+            "vintage_audit": {},
+            "active_earnings_blackouts": [],
+            "hard_to_borrow_tickers": [],
+            "upcoming_earnings": [],
+        }
+
+    now_day = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+    lo = -max(0, int(days_before))
+    hi = max(0, int(days_after))
+    by_ticker_raw = raw.get("by_ticker")
+    by_ticker: dict[str, Any] = by_ticker_raw if isinstance(by_ticker_raw, dict) else {}
+
+    active_blackouts: list[dict[str, Any]] = []
+    upcoming: list[dict[str, Any]] = []
+    htb: list[dict[str, Any]] = []
+
+    for tk_raw, info in by_ticker.items():
+        if not isinstance(info, dict):
+            continue
+        tk = str(tk_raw).upper()
+        fee = _opt_float(info.get("fee_rate_pct"))
+        if fee is None:
+            fee = _opt_float(info.get("fee_rate_last"))
+        if fee is not None and fee >= float(max_borrow_fee_pct):
+            htb.append(
+                {
+                    "ticker": tk,
+                    "fee_rate_pct": round(fee, 2),
+                    "borrow_date": _norm_date(info.get("borrow_date")),
+                }
+            )
+        dates = info.get("earnings_dates")
+        if not isinstance(dates, list):
+            continue
+        for raw_d in dates:
+            norm = _norm_date(raw_d)
+            if norm is None:
+                continue
+            offset = (now_day - date.fromisoformat(norm)).days
+            days_until = (date.fromisoformat(norm) - now_day).days
+            if lo <= offset <= hi:
+                active_blackouts.append({"ticker": tk, "report_date": norm, "offset_days": int(offset)})
+            elif max(0, int(days_before)) < days_until <= 14:
+                upcoming.append({"ticker": tk, "report_date": norm, "offset_days": int(days_until)})
+
+    active_blackouts.sort(key=lambda r: (r["offset_days"], r["ticker"]))
+    upcoming.sort(key=lambda r: (r["offset_days"], r["ticker"]))
+    htb.sort(key=lambda r: (-r["fee_rate_pct"], r["ticker"]))
+
+    v_audit = raw.get("vintage_audit")
+    if not isinstance(v_audit, dict) or not v_audit:
+        v_audit = _fallback_vintage_counts(feed_dir)
+
+    return {
+        "schema": str(raw.get("schema") or UW_FEED_SCHEMA),
+        "status": str(raw.get("status") or "unknown"),
+        "updated_at_utc": raw.get("updated_at_utc"),
+        "tickers_fetched": int(as_float(raw.get("tickers_fetched"), 0.0)),
+        "errors_count": int(as_float(raw.get("errors_count"), 0.0)),
+        "crypto_proxy_gex": raw.get("crypto_proxy_gex") if isinstance(raw.get("crypto_proxy_gex"), dict) else None,
+        "etf_gex": raw.get("etf_gex") if isinstance(raw.get("etf_gex"), dict) else None,
+        "vintage_audit": v_audit,
+        "active_earnings_blackouts": active_blackouts,
+        "hard_to_borrow_tickers": htb[:10],
+        "upcoming_earnings": upcoming[:6],
+    }

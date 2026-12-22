@@ -154,6 +154,9 @@ class QuantToolset:
         gain_7d_bps = (exp_apr - cur_apr) * (7.0 / DAYS_PER_YEAR) * 100.0
         net_gain_7d_bps = gain_7d_bps - rebal_cost_bps
         double_cost_net_7d_bps = gain_7d_bps - 2.0 * rebal_cost_bps
+        gain_30d_bps = (exp_apr - cur_apr) * (30.0 / DAYS_PER_YEAR) * 100.0
+        net_gain_30d_bps = gain_30d_bps - rebal_cost_bps
+        double_cost_net_30d_bps = gain_30d_bps - 2.0 * rebal_cost_bps
         daily_uplift_usd = nav * ((exp_apr - cur_apr) / 100.0) / DAYS_PER_YEAR
         payback_days = (
             round(rebal_cost_usd / daily_uplift_usd, 2)
@@ -186,6 +189,9 @@ class QuantToolset:
             "gross_gain_bps_7d": round(gain_7d_bps, 4),
             "expected_net_gain_bps_7d": round(net_gain_7d_bps, 4),
             "double_cost_net_gain_bps_7d": round(double_cost_net_7d_bps, 4),
+            "gross_gain_bps_30d": round(gain_30d_bps, 4),
+            "expected_net_gain_bps_30d": round(net_gain_30d_bps, 4),
+            "double_cost_net_gain_bps_30d": round(double_cost_net_30d_bps, 4),
             "gain_to_cost_ratio": gain_to_cost,
             "payback_days": payback_days,
             "top_coin_exposure": {

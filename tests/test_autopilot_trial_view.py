@@ -55,10 +55,10 @@ def _summary() -> dict:
 def test_scoreboard_keeps_public_fields_and_live_comparison() -> None:
     board = trial_scoreboard(_summary())
     assert board is not None
-    assert board["live_profile"] == LIVE_PROFILE == "N"
+    assert board["live_profile"] == LIVE_PROFILE is None
     assert board["days"] == 2 and board["review_days"] == 30
     f, n = board["profiles"]["F"], board["profiles"]["N"]
-    assert n["is_live"] and not f["is_live"] and not board["profiles"]["B"]["is_live"]
+    assert not n["is_live"] and not f["is_live"] and not board["profiles"]["B"]["is_live"]
     assert f["caps"]["cta_cap"] == 0.1 and n["caps"]["cta_cap"] == 0.02
     assert board["profiles"]["A"]["caps"] is None
     assert f["cum_daily_excess_usd"] == [-6.0, -4.5]
@@ -89,10 +89,10 @@ def test_overview_exposes_trial_and_metrics_emit_profiles(tmp_path: Path) -> Non
     overview = client.get("/api/v1/overview").json()
     assert overview["autopilot_trial"]["profiles"]["F"]["excess_usd"] == -118.72
     subset = client.get("/api/v1/overview", params={"include": "autopilot_trial"}).json()
-    assert subset["autopilot_trial"]["live_profile"] == "N"
+    assert subset["autopilot_trial"]["live_profile"] is None
 
     text = render_prometheus_metrics(overview)
     assert 'hl_autopilot_trial_excess_usd{profile="F",live="0"} -118.72' in text
-    assert 'hl_autopilot_trial_excess_usd{profile="N",live="1"} -28.55' in text
+    assert 'hl_autopilot_trial_excess_usd{profile="N",live="0"} -28.55' in text
     assert 'hl_autopilot_trial_delta_excess_usd{comparison="F-B"} -53.88' in text
     assert "hl_autopilot_trial_days 2" in text

@@ -376,6 +376,7 @@ def test_autopilot_cold_start_policy_floor_ramp_and_scoped_remediation_cooldown(
         enable_scoped_cap_remediation=True,
         use_sleeve_maker_rebalance_costs=True,
         min_rebalance_gain_to_cost_ratio=3.0,
+        rebalance_cost_bps=0.7,  # per $1 of the 1.73x gross notional the ramp trades
     )
     res = ap.run_autopilot_tick(
         client=None,

@@ -90,3 +90,51 @@ it("renders the strategy page from the detail API without deposit or bonus featu
   await user.click(screen.getByRole("button", { name: /Strategy catalog/ }));
   expect(onBack).toHaveBeenCalled();
 });
+
+it("renders a dedicated reserve page for hyperevm_yield_stack without fetching /api/v1/strategies/*", async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const onBack = vi.fn();
+  const data = {
+    generated_at_utc: "2026-12-22 12:00 UTC",
+    autopilot: {
+      yield_stack_apr_pct: 14.5,
+      yield_stack_held_lots: {
+        axis: {
+          instrument: "Pendle PT-sUSDx Loop 2x (Ethereum)",
+          chain: "Ethereum",
+          entry_apr_pct: 19.8,
+          mark_apr_pct: 14.98,
+          borrow_apr_pct: 9.86,
+        },
+      },
+      sleeves: [{ name: "hyperevm_yield_stack", actual_weight_pct: 39.9, allocation_usd: 100_184 }],
+    },
+  } as never;
+  render(
+    <LangProvider>
+      <StrategyPage strategyId="hyperevm_yield_stack" data={data} analytics={null} onBack={onBack} />
+    </LangProvider>,
+  );
+  const page = screen.getByTestId("strategy-page");
+  expect(page).toHaveTextContent("14.5% APR");
+  expect(page).toHaveTextContent("No DD · 2x DeFi");
+  expect(page).toHaveTextContent("Pendle PT-sUSDx Loop 2x (Ethereum)");
+  expect(page).toHaveTextContent("$100 184");
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("renders a clean not-found card on unknown strategy 404 instead of raw HTTP 404", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Unknown strategy" }), { status: 404 })));
+  const onBack = vi.fn();
+  render(
+    <LangProvider>
+      <StrategyPage strategyId="nonexistent_xyz" data={null} analytics={null} onBack={onBack} />
+    </LangProvider>,
+  );
+  const notFound = await screen.findByTestId("strategy-not-found");
+  expect(notFound).toHaveTextContent("Strategy not found");
+  expect(notFound).not.toHaveTextContent("HTTP 404");
+  await userEvent.setup().click(within(notFound).getByRole("button", { name: "Back to strategy catalog" }));
+  expect(onBack).toHaveBeenCalled();
+});

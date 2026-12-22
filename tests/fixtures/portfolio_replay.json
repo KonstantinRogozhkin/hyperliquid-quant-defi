@@ -13,7 +13,7 @@
     "actions": {
       "OPEN": 14
     },
-    "fund_nav": 249990.18,
+    "fund_nav": 249987.47,
     "positions": {
       "APT": 3960.72,
       "ARB": 3668.5,
@@ -43,7 +43,7 @@
       "tick_reserve_yield_usd": 0.270286
     },
     "actions": {},
-    "fund_nav": 249976.4,
+    "fund_nav": 249973.69,
     "positions": {
       "APT": 3988.81,
       "ARB": 3683.88,
@@ -73,7 +73,7 @@
       "tick_reserve_yield_usd": 0.269477
     },
     "actions": {},
-    "fund_nav": 249968.32,
+    "fund_nav": 249965.61,
     "positions": {
       "APT": 4011.56,
       "ARB": 3700.94,
@@ -106,7 +106,7 @@
       "PARTIAL_CLOSE": 1,
       "REBALANCE": 1
     },
-    "fund_nav": 249965.7,
+    "fund_nav": 249962.8,
     "positions": {
       "APT": 4027.53,
       "ARB": 3719.23,
@@ -136,7 +136,7 @@
       "tick_reserve_yield_usd": 0.267955
     },
     "actions": {},
-    "fund_nav": 249968.09,
+    "fund_nav": 249965.19,
     "positions": {
       "APT": 4035.76,
       "ARB": 3738.23,
@@ -170,7 +170,7 @@
       "PARTIAL_CLOSE": 1,
       "REBALANCE": 2
     },
-    "fund_nav": 249974.15,
+    "fund_nav": 249971.25,
     "positions": {
       "APT": 5945.41,
       "AVAX": 6034.44,
@@ -200,7 +200,7 @@
     "actions": {
       "OPEN": 2
     },
-    "fund_nav": 249976.07,
+    "fund_nav": 249973.03,
     "positions": {
       "APT": 5934.24,
       "ARB": -1247.09,
@@ -232,7 +232,7 @@
     "actions": {
       "PARTIAL_CLOSE": 1
     },
-    "fund_nav": 249976.56,
+    "fund_nav": 249973.52,
     "positions": {
       "APT": 5912.95,
       "ARB": -1252.98,
@@ -264,7 +264,7 @@
     "actions": {
       "REBALANCE": 2
     },
-    "fund_nav": 249975.05,
+    "fund_nav": 249972.01,
     "positions": {
       "APT": 5883.59,
       "ARB": -3190.67,
@@ -294,7 +294,7 @@
       "tick_reserve_yield_usd": 0.257075
     },
     "actions": {},
-    "fund_nav": 249969.73,
+    "fund_nav": 249966.69,
     "positions": {
       "APT": 5848.72,
       "ARB": -3202.72,
@@ -327,7 +327,7 @@
       "PARTIAL_CLOSE": 4,
       "REBALANCE": 2
     },
-    "fund_nav": 249960.44,
+    "fund_nav": 249957.4,
     "positions": {
       "APT": 5811.18,
       "ARB": -5307.02,

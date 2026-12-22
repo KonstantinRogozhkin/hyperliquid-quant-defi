@@ -23,6 +23,8 @@ _DECISION_SCHEMA_SPEC = (
 PROPOSER_SYSTEM_PROMPT = (
     "You are Stage 1 (Quant Proposer) for a market-neutral quantitative portfolio. "
     "Before answering, call compute_correlation_matrix, simulate_allocation, and stress_test_portfolio. "
+    "Evaluate core passive yield (hyperevm_yield_stack, 30-90d holding horizon) on expected_net_gain_bps_30d "
+    "and payback_days <= 14 rather than rejecting its 15 bps entry cost on a 7-day horizon. "
     f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
@@ -36,7 +38,8 @@ AUDITOR_SYSTEM_PROMPT = (
 JUDGE_SYSTEM_PROMPT = (
     "You are Stage 3 (Portfolio CIO / Final Judge). "
     "Compare Option A (HOLD), Option B (Proposal_1), and Option C (Critique_2) using their verified metrics. "
-    "Apply the asymmetry rule: choose REBALANCE only if expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps "
+    "Apply the asymmetry rule: for tactical active rotations, choose REBALANCE only if expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps; "
+    "for entering or sizing core hyperevm_yield_stack (30-90d holding horizon), pass when expected_net_gain_bps_30d >= 2.5 * estimated_rebalance_cost_bps and payback_days <= 14, "
     "AND stress DD does not worsen (unless exiting a degraded sleeve defensively). "
     f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
@@ -52,6 +55,7 @@ class StageTrace(BaseModel):
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     latency_ms: int = 0
     input_tokens: int = 0
+    cached_input_tokens: int = 0
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
     valid_constraints: bool = True
@@ -175,6 +179,7 @@ def _repair_once(
         tool_calls=[*base_res.tool_calls, *rep_res.tool_calls],
         latency_ms=base_res.latency_ms + rep_res.latency_ms,
         input_tokens=base_res.input_tokens + rep_res.input_tokens,
+        cached_input_tokens=base_res.cached_input_tokens + rep_res.cached_input_tokens,
         output_tokens=base_res.output_tokens + rep_res.output_tokens,
         estimated_cost_usd=round(base_res.estimated_cost_usd + rep_res.estimated_cost_usd, 6),
         error=rep_res.error,
@@ -257,6 +262,7 @@ def run_solo(
         tool_calls=res.tool_calls,
         latency_ms=res.latency_ms,
         input_tokens=res.input_tokens,
+        cached_input_tokens=res.cached_input_tokens,
         output_tokens=res.output_tokens,
         estimated_cost_usd=res.estimated_cost_usd,
         valid_constraints=valid,
@@ -382,6 +388,7 @@ def run_three_stage_council(
             tool_calls=p_tool_calls,
             latency_ms=p_res.latency_ms,
             input_tokens=p_res.input_tokens,
+            cached_input_tokens=p_res.cached_input_tokens,
             output_tokens=p_res.output_tokens,
             estimated_cost_usd=p_res.estimated_cost_usd,
             valid_constraints=p_valid,
@@ -413,6 +420,7 @@ def run_three_stage_council(
         tool_calls=a_res.tool_calls,
         latency_ms=a_res.latency_ms,
         input_tokens=a_res.input_tokens,
+        cached_input_tokens=a_res.cached_input_tokens,
         output_tokens=a_res.output_tokens,
         estimated_cost_usd=a_res.estimated_cost_usd,
         valid_constraints=a_valid,
@@ -441,7 +449,9 @@ def run_three_stage_council(
     j_prompt = (
         f"FundStatePacket:\n{pkt_json}\n\n"
         f"Verified Options Table:\n{json.dumps(options_table, separators=(',', ':'))}\n\n"
-        "Apply the asymmetry rule (expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps) and output final DecisionOutput JSON. "
+        "Apply the asymmetry rule (tactical rotations: expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps; "
+        "core hyperevm_yield_stack sizing: expected_net_gain_bps_30d >= 2.5 * estimated_rebalance_cost_bps and payback_days <= 14) "
+        "and output final DecisionOutput JSON. "
         "target_weights must include every sleeve_id from FundStatePacket summing to 1.0."
     )
     j_res = _call_with_fallback(
@@ -490,18 +500,38 @@ def run_three_stage_council(
         sim_final = toolset.simulate_allocation(j_dec.target_weights)
         rebal_cost = float(sim_final["rebalance_cost_bps"])
         gross_gain = float(sim_final["gross_gain_bps_7d"])
-        if packet.risk_mode == "normal" and rebal_cost > 1e-6 and gross_gain < 2.5 * rebal_cost:
+        net_gain_30d = float(sim_final.get("expected_net_gain_bps_30d", 0.0))
+        payback_days = sim_final.get("payback_days")
+        turnover = float(sim_final.get("turnover_one_way", 0.0))
+        delta_ys = float(j_dec.target_weights.get("hyperevm_yield_stack", 0.0)) - float(
+            opt_a.get("hyperevm_yield_stack", 0.0)
+        )
+        is_core_yield_stack_entry = delta_ys > 0.005 and turnover > 1e-9 and delta_ys >= 0.5 * turnover
+        passes_7d = gross_gain >= 2.5 * rebal_cost
+        passes_30d_core = (
+            is_core_yield_stack_entry
+            and net_gain_30d >= 2.5 * rebal_cost
+            and payback_days is not None
+            and float(payback_days) <= 14.0
+        )
+        if packet.risk_mode == "normal" and rebal_cost > 1e-6 and not (passes_7d or passes_30d_core):
             final_fb = "asymmetry_rule_hold"
+            reason_detail = (
+                f"gross_gain_7d ({gross_gain:.2f} bps) < 2.5x cost ({2.5 * rebal_cost:.2f} bps)"
+                if not is_core_yield_stack_entry
+                else (
+                    f"core hyperevm_yield_stack failed 30d rule "
+                    f"(net_gain_30d={net_gain_30d:.2f} bps vs 2.5x cost={2.5 * rebal_cost:.2f} bps, "
+                    f"payback_days={payback_days})"
+                )
+            )
             j_dec = DecisionOutput(
                 action="HOLD",
                 target_weights=opt_a,
                 expected_net_gain_bps_7d=0.0,
                 estimated_rebalance_cost_bps=0.0,
                 confidence=j_dec.confidence,
-                rationale_summary=(
-                    f"Asymmetry rule enforced HOLD: gross_gain_7d ({gross_gain:.2f} bps) < "
-                    f"2.5x cost ({2.5 * rebal_cost:.2f} bps)."
-                ),
+                rationale_summary=f"Asymmetry rule enforced HOLD: {reason_detail}.",
                 risk_flags=["asymmetry_rule_hold"],
             )
 
@@ -513,6 +543,7 @@ def run_three_stage_council(
         tool_calls=j_res.tool_calls,
         latency_ms=j_res.latency_ms,
         input_tokens=j_res.input_tokens,
+        cached_input_tokens=j_res.cached_input_tokens,
         output_tokens=j_res.output_tokens,
         estimated_cost_usd=j_res.estimated_cost_usd,
         valid_constraints=safety_passed,

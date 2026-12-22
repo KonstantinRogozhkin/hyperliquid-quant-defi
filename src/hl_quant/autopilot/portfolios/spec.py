@@ -73,17 +73,23 @@ _LIMIT_FIELDS = frozenset(f.name for f in fields(PaperRiskPolicy))
 _BOOL_LIMITS = frozenset(f.name for f in fields(PaperRiskPolicy) if isinstance(f.default, bool))
 # Sleeves whose weight is not an active bet: the Tier-0 reserve and the passive yield stack.
 _PASSIVE = frozenset({RESERVE, "hyperevm_yield_stack"})
-_EVIDENCE_PARAMS = frozenset(f.name for f in fields(EvidencePolicy)) - _LIMIT_FIELDS - {"allocator"}
-_STAT_PARAMS = frozenset(
-    {
-        "core",
-        "active_budget",
-        "max_sleeve_weight",
-        "min_history_days",
-        "lookback_days",
-        "incubation_weight",
-        "mean_shrink_days",
-    }
+_REBALANCE_OVERRIDE_PARAMS = frozenset(
+    {"max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"}
+)
+_EVIDENCE_PARAMS = (frozenset(f.name for f in fields(EvidencePolicy)) - _LIMIT_FIELDS - {"allocator"}) | _REBALANCE_OVERRIDE_PARAMS
+_STAT_PARAMS = (
+    frozenset(
+        {
+            "core",
+            "active_budget",
+            "max_sleeve_weight",
+            "min_history_days",
+            "lookback_days",
+            "incubation_weight",
+            "mean_shrink_days",
+        }
+    )
+    | _REBALANCE_OVERRIDE_PARAMS
 )
 _AI_PARAMS = frozenset(
     {
@@ -217,6 +223,8 @@ def check_safety_ceilings(policy: PaperRiskPolicy, where: str, *, primary: bool)
             raise PortfolioConfigError(f"{where}: {key} must be a finite number >= 0")
         if value > ceiling:
             raise PortfolioConfigError(f"{where}: {key}={value:g} is above its safety ceiling {ceiling:g}")
+    if not (0.5 < float(policy.coin_cap_headroom) <= 1.0):
+        raise PortfolioConfigError(f"{where}: coin_cap_headroom must be in (0.5, 1.0]")
     if policy.sleeve_dd_scale <= 0.0:
         raise PortfolioConfigError(f"{where}: sleeve_dd_scale must be above 0")
     if primary and policy.net_delta_cap <= 0.0:
@@ -296,7 +304,17 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         unknown = set(params) - _EVIDENCE_PARAMS
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown evidence params {sorted(unknown)}")
-        return kind, EvidencePortfolioPolicy(**limits, **params, name=name, selection=selection)
+        ev_params = dict(params)
+        for key in _REBALANCE_OVERRIDE_PARAMS & set(ev_params):
+            raw_v = ev_params[key]
+            if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)) or not math.isfinite(raw_v):
+                raise PortfolioConfigError(f"{where}: allocator.params.{key} must be a finite number")
+            if key == "target_weight_ewma_alpha" and not (0.0 < float(raw_v) <= 1.0):
+                raise PortfolioConfigError(f"{where}: allocator.params.{key} must be in (0, 1]")
+            if key != "target_weight_ewma_alpha" and float(raw_v) < 0.0:
+                raise PortfolioConfigError(f"{where}: allocator.params.{key} must be >= 0")
+            ev_params[key] = float(raw_v)
+        return kind, EvidencePortfolioPolicy(**limits, **ev_params, name=name, selection=selection)
     if kind == "ai_decision":
         unknown = set(params) - _AI_PARAMS
         if unknown:
@@ -361,14 +379,14 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "enable_dvol_vrp_filter",
             "dvol_vrp_threshold_pct",
             "dvol_vrp_negative_scale",
-            "enable_notional_rebalance_costs",
+            "enable_xs_payback_alignment",
             "freeze_allows_carry_swaps",
         }
         unknown = set(params) - vts_params
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
-        for flag in ("enable_dvol_vrp_filter", "enable_notional_rebalance_costs", "freeze_allows_carry_swaps"):
+        for flag in ("enable_dvol_vrp_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps"):
             if flag in vts and not isinstance(vts[flag], bool):
                 raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
         if "dvol_vrp_threshold_pct" in vts:
@@ -397,6 +415,15 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
     stat = dict(params)
+    for key in _REBALANCE_OVERRIDE_PARAMS & set(stat):
+        raw_v = stat[key]
+        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)) or not math.isfinite(raw_v):
+            raise PortfolioConfigError(f"{where}: allocator.params.{key} must be a finite number")
+        if key == "target_weight_ewma_alpha" and not (0.0 < float(raw_v) <= 1.0):
+            raise PortfolioConfigError(f"{where}: allocator.params.{key} must be in (0, 1]")
+        if key != "target_weight_ewma_alpha" and float(raw_v) < 0.0:
+            raise PortfolioConfigError(f"{where}: allocator.params.{key} must be >= 0")
+        stat[key] = float(raw_v)
     stat["core"] = _sleeve_weights(stat.get("core"), f"{where}: allocator.params.core")
     for key in ("active_budget", "max_sleeve_weight", "incubation_weight"):
         if key in stat and not 0.0 <= float(stat[key]) <= 1.0:

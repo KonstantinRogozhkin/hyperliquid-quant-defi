@@ -809,11 +809,35 @@ it("renders isolated forward-paper C3 OOS tracker with 0% capital badge", () => 
   expect(within(section).getByText(/0% capital · outside PAP|0% капитала · вне реестра PAP/i)).toBeInTheDocument();
   expect(within(section).getByTestId("forward-paper-C3_4v_comp_48h")).toBeInTheDocument();
   expect(within(section).getByTestId("forward-paper-C3_cbkrup_48h")).toBeInTheDocument();
-  expect(within(section).getAllByText(/Awaiting first worker tick|Ожидает первого тика/i)).toHaveLength(2);
+  expect(within(section).getByTestId("forward-paper-UW_gex_beta_tilt_24h")).toBeInTheDocument();
+  expect(within(section).getAllByText(/Awaiting first worker tick|Ожидает первого тика/i)).toHaveLength(3);
 });
 
 it("displays live isolated forward-paper metrics without affecting PAP roster", () => {
   const ov = makeOverview();
+  ov.uw_feed_summary = {
+    schema: "hl_uw_feed_v1",
+    status: "ok",
+    updated_at_utc: "2026-12-21T21:45:34Z",
+    tickers_fetched: 32,
+    errors_count: 0,
+    crypto_proxy_gex: { as_of_date: "2026-12-20", cp_gex_z: 0.42, cp_gex_ema3: 0.31, n_tickers: 10 },
+    etf_gex: {
+      crypto_etf_gex_z: -0.55,
+      macro_etf_gex_z: 0.18,
+      by_etf: {
+        IBIT: { as_of_date: "2026-12-20", gex_z: -0.62, gex_ema3: -0.41 },
+        SPY: { as_of_date: "2026-12-20", gex_z: 0.18, gex_ema3: 0.12 },
+      },
+    },
+    vintage_audit: {
+      greek_exposure: { vintage_days: 3, matched_rows: 300, changed_rows: 0, revision_rate_pct: 0, max_abs_diff: 0 },
+      borrow: { vintage_days: 3, matched_rows: 900, changed_rows: 0, revision_rate_pct: 0, max_abs_diff: 0 },
+    },
+    active_earnings_blackouts: [{ ticker: "NVDA", report_date: "2026-12-22", offset_days: -1 }],
+    hard_to_borrow_tickers: [{ ticker: "MSTR", fee_rate_pct: 35, borrow_date: "2026-12-21" }],
+    upcoming_earnings: [],
+  };
   ov.forward_paper_summary = {
     schema: "hl_forward_paper_v1",
     updated_at_utc: "2026-12-21T16:50:00Z",
@@ -849,10 +873,47 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
         next_rebalance_utc: "2026-12-23T12:50:00Z",
         gate_ready: false,
       },
+      {
+        candidate_id: "UW_gex_beta_tilt_24h",
+        label_en: "UW Crypto-Proxy GEX Beta Tilt (24h · 50% Gross)",
+        label_ru: "UW GEX Beta-Тилт крипто-прокси (24ч · 50% gross)",
+        venues: ["unusual_whales", "hyperliquid"],
+        rebalance_hours: 24,
+        status: "tracking",
+        capital_weight_pct: 0,
+        isolated_from_capital: true,
+        initial_capital_usd: 25000,
+        nav_usd: 25120,
+        maker_nav_usd: 25140,
+        net_return_pct: 0.48,
+        maker_return_pct: 0.56,
+        fee_drag_pct: 0.04,
+        funding_pnl_usd: 3,
+        ann_sharpe: 1.15,
+        max_dd_pct: 0.3,
+        corr_with_pap: -0.04,
+        live_hours: 24,
+        rebalance_cycles: 1,
+        target_cycles: 30,
+        active_positions: 10,
+        gross_exposure_pct: 49.5,
+        last_rebalance_utc: "2026-12-21T12:50:00Z",
+        next_rebalance_utc: "2026-12-22T12:50:00Z",
+        gate_ready: false,
+      },
     ],
   };
   render(<LangProvider><StrategyPipelineWorkspace data={ov} proMode={false} /></LangProvider>);
   const card = screen.getByTestId("forward-paper-C3_4v_comp_48h");
+  const gexCard = screen.getByTestId("forward-paper-UW_gex_beta_tilt_24h");
+  expect(within(gexCard).getByText(/UW \+ HL/)).toBeInTheDocument();
+  expect(within(gexCard).getByText(/Next 24h|След\. 24ч/)).toBeInTheDocument();
+  const uwStrip = screen.getByTestId("uw-feed-guards-strip");
+  expect(within(uwStrip).getByText(/cp_gex_z 0\.42/)).toBeInTheDocument();
+  expect(within(uwStrip).getByText(/IBIT GEX -0\.62/)).toBeInTheDocument();
+  expect(within(uwStrip).getByText(/SPY GEX 0\.18/)).toBeInTheDocument();
+  expect(within(uwStrip).getByText(/NVDA/)).toBeInTheDocument();
+  expect(within(uwStrip).getByText(/MSTR \+35%/)).toBeInTheDocument();
   expect(within(card).getByText("Tracking live")).toBeInTheDocument();
   expect(within(card).getByText(/2\/15/)).toBeInTheDocument();
   expect(within(card).getByText("1.42")).toBeInTheDocument();

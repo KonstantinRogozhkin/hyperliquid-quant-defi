@@ -1005,6 +1005,7 @@ def test_m5_inv02_and_allocator_churn_since_deploy_and_overlay_cost(tmp_path: Pa
     assert invs["INV-02"]["metric_value"] == pytest.approx(5_000.0)
     assert invs["INV-02"]["evidence"]["overlay_rebal_cost_24h_usd"] == pytest.approx(18.0)
     assert invs["INV-02"]["evidence"]["rebalance_cost_24h_usd"] == pytest.approx(20.5)
+    assert invs["INV-02"]["evidence"]["window_pnl_24h_usd"] == pytest.approx(-18.0)
 
 
 def test_m5_l2_non_carry_open_trades_and_limit_zero(tmp_path: Path) -> None:
@@ -1083,32 +1084,43 @@ def test_l2_inv08_leg_signs_unified_checks_and_paper_only_alo_drift(tmp_path: Pa
     assert math.isfinite(invs["INV-04"]["metric_value"])
 
 
-def test_pt_loop_depeg_scenarios_use_the_leverage_of_the_held_lots(tmp_path: Path) -> None:
-    state = {
-        "starting_capital_usd": 250_000.0,
-        "gross_equity_usd": 250_000.0,
-        "net_equity_usd": 250_000.0,
-        "last_tick_ms": 1_796_000_000_000,
-        "sleeve_allocations_usd": {"tier0_lending_reserve": 150_000.0, "hyperevm_yield_stack": 100_000.0},
-        "yield_stack_held_mix": {"axis": 0.45, "usdai": 0.15, "liminal": 0.40},
-        "yield_stack_held_lots": {
-            "axis": {"instrument": "Pendle PT-sUSDx Loop 2x (Ethereum)", "fixed": True},
-            "usdai": {"instrument": "Pendle PT-sUSDai Loop 2.5x (Arbitrum)", "fixed": True},
-            "liminal": {"instrument": "Liminal Basis (LIMUSD, Unlevered)", "fixed": False},
-        },
-    }
-    _write_json(tmp_path / "hl_autopilot" / "state.json", state)
-    by_sc = {s["scenario"]: s for s in build_risk_stress_payload(tmp_path, analytics=None)["scenarios"]}
-    # $45k at 2x and $15k at 2.5x: $127.5k of collateral against $60k of own money. The unlevered lot is out.
-    five, ten = by_sc["pt_loop_depeg_neg5"], by_sc["pt_loop_depeg_neg10"]
-    assert (five["loop_equity_usd"], five["loop_collateral_usd"]) == (60_000.0, 127_500.0)
-    assert five["portfolio_pnl_usd"] == pytest.approx(-6_375.0)
-    assert ten["portfolio_pnl_usd"] == pytest.approx(-12_750.0)
-    assert ten["portfolio_pnl_pct"] == pytest.approx(-5.1)
-    assert (ten["largest_issuer"], ten["largest_issuer_pnl_usd"]) == ("axis", -9_000.0)
+def test_risk_stress_includes_pt_loop_depeg_scenarios(tmp_path: Path) -> None:
+    from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
 
-    # Nothing looped, nothing to report.
-    state["yield_stack_held_mix"] = {"liminal": 1.0}
-    _write_json(tmp_path / "hl_autopilot" / "state.json", state)
-    names = {s["scenario"] for s in build_risk_stress_payload(tmp_path, analytics=None)["scenarios"]}
-    assert not {n for n in names if n.startswith("pt_loop")}
+    _write_json(
+        tmp_path / "hl_autopilot" / "state.json",
+        {
+            "gross_equity_usd": 250_000.0,
+            "net_equity_usd": 250_000.0,
+            "sleeve_allocations_usd": {"hyperevm_yield_stack": 100_000.0, "tier0_lending_reserve": 150_000.0},
+            "yield_stack_held_mix": {"axis": 0.5, "liminal": 0.5},
+            "yield_stack_held_lots": {
+                "axis": {"instrument": "Pendle PT-sUSDx Loop 2x (Ethereum)"},
+                "liminal": {"instrument": "Liminal Basis (LIMUSD, Unlevered)"},
+            },
+        },
+    )
+    payload = build_risk_stress_payload(tmp_path)
+    by_id = {s["scenario"]: s for s in payload["scenarios"]}
+    assert "pt_loop_depeg_neg5" in by_id and "pt_loop_depeg_neg10" in by_id
+    neg5 = by_id["pt_loop_depeg_neg5"]
+    assert neg5["loop_equity_usd"] == pytest.approx(50_000.0)
+    assert neg5["loop_collateral_usd"] == pytest.approx(100_000.0)
+    assert neg5["portfolio_pnl_usd"] == pytest.approx(-5_000.0)
+    assert neg5["largest_issuer"] == "axis"
+
+
+def test_stack_depeg_still_counts_unlevered_pt() -> None:
+    from hl_quant.portfolio.yield_stack_mix import loop_depeg_scenarios, stack_depeg_scenarios
+
+    mix = {"axis": 0.6, "liminal": 0.4, "tori": 0.0}
+    lots = {"axis": {"instrument": "Pendle PT-sUSDx (Ethereum)"}, "liminal": {"instrument": "Liminal Basis (LIMUSD, Unlevered)"}}
+    assert loop_depeg_scenarios(mix, lots, 100_000.0) == []
+    neg5, neg10 = stack_depeg_scenarios(mix, lots, 100_000.0)
+    assert (neg5["scenario"], neg10["scenario"]) == ("yield_stack_depeg_neg5", "yield_stack_depeg_neg10")
+    assert (neg5["portfolio_pnl_usd"], neg10["portfolio_pnl_usd"]) == (-5_000.0, -10_000.0)
+    assert (neg10["largest_issuer"], neg10["largest_issuer_pnl_usd"]) == ("axis", -6_000.0)
+    # A loop takes the drop on its whole collateral.
+    lots["axis"]["instrument"] = "Pendle PT-sUSDx Loop 2x (Ethereum)"
+    assert stack_depeg_scenarios(mix, lots, 100_000.0)[0]["portfolio_pnl_usd"] == -8_000.0
+    assert stack_depeg_scenarios(mix, lots, 0.0) == [] and stack_depeg_scenarios({}, lots, 100_000.0) == []

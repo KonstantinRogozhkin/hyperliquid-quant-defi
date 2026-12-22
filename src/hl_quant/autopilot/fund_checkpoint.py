@@ -139,6 +139,22 @@ def _record_portfolio(
                         + (book.ys_mix.switch_cost_usd if book.ys_mix is not None else 0.0),
                         4,
                     ),
+                    **(
+                        {
+                            "last_yield_stack_switch": {
+                                "ts_ms": ctx.ts_ms,
+                                "reason": book.ys_mix.reason,
+                                "switch_cost_usd": round(book.ys_mix.switch_cost_usd, 4),
+                                "held_apr_pct": round(book.ys_mix.apr_pct, 4),
+                            }
+                        }
+                        if (book.ys_mix is not None and book.ys_mix.switched)
+                        else (
+                            {"last_yield_stack_switch": dict(state["last_yield_stack_switch"])}
+                            if isinstance(state.get("last_yield_stack_switch"), dict)
+                            else {}
+                        )
+                    ),
                 }
                 if cfg.hold_yield_stack_mix
                 else {}
@@ -223,7 +239,9 @@ def _record_portfolio(
                 "hours_since_last_rebalance": rotation.bands.hours_since_last_rebal,
                 "min_rebalance_interval_hours": cfg.min_rebalance_interval_hours,
                 "est_rebalance_cost_usd": round(quote.est_rebal_cost_usd, 4),
-                "est_rebalance_cost_before_netting_usd": round(quote.est_naive_cost_usd, 4),
+                "est_rebalance_cost_before_netting_usd": round(
+                    quote.est_naive_cost_usd + quote.est_yield_stack_cost_usd, 4
+                ),
                 "delta_expected_daily_net_carry_usd": round(quote.delta_expected_daily_net_carry_usd, 4),
                 "point_delta_expected_daily_net_carry_usd": round(
                     as_float(

@@ -335,8 +335,8 @@
       "released_total_weight": 0.0
      },
      "emergency_breach_triggers": [],
-     "est_rebalance_cost_before_netting_usd": 4.9292,
-     "est_rebalance_cost_usd": 23.3043,
+     "est_rebalance_cost_before_netting_usd": 35.4378,
+     "est_rebalance_cost_usd": 35.4378,
      "expected_7d_yield_uplift_usd": 18.9668,
      "expected_apr_breakdown": {
       "cex_dex_paper": {
@@ -546,7 +546,7 @@
      "rebalance_flow_netting_efficiency_pct": 0.0,
      "rebalance_flow_netting_fee_savings_usd": 0.0,
      "rebalance_l1_deadband_pct": 10.0,
-     "rebalance_payback_days_est": 8.6,
+     "rebalance_payback_days_est": 13.08,
      "rebalance_payback_ok": false,
      "rebalance_reason": "",
      "rebalance_skip_reason": "payback_hurdle_failed",
@@ -1422,8 +1422,8 @@
      "released_total_weight": 0.0
     },
     "emergency_breach_triggers": [],
-    "est_rebalance_cost_before_netting_usd": 4.9292,
-    "est_rebalance_cost_usd": 23.3043,
+    "est_rebalance_cost_before_netting_usd": 35.4378,
+    "est_rebalance_cost_usd": 35.4378,
     "expected_7d_yield_uplift_usd": 18.9668,
     "expected_apr_breakdown": {
      "cex_dex_paper": {
@@ -1633,7 +1633,7 @@
     "rebalance_flow_netting_efficiency_pct": 0.0,
     "rebalance_flow_netting_fee_savings_usd": 0.0,
     "rebalance_l1_deadband_pct": 10.0,
-    "rebalance_payback_days_est": 8.6,
+    "rebalance_payback_days_est": 13.08,
     "rebalance_payback_ok": false,
     "rebalance_reason": "",
     "rebalance_skip_reason": "payback_hurdle_failed",

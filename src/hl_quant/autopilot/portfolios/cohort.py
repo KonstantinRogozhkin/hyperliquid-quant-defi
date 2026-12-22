@@ -50,6 +50,9 @@ from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 
 TRIAL_COHORT = "forward_trial"
 AI_ARENA_COHORT = "ai_arena"
+# Reset AI Arena leaderboard after unifying rebalance execution rules across all 12 arms.
+AI_ARENA_COHORT_RESET_UTC = "2026-12-22T18:00:00Z"
+AI_ARENA_COHORT_RESET_MS = 1_797_962_400_000
 BENCHMARK = "tier0_compounded_365"
 SUMMARY_VERSION = 2
 # Code revisions kept in the summary's log; older ones only count.
@@ -136,16 +139,26 @@ def _config_epochs(ticks: pd.DataFrame) -> int:
 
 
 def _arm_row(
-    spec: PortfolioSpec, state: dict[str, Any], ticks: pd.DataFrame, stress: dict[str, Any]
+    spec: PortfolioSpec,
+    state: dict[str, Any],
+    ticks: pd.DataFrame,
+    stress: dict[str, Any],
+    *,
+    rotation_baseline_usd: float = 0.0,
+    rebaseline_capital: bool = False,
 ) -> tuple[dict[str, Any], dict[int, dict[str, Any]], dict[str, float]] | None:
-    capital = as_float(state.get("starting_capital_usd"))
+    if rebaseline_capital and not ticks.empty and "net_equity_usd" in ticks.columns:
+        ordered = ticks.sort_values("tick_ms", kind="stable")
+        capital = as_float(ordered["net_equity_usd"].iloc[0], as_float(state.get("starting_capital_usd")))
+    else:
+        capital = as_float(state.get("starting_capital_usd"))
     totals = track_totals(ticks, capital) if capital > 0 else None
     if totals is None:
         return None
     days = daily_excess(ticks)
     covered = [d for d in sorted(days) if days[d]["covered"]]
     daily = [days[d]["excess"] * days[d]["open_usd"] for d in covered]
-    rotation = as_float(stress.get("rotation_usd"))
+    rotation = max(0.0, as_float(stress.get("rotation_usd")) - max(0.0, rotation_baseline_usd))
     # The ledger books fees as they crystallize; the performance fee accrued since is a cost of the arm too.
     fund_costs = totals["fund_costs_usd"] + abs(as_float(state.get("accrued_perf_fee_usd")))
     stressed = totals["excess_usd"] - fund_costs - rotation
@@ -186,16 +199,16 @@ def trial_summary(
     revision: str | None = None,
     cohort_id: str = TRIAL_COHORT,
     comparisons: Iterable[tuple[str, str]] | None = None,
+    min_ts_ms: int | None = None,
 ) -> dict[str, Any] | None:
     """Score the cohort's arms from their ledgers. ``None`` until at least one arm has ticked.
 
     ``revision`` (the economic code revision of this run) extends the code-revision log of ``previous``.
+    When ``min_ts_ms`` is provided and at least one arm has ticks at/after it, the cohort is sliced
+    from ``min_ts_ms`` onward with re-baselined capital and post-reset stress cost baselines.
     """
-    rows: dict[str, dict[str, Any]] = {}
-    days: dict[str, dict[int, dict[str, Any]]] = {}
-    capitals: set[float] = set()
-    epochs = 0
-    first_ms: list[int] = []
+    loaded: dict[str, tuple[PortfolioSpec, dict[str, Any], pd.DataFrame, dict[str, Any]]] = {}
+    has_post_reset_tick = False
     for arm, spec in arms.items():
         store = portfolio_store(data_root, spec.id)
         state = store.read_state()
@@ -203,13 +216,50 @@ def trial_summary(
         if state is None or ticks is None:
             continue
         stress = read_json_safe(store.cost_stress)
-        scored = _arm_row(spec, state, ticks, stress if isinstance(stress, dict) else {})
+        stress_dict = stress if isinstance(stress, dict) else {}
+        if min_ts_ms is not None and not ticks.empty and "tick_ms" in ticks.columns:
+            if bool((ticks["tick_ms"] >= min_ts_ms).any()):
+                has_post_reset_tick = True
+        loaded[arm] = (spec, state, ticks, stress_dict)
+    active_reset_ms = min_ts_ms if (min_ts_ms is not None and has_post_reset_tick) else None
+    prev_baselines = (
+        dict((previous or {}).get("reset_stress_baselines") or {})
+        if (active_reset_ms is not None and previous and previous.get("cohort_reset_ms") == active_reset_ms)
+        else {}
+    )
+    baselines: dict[str, float] = {}
+    rows: dict[str, dict[str, Any]] = {}
+    days: dict[str, dict[int, dict[str, Any]]] = {}
+    capitals: set[float] = set()
+    epochs = 0
+    first_ms: list[int] = []
+    for arm, (spec, state, ticks, stress_dict) in loaded.items():
+        eff_ticks = ticks
+        baseline_rot = 0.0
+        if active_reset_ms is not None and "tick_ms" in ticks.columns:
+            eff_ticks = ticks[ticks["tick_ms"] >= active_reset_ms]
+            if eff_ticks.empty:
+                continue
+            baseline_rot = (
+                as_float(prev_baselines.get(arm))
+                if arm in prev_baselines
+                else as_float(stress_dict.get("rotation_usd"))
+            )
+            baselines[arm] = round(baseline_rot, 4)
+        scored = _arm_row(
+            spec,
+            state,
+            eff_ticks,
+            stress_dict,
+            rotation_baseline_usd=baseline_rot,
+            rebaseline_capital=active_reset_ms is not None,
+        )
         if scored is None:
             continue
         rows[arm], days[arm], totals = scored
         capitals.add(as_float(state.get("starting_capital_usd")))
         first_ms.append(int(totals["first_ms"]))
-        epochs = max(epochs, _config_epochs(ticks))
+        epochs = max(epochs, _config_epochs(eff_ticks))
     if not rows:
         return None
     last_ms = max(r["last_ms"] for r in rows.values())
@@ -259,6 +309,7 @@ def trial_summary(
         # Config epochs of the allocator plus changes of the economic code revision during the cohort.
         "environment_revision_count": epochs + as_int(code.get("changes")),
         "code_revisions": code,
+        **({"cohort_reset_ms": active_reset_ms, "reset_stress_baselines": baselines} if active_reset_ms is not None else {}),
         "profiles": rows,
         "paired": paired,
     }
@@ -294,6 +345,7 @@ def write_ai_arena_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> d
         revision=economic_revision(),
         cohort_id=AI_ARENA_COHORT,
         comparisons=arena_comparisons,
+        min_ts_ms=AI_ARENA_COHORT_RESET_MS,
     )
     if summary is not None:
         write_json_atomic(path, summary)
@@ -302,6 +354,8 @@ def write_ai_arena_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> d
 
 __all__ = [
     "AI_ARENA_COHORT",
+    "AI_ARENA_COHORT_RESET_MS",
+    "AI_ARENA_COHORT_RESET_UTC",
     "BENCHMARK",
     "MAX_LOGGED_REVISIONS",
     "TRIAL_COHORT",

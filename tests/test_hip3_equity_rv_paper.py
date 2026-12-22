@@ -86,3 +86,62 @@ def test_hip3_equity_rv_accrues_pnl_and_triggers_dd_stop(tmp_path: Path) -> None
     res2 = run_hip3_equity_rv_paper_tick(None, state_dir=d, cfg=cfg, now_ms=t0 + 3_600_000, market_ctx=shock_ctx, closes_by_sym=closes)
     assert res2["state"]["dd_stop_halted"] is True
     assert res2["state"]["positions"] == []
+
+
+def test_hip3_equity_rv_uw_earnings_blackout_targets_and_mid_rebalance_flatten(tmp_path: Path) -> None:
+    import json
+
+    t0 = int(datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    ctx, closes = _make_sample_market()
+    cfg = Hip3EquityRvConfig(starting_capital_usd=50_000.0, rebalance_interval_hours=6.0, rebalance_deadband_weight=0.50)
+
+    # 1. Target computation excludes blacked-out symbol and remains neutral
+    weights, meta = compute_sector_neutral_targets(ctx, closes, cfg, blackout_symbols={"xyz:NVDA"})
+    assert "xyz:NVDA" not in weights
+    assert meta["uw_earnings_blackouts"] == ["xyz:NVDA"]
+    assert sum(weights.values()) == pytest.approx(0.0, abs=1e-4)
+
+    # 2. Mid-rebalance tick (t0 + 1h < 6h) immediately flattens NVDA despite large deadband
+    d = tmp_path / "hl_hip3_equity_rv_paper"
+    res1 = run_hip3_equity_rv_paper_tick(None, state_dir=d, cfg=cfg, now_ms=t0, market_ctx=ctx, closes_by_sym=closes)
+    assert any(p["coin"] == "xyz:NVDA" for p in res1["state"]["positions"])
+
+    uw_snap = {
+        "updated_at_ms": t0 + 3_600_000,
+        "by_ticker": {"NVDA": {"earnings_dates": ["2026-12-19"]}},  # +1d, inside [-2d, +1d]
+    }
+    res2 = run_hip3_equity_rv_paper_tick(
+        None,
+        state_dir=d,
+        cfg=cfg,
+        now_ms=t0 + 3_600_000,
+        market_ctx=ctx,
+        closes_by_sym=closes,
+        uw_snapshot=uw_snap,
+    )
+    assert res2["state"]["uw_earnings_blackouts"] == ["xyz:NVDA"]
+    assert all(p["coin"] != "xyz:NVDA" for p in res2["state"]["positions"])
+
+    # 3. Disk auto-discovery from state_dir.parent/hl_uw_feed/snapshot.json
+    feed_dir = tmp_path / "hl_uw_feed"
+    feed_dir.mkdir(parents=True, exist_ok=True)
+    (feed_dir / "snapshot.json").write_text(json.dumps(uw_snap), encoding="utf-8")
+    d_auto = tmp_path / "hl_hip3_equity_rv_paper_auto"
+    res_auto = run_hip3_equity_rv_paper_tick(None, state_dir=d_auto, cfg=cfg, now_ms=t0, market_ctx=ctx, closes_by_sym=closes)
+    assert res_auto["state"]["uw_earnings_blackouts"] == ["xyz:NVDA"]
+    assert all(p["coin"] != "xyz:NVDA" for p in res_auto["state"]["positions"])
+
+    # 4. Feature flag off bypasses guard
+    cfg_off = Hip3EquityRvConfig(starting_capital_usd=50_000.0, enable_uw_earnings_blackout=False)
+    d_off = tmp_path / "hl_hip3_equity_rv_paper_off"
+    res_off = run_hip3_equity_rv_paper_tick(
+        None,
+        state_dir=d_off,
+        cfg=cfg_off,
+        now_ms=t0,
+        market_ctx=ctx,
+        closes_by_sym=closes,
+        uw_snapshot=uw_snap,
+    )
+    assert res_off["state"]["uw_earnings_blackouts"] == []
+    assert any(p["coin"] == "xyz:NVDA" for p in res_off["state"]["positions"])

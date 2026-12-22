@@ -157,3 +157,74 @@ def test_forward_paper_tick_48h_cycle_mtm_and_isolation(tmp_path: Path) -> None:
 
     reg = json.loads(Path("config/promoted_alphas/registry.json").read_text(encoding="utf-8"))
     assert reg["policy"]["max_active_models"] == 67
+
+
+def test_bitfinex_retries_once_on_429_and_records_status_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from hl_quant.alpha.forward_paper import venues as venues_mod
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: object = None, headers: dict[str, str] | None = None) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.headers = headers or {}
+            self.request = httpx.Request("GET", "https://api-pub.bitfinex.com/v2/candles/trade:1D:tBTCUSD/hist")
+
+        def json(self) -> object:
+            return self._payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError(
+                    f"HTTP {self.status_code}",
+                    request=self.request,
+                    response=httpx.Response(self.status_code, request=self.request),
+                )
+
+    sleeps: list[float] = []
+    calls = {"n": 0}
+
+    class _RetryClient:
+        def get(self, url: str, params: dict[str, object] | None = None) -> _FakeResp:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _FakeResp(429, headers={"Retry-After": "1.5"})
+            return _FakeResp(200, payload=[[1766275200000, 100.0, 105.0, 110.0, 99.0, 25.0]])
+
+    rows = venues_mod._fetch_bitfinex_coin(
+        _RetryClient(), "BTC", 1766000000000, 1766300000000, 10, retry_sleep=sleeps.append
+    )
+    assert calls["n"] == 2
+    assert sleeps == [1.5]
+    assert len(rows) == 1 and rows[0]["coin"] == "BTC" and rows[0]["venue"] == "bitfinex"
+
+    class _Always429Client:
+        def __enter__(self) -> _Always429Client:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(self, url: str, params: dict[str, object] | None = None) -> _FakeResp:
+            if "bitfinex" in url:
+                return _FakeResp(429, headers={"Retry-After": "0.5"})
+            return _FakeResp(404)
+
+    monkeypatch.setattr(venues_mod, "make_client", lambda **kw: _Always429Client())
+    monkeypatch.setattr(venues_mod, "_fetch_hl_contexts", lambda client, coins: ({"BTC": 100.0}, {"BTC": 0.0}))
+    monkeypatch.setattr(
+        venues_mod,
+        "_fetch_hl_perp_daily",
+        lambda client, coins, s, e: pd.DataFrame(columns=["day", "coin", "close", "volume", "quote_vol"]),
+    )
+    monkeypatch.setattr(venues_mod.time, "sleep", lambda _s: None)
+
+    snap = venues_mod.fetch_market_snapshot(
+        tmp_path / "venue_cache.parquet",
+        now_utc=datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc),
+        coins=("BTC",),
+        bitfinex_delay_s=0.0,
+    )
+    assert snap.venue_health["bitfinex"]["coins_err"] == 1
+    assert snap.venue_health["bitfinex"]["last_error"] == "HTTPStatusError(429)"

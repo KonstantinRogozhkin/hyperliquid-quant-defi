@@ -58,8 +58,8 @@ class RebalanceCosts:
         return max(0.0, amount_usd) * max(0.0, float(self.cfg.yield_stack_rebalance_cost_bps)) / 1e4
 
     def yield_stack_flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], gross_usd: float) -> float:
-        """Cost of the stack's own leg in a rebalance. The stack stays in ``reserves`` so the half-turnover
-        trading-fee sum never counts it; this charges its leg in full instead.
+        """Cost of the stack's own leg in a rebalance. The stack stays in ``reserves`` so the
+        trading-fee sum never counts it; this charges its leg instead.
         """
         dw = abs(as_float(tgt_w.get("hyperevm_yield_stack")) - as_float(act_w.get("hyperevm_yield_stack")))
         return self.yield_stack_leg_cost_usd(max(0.0, gross_usd) * dw)
@@ -74,29 +74,34 @@ class RebalanceCosts:
             return dep_raw
         return max(self.min_deployed, dep_raw)
 
-    def traded_frac(self, k_name: str, tgt_v: float, act_v: float) -> float:
-        """Notional traded per $1 moved into or out of a sleeve.
+    def traded_notional_per_usd(self, k_name: str, tgt_v: float, act_v: float) -> float:
+        """Gross notional the sleeve trades per $1 of allocation moved.
 
-        Legacy: half of the margin share, which undercounts a sleeve that trades several dollars of legs
-        per dollar of margin. ``enable_notional_rebalance_costs`` counts the gross leverage in full: the
-        sleeve that shrinks and the one that grows each pay for their own fills.
+        Fees are paid on notional, while ``deployed_frac`` is locked margin: an XS book at 1.2x gross on 4x
+        margin has 0.3 deployed. Same basis as the overlay's cost (``overlay_settlement``).
         """
         dep = self.deployed(k_name, tgt_v, act_v)
-        if not self.cfg.enable_notional_rebalance_costs:
-            return 0.5 * dep
         info = self.sleeves.get(k_name) or {}
-        # A flat sleeve holds no legs: its default leverage is not a position to trade.
-        flat = "deployed_frac" in info and as_float(info.get("deployed_frac")) <= 0.0
-        return dep if flat else max(dep, as_float(info.get("leverage"), 0.0))
+        if as_float(info.get("deployed_frac"), 1.0) <= 0.0:
+            return dep
+        return max(dep, as_float(info.get("leverage"), dep))
 
-    def flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], only: set[str] | None = None) -> float:
-        """Trading fees of every non-reserve weight change before cross-sleeve netting."""
+    def trading_cost_usd(
+        self,
+        tgt_w: dict[str, float],
+        act_w: dict[str, float],
+        gross_usd: float,
+        only: set[str] | None = None,
+    ) -> float:
+        """One-way fees of every trading sleeve's leg. Each leg pays in full: the other side of the move is
+        either a free reserve or another sleeve that trades, and pays, its own notional.
+        """
         return sum(
-            self.gross_before_rebal
+            max(0.0, gross_usd)
             * abs(tgt_w.get(k, 0.0) - act_w.get(k, 0.0))
-            * self.traded_frac(k, tgt_w.get(k, 0.0), act_w.get(k, 0.0))
+            * self.traded_notional_per_usd(k, tgt_w.get(k, 0.0), act_w.get(k, 0.0))
             * (self.bps(k) / 1e4)
-            for k in (tgt_w if only is None else set(tgt_w) | set(act_w))
+            for k in sorted(set(tgt_w) | set(act_w))
             if k not in self.reserves and (only is None or k in only)
         )
 
@@ -115,7 +120,12 @@ class RebalanceCosts:
         residual unnetted orders remain. Scaling the cap by ``part_cost_usd * (netted_offset / gross_flow)``
         guarantees partial netting leaves proportional fees on residual trades.
         """
-        raw_savings = max(0.0, as_float(netting_doc.get("estimated_fee_savings_usd")))
+        # Crossed flow saves the fee on both of its sides, as both are in the naive cost.
+        raw_savings = max(
+            0.0,
+            as_float(netting_doc.get("estimated_fee_savings_usd")),
+            as_float(netting_doc.get("gross_fee_savings_usd")),
+        )
         if naive_cost_usd <= 0.0 or raw_savings <= 0.0:
             return 0.0
         gross_flow = max(0.0, as_float(netting_doc.get("gross_flow_notional_usd")))
@@ -126,7 +136,8 @@ class RebalanceCosts:
         part_raw = netting_doc.get("participating_sleeves")
         if isinstance(part_raw, list) and part_raw:
             part_set = {str(s) for s in part_raw}
-            part_cost_usd = min(naive_cost_usd, self.flow_cost_usd(tgt_w, act_w, part_set))
+            part_cost_raw = self.trading_cost_usd(tgt_w, act_w, self.gross_before_rebal, only=part_set)
+            part_cost_usd = min(naive_cost_usd, part_cost_raw)
         else:
             part_cost_usd = naive_cost_usd
         return round(min(raw_savings, part_cost_usd * eff_frac), 4)
@@ -150,6 +161,7 @@ class RotationQuote:
     eff_deadband_pct: float
     eff_deadband_triggered: bool
     eff_rebal_cooldown_ok: bool
+    est_yield_stack_cost_usd: float = 0.0
 
 
 def _price_rotation(
@@ -193,18 +205,23 @@ def _price_rotation(
         except Exception as exc:
             # Intentional broad catch: flow netting is an optional cost optimization; the un-netted plan stays in force.
             logger.warning("autopilot_rebalance_flow_netting_failed: %s", safe_exc_summary(exc))
-    est_naive_cost_usd = costs.flow_cost_usd(planned_exec_weights, actual_weights) if not is_initial else 0.0
+    est_naive_cost_usd = (
+        costs.trading_cost_usd(planned_exec_weights, actual_weights, gross_before_rebal)
+        if not is_initial
+        else 0.0
+    )
     est_flow_netting_savings_usd = costs.netting_savings(
         naive_cost_usd=est_naive_cost_usd,
         tgt_w=planned_exec_weights,
         act_w=actual_weights,
         netting_doc=flow_netting,
     )
-    est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd) + (
+    est_yield_stack_cost_usd = (
         costs.yield_stack_flow_cost_usd(planned_exec_weights, actual_weights, gross_before_rebal)
         if not is_initial
         else 0.0
     )
+    est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd) + est_yield_stack_cost_usd
 
     delta_expected_daily_net_carry_usd = 0.0
     payback_uncertainty_diag: dict[str, Any] = {
@@ -270,8 +287,7 @@ def _price_rotation(
                 if cfg.min_rebalance_gain_to_cost_ratio > 0.0
                 else True
             )
-            min_7d_uplift_ok = 7.0 * uplift_d >= 2.0 * est_rebal_cost_usd
-            rebal_payback_ok = payback_ok and gain_ratio_ok and min_7d_uplift_ok
+            rebal_payback_ok = payback_ok and gain_ratio_ok
             # Break the brand-new-epoch / cold-start policy-floor deadlock: when an explicit
             # policy-floor alpha sleeve sits at ~0% actual weight (e.g. freshly upgraded RL ensemble
             # with obs_days <= 1 whose uncertainty LCB collapses to Tier-0 < Yield Stack APR), allow
@@ -384,4 +400,5 @@ def _price_rotation(
         eff_deadband_pct=eff_deadband_pct,
         eff_deadband_triggered=eff_deadband_triggered,
         eff_rebal_cooldown_ok=eff_rebal_cooldown_ok,
+        est_yield_stack_cost_usd=est_yield_stack_cost_usd,
     )

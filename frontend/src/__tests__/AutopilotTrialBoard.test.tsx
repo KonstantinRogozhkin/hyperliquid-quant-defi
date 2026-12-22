@@ -67,3 +67,18 @@ it("renders nothing without trial data", () => {
   const { container } = render(<LangProvider><AutopilotTrialBoard trial={null} /></LangProvider>);
   expect(container).toBeEmptyDOMElement();
 });
+
+it("handles null live_profile without marking any trial profile live", () => {
+  const noneLive: AutopilotTrial = {
+    ...trial,
+    live_profile: null,
+    profiles: {
+      B: profile({ net_pnl_usd: -56.79, excess_usd: -64.84 }),
+      F: profile({ net_pnl_usd: -110.67, excess_usd: -118.72, max_drawdown_pct: 0.0443 }),
+    },
+  };
+  render(<LangProvider><AutopilotTrialBoard trial={noneLive} /></LangProvider>);
+  const board = screen.getByTestId("autopilot-trial-board");
+  expect(board).not.toHaveTextContent("Live profile");
+  expect(board.querySelector("tr.is-live")).toBeNull();
+});

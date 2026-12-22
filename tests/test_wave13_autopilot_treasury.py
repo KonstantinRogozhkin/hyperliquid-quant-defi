@@ -273,8 +273,8 @@ def test_master_treasury_sweep_parity_7_pools_and_cross_chain_top3(tmp_path: Pat
     }
     (ys_dir / "snapshot.json").write_text(json.dumps(snap), encoding="utf-8")
 
-    # Top-3 average across [hevm_best=11.0, arb=9.0, eth=7.0] = 9.0
-    expected_t0 = (11.0 + 9.0 + 7.0) / 3.0
+    # Top-3 average excluding strategy vault eth_fluid_lite_usdc: [hevm_best=11.0, arb=9.0] = 10.0
+    expected_t0 = (11.0 + 9.0) / 2.0
     t0_pb, _, _ = pb.resolve_live_reserve_benchmark_apr(tmp_path, default_tier0_apr_pct=3.0)
     sp_t0, sp_ys, _ = sp._load_yield_benchmarks(tmp_path, sp.SpotPerpPaperConfig(tier0_lending_apr_pct=3.0))
     sleeves = ap.collect_desk_sleeve_metrics(tmp_path, default_tier0_lending_apr_pct=3.0)
