@@ -1,7 +1,7 @@
 # AGENTS
 
 ## Purpose
-- Standalone Hyperliquid quantitative DeFi research, adverse-aware market-making, Testnet execution, and 4-workspace Live Desk suite (`src/hl_quant/`, `frontend/`).
+- Standalone Hyperliquid quantitative DeFi research, adverse-aware market-making, Testnet execution, and Live Desk suite (`src/hl_quant/`, `frontend/`).
 - Zero dependencies on `BackTesterv2`, `ResearchLAB`, PyTorch, or DuckDB.
 
 ## Git & PR Workflow (Required)
@@ -14,7 +14,7 @@
 
 ## Layout & Workspace Skills
 - `src/hl_quant/`: reusable strategy, microstructure (`hl_lob_tkan.py`), MM, scanner, payback, telemetry, FastAPI (`api/`), and 45-job `scheduler.py` modules.
-- `frontend/`: 4-workspace React + Vite + TypeScript Live Desk SPA (`Simple/PRO`, `Real/Demo`, MetaMask `SIWE`, `Sandbox`).
+- `frontend/`: React + Vite + TypeScript Live Desk SPA (`Simple/PRO` menus, EN/RU, MetaMask `SIWE`, `/wiki` fund guide).
 - `scripts/analytics/` & `scripts/ops/`: thin CLI entrypoints, lock-aware cron wrappers, Grafana builder (`build_grafana_dashboard.py`), and Dokploy deployer (`deploy_dokploy.py`).
 - `docs/wiki/`: 11-page mirror of the GitHub Wiki (sync via `zsh scripts/ops/publish_wiki.sh`).
 - `.agents/skills/`: 5 progressive-disclosure domain skills (`hl-mm-and-microstructure`, `hl-carry-hip3-and-boros`, `hl-live-desk-and-observability`, `hl-pr-release-and-dokploy`, `hl-alpha-research-protocol`) — load the matching `SKILL.md` before modifying its domain.
