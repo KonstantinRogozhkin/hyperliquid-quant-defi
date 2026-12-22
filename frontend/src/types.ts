@@ -492,6 +492,9 @@ export interface AlphaPaperState {
   cum_funding_usd?: number;
   cum_price_pnl_usd?: number | null;
   cum_costs_usd?: number;
+  positions?: Record<string, unknown> | unknown[] | null;
+  settlement_positions?: Record<string, unknown> | unknown[] | null;
+  open_positions_count?: number | null;
   [key: string]: unknown;
 }
 
@@ -1134,6 +1137,20 @@ export interface AutopilotState {
   overlay_rebal_cost_usd?: number | null;
   reconstructed_cum_rebalance_cost_usd?: number | null;
   rebalance_cost_reconciliation_adj_usd?: number | null;
+  yield_stack_apr_pct?: number | null;
+  yield_stack_held_lots?: Record<
+    string,
+    {
+      instrument?: string;
+      fixed?: boolean;
+      chain?: string;
+      maturity_ms?: number | null;
+      entry_apr_pct?: number;
+      mark_apr_pct?: number;
+      pt_yield_pct?: number;
+      borrow_apr_pct?: number;
+    }
+  > | null;
   treasury_pool?: AutopilotTreasuryPool | null;
   observed_at_utc?: string;
   sleeves: AutopilotSleeveRow[];
@@ -1150,6 +1167,9 @@ export interface AutopilotState {
     net_directional_exposure_pct: number;
     directional_sleeve_pct: number;
     reserve_sleeve_pct: number;
+    yield_stack_apr_pct?: number | null;
+    tier0_lending_apr_pct?: number | null;
+    hlp_reserve_apr_pct?: number | null;
     max_weight_drift_pct: number;
     rebalanced_this_tick: boolean;
     rebalance_skip_reason?: string;

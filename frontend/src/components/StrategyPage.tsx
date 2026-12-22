@@ -7,10 +7,11 @@ import { apiJson } from "../apiClient";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide, STRATEGY_GUIDE_GROUPS } from "../strategyGuides";
-import type { AnalyticsPayload, MonthlyReturnRow, OverviewPayload, StrategyDetailPayload } from "../types";
-import { buildCatalogRows } from "./StrategyCatalogTable";
+import type { AnalyticsPayload, OverviewPayload, StrategyDetailPayload } from "../types";
+import { buildCatalogRows } from "../strategyCatalog";
 import { PnlWaterfall, PositionsTable, ScoreBar, tierLabel, underwaterSeries } from "./StrategyDetailModal";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
+import { MonthlyTable, ReserveStrategyPage, StrategyNotFoundPage } from "./StrategyPageFallback";
 
 type Tab = "performance" | "about" | "risk" | "pnl" | "positions" | "terms";
 type FeeMode = "net" | "gross";
@@ -104,46 +105,6 @@ function PerformanceChart({ points, mode }: { points: Array<{ ts: number; value:
   );
 }
 
-function MonthlyTable({ rows }: { rows: MonthlyReturnRow[] }) {
-  const { t, lang } = useLang();
-  const months = Array.from(new Set(rows.flatMap((r) => Object.keys(r.months)))).sort((a, b) => Number(a) - Number(b));
-  if (rows.length === 0 || months.length === 0) {
-    return <div className="sp-empty">{t("No full months of history yet.", "Полных месяцев истории пока нет.")}</div>;
-  }
-  const monthName = (m: string) =>
-    new Date(Date.UTC(2026, Number(m) - 1, 1)).toLocaleDateString(lang, { month: "short", timeZone: "UTC" }).replace(".", "");
-  return (
-    <div className="table-wrap">
-      <table className="sp-monthly">
-        <thead>
-          <tr>
-            <th>{t("Year", "Год")}</th>
-            {months.map((m) => <th key={m} className="num">{monthName(m)}</th>)}
-            <th className="num">YTD</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.year}>
-              <td>{r.year}</td>
-              {months.map((m) => {
-                const v = r.months[m];
-                return (
-                  <td key={m} className={`num mono ${signCls(v)}`}>
-                    {v === undefined ? "·" : fmtPct(v, 2)}
-                    {v !== undefined && r.partial_first_month === m ? "*" : ""}
-                  </td>
-                );
-              })}
-              <td className="num"><span className={`sp-ytd ${signCls(r.ytd)}`}>{fmtPct(r.ytd, 2)}</span></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 export function StrategyPage({
   strategyId,
   data,
@@ -166,7 +127,15 @@ export function StrategyPage({
   const [range, setRange] = useState<Range>(0);
   const [copied, setCopied] = useState(false);
 
+  const guide = getStrategyGuide(strategyId);
+  const isReserveGuide = Boolean(guide && !guide.hasDetailModal);
+
   useEffect(() => {
+    if (isReserveGuide) {
+      setDetail(null);
+      setErr(null);
+      return;
+    }
     let alive = true;
     setDetail(null);
     setErr(null);
@@ -177,7 +146,7 @@ export function StrategyPage({
     return () => {
       alive = false;
     };
-  }, [strategyId]);
+  }, [strategyId, isReserveGuide]);
 
   useEffect(() => {
     if (!copied) return;
@@ -189,7 +158,10 @@ export function StrategyPage({
     () => buildCatalogRows(data, analytics).find((r) => r.detailId === strategyId || r.id === strategyId) ?? null,
     [data, analytics, strategyId],
   );
-  const guide = getStrategyGuide(strategyId);
+  const activeSleeves = useMemo(
+    () => (data?.autopilot?.sleeves ?? []).filter((sl) => (num(sl.actual_weight_pct) ?? 0) >= 0.5).length,
+    [data],
+  );
   const s = detail?.summary;
   const net = fee === "net";
   const ret = net ? s?.net_returns : s?.gross_returns;
@@ -204,10 +176,6 @@ export function StrategyPage({
   const days = s?.days_tracked ?? s?.elapsed_days ?? null;
   const phase = detail?.series?.[0]?.phase ?? (strategyId === "testnet_alo_live" ? "live" : "paper");
   const name = item ? (lang === "ru" ? item.nameRu : item.nameEn) : (detail?.name ?? strategyId);
-  const activeSleeves = useMemo(
-    () => (data?.autopilot?.sleeves ?? []).filter((sl) => (num(sl.actual_weight_pct) ?? 0) >= 0.5).length,
-    [data],
-  );
   const groupMeta = item ? STRATEGY_GUIDE_GROUPS.find((g) => g.id === item.group) : undefined;
   const points = useMemo(
     () => strategyChartPoints(detail?.series ?? [], fee, mode, range),
@@ -228,6 +196,23 @@ export function StrategyPage({
   const copyLink = () => {
     navigator.clipboard?.writeText(window.location.href).then(() => setCopied(true), () => undefined);
   };
+
+  if (isReserveGuide && guide) {
+    return (
+      <ReserveStrategyPage
+        strategyId={strategyId}
+        item={item}
+        guide={guide}
+        data={data}
+        activeSleeves={activeSleeves}
+        onBack={onBack}
+        onNavigateFund={onNavigateFund}
+      />
+    );
+  }
+  if (err && !detail && (/404|not found|unknown strategy/i.test(err) || !guide)) {
+    return <StrategyNotFoundPage strategyId={strategyId} onBack={onBack} />;
+  }
 
   return (
     <div className="sp" data-testid="strategy-page">

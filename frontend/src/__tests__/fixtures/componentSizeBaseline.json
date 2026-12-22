@@ -28,12 +28,12 @@
  "ScannerPairModal.tsx": 562,
  "SimpleHome.tsx": 437,
  "StrategiesWorkspace.tsx": 1138,
- "StrategyCatalogTable.tsx": 1925,
+ "StrategyCatalogTable.tsx": 1557,
  "StrategyDetailModal.tsx": 753,
  "StrategyGuidePanel.tsx": 271,
- "StrategyPage.tsx": 480,
+ "StrategyPage.tsx": 465,
  "StrategyPipelineWorkspace.tsx": 857,
- "StrategyShowcase.tsx": 413,
+ "StrategyShowcase.tsx": 382,
  "SystemWorkspace.tsx": 250,
  "Tooltip.tsx": 219
 }

@@ -3,75 +3,20 @@ import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { STRATEGY_GUIDE_GROUPS, type StrategyGuideGroup } from "../strategyGuides";
 import type { AnalyticsPayload, OverviewPayload } from "../types";
-import { MiniSpark } from "./HomeVisuals";
-import { buildCatalogRows, type CatalogStrategyItem } from "./StrategyCatalogTable";
+import {
+  buildCatalogRows,
+  strategyRisk,
+  trailing30d,
+  type CatalogStrategyItem,
+  type RiskLevel,
+} from "../strategyCatalog";
 import type { ModalTab } from "./StrategyDetailModal";
+import { aprLabel, AprMeta, RiskBadge, Trend30 } from "./StrategyShowcaseParts";
 
-export type RiskLevel = "low" | "medium" | "high";
+export { strategyRisk, trailing30d, type RiskLevel };
 
-const DAY_MS = 86_400_000;
 const HIGH_YIELD_APR = 20;
 const NEAR_FULL_CAPACITY = 85;
-
-/**
- * Plain risk tier from the strategy's realized max net drawdown (%), falling back to its family when the
- * history is too short to have one. Sandbox strategies run on paper with 0% capital and get no tier.
- */
-export function strategyRisk(item: CatalogStrategyItem): RiskLevel | null {
-  if (item.isExperimental) return null;
-  const dd = item.maxDdPct === null ? null : Math.abs(item.maxDdPct);
-  if (dd !== null) return dd < 2 ? "low" : dd < 6 ? "medium" : "high";
-  return item.group === "reserve" || item.group === "master" ? "low" : "medium";
-}
-
-/** Last 30 days of the strategy's NAV curve (dated when available) and its % change over that window. */
-export function trailing30d(item: CatalogStrategyItem): { values: number[]; changePct: number | null } {
-  const curve = item.curve;
-  let values = item.sparkPoints;
-  if (curve && curve.dates.length === curve.net_shares.length && curve.dates.length >= 2) {
-    const end = Date.parse(`${curve.dates[curve.dates.length - 1]}T00:00:00Z`);
-    const dated = curve.dates
-      .map((d, i) => ({ ts: Date.parse(`${d}T00:00:00Z`), v: curve.net_shares[i] }))
-      .filter((p) => Number.isFinite(p.ts) && p.ts >= end - 30 * DAY_MS && typeof p.v === "number" && p.v > 0);
-    if (dated.length >= 2) values = dated.map((p) => p.v);
-  } else {
-    values = values.slice(-30);
-  }
-  const first = values[0];
-  const last = values[values.length - 1];
-  return { values, changePct: values.length >= 2 && first > 0 ? (last / first - 1) * 100 : null };
-}
-
-function RiskBadge({ level }: { level: RiskLevel | null }) {
-  const { t } = useLang();
-  if (!level) return <span className="sc2-risk is-sandbox">{t("Paper only", "Только на бумаге")}</span>;
-  const label =
-    level === "low" ? t("Low risk", "Низкий риск") : level === "medium" ? t("Medium risk", "Средний риск") : t("High risk", "Высокий риск");
-  return (
-    <span
-      className={`sc2-risk is-${level}`}
-      title={t("Based on the strategy's maximum net drawdown so far", "По максимальной просадке стратегии за всё время")}
-    >
-      {label}
-    </span>
-  );
-}
-
-function Trend30({ item }: { item: CatalogStrategyItem }) {
-  const { t } = useLang();
-  const { values, changePct } = trailing30d(item);
-  if (values.length < 3) return <span className="muted">—</span>;
-  return (
-    <span className="sc2-trend">
-      <MiniSpark values={values} label={t("NAV, last 30 days", "Капитал за 30 дней")} />
-      {changePct !== null && <span className={`sc2-trend-chip ${signCls(changePct)}`}>{fmtPct(changePct, 2)}</span>}
-    </span>
-  );
-}
-
-function aprLabel(item: CatalogStrategyItem, suffix: string): string {
-  return item.currentAprPct === null ? "—" : `${fmtPct(item.currentAprPct, 2, false)}${suffix}`;
-}
 
 function shortTagline(item: CatalogStrategyItem, lang: "en" | "ru"): string {
   const text = item.guide ? (lang === "ru" ? item.guide.tagline.ru : item.guide.tagline.en) : "";
@@ -154,11 +99,11 @@ function DetailButton({ item, onOpenModal, onOpenGuide, onOpenStrategy }: { item
       className="sc2-btn"
       aria-label={`${t("Details", "Подробнее")}: ${name}`}
       onClick={() =>
-        item.hasDetailModal
-          ? onOpenStrategy
-            ? onOpenStrategy(item.detailId)
-            : onOpenModal(item.detailId, "about")
-          : onOpenGuide()
+        onOpenStrategy
+          ? onOpenStrategy(item.detailId)
+          : item.hasDetailModal
+            ? onOpenModal(item.detailId, "about")
+            : onOpenGuide()
       }
     >
       {t("Details", "Подробнее")}
@@ -183,10 +128,11 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
     const risk = strategyRisk(item);
     if (filter === "low") return risk === "low";
     if (filter === "medium") return risk === "medium";
-    if (filter === "yield") return (item.currentAprPct ?? -Infinity) >= HIGH_YIELD_APR;
+    if (filter === "yield") return (item.displayAprPct ?? -Infinity) >= HIGH_YIELD_APR;
     return filter !== "portfolio";
   });
   const showMaster = master && (filter === "all" || filter === "portfolio" || (filter === "low" && strategyRisk(master) === "low")) && matchesQuery(master, query);
+  const hasShortHighYield = filter === "yield" && rows.some((r) => r.isShortHistory);
 
   const chips: Array<[SimpleFilter, string]> = [
     ["all", t("All", "Все")],
@@ -223,11 +169,16 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
             </p>
             <div className="sc2-featured-grid">
               <div>
-                <b className="sc2-apr">{aprLabel(master, yearly)}</b>
+                <b className={`sc2-apr ${signCls(master.displayAprPct, 1)}`}>{aprLabel(master, yearly)}</b>
                 <span>{t("Return", "Доходность")}</span>
+                {master.displayAprKind === "realized" && master.forecastAprPct !== null && (
+                  <small className="sc2-apr-meta">
+                    {t("Est. pace", "Прогноз темпа")}: {fmtPct(master.forecastAprPct, 1)}
+                  </small>
+                )}
               </div>
               <div>
-                <RiskBadge level={strategyRisk(master)} />
+                <RiskBadge level={strategyRisk(master)} leveragedReserve={master.hasLeveragedReserve} />
                 <span>{t("Risk", "Риск")}</span>
               </div>
               <div>
@@ -255,9 +206,21 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
         </section>
       )}
 
-      <section aria-labelledby="sc2-list">
-        <h3 className="sc2-h" id="sc2-list">{t("Investment strategies", "Инвестиционные стратегии")}</h3>
-        {filter !== "portfolio" && (
+      {filter === "portfolio" && !showMaster && (
+        <div className="sc2-empty">{t("No portfolios match the filter", "Нет портфелей под этот фильтр")}</div>
+      )}
+
+      {filter !== "portfolio" && (
+        <section aria-labelledby="sc2-list">
+          <h3 className="sc2-h" id="sc2-list">{t("Investment strategies", "Инвестиционные стратегии")}</h3>
+          {hasShortHighYield && (
+            <p className="sc2-filter-note">
+              {t(
+                "Strategies with under 30 days of history show annualized extrapolations — compare with actual period return in parentheses.",
+                "У стратегий с историей менее 30 дней показана экстраполяция в годовые — сравнивайте с фактическим результатом за период в скобках.",
+              )}
+            </p>
+          )}
           <div className="sc2-table sc2-simple" role="table" aria-label={t("Investment strategies", "Инвестиционные стратегии")}>
             <div className="sc2-row sc2-head" role="row">
               <span role="columnheader">{t("Strategy", "Стратегия")}</span>
@@ -273,8 +236,11 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
                   <b>{lang === "ru" ? item.nameRu : item.nameEn}</b>
                   <small>{shortTagline(item, lang)}</small>
                 </span>
-                <span role="cell" data-label={t("Return", "Доходность")} className={`sc2-apr ${signCls(item.currentAprPct, 1)}`}>{aprLabel(item, yearly)}</span>
-                <span role="cell" data-label={t("Risk", "Риск")}><RiskBadge level={strategyRisk(item)} /></span>
+                <span role="cell" data-label={t("Return", "Доходность")} className="sc2-apr-cell">
+                  <span className={`sc2-apr ${signCls(item.displayAprPct, 1)}`}>{aprLabel(item, yearly)}</span>
+                  <AprMeta item={item} />
+                </span>
+                <span role="cell" data-label={t("Risk", "Риск")}><RiskBadge level={strategyRisk(item)} leveragedReserve={item.hasLeveragedReserve} /></span>
                 <span role="cell" data-label={t("30-day trend", "Динамика за 30д")}><Trend30 item={item} /></span>
                 <span role="cell" data-label={t("Share of fund", "Доля в фонде")}>
                   {(item.actualWeightPct ?? 0) >= 0.5 ? fx(item.actualWeightPct, 0, "%") : t("Not allocated", "Не в фонде")}
@@ -284,8 +250,8 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
             ))}
             {rows.length === 0 && <div className="sc2-empty">{t("No strategies match the filter", "Нет стратегий под этот фильтр")}</div>}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
       {sandbox.length > 0 && filter === "all" && (
         <section className="sc2-sandbox" data-testid="showcase-experiments-section">
@@ -383,7 +349,10 @@ function ProShowcase({ data, analytics, onOpenModal, onOpenGuide, onOpenStrategy
                             ? fx(item.actualWeightPct, 1, "%")
                             : "—"}
                     </span>
-                    <span role="cell" data-label={t("Net APR", "Доходность APR")} className={`sc2-apr ${signCls(item.currentAprPct, 1)}`}>{aprLabel(item, "")}</span>
+                    <span role="cell" data-label={t("Net APR", "Доходность APR")} className="sc2-apr-cell">
+                      <span className={`sc2-apr ${signCls(item.displayAprPct, 1)}`}>{aprLabel(item, "")}</span>
+                      <AprMeta item={item} proMode />
+                    </span>
                     <span role="cell" data-label={t("Performance (30d)", "Динамика (30д)")}><Trend30 item={item} /></span>
                     <span role="cell" className="sc2-cap" data-label={t("Capital / capacity", "Капитал / загрузка")}>
                       <b className="mono">{fmtUsd(capital)}</b>
