@@ -8,7 +8,7 @@ risk_profile: neutral
 limits:
   xs_cap: 0.18
   cta_cap: 0.02
-  coin_cap: 0.035
+  coin_cap: 0.025
   coin_cap_headroom: 0.95
   net_delta_cap: 0.03
   freeze_loss: 0.004

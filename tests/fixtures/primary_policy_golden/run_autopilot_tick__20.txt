@@ -139,7 +139,7 @@
      28.1173,
      249903.75,
      "dev",
-     "bf23a1c444da",
+     "88edc1219e4f",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.15, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.36, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.09, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.4, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.3599991123310545, \"uninvested_cash\": 0.15000088766894548, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}"
     ]
@@ -172,7 +172,7 @@
     },
     "bootstrap_cost_usd": 68.75,
     "build_sha": "dev",
-    "config_hash": "bf23a1c444da",
+    "config_hash": "88edc1219e4f",
     "cta_marks_ts_ms": 1796658800000,
     "cta_state": {
      "assets": {},
@@ -498,7 +498,7 @@
      },
      "look_through_hlp_weight_pct": 9.0,
      "loss_budget": {
-      "coin_limit_pct": 3.5000000000000004,
+      "coin_limit_pct": 2.5,
       "cta_limit_pct": 2.0,
       "daily_pnl_usd": -27.81,
       "day_utc": 20794,
@@ -1094,7 +1094,7 @@
      5.0,
      false,
      "dev",
-     "bf23a1c444da",
+     "88edc1219e4f",
      0.3138,
      0.0,
      0.0,
@@ -2702,7 +2702,7 @@
    },
    "bootstrap_cost_usd": 68.75,
    "build_sha": "dev",
-   "config_hash": "bf23a1c444da",
+   "config_hash": "88edc1219e4f",
    "cta_marks_ts_ms": 1796658800000,
    "cta_state": {
     "assets": {},
@@ -3028,7 +3028,7 @@
     },
     "look_through_hlp_weight_pct": 9.0,
     "loss_budget": {
-     "coin_limit_pct": 3.5000000000000004,
+     "coin_limit_pct": 2.5,
      "cta_limit_pct": 2.0,
      "daily_pnl_usd": -27.81,
      "day_utc": 20794,

@@ -19,7 +19,8 @@ description: >
 limits:
   xs_cap: 0.55
   cta_cap: 0.02
-  coin_cap: 0.035
+  # One coin that stops out at 12-16% costs about 0.29-0.38% NAV here: inside the daily freeze, not past it.
+  coin_cap: 0.025
   coin_cap_headroom: 0.95
   net_delta_cap: 0.03
   freeze_loss: 0.004
