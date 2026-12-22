@@ -7,7 +7,7 @@ import { useLang } from "../i18n";
 import type { AuthSessionPayload, OverviewPayload, PaybackStrategyRow, WorkspaceId } from "../types";
 import { isRiskWatchUsable, lossBudgetLeft, NEAR_LIMIT_SHARE, riskWatchExpiryMs } from "./FundRiskWatch";
 import { FundEquityChart } from "./HomeVisuals";
-import { minLiqBufferPct, ruPlural, shortWallet, useHomeAccount } from "./HomeWalletCard";
+import { minLiqBufferPct, ruPlural, shortWallet, useHomeAccount } from "../homeAccount";
 
 type Navigate = (ws: WorkspaceId, sub?: string) => void;
 type Tone = "ok" | "warn" | "idle";

@@ -18,7 +18,7 @@ A standalone full-stack Hyperliquid suite for quantitative DeFi research, market
 
 - **Python package `hl_quant`** (`src/hl_quant/`): strategies, microstructure, market making, the fund allocator, risk controls and diagnostics.
 - **43-route FastAPI backend**: read-only telemetry (`/api/v1/overview`, `/analytics`, `/portfolios`, `/trades`, `/payback`, `/diagnostics/doctor` with invariants `INV-01..INV-12`), OpenMetrics at `/metrics`, MetaMask **SIWE** sessions and revocable read-only `hlro_...` tokens.
-- **React + TypeScript Live Desk**: EN/RU, a short **Simple** menu and a full **PRO** menu, funding spreads across 17 venues, strategy catalog, portfolio comparison and AI Arena.
+- **React + TypeScript Live Desk**: EN/RU, a full **PRO** menu (the short **Simple** mode is switched off for now, see `frontend/src/uiMode.ts`), funding spreads across 17 venues, strategy catalog, portfolio comparison and AI Arena.
 - **45-job Docker `worker`** (`hl_quant.scheduler`): paper books, scanners, the fund tick, virtual portfolios, Testnet probes and Telegram alerts. A separate `market-data` daemon streams live prices.
 - **CI/CD**: protected `main`, required checks `tests` and `frontend`, immutable `:sha-<commit>` images in GHCR, deployment through Dokploy.
 

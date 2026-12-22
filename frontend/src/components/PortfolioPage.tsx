@@ -327,7 +327,7 @@ export function PortfolioPage({
   onOpenStrategy,
 }: {
   portfolioId: string;
-  onBack: () => void;
+  onBack?: () => void;
   onOpenStrategy?: (id: string) => void;
 }) {
   const { t, lang } = useLang();
@@ -411,7 +411,7 @@ export function PortfolioPage({
     [payload],
   );
 
-  const back = (
+  const back = onBack && (
     <button type="button" className="sp-back" onClick={onBack} data-testid="portfolio-page-back">
       <ArrowLeftIcon size={14} aria-hidden="true" /> {t("All portfolios", "Все портфели")}
     </button>
