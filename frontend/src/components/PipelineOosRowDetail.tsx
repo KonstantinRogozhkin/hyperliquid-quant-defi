@@ -1,3 +1,4 @@
+import { normalizeTargetPhase } from "../forwardPaperPhase";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { ForwardPaperCandidate } from "../types";
@@ -47,7 +48,7 @@ export function PipelineOosRowDetail({
             <div>
               <div className="pipe-oos-p-label">{t("Target phase / Research Sh", "Фаза / Res. Sharpe")}</div>
               <div className="pipe-oos-p-val mono">
-                {c.target_phase || "ALL"} · {c.research_sharpe == null ? "—" : fx(c.research_sharpe, 2)}
+                {normalizeTargetPhase(c.target_phase)} · {c.research_sharpe == null ? "—" : fx(c.research_sharpe, 2)}
               </div>
             </div>
           </div>

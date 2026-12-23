@@ -259,7 +259,7 @@ export function StrategyPipelineWorkspace({
           },
           {
             labelEn: "Checkpoint 7d (144h OOS)",
-            labelRu: "Экзамен 7 дней",
+            labelRu: "Экзамен 7 дней (≥144ч OOS)",
             ruleEn: "Low correlation with pool (≤0.50) · positive Sharpe",
             ruleRu: "Низкое пересечение с пулом (≤0.50) и стабильный плюс",
             liveValue: `${fmtInt(counts.oos7d)} ${t("passed", "прошли")}`,
@@ -267,7 +267,7 @@ export function StrategyPipelineWorkspace({
           },
           {
             labelEn: "Checkpoint 14d (288h OOS)",
-            labelRu: "Экзамен 14 дней",
+            labelRu: "Экзамен 14 дней (≥288ч OOS)",
             ruleEn: "Two full weeks of out-of-sample durability",
             ruleRu: "Две недели стабильной работы на новом рынке",
             liveValue: `${fmtInt(counts.oos14d)} ${t("passed", "прошли")}`,

@@ -630,6 +630,18 @@ function Desk() {
     };
   }, [overview, mobileNavOpen]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 960px)");
+    const onChange = () => setMobileNavOpen(false);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
   const modeToggle = UI_FEATURES.simpleMode && (
     <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
       <button

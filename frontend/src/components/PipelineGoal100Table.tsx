@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
+import { goal100DisplayState, normalizeTargetPhase } from "../forwardPaperPhase";
 import { fmtInt, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { ForwardPaperCandidate } from "../types";
@@ -16,15 +17,6 @@ const DIV_LABELS: Record<string, { en: string; ru: string }> = {
   macro_commod_fx_rates: { en: "Macro / FX", ru: "Макро / FX" },
   cross_market_etf_ml: { en: "Cross-Market", ru: "Кросс-маркет" },
 };
-
-function shortPhase(phase: string | null | undefined): string {
-  if (!phase || phase === "ALL") return "ALL";
-  if (phase.startsWith("P1_CALM")) return "P1";
-  if (phase.startsWith("P2_HIGH")) return "P2";
-  if (phase.startsWith("P3_MACR")) return "P3";
-  if (phase.startsWith("P4_SPEC")) return "P4";
-  return phase;
-}
 
 function matchesPhaseFilter(targetPhase: string | null | undefined, filter: string): boolean {
   if (filter === "ALL_FILTER") return true;
@@ -99,6 +91,8 @@ export function PipelineGoal100Table({
       if (tierFilter !== "ALL" && c.tier !== tierFilter) return false;
       if (statusFilter === "tracking" && c.status !== "tracking" && c.status !== "gate_ready") return false;
       if (statusFilter === "active" && (c.active_positions ?? 0) <= 0) return false;
+      if (statusFilter === "phase_wait" && goal100DisplayState(c, currentPhase) !== "phase_wait") return false;
+      if (statusFilter === "flat" && goal100DisplayState(c, currentPhase) !== "flat") return false;
       if (statusFilter === "pending" && c.status !== "pending") return false;
       if (statusFilter === "gate_ready" && !c.gate_ready) return false;
       if (q) {
@@ -134,6 +128,8 @@ export function PipelineGoal100Table({
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
   const visible = showAll ? filtered : filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+  const rangeStart = filtered.length === 0 ? 0 : (showAll ? 1 : safePage * PAGE_SIZE + 1);
+  const rangeEnd = showAll ? filtered.length : Math.min(filtered.length, (safePage + 1) * PAGE_SIZE);
 
   const resetPage = () => setPage(0);
 
@@ -152,7 +148,7 @@ export function PipelineGoal100Table({
             {t("with positions", "с позициями")}: {fmtInt(stats.active)} ·{" "}
             {t("avg net", "ср. net")}:{" "}
             <span className={signCls(stats.avgRet)}>{fmtPct(stats.avgRet)}</span>
-            {currentPhase ? ` · ${t("phase", "фаза")}: ${shortPhase(currentPhase)}` : ""}
+            {currentPhase ? ` · ${t("phase", "фаза")}: ${normalizeTargetPhase(currentPhase)}` : ""}
           </div>
         </div>
         <span className="pill" style={{ fontSize: 11 }}>
@@ -253,11 +249,11 @@ export function PipelineGoal100Table({
           style={{ padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", fontSize: 12 }}
         >
           <option value="ALL">{t("Tier: Any", "Тир: все")}</option>
-          <option value="T0_SUPER_CORE">T0_SUPER_CORE</option>
-          <option value="T1_HIGH_OCTANE">T1_HIGH_OCTANE</option>
-          <option value="T2_UPGRADE">T2_UPGRADE</option>
-          <option value="T1_CORE">T1_CORE</option>
-          <option value="T2_DIVERSIFIER">T2_DIVERSIFIER</option>
+          <option value="T0_SUPER_CORE">T0 · Super Core</option>
+          <option value="T1_HIGH_OCTANE">T1★ · High Octane</option>
+          <option value="T2_UPGRADE">T2★ · Upgrade</option>
+          <option value="T1_CORE">T1 · Core</option>
+          <option value="T2_DIVERSIFIER">T2 · Diversifier</option>
         </select>
         <select
           aria-label={t("Filter by status", "Фильтр по статусу")}
@@ -268,6 +264,8 @@ export function PipelineGoal100Table({
           <option value="ALL">{t("Status: Any", "Статус: все")}</option>
           <option value="tracking">{t("Tracking", "В трекинге")}</option>
           <option value="active">{t("Active positions", "С позициями")}</option>
+          <option value="phase_wait">{t("Waiting phase", "Ожидают фазы")}</option>
+          <option value="flat">{t("No signal (flat)", "Вне позиции")}</option>
           <option value="pending">{t("Pending", "Ожидают тик")}</option>
           <option value="gate_ready">{t("Gate ready", "Готовы к воротам")}</option>
         </select>
@@ -310,15 +308,30 @@ export function PipelineGoal100Table({
               const divLbl = c.division && DIV_LABELS[c.division]
                 ? (lang === "ru" ? DIV_LABELS[c.division].ru : DIV_LABELS[c.division].en)
                 : (c.division ?? "—");
-              const stLabel = c.gate_ready
-                ? t("Gate", "Готов")
-                : c.status === "tracking"
-                  ? ((c.active_positions ?? 0) > 0 ? t("Active", "Активна") : t("Flat", "Ожид. фазы"))
-                  : t("Pending", "Ждёт тик");
+              const dState = goal100DisplayState(c, currentPhase);
+              const stLabel =
+                dState === "gate_ready"
+                  ? t("Gate", "Готов")
+                  : dState === "active"
+                    ? t("Active", "Активна")
+                    : dState === "phase_wait"
+                      ? t("Phase wait", "Ожид. фазы")
+                      : dState === "flat"
+                        ? t("No signal", "Вне позиции")
+                        : t("Pending", "Ждёт тик");
               const isExpanded = expandedId === c.candidate_id;
               const tierCode = c.tier === "T0_SUPER_CORE" ? "T0" : c.tier === "T1_HIGH_OCTANE" ? "T1★" : c.tier === "T2_UPGRADE" ? "T2★" : c.tier === "T1_CORE" ? "T1" : "T2";
               const tierCls = c.tier === "T0_SUPER_CORE" ? "pipe-tier-t0" : c.tier === "T1_HIGH_OCTANE" ? "pipe-tier-t1s" : c.tier === "T1_CORE" ? "pipe-tier-t1" : "pipe-tier-t2";
-              const dotCls = c.gate_ready ? "pipe-dot-gate" : c.status === "tracking" ? ((c.active_positions ?? 0) > 0 ? "pipe-dot-active" : "pipe-dot-flat") : "pipe-dot-pend";
+              const dotCls =
+                dState === "gate_ready"
+                  ? "pipe-dot-gate"
+                  : dState === "active"
+                    ? "pipe-dot-active"
+                    : dState === "phase_wait"
+                      ? "pipe-dot-phase"
+                      : dState === "flat"
+                        ? "pipe-dot-flat"
+                        : "pipe-dot-pend";
               return (
                 <Fragment key={c.candidate_id}>
                   <tr
@@ -338,7 +351,7 @@ export function PipelineGoal100Table({
                       </div>
                     </td>
                     <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{divLbl}</td>
-                    <td className="mono" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{shortPhase(c.target_phase)}</td>
+                    <td className="mono" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{normalizeTargetPhase(c.target_phase)}</td>
                     <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
                       <span className={`pipe-status-dot ${dotCls}`} aria-hidden="true" />
                       {stLabel} · {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)} · {fx(c.live_hours, 0, t("h", "ч"))}
@@ -381,7 +394,7 @@ export function PipelineGoal100Table({
       {filtered.length > PAGE_SIZE && (
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 8, flexWrap: "wrap", fontSize: 12 }}>
           <span className="muted">
-            {t("Showing", "Показано")} {fmtInt(visible.length)} {t("of", "из")} {fmtInt(filtered.length)}
+            {t("Showing", "Показано")} {fmtInt(rangeStart)}–{fmtInt(rangeEnd)} {t("of", "из")} {fmtInt(filtered.length)}
           </span>
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             {!showAll && (

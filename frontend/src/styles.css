@@ -7234,6 +7234,7 @@ tr.deal-row:focus-visible .deal-chevron {
 
 .pipe-model-name-cell {
   max-width: 290px;
+  overflow: hidden;
 }
 
 .pipe-family-cell {
@@ -7304,6 +7305,12 @@ tr.deal-row:focus-visible .deal-chevron {
   min-width: 0;
 }
 
+.pipe-model-title-line > .tip-trigger {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .pipe-model-signal-dot {
   width: 8px;
   height: 8px;
@@ -7325,6 +7332,7 @@ tr.deal-row:focus-visible .deal-chevron {
 }
 
 .pipe-clean-row-title {
+  display: block;
   font-size: 13px;
   font-weight: 600;
   color: #f1f5f9;
@@ -7868,9 +7876,9 @@ tr.deal-row:focus-visible .deal-chevron {
   .desk-topbar { padding: 6px 10px; row-gap: 4px; min-height: 0; }
   .topbar-breadcrumb { font-size: 15px; }
   .desk-topbar .mobile-menu-btn { padding: 4px 8px; }
-  .desk-topbar .topbar-controls-clean { gap: 4px; }
+  .desk-topbar .topbar-controls-clean { gap: 4px; flex-wrap: wrap; overflow-x: visible; }
   .desk-topbar .topbar-controls-clean .btn,
-  .desk-topbar .topbar-controls-clean .pill { padding: 3px 8px; font-size: 12px; }
+  .desk-topbar .topbar-controls-clean .pill { padding: 3px 8px; font-size: 12px; max-width: 100%; }
   .desk-content { padding: 10px 10px 28px; }
   .stack { gap: 10px; }
   .card { padding: 12px; }
@@ -8179,11 +8187,6 @@ tr.deal-row:focus-visible .deal-chevron {
 }
 .pf-modal-bar .btn { text-decoration: none; }
 .pf-page-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
-@media (max-width: 1200px) {
-  .desk-topbar { padding: 0 14px; gap: 10px; }
-  .desk-topbar .topbar-controls-clean { gap: 6px; }
-  .desk-topbar .pill-quiet-sha { display: none; }
-}
 
 @media (max-width: 960px) { .pf-page-grid { grid-template-columns: minmax(0, 1fr); } }
 .pf-limits { margin: 0; display: grid; gap: 6px; }
@@ -8232,7 +8235,8 @@ tr.deal-row:focus-visible .deal-chevron {
 .pipe-tier-sa2 { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
 .pipe-status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .pipe-dot-active { background: #10b981; }
-.pipe-dot-flat { background: #f59e0b; }
+.pipe-dot-phase { background: #f59e0b; }
+.pipe-dot-flat { background: #94a3b8; }
 .pipe-dot-pend { background: #64748b; }
 .pipe-dot-gate { background: #38bdf8; }
 @media (max-width: 900px) {

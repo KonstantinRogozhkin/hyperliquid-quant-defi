@@ -16,6 +16,7 @@ import {
   type SortDir,
   type TierFilter,
 } from "../pipelineModelTable";
+import { formatQuarantineReason } from "../pipelineReasonLabels";
 import type {
   PromotedAlphaPoolEvidenceThresholds,
   PromotedAlphaPoolModel,
@@ -427,7 +428,12 @@ export function PipelineModelTable({
                   : t("No extra return telemetry yet.", "Дополнительная статистика пока не накоплена.");
               const statusTip = m.quarantined
                 ? m.quarantine_reason
-                  ? `${t("Quarantine trigger", "Причина карантина")}: ${m.quarantine_reason}`
+                  ? `${t("Quarantine trigger", "Причина карантина")}: ${(() => {
+                      const humanReason = formatQuarantineReason(m.quarantine_reason, lang);
+                      return proMode && humanReason !== m.quarantine_reason
+                        ? `${humanReason} (${m.quarantine_reason})`
+                        : humanReason;
+                    })()}`
                   : t("Model is quarantined with zero weight.", "Модель в карантине с нулевым весом.")
                 : m.status === "retired"
                   ? t("Retired from the active pool.", "Снята из активного пула.")
