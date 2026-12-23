@@ -9,6 +9,7 @@ import { PipelineDailyStatsTable } from "./PipelineDailyStatsTable";
 import { PipelineIntegrityNotice } from "./PipelineIntegrityNotice";
 import { PipelineForwardPaperCard } from "./PipelineForwardPaperCard";
 import { PipelineModelTable } from "./PipelineModelTable";
+import { PipelineQuickNav, type PipelineViewTab } from "./PipelineQuickNav";
 import { useLang } from "../i18n";
 import type { OverviewPayload, WorkspaceId } from "../types";
 
@@ -74,6 +75,7 @@ export function StrategyPipelineWorkspace({
     grad?.stage === "core" ? "core" : grad?.stage === "sandbox" ? "sandbox" : "shadow";
 
   // Closed by default: details open ONLY when the user clicks a stage, readiness drawer, or model
+  const [activeView, setActiveView] = useState<PipelineViewTab>("all");
   const [selectedStage, setSelectedStage] = useState<PipelineStageId | null>(null);
   const [showStageTech, setShowStageTech] = useState<boolean>(false);
   const [showReadinessDetails, setShowReadinessDetails] = useState<boolean>(false);
@@ -483,14 +485,20 @@ export function StrategyPipelineWorkspace({
         ? `Core (≤${fx(coreCap, 0, "%")})`
         : `Sandbox (≤${fx(sbCap, 0, "%")})`;
 
-  const handleStageClick = (id: PipelineStageId) => {
-    setSelectedStage((prev) => (prev === id ? null : id));
-    setShowStageTech(false);
-  };
+  const fpCands = data?.forward_paper_summary?.candidates ?? [];
+  const sa2List = fpCands.filter((c) => c.group === "super_alpha_2");
+  const sa2Trk = sa2List.filter((c) => c.status === "tracking" || c.status === "gate_ready").length;
+  const oosTrk = fpCands.filter((c) => c.status === "tracking" || c.status === "gate_ready").length;
+  const showPap = activeView === "all" || activeView === "pap_pool";
+  const showOos = activeView === "all" || activeView === "super_alpha_2" || activeView === "oos_pool";
+  const showSch = activeView === "all" || activeView === "how_it_works";
+  const handleStageClick = (id: PipelineStageId) => { setSelectedStage((prev) => (prev === id ? null : id)); setShowStageTech(false); };
 
   return (
     <div className="stack pipe-page pipe-page-clean" data-testid="strategy-pipeline-workspace">
-      {/* 1. Calm Summary Card: Plain Thesis + 3 Core Numbers + Optional Readiness Disclosure */}
+      <PipelineQuickNav activeView={activeView} onChangeView={setActiveView} sa2Count={sa2List.length || 14} sa2Tracking={sa2Trk} oosCount={fpCands.length || 123} oosTracking={oosTrk} papActive={counts.shadow + counts.sandbox + counts.core} papTotal={counts.total} papStageLabel={`${stageLabel} (${capPct > 0 ? `≤${fx(capPct, 0, "%")}` : "0%"})`} />
+      {showOos && <PipelineForwardPaperCard summary={data?.forward_paper_summary ?? null} uwFeedSummary={data?.uw_feed_summary ?? null} initialGroupFilter={activeView === "super_alpha_2" ? "super_alpha_2" : "ALL"} viewKey={activeView} />}
+      {showPap && (
       <section className="card pipe-hero-clean">
         <div className="pipe-clean-header">
           <div className="pipe-clean-intro">
@@ -553,17 +561,18 @@ export function StrategyPipelineWorkspace({
           </div>
         </div>
 
-        {fund && <div className="pipe-clean-lead"><FundGoal row={fund} /></div>}
-        {fundContribution && (
-          <div className="pipe-clean-lead" data-testid="pipeline-fund-contribution">
-            {t("Contribution to the fund since inception", "Вклад в демофонд с начала")}:{" "}
-            <strong className={signCls(fundContribution.cum_pnl_usd)}>
-              {fundContribution.cum_pnl_usd != null ? fmtSignedUsd(fundContribution.cum_pnl_usd) : "—"}
-            </strong>
-            {" · "}
-            {t("allocation", "доля")} {fmtPct(fundContribution.actual_weight_pct ?? 0, 2, false)}
-          </div>
-        )}
+        <div className="pipe-meta-grid">
+          {fund && <div className="pipe-clean-lead"><FundGoal row={fund} /></div>}
+          {fundContribution && (
+            <div className="pipe-clean-lead" data-testid="pipeline-fund-contribution">
+              {t("Contribution to the fund since inception", "Вклад в демофонд с начала")}:{" "}
+              <strong className={signCls(fundContribution.cum_pnl_usd)}>
+                {fundContribution.cum_pnl_usd != null ? fmtSignedUsd(fundContribution.cum_pnl_usd) : "—"}
+              </strong>
+              {" · "}{t("allocation", "доля")} {fmtPct(fundContribution.actual_weight_pct ?? 0, 2, false)}
+            </div>
+          )}
+        </div>
         {calibration && calibration.models > 0 && (
           <div
             className={`pipe-clean-lead ${calibration.research_predicts_live ? "" : "pipe-calibration-warn"}`}
@@ -683,8 +692,8 @@ export function StrategyPipelineWorkspace({
           </div>
         )}
       </section>
-
-      {/* 2. Clean 7-Step Path: Only Step Name + 1 Short Status (Details Open on Click) */}
+      )}
+      {showSch && (
       <section className="card pipe-schematic-card" data-testid="pipeline-schematic">
         <div className="pipe-schematic-head">
           <div>
@@ -836,22 +845,13 @@ export function StrategyPipelineWorkspace({
           </div>
         )}
       </section>
-
-      <PipelineForwardPaperCard summary={data?.forward_paper_summary ?? null} uwFeedSummary={data?.uw_feed_summary ?? null} />
-      <PipelineDailyStatsTable models={models} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
-      <PipelineModelTable
-        models={models}
-        counts={counts}
-        proMode={proMode}
-        selectedDate={selectedDate}
-        onClearDate={() => setSelectedDate(null)}
-        sbHours={sbHours}
-        coreHours={coreHours}
-        modelSbHours={modelSbHours}
-        modelCoreHours={modelCoreHours}
-        evidence={evidence}
-        risk={risk}
-      />
+      )}
+      {showPap && (
+        <>
+          <PipelineDailyStatsTable models={models} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
+          <PipelineModelTable models={models} counts={counts} proMode={proMode} selectedDate={selectedDate} onClearDate={() => setSelectedDate(null)} sbHours={sbHours} coreHours={coreHours} modelSbHours={modelSbHours} modelCoreHours={modelCoreHours} evidence={evidence} risk={risk} />
+        </>
+      )}
     </div>
   );
 }
