@@ -150,7 +150,7 @@ def test_forward_paper_tick_48h_cycle_mtm_and_isolation(tmp_path: Path) -> None:
     body = resp.json()
     assert body["forward_paper_summary"]["isolated_from_capital"] is True
     assert body["forward_paper_summary"]["capital_weight_pct"] == 0.0
-    assert len(body["forward_paper_summary"]["candidates"]) == 3
+    assert len(body["forward_paper_summary"]["candidates"]) == 109
     gex_pub = next(c for c in body["forward_paper_summary"]["candidates"] if c["candidate_id"] == "UW_gex_beta_tilt_24h")
     assert gex_pub["status"] == "pending"
     assert gex_pub["capital_weight_pct"] == 0.0
@@ -212,7 +212,11 @@ def test_bitfinex_retries_once_on_429_and_records_status_code(tmp_path: Path, mo
             return _FakeResp(404)
 
     monkeypatch.setattr(venues_mod, "make_client", lambda **kw: _Always429Client())
-    monkeypatch.setattr(venues_mod, "_fetch_hl_contexts", lambda client, coins: ({"BTC": 100.0}, {"BTC": 0.0}))
+    monkeypatch.setattr(venues_mod, "_fetch_hl_all_contexts", lambda client: ({"BTC": 100.0}, {"BTC": 0.0}, {"BTC": 1e8}))
+    monkeypatch.setattr(venues_mod, "fetch_yf_daily_cached", lambda *a, **kw: (pd.DataFrame(), {}, {"status": "ok"}))
+    monkeypatch.setattr(venues_mod, "fetch_hl_ext_daily_cached", lambda *a, **kw: (pd.DataFrame(), {"status": "ok"}))
+    monkeypatch.setattr(venues_mod, "fetch_hl_ext_4h_cached", lambda *a, **kw: pd.DataFrame())
+    monkeypatch.setattr(venues_mod, "fetch_lst_carry_snapshot", lambda *a, **kw: {})
     monkeypatch.setattr(
         venues_mod,
         "_fetch_hl_perp_daily",
@@ -228,3 +232,462 @@ def test_bitfinex_retries_once_on_429_and_records_status_code(tmp_path: Path, mo
     )
     assert snap.venue_health["bitfinex"]["coins_err"] == 1
     assert snap.venue_health["bitfinex"]["last_error"] == "HTTPStatusError(429)"
+
+
+def test_carry_rmom_48h_causality_and_dvol_overlay() -> None:
+    from hl_quant.alpha.forward_paper import compute_carry_rmom_48h_weights
+
+    _v, perp_df = _make_synthetic_panel(days=45, end_day="2026-12-21")
+    coins = sorted(perp_df["coin"].unique())
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    hours = pd.date_range(end=as_of, periods=24 * 5, freq="h")
+    hf_rows = []
+    for i, c in enumerate(coins):
+        fr = (i - len(coins) / 2) * 0.0001
+        for h in hours:
+            hf_rows.append({"hour_utc": h, "coin": c, "funding_rate": fr, "premium": 0.0})
+    hf = pd.DataFrame(hf_rows)
+
+    dvol_days = pd.date_range(end=pd.Timestamp("2026-12-21", tz="UTC"), periods=30, freq="D")
+    dvol_calm = pd.DataFrame({"day": dvol_days, "currency": "BTC", "close": 250.0})
+    dvol_stress = pd.DataFrame({"day": dvol_days, "currency": "BTC", "close": 5.0})
+
+    w_base = compute_carry_rmom_48h_weights(perp_df, hf, dvol_calm, as_of_utc=as_of, min_coins=8)
+    assert w_base is not None and len(w_base) >= 8
+    assert abs(sum(w_base.values())) < 1e-4
+    gross_base = sum(abs(v) for v in w_base.values())
+    assert 0.50 <= gross_base <= 1.00 + 1e-4
+
+    # Stress regime (DVOL < RV21) throttles gross strictly to <= 0.35 * gross_target.
+    w_stress = compute_carry_rmom_48h_weights(perp_df, hf, dvol_stress, as_of_utc=as_of, min_coins=8)
+    assert w_stress is not None
+    gross_stress = sum(abs(v) for v in w_stress.values())
+    assert gross_stress <= 0.35 + 1e-4
+    assert gross_stress < gross_base
+
+    # Graceful fallback when Deribit DVOL is empty.
+    w_nodvol = compute_carry_rmom_48h_weights(perp_df, hf, pd.DataFrame(), as_of_utc=as_of, min_coins=8)
+    assert w_nodvol == w_base
+
+    # Strict causality: mutating incomplete current hour/day must NOT alter weights.
+    hf_mut = hf.copy()
+    hf_mut.loc[hf_mut["hour_utc"] == as_of, "funding_rate"] = 0.5
+    perp_mut = perp_df.copy()
+    perp_mut.loc[perp_mut["day"] == pd.Timestamp("2026-12-21", tz="UTC"), "close"] *= 5.0
+    assert compute_carry_rmom_48h_weights(perp_mut, hf_mut, dvol_calm, as_of_utc=as_of, min_coins=8) == w_base
+
+
+def test_cascade_absorb_24h_trigger_causality_and_go_flat(tmp_path: Path) -> None:
+    from hl_quant.alpha.forward_paper import compute_cascade_absorb_24h_weights
+
+    rng = np.random.default_rng(13)
+    bars_idx = pd.date_range(end=pd.Timestamp("2026-12-21T12:00:00Z"), periods=55, freq="4h")
+    rows_4h = []
+    hf_rows = []
+    for coin in ("BTC", "ETH", "SOL", "ARB"):
+        for i, ts in enumerate(bars_idx):
+            px = 100.0 * (1.0 + float(rng.normal(0.0, 0.005)))
+            qv = 1_000_000.0 * (1.0 + float(rng.uniform(-0.05, 0.05)))
+            prem = 0.0002
+            fr = 0.0001
+            # Trigger liquidation cascade on SOL at bar -3 (inside 6-bar = 24h hold window).
+            if coin == "SOL" and i == len(bars_idx) - 3:
+                px = 82.0
+                qv = 5_000_000.0
+                prem = -0.0020
+                fr = -0.0005
+            rows_4h.append({"bar_utc": ts, "coin": coin, "close": px, "volume": qv / px, "quote_vol": qv})
+            for h_off in range(4):
+                hf_rows.append({"hour_utc": ts + pd.Timedelta(hours=h_off), "coin": coin, "funding_rate": fr, "premium": prem})
+    df_4h = pd.DataFrame(rows_4h)
+    df_hf = pd.DataFrame(hf_rows)
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+
+    w_hit = compute_cascade_absorb_24h_weights(df_4h, df_hf, as_of_utc=as_of)
+    assert w_hit == {"SOL": 0.25}
+
+    # Mutating incomplete current 4h bar must NOT change weights.
+    df_4h_mut = df_4h.copy()
+    df_4h_mut.loc[(df_4h_mut["bar_utc"] == as_of) & (df_4h_mut["coin"] == "ARB"), "close"] = 10.0
+    df_4h_mut.loc[(df_4h_mut["bar_utc"] == as_of) & (df_4h_mut["coin"] == "ARB"), "quote_vol"] = 9e8
+    assert compute_cascade_absorb_24h_weights(df_4h_mut, df_hf, as_of_utc=as_of) == w_hit
+
+    # Inside tracker: open SOL, then advance 28h with calm bars -> MUST explicitly close to flat!
+    t0 = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+    marks = {"BTC": 100.0, "ETH": 100.0, "SOL": 82.0, "ARB": 100.0}
+    s0 = run_forward_paper_tick(
+        tmp_path,
+        now_utc=t0,
+        fetcher=lambda _p, _n: MarketSnapshot(
+            marks=marks,
+            funding_hourly={c: 0.0 for c in marks},
+            perp_daily=pd.DataFrame(),
+            venue_daily=pd.DataFrame(),
+            venue_health={"hyperliquid": {"status": "ok"}},
+            hl_funding_hourly=df_hf,
+            hl_perp_4h=df_4h,
+        ),
+    )
+    c0 = next(c for c in s0["candidates"] if c["candidate_id"] == "Cascade_absorb_24h")
+    assert c0["active_positions"] == 1
+    assert c0["rebalance_cycles"] == 1
+
+    later_idx = pd.date_range(end=pd.Timestamp("2026-12-22T16:00:00Z"), periods=55, freq="4h")
+    calm_4h = pd.DataFrame(
+        [
+            {
+                "bar_utc": ts,
+                "coin": coin,
+                "close": 100.0 * (1.0 + float(rng.normal(0.0, 0.005))),
+                "volume": 10000.0,
+                "quote_vol": 1_000_000.0 * (1.0 + float(rng.uniform(-0.05, 0.05))),
+            }
+            for coin in marks
+            for ts in later_idx
+        ]
+    )
+    calm_hf = pd.DataFrame(
+        [{"hour_utc": ts, "coin": coin, "funding_rate": 0.0001, "premium": 0.0002} for coin in marks for ts in later_idx]
+    )
+    s1 = run_forward_paper_tick(
+        tmp_path,
+        now_utc=t0 + timedelta(hours=28),
+        fetcher=lambda _p, _n: MarketSnapshot(
+            marks=marks,
+            funding_hourly={c: 0.0 for c in marks},
+            perp_daily=pd.DataFrame(),
+            venue_daily=pd.DataFrame(),
+            venue_health={"hyperliquid": {"status": "ok"}},
+            hl_funding_hourly=calm_hf,
+            hl_perp_4h=calm_4h,
+        ),
+    )
+    c1 = next(c for c in s1["candidates"] if c["candidate_id"] == "Cascade_absorb_24h")
+    assert c1["active_positions"] == 0
+    assert c1["gross_exposure_pct"] == 0.0
+    assert c1["rebalance_cycles"] == 2
+
+
+def test_xfund_spread_24h_fades_hl_minus_cex_and_is_causal() -> None:
+    from hl_quant.alpha.forward_paper import compute_xfund_spread_24h_weights
+
+    _v, perp_df = _make_synthetic_panel(days=35, end_day="2026-12-21")
+    coins = sorted(perp_df["coin"].unique())
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    hours = pd.date_range(end=as_of, periods=12, freq="h")
+    hl_rows = []
+    cex_rows = []
+    for i, c in enumerate(coins):
+        # First coins: HL funding << CEX (negative spread -> should go long).
+        hl_fr = (i - len(coins) / 2) * 0.00005
+        for h in hours:
+            hl_rows.append({"hour_utc": h, "coin": c, "funding_rate": hl_fr, "premium": 0.0})
+        cex_rows.append({"time_utc": as_of - pd.Timedelta(hours=4), "coin": c, "funding_rate": 0.0001, "venue": "binance"})
+    hl_df = pd.DataFrame(hl_rows)
+    cex_df = pd.DataFrame(cex_rows)
+
+    w = compute_xfund_spread_24h_weights(perp_df, hl_df, cex_df, as_of_utc=as_of, min_coins=8)
+    assert w is not None and len(w) >= 8
+    assert abs(sum(w.values())) < 1e-4
+    assert max(abs(v) for v in w.values()) <= 0.15 + 1e-6
+    assert w[coins[0]] > 0
+    assert w[coins[-1]] < 0
+
+    # Mutating current incomplete hour must NOT change weights.
+    hl_mut = hl_df.copy()
+    hl_mut.loc[hl_mut["hour_utc"] == as_of, "funding_rate"] = 0.99
+    assert compute_xfund_spread_24h_weights(perp_df, hl_mut, cex_df, as_of_utc=as_of, min_coins=8) == w
+
+
+def test_hip3_pead_opt_10d_causality_and_fallbacks(tmp_path: Path) -> None:
+    from hl_quant.alpha.forward_paper import compute_hip3_pead_opt_10d_weights
+
+    tickers = ["NVDA", "AAPL", "MSFT", "META", "AMZN", "GOOGL", "TSLA", "AMD"]
+    hip3_marks = {f"xyz:{t}": 100.0 + i * 10.0 for i, t in enumerate(tickers)}
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+
+    earnings_df = pd.DataFrame(
+        [
+            {"ticker": t, "available_at": "2026-12-18T22:00:00Z", "actual_eps": 1.0 + i * 0.25, "street_mean_est": 1.0}
+            for i, t in enumerate(tickers)
+        ]
+    )
+    borrow_df = pd.DataFrame(
+        [{"ticker": t, "available_at": "2026-12-20T22:00:00Z", "fee_rate_mean": 0.01 * (len(tickers) - i)} for i, t in enumerate(tickers)]
+    )
+    opt_df = pd.DataFrame(
+        [
+            {
+                "ticker": t,
+                "available_at": "2026-12-20T22:00:00Z",
+                "bullish_premium": 1e6 * (i + 1),
+                "bearish_premium": 5e5,
+            }
+            for i, t in enumerate(tickers)
+        ]
+    )
+
+    # Works with earnings_dates + borrow fallback (matching current live hl_uw_feed/).
+    w_fallback = compute_hip3_pead_opt_10d_weights(
+        hip3_marks,
+        {"earnings_dates": earnings_df, "borrow": borrow_df},
+        as_of_utc=as_of,
+    )
+    assert w_fallback is not None and len(w_fallback) >= 6
+    assert all(k.startswith("xyz:") for k in w_fallback)
+    assert abs(sum(w_fallback.values())) < 1e-4
+
+    # Works with full options_volume table and ignores future available_at rows.
+    future_opt = pd.concat(
+        [
+            opt_df,
+            pd.DataFrame([{"ticker": "NVDA", "available_at": "2026-12-22T00:00:00Z", "bullish_premium": 1e12, "bearish_premium": 0.0}]),
+        ],
+        ignore_index=True,
+    )
+    w_full = compute_hip3_pead_opt_10d_weights(
+        hip3_marks,
+        {"earnings_dates": earnings_df, "options_volume": opt_df},
+        as_of_utc=as_of,
+    )
+    w_future = compute_hip3_pead_opt_10d_weights(
+        hip3_marks,
+        {"earnings_dates": earnings_df, "options_volume": future_opt},
+        as_of_utc=as_of,
+    )
+    assert w_full is not None and w_full == w_future
+    assert w_full["xyz:AMD"] > w_full["xyz:NVDA"]
+
+
+def test_uw_borrow_tilt_48h_causality_deadband_and_fallback() -> None:
+    from hl_quant.alpha.forward_paper import compute_uw_borrow_tilt_48h_weights
+
+    rng = np.random.default_rng(42)
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    days = pd.date_range(end=pd.Timestamp("2026-12-21", tz="UTC"), periods=70, freq="D")
+    btc_ret = rng.normal(0.0, 0.02, size=len(days))
+    beta_map = {
+        "BTC": 1.0,
+        "ALT_LOW1": 0.2,
+        "ALT_LOW2": 0.35,
+        "ALT_MID1": 0.8,
+        "ALT_MID2": 1.0,
+        "ALT_MID3": 1.2,
+        "ALT_MID4": 1.5,
+        "ALT_HI1": 2.0,
+        "ALT_HI2": 2.25,
+        "ALT_HI3": 2.5,
+    }
+    perp_rows = []
+    for coin, beta in beta_map.items():
+        px = 100.0
+        for i, d in enumerate(days):
+            r = btc_ret[i] if coin == "BTC" else beta * btc_ret[i] + float(rng.normal(0.0, 0.002))
+            px *= float(np.exp(r))
+            perp_rows.append({"day": d, "coin": coin, "close": px, "volume": 1e5, "quote_vol": 1e7})
+    perp_df = pd.DataFrame(perp_rows)
+
+    proxy_tickers = ["COIN", "MSTR", "MARA", "RIOT", "CLSK"]
+    target_day = pd.Timestamp("2026-12-20", tz="UTC")
+    borrow_rows = []
+    for tk in proxy_tickers:
+        for d in days:
+            fee = 0.02 + float(rng.normal(0.0, 0.001))
+            if d == target_day:
+                fee = 0.12  # Clear positive borrow-fee shock on lagged completed day.
+            borrow_rows.append({"ticker": tk, "date": d.strftime("%Y-%m-%d"), "fee_rate_mean": fee})
+    borrow_df = pd.DataFrame(borrow_rows)
+
+    w = compute_uw_borrow_tilt_48h_weights(perp_df, borrow_df, as_of_utc=as_of)
+    assert w is not None and len(w) >= 6
+    assert abs(sum(w.values())) < 1e-4
+    assert sum(abs(v) for v in w.values()) <= 0.80 + 1e-4
+    assert max(abs(v) for v in w.values()) <= 0.10 + 1e-4
+    assert w["ALT_HI3"] > 0.0
+    assert w["ALT_LOW1"] < 0.0
+
+    # Strict causality: mutating unlagged as_of_day or adding future rows does not change weights.
+    borrow_mut = borrow_df.copy()
+    borrow_mut.loc[borrow_mut["date"] == "2026-12-21", "fee_rate_mean"] = 5.0
+    borrow_mut = pd.concat(
+        [borrow_mut, pd.DataFrame([{"ticker": "COIN", "date": "2026-12-22", "fee_rate_mean": 9.0}])],
+        ignore_index=True,
+    )
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, borrow_mut, as_of_utc=as_of) == w
+
+    # Deadband: flat borrow fees (|z| < 0.20) return explicit flat {}.
+    flat_rows = [
+        {"ticker": tk, "date": d.strftime("%Y-%m-%d"), "fee_rate_mean": 0.02 + (0.001 if i % 2 == 0 else -0.001)}
+        for tk in proxy_tickers
+        for i, d in enumerate(days)
+    ]
+    flat_rows_df = pd.DataFrame(flat_rows)
+    flat_rows_df.loc[flat_rows_df["date"] == "2026-12-20", "fee_rate_mean"] = 0.02
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, flat_rows_df, as_of_utc=as_of) == {}
+
+    # Missing/empty borrow_df returns None.
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, None, as_of_utc=as_of) is None
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, pd.DataFrame(), as_of_utc=as_of) is None
+
+
+def test_mv_carry_48h_causality_direction_and_fallback() -> None:
+    from hl_quant.alpha.forward_paper import compute_mv_carry_48h_weights
+
+    venue_df, perp_df = _make_synthetic_panel(days=45, end_day="2026-12-21")
+    coins = sorted(perp_df["coin"].unique())
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    hours = pd.date_range(end=as_of, periods=48, freq="h")
+    hf_rows = [
+        {"hour_utc": h, "coin": c, "funding_rate": (i - len(coins) / 2) * 0.00005, "premium": 0.0}
+        for i, c in enumerate(coins)
+        for h in hours
+    ]
+    hf = pd.DataFrame(hf_rows)
+
+    w_base = compute_mv_carry_48h_weights(venue_df, perp_df, hf, as_of_utc=as_of, min_coins=6)
+    assert w_base is not None and len(w_base) >= 6
+    assert abs(sum(w_base.values())) < 1e-4
+    gross = sum(abs(v) for v in w_base.values())
+    assert 0.50 <= gross <= 1.00 + 1e-4
+    assert max(abs(v) for v in w_base.values()) <= 0.15 + 1e-4
+
+    # Strict causality: mutating incomplete current day/hour must NOT alter weights.
+    venue_mut = venue_df.copy()
+    venue_mut.loc[(venue_mut["day"] == pd.Timestamp("2026-12-21", tz="UTC")) & (venue_mut["coin"] == "SOL"), "quote_vol"] *= 100.0
+    perp_mut = perp_df.copy()
+    perp_mut.loc[perp_mut["day"] == pd.Timestamp("2026-12-21", tz="UTC"), "close"] *= 5.0
+    hf_mut = hf.copy()
+    hf_mut.loc[hf_mut["hour_utc"] == as_of, "funding_rate"] = 0.5
+    assert compute_mv_carry_48h_weights(venue_mut, perp_mut, hf_mut, as_of_utc=as_of, min_coins=6) == w_base
+
+    # Directional check: huge spot volume surge on completed prior day + negative HL funding -> SOL rises & > 0.
+    venue_sol = venue_df.copy()
+    venue_sol.loc[(venue_sol["day"] == pd.Timestamp("2026-12-20", tz="UTC")) & (venue_sol["coin"] == "SOL"), "quote_vol"] *= 100.0
+    hf_sol = hf.copy()
+    hf_sol.loc[hf_sol["coin"] == "SOL", "funding_rate"] = -0.001
+    w_sol = compute_mv_carry_48h_weights(venue_sol, perp_df, hf_sol, as_of_utc=as_of, min_coins=6)
+    assert w_sol is not None
+    assert w_sol.get("SOL", 0.0) > 0.0
+    assert w_sol.get("SOL", 0.0) > w_base.get("SOL", 0.0)
+
+    # Graceful None on empty hl_funding_hourly.
+    assert compute_mv_carry_48h_weights(venue_df, perp_df, pd.DataFrame(), as_of_utc=as_of, min_coins=6) is None
+
+
+def test_goal100_catalog_integrity_and_disjoint_from_core() -> None:
+    from hl_quant.alpha.forward_paper.c3_signal import CANDIDATE_SPECS
+    from hl_quant.alpha.forward_paper.goal100_catalog import VALID_KERNELS, load_goal100_catalog
+
+    universes, specs = load_goal100_catalog()
+    assert len(specs) == 100
+    assert len(universes) >= 10
+    ids = [s.candidate_id for s in specs]
+    assert len(ids) == len(set(ids))
+    core_ids = {c.candidate_id for c in CANDIDATE_SPECS}
+    assert set(ids).isdisjoint(core_ids)
+    assert all(s.kernel in VALID_KERNELS for s in specs)
+    assert sum(1 for s in specs if s.tier == "T1_CORE") == 67
+    assert sum(1 for s in specs if s.tier == "T2_DIVERSIFIER") == 33
+
+
+def test_goal100_regime_causality_and_hysteresis() -> None:
+    from hl_quant.alpha.forward_paper.regime import build_live_regime_panel, hysteresis_phase
+
+    s = pd.Series(["P1_CALM_TREND", "P1_CALM_TREND", "P3_MACRO_CRISIS", "P1_CALM_TREND", "P3_MACRO_CRISIS", "P3_MACRO_CRISIS", "P3_MACRO_CRISIS"])
+    h = hysteresis_phase(s, confirm_days=3)
+    assert list(h) == [
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P3_MACRO_CRISIS",
+    ]
+
+    days = pd.date_range("2026-09-01", "2026-12-21", freq="D", tz="UTC")
+    yf_rows = []
+    for i, d in enumerate(days):
+        yf_rows.append({"day": d, "ticker": "^VIX", "open": 16.0, "high": 16.5, "low": 15.5, "close": 16.0, "volume": 0.0})
+        yf_rows.append({"day": d, "ticker": "^VIX3M", "open": 18.0, "high": 18.5, "low": 17.5, "close": 18.0, "volume": 0.0})
+        yf_rows.append({"day": d, "ticker": "SPY", "open": 500.0 + i * 0.3, "high": 501.0 + i * 0.3, "low": 499.0 + i * 0.3, "close": 500.0 + i * 0.3, "volume": 1e7})
+    yf_df = pd.DataFrame(yf_rows)
+    _, perp_df = _make_synthetic_panel(days=112, end_day="2026-12-21")
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+
+    base = build_live_regime_panel(yf_df, perp_df, None, as_of_utc=as_of)
+    assert not base.empty and base.iloc[-1]["phase"] == "P1_CALM_TREND"
+
+    # Mutating incomplete current day must NOT affect regime panel.
+    yf_mut = yf_df.copy()
+    yf_mut.loc[(yf_mut["day"] == pd.Timestamp("2026-12-21", tz="UTC")) & (yf_mut["ticker"] == "^VIX"), "close"] = 99.0
+    mut = build_live_regime_panel(yf_mut, perp_df, None, as_of_utc=as_of)
+    assert mut.iloc[-1]["vix"] == base.iloc[-1]["vix"]
+    assert mut.iloc[-1]["phase_hyst3"] == base.iloc[-1]["phase_hyst3"]
+
+
+def test_goal100_all_six_kernels_and_phase_gating() -> None:
+    from hl_quant.alpha.forward_paper.goal100_catalog import load_goal100_catalog
+    from hl_quant.alpha.forward_paper.goal100_signals import compute_goal100_target_weights
+
+    _, specs = load_goal100_catalog()
+    by_id = {s.candidate_id: s for s in specs}
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    days = pd.date_range("2026-06-01", "2026-12-21", freq="D", tz="UTC")
+    rng = np.random.default_rng(7)
+
+    yf_rows = []
+    yf_marks = {}
+    for tk in ("AAPL", "MSFT", "BIL", "SHY", "BKLN", "UUP", "FLOT", "SPY", "QQQ", "NEE", "DUK", "SO", "AEP", "D", "EXC", "GLD", "SLV", "CPER", "FXY", "UNG"):
+        px = 100.0 * np.exp(np.cumsum(rng.normal(0.0005, 0.012, len(days))))
+        for d, p in zip(days, px, strict=True):
+            yf_rows.append({"day": d, "ticker": tk, "open": p, "high": p * 1.01, "low": p * 0.99, "close": p, "volume": 1e6})
+        yf_marks[f"yf:{tk}"] = float(px[-1])
+    yf_df = pd.DataFrame(yf_rows)
+
+    venue_df, perp_df = _make_synthetic_panel(days=120, end_day="2026-12-21")
+    perp_df["open"] = perp_df["close"] * 0.998
+    perp_df["high"] = perp_df["close"] * 1.01
+    perp_df["low"] = perp_df["close"] * 0.99
+    bars_4h = pd.date_range(end=as_of - pd.Timedelta(hours=4), periods=120, freq="4h")
+    b4_rows = []
+    for c in sorted(perp_df["coin"].unique()):
+        px = 10.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, len(bars_4h))))
+        for ts, p in zip(bars_4h, px, strict=True):
+            b4_rows.append({"bar_utc": ts, "coin": c, "close": float(p), "volume": 1000.0, "quote_vol": float(p * 1000.0)})
+    b4_df = pd.DataFrame(b4_rows)
+
+    snap = MarketSnapshot(
+        marks={c: 10.0 for c in perp_df["coin"].unique()},
+        funding_hourly={c: 0.00001 for c in perp_df["coin"].unique()},
+        perp_daily=perp_df,
+        venue_daily=venue_df,
+        venue_health={},
+        hl_perp_4h=b4_df,
+        yf_daily=yf_df,
+        yf_marks=yf_marks,
+    )
+    regime_p1 = pd.DataFrame({"phase": ["P1_CALM_TREND"], "phase_hyst3": ["P1_CALM_TREND"], "vix_ts": [0.90]}, index=[as_of.floor("D")])
+    regime_p3 = pd.DataFrame({"phase": ["P3_MACRO_CRISIS"], "phase_hyst3": ["P3_MACRO_CRISIS"], "vix_ts": [1.10]}, index=[as_of.floor("D")])
+
+    # 1. Phase-gated vol_hedged_pair (AAPL/MSFT is P4_SPEC_ROTATION -> flat in P1)
+    assert compute_goal100_target_weights(by_id["W6_W6_A01__w6_aapl_msft_mom90_p4"], snap, regime_p1, {}, as_of_utc=as_of) == {}
+    # 2. Basket carry (ALL phases)
+    w_rates = compute_goal100_target_weights(by_id["W1_W1_A08__rates_bil_bkln_carry"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_rates is not None and len(w_rates) == 3 and all(k.startswith("yf:") for k in w_rates)
+    # 3. Phase-gated basket (P1_CALM_TREND -> active in P1, flat in P3)
+    w_p1 = compute_goal100_target_weights(by_id["W4_W4_A04__p1_lo_usd_short_rates_iv"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_p1 is not None and len(w_p1) >= 3
+    assert compute_goal100_target_weights(by_id["W4_W4_A04__p1_lo_usd_short_rates_iv"], snap, regime_p3, {}, as_of_utc=as_of) == {}
+    # 4. CS equity factor
+    w_eq = compute_goal100_target_weights(by_id["W3_W3_A04__cs_amihud_illiq_60d"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_eq is not None and len(w_eq) >= 5
+    # 5. CS crypto 1D factor
+    w_c1 = compute_goal100_target_weights(by_id["W1_W1_A03__hm_kurt_qual_hl65"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_c1 is not None and len(w_c1) >= 5
+    # 6. CS crypto 4H factor (P1 specialist -> active in P1, flat in P3)
+    w_c4 = compute_goal100_target_weights(by_id["W1_W1_A03__phase_p1_cont_trend_bn4h"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_c4 is not None and len(w_c4) >= 5
+    assert compute_goal100_target_weights(by_id["W1_W1_A03__phase_p1_cont_trend_bn4h"], snap, regime_p3, {}, as_of_utc=as_of) == {}
+    # 7. UW/HIP-3 factor gracefully returns None when required UW table is missing.
+    assert compute_goal100_target_weights(by_id["W5_W5_A09__skw_rr25_cm60_chg20_bw"], snap, regime_p1, {}, as_of_utc=as_of) is None

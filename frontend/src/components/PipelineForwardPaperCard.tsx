@@ -1,93 +1,8 @@
+import { DEFAULT_FORWARD_PAPER_CANDIDATES } from "../forwardPaperDefaults";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { ForwardPaperCandidate, ForwardPaperSummary, UwFeedSummary } from "../types";
-
-const DEFAULT_CANDIDATES: ForwardPaperCandidate[] = [
-  {
-    candidate_id: "C3_4v_comp_48h",
-    label_en: "4-Venue Spot Surge (CB+KR+UP+BF · 48h)",
-    label_ru: "Спот-всплеск 4 бирж (CB+KR+UP+BF · 48ч)",
-    venues: ["coinbase", "kraken", "upbit", "bitfinex"],
-    rebalance_hours: 48,
-    status: "pending",
-    capital_weight_pct: 0,
-    isolated_from_capital: true,
-    initial_capital_usd: 25000,
-    nav_usd: 25000,
-    maker_nav_usd: 25000,
-    net_return_pct: 0,
-    maker_return_pct: 0,
-    fee_drag_pct: 0,
-    funding_pnl_usd: 0,
-    ann_sharpe: null,
-    max_dd_pct: 0,
-    corr_with_pap: null,
-    live_hours: 0,
-    rebalance_cycles: 0,
-    target_cycles: 15,
-    active_positions: 0,
-    gross_exposure_pct: 0,
-    last_rebalance_utc: null,
-    next_rebalance_utc: null,
-    gate_ready: false,
-  },
-  {
-    candidate_id: "C3_cbkrup_48h",
-    label_en: "3-Venue Spot Surge (CB+KR+UP · 48h)",
-    label_ru: "Спот-всплеск 3 бирж (CB+KR+UP · 48ч)",
-    venues: ["coinbase", "kraken", "upbit"],
-    rebalance_hours: 48,
-    status: "pending",
-    capital_weight_pct: 0,
-    isolated_from_capital: true,
-    initial_capital_usd: 25000,
-    nav_usd: 25000,
-    maker_nav_usd: 25000,
-    net_return_pct: 0,
-    maker_return_pct: 0,
-    fee_drag_pct: 0,
-    funding_pnl_usd: 0,
-    ann_sharpe: null,
-    max_dd_pct: 0,
-    corr_with_pap: null,
-    live_hours: 0,
-    rebalance_cycles: 0,
-    target_cycles: 15,
-    active_positions: 0,
-    gross_exposure_pct: 0,
-    last_rebalance_utc: null,
-    next_rebalance_utc: null,
-    gate_ready: false,
-  },
-  {
-    candidate_id: "UW_gex_beta_tilt_24h",
-    label_en: "UW Crypto-Proxy GEX Beta Tilt (24h · 50% Gross)",
-    label_ru: "UW GEX Beta-Тилт крипто-прокси (24ч · 50% gross)",
-    venues: ["unusual_whales", "hyperliquid"],
-    rebalance_hours: 24,
-    status: "pending",
-    capital_weight_pct: 0,
-    isolated_from_capital: true,
-    initial_capital_usd: 25000,
-    nav_usd: 25000,
-    maker_nav_usd: 25000,
-    net_return_pct: 0,
-    maker_return_pct: 0,
-    fee_drag_pct: 0,
-    funding_pnl_usd: 0,
-    ann_sharpe: null,
-    max_dd_pct: 0,
-    corr_with_pap: null,
-    live_hours: 0,
-    rebalance_cycles: 0,
-    target_cycles: 30,
-    active_positions: 0,
-    gross_exposure_pct: 0,
-    last_rebalance_utc: null,
-    next_rebalance_utc: null,
-    gate_ready: false,
-  },
-];
+import type { ForwardPaperSummary, UwFeedSummary } from "../types";
+import { PipelineGoal100Table } from "./PipelineGoal100Table";
 
 function venueTag(v: string): string {
   switch (v) {
@@ -103,6 +18,18 @@ function venueTag(v: string): string {
       return "UW";
     case "hyperliquid":
       return "HL";
+    case "deribit":
+      return "DRB";
+    case "binance":
+      return "BN";
+    case "hip3":
+      return "HIP3";
+    case "yahoo":
+      return "YF";
+    case "defillama":
+      return "DL";
+    case "hl_ext":
+      return "HL150";
     default:
       return v.toUpperCase().slice(0, 3);
   }
@@ -116,7 +43,9 @@ export function PipelineForwardPaperCard({
   uwFeedSummary?: UwFeedSummary | null;
 }) {
   const { lang, t } = useLang();
-  const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_CANDIDATES;
+  const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_FORWARD_PAPER_CANDIDATES;
+  const coreCandidates = candidates.filter((c) => c.group !== "goal_100");
+  const goal100Candidates = candidates.filter((c) => c.group === "goal_100");
   const venueHealth = summary?.venue_health ?? {};
 
   return (
@@ -132,8 +61,8 @@ export function PipelineForwardPaperCard({
           </h2>
           <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
             {t(
-              "Isolated 48h C3 multi-venue & 24h UW GEX tracking outside PAP registry. Graduation gate: OOS Sharpe > 1.0, |r| with PAP < 0.20.",
-              "Изолированный трекинг 48ч C3 (4 биржи) и 24ч UW GEX вне реестра PAP. Ворота допуска: OOS Sharpe > 1.0, |r| с PAP < 0.20.",
+              "Isolated multi-class tracking (C3 spot surge, 4-venue spot+carry, UW GEX/borrow tilt, Carry×Trend + DVOL, HIP-3 PEAD, HL−CEX funding spread, liquidation cascade) outside PAP. Gate: OOS Sharpe > 1.0, |r| with PAP < 0.20.",
+              "Изолированный трекинг ортогональных классов (спот C3, спот+кэрри 4 бирж, UW GEX/borrow тилт, Кэрри×Тренд + DVOL, HIP-3 PEAD, спред фандинга HL−CEX, каскады ликвидаций) вне PAP. Ворота: OOS Sharpe > 1.0, |r| с PAP < 0.20.",
             )}
           </p>
         </div>
@@ -141,6 +70,11 @@ export function PipelineForwardPaperCard({
           <span className="pill" style={{ fontSize: 11 }}>
             {t("0% capital · outside PAP", "0% капитала · вне реестра PAP")}
           </span>
+          {summary?.current_market_phase && (
+            <span className="pill" data-testid="forward-paper-market-phase" style={{ fontSize: 11 }}>
+              {t("Phase", "Фаза")}: {summary.current_market_phase}
+            </span>
+          )}
           {Object.entries(venueHealth).map(([venue, info]) => {
             const st = String(info?.status ?? "unknown");
             return (
@@ -158,7 +92,7 @@ export function PipelineForwardPaperCard({
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 10, marginTop: 10 }}>
-        {candidates.map((c) => {
+        {coreCandidates.map((c) => {
           const title = lang === "ru" ? (c.label_ru || c.candidate_id) : (c.label_en || c.candidate_id);
           const statusLabel =
             c.status === "gate_ready"
@@ -297,6 +231,13 @@ export function PipelineForwardPaperCard({
             </span>
           </div>
         </div>
+      )}
+
+      {goal100Candidates.length > 0 && (
+        <PipelineGoal100Table
+          candidates={goal100Candidates}
+          currentPhase={summary?.current_market_phase ?? null}
+        />
       )}
     </section>
   );

@@ -7,6 +7,14 @@ from hl_quant.alpha.forward_paper.c3_signal import (
     DEFAULT_UNIVERSE,
     compute_c3_target_weights,
 )
+from hl_quant.alpha.forward_paper.champion_signals import (
+    compute_carry_rmom_48h_weights,
+    compute_cascade_absorb_24h_weights,
+    compute_hip3_pead_opt_10d_weights,
+    compute_mv_carry_48h_weights,
+    compute_uw_borrow_tilt_48h_weights,
+    compute_xfund_spread_24h_weights,
+)
 from hl_quant.alpha.forward_paper.tracker import (
     FORWARD_PAPER_SCHEMA,
     build_forward_paper_view,
@@ -21,5 +29,11 @@ __all__ = [
     "FORWARD_PAPER_SCHEMA",
     "build_forward_paper_view",
     "compute_c3_target_weights",
+    "compute_carry_rmom_48h_weights",
+    "compute_cascade_absorb_24h_weights",
+    "compute_hip3_pead_opt_10d_weights",
+    "compute_mv_carry_48h_weights",
+    "compute_uw_borrow_tilt_48h_weights",
+    "compute_xfund_spread_24h_weights",
     "run_forward_paper_tick",
 ]

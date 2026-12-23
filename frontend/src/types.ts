@@ -2729,6 +2729,14 @@ export interface ForwardPaperCandidate {
   label_ru?: string | null;
   venues: string[];
   rebalance_hours: number;
+  group?: string | null;
+  rank?: number | null;
+  tier?: string | null;
+  division?: string | null;
+  pipeline_route?: string | null;
+  target_phase?: string | null;
+  family?: string | null;
+  research_sharpe?: number | null;
   status: string;
   capital_weight_pct: number;
   isolated_from_capital: boolean;
@@ -2757,6 +2765,8 @@ export interface ForwardPaperSummary {
   updated_at_utc?: string | null;
   isolated_from_capital: boolean;
   capital_weight_pct: number;
+  current_market_phase?: string | null;
+  current_market_phase_raw?: string | null;
   venue_health: Record<string, { status?: string; coins_ok?: number; coins_err?: number; last_error?: string | null }>;
   candidates: ForwardPaperCandidate[];
 }
