@@ -389,15 +389,12 @@ def _load_or_init_state(state_path: Path, cfg: MicroAlphaPaperConfig) -> dict[st
     st = read_paper_state(state_path)
     if st is not None:
         start_cap = as_float(st.get("starting_capital_usd"), cfg.starting_capital_usd)
-        if start_cap <= 0.0:
-            start_cap = cfg.starting_capital_usd
-        st["starting_capital_usd"] = start_cap
-        st["equity_usd"] = as_float(st.get("equity_usd"), start_cap)
-        st["hwm_equity_usd"] = max(start_cap, as_float(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
+        st["starting_capital_usd"] = start_cap if start_cap > 0.0 else cfg.starting_capital_usd
+        st["equity_usd"] = as_float(st.get("equity_usd"), st["starting_capital_usd"])
+        st["hwm_equity_usd"] = max(st["starting_capital_usd"], as_float(st.get("hwm_equity_usd"), st["equity_usd"]), st["equity_usd"])
         st["max_dd_pct"] = max(0.0, as_float(st.get("max_dd_pct"), 0.0))
         st["current_dd_pct"] = max(0.0, as_float(st.get("current_dd_pct"), 0.0))
-        raw_cum_funding = as_float(st.get("cum_funding_usd"), 0.0)
-        raw_cum_capture = as_float(st.get("cum_settlement_capture_usd"), 0.0)
+        raw_cum_funding, raw_cum_capture = as_float(st.get("cum_funding_usd"), 0.0), as_float(st.get("cum_settlement_capture_usd"), 0.0)
         if "cum_settlement_price_pnl_usd" not in st and "cum_settlement_capture_usd" in st:
             # Idempotent one-time migration of legacy ledgers where cum_funding_usd stored
             # funding + settlement price/hedge PnL while cum_settlement_capture_usd stored pure funding.
@@ -1241,6 +1238,7 @@ def run_micro_alpha_paper_tick(
     raw_seen = state.get("seen_settlement_keys")
     seen_settlements: list[str] = [str(k) for k in raw_seen if isinstance(k, str)] if isinstance(raw_seen, list) else []
     seen_settlement_set: set[str] = set(seen_settlements)
+    seen_settlements_backup: list[str] = list(seen_settlements)
     prev_snap_obs_ms = max(0, _int_safe(state.get("snapshot_observed_at_ms"), 0))
     fresh_snapshot = snap_obs_ms > prev_snap_obs_ms or prev_snap_obs_ms == 0
 
@@ -2420,6 +2418,7 @@ def run_micro_alpha_paper_tick(
         positions = positions_backup
         settlement_positions = settlement_backup
         coin_loss_cooldowns = coin_loss_cooldowns_backup
+        seen_settlements, seen_settlement_set = seen_settlements_backup, set(seen_settlements_backup)
         tick_funding_usd = 0.0
         tick_settlement_price_pnl_usd = 0.0
         tick_settlement_capture_usd = 0.0
@@ -2480,7 +2479,7 @@ def run_micro_alpha_paper_tick(
                     adj_mtm = side_sign * qty_c * (close_px - mark_px)
                     tick_bounce_pnl_usd += adj_mtm
                     pos["cum_pnl_usd"] = round(as_float(pos.get("cum_pnl_usd")) + adj_mtm, 4)
-                exit_fee = notional * cfg.maker_fee_bps * 1e-4
+                exit_fee = notional * (cfg.taker_fee_bps if reason == "stop_loss" else cfg.maker_fee_bps) * 1e-4
                 tick_costs_usd += exit_fee
                 final_net = as_float(pos.get("cum_pnl_usd")) - as_float(pos.get("cum_cost_usd")) - exit_fee
                 bounce_closed += 1

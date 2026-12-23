@@ -28,7 +28,29 @@ from __future__ import annotations
 import math
 from typing import SupportsFloat, SupportsIndex
 
-__all__ = ["as_float", "as_int", "opt_finite_float", "strict_float"]
+__all__ = ["as_float", "as_int", "clean_text", "combine_leg_slippage_bps", "opt_finite_float", "strict_float"]
+
+
+def clean_text(value: object, default: str = "") -> str:
+    """Return stripped text for display, replacing booleans, non-finite floats, and null-like tokens."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    s = str(value).strip()
+    if not s or s.lower() in {"nan", "inf", "-inf", "none", "null", "nat"}:
+        return default
+    return s
+
+
+def combine_leg_slippage_bps(evm_slip_bps: float, extra_slip_bps: float) -> float:
+    """Combine EVM swap slippage with hedge/stable leg slippage, strictly bounded in [0, 9999] bps."""
+    evm_s = min(9999.0, max(0.0, float(evm_slip_bps)))
+    if evm_s >= 9999.0:
+        return 9999.0
+    extra_s = min(9999.0, max(0.0, float(extra_slip_bps)))
+    combined = (1.0 - (1.0 - evm_s / 1e4) * (1.0 - extra_s / 1e4)) * 1e4
+    return round(min(9999.0, max(0.0, combined)), 2)
 
 
 def strict_float(value: object) -> float:

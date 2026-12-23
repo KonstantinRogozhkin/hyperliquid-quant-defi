@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 STRATEGY_ID = "hlp_flow_liq_paper"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
-DEFAULT_ONCHAIN_SNAPSHOT_PATH = "data/analytics/hl_onchain_events/latest_snapshot.json"
-DEFAULT_HLP_HEDGE_SNAPSHOT_PATH = "data/analytics/hl_hlp_hedge/snapshot.json"
+DEFAULT_ONCHAIN_SNAPSHOT_PATH = "data/paper/hl_onchain_events/latest_snapshot.json"
+DEFAULT_HLP_HEDGE_SNAPSHOT_PATH = "data/paper/hl_hlp_hedge/snapshot.json"
 
 
 @dataclass(frozen=True, slots=True)

@@ -49,6 +49,8 @@ def clean_ledger(ticks: pd.DataFrame | None) -> pd.DataFrame:
     if ticks is None or len(ticks) == 0 or not {"tick_ms", "net_equity_usd"} <= set(ticks.columns):
         return pd.DataFrame(columns=list(LEDGER_COLUMNS))
     df = pd.DataFrame({col: pd.to_numeric(ticks[col], errors="coerce") for col in LEDGER_COLUMNS if col in ticks})
+    if "reserve_accrual_paused" in ticks.columns:
+        df["reserve_accrual_paused"] = ticks["reserve_accrual_paused"].fillna(False).astype(bool)
     df = df[np.isfinite(df["tick_ms"]) & np.isfinite(df["net_equity_usd"]) & (df["net_equity_usd"] > 0)]
     df = df.sort_values("tick_ms", kind="stable").drop_duplicates("tick_ms", keep="last")
     for col in LEDGER_COLUMNS:
@@ -65,11 +67,23 @@ def clean_ledger(ticks: pd.DataFrame | None) -> pd.DataFrame:
 
 
 def _tier0_apr(df: pd.DataFrame) -> np.ndarray:
-    """Tier-0 APR (%) per tick, the last positive reading carried forward over missing ones."""
+    """Tier-0 APR (%) per tick, the last positive reading carried forward over missing ones.
+
+    Ticks with ``reserve_accrual_paused=True`` earn 0% in the benchmark without erasing the last
+    observed positive APR for subsequent unpaused ticks.
+    """
     raw = df["tier0_lending_apr_pct"].to_numpy(dtype=float)
+    paused = (
+        df["reserve_accrual_paused"].fillna(False).astype(bool).to_numpy()
+        if "reserve_accrual_paused" in df.columns
+        else np.zeros(len(raw), dtype=bool)
+    )
     apr = np.zeros_like(raw)
     last = 0.0
     for i, value in enumerate(raw):
+        if paused[i]:
+            apr[i] = 0.0
+            continue
         if math.isfinite(value) and value > 0.0:
             last = value
         apr[i] = last

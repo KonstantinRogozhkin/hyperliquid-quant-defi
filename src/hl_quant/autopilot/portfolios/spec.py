@@ -409,7 +409,7 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
                     f"{where}: allocator.params.dvol_vrp_negative_scale must be a finite number in [0, 1]"
                 )
             vts["dvol_vrp_negative_scale"] = float(raw_sc)
-        vts["core"] = _sleeve_weights(vts.get("core"), f"{where}: allocator.params.core", allow_shadow=allow_shadow)
+        _validate_stat_params(vts, where, allow_shadow=allow_shadow)
         vts["prior_weights"] = _sleeve_weights(
             vts.get("prior_weights"), f"{where}: allocator.params.prior_weights", allow_shadow=allow_shadow
         )
@@ -418,6 +418,12 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
     stat = dict(params)
+    _validate_stat_params(stat, where)
+    return kind, StatisticalPolicy(**limits, **stat, name=name, method=kind, selection=selection)
+
+
+def _validate_stat_params(stat: dict[str, Any], where: str, *, allow_shadow: bool = False) -> None:
+    """Validate shared statistical allocator parameters for statistical and vol_target_sharpe policies."""
     for key in _REBALANCE_OVERRIDE_PARAMS & set(stat):
         raw_v = stat[key]
         if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)) or not math.isfinite(raw_v):
@@ -427,13 +433,30 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         if key != "target_weight_ewma_alpha" and float(raw_v) < 0.0:
             raise PortfolioConfigError(f"{where}: allocator.params.{key} must be >= 0")
         stat[key] = float(raw_v)
-    stat["core"] = _sleeve_weights(stat.get("core"), f"{where}: allocator.params.core")
+    stat["core"] = _sleeve_weights(stat.get("core"), f"{where}: allocator.params.core", allow_shadow=allow_shadow)
     for key in ("active_budget", "max_sleeve_weight", "incubation_weight"):
-        if key in stat and not 0.0 <= float(stat[key]) <= 1.0:
-            raise PortfolioConfigError(f"{where}: {key} must be within [0, 1]")
+        if key in stat:
+            raw_w = stat[key]
+            if isinstance(raw_w, bool) or not isinstance(raw_w, (int, float)) or not math.isfinite(raw_w):
+                raise PortfolioConfigError(f"{where}: {key} must be a finite number within [0, 1]")
+            if not 0.0 <= float(raw_w) <= 1.0:
+                raise PortfolioConfigError(f"{where}: {key} must be within [0, 1]")
+    for int_key in ("min_history_days", "lookback_days"):
+        if int_key in stat:
+            raw_i = stat[int_key]
+            if isinstance(raw_i, bool) or not isinstance(raw_i, int) or raw_i < 2:
+                raise PortfolioConfigError(f"{where}: allocator.params.{int_key} must be an integer >= 2")
+    if "mean_shrink_days" in stat:
+        raw_ms = stat["mean_shrink_days"]
+        if (
+            isinstance(raw_ms, bool)
+            or not isinstance(raw_ms, (int, float))
+            or not math.isfinite(raw_ms)
+            or float(raw_ms) < 0.0
+        ):
+            raise PortfolioConfigError(f"{where}: allocator.params.mean_shrink_days must be a finite number >= 0")
     if sum(w for _, w in stat["core"]) + float(stat.get("active_budget", StatisticalPolicy.active_budget)) > 1.0 + 1e-9:
         raise PortfolioConfigError(f"{where}: core plus active_budget exceed 100%")
-    return kind, StatisticalPolicy(**limits, **stat, name=name, method=kind, selection=selection)
 
 
 def _cohort(raw: Any, where: str) -> tuple[str | None, str | None]:

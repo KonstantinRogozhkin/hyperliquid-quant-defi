@@ -219,6 +219,7 @@ def _mark_portfolio(
         provisional_last_eq_map = dict(last_eq_map)
         provisional_last_sources = dict(last_sleeve_sources)
         provisional_last_idle_yield = dict(last_sleeve_idle_yield_usd)
+        overlay_deficit_total = 0.0
         for name, cur_alloc in alloc_usd.items():
             ov_prev_u = prev_overlay_usd.get(name, 0.0)
             if cur_alloc <= 0 and ov_prev_u <= 0.0:
@@ -282,7 +283,11 @@ def _mark_portfolio(
                         },
                         held_lots=dict_or_empty(state.get("yield_stack_held_lots")),
                         now_ms=ts_ms,
-                        prev_ms=ctx.prev_ms,
+                        prev_ms=(
+                            ts_ms - int(round(accrual_hours * 3_600_000.0))
+                            if accrual_hours > 0.0
+                            else ctx.prev_ms
+                        ),
                         accrual_hours=accrual_hours,
                     )
                 else:
@@ -367,8 +372,29 @@ def _mark_portfolio(
                         pnl += collat_step_usd
                         tick_yield_collateral_usd += collat_step_usd
             sleeve_tick_pnl[name] = round(pnl, 4) if math.isfinite(pnl) else 0.0
-            provisional_alloc[name] = max(0.0, cur_alloc + pnl) if math.isfinite(pnl) else cur_alloc
+            if math.isfinite(pnl):
+                raw_next = cur_alloc + pnl
+                if raw_next < 0.0:
+                    overlay_deficit_total += -raw_next
+                    provisional_alloc[name] = 0.0
+                else:
+                    provisional_alloc[name] = raw_next
+            else:
+                provisional_alloc[name] = cur_alloc
             raw_pnl_total += pnl
+
+        # Debit any unfunded overlay deficit from Tier-0 reserve (then uninvested cash)
+        # so total equity stays conserved instead of truncating losses at zero.
+        if overlay_deficit_total > 0.0:
+            rem_deficit = overlay_deficit_total
+            for funding_key in ("tier0_lending_reserve", "uninvested_cash"):
+                avail = max(0.0, as_float(provisional_alloc.get(funding_key), 0.0))
+                if avail <= 0.0 or rem_deficit <= 0.0:
+                    continue
+                debit = min(avail, rem_deficit)
+                provisional_alloc[funding_key] = avail - debit
+                sleeve_tick_pnl[funding_key] = round(as_float(sleeve_tick_pnl.get(funding_key), 0.0) - debit, 4)
+                rem_deficit -= debit
 
         # Causal standing cross-sleeve margin netting recycle: accrue Tier-0 yield ONLY on the exact
         # recycled_hc_margin_usd already deducted from cap_eff_pre so no dollar earns both yields.
@@ -390,27 +416,6 @@ def _mark_portfolio(
                         as_float(provisional_alloc.get("tier0_lending_reserve"), 0.0) + netting_recycle_usd
                     )
                     raw_pnl_total += netting_recycle_usd
-
-        # The scheduler can see a loss before the minute watcher. Check the
-        # marked fund before committing CTA turnover, quantities or history.
-        if ctx.risk_policy and not cta_reduce_only and cta.cta_alloc_prev > 0:
-            proposed_nav = ctx.prev_net * sum(provisional_alloc.values()) / max(prev_gross, 1.0)
-            decision = loss_budget(
-                ctx.previous_budget, now_ms=ts_ms, prev_net=ctx.prev_net, marked_net=proposed_nav, policy=ctx.risk_policy
-            )
-            if decision["mode"] != "normal":
-                cta_reduce_only = True
-                _restrict_cta_to_reductions(cta.cta_snap, cta.cta_prev_ref)
-                sleeves["crisis_cta"]["active"] = bool(cta.cta_snap["weights"]) and cta.cta_regime_active
-                reduced_rate = _cta_turnover_rate(cfg, cta.cta_snap)
-                # Undo the estimated cost of orders which will no longer execute.
-                saved_fees = (cta_turnover_cost_ret - reduced_rate) * cta.cta_alloc_prev
-                cta_turnover_cost_ret = reduced_rate
-                cta_cost_ret = reduced_rate + cta.cta_funding_ret
-                cta_net_ret = cta.cta_tick_ret - cta_cost_ret + cta.cta_collateral_yield_ret
-                provisional_alloc["crisis_cta"] = max(0.0, provisional_alloc["crisis_cta"] + saved_fees)
-                sleeve_tick_pnl["crisis_cta"] = round(sleeve_tick_pnl["crisis_cta"] + saved_fees, 4)
-                raw_pnl_total += saved_fees
 
         # Keep equity baselines fresh for zero-allocated sleeves too, so a later allocation
         # into them does not credit Autopilot with returns earned before it held the sleeve.
@@ -484,6 +489,30 @@ def _mark_portfolio(
             state["nav_guard_triggers"] = as_int(state.get("nav_guard_triggers"), 0) + 1
             sleeve_tick_pnl = {k: 0.0 for k in alloc_usd}
         else:
+            # Evaluate loss-budget CTA reduce-only restriction only after the NAV sanity guard
+            # accepts the raw MTM move, so a clamped spike never mutates CTA state in-place.
+            if ctx.risk_policy and not cta_reduce_only and cta.cta_alloc_prev > 0:
+                proposed_nav = ctx.prev_net * sum(provisional_alloc.values()) / max(prev_gross, 1.0)
+                decision = loss_budget(
+                    ctx.previous_budget,
+                    now_ms=ts_ms,
+                    prev_net=ctx.prev_net,
+                    marked_net=proposed_nav,
+                    policy=ctx.risk_policy,
+                )
+                if decision["mode"] != "normal":
+                    cta_reduce_only = True
+                    _restrict_cta_to_reductions(cta.cta_snap, cta.cta_prev_ref)
+                    sleeves["crisis_cta"]["active"] = bool(cta.cta_snap["weights"]) and cta.cta_regime_active
+                    reduced_rate = _cta_turnover_rate(cfg, cta.cta_snap)
+                    # Undo the estimated cost of orders which will no longer execute.
+                    saved_fees = (cta_turnover_cost_ret - reduced_rate) * cta.cta_alloc_prev
+                    cta_turnover_cost_ret = reduced_rate
+                    cta_cost_ret = reduced_rate + cta.cta_funding_ret
+                    cta_net_ret = cta.cta_tick_ret - cta_cost_ret + cta.cta_collateral_yield_ret
+                    provisional_alloc["crisis_cta"] = max(0.0, provisional_alloc["crisis_cta"] + saved_fees)
+                    sleeve_tick_pnl["crisis_cta"] = round(sleeve_tick_pnl["crisis_cta"] + saved_fees, 4)
+                    raw_pnl_total += saved_fees
             alloc_usd = provisional_alloc
             last_eq_map = provisional_last_eq_map
             last_sleeve_sources = provisional_last_sources

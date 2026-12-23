@@ -273,6 +273,9 @@ class PromotedAlphaRegistry:
     integrity_errors: tuple[str, ...] = ()
 
 
+MIN_DISPLAY_SHARPE_HOURS = float(EVIDENCE_SANDBOX_MIN_HOURS)  # avoid 5d noise like -18.70
+
+
 @dataclass(frozen=True, slots=True)
 class PromotedAlphaPoolSnapshot:
     """Latest-bar ensemble weights and full per-model telemetry from the promoted alpha pool."""
@@ -1006,10 +1009,12 @@ def _update_model_tracker_entry(
 
 
 from hl_quant.portfolio.promoted_pool_allocation import (  # noqa: E402
-    cap_and_normalize_shares as _cap_and_normalize_shares,  # noqa: F401 - compatibility export
-    cap_direction_shares as _cap_direction_shares,  # noqa: F401 - compatibility export
-    select_ensemble,
+    apply_display_sharpe_floor as _sharpe_floor, cap_and_normalize_shares as _cap_and_normalize_shares,  # noqa: F401
+    cap_direction_shares as _cap_direction_shares, model_count_fields as _model_count_fields,  # noqa: F401
+    partition_model_counts as _partition_model_counts, select_ensemble,  # noqa: F401
 )
+def _apply_display_sharpe_floor(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return _sharpe_floor(models, min_hours=MIN_DISPLAY_SHARPE_HOURS)
 
 
 def _persist_tracker(tracker_path: Path | None, tracker_models: Mapping[str, Any], *, now_ms: int) -> None:
@@ -1345,11 +1350,9 @@ def evaluate_promoted_alpha_pool_snapshot(
                 "last_replenished_date_utc": snap.last_replenished_date_utc,
                 "registry_updated_at_utc": snap.registry_updated_at_utc,
                 "total_models": snap.total_models,
-                "active_models": snap.active_models,
                 "capital_eligible_models": snap.capital_eligible_models,
                 "shadow_isolated_from_capital": snap.shadow_isolated_from_capital,
-                "quarantined_models": snap.quarantined_models,
-                "retired_models": snap.retired_models,
+                **_model_count_fields(snap.model_summaries, include_active=True),
                 "tier_counts": snap.tier_counts,
                 "internal_netting_pct": snap.internal_netting_pct,
                 "pruning_summary": pruning_summary,
@@ -1357,7 +1360,6 @@ def evaluate_promoted_alpha_pool_snapshot(
                 "coins_used": snap.coins_used,
                 "policy": asdict(registry.policy),
                 "evaluation_ms": round((time.monotonic() - eval_started) * 1000),
-                "deferred_models": sum(bool(row.get("deferred_reason")) for row in model_summaries),
                 "integrity_errors": snap.integrity_errors,
                 "models": snap.model_summaries,
             },
@@ -1366,18 +1368,14 @@ def evaluate_promoted_alpha_pool_snapshot(
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
-    if not raw:
-        return None
-    text = str(raw).strip()
+    text = str(raw or "").strip()
     if not text:
         return None
     try:
         dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 def _opt_finite_float(val: object) -> float | None:
@@ -1522,6 +1520,7 @@ def evaluate_promoted_pool_graduation(
     share_limit = _opt_finite_float(policy_raw.get("max_single_model_share")) if isinstance(policy_raw, Mapping) else None
     max_share: float | None = None
     allocation_ok = True
+    shares_valid_except_shadow = True
     only_shadow_unisolated = False
     if isinstance(models_raw, list) and len(models_raw) > 0:
         live_models = [
@@ -1807,6 +1806,7 @@ def evaluate_promoted_pool_graduation(
         "epoch_start_equity_usd": epoch_start_eq,
         "max_model_share": max_share,
         "max_single_model_share": share_limit,
+        **({"concentration_within_limit": bool(shares_valid_except_shadow)} if share_limit is not None and max_share is not None else {}),
     }
     return {
         **(details if has_pool else {}),
@@ -2029,11 +2029,14 @@ def build_promoted_alphas_view(
         summary["fund_policy_blocked"] = policy_blocked
         # Source OOS metrics from the matching registry, including on the first read after an update.
         by_id = {entry.public_id: entry for entry in reg.models}
-        summary["models"] = [  # 12-char proof prefix: the API redacts any 64-hex string as a private key
+        summary["models"] = _sharpe_floor([  # 12-char proof prefix: the API redacts any 64-hex string as a private key
             *({**row, "pinned": bool(by_id[pid].pinned), "proof_hash": str(row.get("proof_hash") or "")[:12] or None,
                "forward_1d_return_pct": _first_day_return_pct(by_id[pid])} for pid, row in prior_by_id.items()),
             *(_build_model_summary(m, {}, active_signal=False) for m in reg.models if registry_matches and m.status == "retired"),
-        ]
+        ], min_hours=MIN_DISPLAY_SHARPE_HOURS)
+        if summary["models"]:
+            summary.update(_model_count_fields(summary["models"], include_active=True))
+            summary["total_models"] = max(int(_f(summary.get("total_models"), 0.0)), len(summary["models"]))
         grad = evaluate_promoted_pool_graduation(
             summary,
             sleeve_state,
@@ -2055,8 +2058,6 @@ def build_promoted_alphas_view(
 
     # Keep compatible rows for display while waiting for a tick on the new registry.
     tier_counts: dict[str, int] = {"shadow": 0, "sandbox": 0, "core": 0}
-    quarantined = 0
-    retired = 0
     models_out: list[dict[str, Any]] = []
     for m in reg.models:
         raw_prev = prior_by_id.get(m.public_id)
@@ -2064,11 +2065,7 @@ def build_promoted_alphas_view(
         is_retired = m.status == "retired"
         is_quar = (not is_retired) and (m.status == "quarantined" or bool(prev and prev.get("quarantined")))
         eff_tier = str(prev.get("effective_tier") or "shadow") if (prev and not is_retired) else "shadow"
-        if is_retired:
-            retired += 1
-        elif is_quar:
-            quarantined += 1
-        else:
+        if not is_retired and not is_quar:
             tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
         models_out.append(
             {
@@ -2103,7 +2100,9 @@ def build_promoted_alphas_view(
         )
 
     # Active count strictly reflects models contributing live signals (matching worker and Prometheus gauge).
-    active_live = sum(1 for row in models_out if bool(row["active_signal"]))
+    models_out = _sharpe_floor(models_out, min_hours=MIN_DISPLAY_SHARPE_HOURS)
+    _part_fb = _model_count_fields(models_out, include_active=True)
+    active_live = _part_fb.pop("active_models")
     capital_eligible = sum(1 for row in models_out if float(_f(row.get("ensemble_share"), 0.0)) > 0.0)
     merged_doc: dict[str, Any] = {
         "schema": "hl_promoted_alpha_pool_summary_v1",
@@ -2116,8 +2115,7 @@ def build_promoted_alphas_view(
         "registry_active_models": registry_active,
         "capital_eligible_models": capital_eligible,
         "shadow_isolated_from_capital": bool(summary.get("shadow_isolated_from_capital")) if summary else False,
-        "quarantined_models": quarantined,
-        "retired_models": retired,
+        **_part_fb,
         "tier_counts": tier_counts,
         "internal_netting_pct": (
             float(_f(summary.get("internal_netting_pct"), 0.0)) if (summary and active_live > 0) else 0.0

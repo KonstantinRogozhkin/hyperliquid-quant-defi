@@ -26,6 +26,7 @@ from typing import Any
 
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import clean_text
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import CANONICAL_STRATEGY_MAP, canonical_strategy_id
 from hl_quant.common.portfolio_store import portfolio_store
@@ -596,7 +597,7 @@ def _rebalance_events(data_root: Path) -> list[dict[str, Any]]:
         ts_ms = _row_ts(row)
         if ts_ms <= 0:
             continue
-        reason = str(row.get("reason") or "rebalance")[:60]
+        reason = clean_text(row.get("reason"), "rebalance")[:60]
         turnover = _f(row.get("turnover_pct"))
         events.append(
             _event(
@@ -627,23 +628,16 @@ def _trade_events(data_root: Path) -> list[dict[str, Any]]:
             ts_ms = _row_ts(row)
             if ts_ms <= 0:
                 continue
-            action = str(row.get("action") or "TRADE").upper()[:32]
-            sym = str(
-                row.get("pair") or row.get("coin") or row.get("base_symbol") or row.get("spot_pair") or row.get("symbol") or ""
-            )[:40]
+            action = clean_text(row.get("action"), "TRADE").upper()[:32]
+            sym = next((t for k in ("pair", "coin", "base_symbol", "spot_pair", "symbol") if (t := clean_text(row.get(k)))), "")[:40]
             pnl = row.get("final_net_pnl_usd")
             pnl_val = _f(pnl, float("nan"))
             pnl_finite = pnl is not None and math.isfinite(pnl_val)
-            notional = row.get("leg_notional_usd") or row.get("notional_usd")
-            parts_en: list[str] = []
-            parts_ru: list[str] = []
-            if pnl_finite:
-                parts_en.append(f"PnL {pnl_val:+,.2f} $")
-                parts_ru.append(f"PnL {pnl_val:+,.2f} $")
-            if notional is not None and _f(notional) > 0:
-                parts_en.append(f"notional ${_f(notional):,.0f}")
-                parts_ru.append(f"объём ${_f(notional):,.0f}")
-            why = str(row.get("exit_reason") or row.get("reason") or row.get("entry_type") or "")[:60]
+            notional = row.get("leg_notional_usd") if math.isfinite(_f(row.get("leg_notional_usd"), float("nan"))) else row.get("notional_usd")
+            notional_val = _f(notional, 0.0)
+            parts_en = ([f"PnL {pnl_val:+,.2f} $"] if pnl_finite else []) + ([f"notional ${notional_val:,.0f}"] if notional is not None and notional_val > 0 else [])
+            parts_ru = ([f"PnL {pnl_val:+,.2f} $"] if pnl_finite else []) + ([f"объём ${notional_val:,.0f}"] if notional is not None and notional_val > 0 else [])
+            why = next((t for k in ("exit_reason", "reason", "entry_type") if (t := clean_text(row.get(k)))), "")[:60]
             if why:
                 parts_en.append(why)
                 parts_ru.append(why)

@@ -31,7 +31,9 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.autopilot.portfolios.excess import (
+    COST_COLUMNS,
     LEDGER_COLUMNS,
+    clean_ledger,
     daily_excess,
     paired_delta_usd,
     paired_test,
@@ -127,7 +129,7 @@ def _read_ticks(path: Path) -> pd.DataFrame | None:
         frame = pd.read_parquet(path)
     except Exception:  # noqa: BLE001 - an arm without a readable ledger is left out of the summary
         return None
-    return frame[[c for c in (*LEDGER_COLUMNS, "config_hash") if c in frame.columns]]
+    return frame[[c for c in (*LEDGER_COLUMNS, "config_hash", "reserve_accrual_paused") if c in frame.columns]]
 
 
 def _config_epochs(ticks: pd.DataFrame) -> int:
@@ -146,6 +148,7 @@ def _arm_row(
     *,
     rotation_baseline_usd: float = 0.0,
     rebaseline_capital: bool = False,
+    accrued_perf_fee_baseline_usd: float | None = None,
 ) -> tuple[dict[str, Any], dict[int, dict[str, Any]], dict[str, float]] | None:
     if rebaseline_capital and not ticks.empty and "net_equity_usd" in ticks.columns:
         ordered = ticks.sort_values("tick_ms", kind="stable")
@@ -155,12 +158,22 @@ def _arm_row(
     totals = track_totals(ticks, capital) if capital > 0 else None
     if totals is None:
         return None
+    if rebaseline_capital:
+        cleaned = clean_ledger(ticks)
+        totals["fund_costs_usd"] = (
+            float(cleaned[list(COST_COLUMNS)].iloc[1:].to_numpy(dtype=float).sum())
+            if len(cleaned) >= 2
+            else 0.0
+        )
     days = daily_excess(ticks)
     covered = [d for d in sorted(days) if days[d]["covered"]]
     daily = [days[d]["excess"] * days[d]["open_usd"] for d in covered]
     rotation = max(0.0, as_float(stress.get("rotation_usd")) - max(0.0, rotation_baseline_usd))
     # The ledger books fees as they crystallize; the performance fee accrued since is a cost of the arm too.
-    fund_costs = totals["fund_costs_usd"] + abs(as_float(state.get("accrued_perf_fee_usd")))
+    accrued_perf_fee = abs(as_float(state.get("accrued_perf_fee_usd")))
+    if accrued_perf_fee_baseline_usd is not None:
+        accrued_perf_fee = max(0.0, accrued_perf_fee - max(0.0, accrued_perf_fee_baseline_usd))
+    fund_costs = totals["fund_costs_usd"] + accrued_perf_fee
     stressed = totals["excess_usd"] - fund_costs - rotation
     row = {
         "portfolio_id": spec.id,
@@ -227,7 +240,13 @@ def trial_summary(
         if (active_reset_ms is not None and previous and previous.get("cohort_reset_ms") == active_reset_ms)
         else {}
     )
+    prev_perf_baselines = (
+        dict((previous or {}).get("reset_accrued_perf_fee_baselines") or {})
+        if (active_reset_ms is not None and previous and previous.get("cohort_reset_ms") == active_reset_ms)
+        else {}
+    )
     baselines: dict[str, float] = {}
+    perf_baselines: dict[str, float] = {}
     rows: dict[str, dict[str, Any]] = {}
     days: dict[str, dict[int, dict[str, Any]]] = {}
     capitals: set[float] = set()
@@ -236,6 +255,7 @@ def trial_summary(
     for arm, (spec, state, ticks, stress_dict) in loaded.items():
         eff_ticks = ticks
         baseline_rot = 0.0
+        baseline_perf: float | None = None
         if active_reset_ms is not None and "tick_ms" in ticks.columns:
             eff_ticks = ticks[ticks["tick_ms"] >= active_reset_ms]
             if eff_ticks.empty:
@@ -246,6 +266,15 @@ def trial_summary(
                 else as_float(stress_dict.get("rotation_usd"))
             )
             baselines[arm] = round(baseline_rot, 4)
+            if arm in prev_perf_baselines:
+                baseline_perf = as_float(prev_perf_baselines.get(arm))
+                perf_baselines[arm] = round(baseline_perf, 4)
+            elif "reset_accrued_perf_fee_usd" in state:
+                baseline_perf = as_float(state.get("reset_accrued_perf_fee_usd"))
+                perf_baselines[arm] = round(baseline_perf, 4)
+            elif "accrued_perf_fee_baseline_usd" in stress_dict:
+                baseline_perf = as_float(stress_dict.get("accrued_perf_fee_baseline_usd"))
+                perf_baselines[arm] = round(baseline_perf, 4)
         scored = _arm_row(
             spec,
             state,
@@ -253,6 +282,7 @@ def trial_summary(
             stress_dict,
             rotation_baseline_usd=baseline_rot,
             rebaseline_capital=active_reset_ms is not None,
+            accrued_perf_fee_baseline_usd=baseline_perf,
         )
         if scored is None:
             continue
@@ -309,7 +339,15 @@ def trial_summary(
         # Config epochs of the allocator plus changes of the economic code revision during the cohort.
         "environment_revision_count": epochs + as_int(code.get("changes")),
         "code_revisions": code,
-        **({"cohort_reset_ms": active_reset_ms, "reset_stress_baselines": baselines} if active_reset_ms is not None else {}),
+        **(
+            {
+                "cohort_reset_ms": active_reset_ms,
+                "reset_stress_baselines": baselines,
+                **({"reset_accrued_perf_fee_baselines": perf_baselines} if perf_baselines else {}),
+            }
+            if active_reset_ms is not None
+            else {}
+        ),
         "profiles": rows,
         "paired": paired,
     }

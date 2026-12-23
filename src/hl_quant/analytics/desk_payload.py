@@ -871,6 +871,85 @@ def build_desk_analytics_payload(
     window_applied = norm_window == "itd"
     if window_cutoff_ms > 0:
         curves = {cid: _slice_and_rebase_curve(c_doc, window_cutoff_ms) for cid, c_doc in curves.items()}
+        # Slice Tier-0 benchmark and attach windowed return summary on leaderboard rows when
+        # window != "itd", keeping window=itd payloads byte-identical for golden tests.
+        for lrow in leaderboard:
+            if not isinstance(lrow, dict) or lrow.get("is_benchmark"):
+                continue
+            mbw = dict_or_empty(lrow.get("metrics_by_window"))
+            w_entry = dict_or_empty(mbw.get(norm_window))
+            w_ret = w_entry.get("return_pct")
+            if w_ret is None:
+                c_sliced = curves.get(str(lrow.get("id") or ""))
+                if isinstance(c_sliced, dict):
+                    s_ns = c_sliced.get("net_shares") or c_sliced.get("gross_shares") or []
+                    if len(s_ns) >= 2 and _f(s_ns[0]) > 0.0:
+                        w_ret = round(((_f(s_ns[-1]) / _f(s_ns[0])) - 1.0) * 100.0, 4)
+            lrow["window"] = norm_window
+            lrow["window_return_pct"] = w_ret
+        if isinstance(tier0_benchmark, dict):
+            ap_ticks_win = _read_parquet_cached(portfolio_store(data_root).ticks, parquet_cache)
+            if ap_ticks_win is not None and not ap_ticks_win.empty:
+                ts_col_w = "tick_ms" if "tick_ms" in ap_ticks_win.columns else ("ts_ms" if "ts_ms" in ap_ticks_win.columns else None)
+                if ts_col_w is not None:
+                    df_w_all = ap_ticks_win.copy()
+                    df_w_all[ts_col_w] = pd.to_numeric(df_w_all[ts_col_w], errors="coerce")
+                    df_w_all = df_w_all.dropna(subset=[ts_col_w]).sort_values(ts_col_w)
+                    before_w = df_w_all[df_w_all[ts_col_w] < float(window_cutoff_ms)]
+                    in_w = df_w_all[df_w_all[ts_col_w] >= float(window_cutoff_ms)]
+                    df_w = pd.concat([before_w.tail(1), in_w], ignore_index=True) if (not before_w.empty and not in_w.empty) else in_w
+                    if len(df_w) >= 2:
+                        ts_w = df_w[ts_col_w].astype(float).tolist()
+                        has_t0_w = "tier0_lending_apr_pct" in df_w.columns
+                        apr_w = df_w["tier0_lending_apr_pct"].tolist() if has_t0_w else [None] * len(ts_w)
+                        w_share = 1.0
+                        w_tot_h = 0.0
+                        w_meas_h = 0.0
+                        w_apr_sum = 0.0
+                        for idx_w in range(1, len(ts_w)):
+                            dt_h = max(0.0, (ts_w[idx_w] - ts_w[idx_w - 1]) / 3_600_000.0)
+                            if dt_h <= 0.0:
+                                continue
+                            r_apr = _f(apr_w[idx_w], 0.0) if has_t0_w else 0.0
+                            if r_apr > 0.0 and dt_h <= 168.0:
+                                eff_r = r_apr
+                                w_meas_h += dt_h
+                            else:
+                                eff_r = tier0_apr
+                            w_share *= 1.0 + (eff_r / 100.0) * (dt_h / 8760.0)
+                            w_tot_h += dt_h
+                            w_apr_sum += eff_r * dt_h
+                        w_eq_col = "net_equity_usd" if "net_equity_usd" in df_w.columns else ("equity_usd" if "equity_usd" in df_w.columns else None)
+                        w_start_eq = _f(df_w[w_eq_col].iloc[0], 0.0) if w_eq_col else 0.0
+                        w_end_eq = _f(df_w[w_eq_col].iloc[-1], w_start_eq) if w_eq_col else w_start_eq
+                        if w_start_eq > 0.0 and w_tot_h > 0.0:
+                            w_days = w_tot_h / 24.0
+                            w_t0_ret = (w_share - 1.0) * 100.0
+                            w_ap_ret = ((w_end_eq / w_start_eq) - 1.0) * 100.0
+                            w_exc_ret = w_ap_ret - w_t0_ret
+                            w_exc_apr = (w_exc_ret * (365.0 / w_days)) if w_days >= 1.0 else None
+                            w_avg_apr = w_apr_sum / w_tot_h
+                            w_cov = round((w_meas_h / w_tot_h) * 100.0, 1)
+                            tier0_benchmark = {
+                                **tier0_benchmark,
+                                "window": norm_window,
+                                "starting_capital_usd": round(w_start_eq, 2),
+                                "tier0_benchmark_equity_usd": round(w_start_eq * w_share, 2),
+                                "autopilot_net_equity_usd": round(w_end_eq, 2),
+                                "days_observed": round(w_days, 3),
+                                "avg_tier0_apr_pct": round(w_avg_apr, 3),
+                                "historical_rate_coverage_pct": w_cov,
+                                "tier0_benchmark_return_pct": round(w_t0_ret, 4),
+                                "autopilot_net_return_pct": round(w_ap_ret, 4),
+                                "excess_return_vs_tier0_pct": round(w_exc_ret, 4),
+                                "excess_pnl_vs_tier0_usd": round(w_end_eq - w_start_eq * w_share, 2),
+                                "excess_alpha_vs_tier0_apr_pct": round(w_exc_apr, 2) if w_exc_apr is not None else None,
+                                "beats_tier0_benchmark": bool(w_exc_ret > 0.0),
+                            }
+                            for lrow in leaderboard:
+                                if isinstance(lrow, dict) and lrow.get("id") == "autopilot":
+                                    lrow["tier0_benchmark"] = tier0_benchmark
+                                    break
         window_applied = True
 
     return {

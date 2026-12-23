@@ -472,11 +472,11 @@
      "xs_funding_shock_paper": 14992.29
     },
     "pre_perf_net_equity_usd": 249871.2346,
-    "rebalance_cost_reconciliation_adj_usd": 0.0004,
+    "rebalance_cost_reconciliation_adj_usd": 0.0,
     "rebalance_reasons": {},
     "rebalance_skip_counts": {},
     "rebalances_count": 0,
-    "reconstructed_cum_rebalance_cost_usd": 124.3763,
+    "reconstructed_cum_rebalance_cost_usd": 124.3759,
     "risk_telemetry": {
      "attributed_sleeve_fees_usd": 0.0,
      "bleeding_scaleup_blocks": {},
@@ -1446,11 +1446,11 @@
     "xs_funding_shock_paper": 14992.29
    },
    "pre_perf_net_equity_usd": 249871.2346,
-   "rebalance_cost_reconciliation_adj_usd": 0.0004,
+   "rebalance_cost_reconciliation_adj_usd": 0.0,
    "rebalance_reasons": {},
    "rebalance_skip_counts": {},
    "rebalances_count": 0,
-   "reconstructed_cum_rebalance_cost_usd": 124.3763,
+   "reconstructed_cum_rebalance_cost_usd": 124.3759,
    "risk_telemetry": {
     "attributed_sleeve_fees_usd": 0.0,
     "bleeding_scaleup_blocks": {},

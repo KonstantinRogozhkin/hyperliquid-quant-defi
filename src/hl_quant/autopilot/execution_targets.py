@@ -232,6 +232,7 @@ def _execution_targets(
                     and (
                         (sk == "crisis_cta" and holdings.cta_cap_breach)
                         or (sk == "spot_perp_paper" and breaches.hlp_cap_breach)
+                        or (sk == "promoted_alpha_pool_paper" and breaches.promoted_pool_cap_breach)
                         or (SLEEVE_RISK_CLUSTERS.get(sk) == "xs_momentum_cluster" and breaches.xs_cluster_cap_breach)
                         or (
                             cfg.enable_sleeve_dd_brake

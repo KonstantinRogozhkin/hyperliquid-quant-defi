@@ -643,13 +643,21 @@ def check_paper_book(
         root, mids, state.get("xs_valuation_marks"), watch_marks=previous_marks, now_ms=now_ms, monitoring=True,
     )
     marked_alloc = {key: as_float(v) for key, v in alloc.items()}
+    raw_overlay = state.get("portable_alpha_overlay_usd")
+    overlay_map = (
+        {str(k): max(0.0, as_float(v)) for k, v in raw_overlay.items() if as_float(v) > 0.0}
+        if isinstance(raw_overlay, dict)
+        else {}
+    )
+    marked_overlay = dict(overlay_map)
     changes: dict[str, float] = {}
     required: set[str] = set()
     missing_books: list[str] = []
     for name, folder in {**telemetry_sleeve_folders(), **SHADOW_ORTHOGONAL_SLEEVE_FOLDERS}.items():
         base = as_float(baselines.get(name))
         size = as_float(alloc.get(name))
-        if size <= 0:
+        ov_size = overlay_map.get(name, 0.0)
+        if size <= 0 and ov_size <= 0:
             continue
         if base <= 0:
             missing_books.append(name)
@@ -663,8 +671,13 @@ def check_paper_book(
             if equity < 0:
                 missing_books.append(name)
                 continue
-        marked_alloc[name] = size * equity / base
-        changes[name] = marked_alloc[name] - size
+        phys_delta = (size * equity / base - size) if size > 0 else 0.0
+        ov_delta = (ov_size * equity / base - ov_size) if ov_size > 0 else 0.0
+        if size > 0:
+            marked_alloc[name] = size + phys_delta
+        if ov_size > 0:
+            marked_overlay[name] = max(0.0, ov_size + ov_delta)
+        changes[name] = phys_delta + ov_delta
     cta = state.get("cta_state") or {}
     cta_delta = 0.0
     cta_legs = {}
@@ -707,12 +720,14 @@ def check_paper_book(
         policy, root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked,
         now_ms=now_ms,
     )
-    overlay_usd = sum(max(0.0, as_float(v)) for v in (state.get("portable_alpha_overlay_usd") or {}).values())
+    overlay_usd = sum(marked_overlay.values())
+    overlay_weights = {k: v / max(1.0, gross + change) for k, v in marked_overlay.items() if v > 0.0}
     overlay_weight = overlay_usd / max(1.0, gross + change)
     overlay_urgent = overlay_usd > 1.0 and (
         policy.portable_alpha_overlay_cap <= 0.0
         or budget["mode"] != "normal"
         or overlay_weight > policy.portable_alpha_overlay_cap + 1e-4
+        or limits.overlay_scale(held, overlay_weights) < 1.0 - 1e-6
     )
     urgent = (
         not prior

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 import httpx
@@ -229,11 +232,25 @@ def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
             old_df = pd.read_parquet(ticks_path)
             df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
         except Exception as exc:
+            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
+            try:
+                os.replace(ticks_path, corrupt_path)
+            except OSError as rename_exc:
+                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
             note_degraded(__name__, "append_tick_read_parquet", exc)
             df = new_df
     else:
         df = new_df
-    df.to_parquet(ticks_path, index=False)
+    ticks_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ticks_path.with_name(
+        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    try:
+        df.to_parquet(tmp_path, index=False)
+        os.replace(tmp_path, ticks_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _init_state(cfg: CrowdingFadeConfig, ts_ms: int) -> dict[str, Any]:
@@ -362,7 +379,7 @@ def run_crowding_fade_paper_tick(
     rebal_due = (not halted) and (
         is_cold_start or (ts_ms - last_rebal_ms) >= eff_cfg.rebalance_interval_hours * 3_600_000.0
     )
-    if rebal_due and targets:
+    if rebal_due and (targets or pos_by_coin):
         next_positions: list[dict[str, Any]] = []
         for coin in sorted(set(pos_by_coin) | set(targets)):
             cur_pos = pos_by_coin.get(coin)

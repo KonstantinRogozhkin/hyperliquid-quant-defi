@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 import math
 from typing import Any
 
@@ -32,7 +33,7 @@ import numpy as np
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
-from hl_quant.autopilot.risk_budget import QUARANTINE, RESERVE, XS, PaperRiskPolicy, coin_weights
+from hl_quant.autopilot.risk_budget import DAY_MS, QUARANTINE, RESERVE, XS, PaperRiskPolicy, coin_weights
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine
 from hl_quant.portfolio.coin_risk import CoinRisk
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
@@ -57,6 +58,92 @@ def daily_track(info: dict[str, Any]) -> np.ndarray:
     if len(rets) < 2:
         return np.zeros(0, dtype=float)
     return np.asarray(_complete_daily_returns(rets, dts), dtype=float)
+
+
+def _is_iso_date(key: Any) -> bool:
+    return isinstance(key, str) and len(key) == 10 and key[4] == "-" and key[7] == "-"
+
+
+def _bucket_utc_daily_returns(
+    rets: list[float], dts: list[float] | None, end_ms_list: list[float]
+) -> dict[str, float]:
+    """Compound tick returns ending at ``end_ms_list`` into complete UTC ``YYYY-MM-DD`` buckets."""
+    log_sums: dict[int, float] = {}
+    hours: dict[int, float] = {}
+    for i, r in enumerate(rets):
+        end_ms = float(end_ms_list[i])
+        if not (math.isfinite(r) and math.isfinite(end_ms) and end_ms > 0.0):
+            continue
+        dt_h = max(0.05, float(dts[i])) if dts is not None else 4.0
+        end_h = end_ms / 3_600_000.0
+        start_h = end_h - dt_h
+        log_growth = math.log1p(max(float(r), -0.999999))
+        cur = start_h
+        while end_h - cur > 1e-9:
+            day = int((cur + 1e-9) // 24.0)
+            seg_end = min(end_h, (day + 1) * 24.0)
+            log_sums[day] = log_sums.get(day, 0.0) + log_growth * (seg_end - cur) / dt_h
+            hours[day] = hours.get(day, 0.0) + (seg_end - cur)
+            cur = seg_end
+    return {
+        datetime.fromtimestamp(day * DAY_MS / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d"): math.expm1(log_sums[day])
+        for day in sorted(log_sums)
+        if hours[day] >= 24.0 - 1e-6
+    }
+
+
+def _dated_daily_returns(info: dict[str, Any]) -> dict[str, float]:
+    """UTC ``YYYY-MM-DD`` keyed daily returns from ``full_returns_end_ms`` or ``daily_returns``."""
+    full = info.get("full_returns")
+    full_ends = info.get("full_returns_end_ms")
+    if isinstance(full, list) and isinstance(full_ends, list) and len(full) >= 2 and len(full_ends) == len(full):
+        raw_dts = info.get("full_returns_dt_hours")
+        rets_f: list[float] = []
+        ends_f: list[float] = []
+        dts_f: list[float] | None = [] if isinstance(raw_dts, list) and len(raw_dts) == len(full) else None
+        for idx, (r, e) in enumerate(zip(full, full_ends, strict=True)):
+            if (
+                isinstance(r, (int, float))
+                and not isinstance(r, bool)
+                and isinstance(e, (int, float))
+                and not isinstance(e, bool)
+                and math.isfinite(float(r))
+                and math.isfinite(float(e))
+            ):
+                rets_f.append(float(r))
+                ends_f.append(float(e))
+                if dts_f is not None and raw_dts is not None:
+                    dts_f.append(float(raw_dts[idx]))
+        bucketed = _bucket_utc_daily_returns(rets_f, dts_f, ends_f)
+        if len(bucketed) >= 2:
+            return bucketed
+    raw_daily = info.get("daily_returns")
+    if isinstance(raw_daily, dict):
+        out: dict[str, float] = {}
+        for k, v in raw_daily.items():
+            if _is_iso_date(k) and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                out[k] = float(v)
+        if len(out) >= 2:
+            return dict(sorted(out.items()))
+    return {}
+
+
+def _aligned_return_matrix(
+    names: list[str],
+    tracks: dict[str, np.ndarray],
+    dated_tracks: dict[str, dict[str, float]] | None,
+    *,
+    lookback_days: int,
+) -> tuple[np.ndarray, int]:
+    """Return ``(T x K matrix, T)`` aligned on common UTC dates when available, else tail-aligned."""
+    if dated_tracks and all(dated_tracks.get(k) for k in names):
+        common = sorted(set.intersection(*(set(dated_tracks[k]) for k in names)))
+        if lookback_days > 0:
+            common = common[-lookback_days:]
+        if len(common) >= 2:
+            return np.column_stack([[dated_tracks[k][d] for d in common] for k in names]), len(common)
+    n = min(int(tracks[k].size) for k in names)
+    return np.column_stack([tracks[k][-n:] for k in names]), n
 
 
 SHARPE_CAP = 99.0
@@ -247,7 +334,8 @@ class StatisticalPolicy(PaperRiskPolicy):
         tracks = {name: daily_track(sleeves.get(name) or {})[-self.lookback_days :] for name in candidates}
         estimated = [n for n in candidates if tracks[n].size >= self.min_history_days]
         incubating = [n for n in candidates if n not in estimated]
-        raw = self._scores(estimated, tracks, tier0_apr_pct=tier0_apr_pct)
+        dated = {n: _dated_daily_returns(sleeves.get(n) or {}) for n in estimated}
+        raw = self._scores(estimated, tracks, tier0_apr_pct=tier0_apr_pct, dated_tracks=dated)
         incubation = self.incubation_weight if incubating else 0.0
         if incubating and incubation * len(incubating) > self.active_budget:
             incubation = self.active_budget / len(incubating)
@@ -278,13 +366,20 @@ class StatisticalPolicy(PaperRiskPolicy):
         }
         return out, record
 
-    def _scores(self, names: list[str], tracks: dict[str, np.ndarray], *, tier0_apr_pct: float) -> dict[str, float]:
+    def _scores(
+        self,
+        names: list[str],
+        tracks: dict[str, np.ndarray],
+        *,
+        tier0_apr_pct: float,
+        dated_tracks: dict[str, dict[str, float]] | None = None,
+    ) -> dict[str, float]:
         """Unnormalized non-negative scores per sleeve; the budget is shared in proportion to them."""
         if not names:
             return {}
-        n = min(int(tracks[k].size) for k in names)
-        # Tracks end on the same completed day, so their last n days are aligned.
-        matrix = np.column_stack([tracks[k][-n:] for k in names])
+        matrix, n = _aligned_return_matrix(names, tracks, dated_tracks, lookback_days=self.lookback_days)
+        if n < 2:
+            return {}
         if self.method == "risk_parity":
             vol = np.std(matrix, axis=0, ddof=1)
             return {k: 1.0 / max(float(v), 1e-6) for k, v in zip(names, vol, strict=True)}
@@ -585,7 +680,11 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             max_yield_stack_weight=max(float(core_ys), float(base_cfg.max_yield_stack_weight)),
             min_tier0_reserve_weight=min(float(base_cfg.min_tier0_reserve_weight), float(self.reserve_floor)),
             min_lookthrough_tier0_weight=min(float(base_cfg.min_lookthrough_tier0_weight), float(self.reserve_floor)),
-            target_weight_ewma_alpha=0.5,
+            target_weight_ewma_alpha=(
+                float(self.target_weight_ewma_alpha)
+                if self.target_weight_ewma_alpha is not None
+                else 0.5
+            ),
             max_rebalance_payback_days=float(self.max_rebalance_payback_days),
             min_rebalance_gain_to_cost_ratio=float(self.min_rebalance_gain_to_cost_ratio),
             payback_mean_shrink_days=float(self.mean_shrink_days) if self.enable_xs_payback_alignment else 0.0,
@@ -653,8 +752,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         raw_scores: dict[str, float] = {}
         observed_vol_pct: dict[str, float] = {}
         if estimated and mature_budget > 1e-12:
-            n = min(int(tracks[k].size) for k in estimated)
-            matrix = np.column_stack([tracks[k][-n:] for k in estimated])
+            dated = {n: _dated_daily_returns(sleeves.get(n) or {}) for n in estimated}
+            matrix, n = _aligned_return_matrix(estimated, tracks, dated, lookback_days=self.lookback_days)
             vol = np.std(matrix, axis=0, ddof=1)
             observed_vol_pct = {k: round(float(v) * math.sqrt(DAYS_PER_YEAR) * 100, 4)
                                 for k, v in zip(estimated, vol, strict=True)}

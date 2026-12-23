@@ -250,7 +250,9 @@
     "sharpe_net": 2352.13,
     "sortino_gross": null,
     "sortino_net": null,
-    "strategy_id": "spot_perp_paper"
+    "strategy_id": "spot_perp_paper",
+    "window": "since_deploy",
+    "window_return_pct": 3.3077
    }
   ],
   "market_exposure": {},

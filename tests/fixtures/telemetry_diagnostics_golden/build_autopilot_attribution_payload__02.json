@@ -34,7 +34,11 @@
    "sleeve_epoch_reset_skew_usd": 611.59,
    "tick_timestamp_asynchronicity_usd": 0.0,
    "rounding_dust_usd": 0.0
-  }
+  },
+  "window": "since_deploy",
+  "window_pnl_usd": 800.0,
+  "window_sum_sleeve_pnl_usd": 1182.27,
+  "window_rebalance_costs_usd": -5.0
  },
  "weight_constraints_active": [
   {
@@ -83,7 +87,8 @@
    "target_weight_pct": 0.0,
    "actual_weight_pct": 80.0,
    "allocation_usd": 80000.0,
-   "pnl_itd_usd": 1205.91
+   "pnl_itd_usd": 1205.91,
+   "pnl_window_usd": 1182.27
   },
   {
    "sleeve": "crisis_cta",
@@ -93,7 +98,8 @@
    "target_weight_pct": 0.0,
    "actual_weight_pct": 20.0,
    "allocation_usd": 20000.0,
-   "pnl_itd_usd": 0.0
+   "pnl_itd_usd": 0.0,
+   "pnl_window_usd": null
   }
  ],
  "rebalances": [

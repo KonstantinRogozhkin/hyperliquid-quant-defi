@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -128,11 +131,25 @@ def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
             old_df = pd.read_parquet(ticks_path)
             df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
         except Exception as exc:
+            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
+            try:
+                os.replace(ticks_path, corrupt_path)
+            except OSError as rename_exc:
+                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
             note_degraded(__name__, "hip3_tradfi_mm.read_ticks", exc)
             df = new_df
     else:
         df = new_df
-    df.to_parquet(ticks_path, index=False)
+    ticks_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ticks_path.with_name(
+        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    try:
+        df.to_parquet(tmp_path, index=False)
+        os.replace(tmp_path, ticks_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _init_state(cfg: Hip3TradfiMmConfig, ts_ms: int) -> dict[str, Any]:
@@ -200,9 +217,12 @@ def run_hip3_tradfi_mm_paper_tick(
     cum_idle = as_float(state.get("cum_idle_yield_usd"), 0.0)
     positions: dict[str, dict[str, Any]] = dict(state.get("positions") or {})
 
-    # 1. Idle yield accrual
+    # 1. Idle yield accrual on free unencumbered cash (minus estimated locked margin)
     if dt_hours > 0.0 and cash > 0.0:
-        idle_earn = cash * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
+        prev_gross = sum(abs(as_float(p.get("qty"), 0.0) * as_float(p.get("mark_px"), 0.0)) for p in positions.values())
+        locked_margin = prev_gross / max(eff_cfg.max_gross_leverage, 1.0)
+        free_cash = max(0.0, cash - locked_margin)
+        idle_earn = free_cash * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
         cash += idle_earn
         cum_idle += idle_earn
 
@@ -300,8 +320,9 @@ def run_hip3_tradfi_mm_paper_tick(
             basis_bps = abs((mark_px - oracle_px) / max(oracle_px, 1e-12) * 1e4) if oracle_px > 0.0 else 0.0
             if abs(imb) > 0.70 or basis_bps > eff_cfg.max_oracle_basis_bps:
                 continue
-            cur_pos = positions.get(sym) or {"qty": 0.0, "mark_px": round(ref_px, 6)}
-            cur_qty = as_float(cur_pos.get("qty"), 0.0)
+            cur_pos = positions.get(sym)
+            prev_pos_mark = as_float(cur_pos.get("mark_px"), ref_px) if cur_pos else ref_px
+            cur_qty = as_float(cur_pos.get("qty"), 0.0) if cur_pos else 0.0
             cur_ntl = cur_qty * ref_px
             inv_frac = cur_ntl / max(max_sym_usd, 1.0)
             # Inventory mean-reversion skew: lean quotes to reduce inventory
@@ -313,12 +334,18 @@ def run_hip3_tradfi_mm_paper_tick(
                 continue
             if gross_usd - abs(cur_ntl) + abs(cur_ntl + desired_delta_ntl) > max_gross_usd:
                 continue
+            # Mark existing inventory from last mark_px to quote ref_px so mark-to-mid PnL is never dropped.
+            if cur_pos is not None and abs(cur_qty) > 0.0 and prev_pos_mark > 0.0:
+                mtm_adj = cur_qty * (ref_px - prev_pos_mark)
+                cash += mtm_adj
+                cum_inv += mtm_adj
             trade_ntl = abs(desired_delta_ntl)
-            # Net captured spread after adverse-selection haircut and HIP-3 Growth Mode maker fee
-            capture_bps = max(0.0, half_spread * (1.0 - eff_cfg.adverse_selection_half_spread_mult) - eff_cfg.maker_fee_bps)
-            spread_gain = trade_ntl * (capture_bps / 1e4)
+            # Gross spread capture after adverse-selection haircut; ALWAYS deduct maker fee from cash so
+            # starting_capital + cum_spread + cum_inv + cum_idle - cum_costs == equity holds identically.
+            gross_capture_bps = max(0.0, half_spread * (1.0 - eff_cfg.adverse_selection_half_spread_mult))
+            spread_gain = trade_ntl * (gross_capture_bps / 1e4)
             fee_cost = trade_ntl * (eff_cfg.maker_fee_bps / 1e4)
-            cash += spread_gain
+            cash += spread_gain - fee_cost
             cum_spread += spread_gain
             cum_costs += fee_cost
             new_qty = cur_qty + (desired_delta_ntl / ref_px)

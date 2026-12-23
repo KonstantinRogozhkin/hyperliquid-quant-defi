@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import os
 from pathlib import Path
 import statistics
+import threading
+import time
 from typing import Any, Callable
 
 import httpx
@@ -109,11 +112,25 @@ def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
             old_df = pd.read_parquet(ticks_path)
             df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
         except Exception as exc:
+            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
+            try:
+                os.replace(ticks_path, corrupt_path)
+            except OSError as rename_exc:
+                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
             note_degraded(__name__, "append_tick_read_parquet", exc)
             df = new_df
     else:
         df = new_df
-    df.to_parquet(ticks_path, index=False)
+    ticks_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ticks_path.with_name(
+        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    try:
+        df.to_parquet(tmp_path, index=False)
+        os.replace(tmp_path, ticks_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _init_state(cfg: CexDexBasisConfig, ts_ms: int) -> dict[str, Any]:
@@ -180,9 +197,14 @@ def run_cex_dex_basis_paper_tick(
     cum_idle = as_float(state.get("cum_idle_yield_usd"), 0.0)
     closed_cnt = int(as_float(state.get("closed_pairs_count"), 0.0))
 
-    # 1. Idle Tier-0 yield on free equity
+    # 1. Idle Tier-0 yield on free unencumbered equity (minus estimated locked margin)
     if dt_hours > 0.0 and equity > 0.0:
-        idle_earn = equity * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
+        locked_margin = sum(
+            as_float(p.get("notional_usd")) * 2.0 / max(eff_cfg.per_leg_leverage, 1.0)
+            for p in (state.get("positions") or [])
+        )
+        free_equity = max(0.0, equity - locked_margin)
+        idle_earn = free_equity * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
         equity += idle_earn
         cum_idle += idle_earn
 
@@ -219,7 +241,8 @@ def run_cex_dex_basis_paper_tick(
 
         hq = eff_hl.get(coin)
         cq = (eff_cex.get(venue) or {}).get(coin)
-        if hq and cq and cq["mark_px"] > 0.0:
+        quotes_fresh = bool(hq and cq and cq["mark_px"] > 0.0)
+        if quotes_fresh and hq is not None and cq is not None:
             live_basis = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
             live_basis_fx = live_basis - fx_bias
             hl_apr = hq["funding_apr_pct"]
@@ -235,7 +258,12 @@ def run_cex_dex_basis_paper_tick(
         d_basis_bps = sign * (prev_basis - live_basis)
         basis_pnl = ntl * (d_basis_bps / 1e4)
         fund_apr_diff = sign * (hl_apr - cex_apr)
-        funding_pnl = ntl * (fund_apr_diff / 100.0) * (dt_hours / HOURS_PER_YEAR) if dt_hours > 0.0 else 0.0
+        # Pause funding accrual when either leg quote is missing/stale to avoid phantom carry.
+        funding_pnl = (
+            ntl * (fund_apr_diff / 100.0) * (dt_hours / HOURS_PER_YEAR)
+            if (quotes_fresh and dt_hours > 0.0)
+            else 0.0
+        )
 
         equity += basis_pnl + funding_pnl
         cum_basis_pnl += basis_pnl
@@ -269,6 +297,7 @@ def run_cex_dex_basis_paper_tick(
                 "live_basis_fx_bps": round(live_basis_fx, 2),
                 "hl_apr_pct": round(hl_apr, 2),
                 "cex_apr_pct": round(cex_apr, 2),
+                "quote_stale": not quotes_fresh,
                 "hours_held": round(hours_held, 2),
                 "net_pnl_usd": round(net_pnl, 4),
             }

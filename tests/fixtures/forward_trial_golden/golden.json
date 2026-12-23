@@ -1,242 +1,242 @@
 {
  "overview_autopilot_trial": {
-  "aligned": true,
-  "benchmark": "tier0_compounded_365",
-  "comparisons": [
-   {
-    "baseline": "A",
-    "candidate": "B",
-    "delta_excess_usd": -173.03,
-    "evidence_sufficient": false,
-    "id": "B-A",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "A",
-    "candidate": "C",
-    "delta_excess_usd": -130.31,
-    "evidence_sufficient": false,
-    "id": "C-A",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "D",
-    "delta_excess_usd": -814.32,
-    "evidence_sufficient": false,
-    "id": "D-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "E",
-    "delta_excess_usd": 80.06,
-    "evidence_sufficient": false,
-    "id": "E-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "F",
-    "delta_excess_usd": -38.0,
-    "evidence_sufficient": false,
-    "id": "F-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "F",
-    "candidate": "N",
-    "delta_excess_usd": 118.47,
-    "evidence_sufficient": false,
-    "id": "N-F",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   }
-  ],
-  "complete": false,
-  "days": 3,
-  "environment_revision_count": 0,
-  "last_ms": 1771581600000.0,
+  "status": "collecting",
   "live_profile": null,
+  "start_ms": 1771203600000.0,
+  "last_ms": 1771581600000.0,
+  "days": 3,
+  "review_days": 30,
+  "aligned": true,
+  "complete": false,
+  "benchmark": "tier0_compounded_365",
+  "starting_capital_usd": 250000.0,
+  "environment_revision_count": 0,
   "profiles": {
    "A": {
-    "allocator": "model",
+    "is_live": false,
     "caps": null,
+    "allocator": "model",
+    "net_pnl_usd": 1558.85,
+    "excess_usd": 1408.98,
+    "double_cost_excess_usd": 921.96,
+    "max_drawdown_pct": 0.1312,
     "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
+    "mean_daily_excess_ci95_usd": null,
     "cum_daily_excess_usd": [
      119.11,
      744.01,
      863.09
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 921.96,
-    "evidence_sufficient": false,
-    "excess_usd": 1408.98,
-    "is_live": false,
-    "max_drawdown_pct": 0.1312,
-    "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1558.85
+    ]
    },
    "B": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.01,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     250.07,
-     610.83,
-     841.7
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 791.35,
-    "evidence_sufficient": false,
-    "excess_usd": 1235.95,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.01,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1385.82,
+    "excess_usd": 1385.82,
+    "double_cost_excess_usd": 941.22,
     "max_drawdown_pct": 0.0326,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1385.82
+    "cum_daily_excess_usd": [
+     284.32,
+     679.34,
+     944.47
+    ]
    },
    "C": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.0075,
-     "cta_cap": 0.025,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.1
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     271.37,
-     614.66,
-     885.99
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 817.03,
-    "evidence_sufficient": false,
-    "excess_usd": 1278.67,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.025,
+     "xs_cap": 0.1,
+     "coin_cap": 0.0075,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1428.54,
+    "excess_usd": 1428.54,
+    "double_cost_excess_usd": 966.9,
     "max_drawdown_pct": 0.036,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1428.54
+    "cum_daily_excess_usd": [
+     305.62,
+     683.17,
+     988.76
+    ]
    },
    "D": {
-    "allocator": "evidence_v1",
-    "caps": {
-     "coin_cap": 0.01,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     -59.55,
-     68.68,
-     195.09
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 269.8,
-    "evidence_sufficient": false,
-    "excess_usd": 421.63,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.01,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "evidence_v1",
+    "net_pnl_usd": 571.5,
+    "excess_usd": 571.5,
+    "double_cost_excess_usd": 419.67,
     "max_drawdown_pct": 0.0507,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 571.5
+    "cum_daily_excess_usd": [
+     -25.3,
+     137.19,
+     297.86
+    ]
    },
    "E": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.015,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     238.35,
-     642.55,
-     880.86
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 855.8,
-    "evidence_sufficient": false,
-    "excess_usd": 1316.01,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.015,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1465.88,
+    "excess_usd": 1465.88,
+    "double_cost_excess_usd": 1005.67,
     "max_drawdown_pct": 0.0337,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1465.88
+    "cum_daily_excess_usd": [
+     272.6,
+     711.06,
+     983.63
+    ]
    },
    "F": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.02,
-     "cta_cap": 0.1,
-     "defensive_drawdown": 0.01,
-     "defensive_loss": 0.004,
-     "freeze_loss": 0.002,
-     "xs_cap": 0.3
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     186.26,
-     614.07,
-     770.92
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 787.12,
-    "evidence_sufficient": false,
-    "excess_usd": 1197.95,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.1,
+     "xs_cap": 0.3,
+     "coin_cap": 0.02,
+     "freeze_loss": 0.002,
+     "defensive_loss": 0.004,
+     "defensive_drawdown": 0.01
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1347.82,
+    "excess_usd": 1347.82,
+    "double_cost_excess_usd": 936.99,
     "max_drawdown_pct": 0.0589,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1347.82
+    "cum_daily_excess_usd": [
+     220.51,
+     682.58,
+     873.69
+    ]
    },
    "N": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.02,
-     "cta_cap": 0.02,
-     "defensive_drawdown": 0.01,
-     "defensive_loss": 0.004,
-     "freeze_loss": 0.002,
-     "xs_cap": 0.3
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     287.5,
-     660.9,
-     927.54
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 855.82,
-    "evidence_sufficient": false,
-    "excess_usd": 1316.42,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.02,
+     "xs_cap": 0.3,
+     "coin_cap": 0.02,
+     "freeze_loss": 0.002,
+     "defensive_loss": 0.004,
+     "defensive_drawdown": 0.01
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1466.29,
+    "excess_usd": 1466.29,
+    "double_cost_excess_usd": 1005.69,
     "max_drawdown_pct": 0.0327,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1466.29
+    "cum_daily_excess_usd": [
+     321.75,
+     729.41,
+     1030.31
+    ]
    }
   },
-  "review_days": 30,
-  "start_ms": 1771203600000.0,
-  "starting_capital_usd": 250000.0,
-  "status": "collecting"
+  "comparisons": [
+   {
+    "id": "B-A",
+    "candidate": "B",
+    "baseline": "A",
+    "delta_excess_usd": -23.16,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "C-A",
+    "candidate": "C",
+    "baseline": "A",
+    "delta_excess_usd": 19.56,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "D-B",
+    "candidate": "D",
+    "baseline": "B",
+    "delta_excess_usd": -814.32,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "E-B",
+    "candidate": "E",
+    "baseline": "B",
+    "delta_excess_usd": 80.06,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "F-B",
+    "candidate": "F",
+    "baseline": "B",
+    "delta_excess_usd": -38.0,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "N-F",
+    "candidate": "N",
+    "baseline": "F",
+    "delta_excess_usd": 118.47,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   }
+  ]
  },
  "paired": {
   "B-A": {
@@ -292,243 +292,243 @@
   "method": "stationary_bootstrap_bonferroni"
  },
  "portfolios_trial": {
-  "aligned": true,
-  "benchmark": "tier0_compounded_365",
-  "comparisons": [
-   {
-    "baseline": "A",
-    "candidate": "B",
-    "delta_excess_usd": -173.03,
-    "evidence_sufficient": false,
-    "id": "B-A",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "A",
-    "candidate": "C",
-    "delta_excess_usd": -130.31,
-    "evidence_sufficient": false,
-    "id": "C-A",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "D",
-    "delta_excess_usd": -814.32,
-    "evidence_sufficient": false,
-    "id": "D-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "E",
-    "delta_excess_usd": 80.06,
-    "evidence_sufficient": false,
-    "id": "E-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "F",
-    "delta_excess_usd": -38.0,
-    "evidence_sufficient": false,
-    "id": "F-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "F",
-    "candidate": "N",
-    "delta_excess_usd": 118.47,
-    "evidence_sufficient": false,
-    "id": "N-F",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   }
-  ],
-  "complete": false,
-  "days": 3,
-  "environment_revision_count": 0,
-  "last_ms": 1771581600000.0,
+  "status": "collecting",
   "live_profile": null,
+  "start_ms": 1771203600000.0,
+  "last_ms": 1771581600000.0,
+  "days": 3,
+  "review_days": 30,
+  "aligned": true,
+  "complete": false,
+  "benchmark": "tier0_compounded_365",
+  "starting_capital_usd": 250000.0,
+  "environment_revision_count": 0,
   "profiles": {
    "A": {
-    "allocator": "model",
+    "is_live": false,
     "caps": null,
+    "allocator": "model",
+    "net_pnl_usd": 1558.85,
+    "excess_usd": 1408.98,
+    "double_cost_excess_usd": 921.96,
+    "max_drawdown_pct": 0.1312,
     "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
+    "mean_daily_excess_ci95_usd": null,
     "cum_daily_excess_usd": [
      119.11,
      744.01,
      863.09
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 921.96,
-    "evidence_sufficient": false,
-    "excess_usd": 1408.98,
-    "is_live": false,
-    "max_drawdown_pct": 0.1312,
-    "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1558.85
+    ]
    },
    "B": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.01,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     250.07,
-     610.83,
-     841.7
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 791.35,
-    "evidence_sufficient": false,
-    "excess_usd": 1235.95,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.01,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1385.82,
+    "excess_usd": 1385.82,
+    "double_cost_excess_usd": 941.22,
     "max_drawdown_pct": 0.0326,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1385.82
+    "cum_daily_excess_usd": [
+     284.32,
+     679.34,
+     944.47
+    ]
    },
    "C": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.0075,
-     "cta_cap": 0.025,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.1
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     271.37,
-     614.66,
-     885.99
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 817.03,
-    "evidence_sufficient": false,
-    "excess_usd": 1278.67,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.025,
+     "xs_cap": 0.1,
+     "coin_cap": 0.0075,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1428.54,
+    "excess_usd": 1428.54,
+    "double_cost_excess_usd": 966.9,
     "max_drawdown_pct": 0.036,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1428.54
+    "cum_daily_excess_usd": [
+     305.62,
+     683.17,
+     988.76
+    ]
    },
    "D": {
-    "allocator": "evidence_v1",
-    "caps": {
-     "coin_cap": 0.01,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     -59.55,
-     68.68,
-     195.09
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 269.8,
-    "evidence_sufficient": false,
-    "excess_usd": 421.63,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.01,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "evidence_v1",
+    "net_pnl_usd": 571.5,
+    "excess_usd": 571.5,
+    "double_cost_excess_usd": 419.67,
     "max_drawdown_pct": 0.0507,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 571.5
+    "cum_daily_excess_usd": [
+     -25.3,
+     137.19,
+     297.86
+    ]
    },
    "E": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.015,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     238.35,
-     642.55,
-     880.86
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 855.8,
-    "evidence_sufficient": false,
-    "excess_usd": 1316.01,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.015,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1465.88,
+    "excess_usd": 1465.88,
+    "double_cost_excess_usd": 1005.67,
     "max_drawdown_pct": 0.0337,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1465.88
+    "cum_daily_excess_usd": [
+     272.6,
+     711.06,
+     983.63
+    ]
    },
    "F": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.02,
-     "cta_cap": 0.1,
-     "defensive_drawdown": 0.01,
-     "defensive_loss": 0.004,
-     "freeze_loss": 0.002,
-     "xs_cap": 0.3
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     186.26,
-     614.07,
-     770.92
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 787.12,
-    "evidence_sufficient": false,
-    "excess_usd": 1197.95,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.1,
+     "xs_cap": 0.3,
+     "coin_cap": 0.02,
+     "freeze_loss": 0.002,
+     "defensive_loss": 0.004,
+     "defensive_drawdown": 0.01
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1347.82,
+    "excess_usd": 1347.82,
+    "double_cost_excess_usd": 936.99,
     "max_drawdown_pct": 0.0589,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1347.82
+    "cum_daily_excess_usd": [
+     220.51,
+     682.58,
+     873.69
+    ]
    },
    "N": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.02,
-     "cta_cap": 0.02,
-     "defensive_drawdown": 0.01,
-     "defensive_loss": 0.004,
-     "freeze_loss": 0.002,
-     "xs_cap": 0.3
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     287.5,
-     660.9,
-     927.54
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 855.82,
-    "evidence_sufficient": false,
-    "excess_usd": 1316.42,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.02,
+     "xs_cap": 0.3,
+     "coin_cap": 0.02,
+     "freeze_loss": 0.002,
+     "defensive_loss": 0.004,
+     "defensive_drawdown": 0.01
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1466.29,
+    "excess_usd": 1466.29,
+    "double_cost_excess_usd": 1005.69,
     "max_drawdown_pct": 0.0327,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1466.29
+    "cum_daily_excess_usd": [
+     321.75,
+     729.41,
+     1030.31
+    ]
    }
   },
-  "review_days": 30,
-  "start_ms": 1771203600000.0,
-  "starting_capital_usd": 250000.0,
-  "status": "collecting"
+  "comparisons": [
+   {
+    "id": "B-A",
+    "candidate": "B",
+    "baseline": "A",
+    "delta_excess_usd": -23.16,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "C-A",
+    "candidate": "C",
+    "baseline": "A",
+    "delta_excess_usd": 19.56,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "D-B",
+    "candidate": "D",
+    "baseline": "B",
+    "delta_excess_usd": -814.32,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "E-B",
+    "candidate": "E",
+    "baseline": "B",
+    "delta_excess_usd": 80.06,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "F-B",
+    "candidate": "F",
+    "baseline": "B",
+    "delta_excess_usd": -38.0,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "N-F",
+    "candidate": "N",
+    "baseline": "F",
+    "delta_excess_usd": 118.47,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   }
+  ]
  },
  "score": [
   {
@@ -573,242 +573,242 @@
   }
  ],
  "scoreboard": {
-  "aligned": true,
-  "benchmark": "tier0_compounded_365",
-  "comparisons": [
-   {
-    "baseline": "A",
-    "candidate": "B",
-    "delta_excess_usd": -173.03,
-    "evidence_sufficient": false,
-    "id": "B-A",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "A",
-    "candidate": "C",
-    "delta_excess_usd": -130.31,
-    "evidence_sufficient": false,
-    "id": "C-A",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "D",
-    "delta_excess_usd": -814.32,
-    "evidence_sufficient": false,
-    "id": "D-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "E",
-    "delta_excess_usd": 80.06,
-    "evidence_sufficient": false,
-    "id": "E-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "B",
-    "candidate": "F",
-    "delta_excess_usd": -38.0,
-    "evidence_sufficient": false,
-    "id": "F-B",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   },
-   {
-    "baseline": "F",
-    "candidate": "N",
-    "delta_excess_usd": 118.47,
-    "evidence_sufficient": false,
-    "id": "N-F",
-    "mean_daily_delta_usd": null,
-    "simultaneous_ci95_usd": null
-   }
-  ],
-  "complete": false,
-  "days": 3,
-  "environment_revision_count": 0,
-  "last_ms": 1771581600000.0,
+  "status": "collecting",
   "live_profile": null,
+  "start_ms": 1771203600000.0,
+  "last_ms": 1771581600000.0,
+  "days": 3,
+  "review_days": 30,
+  "aligned": true,
+  "complete": false,
+  "benchmark": "tier0_compounded_365",
+  "starting_capital_usd": 250000.0,
+  "environment_revision_count": 0,
   "profiles": {
    "A": {
-    "allocator": "model",
+    "is_live": false,
     "caps": null,
+    "allocator": "model",
+    "net_pnl_usd": 1558.85,
+    "excess_usd": 1408.98,
+    "double_cost_excess_usd": 921.96,
+    "max_drawdown_pct": 0.1312,
     "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
+    "mean_daily_excess_ci95_usd": null,
     "cum_daily_excess_usd": [
      119.11,
      744.01,
      863.09
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 921.96,
-    "evidence_sufficient": false,
-    "excess_usd": 1408.98,
-    "is_live": false,
-    "max_drawdown_pct": 0.1312,
-    "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1558.85
+    ]
    },
    "B": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.01,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     250.07,
-     610.83,
-     841.7
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 791.35,
-    "evidence_sufficient": false,
-    "excess_usd": 1235.95,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.01,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1385.82,
+    "excess_usd": 1385.82,
+    "double_cost_excess_usd": 941.22,
     "max_drawdown_pct": 0.0326,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1385.82
+    "cum_daily_excess_usd": [
+     284.32,
+     679.34,
+     944.47
+    ]
    },
    "C": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.0075,
-     "cta_cap": 0.025,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.1
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     271.37,
-     614.66,
-     885.99
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 817.03,
-    "evidence_sufficient": false,
-    "excess_usd": 1278.67,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.025,
+     "xs_cap": 0.1,
+     "coin_cap": 0.0075,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1428.54,
+    "excess_usd": 1428.54,
+    "double_cost_excess_usd": 966.9,
     "max_drawdown_pct": 0.036,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1428.54
+    "cum_daily_excess_usd": [
+     305.62,
+     683.17,
+     988.76
+    ]
    },
    "D": {
-    "allocator": "evidence_v1",
-    "caps": {
-     "coin_cap": 0.01,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     -59.55,
-     68.68,
-     195.09
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 269.8,
-    "evidence_sufficient": false,
-    "excess_usd": 421.63,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.01,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "evidence_v1",
+    "net_pnl_usd": 571.5,
+    "excess_usd": 571.5,
+    "double_cost_excess_usd": 419.67,
     "max_drawdown_pct": 0.0507,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 571.5
+    "cum_daily_excess_usd": [
+     -25.3,
+     137.19,
+     297.86
+    ]
    },
    "E": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.015,
-     "cta_cap": 0.05,
-     "defensive_drawdown": 0.005,
-     "defensive_loss": 0.002,
-     "freeze_loss": 0.001,
-     "xs_cap": 0.15
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     238.35,
-     642.55,
-     880.86
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 855.8,
-    "evidence_sufficient": false,
-    "excess_usd": 1316.01,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.05,
+     "xs_cap": 0.15,
+     "coin_cap": 0.015,
+     "freeze_loss": 0.001,
+     "defensive_loss": 0.002,
+     "defensive_drawdown": 0.005
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1465.88,
+    "excess_usd": 1465.88,
+    "double_cost_excess_usd": 1005.67,
     "max_drawdown_pct": 0.0337,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1465.88
+    "cum_daily_excess_usd": [
+     272.6,
+     711.06,
+     983.63
+    ]
    },
    "F": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.02,
-     "cta_cap": 0.1,
-     "defensive_drawdown": 0.01,
-     "defensive_loss": 0.004,
-     "freeze_loss": 0.002,
-     "xs_cap": 0.3
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     186.26,
-     614.07,
-     770.92
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 787.12,
-    "evidence_sufficient": false,
-    "excess_usd": 1197.95,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.1,
+     "xs_cap": 0.3,
+     "coin_cap": 0.02,
+     "freeze_loss": 0.002,
+     "defensive_loss": 0.004,
+     "defensive_drawdown": 0.01
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1347.82,
+    "excess_usd": 1347.82,
+    "double_cost_excess_usd": 936.99,
     "max_drawdown_pct": 0.0589,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1347.82
+    "cum_daily_excess_usd": [
+     220.51,
+     682.58,
+     873.69
+    ]
    },
    "N": {
-    "allocator": "model",
-    "caps": {
-     "coin_cap": 0.02,
-     "cta_cap": 0.02,
-     "defensive_drawdown": 0.01,
-     "defensive_loss": 0.004,
-     "freeze_loss": 0.002,
-     "xs_cap": 0.3
-    },
-    "coverage": true,
-    "cum_daily_excess_usd": [
-     287.5,
-     660.9,
-     927.54
-    ],
-    "days": 3,
-    "double_cost_excess_usd": 855.82,
-    "evidence_sufficient": false,
-    "excess_usd": 1316.42,
     "is_live": false,
+    "caps": {
+     "cta_cap": 0.02,
+     "xs_cap": 0.3,
+     "coin_cap": 0.02,
+     "freeze_loss": 0.002,
+     "defensive_loss": 0.004,
+     "defensive_drawdown": 0.01
+    },
+    "allocator": "model",
+    "net_pnl_usd": 1466.29,
+    "excess_usd": 1466.29,
+    "double_cost_excess_usd": 1005.69,
     "max_drawdown_pct": 0.0327,
+    "coverage": true,
+    "days": 3,
+    "evidence_sufficient": false,
     "mean_daily_excess_ci95_usd": null,
-    "net_pnl_usd": 1466.29
+    "cum_daily_excess_usd": [
+     321.75,
+     729.41,
+     1030.31
+    ]
    }
   },
-  "review_days": 30,
-  "start_ms": 1771203600000.0,
-  "starting_capital_usd": 250000.0,
-  "status": "collecting"
+  "comparisons": [
+   {
+    "id": "B-A",
+    "candidate": "B",
+    "baseline": "A",
+    "delta_excess_usd": -23.16,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "C-A",
+    "candidate": "C",
+    "baseline": "A",
+    "delta_excess_usd": 19.56,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "D-B",
+    "candidate": "D",
+    "baseline": "B",
+    "delta_excess_usd": -814.32,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "E-B",
+    "candidate": "E",
+    "baseline": "B",
+    "delta_excess_usd": 80.06,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "F-B",
+    "candidate": "F",
+    "baseline": "B",
+    "delta_excess_usd": -38.0,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   },
+   {
+    "id": "N-F",
+    "candidate": "N",
+    "baseline": "F",
+    "delta_excess_usd": 118.47,
+    "mean_daily_delta_usd": null,
+    "simultaneous_ci95_usd": null,
+    "evidence_sufficient": false
+   }
+  ]
  }
 }

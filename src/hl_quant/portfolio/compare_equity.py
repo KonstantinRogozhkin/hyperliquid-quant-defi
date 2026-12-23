@@ -4,6 +4,107 @@ from __future__ import annotations
 
 from typing import Any
 
+from hl_quant.common.num import opt_finite_float
+
+
+def _r(value: float | None, digits: int = 2) -> float | None:
+    return round(value, digits) if value is not None else None
+
+
+def is_open_position(row: dict[str, Any], *, pid: str = "") -> bool:
+    """Drop empty slots: zero-allocation Autopilot sleeves, flat CTA/MM legs."""
+    notional = row.get("notional_usd")
+    weight = row.get("weight_pct")
+    if pid in {"crisis_cta", "mm_paper_queue"}:
+        return notional is not None and abs(notional) >= 0.01
+    if notional is not None and abs(notional) >= 0.01:
+        return True
+    if weight is not None and abs(weight) >= 0.01:
+        return True
+    return notional is None and weight is None
+
+
+def cash_balances(
+    state: dict[str, Any] | None,
+    *,
+    equity: float | None,
+    open_count: int,
+) -> tuple[float | None, float | None, float | None]:
+    """Resolve ``(free_cash_usd, idle_cash_usd, swept_treasury_usd)`` cleanly from a book state."""
+    if not isinstance(state, dict):
+        return None, None, None
+    raw_free = opt_finite_float(state.get("free_cash_usd"))
+    raw_idle = opt_finite_float(state.get("idle_cash_usd"))
+    raw_swept = opt_finite_float(state.get("swept_treasury_usd"))
+    swept = max(0.0, raw_swept) if raw_swept is not None else 0.0
+    free = max(0.0, raw_free) if raw_free is not None else 0.0
+    idle = max(0.0, raw_idle) if raw_idle is not None else 0.0
+    if open_count == 0 and equity is not None and equity > 0.0 and free <= 1e-6 and idle <= 1e-6:
+        if swept > 1e-6:
+            idle = swept
+        else:
+            free = equity
+            idle = equity
+    elif raw_free is None and raw_idle is None and raw_swept is None:
+        return None, None, None
+    return _r(free), _r(idle), _r(swept) if raw_swept is not None else None
+
+
+def filter_mm_raw_positions(raw_positions: list[Any]) -> list[Any]:
+    """Keep only MM queue entries with non-zero inventory or notional exposure (>= $0.01)."""
+    return [
+        rp
+        for rp in raw_positions
+        if isinstance(rp, dict)
+        and (
+            abs(opt_finite_float(rp.get("inventory_usd")) or 0.0) >= 0.01
+            or abs(opt_finite_float(rp.get("notional_usd")) or 0.0) >= 0.01
+        )
+    ]
+
+
+def build_mm_open_rows(
+    raw_positions: list[Any],
+    snapshots: list[Any],
+    compact_fn: Any,
+) -> list[dict[str, Any]]:
+    """Build open MM rows preserving non-zero ``inventory_usd`` when schema notional is None."""
+    rows: list[dict[str, Any]] = []
+    for rp, snap in zip(raw_positions, snapshots, strict=False):
+        inv = opt_finite_float(rp.get("inventory_usd"))
+        ntl = opt_finite_float(rp.get("notional_usd"))
+        eff_ntl = abs(ntl) if (ntl is not None and abs(ntl) >= 0.01) else (abs(inv) if inv is not None else 0.0)
+        if eff_ntl < 0.01:
+            continue
+        row_c = compact_fn(snap)
+        row_c["notional_usd"] = _r(eff_ntl)
+        if inv is not None:
+            row_c["signed_notional_usd"] = _r(inv)
+        rows.append(row_c)
+    return rows
+
+
+def cash_fields(
+    state: dict[str, Any] | None,
+    *,
+    equity: float | None,
+    gross_equity: float | None,
+    is_fund: bool,
+    open_count: int,
+) -> dict[str, float]:
+    """Optional equity/cash keys added to a compare portfolio card."""
+    out: dict[str, float] = {}
+    if is_fund and gross_equity is not None:
+        out["gross_equity_usd"] = round(gross_equity, 2)
+    free, idle, swept = cash_balances(state, equity=equity, open_count=open_count)
+    if free is not None:
+        out["free_cash_usd"] = free
+    if idle is not None:
+        out["idle_cash_usd"] = idle
+    if swept is not None:
+        out["swept_treasury_usd"] = swept
+    return out
+
 
 def cumulative_pnl(
     equity: float | None, net: float | None, start: float | None, return_pct: float | None,
