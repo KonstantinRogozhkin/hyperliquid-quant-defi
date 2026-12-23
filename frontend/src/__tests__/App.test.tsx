@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement, type ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { overviewUrl } from "../dataScope";
 import App, {
   FETCH_TIMEOUT_MS,
@@ -26,6 +26,7 @@ import { MultiSeriesChart } from "../components/Charts";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { LangProvider, ruPlural } from "../i18n";
 import type { BuildInfo, OverviewPayload } from "../types";
+import { UI_FEATURES } from "../uiMode";
 
 // Transparent wrapper that counts Simple Home renders (used by the poll re-render regression test).
 const simpleHomeRenders = vi.hoisted(() => ({ count: 0 }));
@@ -510,6 +511,15 @@ function mockFetch(overview: OverviewPayload, feBuild?: BuildInfo) {
   });
 }
 
+function enableSimpleMode() {
+  UI_FEATURES.simpleMode = true;
+  window.localStorage.setItem("hl_desk_ui_mode", "simple");
+}
+
+afterEach(() => {
+  UI_FEATURES.simpleMode = false;
+});
+
 function enableProMode() {
   window.localStorage.setItem("hl_desk_ui_mode", "pro");
 }
@@ -605,7 +615,23 @@ describe("Formatting helpers", () => {
 });
 
 describe("App", () => {
+  it("opens in PRO with no way into the switched-off Simple mode, even for a saved Simple choice", async () => {
+    window.localStorage.setItem("hl_desk_ui_mode", "simple");
+    mockFetch(makeOverview());
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByTestId("home-top-portfolios")).toBeInTheDocument();
+    expect(screen.queryByTestId("simple-home")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Simple" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "PRO" })).toBeNull();
+    await user.click(screen.getByTestId("cmdk-trigger"));
+    const palette = await screen.findByTestId("command-palette");
+    await user.type(within(palette).getByRole("searchbox"), "simple");
+    expect(within(palette).queryByText("Switch to Simple mode")).toBeNull();
+  });
+
   it("renders overview telemetry, FE/BE SHA badge, -$5.40 signed PnL, and filters Metamodel Open Positions", async () => {
+    enableSimpleMode();
     mockFetch(makeOverview());
     const user = userEvent.setup();
 
@@ -1014,7 +1040,7 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Backend unreachable:/i)).not.toBeInTheDocument();
     });
-    expect(await screen.findByTestId("simple-home")).toHaveTextContent("Market: Stable");
+    expect(await screen.findByText("Market Regime: Calm")).toBeInTheDocument();
   });
 
   it("sends If-None-Match on subsequent polls and reuses cached overview/analytics on HTTP 304", async () => {
@@ -1084,6 +1110,7 @@ describe("App", () => {
   });
 
   it("does not re-render the desk on a poll where overview/analytics are 304 and the build is unchanged", async () => {
+    enableSimpleMode();
     let ovCalls = 0;
     let feCalls = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -1171,6 +1198,7 @@ describe("App", () => {
   });
 
   it("renders Neutral-style Analytics & Risk tab with Net-mode streaks, Correlation guard, OLS keyboard selection, and 14d APY methodology", async () => {
+    enableSimpleMode();
     const overview = makeOverview({
       autopilot: {
         starting_capital_usd: 250000,
@@ -1447,6 +1475,7 @@ describe("App", () => {
   });
 
   it("rebases benchmarks on 7D window, omits stale curves outside window, renders +0.00% hedged cex_weight, Boros SPREAD badge, and clean HIP-3 leader", async () => {
+    enableSimpleMode();
     const overview = makeOverview({
       paper_positions: [
         {
@@ -2082,6 +2111,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
   });
 
   it("UI-02: clamps and rebases 370d benchmarks on All when Rebase is unchecked unless all desk strategies are hidden", async () => {
+    enableSimpleMode();
     const overview = makeOverview();
     const analyticsPayload = {
       generated_at_utc: "2026-11-28 12:00 UTC",
@@ -2472,6 +2502,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
   });
 
   it("renders Capital & Payback tab, Overview strip, 30D/90D fan, WLFI thin-book guards, and fresher tnRisk equity", async () => {
+    enableSimpleMode();
     const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
@@ -2893,6 +2924,7 @@ describe("Wave 4 UI-01..UI-04 regressions", () => {
   });
 
   it("isolates experimental sleeves into Sandbox sections on Payback and Analytics and hides experimental NAV curves by default", async () => {
+    enableSimpleMode();
     window.localStorage.setItem("hl_desk_lang", "en");
     const user = userEvent.setup();
     const overview = makeOverview({

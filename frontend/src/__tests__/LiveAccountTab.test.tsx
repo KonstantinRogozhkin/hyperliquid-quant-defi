@@ -5,10 +5,18 @@ import App from "../App";
 import { MarketRadarWorkspace } from "../components/MarketRadarWorkspace";
 import { LangProvider } from "../i18n";
 import type { OverviewPayload } from "../types";
+import { UI_FEATURES } from "../uiMode";
+
+/** The build ships with Simple mode switched off; tests of the Simple shell turn it on. */
+function enableSimpleMode() {
+  UI_FEATURES.simpleMode = true;
+  window.localStorage.setItem("hl_desk_ui_mode", "simple");
+}
 
 const TEST_WALLET = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
 
 afterEach(() => {
+  UI_FEATURES.simpleMode = false;
   vi.restoreAllMocks();
   delete window.ethereum;
   window.localStorage.clear();
@@ -16,6 +24,7 @@ afterEach(() => {
 
 describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
   it("opens on Demo Portfolio with zero live API calls, scans live spreads in Market Radar, and connects MetaMask in Real Wallet mode", async () => {
+    enableSimpleMode();
     window.localStorage.setItem("hl_desk_lang", "en");
 
     let isSignedIn = false;

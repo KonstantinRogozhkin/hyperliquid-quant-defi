@@ -1,11 +1,22 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { EquityCurveChart, MultiSeriesChart, PaybackFanChart } from "../components/Charts";
 import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
 import { LangProvider } from "../i18n";
 import type { OverviewPayload, PaybackOpenPositionRow } from "../types";
+import { UI_FEATURES } from "../uiMode";
+
+/** The build ships with Simple mode switched off; tests of the Simple shell turn it on. */
+function enableSimpleMode() {
+  UI_FEATURES.simpleMode = true;
+  window.localStorage.setItem("hl_desk_ui_mode", "simple");
+}
+
+afterEach(() => {
+  UI_FEATURES.simpleMode = false;
+});
 
 function makeDeal(overrides: Partial<PaybackOpenPositionRow> = {}): PaybackOpenPositionRow {
   return {
@@ -204,6 +215,7 @@ function makeRichOverview(): OverviewPayload {
 
 describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Portfolio Deals", () => {
   it("opens Command Palette via Cmd+K, searches bilingual routes/deals, and navigates via keyboard", async () => {
+    enableSimpleMode();
     const overview = makeRichOverview();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -232,7 +244,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
     await user.keyboard("{Escape}");
     expect(more).toHaveFocus();
     expect(more).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("home-wallet-card")).toBeNull();
+    expect(screen.queryByTestId("home-top-portfolios")).toBeNull();
 
     // Daily equity history and allocated strategies use readable labels.
     expect(screen.getByTestId("simple-home")).toBeInTheDocument();
@@ -378,6 +390,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
   });
 
   it("toggles and persists collapsible desktop sidebar and applies 1-click Market Scanner presets", async () => {
+    enableSimpleMode();
     const overview = makeRichOverview();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;

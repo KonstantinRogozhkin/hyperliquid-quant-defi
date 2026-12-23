@@ -50,11 +50,13 @@ import {
   type FundSubView,
   type LabSubView,
   type MarketSubView,
+  isFundPortfolioId,
   type StrategiesCatalogSubView,
 } from "./routes";
 import type { AnalyticsPayload, BuildInfo, OverviewPayload, WorkspaceId } from "./types";
 import { useWalletSession, WalletSessionProvider } from "./walletSession";
 import { startVisiblePolling } from "./visibilityPolling";
+import { detectInitialUiMode, UI_FEATURES, UI_MODE_STORAGE_KEY, type UiMode } from "./uiMode";
 
 const ActivityWorkspace = lazy(() =>
   import("./components/ActivityWorkspace").then((m) => ({ default: m.ActivityWorkspace })),
@@ -101,6 +103,9 @@ const StrategyPipelineWorkspace = lazy(() =>
 const StrategyDetailModal = lazy(() =>
   import("./components/StrategyDetailModal").then((m) => ({ default: m.StrategyDetailModal })),
 );
+const PortfolioDetailModal = lazy(() =>
+  import("./components/PortfolioDetailModal").then((m) => ({ default: m.PortfolioDetailModal })),
+);
 const SystemWorkspace = lazy(() =>
   import("./components/SystemWorkspace").then((m) => ({ default: m.SystemWorkspace })),
 );
@@ -128,9 +133,7 @@ export {
 } from "./helpers";
 
 export type { WorkspaceId } from "./types";
-export type UiMode = "simple" | "pro";
 
-const UI_MODE_STORAGE_KEY = "hl_desk_ui_mode";
 const SIDEBAR_COLLAPSED_KEY = "hl_desk_sidebar_collapsed";
 const CHANGELOG_SEEN_KEY = "hl_desk_last_seen_changelog_id";
 
@@ -267,16 +270,6 @@ function formatCompactUpdatedUtc(ts: string | null | undefined): string {
   return m ? `${m[1]} UTC` : ts;
 }
 
-function detectInitialUiMode(): UiMode {
-  try {
-    const saved = window.localStorage.getItem(UI_MODE_STORAGE_KEY);
-    if (saved === "simple" || saved === "pro") return saved;
-  } catch {
-    // Fall back to simple mode
-  }
-  return "simple";
-}
-
 function shortWallet(addr: string | null | undefined): string {
   if (!addr) return "";
   return addr.length >= 12 ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : addr;
@@ -300,6 +293,7 @@ function Desk() {
   const [hasUnseenChangelog, setHasUnseenChangelog] = useState<boolean>(detectHasUnseenChangelog);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [quickStrategyId, setQuickStrategyId] = useState<string | null>(null);
+  const [quickPortfolioId, setQuickPortfolioId] = useState<string | null>(null);
   const [pendingDealKey, setPendingDealKey] = useState<string | null>(null);
   const [uiMode, setUiModeState] = useState<UiMode>(detectInitialUiMode);
   // One shared MetaMask SIWE session (HttpOnly cookie, 14d TTL): the provider restores it on page load so the
@@ -635,7 +629,7 @@ function Desk() {
     };
   }, [overview, mobileNavOpen]);
 
-  const modeToggle = (
+  const modeToggle = UI_FEATURES.simpleMode && (
     <div className="segmented" role="group" aria-label={t("Interface detail mode", "Режим детализации")}>
       <button
         type="button"
@@ -998,6 +992,7 @@ function Desk() {
                     walletSession={walletSession}
                     onNavigate={navigate}
                     onOpenStrategy={(id) => setQuickStrategyId(id)}
+                    onOpenPortfolio={(id) => (isFundPortfolioId(id) ? setQuickPortfolioId(id) : setQuickStrategyId(id))}
                   />
                 )}
 
@@ -1185,7 +1180,7 @@ function Desk() {
               onClose={() => setPaletteOpen(false)}
               data={data}
               proMode={proMode}
-              onTogglePro={() => setUiMode(proMode ? "simple" : "pro")}
+              onTogglePro={UI_FEATURES.simpleMode ? () => setUiMode(proMode ? "simple" : "pro") : undefined}
               onRefresh={() => void loadAll()}
               onNavigate={navigate}
               onSelectDeal={(deal) => {
@@ -1193,6 +1188,23 @@ function Desk() {
                 navigate("portfolio", "summary");
               }}
               onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+
+      {quickPortfolioId && (
+        <ErrorBoundary scope="modal" lang={lang} resetKeys={[quickPortfolioId]} onClose={() => setQuickPortfolioId(null)}>
+          <Suspense fallback={null}>
+            <PortfolioDetailModal
+              portfolioId={quickPortfolioId}
+              covered={quickStrategyId !== null}
+              onClose={() => setQuickPortfolioId(null)}
+              onOpenPage={() => {
+                setQuickPortfolioId(null);
+                navigate("portfolios", `${PORTFOLIO_SUB_PREFIX}${quickPortfolioId}`);
+              }}
+              onOpenStrategy={(id) => setQuickStrategyId(id)}
             />
           </Suspense>
         </ErrorBoundary>
