@@ -9,23 +9,37 @@ from ``0.10219`` (``base_180``) to ``0.10587`` (HGB) and ``0.10935`` (0.3 Ridge 
 from __future__ import annotations
 
 import json
+import os
+import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
+import httpx
 import numpy as np
 import pandas as pd
 
 from hl_quant.common.degradation import note_degraded
+from hl_quant.common.http import make_client
 
 __all__ = [
     "MACRO_REGIME_COLS",
     "build_macro_regime_panel",
     "merge_macro_features",
+    "refresh_macro_caches",
 ]
 
 DEFAULT_CBOE_DIR = Path(".neira/research-cache/cboe")
 DEFAULT_DERIBIT_DIR = Path(".neira/research-cache/deribit")
 DEFAULT_INTERACTION_COLS: tuple[str, ...] = ("feature_43_lag0", "feature_23_lag0", "feature_25_lag0")
+_CBOE_BASE_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices"
+_DERIBIT_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
+_CBOE_FILES: tuple[str, ...] = (
+    "VIX_History.csv",
+    "VIX3M_History.csv",
+    "VVIX_History.csv",
+    "SKEW_History.csv",
+)
 
 MACRO_REGIME_COLS: tuple[str, ...] = (
     "vix_level",
@@ -164,3 +178,117 @@ def merge_macro_features(
             added.append(name)
 
     return merged, added
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError as exc:
+                note_degraded(__name__, "tmp_unlink", exc)
+
+
+def _is_fresh(path: Path, max_age_hours: float) -> bool:
+    if max_age_hours <= 0.0 or not path.is_file():
+        return False
+    age_s = time.time() - path.stat().st_mtime
+    return age_s < float(max_age_hours) * 3600.0
+
+
+def refresh_macro_caches(
+    *,
+    cboe_dir: Path = DEFAULT_CBOE_DIR,
+    deribit_dir: Path = DEFAULT_DERIBIT_DIR,
+    http_client: httpx.Client | None = None,
+    max_age_hours: float = 18.0,
+) -> dict[str, bool]:
+    """Best-effort refresh of CBOE CSVs and Deribit DVOL JSONs (strictly fail-open).
+
+    Skips files newer than ``max_age_hours``. On any network or parse error, logs via
+    :func:`note_degraded` and leaves the existing on-disk cache untouched.
+    """
+    owns_client = http_client is None
+    client = http_client if http_client is not None else make_client(timeout=20.0)
+    status: dict[str, bool] = {}
+
+    try:
+        for fname in _CBOE_FILES:
+            dest = cboe_dir / fname
+            if _is_fresh(dest, max_age_hours):
+                status[fname] = True
+                continue
+            try:
+                resp = client.get(f"{_CBOE_BASE_URL}/{fname}", timeout=20.0)
+                resp.raise_for_status()
+                text = resp.text
+                first_line = text.splitlines()[0] if text.strip() else ""
+                if "DATE" not in first_line.upper():
+                    raise ValueError(f"Unexpected CBOE CSV header for {fname}")
+                _write_text_atomic(dest, text)
+                status[fname] = True
+            except Exception as exc:
+                note_degraded(__name__, f"refresh_cboe_{fname}", exc)
+                status[fname] = False
+
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - 180 * 86_400_000
+        for currency in ("BTC", "ETH"):
+            fname = f"{currency}_DVOL_1D.json"
+            dest = deribit_dir / fname
+            if _is_fresh(dest, max_age_hours):
+                status[fname] = True
+                continue
+            try:
+                resp = client.get(
+                    _DERIBIT_DVOL_URL,
+                    params={
+                        "currency": currency,
+                        "start_timestamp": start_ms,
+                        "end_timestamp": now_ms,
+                        "resolution": "1D",
+                    },
+                    timeout=20.0,
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                new_rows = ((payload.get("result") or {}).get("data") or []) if isinstance(payload, dict) else []
+                if not isinstance(new_rows, list) or not new_rows:
+                    raise ValueError(f"Empty Deribit DVOL data for {currency}")
+
+                by_ts: dict[int, list[float | int]] = {}
+                if dest.is_file():
+                    try:
+                        existing = json.loads(dest.read_text(encoding="utf-8"))
+                        old_rows = existing.get("data") if isinstance(existing, dict) else []
+                        if isinstance(old_rows, list):
+                            for row in old_rows:
+                                if isinstance(row, (list, tuple)) and len(row) >= 5:
+                                    by_ts[int(row[0])] = list(row)
+                    except Exception as exc:
+                        note_degraded(__name__, f"read_existing_dvol_{currency}", exc)
+
+                for row in new_rows:
+                    if isinstance(row, (list, tuple)) and len(row) >= 5:
+                        by_ts[int(row[0])] = list(row)
+
+                merged_doc = {
+                    "currency": currency,
+                    "resolution": "1D",
+                    "data": [by_ts[k] for k in sorted(by_ts)],
+                }
+                _write_text_atomic(dest, json.dumps(merged_doc))
+                status[fname] = True
+            except Exception as exc:
+                note_degraded(__name__, f"refresh_deribit_{fname}", exc)
+                status[fname] = False
+    finally:
+        if owns_client:
+            client.close()
+
+    return status

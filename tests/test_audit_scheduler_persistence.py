@@ -140,6 +140,7 @@ def test_crowdcent_cache_ttl_refresh_and_slot_honored(monkeypatch: pytest.Monkey
             pass
 
     monkeypatch.setattr(cc_v3, "_fit_hl_live_preds", lambda *a, **kw: (None, 0))
+    monkeypatch.setattr(cc_v3, "refresh_macro_caches", lambda **kw: {})
     cfg = CrowdCentConfig(cache_dir=cache_dir, hypercore_cache_dir=cache_dir / "hc", slot=3)
     res = cc_v3.run_daily_multi_slot(cfg, include_experimental=False, cc_client=FakeClient())  # type: ignore[arg-type]
 
