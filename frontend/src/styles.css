@@ -7234,6 +7234,7 @@ tr.deal-row:focus-visible .deal-chevron {
 
 .pipe-model-name-cell {
   max-width: 290px;
+  overflow: hidden;
 }
 
 .pipe-family-cell {
@@ -7304,6 +7305,12 @@ tr.deal-row:focus-visible .deal-chevron {
   min-width: 0;
 }
 
+.pipe-model-title-line > .tip-trigger {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .pipe-model-signal-dot {
   width: 8px;
   height: 8px;
@@ -7325,6 +7332,7 @@ tr.deal-row:focus-visible .deal-chevron {
 }
 
 .pipe-clean-row-title {
+  display: block;
   font-size: 13px;
   font-weight: 600;
   color: #f1f5f9;
@@ -8232,7 +8240,8 @@ tr.deal-row:focus-visible .deal-chevron {
 .pipe-tier-sa2 { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
 .pipe-status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .pipe-dot-active { background: #10b981; }
-.pipe-dot-flat { background: #f59e0b; }
+.pipe-dot-phase { background: #f59e0b; }
+.pipe-dot-flat { background: #94a3b8; }
 .pipe-dot-pend { background: #64748b; }
 .pipe-dot-gate { background: #38bdf8; }
 @media (max-width: 900px) {

@@ -662,7 +662,6 @@ def run_uw_feed_sync(
     skew_rows: list[dict[str, Any]] = []
     errors_count = 0
     tickers_ok: set[str] = set()
-    extra_deadline = time.monotonic() + 120.0
 
     own_client = http_client is None and endpoint_fetcher is None
     # ``_uw_get_json`` owns 429 exponential backoff; disable transport-level retries to avoid 9x amplification.
@@ -713,8 +712,9 @@ def run_uw_feed_sync(
             if pace_sec > 0.0 and endpoint_fetcher is None:
                 time.sleep(pace_sec)
 
-        # Additive Goal-100 UW endpoints (live-only, guarded by wall-clock budget).
+        # Additive Goal-100 UW endpoints (live-only, guarded by dedicated wall-clock budget).
         if endpoint_fetcher is None:
+            extra_deadline = time.monotonic() + 120.0
             for tk in equity_tickers:
                 if time.monotonic() >= extra_deadline:
                     break

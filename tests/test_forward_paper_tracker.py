@@ -803,3 +803,76 @@ def test_super_alpha2_catalog_purity_causality_and_kernels() -> None:
     snap_spiked = replace(snap, perp_daily=spiked_perp)
     same_w = compute_super_alpha_target_weights(by_id["SA2_WARD_CLUSTER_RV"], snap_spiked, regime_df, uw_tables, as_of_utc=as_of)
     assert same_w == base_w
+
+
+def test_specs_target_phase_matches_phase_gate() -> None:
+    """Every goal100 / SA2 spec must declare a target_phase matching params.phase_gate without underscore joins."""
+    from hl_quant.alpha.forward_paper.goal100_catalog import GOAL100_SPECS_PATH
+    from hl_quant.alpha.forward_paper.super_alpha_catalog import SUPER_ALPHA_SPECS_PATH
+
+    def _tokens(values: list[str]) -> set[str]:
+        out: set[str] = set()
+        for val in values:
+            up = str(val).upper()
+            if up == "ALL":
+                out.add("ALL")
+            else:
+                for code in ("P1", "P2", "P3", "P4"):
+                    if up.startswith(code):
+                        out.add(code)
+        return out or {"ALL"}
+
+    for path in (GOAL100_SPECS_PATH, SUPER_ALPHA_SPECS_PATH):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        for item in raw["strategies"]:
+            cid = item["candidate_id"]
+            tp = str(item.get("target_phase") or "ALL").upper()
+            gate = [str(g).upper() for g in ((item.get("params") or {}).get("phase_gate") or ["ALL"])]
+            assert tp not in {"P1_P2", "P1_P3", "P1_P4", "P2_P3", "P2_P4", "P3_P4"}, (
+                f"{cid}: multi-phase target_phase should use '+' separator, got {tp!r}"
+            )
+            tp_tokens = {"ALL"} if tp == "ALL" else {tok for tok in ("P1", "P2", "P3", "P4") if tok in tp}
+            assert tp_tokens == _tokens(gate), f"{cid}: target_phase={tp!r} != phase_gate={gate!r}"
+
+
+def test_pending_candidate_does_not_accrue_live_hours() -> None:
+    """Candidates with rebalance_cycles == 0 keep first_tick_ms=None and live_hours=0.0 until first rebalance."""
+    from hl_quant.alpha.forward_paper.goal100_catalog import load_goal100_catalog
+    from hl_quant.alpha.forward_paper.tracker import _step_goal100_candidate
+
+    _, specs = load_goal100_catalog()
+    spec = specs[0]
+    snap = MarketSnapshot(
+        marks={"BTC": 100_000.0},
+        funding_hourly={"BTC": 0.0},
+        perp_daily=pd.DataFrame(),
+        venue_daily={},
+        venue_health={},
+    )
+    t0 = datetime(2026, 12, 23, 8, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 23, 16, 0, tzinfo=timezone.utc)
+
+    doc0, _ = _step_goal100_candidate(
+        spec, {}, snap, pd.DataFrame(), {}, now=t0, now_ms=int(t0.timestamp() * 1000), signal_fn=lambda *a, **kw: None
+    )
+    assert doc0["status"] == "pending"
+    assert doc0["rebalance_cycles"] == 0
+    assert doc0["first_tick_ms"] is None
+    assert doc0["live_hours"] == 0.0
+
+    doc1, _ = _step_goal100_candidate(
+        spec, doc0, snap, pd.DataFrame(), {}, now=t1, now_ms=int(t1.timestamp() * 1000), signal_fn=lambda *a, **kw: None
+    )
+    assert doc1["status"] == "pending"
+    assert doc1["first_tick_ms"] is None
+    assert doc1["live_hours"] == 0.0
+
+    # Once first signal applies, clock starts from t2 (live_hours == 0.0 at t2, not 8.0).
+    doc2, _ = _step_goal100_candidate(
+        spec, doc1, snap, pd.DataFrame(), {}, now=t2, now_ms=int(t2.timestamp() * 1000), signal_fn=lambda *a, **kw: {}
+    )
+    assert doc2["status"] == "tracking"
+    assert doc2["rebalance_cycles"] == 1
+    assert doc2["first_tick_ms"] == int(t2.timestamp() * 1000)
+    assert doc2["live_hours"] == 0.0

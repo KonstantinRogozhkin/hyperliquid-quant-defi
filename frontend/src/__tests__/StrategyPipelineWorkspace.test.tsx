@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { StrategyPipelineWorkspace } from "../components/StrategyPipelineWorkspace";
 import { LangProvider } from "../i18n";
 import { pathToRoute, routeToPath } from "../routes";
-import type { OverviewPayload, PromotedAlphaPoolSummary } from "../types";
+import type { ForwardPaperCandidate, OverviewPayload, PromotedAlphaPoolSummary } from "../types";
 
 function makePoolSummary(overrides: Partial<PromotedAlphaPoolSummary> = {}): PromotedAlphaPoolSummary {
   return {
@@ -1217,4 +1217,113 @@ it("uses actual loaded counts (no 14/123 fallback), unsigned pct values, and nul
   const passport = screen.getByTestId("oos-row-passport");
   expect(passport).toHaveTextContent("0.18%");
   expect(passport).not.toHaveTextContent("+0.18%");
+});
+
+it("distinguishes phase-wait from in-phase flat signals, normalizes phases, and clarifies shadow_models_unisolated", async () => {
+  const { buildReadinessRows } = await import("../pipelineReadiness");
+  const { goal100DisplayState, normalizeTargetPhase } = await import("../forwardPaperPhase");
+
+  expect(normalizeTargetPhase("P1_CALM_TREND")).toBe("P1");
+  expect(normalizeTargetPhase("P1_P2")).toBe("P1+P2");
+  expect(normalizeTargetPhase("P2+P4")).toBe("P2+P4");
+  expect(normalizeTargetPhase("ALL")).toBe("ALL");
+  expect(
+    goal100DisplayState({ status: "tracking", active_positions: 0, target_phase: "P1_CALM_TREND", gate_ready: false }, "P2_HIGHVOL_CHOP"),
+  ).toBe("phase_wait");
+  expect(
+    goal100DisplayState({ status: "tracking", active_positions: 0, target_phase: "P2_HIGHVOL_CHOP", gate_ready: false }, "P2_HIGHVOL_CHOP"),
+  ).toBe("flat");
+  expect(
+    goal100DisplayState({ status: "tracking", active_positions: 0, target_phase: "ALL", gate_ready: false }, "P2_HIGHVOL_CHOP"),
+  ).toBe("flat");
+
+  const readiness = buildReadinessRows(
+    {
+      ...makePoolSummary().graduation!,
+      max_model_share: 0.114,
+      max_single_model_share: 0.25,
+      blocking_reasons: ["shadow_models_unisolated"],
+      gate_results: { concentration: false },
+    },
+    "ru",
+  );
+  const concRow = readiness.find((r) => r.id === "concentration")!;
+  expect(concRow.passed).toBe(false);
+  expect(concRow.code).toBe("shadow_models_unisolated");
+  expect(concRow.labelRu).toContain("Shadow не изолирован");
+
+  window.localStorage.setItem("hl_desk_lang", "ru");
+  const mkCand = (id: string, rank: number, target_phase: string, active_positions: number): ForwardPaperCandidate => ({
+    candidate_id: id,
+    label_en: id,
+    label_ru: id,
+    venues: ["hyperliquid"],
+    rebalance_hours: 24,
+    group: "goal_100",
+    rank,
+    tier: "T1_CORE",
+    division: "crypto_perp_onchain",
+    target_phase,
+    status: "tracking",
+    capital_weight_pct: 0,
+    isolated_from_capital: true,
+    initial_capital_usd: 25000,
+    nav_usd: 25000,
+    maker_nav_usd: 25000,
+    net_return_pct: 0,
+    maker_return_pct: 0,
+    fee_drag_pct: 0,
+    funding_pnl_usd: 0,
+    ann_sharpe: null,
+    max_dd_pct: 0,
+    corr_with_pap: null,
+    live_hours: 12,
+    rebalance_cycles: 1,
+    target_cycles: 10,
+    active_positions,
+    gross_exposure_pct: active_positions > 0 ? 50 : 0,
+    gate_ready: false,
+  });
+
+  const cands: ForwardPaperCandidate[] = [
+    mkCand("PHASE_WAIT_P1", 1, "P1_CALM_TREND", 0),
+    mkCand("FLAT_IN_P2", 2, "P2_HIGHVOL_CHOP", 0),
+    mkCand("MULTI_P1_P2", 3, "P1_P2", 2),
+    ...Array.from({ length: 24 }, (_, idx) => mkCand(`FILL_${idx + 4}`, idx + 4, "ALL", 1)),
+  ];
+
+  const ov = makeOverview();
+  ov.forward_paper_summary = {
+    schema: "hl_forward_paper_v1",
+    updated_at_utc: "2026-12-23T16:50:00Z",
+    isolated_from_capital: true,
+    capital_weight_pct: 0,
+    current_market_phase: "P2_HIGHVOL_CHOP",
+    venue_health: {},
+    candidates: cands,
+  };
+
+  const user = userEvent.setup();
+  render(
+    <LangProvider>
+      <StrategyPipelineWorkspace data={ov} proMode={false} />
+    </LangProvider>,
+  );
+  const g100 = screen.getByTestId("pipeline-goal100-table");
+  expect(within(g100).getByText(/Ожид\. фазы · 1\/10/)).toBeInTheDocument();
+  expect(within(g100).getByText(/Вне позиции · 1\/10/)).toBeInTheDocument();
+  expect(within(g100).getByText("P1+P2")).toBeInTheDocument();
+  expect(within(g100).getByText("Показано 1–25 из 27")).toBeInTheDocument();
+
+  await user.click(within(g100).getByRole("button", { name: /Далее/i }));
+  expect(within(g100).getByText("Показано 26–27 из 27")).toBeInTheDocument();
+  await user.click(within(g100).getByRole("button", { name: /Назад/i }));
+
+  await user.selectOptions(within(g100).getByLabelText("Фильтр по статусу"), "flat");
+  expect(within(g100).getAllByText("FLAT_IN_P2").length).toBeGreaterThan(0);
+  expect(within(g100).queryAllByText("PHASE_WAIT_P1")).toHaveLength(0);
+
+  await user.selectOptions(within(g100).getByLabelText("Фильтр по статусу"), "phase_wait");
+  expect(within(g100).getAllByText("PHASE_WAIT_P1").length).toBeGreaterThan(0);
+  expect(within(g100).queryAllByText("FLAT_IN_P2")).toHaveLength(0);
 });

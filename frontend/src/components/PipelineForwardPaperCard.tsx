@@ -72,8 +72,8 @@ export function PipelineForwardPaperCard({
           </h2>
           <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
             {t(
-              "123 orthogonal strategies collecting live OOS history outside PAP. Click any row for full passport.",
-              "Изолированный пул стратегий, собирающих живую OOS-историю вне PAP. Нажмите на любую строку для паспорта.",
+              `${fmtInt(candidates.length)} orthogonal strategies collecting live OOS history outside PAP. Click any table row for full passport.`,
+              `${fmtInt(candidates.length)} стратегий собирают живую OOS-историю вне PAP. Нажмите на любую строку таблицы для паспорта.`,
             )}
           </p>
         </div>

@@ -363,8 +363,13 @@ def _step_candidate(
             rebalanced = True
 
     gross_usd = sum(abs(q) * updated_marks.get(c, 0.0) for c, q in positions.items())
-    first_tick_ms = int(doc["first_tick_ms"]) if doc.get("first_tick_ms") is not None else now_ms
-    live_hours = round(max(0.0, (now_ms - first_tick_ms) / 3_600_000.0), 2)
+    cycles = int(doc.get("rebalance_cycles") or 0)
+    if cycles > 0:
+        first_tick_ms = int(doc["first_tick_ms"]) if doc.get("first_tick_ms") is not None else now_ms
+        live_hours = round(max(0.0, (now_ms - first_tick_ms) / 3_600_000.0), 2)
+    else:
+        first_tick_ms = None
+        live_hours = 0.0
     init_cap = spec.initial_capital_usd
     doc.update(
         {
@@ -384,7 +389,7 @@ def _step_candidate(
             "last_tick_ms": now_ms,
             "last_rebalance_ms": last_rebal_ms,
             "live_hours": live_hours,
-            "status": "tracking" if int(doc.get("rebalance_cycles") or 0) > 0 else "pending",
+            "status": "tracking" if cycles > 0 else "pending",
         }
     )
     tick_row = {
@@ -514,8 +519,13 @@ def _step_goal100_candidate(
     # Keep only marks for active positions in state.json to keep state compact across 123 candidates.
     compact_marks = {k: updated_marks[k] for k in positions if k in updated_marks}
     gross_usd = sum(abs(q) * compact_marks.get(c, 0.0) for c, q in positions.items())
-    first_tick_ms = int(doc["first_tick_ms"]) if doc.get("first_tick_ms") is not None else now_ms
-    live_hours = round(max(0.0, (now_ms - first_tick_ms) / 3_600_000.0), 2)
+    cycles = int(doc.get("rebalance_cycles") or 0)
+    if cycles > 0:
+        first_tick_ms = int(doc["first_tick_ms"]) if doc.get("first_tick_ms") is not None else now_ms
+        live_hours = round(max(0.0, (now_ms - first_tick_ms) / 3_600_000.0), 2)
+    else:
+        first_tick_ms = None
+        live_hours = 0.0
     init_cap = spec.initial_capital_usd
     doc.update(
         {
@@ -535,7 +545,7 @@ def _step_goal100_candidate(
             "last_tick_ms": now_ms,
             "last_rebalance_ms": last_rebal_ms,
             "live_hours": live_hours,
-            "status": "tracking" if int(doc.get("rebalance_cycles") or 0) > 0 else "pending",
+            "status": "tracking" if cycles > 0 else "pending",
         }
     )
     tick_row = {

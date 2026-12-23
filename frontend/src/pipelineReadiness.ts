@@ -67,8 +67,16 @@ export function buildReadinessRows(grad: PromotedAlphaPoolGraduation | null, lan
   add("btc_beta", "Absolute BTC beta", "Модуль беты к BTC", beta == null ? "—" : (Math.abs(beta) < 0.01 ? "0" : fx(Math.abs(beta), 2)),
     `≤${fx(req.max_abs_btc_beta, 2)}`, beta != null && Math.abs(beta) <= req.max_abs_btc_beta, /^btc_beta/);
   if (results?.concentration != null) {
-    add("concentration", "Largest model share", "Макс. доля модели", share == null ? "—" : fmtPct(100 * share, 2, false),
-      limit == null ? "—" : `≤${fmtPct(100 * limit, 2, false)}`, false, /^invalid_model_allocation/);
+    const shadowUnisolated = (grad.blocking_reasons?.includes("shadow_models_unisolated") ?? false) && results.concentration !== true;
+    add(
+      "concentration",
+      shadowUnisolated ? "Largest model share (Shadow unisolated)" : "Largest model share",
+      shadowUnisolated ? "Макс. доля модели (Shadow не изолирован)" : "Макс. доля модели",
+      share == null ? "—" : fmtPct(100 * share, 2, false),
+      limit == null ? "—" : `≤${fmtPct(100 * limit, 2, false)}`,
+      false,
+      /^(invalid_model_allocation|shadow_models_unisolated)/,
+    );
   }
   add("integrity", "Data integrity and freshness", "Целостность и свежесть данных",
     results?.integrity ? "✓" : "—", "✓", false, /^integrity_errors/);
