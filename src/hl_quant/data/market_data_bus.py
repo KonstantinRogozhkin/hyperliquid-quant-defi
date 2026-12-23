@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 import inspect
@@ -856,10 +856,11 @@ class MarketDataDaemon:
         reconnect_max_sec: float = 30.0,
         ping_interval_sec: float = 20.0,
         max_silent_sec: float = 30.0,
+        stable_connection_sec: float = 30.0,
         subscribe_all_mids: bool = True,
         subscribe_active_asset_ctx: bool = False,
         ws_connect_fn: Callable[..., Any] | None = None,
-        coin_refresh_fn: Callable[[], Sequence[str]] | None = None,
+        coin_refresh_fn: Callable[[], Sequence[str] | Awaitable[Sequence[str]]] | None = None,
         coin_refresh_interval_sec: float = 60.0,
     ) -> None:
         clean_url = str(ws_url or HL_PUBLIC_WS_URL).strip()
@@ -874,10 +875,11 @@ class MarketDataDaemon:
         self.reconnect_max_sec: float = max(self.reconnect_base_sec, float(reconnect_max_sec))
         self.ping_interval_sec: float = max(1.0, float(ping_interval_sec))
         self.max_silent_sec: float = max(0.0, float(max_silent_sec))
+        self.stable_connection_sec: float = max(0.0, float(stable_connection_sec))
         self.subscribe_all_mids: bool = bool(subscribe_all_mids)
         self.subscribe_active_asset_ctx: bool = bool(subscribe_active_asset_ctx)
         self._ws_connect_fn: Callable[..., Any] | None = ws_connect_fn
-        self.coin_refresh_fn: Callable[[], Sequence[str]] | None = coin_refresh_fn
+        self.coin_refresh_fn: Callable[[], Sequence[str] | Awaitable[Sequence[str]]] | None = coin_refresh_fn
         self.coin_refresh_interval_sec: float = max(0.05, float(coin_refresh_interval_sec))
 
     def _open_connection(self) -> Any:
@@ -961,12 +963,14 @@ class MarketDataDaemon:
 
         try:
             while not _should_stop():
+                connected_at: float | None = None
                 try:
                     conn_obj = self._open_connection()
                     if inspect.isawaitable(conn_obj) and not isinstance(conn_obj, AbstractAsyncContextManager):
                         conn_obj = await conn_obj
                     async with conn_obj as ws:
                         self.bus.ws_connected = True
+                        connected_at = time.monotonic()
                         await self._refresh_coins(None)
                         self.bus.set_subscribed_coins(self.coins)
                         await self._send_subscriptions(ws)
@@ -977,7 +981,6 @@ class MarketDataDaemon:
                         last_ping = time.monotonic()
                         last_msg_mono = last_ping
                         last_coin_refresh = last_ping
-                        got_message_this_conn = False
 
                         while not _should_stop():
                             now_mono = time.monotonic()
@@ -1027,9 +1030,6 @@ class MarketDataDaemon:
 
                             if isinstance(msg, dict) and self.bus.ingest_ws_message(msg):
                                 messages_ingested += 1
-                                if not got_message_this_conn:
-                                    got_message_this_conn = True
-                                    backoff = self.reconnect_base_sec
 
                             _maybe_flush(time.monotonic())
                 except asyncio.CancelledError:
@@ -1041,6 +1041,10 @@ class MarketDataDaemon:
                     if _should_stop():
                         break
                     self.bus.reconnect_count += 1
+                    # A socket that drops soon after connecting is not a recovery: keep backing off, or a bad
+                    # subscription would reconnect every second for ever.
+                    if connected_at is not None and time.monotonic() - connected_at >= self.stable_connection_sec:
+                        backoff = self.reconnect_base_sec
                     await self._sleep_interruptible(backoff, ev, deadline)
                     backoff = min(self.reconnect_max_sec, backoff * 2.0)
                 finally:

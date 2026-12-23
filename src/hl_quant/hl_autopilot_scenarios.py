@@ -760,12 +760,12 @@ def _advance_sleeves(
             # The drawdown brake reads trailing_dd_pct; keep it in step with the simulated equity.
             peaks[name] = max(peaks[name], info["equity_usd"])
             info["trailing_dd_pct"] = round(max(0.0, (1.0 - info["equity_usd"] / peaks[name]) * 100.0), 3)
-        for rk, dk in (("returns", "returns_dt_hours"), ("full_returns", "full_returns_dt_hours")):
+        for rk, dk, ek in (("returns", "returns_dt_hours", ""), ("full_returns", "full_returns_dt_hours", "full_returns_end_ms")):
             if isinstance(info.get(rk), list):
-                had_dts = isinstance(info.get(dk), list) and len(info[dk]) == len(info[rk])
+                paired = [key for key in (dk, ek) if isinstance(info.get(key), list) and len(info[key]) == len(info[rk])]
                 info[rk] = [*info[rk], r]
-                if had_dts:
-                    info[dk] = [*info[dk], step_h]
+                for key in paired:
+                    info[key] = [*info[key], info[key][-1] + step_h * 3_600_000.0 if key == ek else step_h]
         if "elapsed_days" in info:
             info["elapsed_days"] = as_float(info["elapsed_days"]) + step_h / 24.0
     for name, path in world.quotes.items():

@@ -63,5 +63,5 @@
  "scripts/ops/deploy_dokploy.py": 404,
  "scripts/ops/repair_xs_trade_ledger.py": 70,
  "scripts/ops/run_hl_low_latency_runner.py": 151,
- "scripts/ops/run_hl_market_data_daemon.py": 269
+ "scripts/ops/run_hl_market_data_daemon.py": 268
 }

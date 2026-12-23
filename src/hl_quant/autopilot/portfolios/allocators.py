@@ -60,10 +60,6 @@ def daily_track(info: dict[str, Any]) -> np.ndarray:
     return np.asarray(_complete_daily_returns(rets, dts), dtype=float)
 
 
-def _is_iso_date(key: Any) -> bool:
-    return isinstance(key, str) and len(key) == 10 and key[4] == "-" and key[7] == "-"
-
-
 def _bucket_utc_daily_returns(
     rets: list[float], dts: list[float] | None, end_ms_list: list[float]
 ) -> dict[str, float]:
@@ -93,7 +89,11 @@ def _bucket_utc_daily_returns(
 
 
 def _dated_daily_returns(info: dict[str, Any]) -> dict[str, float]:
-    """UTC ``YYYY-MM-DD`` keyed daily returns from ``full_returns_end_ms`` or ``daily_returns``."""
+    """Complete UTC days (``YYYY-MM-DD``) of the sleeve's whole track; ``{}`` when it carries no timestamps.
+
+    ``daily_returns`` is no substitute: it is cut to the sleeve's current config epoch and its last day is
+    still open, so one sleeve's config change would shrink the common window of the whole portfolio.
+    """
     full = info.get("full_returns")
     full_ends = info.get("full_returns_end_ms")
     if isinstance(full, list) and isinstance(full_ends, list) and len(full) >= 2 and len(full_ends) == len(full):
@@ -114,17 +114,7 @@ def _dated_daily_returns(info: dict[str, Any]) -> dict[str, float]:
                 ends_f.append(float(e))
                 if dts_f is not None and raw_dts is not None:
                     dts_f.append(float(raw_dts[idx]))
-        bucketed = _bucket_utc_daily_returns(rets_f, dts_f, ends_f)
-        if len(bucketed) >= 2:
-            return bucketed
-    raw_daily = info.get("daily_returns")
-    if isinstance(raw_daily, dict):
-        out: dict[str, float] = {}
-        for k, v in raw_daily.items():
-            if _is_iso_date(k) and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
-                out[k] = float(v)
-        if len(out) >= 2:
-            return dict(sorted(out.items()))
+        return _bucket_utc_daily_returns(rets_f, dts_f, ends_f)
     return {}
 
 
@@ -134,13 +124,17 @@ def _aligned_return_matrix(
     dated_tracks: dict[str, dict[str, float]] | None,
     *,
     lookback_days: int,
+    min_days: int = 2,
 ) -> tuple[np.ndarray, int]:
-    """Return ``(T x K matrix, T)`` aligned on common UTC dates when available, else tail-aligned."""
+    """``(T x K matrix, T)`` on the common UTC dates, or tail-aligned when fewer than ``min_days`` are shared.
+
+    Every sleeve passed the history gate on its own track; the shared window must clear the same gate.
+    """
     if dated_tracks and all(dated_tracks.get(k) for k in names):
         common = sorted(set.intersection(*(set(dated_tracks[k]) for k in names)))
         if lookback_days > 0:
             common = common[-lookback_days:]
-        if len(common) >= 2:
+        if len(common) >= max(2, min_days):
             return np.column_stack([[dated_tracks[k][d] for d in common] for k in names]), len(common)
     n = min(int(tracks[k].size) for k in names)
     return np.column_stack([tracks[k][-n:] for k in names]), n
@@ -377,7 +371,9 @@ class StatisticalPolicy(PaperRiskPolicy):
         """Unnormalized non-negative scores per sleeve; the budget is shared in proportion to them."""
         if not names:
             return {}
-        matrix, n = _aligned_return_matrix(names, tracks, dated_tracks, lookback_days=self.lookback_days)
+        matrix, n = _aligned_return_matrix(
+            names, tracks, dated_tracks, lookback_days=self.lookback_days, min_days=self.min_history_days
+        )
         if n < 2:
             return {}
         if self.method == "risk_parity":
@@ -753,7 +749,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         observed_vol_pct: dict[str, float] = {}
         if estimated and mature_budget > 1e-12:
             dated = {n: _dated_daily_returns(sleeves.get(n) or {}) for n in estimated}
-            matrix, n = _aligned_return_matrix(estimated, tracks, dated, lookback_days=self.lookback_days)
+            matrix, n = _aligned_return_matrix(
+                estimated, tracks, dated, lookback_days=self.lookback_days, min_days=self.min_history_days
+            )
             vol = np.std(matrix, axis=0, ddof=1)
             observed_vol_pct = {k: round(float(v) * math.sqrt(DAYS_PER_YEAR) * 100, 4)
                                 for k, v in zip(estimated, vol, strict=True)}

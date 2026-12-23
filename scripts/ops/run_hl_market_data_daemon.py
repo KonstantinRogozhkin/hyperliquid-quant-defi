@@ -31,6 +31,7 @@ from hl_quant.common.config_loader import (  # noqa: E402
     build_eligibility_policy_from_config,
     load_strategy_config,
 )
+from hl_quant.data.ws_universe import ListedCoins  # noqa: E402
 from hl_quant.instrument_registry import canonicalize_coin  # noqa: E402
 from hl_quant.market_data_bus import (  # noqa: E402
     HL_PUBLIC_WS_URL,
@@ -48,9 +49,7 @@ class MarketDataDefaults(TypedDict):
     blacklist: frozenset[str]
 
 
-def load_market_data_daemon_defaults(
-    config_root: Path | None = None,
-) -> MarketDataDefaults:
+def load_market_data_daemon_defaults(config_root: Path | None = None) -> MarketDataDefaults:
     """Load declarative defaults for the public WS MarketDataDaemon from ``config/``."""
     mm_cfg = load_strategy_config("mm_hip3", config_root=config_root)
     elig = build_eligibility_policy_from_config(config_root=config_root)
@@ -139,7 +138,7 @@ async def _run_daemon_async(
         ws_url=HL_PUBLIC_WS_URL,
         flush_interval_sec=flush_interval_sec,
         full_snapshot_interval_sec=full_snapshot_interval_sec,
-        coin_refresh_fn=lambda: resolve_daemon_coins(data_root, base_coins),
+        coin_refresh_fn=ListedCoins(lambda: resolve_daemon_coins(data_root, base_coins)),
         coin_refresh_interval_sec=coin_refresh_interval_sec,
     )
     stop_event = asyncio.Event()

@@ -136,6 +136,9 @@ class YieldStackSwitchPolicy:
     pt_cost_bps: float = 10.0
     # Exit a held blocked PT loop once its net APR falls below unlevered PT yield + this risk premium.
     blocked_loop_min_spread_over_unlevered_pct: float = 1.0
+    # A plain PT this close to maturity is held to redemption when its quote is gone. The scanner drops PTs
+    # under MIN_PENDLE_PT_TTM_DAYS (14); the extra day covers the rounding of a lot's stored maturity.
+    pt_runoff_days: float = 15.0
 
     def leg_cost_bps(self, lot: Mapping[str, Any] | None) -> float:
         if not lot or not str(lot.get("instrument") or ""):
@@ -357,6 +360,14 @@ def _blocked_loop_unlevered_breach(
     return breached
 
 
+def _runs_off(lot: Mapping[str, Any], now_ms: int, runoff_days: float) -> bool:
+    """True for a plain (unlevered) PT lot within ``runoff_days`` of its maturity."""
+    maturity = lot.get("maturity_ms")
+    if not lot.get("fixed") or not maturity or instrument_leverage(lot.get("instrument")) > 1.0:
+        return False
+    return (int(maturity) - now_ms) / MS_PER_DAY <= runoff_days
+
+
 def target_mix(
     target_apr_pct: float,
     target_fractions: Mapping[str, float],
@@ -506,9 +517,41 @@ def resolve_held_mix(
         return YieldStackMix(dict(target_fractions), target_apr_pct, dict(target_fractions), target_apr_pct,
                              cost, changes, reason, new_lots, period_ret, matured)
 
-    missing = sorted(p for p in drifted if p not in protocol_aprs)
+    def _exit_issuers(breached: list[str], reason: str) -> YieldStackMix:
+        # Exit/replace only the listed issuer(s); leave the other held lots untouched at zero cost.
+        new_fracs = dict(drifted)
+        new_lots = dict(lots)
+        exit_cost_frac = 0.0
+        for p in breached:
+            held_f = new_fracs.get(p, 0.0)
+            held_lot = new_lots.get(p)
+            exit_cost_frac += held_f * policy.leg_cost_bps(held_lot)
+            tgt_lot = target_lots.get(p)
+            if tgt_lot is not None and tgt_lot.get("instrument") != (held_lot or {}).get("instrument"):
+                rep_f = min(held_f, protocol_cap(p) / max(alloc_weight, 1e-9)) if alloc_weight > 0.0 else held_f
+                exit_cost_frac += rep_f * policy.leg_cost_bps(tgt_lot)
+                new_fracs[p] = rep_f
+                new_lots[p] = dict(tgt_lot)
+            else:
+                new_fracs.pop(p, None)
+                new_lots.pop(p, None)
+        new_held_apr = sum(f * float(new_lots[p]["mark_apr_pct"]) for p, f in new_fracs.items()) + max(
+            0.0, 1.0 - sum(new_fracs.values())
+        ) * tier0_apr_pct
+        exit_cost_usd = alloc_usd * exit_cost_frac / 1e4
+        return YieldStackMix(
+            new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
+            exit_cost_usd, exit_cost_frac > 1e-12, reason, new_lots, period_ret, matured,
+        )
+
+    # An issuer without a quote is sold on its own. A PT close to maturity only left the scanner's window:
+    # it redeems at par for free, so it is held and keeps the yield it was last marked at.
+    missing = sorted(
+        p for p in drifted if p not in protocol_aprs and not _runs_off(lots[p], now_ms, policy.pt_runoff_days)
+    )
     if missing:
-        return _switch(f"forced_missing({','.join(missing)})")
+        return _exit_issuers(missing, f"forced_missing({','.join(missing)})")
+
     def _trim_over_cap(breached: list[str], reason: str) -> YieldStackMix:
         # Trim only the excess above each breached issuer's cap; keep healthy lots and locked rates untouched.
         new_fracs = dict(drifted)
@@ -541,36 +584,9 @@ def resolve_held_mix(
     over_cap = sorted(p for p, f in drifted.items() if f * alloc_weight > protocol_cap(p) * tol + 1e-9)
     if over_cap:
         return _trim_over_cap(over_cap, f"forced_cap({','.join(over_cap)})")
-    def _exit_blocked_loops(breached: list[str], reason: str) -> YieldStackMix:
-        # Exit/replace only the breached issuer(s); leave healthy held lots untouched at zero cost.
-        new_fracs = dict(drifted)
-        new_lots = dict(lots)
-        exit_cost_frac = 0.0
-        for p in breached:
-            held_f = new_fracs.get(p, 0.0)
-            held_lot = new_lots.get(p)
-            exit_cost_frac += held_f * policy.leg_cost_bps(held_lot)
-            tgt_lot = target_lots.get(p)
-            if tgt_lot is not None and tgt_lot.get("instrument") != (held_lot or {}).get("instrument"):
-                rep_f = min(held_f, protocol_cap(p) / max(alloc_weight, 1e-9)) if alloc_weight > 0.0 else held_f
-                exit_cost_frac += rep_f * policy.leg_cost_bps(tgt_lot)
-                new_fracs[p] = rep_f
-                new_lots[p] = dict(tgt_lot)
-            else:
-                new_fracs.pop(p, None)
-                new_lots.pop(p, None)
-        new_held_apr = sum(f * float(new_lots[p]["mark_apr_pct"]) for p, f in new_fracs.items()) + max(
-            0.0, 1.0 - sum(new_fracs.values())
-        ) * tier0_apr_pct
-        exit_cost_usd = alloc_usd * exit_cost_frac / 1e4
-        return YieldStackMix(
-            new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
-            exit_cost_usd, exit_cost_frac > 1e-12, reason, new_lots, period_ret, matured,
-        )
-
     blocked_exit = _blocked_loop_unlevered_breach(lots, drifted, q_map, policy.blocked_loop_min_spread_over_unlevered_pct)
     if blocked_exit:
-        return _exit_blocked_loops(blocked_exit, f"forced_blocked_loop({','.join(blocked_exit)})")
+        return _exit_issuers(blocked_exit, f"forced_blocked_loop({','.join(blocked_exit)})")
     uplift_daily_usd = (target_apr_pct - held_apr) / 100.0 * alloc_usd / 365.0
     if changes and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
         return _switch("switch_payback")

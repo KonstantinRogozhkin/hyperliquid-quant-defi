@@ -1114,10 +1114,11 @@ def collect_desk_sleeve_metrics(
         out[s_name].setdefault("daily_returns", daily_rets)
         out[s_name].setdefault("days_tracked", days_tracked)
         out[s_name].setdefault("elapsed_days", round(elapsed_days, 3))
-        full_rets, full_dts = _read_sleeve_tick_returns_with_dt(t_path, slice_epoch=False)
+        full_rets, full_dts, full_ends = _read_sleeve_tick_track(t_path, slice_epoch=False)
         if full_rets:
             out[s_name].setdefault("full_returns", full_rets)
             out[s_name].setdefault("full_returns_dt_hours", full_dts)
+            out[s_name].setdefault("full_returns_end_ms", full_ends)
         if (
             s_name in ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper")
             and isinstance(s_doc, dict)

@@ -113,13 +113,15 @@ def test_switch_when_uplift_repays_cost_within_payback_window() -> None:
     assert mix.switch_cost_usd == pytest.approx(40_000.0 * turnover * 15.0 / 1e4)
 
 
-def test_held_protocol_missing_from_snapshot_forces_a_paid_switch() -> None:
+def test_held_protocol_missing_from_snapshot_sells_only_that_issuer() -> None:
     t0 = {"apr_pct": 7.0, "yield_stack_protocol_aprs": {"axis": 12.0, "tori": 10.0}}
     mix = resolve_yield_stack_mix(_cfg(), t0, alloc_weight=0.40, alloc_usd=40_000.0, held_fractions=HELD)
     assert mix.reason == "forced_missing(liminal)"
     assert "liminal" not in mix.fractions
-    # axis unchanged, tori 0.3125 -> 0.375, liminal 0.3125 -> 0
-    assert mix.switch_cost_usd == pytest.approx(40_000.0 * (0.0625 + 0.3125) * 15.0 / 1e4)
+    # Only liminal is sold; its share waits in Tier-0 until moving to the target pays.
+    assert mix.fractions == pytest.approx({"axis": 0.375, "tori": 0.3125})
+    assert mix.switch_cost_usd == pytest.approx(40_000.0 * 0.3125 * 15.0 / 1e4)
+    assert mix.apr_pct == pytest.approx(0.375 * 12.0 + 0.3125 * 10.0 + 0.3125 * 7.0)
 
 
 def test_issuer_cap_breach_forces_switch_only_beyond_tolerance() -> None:
@@ -225,9 +227,9 @@ def test_tick_pays_forced_switch_out_of_the_stack(tmp_path: Path) -> None:
     diag = st["risk_telemetry"]["yield_stack_mix"]
     assert diag["reason"] == "forced_missing(liminal)"
     cost = diag["switch_cost_usd"]
-    # tori grows into a known floating HyperEVM instrument (5 bps); liminal's lot predates instrument
-    # tracking and its quote is gone, so its exit is priced at the unknown-instrument 15 bps.
-    assert cost == pytest.approx(40_000.0 * (0.0625 * 5.0 + 0.3125 * 15.0) / 1e4, rel=1e-3)
+    # liminal's lot predates instrument tracking and its quote is gone, so its exit is priced at the
+    # unknown-instrument 15 bps. The other lots do not move.
+    assert cost == pytest.approx(40_000.0 * 0.3125 * 15.0 / 1e4, rel=1e-3)
     assert st["cum_yield_stack_switch_cost_usd"] == pytest.approx(cost)
     assert "liminal" not in st["yield_stack_held_mix"]
     accrual = 40_000.0 * diag["period_return_pct"] / 100.0
