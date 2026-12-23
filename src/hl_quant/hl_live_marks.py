@@ -51,8 +51,8 @@ LIVE_PNL_EXTRA_IDS = frozenset({"crisis_cta"})
 # Engines whose positions name tradable perp coins worth subscribing to.
 _POSITION_COIN_ENGINES = frozenset({"xsec", "carry", "pairs", "event", "listing", "cta"})
 # Main-dex perp ("BTC", "kPEPE") or builder-dex perp ("xyz:NVDA"); spot ("@107", "PURR/USDC") and
-# synthetic keys ("BTC:settlement_00") are not daemon subscriptions.
-_COIN_RE = re.compile(r"^(?:[a-z0-9]{1,10}:)?[A-Za-z0-9]{1,20}$")
+# synthetic keys ("BTC:settlement_00") are not daemon subscriptions, nor are legs on other venues ("lighter:189").
+_COIN_RE = re.compile(r"^(?!(?:lighter|variational|extended|paradex|dydx):)(?:[a-z0-9]{1,10}:)?[A-Za-z0-9]{1,20}$")
 
 
 def is_perp_coin(value: object) -> bool:

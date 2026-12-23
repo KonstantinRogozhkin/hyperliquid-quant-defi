@@ -283,7 +283,7 @@ _strategy_schema(
     "hip3_paper",
     PositionSchema(
         label="base_symbol",
-        coins=("base_symbol",),
+        coins=("short_symbol", "long_symbol"),
         side="direction",
         notional="leg_notional_usd",
         pnl="net_pnl_usd",

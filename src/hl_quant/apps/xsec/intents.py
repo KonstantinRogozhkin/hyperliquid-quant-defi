@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from hl_quant.alpha.xsec.config import SelectivePAPConfig, XSecAlphaConfig
 from hl_quant.alpha.xsec.features import estimate_passive_alo_fill_probability
+from hl_quant.alpha.xsec.risk import _apply_opposite_leg_neutrality_trim
 from hl_quant.apps.xsec.factor_limits import enforce_final_targets
 from hl_quant.apps.xsec.pap_turnover import filter_minor_rotations
 from hl_quant.apps.xsec.rebalance import RebalancePlan
@@ -13,8 +15,15 @@ from hl_quant.hl_portfolio_netting import SleeveOrderIntent
 
 
 def build_intents(
-    *, ts_ms: int, ctxs: dict[str, dict[str, Any]], cfg: XSecAlphaConfig, valuation: Valuation, rebalance: RebalancePlan
+    *,
+    ts_ms: int,
+    ctxs: dict[str, dict[str, Any]],
+    cfg: XSecAlphaConfig,
+    valuation: Valuation,
+    rebalance: RebalancePlan,
+    stopped: Collection[str] = (),
 ) -> list[SleeveOrderIntent]:
+    """Turn the planned targets into order intents; ``stopped`` coins hit their hard stop and exit in full."""
     if (
         rebalance.exec_planned_targets is not None
         and cfg.use_maker_alo
@@ -27,7 +36,8 @@ def build_intents(
         traded_imps = [
             max(0.0, as_float((ctxs.get(c) or {}).get("impact_spread_bps"), 4.0))
             for c in rebalance.exec_valid_coins
-            if abs(
+            if c not in stopped
+            and abs(
                 rebalance.exec_planned_targets.get(c, 0.0)
                 - as_float((valuation.positions.get(c) or {}).get("signed_notional_usd"), 0.0)
             )
@@ -38,11 +48,29 @@ def build_intents(
             damped_targets: dict[str, float] = {}
             for c in rebalance.exec_valid_coins:
                 tgt_c = rebalance.exec_planned_targets.get(c, 0.0)
+                if c in stopped:
+                    # A hard stop does not wait in the passive queue, the same as on a stop-only tick.
+                    damped_targets[c] = tgt_c
+                    continue
                 cur_c = as_float((valuation.positions.get(c) or {}).get("signed_notional_usd"), 0.0)
                 blended_c = cur_c + p_basket * (tgt_c - cur_c)
                 if abs(blended_c) < cfg.min_position_notional_usd:
                     blended_c = 0.0 if abs(tgt_c) < cfg.min_position_notional_usd else tgt_c
                 damped_targets[c] = round(blended_c, 4)
+            if any(c in damped_targets for c in stopped):
+                # The rest of the basket filled only in part, so the stopped leg leaves its hedge uncovered.
+                _apply_opposite_leg_neutrality_trim(
+                    damped_targets,
+                    valuation.positions,
+                    locked_coins=set(stopped),
+                    equity_usd=valuation.mid_equity,
+                    frozen_net_dollar_usd=sum(
+                        as_float(p.get("signed_notional_usd"), 0.0)
+                        for c, p in valuation.positions.items()
+                        if c not in damped_targets
+                    ),
+                    cfg=cfg,
+                )
             rebalance.exec_planned_targets = damped_targets
 
     enforce_final_targets(cfg, valuation, rebalance)

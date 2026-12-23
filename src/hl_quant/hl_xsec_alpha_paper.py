@@ -229,7 +229,7 @@ def plan_xsec_alpha_tick_intents(
     )
     trim_after_stops(ctxs=ctxs, exit_only=exit_only, cfg=cfg, valuation=valuation, stops=stops, rebalance=rebalance)
     recenter_drift(ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance)
-    intents = build_intents(ts_ms=ts_ms, ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance)
+    intents = build_intents(ts_ms=ts_ms, ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance, stopped=set(stops.stopped_coins))
 
     return {
         "skipped": False,
