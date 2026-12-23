@@ -900,7 +900,7 @@ export function StrategiesWorkspace({
                               </span>
                             )}
                           </td>
-                          <td className="num">{m.ensemble_share > 0 ? fmtPct(m.ensemble_share * 100, 1) : "—"}</td>
+                          <td className="num">{m.ensemble_share > 0 ? fmtPct(m.ensemble_share * 100, 1, false) : "—"}</td>
                           <td className="num">{fx(m.t0_lag1h_sharpe, 2)}</td>
                           <td className="num">{fx(m.oou_stressed_sharpe, 2)}</td>
                           <td className="num">{m.novelty_deg != null ? `${fx(m.novelty_deg, 1)}°` : "—"}</td>
@@ -908,7 +908,7 @@ export function StrategiesWorkspace({
                           <td className={`num ${signCls(m.live_total_return_pct)}`}>
                             {m.live_hours > 0 ? fmtPct(m.live_total_return_pct, 2) : "—"}
                           </td>
-                          <td className="num">{m.live_hours > 0 ? fmtPct(m.live_max_dd_pct, 2) : "—"}</td>
+                          <td className="num">{m.live_hours > 0 ? fmtPct(m.live_max_dd_pct, 2, false) : "—"}</td>
                         </tr>
                       ))}
                       {poolModels.length === 0 && (

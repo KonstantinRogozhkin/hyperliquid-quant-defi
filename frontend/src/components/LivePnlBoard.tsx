@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson } from "../apiClient";
-import { FETCH_TIMEOUT_MS, fmtBeta, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { FETCH_TIMEOUT_MS, fmtBeta, fmtCostUsd, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuideMeta } from "../strategyGuideMeta";
 import type {
@@ -184,6 +184,7 @@ export function LivePnlBoard({
   const [closedTrades, setClosedTrades] = useState<TradesPayload | null>(null);
   const [openTrades, setOpenTrades] = useState<TradesPayload | null>(null);
   const [fetching, setFetching] = useState<boolean>(false);
+  const [refreshError, setRefreshError] = useState<boolean>(false);
 
   const overviewStamp = data?.generated_at_utc ?? "";
 
@@ -208,18 +209,15 @@ export function LivePnlBoard({
     }
 
     void Promise.all([
-      fetchJsonSafe<AutopilotAttributionPayload>(
-        `/api/v1/autopilot/attribution?window=${encodeURIComponent(win)}`,
-      ),
-      fetchJsonSafe<TradesPayload>(
-        `/api/v1/trades?status=closed&window=${encodeURIComponent(win)}&limit=500`,
-      ),
+      fetchJsonSafe<AutopilotAttributionPayload>(`/api/v1/autopilot/attribution?window=${encodeURIComponent(win)}`),
+      fetchJsonSafe<TradesPayload>(`/api/v1/trades?status=closed&window=${encodeURIComponent(win)}&limit=500`),
       fetchJsonSafe<TradesPayload>("/api/v1/trades?status=open&limit=500"),
     ]).then(([att, trC, trO]) => {
       if (cleanedUp) return;
-      setAttribution(att);
-      setClosedTrades(trC);
-      setOpenTrades(trO);
+      if (att !== null) setAttribution(att);
+      if (trC !== null) setClosedTrades(trC);
+      if (trO !== null) setOpenTrades(trO);
+      setRefreshError(att === null || trC === null || trO === null);
       setFetching(false);
     });
 
@@ -648,6 +646,7 @@ export function LivePnlBoard({
               : t("Active & Allocated", "Активные")}
           </button>
 
+          {refreshError && <span className="badge badge-warn" data-testid="pnl-refresh-stale" title={t("Last refresh partially failed; showing previous snapshot", "Часть последнего обновления не удалась; показаны предыдущие данные")}>{t("Stale", "Не обновл.")}</span>}
           <button
             type="button"
             className="btn btn-sm"
@@ -924,9 +923,7 @@ export function LivePnlBoard({
                           <span className={signCls(r.fundingPnlUsd)}>
                             {r.fundingPnlUsd !== null ? fmtSignedUsd(r.fundingPnlUsd) : "—"}
                           </span>
-                          <span className="muted">
-                            {r.feesUsd !== null ? `−${fmtUsd(Math.abs(r.feesUsd))}` : "—"}
-                          </span>
+                          <span className="muted">{r.feesUsd !== null ? fmtCostUsd(r.feesUsd) : "—"}</span>
                         </div>
                       ) : (
                         <span className="muted">—</span>
@@ -991,9 +988,7 @@ export function LivePnlBoard({
                     <span className={signCls(totals.fundingPnlUsd)}>
                       {fmtSignedUsd(totals.fundingPnlUsd)}
                     </span>
-                    <span className="muted">
-                      {totals.feesUsd !== null ? `−${fmtUsd(Math.abs(totals.feesUsd))}` : "—"}
-                    </span>
+                    <span className="muted">{totals.feesUsd !== null ? fmtCostUsd(totals.feesUsd) : "—"}</span>
                   </div>
                 </td>
                 <td className="num">

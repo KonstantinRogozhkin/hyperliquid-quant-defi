@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { fmtBeta, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { directionLabel, humanizeModelName, modelStatus, oosStageShort } from "../pipelineModelLabels";
@@ -32,7 +32,10 @@ export function PipelineModelPassport({
 }) {
   const { lang, t } = useLang();
   const hSuffix = t("h", "ч");
-  const [showTech, setShowTech] = useState(false);
+  const [showTech, setShowTech] = useState(proMode);
+  useEffect(() => {
+    setShowTech(proMode);
+  }, [proMode]);
 
   return (
     <aside className="pipe-passport-inline" data-testid="pipeline-model-passport">
@@ -101,7 +104,7 @@ export function PipelineModelPassport({
             <span className="pipe-pcell-k">{t("Max Drawdown", "Макс. просадка")}</span>
           </Tip>
           <span className="pipe-pcell-v mono">
-            {model.live_hours > 0 ? fmtPct(model.live_max_dd_pct, 2) : "—"}
+            {model.live_hours > 0 ? fmtPct(model.live_max_dd_pct, 2, false) : "—"}
           </span>
         </div>
 
@@ -157,16 +160,16 @@ export function PipelineModelPassport({
           type="button"
           className="btn btn-sm"
           data-testid="pipeline-passport-tech-toggle"
-          aria-expanded={proMode || showTech}
+          aria-expanded={showTech}
           onClick={() => setShowTech((v) => !v)}
         >
-          {proMode || showTech
+          {showTech
             ? t("Hide technical metrics ▴", "Скрыть технические метрики ▴")
             : t("Details: technical metrics ▾", "Подробнее: технические метрики ▾")}
         </button>
       </div>
 
-      {(proMode || showTech) && (
+      {showTech && (
         <div className="pipe-passport-pro mono">
           <span>ID: {model.public_id}</span>
           <span>T0 Sharpe: {fx(model.t0_lag1h_sharpe, 2)}</span>

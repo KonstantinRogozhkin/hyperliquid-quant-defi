@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { apiJson } from "../apiClient";
 import type { GlossaryKey } from "../glossary";
-import { fmtPct, fmtPctNum, fmtScore, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtPctNum, fmtScore, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
 import type { HorizonMetrics, LeaderboardRow, MonthlyReturnRow, PnlBridge, StrategyDetailPayload } from "../types";
@@ -228,10 +228,7 @@ export function PnlWaterfall({ b }: { b: PnlBridge }) {
               }}
             />
           </span>
-          <span className={`mono sd-wf-val ${signCls(r.v)}`}>
-            {r.v >= 0 ? "+" : ""}
-            {fmtUsd(r.v)}
-          </span>
+          <span className={`mono sd-wf-val ${signCls(r.v)}`}>{fmtSignedUsd(r.v)}</span>
         </div>
       ))}
       {ratioPct !== null && (
@@ -489,8 +486,8 @@ export function StrategyDetailModal({
                 value={fx(sharpe ?? null, 2)}
                 sub={`Sortino ${fx(sortino ?? null, 2)}`}
               />
-              <KpiCell k="sdMaxDd" cls={(num(maxDd) ?? 0) > 5 ? "neg" : ""} value={maxDd !== undefined ? `−${fx(Math.abs(maxDd), 2, "%")}` : "—"} />
-              <KpiCell k="sdCurDd" cls={(num(curDd) ?? 0) > 0.01 ? "warn" : "pos"} value={curDd !== undefined ? `−${fx(Math.abs(curDd), 2, "%")}` : "—"} />
+              <KpiCell k="sdMaxDd" cls={(num(maxDd) ?? 0) > 5 ? "neg" : ""} value={maxDd != null ? (Math.abs(maxDd) < 0.01 ? "0%" : `−${fx(Math.abs(maxDd), 2, "%")}`) : "—"} />
+              <KpiCell k="sdCurDd" cls={(num(curDd) ?? 0) > 0.01 ? "warn" : "pos"} value={curDd != null ? (Math.abs(curDd) < 0.01 ? "0%" : `−${fx(Math.abs(curDd), 2, "%")}`) : "—"} />
               <KpiCell k="sdPosDays" value={posDays != null ? fx(posDays, 0, "%") : "—"} sub={winStreak !== undefined ? `▲${winStreak} / ▼${lossStreak ?? 0}` : undefined} />
               <KpiCell k="sdDays" cls={(num(daysTracked) ?? 0) < 30 ? "warn" : ""} value={fx(daysTracked, 0)} sub={s.observations ? `${s.observations} ${t("obs.", "набл.")}` : undefined} />
             </div>
@@ -600,7 +597,7 @@ export function StrategyDetailModal({
                   <div className="sd-facts">
                     <div>
                       <span className="muted">{g("sdMaxDd").label}</span>
-                      <strong className="mono neg">{maxDd !== undefined ? `−${fx(Math.abs(maxDd), 2, "%")}` : "—"}</strong>
+                      <strong className="mono neg">{maxDd != null ? (Math.abs(maxDd) < 0.01 ? "0%" : `−${fx(Math.abs(maxDd), 2, "%")}`) : "—"}</strong>
                     </div>
                     <div>
                       <span className="muted">{t("Longest recovery", "Самое долгое восстановление")}</span>

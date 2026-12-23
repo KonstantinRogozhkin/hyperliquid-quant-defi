@@ -1,5 +1,5 @@
 import { PoolCounts } from "./PoolCounts";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { buildReadinessRows } from "../pipelineReadiness";
 import { oosStageRank } from "../pipelineModelLabels";
@@ -77,7 +77,10 @@ export function StrategyPipelineWorkspace({
   // Closed by default: details open ONLY when the user clicks a stage, readiness drawer, or model
   const [activeView, setActiveView] = useState<PipelineViewTab>("all");
   const [selectedStage, setSelectedStage] = useState<PipelineStageId | null>(null);
-  const [showStageTech, setShowStageTech] = useState<boolean>(false);
+  const [showStageTech, setShowStageTech] = useState<boolean>(proMode);
+  useEffect(() => {
+    setShowStageTech(proMode);
+  }, [proMode]);
   const [showReadinessDetails, setShowReadinessDetails] = useState<boolean>(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
@@ -492,11 +495,11 @@ export function StrategyPipelineWorkspace({
   const showPap = activeView === "all" || activeView === "pap_pool";
   const showOos = activeView === "all" || activeView === "super_alpha_2" || activeView === "oos_pool";
   const showSch = activeView === "all" || activeView === "how_it_works";
-  const handleStageClick = (id: PipelineStageId) => { setSelectedStage((prev) => (prev === id ? null : id)); setShowStageTech(false); };
+  const handleStageClick = (id: PipelineStageId) => { setSelectedStage((prev) => (prev === id ? null : id)); setShowStageTech(proMode); };
 
   return (
     <div className="stack pipe-page pipe-page-clean" data-testid="strategy-pipeline-workspace">
-      <PipelineQuickNav activeView={activeView} onChangeView={setActiveView} sa2Count={sa2List.length || 14} sa2Tracking={sa2Trk} oosCount={fpCands.length || 123} oosTracking={oosTrk} papActive={counts.shadow + counts.sandbox + counts.core} papTotal={counts.total} papStageLabel={`${stageLabel} (${capPct > 0 ? `≤${fx(capPct, 0, "%")}` : "0%"})`} />
+      <PipelineQuickNav activeView={activeView} onChangeView={setActiveView} sa2Count={sa2List.length} sa2Tracking={sa2Trk} oosCount={fpCands.length} oosTracking={oosTrk} papActive={counts.shadow + counts.sandbox + counts.core} papTotal={counts.total} papStageLabel={`${stageLabel} (${capPct > 0 ? `≤${fx(capPct, 0, "%")}` : "0%"})`} />
       {showOos && <PipelineForwardPaperCard summary={data?.forward_paper_summary ?? null} uwFeedSummary={data?.uw_feed_summary ?? null} initialGroupFilter={activeView === "super_alpha_2" ? "super_alpha_2" : "ALL"} viewKey={activeView} />}
       {showPap && (
       <section className="card pipe-hero-clean">
@@ -809,20 +812,12 @@ export function StrategyPipelineWorkspace({
             </div>
 
             <div style={{ marginTop: 10 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-testid="pipeline-stage-tech-toggle"
-                aria-expanded={proMode || showStageTech}
-                onClick={() => setShowStageTech((v) => !v)}
-              >
-                {proMode || showStageTech
-                  ? t("Hide thresholds ▴", "Скрыть точные пороги ▴")
-                  : t("Details: exact thresholds ▾", "Подробнее: точные пороги ▾")}
+              <button type="button" className="btn btn-sm" data-testid="pipeline-stage-tech-toggle" aria-expanded={showStageTech} onClick={() => setShowStageTech((v) => !v)}>
+                {showStageTech ? t("Hide thresholds ▴", "Скрыть точные пороги ▴") : t("Details: exact thresholds ▾", "Подробнее: точные пороги ▾")}
               </button>
             </div>
 
-            {(proMode || showStageTech) && (
+            {showStageTech && (
               <div className="pipe-gates-grid" style={{ marginTop: 10, marginBottom: 0 }}>
                 {activeStageSpec.gates.map((gate, i) => (
                   <div key={`${activeStageSpec.id}-g-${i}`} className={`pipe-gate-card pipe-gate-${gate.state}`}>

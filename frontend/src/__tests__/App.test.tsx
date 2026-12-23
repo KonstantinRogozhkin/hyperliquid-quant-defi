@@ -3469,4 +3469,74 @@ describe("P0.4 scoped data loading", () => {
     expect(await screen.findByTestId("portfolio-workspace")).toBeInTheDocument();
     expect(screen.queryByTestId("boot-skeleton")).not.toBeInTheDocument();
   });
+
+  it("closes PortfolioDetailModal when Cmd+K opens the command palette", async () => {
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("/api/v1/overview")) return Promise.resolve(json(makeOverview()));
+      if (url === "/api/v1/portfolios") {
+        return Promise.resolve(
+          json({
+            generated_at_utc: "2026-12-23T12:00:00Z",
+            stale_after_hours: 12,
+            summary: { portfolios: 1, running: 1, open_positions: 0, best_id: "autopilot" },
+            portfolios: [
+              {
+                id: "autopilot",
+                name: "Autopilot",
+                category: "fund",
+                group: "fund",
+                mode: "paper",
+                is_experimental: false,
+                status: "running",
+                last_update_ms: 0,
+                equity_usd: 250000,
+                net_equity_usd: 250000,
+                starting_capital_usd: 250000,
+                pnl_usd: 500,
+                return_pct: 0.2,
+                return_7d_pct: 0.2,
+                apy_pct: 10,
+                excess_vs_tier0_pct: 0.1,
+                sharpe: 1.5,
+                sortino: 2,
+                max_drawdown_pct: -0.5,
+                current_drawdown_pct: 0,
+                positive_days_pct: 60,
+                days_tracked: 10,
+                fund_weight_pct: 100,
+                positions_count: 0,
+                gross_exposure_usd: 0,
+                net_exposure_usd: 0,
+                open_pnl_usd: 0,
+                positions: [],
+                positions_truncated: false,
+                curve: null,
+              },
+            ],
+            benchmarks: [],
+            trial: null,
+            gaps: [],
+          }),
+        );
+      }
+      if (url.startsWith("/api/v1/portfolios/autopilot")) {
+        return Promise.resolve(json({ id: "autopilot", portfolio_id: "autopilot", is_primary: true, spec: null, row: null, state: null, risk_watch: null, ticks: [], rebalances: [] }));
+      }
+      if (url.includes("/api/v1/analytics")) return Promise.resolve(json({ leaderboard: [], curves: {} }));
+      return Promise.resolve(json({ service: "hl-frontend", sha: BASE_SHA, built_at: "" }));
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByTestId("home-top-portfolios");
+    const link = await within(card).findByRole("link", { name: "Autopilot" });
+    await user.click(link);
+    expect(await screen.findByTestId("portfolio-detail-modal")).toBeInTheDocument();
+
+    await user.keyboard("{Control>}k{/Control}");
+    expect(await screen.findByTestId("command-palette")).toBeInTheDocument();
+    expect(screen.queryByTestId("portfolio-detail-modal")).not.toBeInTheDocument();
+  });
 });

@@ -274,6 +274,8 @@ it("draws the trend from 0% at launch to the return shown in the row", () => {
   expect(launchTrend({ curve: curve([0, 2.9, 8.5]), return_pct: 8.3 })).toEqual([0, 2.9, 8.3]);
   // This curve starts at the first day's close, after launch.
   expect(launchTrend({ curve: curve([0.09, 0.13, 0.1]), return_pct: 0.07 })).toEqual([0, 0.09, 0.13, 0.07]);
+  // Day-1 single-point curve uses return_pct so the trend endpoint matches the displayed figure.
+  expect(launchTrend({ curve: curve([0.1]), return_pct: 0.45 })).toEqual([0, 0.45]);
   expect(launchTrend({ curve: null, return_pct: 1 })).toEqual([]);
 });
 

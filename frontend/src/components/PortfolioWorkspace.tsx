@@ -1,7 +1,7 @@
 import { FundSummary } from "./FundSummary";
 import { FundPace } from "./FundPace";
 import { useEffect, useMemo, useState } from "react";
-import { fmtInt, fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide, sleeveDisplayName } from "../strategyGuides";
 import type { AnalyticsPayload, OverviewPayload, PaybackOpenPositionRow } from "../types";
@@ -359,21 +359,19 @@ export function PortfolioWorkspace({
                 <span className="mono">
                   {primaryPayback.status_code === "in_profit" ? (
                     <span className="pos">
-                      {t("Surplus", "Сверх старта")} +{fmtUsd(primaryPayback.profit_above_start_usd)}
+                      {t("Surplus", "Сверх старта")} {fmtSignedUsd(primaryPayback.profit_above_start_usd)}
                     </span>
                   ) : primaryPayback.status_code === "in_cash_waiting" &&
                     (num(primaryPayback.breakeven_required_usd) ?? 0) <= 0.01 ? (
-                    <span className="muted">{t("At Par ($0.00)", "Без просадки ($0.00)")}</span>
+                    <span className="muted">{t("At Par ($0)", "Без просадки ($0)")}</span>
                   ) : (
                     <span className="warn">
-                      {t("To breakeven", "До нуля")} +{fmtUsd(primaryPayback.breakeven_required_usd)}
+                      {t("To breakeven", "До нуля")} {fmtSignedUsd(primaryPayback.breakeven_required_usd)}
                     </span>
                   )}
                 </span>
                 <span className={`mono ${signCls(primaryPayback.net_carry_per_day_usd)}`}>
-                  {t("Estimated net carry", "Прогноз чистого кэрри")}:{" "}
-                  {(num(primaryPayback.net_carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
-                  {fmtUsd(primaryPayback.net_carry_per_day_usd)}/{t("d", "д")} (
+                  {t("Estimated net carry", "Прогноз чистого кэрри")}: {fmtSignedUsd(primaryPayback.net_carry_per_day_usd)}/{t("d", "д")} (
                   {fmtPct(primaryPayback.current_net_apr_pct, 1)} APR)
                 </span>
                 <span className="mono">
@@ -400,7 +398,7 @@ export function PortfolioWorkspace({
               <div className="kpi-value">{fmtUsd(demoEquity)}</div>
               <div className={`kpi-sub ${signCls(demoDelta)}`}>
                 {demoStart !== null && demoDelta !== null
-                  ? `${t("Start", "Старт")} ${fmtUsd(demoStart, 0)} (${demoDelta >= 0 ? "+" : ""}${fmtUsd(demoDelta)})`
+                  ? `${t("Start", "Старт")} ${fmtUsd(demoStart, 0)} (${fmtSignedUsd(demoDelta)})`
                   : t("Awaiting live snapshot", "Ожидание данных сервера")}
               </div>
             </div>
@@ -753,10 +751,7 @@ export function PortfolioWorkspace({
                                 )}
                               </td>
                               <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
-                              <td className={`num ${signCls(d.carry_per_day_usd)}`}>
-                                {(num(d.carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}
-                                {fmtUsd(d.carry_per_day_usd)}
-                              </td>
+                              <td className={`num ${signCls(d.carry_per_day_usd)}`}>{fmtSignedUsd(d.carry_per_day_usd)}</td>
                               <td className={`num ${signCls(d.live_apr_pct, 1)}`}>
                                 {fmtPct(d.live_apr_pct, 1)}
                                 {aprSpike && (
@@ -806,10 +801,7 @@ export function PortfolioWorkspace({
                               <strong>{fmtUsd(filteredTotals.notional, 0)}</strong>
                             </td>
                             <td className={`num ${signCls(filteredTotals.carryDay)}`}>
-                              <strong>
-                                {filteredTotals.carryDay >= 0 ? "+" : ""}
-                                {fmtUsd(filteredTotals.carryDay)}
-                              </strong>
+                              <strong>{fmtSignedUsd(filteredTotals.carryDay)}</strong>
                             </td>
                             <td className="num muted">—</td>
                             <td className={`num ${signCls(filteredTotals.netPnl)}`}>

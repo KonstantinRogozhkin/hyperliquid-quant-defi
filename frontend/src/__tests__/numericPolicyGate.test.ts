@@ -3,7 +3,8 @@
  * Gate for the Zero-Noise numeric display policy (AGENTS.md "Numeric Display Policy").
  *
  * Every number a component renders goes through the shared formatters in `src/helpers.ts`. This test scans
- * `src/components/**\/*.tsx` and `src/App.tsx` for raw `.toFixed(` / `.toLocaleString(` calls. A call passes when:
+ * `src/components/**\/*.tsx`, `src/App.tsx`, and `src/*.ts` helper/model files (excluding `src/helpers.ts`
+ * and `*.d.ts`) for raw `.toFixed(` / `.toLocaleString(` calls. A call passes when:
  *
  * 1. its line, or the line before it, carries a `// numeric-policy: <reason>` comment — reserved for values
  *    that are not display numbers (SVG coordinates and path math: `// numeric-policy: svg`, CSS values); or
@@ -33,6 +34,11 @@ const SOURCES: Record<string, string> = Object.fromEntries(
       eager: true,
     }),
     ...import.meta.glob<string>("../App.tsx", { query: "?raw", import: "default", eager: true }),
+    ...import.meta.glob<string>(["../*.ts", "!../helpers.ts", "!../*.d.ts"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    }),
   }).map(([path, src]) => [relKey(path), src]),
 );
 
@@ -70,9 +76,11 @@ async function loadBaseline(): Promise<Baseline> {
 const baseline = await loadBaseline();
 
 describe("numeric display policy gate", () => {
-  it("scans the component sources", () => {
+  it("scans the component and helper sources", () => {
     expect(Object.keys(SOURCES).length).toBeGreaterThan(10);
     expect(SOURCES).toHaveProperty("App.tsx");
+    expect(SOURCES).toHaveProperty("strategyCatalog.ts");
+    expect(SOURCES).not.toHaveProperty("helpers.ts");
   });
 
   it("no file has more raw .toFixed/.toLocaleString calls than its baseline", () => {

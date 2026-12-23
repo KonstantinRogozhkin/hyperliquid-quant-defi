@@ -51,7 +51,7 @@ export function launchTrend(row: Pick<PortfolioCompareRow, "curve" | "return_pct
   const values = (row.curve?.return_pct ?? []).map(num).filter((v): v is number => v !== null);
   if (values.length === 0) return [];
   const last = num(row.return_pct);
-  if (last !== null && values.length > 1) values[values.length - 1] = last;
+  if (last !== null && values.length >= 1) values[values.length - 1] = last;
   return values[0] === 0 ? values : [0, ...values];
 }
 

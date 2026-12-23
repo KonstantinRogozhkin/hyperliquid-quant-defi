@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
 import { startVisiblePolling } from "../visibilityPolling";
-import { fmtBps, fmtGrouped, fmtInt, fmtPct, fx, signCls } from "../helpers";
+import { fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
   LiveArbDepthPayload,
@@ -17,8 +17,6 @@ import {
   SPREAD_POLL_MS,
   SpreadChart,
   buildModel,
-  fmtPx,
-  fmtSignedBps,
   fmtTs,
   parseLegs,
   type RangeKey,
@@ -106,8 +104,8 @@ function describeRiskFlag(
       return {
         label: t("Low Open Interest", "Низкий Open Interest"),
         tip: t(
-          `At least one leg has OI below $0.5M (${legA} $${fx(row.hl_oi_m, 2)}M / ${legB} $${fx(row.venue_oi_m, 2)}M) — harder to scale size safely.`,
-          `Хотя бы на одной ноге OI ниже $0.5M (${legA} $${fx(row.hl_oi_m, 2)}M / ${legB} $${fx(row.venue_oi_m, 2)}M) — сложнее безопасно зайти крупным объёмом.`,
+          `At least one leg has OI below $0.5M (${legA} ${row.hl_oi_m != null && !row.hl_oi_missing ? fmtUsd(row.hl_oi_m * 1e6) : "—"} / ${legB} ${row.venue_oi_m != null && !row.venue_oi_missing ? fmtUsd(row.venue_oi_m * 1e6) : "—"}) — harder to scale size safely.`,
+          `Хотя бы на одной ноге OI ниже $0.5M (${legA} ${row.hl_oi_m != null && !row.hl_oi_missing ? fmtUsd(row.hl_oi_m * 1e6) : "—"} / ${legB} ${row.venue_oi_m != null && !row.venue_oi_missing ? fmtUsd(row.venue_oi_m * 1e6) : "—"}) — сложнее безопасно зайти крупным объёмом.`,
         ),
         tone: "warn",
       };
@@ -553,8 +551,7 @@ export function LiveArbSpreadModal({
                 <span className="badge">{row.direction}</span>
               )}
               <span className="dm-leg-px muted mono">
-                {hlLegLabel}: ${fmtPx(row.hl_mark_px)} ({fmtPct(row.hl_apr_pct, 1)}) · {counterLabel}: $
-                {fmtPx(row.venue_mark_px)} ({fmtPct(row.venue_apr_pct, 1)})
+                {hlLegLabel}: {fmtPriceUsd((row as LiveArbSpreadRow & { leg_a_mark_px?: number | null }).leg_a_mark_px ?? row.hl_mark_px)} ({fmtPct((row as LiveArbSpreadRow & { leg_a_apr_pct?: number | null }).leg_a_apr_pct ?? row.hl_apr_pct, 1)}) · {counterLabel}: {fmtPriceUsd(row.venue_mark_px)} ({fmtPct(row.venue_apr_pct, 1)})
               </span>
             </div>
           </div>
@@ -601,7 +598,7 @@ export function LiveArbSpreadModal({
             <div className="dm-kpi-label">{t("Gross Spread APR", "Валовый спред APR")}</div>
             <div className="dm-kpi-value pos">{fmtPct(row.spread_apr_pct, 1)}</div>
             <div className="dm-kpi-sub">
-              {hlLegLabel} {fmtPct(row.hl_apr_pct, 1)} · {counterLabel} {fmtPct(row.venue_apr_pct, 1)}
+              {hlLegLabel} {fmtPct((row as LiveArbSpreadRow & { leg_a_apr_pct?: number | null }).leg_a_apr_pct ?? row.hl_apr_pct, 1)} · {counterLabel} {fmtPct(row.venue_apr_pct, 1)}
             </div>
           </div>
 
@@ -626,7 +623,7 @@ export function LiveArbSpreadModal({
             </div>
             <div className="dm-kpi-sub">
               {stats?.basis_mean_bps != null
-                ? `${t("7d avg", "ср. 7д")} ${fmtSignedBps(stats.basis_mean_bps)} · σ ±${fx(stats.basis_std_bps ?? 0, 1)}`
+                ? `${t("7d avg", "ср. 7д")} ${fmtBps(stats.basis_mean_bps, 1, true)} · σ ±${fx(stats.basis_std_bps ?? 0, 1)}`
                 : row.est_bbo_slip_bps != null
                   ? `BBO ~${fmtBps(row.est_bbo_slip_bps, 1)}`
                   : `RT ${fmtBps(row.rt_cost_bps, 1)}`}
@@ -648,10 +645,10 @@ export function LiveArbSpreadModal({
           <div className="dm-kpi">
             <div className="dm-kpi-label">{t("24h Vol & OI", "Объём 24ч и OI")}</div>
             <div className="dm-kpi-value">
-              ${fmtGrouped(row.hl_vol_m, 1)}M / ${fmtGrouped(row.venue_vol_m, 1)}M
+              {row.hl_vol_m != null ? fmtUsd(row.hl_vol_m * 1e6) : "—"} / {row.venue_vol_m != null ? fmtUsd(row.venue_vol_m * 1e6) : "—"}
             </div>
             <div className="dm-kpi-sub">
-              OI ${fmtGrouped(row.hl_oi_m, 1)}M / ${fmtGrouped(row.venue_oi_m, 1)}M
+              OI {row.hl_oi_m != null && !row.hl_oi_missing ? fmtUsd(row.hl_oi_m * 1e6) : "—"} / {row.venue_oi_m != null && !row.venue_oi_missing ? fmtUsd(row.venue_oi_m * 1e6) : "—"}
             </div>
           </div>
 
@@ -666,7 +663,7 @@ export function LiveArbSpreadModal({
               {countdown
                 ? `${t("Next", "След.")}: ${countdown}`
                 : row.hl_oracle_dev_bps != null
-                  ? `${t("Oracle Δ", "Оракул Δ")} ${fmtSignedBps(row.hl_oracle_dev_bps)} bps`
+                  ? `${t("Oracle Δ", "Оракул Δ")} ${fmtBps(row.hl_oracle_dev_bps, 1, true)}`
                   : "—"}
             </div>
           </div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "../apiClient";
-import { fmtCostUsd, fmtDuration, fmtInt, fmtPct, fmtSignedUsd, fx, signCls } from "../helpers";
+import { FETCH_TIMEOUT_MS, fmtCostUsd, fmtDuration, fmtInt, fmtPct, fmtSignedUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AiArenaParticipant, PortfolioComparePayload } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
@@ -77,16 +77,20 @@ export function AiArenaWorkspace({
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const timer = window.setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
     try {
       const body = await apiJson<PortfolioComparePayload>("/api/v1/portfolios", { signal: ctrl.signal });
-      setPayload(body);
-      setError(null);
+      if (abortRef.current === ctrl) {
+        setPayload(body);
+        setError(null);
+      }
     } catch (err) {
-      if ((err as { name?: string })?.name !== "AbortError") {
+      if (abortRef.current === ctrl && (err as { name?: string })?.name !== "AbortError") {
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      setLoading(false);
+      window.clearTimeout(timer);
+      if (abortRef.current === ctrl) setLoading(false);
     }
   }, []);
 
@@ -151,13 +155,20 @@ export function AiArenaWorkspace({
     filtered.forEach((p) => {
       const curve = byId.get(p.row_id)?.curve;
       if (!curve || curve.dates.length < 2 || curve.return_pct.length < 2) return;
-      curve.dates.forEach((d) => dateSet.add(d));
+      const pts: Array<{ d: string; v: number }> = [];
+      const len = Math.min(curve.dates.length, curve.return_pct.length);
+      for (let i = 0; i < len; i += 1) {
+        const v = Number(curve.return_pct[i]);
+        if (Number.isFinite(v)) pts.push({ d: curve.dates[i], v });
+      }
+      if (pts.length < 2) return;
+      pts.forEach((pt) => dateSet.add(pt.d));
       series.push({
         id: p.id,
         name: `${p.arm} · ${resolveModelLabel(p)}`,
         color: colorById.get(p.id) ?? PALETTE[0],
-        values: curve.return_pct.map((v) => Number(v)),
-        dates: curve.dates,
+        values: pts.map((pt) => pt.v),
+        dates: pts.map((pt) => pt.d),
       });
     });
     return { series, dates: [...dateSet].sort() };

@@ -19,6 +19,11 @@ describe("live history", () => {
     expect(pts.map((p) => [p.date, p.pct])).toEqual([["2026-12-18", 0], ["2026-12-19", 0.09], ["2026-12-20", 0.2]]);
     // A curve that already carries its launch point keeps it.
     expect(liveHistory({ dates: ["2026-12-04", "2026-12-05"], return_pct: [0, 2.9] })).toHaveLength(2);
+    // Day-1 single-point curve still uses liveReturnPct so it matches the headline figure.
+    expect(liveHistory({ dates: ["2026-12-20"], return_pct: [0.1] }, 0.45).map((p) => [p.date, p.pct])).toEqual([
+      ["2026-12-19", 0],
+      ["2026-12-20", 0.45],
+    ]);
     expect(liveHistory(null)).toEqual([]);
   });
 
@@ -42,6 +47,25 @@ describe("before launch", () => {
     expect(pts.map((p) => p.date)).toEqual(["2026-12-01", "2026-12-02"]);
     expect(pts[1].pct).toBe(0);
     expect(pts[0].pct).toBeCloseTo(-20, 6);
+    // Guards against invalid dates, null/NaN return_pct, and end <= 0.
+    expect(
+      endAtLaunch(
+        { dates: ["bad-date", "2026-12-01", "2026-12-02"], return_pct: [1, Number.NaN, 10] },
+        { ts: 0, date: "2026-12-03", pct: 0 },
+      ),
+    ).toEqual([]);
+    expect(
+      endAtLaunch(
+        { dates: ["2026-12-01", "2026-12-02"], return_pct: [0, -100] },
+        { ts: 0, date: "2026-12-03", pct: 0 },
+      ),
+    ).toEqual([]);
+    expect(
+      endAtLaunch(
+        { dates: ["2026-12-01", "2026-12-02"], return_pct: [0, -120] },
+        { ts: 0, date: "2026-12-03", pct: 0 },
+      ),
+    ).toEqual([]);
   });
 
   it("weights the strategies' own results and reserves, and stops before launch", () => {
@@ -69,6 +93,12 @@ describe("correlations and holdings", () => {
     expect(grid?.cells).toEqual([[1, -0.4], [-0.4, 1]]);
     expect(grid?.minDays).toBe(2);
     expect(correlationGrid(["alpha_paper"], analytics)).toBeNull();
+    expect(
+      correlationGrid(["alpha_paper", "cross_dex_paper"], {
+        ...analytics,
+        correlation: { ids: ["cross_dex", "alpha_paper"], matrix: null as unknown as number[][], overlap_days: 9 },
+      }),
+    ).toBeNull();
   });
 
   it("uses sleeve weights when present and position shares otherwise", () => {

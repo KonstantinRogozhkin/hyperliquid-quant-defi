@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  fmtBps as fmtBpsShared,
+  fmtBps,
   fmtGrouped,
   fmtInt,
   fx,
@@ -28,10 +28,6 @@ function shortAddr(addr: string | null | undefined): string {
   if (!addr) return "—";
   const s = addr.trim();
   return s.length >= 12 ? `${s.slice(0, 6)}...${s.slice(-4)}` : s;
-}
-
-function fmtBps(v: number | null | undefined, digits = 1): string {
-  return fmtBpsShared(v, digits, true);
 }
 
 function liqBufferPct(markPx: number | null, liqPx: number | null): number | null {
@@ -1520,15 +1516,17 @@ export function LiveAccountTab({
                             row.direction
                           )}
                         </td>
-                        {proMode && <td className="num">{fmtPx(row.hl_mark_px)}</td>}
+                        {proMode && <td className="num">{fmtPx((row as LiveArbSpreadRow & { leg_a_mark_px?: number | null }).leg_a_mark_px ?? row.hl_mark_px)}</td>}
                         {proMode && <td className="num">{fmtPx(row.venue_mark_px)}</td>}
                         {proMode && (
                           <td className={`num ${signCls(row.favorable_basis_bps, 1)}`}>
-                            {fmtBps(row.favorable_basis_bps)}
+                            {fmtBps(row.favorable_basis_bps, 1, true)}
                           </td>
                         )}
                         {proMode && (
-                          <td className={`num ${signCls(row.hl_apr_pct, 1)}`}>{fmtPct(row.hl_apr_pct, 1)}</td>
+                          <td className={`num ${signCls((row as LiveArbSpreadRow & { leg_a_apr_pct?: number | null }).leg_a_apr_pct ?? row.hl_apr_pct, 1)}`}>
+                            {fmtPct((row as LiveArbSpreadRow & { leg_a_apr_pct?: number | null }).leg_a_apr_pct ?? row.hl_apr_pct, 1)}
+                          </td>
                         )}
                         {proMode && (
                           <td className={`num ${signCls(row.venue_apr_pct, 1)}`}>{fmtPct(row.venue_apr_pct, 1)}</td>
@@ -1546,7 +1544,7 @@ export function LiveAccountTab({
                         </td>
                         {proMode && (
                           <td className="num muted">
-                            ${fmtGrouped(row.hl_oi_m, 1)}M / ${fmtGrouped(row.venue_oi_m, 1)}M
+                            {row.hl_oi_m != null && !row.hl_oi_missing ? fmtUsd(row.hl_oi_m * 1e6) : "—"} / {row.venue_oi_m != null && !row.venue_oi_missing ? fmtUsd(row.venue_oi_m * 1e6) : "—"}
                           </td>
                         )}
                         {proMode && (
