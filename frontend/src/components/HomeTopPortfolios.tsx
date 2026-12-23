@@ -10,17 +10,22 @@ import { MiniSpark } from "./HomeVisuals";
 export const HOME_TOP_PORTFOLIOS = 20;
 export const HOME_TOP_REFRESH_MS = 60_000;
 
+/** Portfolios split capital between several strategies; a strategy book runs one strategy on its own account. */
+export type TopKind = "portfolios" | "strategies";
+
 /**
- * Running portfolios ranked by net return since launch, live prices over the last tick as on the compare page.
+ * Running rows of one kind ranked by net return since launch, live prices over the last tick as on the compare page.
  * Sandbox and Testnet rows stay out: research sleeves never enter headline results.
  */
 export function topPortfolios(
   rows: PortfolioCompareRow[],
   live: PortfolioLivePayload | null,
+  kind: TopKind,
   limit = HOME_TOP_PORTFOLIOS,
 ): PortfolioCompareRow[] {
   return rows
     .filter((r) => r.status === "running" && r.group !== "sandbox" && r.group !== "live")
+    .filter((r) => isFundPortfolioId(r.id) === (kind === "portfolios"))
     .map((r) => {
       const o = live?.portfolios?.[r.id];
       return o ? { ...r, return_pct: o.return_pct ?? r.return_pct } : r;
@@ -97,14 +102,22 @@ export function HomeTopPortfolios({
 }) {
   const { t } = useLang();
   const { snapshot, failed } = useTopPortfolios();
-  const rows = snapshot ? topPortfolios(snapshot.base.portfolios, snapshot.live) : [];
-
-  const kind = (r: PortfolioCompareRow) =>
-    r.id === "autopilot"
-      ? t("Demo fund", "Демо-фонд")
-      : r.group === "fund"
-        ? t("Fund variant", "Вариант фонда")
-        : t("Strategy", "Стратегия");
+  const [kind, setKind] = useState<TopKind>("portfolios");
+  const rows = snapshot ? topPortfolios(snapshot.base.portfolios, snapshot.live, kind) : [];
+  // Portfolios younger than a week have no 7-day figure: no column of dashes.
+  const showWeek = rows.some((r) => num(r.return_7d_pct) !== null);
+  const tabs: Array<{ id: TopKind; label: string; title: string }> = [
+    {
+      id: "portfolios",
+      label: t("Portfolios", "Портфели"),
+      title: t("Capital split between several strategies", "Капитал распределён между несколькими стратегиями"),
+    },
+    {
+      id: "strategies",
+      label: t("Strategies", "Стратегии"),
+      title: t("One strategy on its own demo account", "Одна стратегия на своём демо-счёте"),
+    },
+  ];
 
   const open = (id: string) => (onOpenPortfolio ? onOpenPortfolio(id) : onNavigate("portfolios"));
 
@@ -114,7 +127,7 @@ export function HomeTopPortfolios({
       <a
         className="home-top-name"
         href={routeToPath({ workspace: "portfolios", sub: `${PORTFOLIO_SUB_PREFIX}${r.id}` })}
-        title={`${kind(r)}: ${r.name}`}
+        title={r.name}
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey) e.stopPropagation();
           else e.preventDefault();
@@ -123,7 +136,7 @@ export function HomeTopPortfolios({
         {r.name}
       </a>
     ) : (
-      <button type="button" className="home-top-name" title={`${kind(r)}: ${r.name}`}>
+      <button type="button" className="home-top-name" title={r.name}>
         {r.name}
       </button>
     );
@@ -132,20 +145,36 @@ export function HomeTopPortfolios({
     <section className="card home-pillar-card" data-testid="home-top-portfolios">
       <div className="home-pillar-head">
         <h2 className="home-pillar-title">
-          {t(`Top ${HOME_TOP_PORTFOLIOS} portfolios by return`, `Топ-${HOME_TOP_PORTFOLIOS} портфелей по доходности`)}
+          {kind === "portfolios"
+            ? t(`Top ${HOME_TOP_PORTFOLIOS} portfolios by return`, `Топ-${HOME_TOP_PORTFOLIOS} портфелей по доходности`)
+            : t("Strategies by return", "Стратегии по доходности")}
         </h2>
-        <span className="home-pill">{t("Paper · net of fees", "Демо · после комиссий")}</span>
+        <div className="segmented" role="group" aria-label={t("What to rank", "Что показать в рейтинге")}>
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`btn btn-sm ${kind === tab.id ? "tab-active" : ""}`}
+              aria-pressed={kind === tab.id}
+              title={tab.title}
+              onClick={() => setKind(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
+      <div className="section-sub">{tabs.find((tab) => tab.id === kind)?.title}</div>
 
       {rows.length > 0 ? (
         <table className="home-top-table">
           <thead>
             <tr>
               <th className="num">#</th>
-              <th>{t("Portfolio", "Портфель")}</th>
+              <th>{kind === "portfolios" ? t("Portfolio", "Портфель") : t("Strategy", "Стратегия")}</th>
               <th className="num">{t("Days", "Дней")}</th>
               <th>{t("Trend", "Динамика")}</th>
-              <th className="num home-top-week">{t("7 days", "7 дней")}</th>
+              {showWeek && <th className="num home-top-week">{t("7 days", "7 дней")}</th>}
               <th className="num">{t("Since launch", "С запуска")}</th>
             </tr>
           </thead>
@@ -164,7 +193,7 @@ export function HomeTopPortfolios({
                       <MiniSpark values={trend} label={t(`${r.name}: return since launch`, `${r.name}: доходность с запуска`)} />
                     )}
                   </td>
-                  <td className={`num home-top-week ${signCls(r.return_7d_pct)}`}>{fmtPct(r.return_7d_pct)}</td>
+                  {showWeek && <td className={`num home-top-week ${signCls(r.return_7d_pct)}`}>{fmtPct(r.return_7d_pct)}</td>}
                   <td className={`num ${signCls(r.return_pct)}`}>
                     <b>{fmtPct(r.return_pct)}</b>
                   </td>
@@ -176,7 +205,7 @@ export function HomeTopPortfolios({
       ) : (
         <p className="muted">
           {snapshot
-            ? t("No running portfolios with results yet.", "Пока нет работающих портфелей с результатом.")
+            ? t("Nothing running with results yet.", "Пока нет работающих с результатом.")
             : failed
               ? t("Portfolio data is unavailable.", "Данные портфелей недоступны.")
               : t("Loading…", "Загрузка…")}
@@ -187,10 +216,14 @@ export function HomeTopPortfolios({
         <span className={`section-sub${failed && snapshot ? " warn" : ""}`}>
           {failed && snapshot
             ? t(`Refresh failed, data as of ${snapshot.base.generated_at_utc}`, `Не удалось обновить, данные на ${snapshot.base.generated_at_utc}`)
-            : t("Not annualized; Sandbox and Testnet excluded", "Не в годовых; без песочницы и Testnet")}
+            : t("Demo, net of fees, not annualized. No Sandbox or Testnet", "Демо, после комиссий, не в годовых. Без песочницы и Testnet")}
         </span>
-        <button type="button" className="btn btn-sm home-cta" onClick={() => onNavigate("portfolios")}>
-          {t("All portfolios →", "Все портфели →")}
+        <button
+          type="button"
+          className="btn btn-sm home-cta"
+          onClick={() => (kind === "portfolios" ? onNavigate("portfolios") : onNavigate("strategies", "showcase"))}
+        >
+          {kind === "portfolios" ? t("All portfolios →", "Все портфели →") : t("All strategies →", "Все стратегии →")}
         </button>
       </div>
     </section>
