@@ -821,7 +821,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "ALL",
       "family": "lst_carry",
-      "label_en": "Dynamic hedged LST carry basket (WBETH/HL-ETH + BNSOL/BN-SOL) active wh…",
+      "label_en": "Dynamic hedged LST carry basket (WBETH/ETH + BNSOL/SOL)",
       "label_ru": "LST-кэрри (WBETH/ETH + BNSOL/SOL)",
       "venues": [
         "defillama",
@@ -858,7 +858,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "credit_rates_reit_gated",
-      "label_en": "Floating-rate IG FLOT 126d trend in P4 risk-on rotation (5d hyst, bi-we…",
+      "label_en": "Floating-rate IG FLOT 126d trend (P4, 5d hyst, bi-weekly)",
       "label_ru": "Флоатеры IG (FLOT) · тренд 126д (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -929,7 +929,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "ALL",
       "family": "rates_carry",
-      "label_en": "Ultra-low-duration floating-rate carry sleeve (BIL, SHY, BKLN) inverse-…",
+      "label_en": "Ultra-low-duration floating-rate carry sleeve (BIL, SHY, BKLN)",
       "label_ru": "Короткие ставки и флоатеры (BIL/SHY/BKLN)",
       "venues": [
         "yahoo"
@@ -1050,7 +1050,7 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "vol_compression",
-      "label_en": "Long range-compressed coils (7d/28d) in HL #111..#155 during P2 high-vo…",
+      "label_en": "Long range-compressed coils (7d/28d) in HL #111–155 (P2)",
       "label_ru": "Крипто HL #111–155: сжатие диапазона 7/28д (Фаза P2 (волатильный боковик))",
       "venues": [
         "hyperliquid"
@@ -1212,7 +1212,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "venue_breadth",
-      "label_en": "Directional 6-major basket timing: long BTC/ETH/SOL/BNB/LINK/AVAX on ve…",
+      "label_en": "Directional 6-major basket on venue breadth (P4)",
       "label_ru": "Ширина спот-рынка: 6 мейджоров (Фаза P4 (альт-ротация))",
       "venues": [
         "hyperliquid",
@@ -1255,7 +1255,7 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "volatility_geometry",
-      "label_en": "BN 1D (5yr) P4_SPEC_ROTATION specialist: GK compression * 7d momentum b…",
+      "label_en": "BN 1D GK compression × 7d momentum breakout (P4)",
       "label_ru": "Крипто: сжатие GK × пробой 7д (Фаза P4 (альт-ротация))",
       "venues": [
         "hyperliquid"
@@ -1325,7 +1325,7 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "P1_CALM_TREND",
       "family": "micro_liquidity_flight",
-      "label_en": "Mid-cap liquidity flight: long liquid / short illiquid coins in HL #36.…",
+      "label_en": "Mid-cap liquidity flight: HL #36–65 20d liquidity (P1)",
       "label_ru": "Крипто HL #36–65: бегство в ликвидность (Фаза P1 (спокойный тренд))",
       "venues": [
         "hyperliquid"
@@ -1471,7 +1471,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "uw_composite",
-      "label_en": "Orthogonal composite: dealer vanna+charm hedge flow + 60d borrow-fee sq…",
+      "label_en": "Dealer vanna/charm hedge flow + 60d borrow-fee filter",
       "label_ru": "UW: vanna/charm + фильтр borrow 60д",
       "venues": [
         "unusual_whales",
@@ -1539,7 +1539,7 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "ALL",
       "family": "crypto_native_flow",
-      "label_en": "Broad participation breakout: price advance exceeding ATS expansion (av…",
+      "label_en": "Broad breakout: price advance exceeding 14d ATS expansion (HL-65)",
       "label_ru": "Крипто HL-65: широкий пробой vs ATS 14д",
       "venues": [
         "hyperliquid"
@@ -1606,7 +1606,7 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "ALL",
       "family": "higher_moments",
-      "label_en": "HL Expanded 1D (65 coins) low tail-kurtosis quality factor, beta-neutra…",
+      "label_en": "HL-65 1D low tail-kurtosis quality factor (beta-neutral)",
       "label_ru": "Крипто HL-65: качество (низкий kurtosis)",
       "venues": [
         "hyperliquid"
@@ -1639,7 +1639,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "ALL",
       "family": "energy_rv_pair",
-      "label_en": "Clean vs Fossil Energy (TAN/XLE) 126d trend RV gated by VIX/VIX3M < 0.9…",
+      "label_en": "Clean vs Fossil Energy (TAN/XLE) 126d RV (VIX/VIX3M < 0.98)",
       "label_ru": "Зелёная vs нефт. энергетика (TAN/XLE) · 126д",
       "venues": [
         "yahoo"
@@ -1683,7 +1683,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "earnings_flow",
-      "label_en": "Causal quarterly pre-earnings window [70..95d since last report]: 7d/30…",
+      "label_en": "Pre-earnings [70–95d] 7d/30d call-put volume surge",
       "label_ru": "UW: всплеск колл/пут перед отчётом (70–95д)",
       "venues": [
         "unusual_whales",
@@ -1719,7 +1719,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "w5_duopoly_sector_mr",
-      "label_en": "Zero-selection Wave-5 8-pair duopoly composite (120d, enter 1.5, exit 0…",
+      "label_en": "US banks & exchanges 8-pair duopoly composite (120d MR)",
       "label_ru": "Корзина 8 банков/бирж США · MR 120д (Все фазы)",
       "venues": [
         "yahoo"
@@ -1943,7 +1943,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "spec_macro",
-      "label_en": "P4-only inverse-vol USD/Short-Rates/Ags stabilizer sleeve (DBA/UUP/SHY/…",
+      "label_en": "Inverse-vol USD, short-rates & ags stabilizer (DBA/UUP/SHY, P4)",
       "label_ru": "Агро + USD + короткие ставки (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -1984,7 +1984,7 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "P1_CALM_TREND",
       "family": "phase_specialist",
-      "label_en": "BN 4h P1_CALM_TREND specialist: continuous-return (low jump ratio) * 30…",
+      "label_en": "BN 4h continuous-return trend (low jump ratio, P1)",
       "label_ru": "Крипто 4ч: непрерывный тренд без скачков (Фаза P1 (спокойный тренд))",
       "venues": [
         "hyperliquid"
@@ -2135,7 +2135,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P3_MACRO_CRISIS",
       "family": "uw_options",
-      "label_en": "Fade euphoric 5d bull/bear options premium imbalance across 50 UW names…",
+      "label_en": "Fade 5d bull/bear options premium imbalance across UW names (P3)",
       "label_ru": "UW: контр-тренд эйфории опционов (Фаза P3 (макро-кризис))",
       "venues": [
         "unusual_whales",
@@ -2212,7 +2212,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "w5_duopoly_hyst_mr",
-      "label_en": "Wave-5 vol-hedged SPGI/MCO (ratings_agencies) ALL hysteresis MR (120d,…",
+      "label_en": "Vol-hedged SPGI/MCO ratings pair · 120d hysteresis MR (ALL)",
       "label_ru": "Пара SPGI/MCO · возврат к среднему (Все фазы)",
       "venues": [
         "yahoo"
@@ -2331,7 +2331,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "classical_cs",
-      "label_en": "Ang-Chen-Xing downside-minus-upside SPY beta risk premium (180d), beta-…",
+      "label_en": "Downside-minus-upside SPY beta risk premium (180d, ALL)",
       "label_ru": "Премия нижней беты SPY (Все фазы)",
       "venues": [
         "yahoo"
@@ -2365,7 +2365,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "vol_hedged_duopoly_mom",
-      "label_en": "Vol-hedged Tech_Cloud pair AAPL/MSFT using 90d MOM spread signal (entry…",
+      "label_en": "Vol-hedged AAPL/MSFT tech pair · 90d MOM spread (P4)",
       "label_ru": "Пара AAPL/MSFT · тренд (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -2408,7 +2408,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "ALL",
       "family": "miners_vs_metals_rv",
-      "label_en": "Vol-hedged 5-sector commodity-equity vs physical composite (COPX/CPER,…",
+      "label_en": "Vol-hedged 5-sector commodity equity vs physical ETFs (60d MR)",
       "label_ru": "Сырьё: акции vs физ. ETF (5 пар) · MR 60д",
       "venues": [
         "yahoo"
@@ -2464,7 +2464,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "hip3_tradable",
-      "label_en": "HIP-3 34-ticker universe: fade 10d borrow fee spikes (early short-crowd…",
+      "label_en": "HIP-3 34-ticker fade of 10d borrow-fee spikes",
       "label_ru": "UW/HIP-3: разворот скачков borrow fee 10д",
       "venues": [
         "unusual_whales",
@@ -2638,7 +2638,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "ALL",
       "family": "commod_vix_gated",
-      "label_en": "Rare earth metals REMX 126d L/S trend gated by VIX/VIX3M < 0.98 (5d hys…",
+      "label_en": "Rare earth metals REMX 126d L/S trend (VIX/VIX3M < 0.98)",
       "label_ru": "Редкоземельные (REMX) · тренд 126д (VIX/VIX3M<0.98)",
       "venues": [
         "yahoo"
@@ -2676,7 +2676,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "amihud_illiquidity",
-      "label_en": "60d log Amihud illiquidity premium (long less liquid, short most liquid…",
+      "label_en": "60d log Amihud illiquidity premium (tech, ALL)",
       "label_ru": "Премия за ликвидность Amihud (Все фазы)",
       "venues": [
         "yahoo"
@@ -2710,7 +2710,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "phase_specialist",
-      "label_en": "P2_HIGHVOL_CHOP specialist: Asia-session 10d reversal during choppy ele…",
+      "label_en": "Crypto 4h Asia-session 10d reversal (P2)",
       "label_ru": "Крипто 4ч: разворот азиатской сессии 10д (Фаза P2 (волатильный боковик))",
       "venues": [
         "hyperliquid"
@@ -2777,7 +2777,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "commod_vix_gated",
-      "label_en": "Lithium ETF LIT 63d L/S trend isolated to P2 high-vol chop (5d hyst, bi…",
+      "label_en": "Lithium ETF LIT 63d L/S trend (P2, 5d hyst)",
       "label_ru": "Литий (LIT) · тренд 63д (Фаза P2 (волатильный боковик))",
       "venues": [
         "yahoo"
@@ -2814,7 +2814,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "us_sector_timing",
-      "label_en": "Consumer Disc XLY 126d trend in P2 high-vol chop (5d hyst, bi-weekly re…",
+      "label_en": "Consumer Disc XLY 126d trend (P2, 5d hyst, bi-weekly)",
       "label_ru": "Потребсектор (XLY) · тренд 126д (Фаза P2 (волатильный боковик))",
       "venues": [
         "yahoo"
@@ -2851,7 +2851,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "phase_p2_reversal",
-      "label_en": "Cloud/SaaS/Cyber: P2_HIGHVOL_CHOP-gated beta-neutral 5d short-term reve…",
+      "label_en": "Cloud/SaaS/Cyber beta-neutral 5d reversal (P2)",
       "label_ru": "Cloud/SaaS разворот 5д (Фаза P2 (волатильный боковик))",
       "venues": [
         "yahoo"
@@ -2953,7 +2953,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "us_sector_timing",
-      "label_en": "Financials XLF 126d trend in P4 risk-on rotation (5d hyst, bi-weekly re…",
+      "label_en": "Financials XLF 126d trend (P4, 5d hyst, bi-weekly)",
       "label_ru": "Финансы (XLF) · тренд 126д (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -3025,7 +3025,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Media_Telecom pair NFLX/SPOT using 120d HMR spread signal (e…",
+      "label_en": "Vol-hedged NFLX/SPOT media pair · 120d HMR (P4)",
       "label_ru": "Пара NFLX/SPOT · возврат к среднему (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -3068,7 +3068,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "w5_duopoly_p4_mom",
-      "label_en": "Wave-5 vol-hedged DVN/FANG (energy_permian_ep) P4_SPEC_ROTATION hystere…",
+      "label_en": "Vol-hedged DVN/FANG energy pair · 90d MOM (P4)",
       "label_ru": "Пара DVN/FANG · тренд (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -3111,7 +3111,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "earnings",
-      "label_en": "Causal estimated next-earnings window (prior report+78..92d) * 20d mome…",
+      "label_en": "Estimated pre-earnings window [78–92d] × 20d momentum",
       "label_ru": "UW: окно перед отчётом × моментум 20д",
       "venues": [
         "unusual_whales",
@@ -3224,7 +3224,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "ALL",
       "family": "earnings_flow",
-      "label_en": "Post-earnings [0..15d] darkpool ask-share accumulation drift (strictly…",
+      "label_en": "Post-earnings [0–15d] darkpool ask-share PEAD drift",
       "label_ru": "UW: PEAD после отчёта + даркпул ask (0–15д)",
       "venues": [
         "unusual_whales",
@@ -3260,7 +3260,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P1+P4",
       "family": "phase_specialist",
-      "label_en": "20d options bull/bear premium imbalance gated to P1_CALM_TREND + P4_SPE…",
+      "label_en": "20d options bull/bear premium imbalance (P1+P4)",
       "label_ru": "UW: баланс премий опционов 20д (Фазы P1+P4)",
       "venues": [
         "unusual_whales",
@@ -3425,7 +3425,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P3_MACRO_CRISIS",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Transport pair UPS/CSX using 120d HMR spread signal (entry_z…",
+      "label_en": "Vol-hedged UPS/CSX transport pair · 120d HMR (P3)",
       "label_ru": "Пара UPS/CSX · возврат к среднему (Фаза P3 (макро-кризис))",
       "venues": [
         "yahoo"
@@ -3510,7 +3510,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P1+P3",
       "family": "downside_beta",
-      "label_en": "[RBD Regional Banks/Exchanges/Data] Low downside-beta (180d) defensive…",
+      "label_en": "Regional banks & exchanges low downside-beta 180d (P1+P3)",
       "label_ru": "Премия нижней беты SPY (Фазы P1+P3)",
       "venues": [
         "yahoo"
@@ -3630,7 +3630,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P3_MACRO_CRISIS",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Materials pair STLD/VALE using 120d HMR spread signal (entry…",
+      "label_en": "Vol-hedged STLD/VALE materials pair · 120d HMR (P3)",
       "label_ru": "Пара STLD/VALE · возврат к среднему (Фаза P3 (макро-кризис))",
       "venues": [
         "yahoo"
@@ -3673,7 +3673,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P3_MACRO_CRISIS",
       "family": "duopoly_p3_mom",
-      "label_en": "Vol-hedged SAP/INFY (eu_it_enterprise) P3_MACRO_CRISIS hysteresis MOM (…",
+      "label_en": "Vol-hedged SAP/INFY IT pair · 120d MOM (P3)",
       "label_ru": "Пара SAP/INFY · тренд (Фаза P3 (макро-кризис))",
       "venues": [
         "yahoo"
@@ -3716,7 +3716,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P3_MACRO_CRISIS",
       "family": "duopoly_p3_mr",
-      "label_en": "Vol-hedged PLD/PSA (reits_log_storage) P3_MACRO_CRISIS hysteresis MR (1…",
+      "label_en": "Vol-hedged PLD/PSA REIT pair · 120d MR (P3)",
       "label_ru": "Пара PLD/PSA · возврат к среднему (Фаза P3 (макро-кризис))",
       "venues": [
         "yahoo"
@@ -3759,7 +3759,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P3_MACRO_CRISIS",
       "family": "w5_duopoly_p3_mr",
-      "label_en": "Wave-5 vol-hedged URI/GWW (ind_rental_distrib) P3_MACRO_CRISIS hysteres…",
+      "label_en": "Vol-hedged URI/GWW industrial pair · 120d MR (P3)",
       "label_ru": "Пара URI/GWW · возврат к среднему (Фаза P3 (макро-кризис))",
       "venues": [
         "yahoo"
@@ -3802,7 +3802,7 @@
       "pipeline_route": "forward_paper_multi_market",
       "target_phase": "P3_MACRO_CRISIS",
       "family": "phase_specialist",
-      "label_en": "P3_MACRO_CRISIS dip-buyer: long oversold SMH/QQQ/SPY vs short XLP/XLU/X…",
+      "label_en": "Crisis rebound: long SMH/QQQ/SPY vs defensive ETFs (P3)",
       "label_ru": "Отскок кризиса: SMH+QQQ+SPY vs защитные (Фаза P3 (макро-кризис))",
       "venues": [
         "yahoo"
@@ -3846,7 +3846,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P1+P2",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Consumer_Travel pair DRI/MCD using 120d HMR spread signal (e…",
+      "label_en": "Vol-hedged DRI/MCD consumer pair · 120d HMR (P1+P2)",
       "label_ru": "Пара DRI/MCD · возврат к среднему (Фазы P1+P2)",
       "venues": [
         "yahoo"
@@ -3890,7 +3890,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "P1_CALM_TREND",
       "family": "crypto_resid_mom",
-      "label_en": "Binance 22-coin 90d vol-adjusted BTC-beta-stripped residual momentum in…",
+      "label_en": "Binance 22-coin 90d BTC-neutral residual Sharpe momentum (P1)",
       "label_ru": "Крипто: остаточный Sharpe-моментум 90д (Фаза P1 (спокойный тренд))",
       "venues": [
         "hyperliquid"
@@ -3925,7 +3925,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "P2+P4",
       "family": "country_vix_gated",
-      "label_en": "South Korea equity 63d L/S trend in P2 chop & P4 rotation (5d hyst, bi-…",
+      "label_en": "South Korea EWY 63d L/S trend (P2+P4, 5d hyst)",
       "label_ru": "Корея (EWY) · тренд 63д (Фазы P2/P4)",
       "venues": [
         "yahoo"
@@ -3963,7 +3963,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "p2_chop_mr",
-      "label_en": "Strict P2 chop specialist: fade 4d return z30 moves on BTC (|z|>0.7) du…",
+      "label_en": "BTC 4d return z30 reversal in chop (P2, |z| > 0.7)",
       "label_ru": "BTC разворот 4д в боковике (Фаза P2 (волатильный боковик))",
       "venues": [
         "hyperliquid"
@@ -4000,7 +4000,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Media_Telecom pair GOOGL/DIS using 120d HMR spread signal (e…",
+      "label_en": "Vol-hedged GOOGL/DIS media pair · 120d HMR (P2)",
       "label_ru": "Пара GOOGL/DIS · возврат к среднему (Фаза P2 (волатильный боковик))",
       "venues": [
         "yahoo"
@@ -4043,7 +4043,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Staples pair SYY/KR using 120d HMR spread signal (entry_z=1.…",
+      "label_en": "Vol-hedged SYY/KR staples pair · 120d HMR (P4)",
       "label_ru": "Пара SYY/KR · возврат к среднему (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -4086,7 +4086,7 @@
       "pipeline_route": "regime_overlay",
       "target_phase": "P1_CALM_TREND",
       "family": "macro_pair",
-      "label_en": "P1-only calm-regime precious/industrial metals & USD vs weak funding FX…",
+      "label_en": "Metals & USD vs weak funding FX / gas (P1)",
       "label_ru": "Металлы+USD против JPY/газа (Фаза P1 (спокойный тренд))",
       "venues": [
         "yahoo"
@@ -4171,7 +4171,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Insurance pair PRU/AIG using 120d HMR spread signal (entry_z…",
+      "label_en": "Vol-hedged PRU/AIG insurance pair · 120d HMR (P4)",
       "label_ru": "Пара PRU/AIG · возврат к среднему (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -4214,7 +4214,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged REITs pair PLD/O using 120d HMR spread signal (entry_z=1.5/e…",
+      "label_en": "Vol-hedged PLD/O REIT pair · 120d HMR (P4)",
       "label_ru": "Пара PLD/O · возврат к среднему (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -4324,7 +4324,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P1+P2",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Media_Telecom pair NFLX/SPOT using 120d HMR spread signal (e…",
+      "label_en": "Vol-hedged NFLX/SPOT media pair · 120d HMR (P1+P2)",
       "label_ru": "Пара NFLX/SPOT · возврат к среднему (Фазы P1+P2)",
       "venues": [
         "yahoo"
@@ -4504,7 +4504,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "w5_duopoly_p4_mr",
-      "label_en": "Wave-5 vol-hedged GD/NOC (defense_primes) P4_SPEC_ROTATION hysteresis M…",
+      "label_en": "Vol-hedged GD/NOC defense pair · 120d MR (P4)",
       "label_ru": "Пара GD/NOC · возврат к среднему (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -4547,7 +4547,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "w5_duopoly_p4_mom",
-      "label_en": "Wave-5 vol-hedged ULTA/DECK (specialty_beauty_ftwr) P4_SPEC_ROTATION hy…",
+      "label_en": "Vol-hedged ULTA/DECK retail pair · 90d MOM (P4)",
       "label_ru": "Пара ULTA/DECK · тренд (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -4590,7 +4590,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Credit_Cards pair V/COF using 120d HMR spread signal (entry_…",
+      "label_en": "Vol-hedged V/COF credit pair · 120d HMR (P4)",
       "label_ru": "Пара V/COF · возврат к среднему (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"
@@ -4633,7 +4633,7 @@
       "pipeline_route": "hip3_tradfi_sleeve",
       "target_phase": "P4_SPEC_ROTATION",
       "family": "vol_hedged_duopoly_hmr",
-      "label_en": "Vol-hedged Global_ADR pair MUFG/GS using 120d HMR spread signal (entry_…",
+      "label_en": "Vol-hedged MUFG/GS banking pair · 120d HMR (P4)",
       "label_ru": "Пара MUFG/GS · возврат к среднему (Фаза P4 (альт-ротация))",
       "venues": [
         "yahoo"

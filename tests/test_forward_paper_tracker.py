@@ -876,3 +876,18 @@ def test_pending_candidate_does_not_accrue_live_hours() -> None:
     assert doc2["rebalance_cycles"] == 1
     assert doc2["first_tick_ms"] == int(t2.timestamp() * 1000)
     assert doc2["live_hours"] == 0.0
+
+
+def test_specs_labels_are_complete_and_not_truncated() -> None:
+    """Every goal100 and SA2 strategy must have complete non-truncated EN and RU labels."""
+    from hl_quant.alpha.forward_paper.goal100_catalog import GOAL100_SPECS_PATH
+    from hl_quant.alpha.forward_paper.super_alpha_catalog import SUPER_ALPHA_SPECS_PATH
+
+    for path in (GOAL100_SPECS_PATH, SUPER_ALPHA_SPECS_PATH):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        for item in raw["strategies"]:
+            cid = item["candidate_id"]
+            for key in ("label_en", "label_ru"):
+                val = str(item.get(key) or "").strip()
+                assert val, f"{cid}: missing {key}"
+                assert not val.endswith(("…", "...")), f"{cid}: truncated {key}={val!r}"

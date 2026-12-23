@@ -11,6 +11,11 @@ export function PoolCounts({ pool }: { pool?: PromotedAlphaPoolSummary | null })
       {t("Active in registry", "Активны в реестре")} {fmtInt(registered)} / {fmtInt(pool.total_models)}
       {" · "}{t("With signal", "С сигналом")} {fmtInt(pool.active_models)}
       {" · "}{t("In ensemble", "В ансамбле")} {fmtInt(pool.capital_eligible_models)}
+      {(pool.quarantined_models ?? 0) > 0 && (
+        <>
+          {" · "}{t("Quarantined", "В карантине")} {fmtInt(pool.quarantined_models)}
+        </>
+      )}
     </>
   );
 }

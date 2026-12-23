@@ -3,6 +3,7 @@ import { fmtBeta, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { directionLabel, humanizeModelName, modelStatus, oosStageShort } from "../pipelineModelLabels";
 import { stageVerificationTip } from "../pipelineModelTable";
+import { formatQuarantineReason } from "../pipelineReasonLabels";
 import type { PromotedAlphaPoolModel } from "../types";
 import { Tip } from "./Tooltip";
 
@@ -73,7 +74,13 @@ export function PipelineModelPassport({
       {model.quarantined && model.quarantine_reason && (
         <div className="pipe-passport-alert">
           <strong>{t("Quarantine trigger:", "Причина карантина:")}</strong>{" "}
-          <span className="mono">{model.quarantine_reason}</span>
+          <span>{formatQuarantineReason(model.quarantine_reason, lang)}</span>
+          {proMode && (
+            <>
+              {" "}
+              <code className="mono">({model.quarantine_reason})</code>
+            </>
+          )}
         </div>
       )}
 

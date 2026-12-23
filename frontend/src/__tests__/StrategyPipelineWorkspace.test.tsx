@@ -1327,3 +1327,40 @@ it("distinguishes phase-wait from in-phase flat signals, normalizes phases, and 
   expect(within(g100).getAllByText("PHASE_WAIT_P1").length).toBeGreaterThan(0);
   expect(within(g100).queryAllByText("FLAT_IN_P2")).toHaveLength(0);
 });
+
+it("formats quarantine reasons in Simple/PRO modes and shows quarantined count in PoolCounts", async () => {
+  const { formatQuarantineReason } = await import("../pipelineReasonLabels");
+  expect(formatQuarantineReason("live_btc_corr_drift:-0.332", "ru")).toBe("Корреляция с BTC выше лимита (-0.332)");
+  expect(formatQuarantineReason("live_btc_corr_drift:-0.332", "en")).toBe("BTC correlation above limit (-0.332)");
+  expect(formatQuarantineReason("live_max_dd_breach(-6.4%)", "en")).toBe("Live drawdown limit breached (-6.4%)");
+  expect(formatQuarantineReason("live_dd_breach:-6.10%<=-6.00%", "ru")).toBe("Превышен лимит просадки (-6.10%<=-6.00%)");
+  expect(formatQuarantineReason("live_sharpe_decay:-0.80<-0.50", "en")).toBe("Rolling Sharpe below limit (-0.80<-0.50)");
+  expect(formatQuarantineReason("runtime_errors:3", "ru")).toBe("Повторные ошибки расчёта (3)");
+  expect(formatQuarantineReason("insolvent", "en")).toBe("Paper equity depleted");
+  expect(formatQuarantineReason("registry_quarantined", "ru")).toBe("Переведена в карантин в реестре");
+
+  window.localStorage.setItem("hl_desk_lang", "ru");
+  const user = userEvent.setup();
+  const { unmount } = render(
+    <LangProvider>
+      <StrategyPipelineWorkspace data={makeOverview()} proMode={false} />
+    </LangProvider>,
+  );
+  expect(screen.getByText(/В карантине 1/)).toBeInTheDocument();
+  await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
+  const simplePassport = screen.getByTestId("pipeline-model-passport");
+  expect(simplePassport).toHaveTextContent("Превышен лимит просадки (-6.4%)");
+  expect(simplePassport).not.toHaveTextContent("live_max_dd_breach(-6.4%)");
+  unmount();
+
+  window.localStorage.setItem("hl_desk_lang", "en");
+  render(
+    <LangProvider>
+      <StrategyPipelineWorkspace data={makeOverview()} proMode={true} />
+    </LangProvider>,
+  );
+  await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
+  const proPassport = screen.getByTestId("pipeline-model-passport");
+  expect(proPassport).toHaveTextContent("Live drawdown limit breached (-6.4%)");
+  expect(proPassport).toHaveTextContent("live_max_dd_breach(-6.4%)");
+});
