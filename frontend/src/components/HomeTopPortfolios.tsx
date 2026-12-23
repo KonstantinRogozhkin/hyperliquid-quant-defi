@@ -5,6 +5,7 @@ import { useLang } from "../i18n";
 import { isFundPortfolioId, PORTFOLIO_SUB_PREFIX, routeToPath } from "../routes";
 import type { PortfolioComparePayload, PortfolioCompareRow, PortfolioLivePayload, WorkspaceId } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
+import { HomePortfolioPreview } from "./HomePortfolioPreview";
 import { MiniSpark } from "./HomeVisuals";
 
 export const HOME_TOP_PORTFOLIOS = 20;
@@ -28,7 +29,14 @@ export function topPortfolios(
     .filter((r) => isFundPortfolioId(r.id) === (kind === "portfolios"))
     .map((r) => {
       const o = live?.portfolios?.[r.id];
-      return o ? { ...r, return_pct: o.return_pct ?? r.return_pct } : r;
+      if (!o) return r;
+      return {
+        ...r,
+        return_pct: o.return_pct ?? r.return_pct,
+        pnl_usd: o.pnl_usd ?? r.pnl_usd,
+        equity_usd: o.equity_usd ?? r.equity_usd,
+        net_equity_usd: o.net_equity_usd ?? r.net_equity_usd,
+      };
     })
     .filter((r) => num(r.return_pct) !== null)
     .sort((a, b) => (b.return_pct ?? 0) - (a.return_pct ?? 0))
@@ -92,6 +100,7 @@ function useTopPortfolios(): { snapshot: Snapshot | null; failed: boolean } {
   return { snapshot, failed };
 }
 
+/** Ranked list plus a card of key figures: the leader by default, the pointed row while the cursor is over the block. */
 export function HomeTopPortfolios({
   onNavigate,
   onOpenPortfolio,
@@ -103,7 +112,9 @@ export function HomeTopPortfolios({
   const { t } = useLang();
   const { snapshot, failed } = useTopPortfolios();
   const [kind, setKind] = useState<TopKind>("portfolios");
+  const [pointedId, setPointedId] = useState<string | null>(null);
   const rows = snapshot ? topPortfolios(snapshot.base.portfolios, snapshot.live, kind) : [];
+  const shown = rows.find((r) => r.id === pointedId) ?? rows[0] ?? null;
   // Portfolios younger than a week have no 7-day figure: no column of dashes.
   const showWeek = rows.some((r) => num(r.return_7d_pct) !== null);
   const tabs: Array<{ id: TopKind; label: string; title: string }> = [
@@ -141,91 +152,103 @@ export function HomeTopPortfolios({
       </button>
     );
 
+  const emptyText = snapshot
+    ? t("Nothing running with results yet.", "Пока нет работающих с результатом.")
+    : failed
+      ? t("Portfolio data is unavailable.", "Данные портфелей недоступны.")
+      : t("Loading…", "Загрузка…");
+
   return (
-    <section className="card home-pillar-card" data-testid="home-top-portfolios">
-      <div className="home-pillar-head">
-        <h2 className="home-pillar-title">
-          {kind === "portfolios"
-            ? t(`Top ${HOME_TOP_PORTFOLIOS} portfolios by return`, `Топ-${HOME_TOP_PORTFOLIOS} портфелей по доходности`)
-            : t("Strategies by return", "Стратегии по доходности")}
-        </h2>
-        <div className="segmented" role="group" aria-label={t("What to rank", "Что показать в рейтинге")}>
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`btn btn-sm ${kind === tab.id ? "tab-active" : ""}`}
-              aria-pressed={kind === tab.id}
-              title={tab.title}
-              onClick={() => setKind(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
+    <div className="home-pillars" onMouseLeave={() => setPointedId(null)}>
+      <HomePortfolioPreview row={shown} isLeader={shown !== null && shown === rows[0]} placeholder={emptyText} onOpen={open} />
+      <section className="card home-pillar-card" data-testid="home-top-portfolios">
+        <div className="home-pillar-head">
+          <h2 className="home-pillar-title">
+            {kind === "portfolios"
+              ? t(`Top ${HOME_TOP_PORTFOLIOS} portfolios by return`, `Топ-${HOME_TOP_PORTFOLIOS} портфелей по доходности`)
+              : t("Strategies by return", "Стратегии по доходности")}
+          </h2>
+          <div className="segmented" role="group" aria-label={t("What to rank", "Что показать в рейтинге")}>
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`btn btn-sm ${kind === tab.id ? "tab-active" : ""}`}
+                aria-pressed={kind === tab.id}
+                title={tab.title}
+                onClick={() => {
+                  setKind(tab.id);
+                  setPointedId(null);
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <div className="section-sub">{tabs.find((tab) => tab.id === kind)?.title}</div>
+        <div className="section-sub">{tabs.find((tab) => tab.id === kind)?.title}</div>
 
-      {rows.length > 0 ? (
-        <table className="home-top-table">
-          <thead>
-            <tr>
-              <th className="num">#</th>
-              <th>{kind === "portfolios" ? t("Portfolio", "Портфель") : t("Strategy", "Стратегия")}</th>
-              <th className="num">{t("Days", "Дней")}</th>
-              <th>{t("Trend", "Динамика")}</th>
-              {showWeek && <th className="num home-top-week">{t("7 days", "7 дней")}</th>}
-              <th className="num">{t("Since launch", "С запуска")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, i) => {
-              const trend = launchTrend(r);
-              return (
-                <tr key={r.id} className="pf-row" onClick={() => open(r.id)}>
-                  <td className="num muted">{i + 1}</td>
-                  <td>{nameCell(r)}</td>
-                  <td className="num muted">{fmtInt(r.days_tracked)}</td>
-                  <td className="home-top-trend">
-                    {trend.length < 3 ? (
-                      <span className="muted">—</span>
-                    ) : (
-                      <MiniSpark values={trend} label={t(`${r.name}: return since launch`, `${r.name}: доходность с запуска`)} />
-                    )}
-                  </td>
-                  {showWeek && <td className={`num home-top-week ${signCls(r.return_7d_pct)}`}>{fmtPct(r.return_7d_pct)}</td>}
-                  <td className={`num ${signCls(r.return_pct)}`}>
-                    <b>{fmtPct(r.return_pct)}</b>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      ) : (
-        <p className="muted">
-          {snapshot
-            ? t("Nothing running with results yet.", "Пока нет работающих с результатом.")
-            : failed
-              ? t("Portfolio data is unavailable.", "Данные портфелей недоступны.")
-              : t("Loading…", "Загрузка…")}
-        </p>
-      )}
+        {rows.length > 0 ? (
+          <table className="home-top-table">
+            <thead>
+              <tr>
+                <th className="num">#</th>
+                <th>{kind === "portfolios" ? t("Portfolio", "Портфель") : t("Strategy", "Стратегия")}</th>
+                <th className="num">{t("Days", "Дней")}</th>
+                <th>{t("Trend", "Динамика")}</th>
+                {showWeek && <th className="num home-top-week">{t("7 days", "7 дней")}</th>}
+                <th className="num">{t("Since launch", "С запуска")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => {
+                const trend = launchTrend(r);
+                return (
+                  <tr
+                    key={r.id}
+                    className={`pf-row${shown?.id === r.id ? " is-focus" : ""}`}
+                    onClick={() => open(r.id)}
+                    onMouseEnter={() => setPointedId(r.id)}
+                    onFocus={() => setPointedId(r.id)}
+                  >
+                    <td className="num muted">{i + 1}</td>
+                    <td>{nameCell(r)}</td>
+                    <td className="num muted">{fmtInt(r.days_tracked)}</td>
+                    <td className="home-top-trend">
+                      {trend.length < 3 ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <MiniSpark values={trend} label={t(`${r.name}: return since launch`, `${r.name}: доходность с запуска`)} />
+                      )}
+                    </td>
+                    {showWeek && <td className={`num home-top-week ${signCls(r.return_7d_pct)}`}>{fmtPct(r.return_7d_pct)}</td>}
+                    <td className={`num ${signCls(r.return_pct)}`}>
+                      <b>{fmtPct(r.return_pct)}</b>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <p className="muted">{emptyText}</p>
+        )}
 
-      <div className="home-pillar-footer">
-        <span className={`section-sub${failed && snapshot ? " warn" : ""}`}>
-          {failed && snapshot
-            ? t(`Refresh failed, data as of ${snapshot.base.generated_at_utc}`, `Не удалось обновить, данные на ${snapshot.base.generated_at_utc}`)
-            : t("Demo, net of fees, not annualized. No Sandbox or Testnet", "Демо, после комиссий, не в годовых. Без песочницы и Testnet")}
-        </span>
-        <button
-          type="button"
-          className="btn btn-sm home-cta"
-          onClick={() => (kind === "portfolios" ? onNavigate("portfolios") : onNavigate("strategies", "showcase"))}
-        >
-          {kind === "portfolios" ? t("All portfolios →", "Все портфели →") : t("All strategies →", "Все стратегии →")}
-        </button>
-      </div>
-    </section>
+        <div className="home-pillar-footer">
+          <span className={`section-sub${failed && snapshot ? " warn" : ""}`}>
+            {failed && snapshot
+              ? t(`Refresh failed, data as of ${snapshot.base.generated_at_utc}`, `Не удалось обновить, данные на ${snapshot.base.generated_at_utc}`)
+              : t("Demo, net of fees, not annualized. No Sandbox or Testnet", "Демо, после комиссий, не в годовых. Без песочницы и Testnet")}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm home-cta"
+            onClick={() => (kind === "portfolios" ? onNavigate("portfolios") : onNavigate("strategies", "showcase"))}
+          >
+            {kind === "portfolios" ? t("All portfolios →", "Все портфели →") : t("All strategies →", "Все стратегии →")}
+          </button>
+        </div>
+      </section>
+    </div>
   );
 }

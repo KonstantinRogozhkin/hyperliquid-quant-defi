@@ -14,8 +14,9 @@ import type {
   PortfolioRebalanceRecord,
 } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
-import { EquityCurveChart, MultiSeriesChart } from "./Charts";
+import { EquityCurveChart } from "./Charts";
 import { isRiskWatchUsable, lossBudgetLeft, NEAR_LIMIT_SHARE } from "./FundRiskWatch";
+import { PortfolioDailyAndCorrelation, PortfolioEquity } from "./PerformanceHistory";
 import { ago, applyLive, basisBadge, liveStatus, PortfolioPositionsTable, statusBadge, type T } from "./PortfoliosWorkspace";
 import { RebalanceSummary } from "./RebalanceSummary";
 
@@ -404,6 +405,7 @@ export function PortfolioPage({
 
   const row = useMemo(() => (payload ? applyLive([payload.row], live)[0] : null), [payload, live]);
   const weights = useMemo(() => sleeveWeights(payload?.state), [payload]);
+  const holdings = useMemo(() => weights.map((w) => ({ name: w.name, pct: w.actual_pct ?? 0 })).filter((w) => w.pct > 0), [weights]);
   const limits = useMemo(() => limitRows(payload?.spec?.limits, lang, t), [payload, lang, t]);
   const rebalances = useMemo(() => [...(payload?.rebalances ?? [])].reverse(), [payload]);
   const tickEquity = useMemo(
@@ -573,66 +575,60 @@ export function PortfolioPage({
           </div>
         </div>
         {chartView === "daily" ? (
-          curve && curve.return_pct.length >= 2 ? (
-            <MultiSeriesChart
-              series={[{ id: row.id, name, color: "#10b981", values: curve.return_pct, dates: curve.dates }]}
-              dates={curve.dates}
-              height={240}
-              label={t("Portfolio equity curve", "Кривая капитала портфеля")}
-            />
-          ) : (
-            <div className="muted">{t("Not enough history for a chart yet.", "Для графика пока мало истории.")}</div>
-          )
+          <PortfolioEquity curve={curve} returnPct={row.return_pct} weights={holdings} />
         ) : (
           <EquityCurveChart values={tickEquity} initialValue={num(row.starting_capital_usd)} totalTicks={tickEquity.length} height={200} />
         )}
       </section>
 
       <div className="pf-page-grid">
-        <section className="card" data-testid="portfolio-weights">
-          <div className="section-header">
-            <div>
-              <h3 className="section-title">{t("Sleeve weights", "Веса рукавов")}</h3>
-              <RebalanceSummary risk={state?.risk_telemetry} />
+        <div className="stack">
+          <section className="card" data-testid="portfolio-weights">
+            <div className="section-header">
+              <div>
+                <h3 className="section-title">{t("Strategies inside", "Состав: стратегии и веса")}</h3>
+                <RebalanceSummary risk={state?.risk_telemetry} />
+              </div>
             </div>
-          </div>
-          {weights.length ? (
-            <div className="table-wrap">
-              <table className="pf-table">
-                <thead>
-                  <tr>
-                    <th>{t("Sleeve", "Рукав")}</th>
-                    <th className="num">{t("Target", "Цель")}</th>
-                    <th className="num">{t("Actual", "Факт")}</th>
-                    <th className="num">{t("Drift", "Отклонение")}</th>
-                    <th className="num">{t("Allocation", "Капитал")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {weights.map((w) => (
-                    <tr key={w.name} data-testid={`portfolio-weight-${w.name}`}>
-                      <td>
-                        {onOpenStrategy ? (
-                          <button type="button" className="pf-link" onClick={() => onOpenStrategy(w.name)}>
-                            {sleeveDisplayName(w.name, lang)}
-                          </button>
-                        ) : (
-                          sleeveDisplayName(w.name, lang)
-                        )}
-                      </td>
-                      <td className="num">{fmtPct(w.target_pct, 2, false)}</td>
-                      <td className="num">{fmtPct(w.actual_pct, 2, false)}</td>
-                      <td className="num">{fmtPct(w.drift_pct)}</td>
-                      <td className="num">{fmtUsd(w.allocation_usd, 0)}</td>
+            {weights.length ? (
+              <div className="table-wrap">
+                <table className="pf-table">
+                  <thead>
+                    <tr>
+                      <th>{t("Strategy", "Стратегия")}</th>
+                      <th className="num">{t("Target", "Цель")}</th>
+                      <th className="num">{t("Actual", "Факт")}</th>
+                      <th className="num">{t("Drift", "Отклонение")}</th>
+                      <th className="num">{t("Allocation", "Капитал")}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="muted">{t("No sleeve weights yet: the portfolio has not ticked.", "Весов пока нет: портфель ещё не делал тик.")}</div>
-          )}
-        </section>
+                  </thead>
+                  <tbody>
+                    {weights.map((w) => (
+                      <tr key={w.name} data-testid={`portfolio-weight-${w.name}`}>
+                        <td>
+                          {onOpenStrategy ? (
+                            <button type="button" className="pf-link" onClick={() => onOpenStrategy(w.name)}>
+                              {sleeveDisplayName(w.name, lang)}
+                            </button>
+                          ) : (
+                            sleeveDisplayName(w.name, lang)
+                          )}
+                        </td>
+                        <td className="num">{fmtPct(w.target_pct, 2, false)}</td>
+                        <td className="num">{fmtPct(w.actual_pct, 2, false)}</td>
+                        <td className="num">{fmtPct(w.drift_pct)}</td>
+                        <td className="num">{fmtUsd(w.allocation_usd, 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="muted">{t("No sleeve weights yet: the portfolio has not ticked.", "Весов пока нет: портфель ещё не делал тик.")}</div>
+            )}
+          </section>
+          <PortfolioDailyAndCorrelation curve={curve} returnPct={row.return_pct} capitalUsd={row.starting_capital_usd} weights={holdings} />
+        </div>
 
         <section className="card" data-testid="portfolio-limits">
           <div className="section-header">

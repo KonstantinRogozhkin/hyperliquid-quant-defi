@@ -234,7 +234,7 @@ it("never labels an almost-spent loss buffer as safe in normal mode", () => {
 
 function portfolio(id: string, return_pct: number | null, over: Partial<PortfolioCompareRow> = {}): PortfolioCompareRow {
   return {
-    id, name: `Name ${id}`, group: "book", status: "running", return_pct, return_7d_pct: null, days_tracked: 5, ...over,
+    id, name: `Name ${id}`, group: "book", status: "running", return_pct, return_7d_pct: null, days_tracked: 5, positions: [], ...over,
   } as PortfolioCompareRow;
 }
 
@@ -312,6 +312,36 @@ it("splits the top list into portfolios and strategies and opens the details of 
   expect(onOpenPortfolio).toHaveBeenCalledTimes(3);
   await userEvent.click(within(card).getByRole("button", { name: /All strategies/ }));
   expect(onNavigate).toHaveBeenLastCalledWith("strategies", "showcase");
+});
+
+it("previews the leader and follows the cursor over the list", async () => {
+  const sleeve = (label: string, weight_pct: number) => ({ label, weight_pct, notional_usd: weight_pct * 1000 });
+  stubPortfolios([
+    portfolio("pf_a", 1, { group: "fund", net_equity_usd: 252_500, starting_capital_usd: 250_000, pnl_usd: 2_500, positions: [sleeve("cex_dex_paper", 60), sleeve("tier0_lending_reserve", 40)] as never }),
+    portfolio("pf_b", -1, { group: "fund", max_drawdown_pct: 3.3 }),
+    portfolio("book", 5),
+  ]);
+  const onOpenPortfolio = vi.fn();
+  render(<LangProvider><HomeTopPortfolios onNavigate={() => undefined} onOpenPortfolio={onOpenPortfolio} /></LangProvider>);
+  const preview = () => screen.getByTestId("home-portfolio-preview");
+  const rowB = (await screen.findByText("Name pf_b")).closest("tr")!;
+  expect(preview()).toHaveTextContent("Name pf_aBest portfolio");
+  expect(preview()).toHaveTextContent("$252 500");
+  expect(preview()).toHaveTextContent("Tier-0 Instant Liquidity Lending Reserve 40%");
+
+  await userEvent.hover(rowB);
+  expect(preview()).toHaveTextContent("Name pf_bPortfolio");
+  expect(preview()).toHaveTextContent("Max drawdown3.3%");
+  expect(rowB).toHaveClass("is-focus");
+  // The pointed row stays while the cursor crosses to the card, so its button is reachable.
+  await userEvent.hover(preview());
+  await userEvent.click(within(preview()).getByRole("button", { name: /Details/ }));
+  expect(onOpenPortfolio).toHaveBeenCalledWith("pf_b");
+  await userEvent.unhover(preview());
+  expect(preview()).toHaveTextContent("Name pf_a");
+
+  await userEvent.click(screen.getByRole("button", { name: "Strategies" }));
+  expect(preview()).toHaveTextContent("Name bookBest strategy");
 });
 
 it("keeps the last ranking but flags it when a refresh fails, and shows no rows without data", async () => {
