@@ -165,7 +165,7 @@ export function PipelineForwardPaperCard({
                     <span className="muted" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{statusLabel}</span>
                   </div>
                   <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                    <code>{c.candidate_id}</code> · {c.venues.map(venueTag).join(" + ")} · {t("cycle", "цикл")} {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)}
+                    <code>{c.candidate_id}</code> · {(c.venues ?? []).map(venueTag).join(" + ")} · {t("cycle", "цикл")} {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)}
                   </div>
 
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6, marginTop: 8, fontSize: 12 }}>
@@ -179,7 +179,7 @@ export function PipelineForwardPaperCard({
                     </div>
                     <div>
                       <div className="muted" style={{ fontSize: 10 }}>{t("MaxDD", "Макс. просадка")}</div>
-                      <div>{fmtPct(c.max_dd_pct)}</div>
+                      <div>{fmtPct(c.max_dd_pct, 2, false)}</div>
                     </div>
                     <div>
                       <div className="muted" style={{ fontSize: 10 }}>{t("OOS Sharpe", "OOS Sharpe")}</div>
@@ -191,7 +191,7 @@ export function PipelineForwardPaperCard({
                     </div>
                     <div>
                       <div className="muted" style={{ fontSize: 10 }}>{t("Gross / Pos", "Экспозиция / поз.")}</div>
-                      <div>{fmtPct(c.gross_exposure_pct)} · {fmtInt(c.active_positions)}</div>
+                      <div>{fmtPct(c.gross_exposure_pct, 2, false)} · {fmtInt(c.active_positions)}</div>
                     </div>
                   </div>
 
@@ -253,29 +253,29 @@ export function PipelineForwardPaperCard({
             {uwFeedSummary.vintage_audit?.greek_exposure && (
               <span className="muted">
                 {t("Vintage GEX", "Слепки GEX")}: {fmtInt(uwFeedSummary.vintage_audit.greek_exposure.vintage_days)}{t("d", "д")} ·{" "}
-                {t("rev", "рев.")} {fmtPct(uwFeedSummary.vintage_audit.greek_exposure.revision_rate_pct)}
+                {t("rev", "рев.")} {fmtPct(uwFeedSummary.vintage_audit.greek_exposure.revision_rate_pct, 2, false)}
               </span>
             )}
             {uwFeedSummary.vintage_audit?.borrow && (
               <span className="muted">
                 {t("Borrow", "Borrow")}: {fmtInt(uwFeedSummary.vintage_audit.borrow.vintage_days)}{t("d", "д")} ·{" "}
-                {t("rev", "рев.")} {fmtPct(uwFeedSummary.vintage_audit.borrow.revision_rate_pct)}
+                {t("rev", "рев.")} {fmtPct(uwFeedSummary.vintage_audit.borrow.revision_rate_pct, 2, false)}
               </span>
             )}
           </div>
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
             <span className="muted">
               {t("Earnings blackout", "Блокаут отчётов")}:{" "}
-              {uwFeedSummary.active_earnings_blackouts.length > 0
-                ? uwFeedSummary.active_earnings_blackouts.map((b) => b.ticker).join(", ")
+              {(uwFeedSummary.active_earnings_blackouts ?? []).length > 0
+                ? (uwFeedSummary.active_earnings_blackouts ?? []).map((b) => b.ticker).join(", ")
                 : t("none", "нет")}
             </span>
             <span className="muted">
               {t("Hard-to-borrow", "Дорогой шорт")}:{" "}
-              {uwFeedSummary.hard_to_borrow_tickers.length > 0
-                ? uwFeedSummary.hard_to_borrow_tickers
+              {(uwFeedSummary.hard_to_borrow_tickers ?? []).length > 0
+                ? (uwFeedSummary.hard_to_borrow_tickers ?? [])
                     .slice(0, 4)
-                    .map((h) => `${h.ticker} ${fmtPct(h.fee_rate_pct)}`)
+                    .map((h) => `${h.ticker} ${fmtPct(h.fee_rate_pct, 2, false)}`)
                     .join(", ")
                 : t("none", "нет")}
             </span>

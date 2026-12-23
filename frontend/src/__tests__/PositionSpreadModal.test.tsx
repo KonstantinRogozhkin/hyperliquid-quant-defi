@@ -104,7 +104,7 @@ describe("PositionSpreadModal", () => {
     const dialog = screen.getByRole("dialog");
     const kpiValues = Array.from(dialog.querySelectorAll(".dm-kpi-value"));
     const kpiText = kpiValues.map((el) => el.textContent);
-    expect(kpiText).toContain("+11.4bps");
+    expect(kpiText).toContain("+11bps");
     expect(kpiText).toContain("+5.7bps");
     // narrowing spread on a same-asset deal is favourable → green, with dollar effect
     const move = kpiValues.find((el) => el.textContent === "-5.8bps");
@@ -251,10 +251,12 @@ describe("PositionSpreadModal review fixes", () => {
       setVisibility("visible");
       expect(fetchFn).toHaveBeenCalledTimes(2);
 
-      const init = fetchFn.mock.calls[0][1] as RequestInit | undefined;
-      expect(init?.signal?.aborted).toBe(false);
+      const firstInit = fetchFn.mock.calls[0][1] as RequestInit | undefined;
+      const latestInit = fetchFn.mock.calls[1][1] as RequestInit | undefined;
+      expect(firstInit?.signal?.aborted).toBe(true);
+      expect(latestInit?.signal?.aborted).toBe(false);
       unmount();
-      expect(init?.signal?.aborted).toBe(true);
+      expect(latestInit?.signal?.aborted).toBe(true);
       await vi.advanceTimersByTimeAsync(2 * SPREAD_POLL_MS);
       expect(fetchFn).toHaveBeenCalledTimes(2);
     } finally {

@@ -294,7 +294,7 @@ export function CapitalPaybackTab({
               {t("Spread", "Спред")} ≤ {row.thin_book_guards.max_entry_spread_bps} bps
             </span>
             <span className="badge badge-cyan">
-              {t("L2 Top-5", "Глубина L2")} ≥ ${row.thin_book_guards.min_entry_top5_depth_usd} /{" "}
+              {t("L2 Top-5", "Глубина L2")} ≥ {fmtUsd(row.thin_book_guards.min_entry_top5_depth_usd, 0)} /{" "}
               {row.thin_book_guards.min_entry_depth_order_mult}x
             </span>
             <span className="badge badge-cyan">
@@ -382,10 +382,10 @@ export function CapitalPaybackTab({
           <KpiLabel k="kpiPaybackGap" />
           <div className={`kpi-value ${inSurplus ? "pos" : atParIdle ? "" : "warn"}`}>
             {inSurplus
-              ? `+${fmtUsd(s.profit_above_start_usd)}`
+              ? fmtSignedUsd(s.profit_above_start_usd)
               : atParIdle
-                ? t("At Par ($0.00)", "Без просадки ($0.00)")
-                : `${t("Need", "До нуля")} +${fmtUsd(s.breakeven_required_usd)}`}
+                ? t("At Par ($0)", "Без просадки ($0)")
+                : `${t("Need", "До нуля")} ${fmtSignedUsd(s.breakeven_required_usd)}`}
           </div>
           <div className="kpi-sub">
             {fmtUsd(s.current_equity_usd)} / {fmtUsd(s.starting_capital_usd)} ({fmtPct(s.net_delta_pct, 2)})
@@ -410,7 +410,7 @@ export function CapitalPaybackTab({
             ~{fmtSignedUsd(s.net_carry_per_month_usd, 0)}/{t("mo", "мес")} ·{" "}
             {fmtPct(s.current_net_apr_pct, 2)} {t("net APR", "чистых годовых")}
             {safeNum(s.mgmt_fee_per_day_usd) > 0.01
-              ? ` (${t("mgmt", "упр.")} -${fmtUsd(s.mgmt_fee_per_day_usd)}/${t("d", "д")})`
+              ? ` (${t("mgmt", "упр.")} ${fmtCostUsd(s.mgmt_fee_per_day_usd)}/${t("d", "д")})`
               : ""}
           </div>
         </div>

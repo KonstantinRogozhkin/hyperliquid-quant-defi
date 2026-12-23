@@ -627,9 +627,16 @@ export interface OverviewPayload {
   xs_funding_vr_paper?: AlphaPaperState | null;
   listing_short_paper?: AlphaPaperState | null;
   promoted_alpha_pool_paper?: AlphaPaperState | null;
+  options_vrp_paper?: AlphaPaperState | null;
+  hip3_tradfi_mm_paper?: AlphaPaperState | null;
+  hip3_equity_rv_paper?: AlphaPaperState | null;
+  cex_dex_basis_paper?: AlphaPaperState | null;
+  crowding_fade_paper?: AlphaPaperState | null;
+  hlp_flow_liq_paper?: AlphaPaperState | null;
   promoted_alpha_pool_summary?: PromotedAlphaPoolSummary | null;
   forward_paper_summary?: ForwardPaperSummary | null;
   uw_feed_summary?: UwFeedSummary | null;
+  fund_portfolios?: FundPortfoliosSummary | null;
   hlp_hedge?: Record<string, unknown> | null;
   hlp_metrics?: Record<string, unknown> | null;
   system_health_flags?: SystemHealthFlags | null;
@@ -1677,6 +1684,8 @@ export interface LiveArbSpreadRow {
   leg_a_venue?: string;
   leg_a_label?: string;
   leg_a_type?: "CEX" | "DEX" | string;
+  leg_a_mark_px?: number | null;
+  leg_a_apr_pct?: number | null;
   leg_b_venue?: string;
   leg_b_label?: string;
   leg_b_type?: "CEX" | "DEX" | string;
@@ -1956,10 +1965,24 @@ export interface TradeTimelineResponse {
   snapshots: TradeTimelineSnapshot[];
 }
 
+export interface FundPortfolioHealth {
+  status: string;
+  last_tick_ms: number | null;
+  net_equity_usd: number | null;
+  net_return_pct: number | null;
+  below_hwm_pct: number | null;
+  tick_seconds: number | null;
+}
+
+export interface FundPortfoliosSummary {
+  last_run_ms: number | null;
+  portfolios: Record<string, FundPortfolioHealth>;
+}
+
 export interface SystemInvariantItem {
   id: string;
   code: string;
-  name: string;
+  name?: string;
   status: "PASS" | "WARN" | "FAIL" | string;
   severity: "critical" | "warning" | "info" | string;
   component: string;

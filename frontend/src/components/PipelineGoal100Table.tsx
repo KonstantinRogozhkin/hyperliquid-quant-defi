@@ -350,7 +350,7 @@ export function PipelineGoal100Table({
                       {fmtPct(c.maker_return_pct)}
                     </td>
                     <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                      {fmtPct(c.max_dd_pct)}
+                      {fmtPct(c.max_dd_pct, 2, false)}
                     </td>
                     <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
                       {c.ann_sharpe == null ? "—" : fx(c.ann_sharpe, 2)}
@@ -360,7 +360,7 @@ export function PipelineGoal100Table({
                       {c.corr_with_pap == null ? "—" : fx(c.corr_with_pap, 2)}
                     </td>
                     <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                      {fmtPct(c.gross_exposure_pct)} · {fmtInt(c.active_positions)}
+                      {fmtPct(c.gross_exposure_pct, 2, false)} · {fmtInt(c.active_positions)}
                     </td>
                   </tr>
                   {isExpanded && <PipelineOosRowDetail candidate={c} colSpan={11} />}

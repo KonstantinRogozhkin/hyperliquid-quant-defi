@@ -17,7 +17,7 @@ export function PipelineOosRowDetail({
           <div className="pipe-oos-passport-grid">
             <div>
               <div className="pipe-oos-p-label">{t("Venues", "Биржи / фиды")}</div>
-              <div className="pipe-oos-p-val">{c.venues.length ? c.venues.join(" · ") : "—"}</div>
+              <div className="pipe-oos-p-val">{(c.venues ?? []).length ? (c.venues ?? []).join(" · ") : "—"}</div>
             </div>
             <div>
               <div className="pipe-oos-p-label">{t("Pipeline route", "Слой портфеля")}</div>
@@ -34,7 +34,7 @@ export function PipelineOosRowDetail({
               <div className="pipe-oos-p-val mono">
                 <span className={signCls(c.funding_pnl_usd)}>{fmtSignedUsd(c.funding_pnl_usd)}</span>
                 {" / "}
-                {fmtPct(c.fee_drag_pct)}
+                {fmtPct(c.fee_drag_pct, 2, false)}
               </div>
             </div>
             <div>

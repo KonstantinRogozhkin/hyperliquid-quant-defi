@@ -264,34 +264,25 @@ export function ScannerPairModal({
   useEffect(() => {
     setData(null);
     setErr(null);
-    const controller = new AbortController();
+    let unmounted = false;
+    let seq = 0;
+    let activeCtrl: AbortController | null = null;
     const qs = new URLSearchParams({ kind, base });
-    if (selectedLegs) {
-      qs.set("short", selectedLegs.short);
-      qs.set("long", selectedLegs.long);
-    }
+    if (selectedLegs) { qs.set("short", selectedLegs.short); qs.set("long", selectedLegs.long); }
     if (source) qs.set("source", source);
-    const load = () =>
-      apiFetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: controller.signal })
-        .then((r) => {
-          if (!r.ok) throw new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`);
-          return r.json() as Promise<ScannerPairPayload>;
-        })
-        .then((d) => {
-          if (controller.signal.aborted) return;
-          setData(d);
-          setErr(null);
-        })
-        .catch((e: unknown) => {
-          if (!controller.signal.aborted) setErr(e instanceof Error ? e.message : String(e));
-        });
-    void load();
-    // Re-poll only while the tab is visible; closing the modal (or switching deal) aborts in-flight requests.
-    const stopPolling = startVisiblePolling(() => void load(), SPREAD_POLL_MS);
-    return () => {
-      controller.abort();
-      stopPolling();
+    const load = () => {
+      activeCtrl?.abort();
+      const ctrl = new AbortController();
+      activeCtrl = ctrl;
+      const mySeq = ++seq;
+      void apiFetch(`/api/v1/scanner/pair-history?${qs.toString()}`, { signal: ctrl.signal })
+        .then((r) => (r.ok ? (r.json() as Promise<ScannerPairPayload>) : Promise.reject(new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`))))
+        .then((d) => { if (!unmounted && !ctrl.signal.aborted && mySeq === seq) { setData(d); setErr(null); } })
+        .catch((e: unknown) => { if (!unmounted && !ctrl.signal.aborted && mySeq === seq) setErr(e instanceof Error ? e.message : String(e)); });
     };
+    load();
+    const stopPolling = startVisiblePolling(load, SPREAD_POLL_MS);
+    return () => { unmounted = true; activeCtrl?.abort(); stopPolling(); };
   }, [kind, base, selectedLegs?.short, selectedLegs?.long, source]);
 
   useEffect(() => {

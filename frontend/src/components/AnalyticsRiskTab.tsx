@@ -6,7 +6,7 @@ import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
 import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { RebalanceSummary } from "./RebalanceSummary";
-import { fmtInt, fmtPct, fmtPriceUsd, fmtScore, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
+import { fmtBeta, fmtBps, fmtDuration, fmtGrouped, fmtInt, fmtLeverage, fmtPct, fmtPriceUsd, fmtScore, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
 import { humanSleeveName } from "../strategyGuideMeta";
 import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
@@ -54,14 +54,6 @@ function isExpAnalytics(id?: string, flag?: boolean, overview?: OverviewPayload 
   if (isAutopilotAllocatedAnalytics(overview, id)) return false;
   if (typeof flag === "boolean") return flag;
   return typeof id === "string" && EXPERIMENTAL_ANALYTICS_IDS.has(id);
-}
-
-function fmtNum(v: number | null | undefined, digits = 2, suffix = "", signed = false): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  if (suffix === "%") return fmtPct(v, digits, signed);
-  const formatted = fx(v, digits, suffix);
-  if (formatted === "—" || formatted === `0${suffix}`) return formatted;
-  return signed && v > 0 ? `+${formatted}` : formatted;
 }
 
 /** Sign colour class; values that snap to zero under the Zero-Noise Policy are neutral. */
@@ -178,11 +170,14 @@ export function AnalyticsRiskTab({
       return Number.isFinite(ms) ? ms : null;
     };
 
+    const isHidden = (id: string, expFlag?: boolean): boolean =>
+      id in hiddenSeries ? Boolean(hiddenSeries[id]) : isExpAnalytics(id, expFlag, overview) && hasCoreOrBenchCurve && !showExperimentsOnChart;
+
     let globalMaxMs: number | null = null;
     let earliestStrategyMs: number | null = null;
     for (const id of keys) {
       const c = curvesMap[id];
-      if (isCurveHidden(id, c?.is_experimental)) continue;
+      if (isHidden(id, c?.is_experimental)) continue;
       const ds = c?.dates ?? [];
       if (ds.length > 0) {
         const lastMs = parseMs(ds[ds.length - 1]);
@@ -202,7 +197,7 @@ export function AnalyticsRiskTab({
 
     keys.forEach((id, idx) => {
       const c = curvesMap[id];
-      if (isCurveHidden(id, c?.is_experimental)) return;
+      if (isHidden(id, c?.is_experimental)) return;
       const rawShares = feeMode === "gross" ? c.gross_shares : c.net_shares;
       let startIdx = 0;
 
@@ -268,8 +263,7 @@ export function AnalyticsRiskTab({
     });
 
     return { chartLines: lines, chartDates: longestDates };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [analytics, feeMode, periodDays, rebaseWindow, hiddenSeries, showExperimentsOnChart, hasCoreOrBenchCurve]);
+  }, [analytics, overview, feeMode, periodDays, rebaseWindow, hiddenSeries, showExperimentsOnChart, hasCoreOrBenchCurve]);
 
   const getHorizons = (r: LeaderboardRow): HorizonMetrics => {
     if (feeMode === "gross") {
@@ -522,25 +516,25 @@ export function AnalyticsRiskTab({
                   const cls = val === null || val === undefined ? "muted" : signCls(val, 2);
                   return (
                     <td key={k} className={`num ${cls}`}>
-                      {fmtNum(val, 2, "%", true)}
+                      {fmtPct(val, 2, true)}
                     </td>
                   );
                 })}
-                <td className="num">{fmtNum(sh, 2)}</td>
-                <td className="num">{fmtNum(so, 2)}</td>
-                <td className={`num ${dd > 5 ? "neg" : ""}`}>{fmtNum(dd, 2, "%")}</td>
+                <td className="num">{fx(sh, 2)}</td>
+                <td className="num">{fx(so, 2)}</td>
+                <td className={`num ${dd > 5 ? "neg" : ""}`}>{fmtPct(dd, 2, false)}</td>
                 <td className="num">
-                  {fmtNum(ddRec, 1, dayUnit)}
+                  {fmtDuration(ddRec, dayUnit, 1)}
                   {ddUnder > 0 ? (
                     <div className="section-sub neg">
-                      {t("underwater", "под водой")} {fmtNum(ddUnder, 1, dayUnit)}
+                      {t("underwater", "под водой")} {fmtDuration(ddUnder, dayUnit, 1)}
                     </div>
                   ) : null}
                 </td>
-                <td className="num">{fmtNum(posDays, 1, "%")}</td>
+                <td className="num">{fmtPct(posDays, 1, false)}</td>
                 <td className="num">
                   {winStreak !== undefined && lossStreak !== undefined && Number.isFinite(winStreak) && Number.isFinite(lossStreak)
-                    ? `${fmtNum(winStreak, 0, dayUnit)} / ${fmtNum(lossStreak, 0, dayUnit)}`
+                    ? `${fmtDuration(winStreak, dayUnit, 0)} / ${fmtDuration(lossStreak, dayUnit, 0)}`
                     : "—"}
                 </td>
                 <td className="num">{fmtPriceUsd(sp)}</td>
@@ -612,32 +606,32 @@ export function AnalyticsRiskTab({
           <KpiLabel k="kpiAutopilot" />
           <div className="kpi-value">{fmtUsd(autopilot?.gross_equity_usd)}</div>
           <div className="kpi-sub">
-            {t("Gross", "Брутто")} {fmtNum(autopilot?.gross_return_pct, 2, "%", true)} · {t("Net HWM", "Нетто HWM")}{" "}
-            {fmtNum(autopilot?.net_return_pct, 2, "%", true)}
+            {t("Gross", "Брутто")} {fmtPct(autopilot?.gross_return_pct, 2, true)} · {t("Net HWM", "Нетто HWM")}{" "}
+            {fmtPct(autopilot?.net_return_pct, 2, true)}
           </div>
         </div>
         <div className="card">
           <KpiLabel k="kpiAutopilotLev" />
-          <div className="kpi-value">{fmtNum(autopilot?.risk_telemetry?.gross_leverage, 2, "x")}</div>
+          <div className="kpi-value">{fmtLeverage(autopilot?.risk_telemetry?.gross_leverage)}</div>
           <div className="kpi-sub">
-            CTA {fmtNum(autopilot?.risk_telemetry?.directional_sleeve_pct, 1, "%")} (≤5%) · {t("Drift", "Отклонение")}{" "}
-            {fmtNum(autopilot?.risk_telemetry?.max_weight_drift_pct, 2, "%")}
+            CTA {fmtPct(autopilot?.risk_telemetry?.directional_sleeve_pct, 1, false)} (≤5%) · {t("Drift", "Отклонение")}{" "}
+            {fmtPct(autopilot?.risk_telemetry?.max_weight_drift_pct, 2, false)}
           </div>
         </div>
         <div className="card">
           <KpiLabel k="kpiSpotPerp" />
           <div className="kpi-value">{fmtUsd(spotPerp?.equity_usd)}</div>
           <div className="kpi-sub">
-            {t("Blended APR", "Смеш. APR")} {fmtNum(spotPerp?.blended_portfolio_apr_pct, 2, "%", true)} · HLP{" "}
-            {fmtNum(spotPerp?.hlp_reserve_share_pct, 1, "%")}
+            {t("Blended APR", "Смеш. APR")} {fmtPct(spotPerp?.blended_portfolio_apr_pct, 2, true)} · HLP{" "}
+            {fmtPct(spotPerp?.hlp_reserve_share_pct, 1, false)}
           </div>
         </div>
         <div className="card">
           <KpiLabel k="kpiSpotPerpLev" />
-          <div className="kpi-value">{fmtNum(spotPerp?.risk_telemetry?.gross_leverage, 2, "x")}</div>
+          <div className="kpi-value">{fmtLeverage(spotPerp?.risk_telemetry?.gross_leverage)}</div>
           <div className="kpi-sub">
-            {t("30D max", "Макс. 30Д")} {fmtNum(spotPerp?.risk_telemetry?.leverage_30d_max, 2, "x")} · Δ{" "}
-            {fmtNum(spotPerp?.risk_telemetry?.net_delta_pct, 3, "%", true)}
+            {t("30D max", "Макс. 30Д")} {fmtLeverage(spotPerp?.risk_telemetry?.leverage_30d_max)} · Δ{" "}
+            {fmtPct(spotPerp?.risk_telemetry?.net_delta_pct, 3, true)}
           </div>
         </div>
         <div className="card">
@@ -942,7 +936,7 @@ export function AnalyticsRiskTab({
                         const style = corrCellStyle(val);
                         return (
                           <td key={colId} className="num" style={style}>
-                            {val === null ? "" : fmtNum(val, 2)}
+                            {val === null ? "" : fmtGrouped(val, 2)}
                           </td>
                         );
                       })}
@@ -967,7 +961,7 @@ export function AnalyticsRiskTab({
               <SectionTitle k="secOls" />
               <div className="section-sub">
                 {t("Proof of market neutrality (β ≈ 0) against", "Проверка рыночной нейтральности (β ≈ 0) относительно")}{" "}
-                {activeFactor} ({fmtNum(factorBlock?.factor_days ?? 0, 0, dayUnit)})
+                {activeFactor} ({fmtDuration(factorBlock?.factor_days ?? 0, dayUnit, 0)})
               </div>
             </div>
             <div className="filter-row" role="group" aria-label={t("Market factor", "Рыночный фактор")}>
@@ -1020,10 +1014,10 @@ export function AnalyticsRiskTab({
                           <td>
                             <strong>{r.name}</strong>
                           </td>
-                          <td className="num">{fmtNum(r.beta, 3)}</td>
-                          <td className="num">{fmtNum(r.r2_pct, 1, "%")}</td>
+                          <td className="num">{fmtBeta(r.beta)}</td>
+                          <td className="num">{fmtPct(r.r2_pct, 1, false)}</td>
                           <td className={`num ${signCls(r.alpha_ann_pct, 1)}`}>
-                            {fmtNum(r.alpha_ann_pct, 1, "%", true)}
+                            {fmtPct(r.alpha_ann_pct, 1, true)}
                           </td>
                           <td className="num">{r.days}</td>
                         </tr>
@@ -1114,13 +1108,13 @@ export function AnalyticsRiskTab({
                               : undefined
                           }
                         >
-                          {v === undefined ? "—" : fmtNum(v, 2, "%", true)}
+                          {v === undefined ? "—" : fmtPct(v, 2, true)}
                           {partial ? "*" : ""}
                         </td>
                       );
                     })}
                     <td className={`num ${signCls(yr.ytd)}`}>
-                      <strong>{fmtNum(yr.ytd, 2, "%", true)}</strong>
+                      <strong>{fmtPct(yr.ytd, 2, true)}</strong>
                     </td>
                   </tr>
                 ))}
@@ -1169,10 +1163,10 @@ export function AnalyticsRiskTab({
                     <td>
                       <strong>{isExpAnalytics(row.id, undefined, overview) ? `🧪 ${row.strategy}` : row.strategy}</strong>
                     </td>
-                    <td className="num">{fmtNum(row.current_leverage, 2, "x")}</td>
-                    <td className="num">{fmtNum(row.leverage_30d_avg, 2, "x")}</td>
-                    <td className="num">{fmtNum(row.leverage_30d_max, 2, "x")}</td>
-                    <td className="num">{fmtNum(row.net_exposure_pct, 2, "%", true)}</td>
+                    <td className="num">{fmtLeverage(row.current_leverage)}</td>
+                    <td className="num">{fmtLeverage(row.leverage_30d_avg)}</td>
+                    <td className="num">{fmtLeverage(row.leverage_30d_max)}</td>
+                    <td className="num">{fmtPct(row.net_exposure_pct, 2, true)}</td>
                     <td className="num">
                       <span className={`badge ${row.nav_guard_triggers > 0 ? "badge-warn" : "badge-ok"}`}>
                         {row.nav_guard_triggers}
@@ -1199,7 +1193,7 @@ export function AnalyticsRiskTab({
                   <div className="bar-meta">
                     <span>{venueTierLabel(v.label)}</span>
                     <span className="mono">
-                      {fmtUsd(v.usd, 0)} ({fmtNum(v.share_pct, 1, "%")})
+                      {fmtUsd(v.usd, 0)} ({fmtPct(v.share_pct, 1, false)})
                     </span>
                   </div>
                   <div className="bar-track">
@@ -1215,7 +1209,7 @@ export function AnalyticsRiskTab({
                   <div className="bar-meta">
                     <span>{venueTierLabel(tr.label)}</span>
                     <span className="mono">
-                      {fmtUsd(tr.usd, 0)} ({fmtNum(tr.share_pct, 1, "%")})
+                      {fmtUsd(tr.usd, 0)} ({fmtPct(tr.share_pct, 1, false)})
                     </span>
                   </div>
                   <div className="bar-track">
@@ -1259,10 +1253,10 @@ export function AnalyticsRiskTab({
                       <strong>{s.name}</strong>
                     </td>
                     <td>{catLabel(s.category)}</td>
-                    <td className="num">{fmtNum(s.target_weight_pct, 1, "%")}</td>
-                    <td className="num">{fmtNum(s.actual_weight_pct, 1, "%")}</td>
+                    <td className="num">{fmtPct(s.target_weight_pct, 1, false)}</td>
+                    <td className="num">{fmtPct(s.actual_weight_pct, 1, false)}</td>
                     <td className={`num ${Math.abs(s.drift_pct) >= (autopilot?.risk_telemetry?.rebalance_deadband_pct ?? Infinity) ? "warn" : ""}`}>
-                      {fmtNum(s.drift_pct, 2, "%", true)}
+                      {fmtPct(s.drift_pct, 2, true)}
                     </td>
                     <td className="num">{fmtUsd(s.allocation_usd, 0)}</td>
                     {autopilot?.risk_telemetry?.rebalanced_this_tick && (
@@ -1289,7 +1283,7 @@ export function AnalyticsRiskTab({
               <KpiLabel
                 k="blkSpotPerpScanner"
                 style={{ marginTop: 10 }}
-                suffix={` (HLP ${fmtNum(spotPerpScan.hlp_apr_pct, 2, "%", true)})`}
+                suffix={` (HLP ${fmtPct(spotPerpScan.hlp_apr_pct, 2, true)})`}
               />
               <div className="table-wrap">
                 <table>
@@ -1314,10 +1308,10 @@ export function AnalyticsRiskTab({
                           <span className="muted mono">{o.spot_pair}</span>
                         </td>
                         <td>{venueTierLabel(o.asset_tier)}</td>
-                        <td className={`num ${signCls(o.funding_apr_pct)}`}>{fmtNum(o.funding_apr_pct, 2, "%", true)}</td>
-                        <td className={`num ${signCls(o.net_deposit_apr_pct)}`}>{fmtNum(o.net_deposit_apr_pct, 2, "%", true)}</td>
-                        <td className="num">{fmtNum(o.exec_basis_bps, 1, " bps", true)}</td>
-                        <td className="num">{fmtNum(o.entry_l2_slip_bps, 1, " bps")}</td>
+                        <td className={`num ${signCls(o.funding_apr_pct)}`}>{fmtPct(o.funding_apr_pct, 2, true)}</td>
+                        <td className={`num ${signCls(o.net_deposit_apr_pct)}`}>{fmtPct(o.net_deposit_apr_pct, 2, true)}</td>
+                        <td className="num">{fmtBps(o.exec_basis_bps, 1, true)}</td>
+                        <td className="num">{fmtBps(o.entry_l2_slip_bps, 1, false)}</td>
                         <td>
                           <span className={`badge ${o.eligible ? "badge-ok" : "badge-warn"}`}>
                             {o.eligible ? t("ELIGIBLE", "ДОПУЩЕН") : rejectReasonLabel(o.reject_reason)}

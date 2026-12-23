@@ -1013,10 +1013,208 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
   expect(within(uwStrip).getByText(/IBIT GEX -0\.62/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/SPY GEX 0\.18/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/NVDA/)).toBeInTheDocument();
-  expect(within(uwStrip).getByText(/MSTR \+35%/)).toBeInTheDocument();
+  expect(within(uwStrip).getByText(/MSTR 35%/)).toBeInTheDocument();
   expect(within(card).getByText("Tracking live")).toBeInTheDocument();
   expect(within(card).getByText(/2\/15/)).toBeInTheDocument();
   expect(within(card).getByText("1.42")).toBeInTheDocument();
   expect(within(card).getByText("0.11")).toBeInTheDocument();
   expect(within(card).getByText(/\$25\s*450/)).toBeInTheDocument();
+});
+
+it("toggles stage thresholds and model passport technical metrics in PRO mode", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+
+  render(
+    <LangProvider>
+      <StrategyPipelineWorkspace data={makeOverview()} proMode={true} />
+    </LangProvider>,
+  );
+
+  // Stage inspector tech toggle starts expanded under PRO mode and actually collapses on click
+  await user.click(screen.getByTestId("pipeline-stage-oos_ladder"));
+  const inspector = screen.getByTestId("pipeline-stage-inspector");
+  const stageToggle = within(inspector).getByTestId("pipeline-stage-tech-toggle");
+  expect(stageToggle).toHaveAttribute("aria-expanded", "true");
+  expect(inspector).toHaveTextContent("Checkpoint 1d (Fail-Closed)");
+
+  await user.click(stageToggle);
+  expect(stageToggle).toHaveAttribute("aria-expanded", "false");
+  expect(inspector).not.toHaveTextContent("Checkpoint 1d (Fail-Closed)");
+
+  await user.click(stageToggle);
+  expect(stageToggle).toHaveAttribute("aria-expanded", "true");
+  expect(inspector).toHaveTextContent("Checkpoint 1d (Fail-Closed)");
+
+  // Model passport tech toggle starts expanded under PRO mode and actually collapses on click
+  await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
+  const passport = screen.getByTestId("pipeline-model-passport");
+  const passToggle = within(passport).getByTestId("pipeline-passport-tech-toggle");
+  expect(passToggle).toHaveAttribute("aria-expanded", "true");
+  expect(passport).toHaveTextContent("SHA: deadbeef1234");
+
+  await user.click(passToggle);
+  expect(passToggle).toHaveAttribute("aria-expanded", "false");
+  expect(passport).not.toHaveTextContent("SHA: deadbeef1234");
+
+  await user.click(passToggle);
+  expect(passToggle).toHaveAttribute("aria-expanded", "true");
+  expect(passport).toHaveTextContent("SHA: deadbeef1234");
+});
+
+it("uses actual loaded counts (no 14/123 fallback), unsigned pct values, and null guards", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const { buildReadinessRows } = await import("../pipelineReadiness");
+  const rows = buildReadinessRows(
+    {
+      ...makePoolSummary().graduation!,
+      trailing_dd_pct: -1.25,
+      net_btc_beta: -0.15,
+      max_model_share: 0.3333,
+      max_single_model_share: 0.25,
+      gate_results: { drawdown: true, btc_beta: true, concentration: false },
+    },
+    "en",
+  );
+  const ddRow = rows.find((r) => r.id === "drawdown")!;
+  expect(ddRow.currentText).toBe("1.3%");
+  expect(ddRow.targetText).toBe("<4%");
+  const betaRow = rows.find((r) => r.id === "btc_beta")!;
+  expect(betaRow.currentText).toBe("0.15");
+  expect(betaRow.currentText).not.toContain("+");
+  const concRow = rows.find((r) => r.id === "concentration")!;
+  expect(concRow.currentText).toBe("33%");
+  expect(concRow.targetText).toBe("≤25%");
+
+  const smallBetaRows = buildReadinessRows(
+    { ...makePoolSummary().graduation!, net_btc_beta: 0.004 },
+    "en",
+  );
+  expect(smallBetaRows.find((r) => r.id === "btc_beta")!.currentText).toBe("0");
+
+  // Empty forward_paper_summary must show actual 0 counts rather than hardcoded 14 / 123
+  const emptyOv = makeOverview();
+  emptyOv.forward_paper_summary = {
+    schema: "hl_forward_paper_v1",
+    updated_at_utc: "2026-12-21T16:50:00Z",
+    isolated_from_capital: true,
+    capital_weight_pct: 0,
+    venue_health: {},
+    candidates: [],
+  };
+  const { unmount } = render(
+    <LangProvider>
+      <StrategyPipelineWorkspace data={emptyOv} proMode={false} />
+    </LangProvider>,
+  );
+  expect(screen.getByTestId("pipeline-nav-super_alpha_2")).toHaveTextContent("Super-Alpha 2.0 (0)");
+  expect(screen.getByTestId("pipeline-nav-oos_pool")).toHaveTextContent("OOS Pool (0)");
+  unmount();
+
+  // Null/undefined arrays & unsigned percentages in forward paper card and OOS detail
+  const ov = makeOverview();
+  ov.uw_feed_summary = {
+    schema: "hl_uw_feed_v1",
+    status: "ok",
+    updated_at_utc: "2026-12-21T21:45:34Z",
+    tickers_fetched: 10,
+    errors_count: 0,
+    vintage_audit: {
+      greek_exposure: { vintage_days: 3, matched_rows: 100, changed_rows: 2, revision_rate_pct: 2, max_abs_diff: 1 },
+      borrow: { vintage_days: 3, matched_rows: 100, changed_rows: 1, revision_rate_pct: 1.5, max_abs_diff: 1 },
+    },
+    active_earnings_blackouts: undefined as unknown as [],
+    hard_to_borrow_tickers: undefined as unknown as [],
+    upcoming_earnings: [],
+  };
+  ov.forward_paper_summary = {
+    schema: "hl_forward_paper_v1",
+    updated_at_utc: "2026-12-21T16:50:00Z",
+    isolated_from_capital: true,
+    capital_weight_pct: 0,
+    venue_health: {},
+    candidates: [
+      {
+        candidate_id: "CORE_NULL_VENUES",
+        label_en: "Core Null Venues",
+        venues: undefined as unknown as string[],
+        rebalance_hours: 24,
+        status: "tracking",
+        capital_weight_pct: 0,
+        isolated_from_capital: true,
+        initial_capital_usd: 25000,
+        nav_usd: 25000,
+        maker_nav_usd: 25000,
+        net_return_pct: 1.2,
+        maker_return_pct: 1.4,
+        fee_drag_pct: 0.25,
+        funding_pnl_usd: 5,
+        ann_sharpe: 1.1,
+        max_dd_pct: 2.5,
+        corr_with_pap: 0.1,
+        live_hours: 24,
+        rebalance_cycles: 1,
+        target_cycles: 10,
+        active_positions: 4,
+        gross_exposure_pct: 55,
+        gate_ready: false,
+      },
+      {
+        candidate_id: "G100_NULL_VENUES",
+        label_en: "G100 Null Venues",
+        venues: undefined as unknown as string[],
+        rebalance_hours: 24,
+        group: "goal_100",
+        rank: 1,
+        tier: "T1_CORE",
+        division: "crypto_perp_onchain",
+        status: "tracking",
+        capital_weight_pct: 0,
+        isolated_from_capital: true,
+        initial_capital_usd: 25000,
+        nav_usd: 25000,
+        maker_nav_usd: 25000,
+        net_return_pct: 0.8,
+        maker_return_pct: 0.9,
+        fee_drag_pct: 0.18,
+        funding_pnl_usd: 2,
+        ann_sharpe: 0.9,
+        max_dd_pct: 1.7,
+        corr_with_pap: 0.05,
+        live_hours: 24,
+        rebalance_cycles: 1,
+        target_cycles: 10,
+        active_positions: 2,
+        gross_exposure_pct: 40,
+        gate_ready: false,
+      },
+    ],
+  };
+  const user = userEvent.setup();
+  render(
+    <LangProvider>
+      <StrategyPipelineWorkspace data={ov} proMode={false} />
+    </LangProvider>,
+  );
+  const coreCard = screen.getByTestId("forward-paper-CORE_NULL_VENUES");
+  expect(coreCard).toHaveTextContent("2.5%");
+  expect(coreCard).not.toHaveTextContent("+2.5%");
+  expect(coreCard).toHaveTextContent("55%");
+  expect(coreCard).not.toHaveTextContent("+55%");
+  const uwStrip = screen.getByTestId("uw-feed-guards-strip");
+  expect(uwStrip).toHaveTextContent("rev 2%");
+  expect(uwStrip).not.toHaveTextContent("+2%");
+  expect(uwStrip).toHaveTextContent("rev 1.5%");
+  expect(uwStrip).not.toHaveTextContent("+1.5%");
+  expect(uwStrip).toHaveTextContent("Earnings blackout: none");
+  expect(uwStrip).toHaveTextContent("Hard-to-borrow: none");
+  const g100 = screen.getByTestId("pipeline-goal100-table");
+  expect(g100).toHaveTextContent("1.7%");
+  expect(g100).not.toHaveTextContent("+1.7%");
+  expect(g100).toHaveTextContent("40%");
+  expect(g100).not.toHaveTextContent("+40%");
+  await user.click(within(g100).getByText(/G100_NULL_VENUES/));
+  const passport = screen.getByTestId("oos-row-passport");
+  expect(passport).toHaveTextContent("0.18%");
+  expect(passport).not.toHaveTextContent("+0.18%");
 });

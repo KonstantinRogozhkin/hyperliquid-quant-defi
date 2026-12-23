@@ -356,6 +356,7 @@ function Desk() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setQuickStrategyId(null);
+        setQuickPortfolioId(null);
         setMobileNavOpen(false);
         setPaletteOpen((v) => !v);
       }

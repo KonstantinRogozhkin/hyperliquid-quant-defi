@@ -1,4 +1,4 @@
-import { fmtBeta, fmtInt, fmtPct, fmtUsd, fx, num } from "./helpers";
+import { fmtInt, fmtPct, fmtUsd, fx, num } from "./helpers";
 import type { PromotedAlphaPoolGraduation } from "./types";
 
 interface ReadinessRow {
@@ -62,13 +62,13 @@ export function buildReadinessRows(grad: PromotedAlphaPoolGraduation | null, lan
     add("evidence", "Evidence of profit (t-statistic)", "Доказанность прибыли (t-статистика)",
       tstat == null ? "—" : fx(tstat, 2), `≥${fx(minT, 1)}`, tstat != null && tstat >= minT, /^tstat/);
   }
-  add("drawdown", "Maximum drawdown", "Максимальная просадка", dd == null ? "—" : fmtPct(Math.abs(dd), 2),
-    `<${fmtPct(req.max_dd_pct, 2)}`, dd != null && Math.abs(dd) < req.max_dd_pct, /^(dd|trailing_dd)/);
-  add("btc_beta", "Absolute BTC beta", "Модуль беты к BTC", beta == null ? "—" : fmtBeta(Math.abs(beta)),
+  add("drawdown", "Maximum drawdown", "Максимальная просадка", dd == null ? "—" : fmtPct(Math.abs(dd), 2, false),
+    `<${fmtPct(req.max_dd_pct, 2, false)}`, dd != null && Math.abs(dd) < req.max_dd_pct, /^(dd|trailing_dd)/);
+  add("btc_beta", "Absolute BTC beta", "Модуль беты к BTC", beta == null ? "—" : (Math.abs(beta) < 0.01 ? "0" : fx(Math.abs(beta), 2)),
     `≤${fx(req.max_abs_btc_beta, 2)}`, beta != null && Math.abs(beta) <= req.max_abs_btc_beta, /^btc_beta/);
   if (results?.concentration != null) {
-    add("concentration", "Largest model share", "Макс. доля модели", share == null ? "—" : fmtPct(100 * share),
-      limit == null ? "—" : `≤${fmtPct(100 * limit)}`, false, /^invalid_model_allocation/);
+    add("concentration", "Largest model share", "Макс. доля модели", share == null ? "—" : fmtPct(100 * share, 2, false),
+      limit == null ? "—" : `≤${fmtPct(100 * limit, 2, false)}`, false, /^invalid_model_allocation/);
   }
   add("integrity", "Data integrity and freshness", "Целостность и свежесть данных",
     results?.integrity ? "✓" : "—", "✓", false, /^integrity_errors/);

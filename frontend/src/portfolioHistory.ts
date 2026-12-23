@@ -52,7 +52,7 @@ export function liveHistory(curve: CurveLike | null | undefined, liveReturnPct?:
     return { ...m, ts: dayStart(m.date) + (DAY_MS * k) / (perDay.get(m.date) ?? 1) };
   });
   const last = num(liveReturnPct);
-  if (last !== null && points.length > 1) points[points.length - 1].pct = last;
+  if (last !== null && points.length >= 1) points[points.length - 1].pct = last;
   if (points[0].pct === 0) return points;
   // The curve starts at the first day's close: launch itself, a moment before it, is 0%.
   const ts = dayStart(points[0].date);
@@ -81,11 +81,18 @@ export function dailyPnl(points: HistoryPoint[], capitalUsd: number | null | und
 
 /** Shift a curve so that it ends at 0% at launch (the close of `launch.date`) and the live line continues it. */
 export function endAtLaunch(curve: CurveLike, launch: HistoryPoint): HistoryPoint[] {
-  const points = curve.dates
-    .map((date, i) => ({ date: date.slice(0, 10), pct: curve.return_pct[i], ts: dayStart(date) + DAY_MS }))
-    .filter((p) => p.date <= launch.date);
+  const points = (curve?.dates ?? [])
+    .map((date, i) => {
+      const pct = num(curve.return_pct[i]);
+      const startTs = dayStart(date);
+      return pct !== null && Number.isFinite(startTs)
+        ? { date: date.slice(0, 10), pct, ts: startTs + DAY_MS }
+        : null;
+    })
+    .filter((p): p is HistoryPoint => p !== null && p.date <= launch.date);
   if (points.length < 2) return [];
   const end = 1 + points[points.length - 1].pct / 100;
+  if (!Number.isFinite(end) || end <= 0) return [];
   return points.map((p) => ({ ...p, pct: ((1 + p.pct / 100) / end - 1) * 100 }));
 }
 
@@ -174,7 +181,7 @@ export function correlationGrid(
   analytics: Pick<AnalyticsPayload, "correlation" | "curves"> | null | undefined,
 ): CorrelationGrid | null {
   const corr = analytics?.correlation;
-  if (!corr?.ids?.length || !analytics?.curves) return null;
+  if (!corr?.ids?.length || !Array.isArray(corr.matrix) || !analytics?.curves) return null;
   const index = Object.fromEntries(corr.ids.map((id, i) => [id, i]));
   const held = names
     .map((name) => ({ name, id: curveId(name, index) }))

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { apiFetch } from "../apiClient";
 import type { GlossaryKey } from "../glossary";
-import { fmtGrouped, fmtPct, fmtPx, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtBps, fmtGrouped, fmtPct, fmtPx, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 export { fmtPx };
 import { useLang } from "../i18n";
 import type { PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
@@ -62,12 +62,12 @@ function fmtHeld(hours: number | null, lang: string): string {
   return d > 0 ? `${d}d ${h}h` : `${h}h`;
 }
 
-export function fmtSignedBps(v: number | null): string {
-  if (v === null || !Number.isFinite(v)) return "—";
-  return fmtGrouped(v, 1, true);
+export function BpsValue({ v }: { v: number | null }) {
+  const { t } = useLang();
+  const s = fmtBps(v, 1, true);
+  if (s === "—") return <>—</>;
+  return <>{s.replace(/\s*bps$/, "")}<span className="dm-unit">{t("bps", "б.п.")}</span></>;
 }
-
-/** Time-aware EMA (half-life in hours) that skips gaps; smooths unsynchronised hourly closes of two venues. */
 export function emaSeries(vals: Array<number | null>, ts: number[], halfLifeH = 3): Array<number | null> {
   let prev: number | null = null;
   let prevTs = 0;
@@ -116,15 +116,7 @@ export function KpiCell({ k, value, cls, sub }: { k: GlossaryKey; value: ReactNo
   );
 }
 
-export function BpsValue({ v }: { v: number | null }) {
-  const { t } = useLang();
-  return (
-    <>
-      {fmtSignedBps(v)}
-      <span className="dm-unit">{t("bps", "б.п.")}</span>
-    </>
-  );
-}
+/** Time-aware EMA (half-life in hours) that skips gaps; smooths unsynchronised hourly closes of two venues. */
 
 export interface ChartModel {
   pts: PositionSpreadPoint[];
@@ -392,7 +384,7 @@ export function SpreadChart({
                 <text x={PL + 4} y={refY - 4} fill={C_ENTRY} fontSize="10" fontFamily="monospace">
                   {data.kind === "pair"
                     ? t("entry 0", "вход 0")
-                    : `${refLabel ?? t("entry", "вход")} ${fmtSignedBps(model.bottomRef)}`}
+                    : `${refLabel ?? t("entry", "вход")} ${fmtBps(model.bottomRef, 1, true).replace(/\s*bps$/, "")}`}
                 </text>
               </g>
             )}
@@ -477,14 +469,14 @@ export function SpreadChart({
           )}
           {!single && hoverBottom !== null && (
             <div>
-              <span style={{ color: C_SPREAD }}>{t("Spread", "Спред")}</span> {fmtSignedBps(hoverBottom)} {t("bps", "б.п.")}
+              <span style={{ color: C_SPREAD }}>{t("Spread", "Спред")}</span> {fmtBps(hoverBottom, 1, true).replace(/\s*bps$/, "")} {t("bps", "б.п.")}
               {model.bottomSmooth && model.bottomSmooth[hover as number] !== null && (
-                <span className="muted"> · EMA {fmtSignedBps(model.bottomSmooth[hover as number])}</span>
+                <span className="muted"> · EMA {fmtBps(model.bottomSmooth[hover as number], 1, true).replace(/\s*bps$/, "")}</span>
               )}
               {hoverMove !== null && (
                 <span className={hoverMove * model.goodDir > 0.05 ? "pos" : hoverMove * model.goodDir < -0.05 ? "neg" : "muted"}>
                   {" "}
-                  ({fmtSignedBps(hoverMove)} {refLabel ? t("vs avg", "к среднему") : t("vs entry", "к входу")})
+                  ({fmtBps(hoverMove, 1, true).replace(/\s*bps$/, "")} {refLabel ? t("vs avg", "к среднему") : t("vs entry", "к входу")})
                 </span>
               )}
             </div>
@@ -521,29 +513,23 @@ export function PositionSpreadModal({
     setData(null);
     setErr(null);
     if (reserve) return;
-    const controller = new AbortController();
+    let unmounted = false;
+    let seq = 0;
+    let activeCtrl: AbortController | null = null;
     const qs = new URLSearchParams({ strategy_id: deal.strategy_id, symbol: deal.symbol });
-    const load = () =>
-      apiFetch(`/api/v1/positions/spread-history?${qs.toString()}`, { signal: controller.signal })
-        .then((r) => {
-          if (!r.ok) throw new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`);
-          return r.json() as Promise<PositionSpreadPayload>;
-        })
-        .then((d) => {
-          if (controller.signal.aborted) return;
-          setData(d);
-          setErr(null);
-        })
-        .catch((e: unknown) => {
-          if (!controller.signal.aborted) setErr(e instanceof Error ? e.message : String(e));
-        });
-    void load();
-    // Re-poll only while the tab is visible; closing the modal (or switching deal) aborts in-flight requests.
-    const stopPolling = startVisiblePolling(() => void load(), SPREAD_POLL_MS);
-    return () => {
-      controller.abort();
-      stopPolling();
+    const load = () => {
+      activeCtrl?.abort();
+      const ctrl = new AbortController();
+      activeCtrl = ctrl;
+      const mySeq = ++seq;
+      void apiFetch(`/api/v1/positions/spread-history?${qs.toString()}`, { signal: ctrl.signal })
+        .then((r) => (r.ok ? (r.json() as Promise<PositionSpreadPayload>) : Promise.reject(new Error(r.status === 404 ? "not_found" : `HTTP ${r.status}`))))
+        .then((d) => { if (!unmounted && !ctrl.signal.aborted && mySeq === seq) { setData(d); setErr(null); } })
+        .catch((e: unknown) => { if (!unmounted && !ctrl.signal.aborted && mySeq === seq) setErr(e instanceof Error ? e.message : String(e)); });
     };
+    load();
+    const stopPolling = startVisiblePolling(load, SPREAD_POLL_MS);
+    return () => { unmounted = true; activeCtrl?.abort(); stopPolling(); };
   }, [deal.strategy_id, deal.symbol, reserve]);
 
   useEffect(() => {
@@ -631,7 +617,7 @@ export function PositionSpreadModal({
               k="dmChartSpreadPair"
               cls={moveCls}
               value={<BpsValue v={spreadMove} />}
-              sub={moveUsd !== null ? `≈ ${moveUsd >= 0 ? "+" : ""}${fmtUsd(moveUsd)}` : undefined}
+              sub={moveUsd !== null ? `≈ ${fmtSignedUsd(moveUsd)}` : undefined}
             />
           )}
           {!reserve && data?.kind === "same_asset" && (
@@ -642,7 +628,7 @@ export function PositionSpreadModal({
                 k="dmSpreadMove"
                 cls={moveCls}
                 value={<BpsValue v={spreadMove} />}
-                sub={moveUsd !== null ? `≈ ${moveUsd >= 0 ? "+" : ""}${fmtUsd(moveUsd)}` : undefined}
+                sub={moveUsd !== null ? `≈ ${fmtSignedUsd(moveUsd)}` : undefined}
               />
             </>
           )}
@@ -651,7 +637,7 @@ export function PositionSpreadModal({
           <KpiCell
             k="colDealCarryDay"
             cls={signCls(deal.carry_per_day_usd)}
-            value={`${(num(deal.carry_per_day_usd) ?? 0) >= 0 ? "+" : ""}${fmtUsd(deal.carry_per_day_usd)}`}
+            value={fmtSignedUsd(deal.carry_per_day_usd)}
             sub={`APR ${fmtPct(deal.live_apr_pct, 1)}`}
           />
           <KpiCell k="colDealNetPnl" cls={signCls(deal.net_pnl_usd)} value={fmtUsd(deal.net_pnl_usd)} />

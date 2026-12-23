@@ -148,7 +148,7 @@ export function AiArenaInspector({
             <div className="kpi-card">
               <div className="kpi-label">{t("Tokens / Latency", "Токены / Время")}</div>
               <div className="kpi-value" style={{ fontSize: 15 }}>
-                {fmtInt(ld.total_tokens)} · {fmtDuration(ld.total_latency_ms / 1000, "s", 1)}
+                {fmtInt(ld.total_tokens)} · {ld.total_latency_ms != null && Number.isFinite(ld.total_latency_ms) ? fmtDuration(ld.total_latency_ms / 1000, "s", 1) : "—"}
               </div>
             </div>
             <div className="kpi-card">
@@ -234,7 +234,7 @@ export function AiArenaInspector({
                         <span className="muted" style={{ fontSize: 12 }}>
                           {t("tools", "инстр.")}: {fmtInt(st.tool_calls_count)} ·{" "}
                           {fmtInt((st.input_tokens ?? 0) + (st.output_tokens ?? 0))} tok ·{" "}
-                          {fmtDuration(st.latency_ms / 1000, "s", 1)} · {fmtCostUsd(st.estimated_cost_usd, 3)}
+                          {st.latency_ms != null && Number.isFinite(st.latency_ms) ? fmtDuration(st.latency_ms / 1000, "s", 1) : "—"} · {fmtCostUsd(st.estimated_cost_usd, 3)}
                         </span>
                       </div>
                       {st.rationale_summary && (

@@ -1,7 +1,7 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { GlossaryKey } from "../glossary";
-import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtCostUsd, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { buildCatalogRows, canonicalCatalogId, type CatalogStrategyItem } from "../strategyCatalog";
 import { getStrategyGuide, STRATEGY_GUIDE_GROUPS, type StrategyGuideGroup } from "../strategyGuides";
@@ -316,7 +316,7 @@ function StrategyInlineDossier({
                   <strong className="mono">
                     <span className={signCls(pb.earned_carry_usd)}>{fmtSignedUsd(pb.earned_carry_usd, 1)}</span>
                     <span className="muted"> / </span>
-                    <span className="warn">-{fmtUsd(pb.total_fee_budget_usd, 1)}</span>
+                    <span className="warn">{fmtCostUsd(pb.total_fee_budget_usd, 1)}</span>
                   </strong>
                 </div>
                 <div className="sc-dossier-kpi">
