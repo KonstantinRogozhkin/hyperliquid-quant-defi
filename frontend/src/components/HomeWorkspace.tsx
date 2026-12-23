@@ -1,4 +1,3 @@
-import { FundPace } from "./FundPace";
 import { lazy, Suspense, useMemo } from "react";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -10,7 +9,6 @@ import type {
   PaybackOpenPositionRow,
   WorkspaceId,
 } from "../types";
-import { FundEquityChart } from "./HomeVisuals";
 import { HomeTopPortfolios } from "./HomeTopPortfolios";
 import { SimpleHome } from "./SimpleHome";
 
@@ -78,12 +76,6 @@ export function HomeWorkspace({
     const all = data?.payback?.open_positions ?? [];
     return all.filter((d) => !isExpDealHome(d, data)).length;
   }, [data]);
-
-  const demoEquity = data ? (primaryPayback?.current_equity_usd ?? data.autopilot?.net_equity_usd ?? 250_000) : null;
-  const demoStart = data ? (primaryPayback?.starting_capital_usd ?? data.autopilot?.starting_capital_usd ?? 250_000) : null;
-  const demoDelta = demoEquity !== null && demoStart !== null ? demoEquity - demoStart : null;
-  const demoDeltaPct =
-    demoDelta !== null && demoStart !== null && demoStart > 0 ? (demoDelta / demoStart) * 100 : null;
 
   const allocatedSleeves = useMemo(() => {
     const sleeves = data?.autopilot?.sleeves ?? [];
@@ -201,105 +193,7 @@ export function HomeWorkspace({
         </button>
       </section>}
 
-      {proMode && <div className="home-pillars">
-        {/* Pillar 1: Autopilot Fund ($250k Demo) */}
-        <section className="card home-pillar-card" data-testid="home-fund-card">
-          <div className="home-pillar-head">
-            <h2 className="home-pillar-title">
-              {t("Autopilot Fund — Demo $250k", "Автопилот-фонд — Демо $250k")}
-            </h2>
-            {primaryPayback && (
-              <span className={`badge ${primaryPayback.status_code === "in_profit" ? "badge-ok" : "badge-cyan"}`}>
-                {primaryPayback.status_code === "in_profit"
-                  ? t("Fees Recovered ✓", "Комиссии окуплены ✓")
-                  : `${t("Payback", "Окупаемость")} ${fx(primaryPayback.fees_recovered_pct, 0, "%")}`}
-              </span>
-            )}
-          </div>
-
-          <div>
-            <div className="kpi-label">
-              {t("Fund Equity", "Капитал фонда")}
-              {data?.autopilot?.observed_at_utc && ` · ${data.autopilot.observed_at_utc}`}
-            </div>
-            <div className="home-fund-equity">{fmtUsd(demoEquity)}</div>
-            <div className={`home-fund-delta ${signCls(demoDelta)}`}>
-              {demoStart !== null && demoDelta !== null ? (
-                <>
-                  {fmtSignedUsd(demoDelta)} ({fmtPct(demoDeltaPct, 2)})
-                  <span className="muted"> · {t("Start", "Старт")} {fmtUsd(demoStart, 0)}</span>
-                </>
-              ) : t("Awaiting live snapshot", "Ожидание данных сервера")}
-            </div>
-          </div>
-
-          <FundPace
-            row={primaryPayback}
-            layout="grid"
-            extra={<b>{openDealsCount} {t("active deals", "акт. сделок")}</b>}
-          />
-
-          <FundEquityChart
-            ticks={data?.autopilot_equity_curve}
-            history={primaryPayback?.history}
-            paceUsd={primaryPayback?.observed_net_pnl_per_day_usd}
-            equityUsd={demoEquity}
-          />
-
-          {allocatedSleeves.length > 0 && (
-            <div className="home-alloc">
-              <div className="home-alloc-bar" aria-label={t("Capital allocation", "Распределение капитала")}>
-                {allocatedSleeves.map((sl, idx) => (
-                  <div
-                    key={sl.name}
-                    className="home-alloc-seg"
-                    style={{
-                      width: `${Math.max(2, num(sl.actual_weight_pct) ?? 0)}%`,
-                      background: SLEEVE_COLORS[idx % SLEEVE_COLORS.length],
-                    }}
-                    title={`${humanSleeveName(sl.name, lang)}: ${fx(sl.actual_weight_pct, 1, "%")}`}
-                  />
-                ))}
-              </div>
-              <div className="home-alloc-legend">
-                {allocatedSleeves.map((sl, idx) => (
-                  <span key={sl.name} className="home-alloc-chip">
-                    <span
-                      className="home-alloc-swatch"
-                      style={{ background: SLEEVE_COLORS[idx % SLEEVE_COLORS.length] }}
-                      aria-hidden="true"
-                    />
-                    {humanSleeveName(sl.name, lang)} {fx(sl.actual_weight_pct, 0, "%")}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="home-pillar-footer">
-            <span className="section-sub">
-              {t(
-                "Real quotes & fees, virtual capital · Sandbox & Testnet kept strictly separate",
-                "Реальные котировки и комиссии, виртуальный капитал · Песочница и Testnet строго отделены",
-              )}
-            </span>
-            <div className="controls">
-              <button type="button" className="btn btn-sm" onClick={() => onNavigate("portfolio", "payback")}>
-                {t("Payback 30/90d", "Окупаемость")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm home-cta"
-                onClick={() => onNavigate("portfolio", "summary")}
-              >
-                {t("Open Fund →", "Открыть фонд →")}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <HomeTopPortfolios onNavigate={onNavigate} onOpenPortfolio={onOpenPortfolio} />
-      </div>}
+      {proMode && <HomeTopPortfolios onNavigate={onNavigate} onOpenPortfolio={onOpenPortfolio} />}
 
       {/* Live PnL & Autopilot Status Board (24h / 7d / Deploy / ITD) */}
       {proMode && (

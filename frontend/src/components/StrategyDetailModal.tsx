@@ -5,7 +5,7 @@ import { fmtPct, fmtPctNum, fmtScore, fmtUsd, fx, num, signCls } from "../helper
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
 import type { HorizonMetrics, LeaderboardRow, MonthlyReturnRow, PnlBridge, StrategyDetailPayload } from "../types";
-import { MultiSeriesChart } from "./Charts";
+import { StrategyHistory } from "./PerformanceHistory";
 import { KpiCell } from "./PositionSpreadModal";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
 import { InfoTip, Tip } from "./Tooltip";
@@ -405,6 +405,8 @@ export function StrategyDetailModal({
   const sortino = net ? s.sortino_net : s.sortino_gross;
   const maxDd = net ? s.max_dd_net_pct : s.max_dd_gross_pct;
   const curDd = net ? (s.current_dd_net_pct ?? s.current_dd_gross_pct) : s.current_dd_gross_pct;
+  const grossShare = num(s.share_price_gross) ?? 0;
+  const capitalUsd = grossShare > 0 && num(s.equity_usd) !== null ? (s.equity_usd ?? 0) / grossShare : null;
   const posDays = net ? (s.positive_days_net_pct ?? s.positive_days_pct) : s.positive_days_pct;
   const winStreak = net ? (s.longest_win_streak_net ?? s.longest_win_streak) : s.longest_win_streak;
   const lossStreak = net ? (s.longest_loss_streak_net ?? s.longest_loss_streak) : s.longest_loss_streak;
@@ -513,20 +515,11 @@ export function StrategyDetailModal({
               <div className="sd-pane">
                 {curve.dates.length > 0 ? (
                   <>
-                    <div className="dm-legend" style={{ marginBottom: 4 }}>
-                      <span className="dm-legend-item">
-                        <i style={{ background: C_NET }} /> {t("Net share price", "Чистая цена пая")}
-                      </span>
-                      <span className="dm-legend-item">
-                        <i style={{ background: C_GROSS }} /> {t("Gross share price", "Валовая цена пая")}
-                      </span>
-                    </div>
-                    <MultiSeriesChart
-                      dates={curve.dates}
-                      series={[
-                        { id: "net", name: t("Net", "Чистая"), color: C_NET, values: curve.netPct },
-                        { id: "gross", name: t("Gross", "Валовая"), color: C_GROSS, values: curve.grossPct },
-                      ]}
+                    <StrategyHistory
+                      strategyId={strategyId}
+                      curve={{ dates: curve.dates, return_pct: net ? curve.netPct : curve.grossPct }}
+                      capitalUsd={capitalUsd}
+                      withBacktest={net}
                     />
                     <SectionHead k="sdUnderwater" />
                     <UnderwaterChart dates={curve.dates} values={curve.underwater} />

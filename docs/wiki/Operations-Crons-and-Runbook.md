@@ -132,6 +132,11 @@ make dashboard
 # Исторический A/B бэктест Spot+Perp (Baseline vs 7d-фильтр + HLP Auto-Sweep) за 60 дней
 .venv/bin/python scripts/analytics/run_hl_spot_perp_backtest.py --coins BTC,ETH,SOL,HYPE,PAXG,ZEC --days 60
 
+# Бэктест кросс-секционных (XS) книг боевым движком на истории Hyperliquid до дня их запуска.
+# Пишет frontend/src/data/strategyBacktests.json: эту линию сайт рисует слева от старта реального теста.
+# Перезапускайте только при смене настроек книги: Hyperliquid хранит около 208 дней часовых свечей
+.venv/bin/python scripts/analytics/build_strategy_backtests.py --cache-dir /tmp/hl-history
+
 # Монте-Карло симулятор Autopilot: 100 вариантов будущего × 14 дней + 4 стресс-сценария,
 # сравнение текущего конфига с кандидатом (read-only: живые data/ не меняются)
 .venv/bin/python scripts/analytics/run_hl_autopilot_scenarios.py --paths 100 --days 14 \
