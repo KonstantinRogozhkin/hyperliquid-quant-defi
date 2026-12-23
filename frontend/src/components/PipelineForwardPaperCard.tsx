@@ -2,6 +2,7 @@ import { DEFAULT_FORWARD_PAPER_CANDIDATES } from "../forwardPaperDefaults";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { ForwardPaperSummary, UwFeedSummary } from "../types";
+import { PipelineGoal100Table } from "./PipelineGoal100Table";
 
 function venueTag(v: string): string {
   switch (v) {
@@ -23,6 +24,12 @@ function venueTag(v: string): string {
       return "BN";
     case "hip3":
       return "HIP3";
+    case "yahoo":
+      return "YF";
+    case "defillama":
+      return "DL";
+    case "hl_ext":
+      return "HL150";
     default:
       return v.toUpperCase().slice(0, 3);
   }
@@ -37,6 +44,8 @@ export function PipelineForwardPaperCard({
 }) {
   const { lang, t } = useLang();
   const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_FORWARD_PAPER_CANDIDATES;
+  const coreCandidates = candidates.filter((c) => c.group !== "goal_100");
+  const goal100Candidates = candidates.filter((c) => c.group === "goal_100");
   const venueHealth = summary?.venue_health ?? {};
 
   return (
@@ -61,6 +70,11 @@ export function PipelineForwardPaperCard({
           <span className="pill" style={{ fontSize: 11 }}>
             {t("0% capital · outside PAP", "0% капитала · вне реестра PAP")}
           </span>
+          {summary?.current_market_phase && (
+            <span className="pill" data-testid="forward-paper-market-phase" style={{ fontSize: 11 }}>
+              {t("Phase", "Фаза")}: {summary.current_market_phase}
+            </span>
+          )}
           {Object.entries(venueHealth).map(([venue, info]) => {
             const st = String(info?.status ?? "unknown");
             return (
@@ -78,7 +92,7 @@ export function PipelineForwardPaperCard({
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 10, marginTop: 10 }}>
-        {candidates.map((c) => {
+        {coreCandidates.map((c) => {
           const title = lang === "ru" ? (c.label_ru || c.candidate_id) : (c.label_en || c.candidate_id);
           const statusLabel =
             c.status === "gate_ready"
@@ -217,6 +231,13 @@ export function PipelineForwardPaperCard({
             </span>
           </div>
         </div>
+      )}
+
+      {goal100Candidates.length > 0 && (
+        <PipelineGoal100Table
+          candidates={goal100Candidates}
+          currentPhase={summary?.current_market_phase ?? null}
+        />
       )}
     </section>
   );

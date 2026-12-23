@@ -1,0 +1,499 @@
+"""Cached read-only public market data collectors for Goal-100 multi-market forward paper.
+
+- Yahoo Finance v8 daily chart OHLCV cache (``yf_daily_cache.parquet``), refreshed at most
+  once every 16h UTC with a hard wall-clock budget so worker ticks never time out.
+- Hyperliquid extended 1D & 4H caches (``hl_perp_1d_ext_cache.parquet``,
+  ``hl_perp_4h_ext_cache.parquet``) refreshed at most once every 12h UTC.
+- DeFiLlama LST staking APY snapshot (``lst_yields_cache.json``) refreshed every 12h UTC.
+
+Uses ``hl_quant.common.http.make_client`` exclusively.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+import logging
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import pandas as pd
+
+from hl_quant.common.http import make_client
+from hl_quant.common.io import read_json_safe, write_json_atomic
+
+logger = logging.getLogger("hl_quant.alpha.forward_paper.market_feeds")
+
+HL_INFO_URL = "https://api.hyperliquid.xyz/info"
+YF_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
+DEFILLAMA_POOLS_URL = "https://yields.llama.fi/pools"
+_YF_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HLQuantPaper/1.0)"}
+
+YF_CACHE_NAME = "yf_daily_cache.parquet"
+YF_META_NAME = "yf_daily_meta.json"
+HL_EXT_1D_CACHE_NAME = "hl_perp_1d_ext_cache.parquet"
+HL_EXT_1D_META_NAME = "hl_perp_1d_ext_meta.json"
+HL_EXT_4H_CACHE_NAME = "hl_perp_4h_ext_cache.parquet"
+HL_EXT_4H_META_NAME = "hl_perp_4h_ext_meta.json"
+LST_CACHE_NAME = "lst_yields_cache.json"
+
+_YF_COLS = ["day", "ticker", "open", "high", "low", "close", "volume"]
+_HL1D_COLS = ["day", "coin", "open", "high", "low", "close", "volume", "quote_vol", "num_trades"]
+_HL4H_COLS = ["bar_utc", "coin", "open", "high", "low", "close", "volume", "quote_vol"]
+
+
+def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float) -> bool:
+    if not meta_path.is_file():
+        return False
+    doc = read_json_safe(meta_path)
+    if not isinstance(doc, dict):
+        return False
+    raw = doc.get("last_refresh_utc")
+    if not raw:
+        return False
+    try:
+        last_dt = pd.Timestamp(str(raw))
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.tz_localize("UTC")
+        else:
+            last_dt = last_dt.tz_convert("UTC")
+        age_h = (pd.Timestamp(now_utc).tz_convert("UTC") - last_dt).total_seconds() / 3600.0
+        return age_h < float(max_age_hours)
+    except (TypeError, ValueError) as exc:
+        logger.debug("Invalid meta timestamp in %s: %s", meta_path, exc)
+        return False
+
+
+def _write_meta(meta_path: Path, now_utc: datetime, extra: dict[str, Any]) -> None:
+    payload = {"last_refresh_utc": now_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **extra}
+    write_json_atomic(meta_path, payload)
+
+
+def _extract_yf_marks(df: pd.DataFrame) -> dict[str, float]:
+    if df.empty or not {"day", "ticker", "close"}.issubset(df.columns):
+        return {}
+    latest = df.sort_values("day").groupby("ticker")["close"].last()
+    out: dict[str, float] = {}
+    for tk, val in latest.items():
+        try:
+            px = float(val)
+        except (TypeError, ValueError) as exc:
+            logger.debug("Skipping invalid YF mark for %s: %s", tk, exc)
+            continue
+        if px > 0.0:
+            out[f"yf:{tk}"] = px
+    return out
+
+
+def _fetch_one_yf(client: Any, ticker: str, *, cold: bool) -> list[dict[str, Any]]:
+    url = YF_CHART_URL.format(sym=quote(ticker, safe=""))
+    params = {"range": "2y" if cold else "10d", "interval": "1d"}
+    resp = client.get(url, params=params, headers=_YF_HEADERS)
+    if resp.status_code == 404:
+        return []
+    resp.raise_for_status()
+    body = resp.json() or {}
+    results = (body.get("chart") or {}).get("result") or []
+    if not results:
+        return []
+    res = results[0]
+    ts_list = res.get("timestamp") or []
+    quote_list = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+    opens = quote_list.get("open") or []
+    highs = quote_list.get("high") or []
+    lows = quote_list.get("low") or []
+    closes = quote_list.get("close") or []
+    vols = quote_list.get("volume") or []
+    adj_list = ((res.get("indicators") or {}).get("adjclose") or [{}])
+    adjcloses = adj_list[0].get("adjclose") if adj_list and isinstance(adj_list[0], dict) else None
+
+    rows: list[dict[str, Any]] = []
+    for i, ts in enumerate(ts_list):
+        if ts is None:
+            continue
+        c_raw = adjcloses[i] if (adjcloses is not None and i < len(adjcloses) and adjcloses[i] is not None) else (
+            closes[i] if i < len(closes) else None
+        )
+        if c_raw is None:
+            continue
+        c_val = float(c_raw)
+        if c_val <= 0.0:
+            continue
+        o_val = float(opens[i]) if i < len(opens) and opens[i] is not None else c_val
+        h_val = float(highs[i]) if i < len(highs) and highs[i] is not None else c_val
+        l_val = float(lows[i]) if i < len(lows) and lows[i] is not None else c_val
+        v_val = float(vols[i]) if i < len(vols) and vols[i] is not None else 0.0
+        rows.append(
+            {
+                "day": pd.Timestamp(int(ts), unit="s", tz="UTC").floor("D"),
+                "ticker": ticker,
+                "open": o_val,
+                "high": h_val,
+                "low": l_val,
+                "close": c_val,
+                "volume": max(0.0, v_val),
+            }
+        )
+    return rows
+
+
+def fetch_yf_daily_cached(
+    cache_dir: Path,
+    tickers: Sequence[str],
+    *,
+    now_utc: datetime,
+    refresh_hours: float = 16.0,
+    max_fetch_s: float = 45.0,
+    max_workers: int = 12,
+    timeout_s: float = 10.0,
+) -> tuple[pd.DataFrame, dict[str, float], dict[str, Any]]:
+    """Return ``(yf_daily_df, yf_marks, health)`` using a daily parquet cache and bounded parallel fetch."""
+    cache_path = cache_dir / YF_CACHE_NAME
+    meta_path = cache_dir / YF_META_NAME
+    wanted = sorted({str(t) for t in tickers if t and str(t) != "CL=F"})
+    cached_df = pd.DataFrame(columns=_YF_COLS)
+    if cache_path.is_file():
+        try:
+            cached_df = pd.read_parquet(cache_path)
+            if not cached_df.empty:
+                cached_df["day"] = pd.to_datetime(cached_df["day"], utc=True, errors="coerce").dt.floor("D")
+        except Exception as exc:
+            logger.warning("Failed reading YF daily cache %s: %s", cache_path, exc)
+            cached_df = pd.DataFrame(columns=_YF_COLS)
+
+    counts = cached_df.groupby("ticker")["day"].nunique().to_dict() if not cached_df.empty else {}
+    present = sum(1 for t in wanted if int(counts.get(t, 0)) >= 120)
+    coverage_ok = bool(wanted) and (present / len(wanted)) >= 0.90
+    if coverage_ok and _is_meta_fresh(meta_path, now_utc, refresh_hours):
+        return (
+            cached_df,
+            _extract_yf_marks(cached_df),
+            {"status": "ok", "tickers_ok": present, "tickers_total": len(wanted), "cached": True},
+        )
+
+    # Fetch missing/cold tickers first, then warm refresh for the rest within wall-clock budget.
+    cold_set = {t for t in wanted if int(counts.get(t, 0)) < 120}
+    ordered = sorted(wanted, key=lambda t: (0 if t in cold_set else 1, t))
+    new_rows: list[dict[str, Any]] = []
+    ok_n = 0
+    err_n = 0
+    last_err: str | None = None
+
+    with make_client(timeout=timeout_s, retries=1) as client:
+        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
+            futs: dict[Any, str] = {
+                pool.submit(_fetch_one_yf, client, tk, cold=(tk in cold_set)): tk for tk in ordered
+            }
+            try:
+                for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
+                    tk = futs[fut]
+                    try:
+                        rows = fut.result()
+                        if rows:
+                            new_rows.extend(rows)
+                            ok_n += 1
+                    except Exception as exc:
+                        err_n += 1
+                        code = getattr(getattr(exc, "response", None), "status_code", None)
+                        last_err = f"{type(exc).__name__}({code})" if code is not None else type(exc).__name__
+                        logger.debug("YF fetch skipped for %s: %s", tk, last_err)
+            except TimeoutError as exc:
+                logger.warning("YF daily fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
+                for fut in futs:
+                    if not fut.done():
+                        fut.cancel()
+
+    if new_rows:
+        fresh = pd.DataFrame(new_rows, columns=_YF_COLS)
+        fresh["day"] = pd.to_datetime(fresh["day"], utc=True, errors="coerce").dt.floor("D")
+        combined = pd.concat([cached_df, fresh], ignore_index=True) if not cached_df.empty else fresh
+        combined = combined.drop_duplicates(subset=["day", "ticker"], keep="last").sort_values(["day", "ticker"])
+        keep_from = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=760)
+        combined = combined[combined["day"] >= keep_from].reset_index(drop=True)
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            combined.to_parquet(cache_path, index=False)
+        except Exception as exc:
+            logger.warning("Failed writing YF daily cache %s: %s", cache_path, exc)
+    else:
+        combined = cached_df
+
+    new_counts = combined.groupby("ticker")["day"].nunique().to_dict() if not combined.empty else {}
+    total_ok = sum(1 for t in wanted if int(new_counts.get(t, 0)) >= 5)
+    complete = bool(wanted) and (total_ok / len(wanted)) >= 0.85 and len(ordered) == ok_n + err_n
+    if complete:
+        _write_meta(meta_path, now_utc, {"tickers_ok": total_ok, "tickers_total": len(wanted)})
+
+    status = "ok" if (wanted and total_ok / len(wanted) >= 0.80) else ("degraded" if total_ok > 0 else "down")
+    return (
+        combined,
+        _extract_yf_marks(combined),
+        {
+            "status": status,
+            "tickers_ok": total_ok,
+            "tickers_total": len(wanted),
+            "fetched": ok_n,
+            "errors": err_n,
+            "last_error": last_err,
+            "cached": False,
+        },
+    )
+
+
+def _fetch_one_hl_candle(
+    client: Any,
+    coin: str,
+    interval: str,
+    start_ms: int,
+    end_ms: int,
+) -> list[dict[str, Any]]:
+    resp = client.post(
+        HL_INFO_URL,
+        json={"type": "candleSnapshot", "req": {"coin": coin, "interval": interval, "startTime": start_ms, "endTime": end_ms}},
+    )
+    resp.raise_for_status()
+    candles = resp.json() or []
+    out: list[dict[str, Any]] = []
+    time_col = "day" if interval == "1d" else "bar_utc"
+    floor_unit = "D" if interval == "1d" else "4h"
+    for c in candles:
+        c_val = float(c.get("c") or 0.0)
+        if c_val <= 0.0:
+            continue
+        v_val = float(c.get("v") or 0.0)
+        row: dict[str, Any] = {
+            time_col: pd.Timestamp(int(c["t"]), unit="ms", tz="UTC").floor(floor_unit),
+            "coin": coin,
+            "open": float(c.get("o") or c_val),
+            "high": float(c.get("h") or c_val),
+            "low": float(c.get("l") or c_val),
+            "close": c_val,
+            "volume": v_val,
+            "quote_vol": v_val * c_val,
+        }
+        if interval == "1d":
+            row["num_trades"] = float(c.get("n") or 0.0)
+        out.append(row)
+    return out
+
+
+def fetch_hl_ext_daily_cached(
+    cache_dir: Path,
+    coins: Sequence[str],
+    *,
+    now_utc: datetime,
+    refresh_hours: float = 12.0,
+    cold_days: int = 180,
+    warm_days: int = 7,
+    max_fetch_s: float = 45.0,
+    max_workers: int = 3,
+    timeout_s: float = 10.0,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Fetch extended Hyperliquid 1D OHLCV cache for Goal-100 crypto universes."""
+    cache_path = cache_dir / HL_EXT_1D_CACHE_NAME
+    meta_path = cache_dir / HL_EXT_1D_META_NAME
+    wanted = sorted({str(c) for c in coins if c})
+    cached_df = pd.DataFrame(columns=_HL1D_COLS)
+    if cache_path.is_file():
+        try:
+            cached_df = pd.read_parquet(cache_path)
+            if not cached_df.empty:
+                cached_df["day"] = pd.to_datetime(cached_df["day"], utc=True, errors="coerce").dt.floor("D")
+        except Exception as exc:
+            logger.warning("Failed reading HL ext 1D cache %s: %s", cache_path, exc)
+            cached_df = pd.DataFrame(columns=_HL1D_COLS)
+
+    counts = cached_df.groupby("coin")["day"].nunique().to_dict() if not cached_df.empty else {}
+    present = sum(1 for c in wanted if int(counts.get(c, 0)) >= 60)
+    if wanted and (present / len(wanted)) >= 0.80 and _is_meta_fresh(meta_path, now_utc, refresh_hours):
+        return cached_df, {"status": "ok", "coins_ok": present, "coins_total": len(wanted), "cached": True}
+
+    end_ms = int(now_utc.timestamp() * 1000.0)
+    cold_start_ms = int((now_utc.timestamp() - cold_days * 86400.0) * 1000.0)
+    warm_start_ms = int((now_utc.timestamp() - warm_days * 86400.0) * 1000.0)
+    cold_set = {c for c in wanted if int(counts.get(c, 0)) < 60}
+    ordered = sorted(wanted, key=lambda c: (0 if c in cold_set else 1, c))
+    new_rows: list[dict[str, Any]] = []
+    ok_n = 0
+    err_n = 0
+
+    with make_client(timeout=timeout_s, retries=1) as client:
+        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
+            futs: dict[Any, str] = {
+                pool.submit(
+                    _fetch_one_hl_candle,
+                    client,
+                    coin,
+                    "1d",
+                    cold_start_ms if coin in cold_set else warm_start_ms,
+                    end_ms,
+                ): coin
+                for coin in ordered
+            }
+            try:
+                for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
+                    coin = futs[fut]
+                    try:
+                        rows = fut.result()
+                        if rows:
+                            new_rows.extend(rows)
+                            ok_n += 1
+                    except Exception as exc:
+                        err_n += 1
+                        logger.debug("HL ext 1D skipped for %s: %s", coin, type(exc).__name__)
+            except TimeoutError as exc:
+                logger.warning("HL ext 1D fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
+                for fut in futs:
+                    if not fut.done():
+                        fut.cancel()
+
+    if new_rows:
+        fresh = pd.DataFrame(new_rows, columns=_HL1D_COLS)
+        fresh["day"] = pd.to_datetime(fresh["day"], utc=True, errors="coerce").dt.floor("D")
+        combined = pd.concat([cached_df, fresh], ignore_index=True) if not cached_df.empty else fresh
+        combined = combined.drop_duplicates(subset=["day", "coin"], keep="last").sort_values(["day", "coin"])
+        keep_from = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=240)
+        combined = combined[combined["day"] >= keep_from].reset_index(drop=True)
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            combined.to_parquet(cache_path, index=False)
+        except Exception as exc:
+            logger.warning("Failed writing HL ext 1D cache %s: %s", cache_path, exc)
+    else:
+        combined = cached_df
+
+    new_counts = combined.groupby("coin")["day"].nunique().to_dict() if not combined.empty else {}
+    total_ok = sum(1 for c in wanted if int(new_counts.get(c, 0)) >= 5)
+    if wanted and total_ok / len(wanted) >= 0.70:
+        _write_meta(meta_path, now_utc, {"coins_ok": total_ok, "coins_total": len(wanted)})
+
+    status = "ok" if (wanted and total_ok / len(wanted) >= 0.70) else ("degraded" if total_ok > 0 else "down")
+    return combined, {"status": status, "coins_ok": total_ok, "coins_total": len(wanted), "fetched": ok_n, "errors": err_n, "cached": False}
+
+
+def fetch_hl_ext_4h_cached(
+    cache_dir: Path,
+    coins: Sequence[str],
+    *,
+    now_utc: datetime,
+    refresh_hours: float = 4.0,
+    cold_days: int = 25,
+    warm_days: int = 3,
+    max_fetch_s: float = 20.0,
+    max_workers: int = 2,
+    timeout_s: float = 10.0,
+) -> pd.DataFrame:
+    """Fetch extended Hyperliquid 4H OHLCV cache for Goal-100 session/microstructure alphas."""
+    cache_path = cache_dir / HL_EXT_4H_CACHE_NAME
+    meta_path = cache_dir / HL_EXT_4H_META_NAME
+    wanted = sorted({str(c) for c in coins if c})[:40]
+    cached_df = pd.DataFrame(columns=_HL4H_COLS)
+    if cache_path.is_file():
+        try:
+            cached_df = pd.read_parquet(cache_path)
+            if not cached_df.empty:
+                cached_df["bar_utc"] = pd.to_datetime(cached_df["bar_utc"], utc=True, errors="coerce").dt.floor("4h")
+        except Exception as exc:
+            logger.warning("Failed reading HL ext 4H cache %s: %s", cache_path, exc)
+            cached_df = pd.DataFrame(columns=_HL4H_COLS)
+
+    if _is_meta_fresh(meta_path, now_utc, refresh_hours) and not cached_df.empty:
+        return cached_df
+
+    end_ms = int(now_utc.timestamp() * 1000.0)
+    counts = cached_df.groupby("coin")["bar_utc"].nunique().to_dict() if not cached_df.empty else {}
+    cold_set = {c for c in wanted if int(counts.get(c, 0)) < 60}
+    new_rows: list[dict[str, Any]] = []
+
+    with make_client(timeout=timeout_s, retries=1) as client:
+        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
+            futs: dict[Any, str] = {
+                pool.submit(
+                    _fetch_one_hl_candle,
+                    client,
+                    coin,
+                    "4h",
+                    int((now_utc.timestamp() - (cold_days if coin in cold_set else warm_days) * 86400.0) * 1000.0),
+                    end_ms,
+                ): coin
+                for coin in wanted
+            }
+            try:
+                for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
+                    coin = futs[fut]
+                    try:
+                        rows = fut.result()
+                        if rows:
+                            new_rows.extend(rows)
+                    except Exception as exc:
+                        logger.debug("HL ext 4H skipped for %s: %s", coin, type(exc).__name__)
+            except TimeoutError as exc:
+                logger.warning("HL ext 4H fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
+                for fut in futs:
+                    if not fut.done():
+                        fut.cancel()
+
+    if new_rows:
+        fresh = pd.DataFrame(new_rows, columns=_HL4H_COLS)
+        fresh["bar_utc"] = pd.to_datetime(fresh["bar_utc"], utc=True, errors="coerce").dt.floor("4h")
+        combined = pd.concat([cached_df, fresh], ignore_index=True) if not cached_df.empty else fresh
+        combined = combined.drop_duplicates(subset=["bar_utc", "coin"], keep="last").sort_values(["bar_utc", "coin"])
+        keep_from = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=30)
+        combined = combined[combined["bar_utc"] >= keep_from].reset_index(drop=True)
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            combined.to_parquet(cache_path, index=False)
+            _write_meta(meta_path, now_utc, {"coins": len(wanted)})
+        except Exception as exc:
+            logger.warning("Failed writing HL ext 4H cache %s: %s", cache_path, exc)
+        return combined
+    return cached_df
+
+
+def fetch_lst_carry_snapshot(
+    cache_dir: Path,
+    *,
+    now_utc: datetime,
+    refresh_hours: float = 12.0,
+    timeout_s: float = 10.0,
+) -> dict[str, float]:
+    """Return annualized LST staking APYs (decimal, e.g. 0.032) for ETH (WBETH) and SOL (BNSOL)."""
+    cache_path = cache_dir / LST_CACHE_NAME
+    if _is_meta_fresh(cache_path, now_utc, refresh_hours):
+        doc = read_json_safe(cache_path)
+        if isinstance(doc, dict) and isinstance(doc.get("apy"), dict):
+            return {str(k): float(v) for k, v in doc["apy"].items()}
+
+    apy: dict[str, float] = {}
+    try:
+        with make_client(timeout=timeout_s, retries=1) as client:
+            resp = client.get(DEFILLAMA_POOLS_URL)
+            resp.raise_for_status()
+            pools = (resp.json() or {}).get("data") or []
+            for p in pools:
+                if not isinstance(p, dict):
+                    continue
+                proj = str(p.get("project") or "").lower()
+                sym = str(p.get("symbol") or "").upper()
+                val = p.get("apy")
+                if val is None:
+                    continue
+                fval = float(val) / 100.0
+                if not (0.0 <= fval <= 0.30):
+                    continue
+                if sym == "WBETH" and "binance" in proj and "ETH" not in apy:
+                    apy["ETH"] = round(fval, 6)
+                elif sym == "BNSOL" and "binance" in proj and "SOL" not in apy:
+                    apy["SOL"] = round(fval, 6)
+    except Exception as exc:
+        logger.debug("DeFiLlama LST APY fetch skipped: %s", type(exc).__name__)
+
+    if apy:
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            _write_meta(cache_path, now_utc, {"apy": apy})
+        except Exception as exc:
+            logger.debug("Failed writing LST APY cache: %s", exc)
+    return apy

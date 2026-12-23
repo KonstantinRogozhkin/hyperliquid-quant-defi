@@ -1,0 +1,4672 @@
+{
+  "schema": "hl_goal100_catalog_v1",
+  "source_hypotheses_tested": 7016,
+  "universes": {
+    "regime_core_yf": [
+      "^VIX",
+      "^VIX3M",
+      "^VIX9D",
+      "SPY",
+      "QQQ"
+    ],
+    "us_94": [
+      "AAPL",
+      "ABBV",
+      "ABNB",
+      "ADBE",
+      "AMAT",
+      "AMD",
+      "AMZN",
+      "ARM",
+      "ASML",
+      "AVGO",
+      "BA",
+      "BABA",
+      "BAC",
+      "BE",
+      "BLK",
+      "C",
+      "CAT",
+      "CIFR",
+      "CLSK",
+      "COIN",
+      "COP",
+      "COST",
+      "CRCL",
+      "CRM",
+      "CRWD",
+      "CRWV",
+      "CVX",
+      "DDOG",
+      "DE",
+      "DIS",
+      "EOG",
+      "GE",
+      "GOOGL",
+      "GS",
+      "HD",
+      "HIMS",
+      "HON",
+      "HOOD",
+      "HUT",
+      "INTC",
+      "IREN",
+      "ISRG",
+      "JNJ",
+      "JPM",
+      "KLAC",
+      "KO",
+      "LITE",
+      "LLY",
+      "LMT",
+      "LRCX",
+      "MA",
+      "MARA",
+      "MCD",
+      "META",
+      "MRNA",
+      "MRVL",
+      "MS",
+      "MSFT",
+      "MSTR",
+      "MU",
+      "NBIS",
+      "NET",
+      "NFLX",
+      "NKE",
+      "NVDA",
+      "ORCL",
+      "OXY",
+      "PANW",
+      "PEP",
+      "PFE",
+      "PG",
+      "PLTR",
+      "QCOM",
+      "RIOT",
+      "RKLB",
+      "RTX",
+      "SBUX",
+      "SCHW",
+      "SHOP",
+      "SLB",
+      "SNDK",
+      "SNOW",
+      "TMO",
+      "TSLA",
+      "TSM",
+      "TXN",
+      "UBER",
+      "UNH",
+      "UNP",
+      "V",
+      "WFC",
+      "WMT",
+      "XOM",
+      "ZS"
+    ],
+    "intl_108": [
+      "ABT",
+      "ADM",
+      "AEP",
+      "AMGN",
+      "AMT",
+      "APD",
+      "ASML",
+      "AZN",
+      "BG",
+      "BHP",
+      "BIDU",
+      "BIIB",
+      "BKR",
+      "BMY",
+      "BP",
+      "BSX",
+      "CCI",
+      "CI",
+      "CL",
+      "CMI",
+      "CSX",
+      "CVS",
+      "D",
+      "DAL",
+      "DHR",
+      "DLR",
+      "DUK",
+      "DXCM",
+      "ECL",
+      "ELV",
+      "EMR",
+      "EQIX",
+      "ETN",
+      "EW",
+      "EXC",
+      "FCX",
+      "FDX",
+      "GILD",
+      "GIS",
+      "GOLD",
+      "GSK",
+      "HAL",
+      "HCA",
+      "HDB",
+      "HMC",
+      "HSY",
+      "HUM",
+      "IBN",
+      "IDXX",
+      "INFY",
+      "ITUB",
+      "ITW",
+      "JD",
+      "KMB",
+      "KMI",
+      "KR",
+      "LIN",
+      "MDLZ",
+      "MDT",
+      "MELI",
+      "MMM",
+      "MO",
+      "MPC",
+      "MUFG",
+      "NEE",
+      "NEM",
+      "NSC",
+      "NU",
+      "NUE",
+      "NVO",
+      "O",
+      "PBR",
+      "PCAR",
+      "PDD",
+      "PH",
+      "PLD",
+      "PM",
+      "PSA",
+      "PSX",
+      "REGN",
+      "RIO",
+      "SAP",
+      "SE",
+      "SHEL",
+      "SHOP",
+      "SHW",
+      "SMFG",
+      "SNY",
+      "SO",
+      "SONY",
+      "SPG",
+      "SRE",
+      "STLD",
+      "STZ",
+      "SYK",
+      "SYY",
+      "TGT",
+      "TM",
+      "TTE",
+      "UAL",
+      "UL",
+      "UPS",
+      "VALE",
+      "VLO",
+      "VRTX",
+      "WMB",
+      "XEL",
+      "ZTS"
+    ],
+    "country_33": [
+      "ARGT",
+      "ASHR",
+      "EEM",
+      "EFA",
+      "EIDO",
+      "EIRL",
+      "ENZL",
+      "EPOL",
+      "EWA",
+      "EWC",
+      "EWD",
+      "EWG",
+      "EWH",
+      "EWI",
+      "EWJ",
+      "EWL",
+      "EWN",
+      "EWP",
+      "EWQ",
+      "EWS",
+      "EWT",
+      "EWU",
+      "EWW",
+      "EWY",
+      "EWZ",
+      "FXI",
+      "INDA",
+      "KWEB",
+      "MCHI",
+      "NORW",
+      "THD",
+      "TUR",
+      "VWO"
+    ],
+    "em_etfs": [
+      "EWW",
+      "EIDO",
+      "THD",
+      "EPOL",
+      "TUR",
+      "ARGT",
+      "MCHI",
+      "EWY",
+      "EWZ",
+      "INDA",
+      "EWT",
+      "EEM",
+      "FXI",
+      "ASHR"
+    ],
+    "uw_50": [
+      "AAPL",
+      "AMAT",
+      "AMD",
+      "AMZN",
+      "ARM",
+      "AVGO",
+      "BABA",
+      "BE",
+      "CIFR",
+      "CLSK",
+      "COIN",
+      "COST",
+      "CRCL",
+      "CRWD",
+      "CRWV",
+      "CVX",
+      "GOOGL",
+      "HIMS",
+      "HOOD",
+      "HUT",
+      "INTC",
+      "IREN",
+      "LITE",
+      "LLY",
+      "LRCX",
+      "MARA",
+      "META",
+      "MRNA",
+      "MRVL",
+      "MSFT",
+      "MSTR",
+      "MU",
+      "NBIS",
+      "NET",
+      "NFLX",
+      "NVDA",
+      "ORCL",
+      "PANW",
+      "PLTR",
+      "QCOM",
+      "RIOT",
+      "RKLB",
+      "SNDK",
+      "SNOW",
+      "TSLA"
+    ],
+    "hip3_34": [
+      "AAPL",
+      "AMD",
+      "AMZN",
+      "AVGO",
+      "BABA",
+      "BE",
+      "COIN",
+      "COST",
+      "CRCL",
+      "CRWV",
+      "GOOGL",
+      "HIMS",
+      "HOOD",
+      "INTC",
+      "IREN",
+      "LITE",
+      "LLY",
+      "META",
+      "MRNA",
+      "MRVL",
+      "MSFT",
+      "MSTR",
+      "MU",
+      "NBIS",
+      "NET",
+      "NFLX",
+      "NVDA",
+      "ORCL",
+      "PLTR",
+      "RKLB",
+      "SNDK",
+      "TSLA"
+    ],
+    "crypto_proxies_10": [
+      "CIFR",
+      "CLSK",
+      "COIN",
+      "CRCL",
+      "HOOD",
+      "HUT",
+      "IREN",
+      "MARA",
+      "MSTR",
+      "RIOT"
+    ],
+    "rbd_14": [
+      "AXP",
+      "CME",
+      "COF",
+      "FICO",
+      "FITB",
+      "ICE",
+      "KEY",
+      "MCO",
+      "MSCI",
+      "NDAQ",
+      "PNC",
+      "SPGI",
+      "TFC",
+      "USB"
+    ],
+    "ind_60": [
+      "MMM",
+      "CMI",
+      "CSX",
+      "DAL",
+      "EMR",
+      "ETN",
+      "FDX",
+      "ITW",
+      "NSC",
+      "PCAR",
+      "PH",
+      "UAL",
+      "UPS",
+      "ADM",
+      "APD",
+      "BG",
+      "BHP",
+      "ECL",
+      "FCX",
+      "GOLD",
+      "LIN",
+      "NEM",
+      "NUE",
+      "RIO",
+      "SHW",
+      "STLD",
+      "VALE",
+      "BKR",
+      "BP",
+      "HAL",
+      "KMI",
+      "MPC",
+      "PBR",
+      "PSX",
+      "SHEL",
+      "TTE",
+      "VLO",
+      "WMB",
+      "ASML",
+      "AZN",
+      "BIDU",
+      "GSK",
+      "HDB",
+      "HMC",
+      "IBN",
+      "INFY",
+      "ITUB",
+      "JD",
+      "MELI",
+      "MUFG",
+      "NU",
+      "NVO",
+      "PDD",
+      "SAP",
+      "SE",
+      "SHOP",
+      "SMFG",
+      "SNY",
+      "SONY",
+      "TM"
+    ],
+    "tech_36": [
+      "AAPL",
+      "MSFT",
+      "NVDA",
+      "AVGO",
+      "QCOM",
+      "TXN",
+      "AMD",
+      "INTC",
+      "MRVL",
+      "MU",
+      "AMAT",
+      "LRCX",
+      "KLAC",
+      "ASML",
+      "TSM",
+      "ARM",
+      "SNDK",
+      "ADBE",
+      "CRM",
+      "ORCL",
+      "CRWD",
+      "PANW",
+      "ZS",
+      "DDOG",
+      "NET",
+      "SNOW",
+      "PLTR",
+      "SAP",
+      "INFY",
+      "SHOP",
+      "UBER",
+      "ABNB",
+      "NFLX",
+      "GOOGL",
+      "META",
+      "AMZN"
+    ],
+    "defensive_stocks": [
+      "NEE",
+      "DUK",
+      "SO",
+      "AEP",
+      "D",
+      "EXC",
+      "SRE",
+      "XEL",
+      "AMT",
+      "CCI",
+      "EQIX",
+      "DLR",
+      "O",
+      "PLD",
+      "PSA",
+      "SPG",
+      "PM",
+      "MO",
+      "CL",
+      "KMB",
+      "GIS",
+      "HSY",
+      "KR",
+      "MDLZ",
+      "STZ",
+      "SYY",
+      "AMGN",
+      "AZN",
+      "BIIB",
+      "BMY",
+      "GILD",
+      "GSK",
+      "NVO",
+      "REGN",
+      "SNY",
+      "VRTX",
+      "ZTS",
+      "ABT",
+      "BSX",
+      "CI",
+      "CVS",
+      "DHR",
+      "DXCM",
+      "ELV",
+      "EW",
+      "HCA",
+      "HUM",
+      "IDXX",
+      "MDT",
+      "SYK"
+    ],
+    "cloud_10": [
+      "MSFT",
+      "CRM",
+      "ADBE",
+      "PANW",
+      "CRWD",
+      "SNOW",
+      "DDOG",
+      "ZS",
+      "NET",
+      "ORCL"
+    ],
+    "fx_em": [
+      "USDMXN=X",
+      "USDZAR=X",
+      "USDBRL=X",
+      "USDKRW=X",
+      "USDSGD=X"
+    ],
+    "bn_22": [
+      "AAVE",
+      "ADA",
+      "APT",
+      "ARB",
+      "ATOM",
+      "AVAX",
+      "BCH",
+      "BNB",
+      "BTC",
+      "DOGE",
+      "DOT",
+      "ETH",
+      "FIL",
+      "INJ",
+      "LINK",
+      "LTC",
+      "NEAR",
+      "OP",
+      "SOL",
+      "SUI",
+      "UNI",
+      "XRP"
+    ],
+    "hl_65": [
+      "AAVE",
+      "ADA",
+      "AERO",
+      "ALGO",
+      "APE",
+      "APT",
+      "ARB",
+      "ATOM",
+      "AVAX",
+      "BCH",
+      "BNB",
+      "BTC",
+      "CC",
+      "CRV",
+      "DOGE",
+      "DOT",
+      "ENA",
+      "ETH",
+      "ETHFI",
+      "FARTCOIN",
+      "FET",
+      "FOGO",
+      "GALA",
+      "GRASS",
+      "GRIFFAIN",
+      "HBAR",
+      "HYPE",
+      "ICP",
+      "INIT",
+      "INJ",
+      "JUP",
+      "KAS",
+      "LINK",
+      "LIT",
+      "LTC",
+      "MEME",
+      "MON",
+      "MORPHO",
+      "NEAR",
+      "ONDO",
+      "PAXG",
+      "PONS",
+      "PUMP",
+      "PURR",
+      "RESOLV",
+      "SOL",
+      "STRK",
+      "SUI",
+      "TAO",
+      "TRUMP",
+      "TRX",
+      "UNI",
+      "USELESS",
+      "VVV",
+      "WIF",
+      "WLD",
+      "WLFI",
+      "XMR",
+      "XPL",
+      "XRP",
+      "XTEN",
+      "ZEC",
+      "ZRO",
+      "kBONK",
+      "kPEPE"
+    ],
+    "hl_150": [
+      "0G",
+      "2Z",
+      "ACE",
+      "AIXBT",
+      "ALT",
+      "ANIME",
+      "AR",
+      "ASTER",
+      "AVNT",
+      "AXS",
+      "AZTEC",
+      "BABY",
+      "BANANA",
+      "BERA",
+      "BIGTIME",
+      "BIO",
+      "BLUR",
+      "BOME",
+      "BRETT",
+      "BSV",
+      "CAKE",
+      "CASHCAT",
+      "CFX",
+      "CHIP",
+      "COMP",
+      "DASH",
+      "DYDX",
+      "DYM",
+      "EIGEN",
+      "ENS",
+      "ETC",
+      "FIL",
+      "GOAT",
+      "GRAM",
+      "HEMI",
+      "HYPER",
+      "IMX",
+      "IO",
+      "IOTA",
+      "JTO",
+      "KAITO",
+      "LAYER",
+      "LDO",
+      "LINEA",
+      "MEGA",
+      "MELANIA",
+      "MET",
+      "MINA",
+      "MNT",
+      "MOODENG",
+      "NEO",
+      "NIL",
+      "NOT",
+      "OP",
+      "ORDI",
+      "PENDLE",
+      "PENGU",
+      "POL",
+      "POLYX",
+      "POPCAT",
+      "PYTH",
+      "RENDER",
+      "REZ",
+      "RUNE",
+      "S",
+      "SAGA",
+      "SAND",
+      "SEI",
+      "SKR",
+      "SKY",
+      "SOPH",
+      "SPX",
+      "STABLE",
+      "STBL",
+      "STX",
+      "SUSHI",
+      "SYRUP",
+      "TIA",
+      "TURBO",
+      "USUAL",
+      "VIRTUAL",
+      "W",
+      "XLM",
+      "ZEN",
+      "ZETA",
+      "ZK",
+      "ZORA",
+      "kFLOKI",
+      "kLUNC",
+      "kSHIB"
+    ],
+    "hl_40_4h": [
+      "AAVE",
+      "ADA",
+      "AERO",
+      "ALGO",
+      "ARB",
+      "AVAX",
+      "BNB",
+      "BTC",
+      "CRV",
+      "DOGE",
+      "ENA",
+      "ETH",
+      "FET",
+      "HBAR",
+      "HYPE",
+      "INIT",
+      "LINK",
+      "LIT",
+      "LTC",
+      "MEME",
+      "NEAR",
+      "ONDO",
+      "PONS",
+      "PUMP",
+      "SOL",
+      "STRK",
+      "SUI",
+      "TAO",
+      "TRUMP",
+      "UNI",
+      "USELESS",
+      "VVV",
+      "WLD",
+      "WLFI",
+      "XMR",
+      "XPL",
+      "XRP",
+      "XTEN",
+      "ZEC",
+      "kPEPE"
+    ]
+  },
+  "strategies": [
+    {
+      "candidate_id": "W4_W4_A04__p1_lo_usd_short_rates_iv",
+      "rank": 1,
+      "tier": "T1_CORE",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P1_CALM_TREND",
+      "family": "rates_fx_carry",
+      "label_en": "P1-only inverse-vol USD + short-duration carry (UUP/SHY/BIL/FLOT/BKLN)",
+      "label_ru": "USD + короткие облигации (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 480,
+      "target_cycles": 8,
+      "research_sharpe": 2.846,
+      "research_apr_pct": 0.71,
+      "research_max_dd_pct": 0.66,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "invvol_long",
+        "tickers": [
+          "UUP",
+          "SHY",
+          "BIL",
+          "FLOT",
+          "BKLN"
+        ],
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A09__lst_combo_carry_dyn_hl",
+      "rank": 2,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "ALL",
+      "family": "lst_carry",
+      "label_en": "Dynamic hedged LST carry basket (WBETH/HL-ETH + BNSOL/BN-SOL) active wh…",
+      "label_ru": "LST-кэрри (WBETH/ETH + BNSOL/SOL)",
+      "venues": [
+        "defillama",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 168,
+      "target_cycles": 8,
+      "research_sharpe": 3.673,
+      "research_apr_pct": 3.06,
+      "research_max_dd_pct": 0.29,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "lst_carry",
+        "coins": [
+          "ETH",
+          "SOL"
+        ],
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A06__cr_flot_phase_p4_lf_126",
+      "rank": 3,
+      "tier": "T1_CORE",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "credit_rates_reit_gated",
+      "label_en": "Floating-rate IG FLOT 126d trend in P4 risk-on rotation (5d hyst, bi-we…",
+      "label_ru": "Флоатеры IG (FLOT) · тренд 126д (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 2.827,
+      "research_apr_pct": 1.57,
+      "research_max_dd_pct": 0.27,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "trend_lf",
+        "tickers": [
+          "FLOT"
+        ],
+        "lookback": 126,
+        "hyst_days": 5,
+        "vol_target": 0.1
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A05__hl150_max_ret_rev_30d_p2",
+      "rank": 4,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "disjoint_hl150",
+      "label_en": "30d MAX lottery-demand reversal on disjoint HL-150 in P2_HIGHVOL_CHOP",
+      "label_ru": "Крипто HL-150: разворот макс. дневного роста (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 2.518,
+      "research_apr_pct": 29.77,
+      "research_max_dd_pct": 5.82,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "max_ret_rev",
+        "universe": "hl_150",
+        "lookback": 30,
+        "deadband": 0.02
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A08__rates_bil_bkln_carry",
+      "rank": 5,
+      "tier": "T1_CORE",
+      "division": "macro_commod_fx_rates",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "ALL",
+      "family": "rates_carry",
+      "label_en": "Ultra-low-duration floating-rate carry sleeve (BIL, SHY, BKLN) inverse-…",
+      "label_ru": "Короткие ставки и флоатеры (BIL/SHY/BKLN)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.868,
+      "research_apr_pct": 2.52,
+      "research_max_dd_pct": 4.0,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "invvol_long",
+        "tickers": [
+          "BIL",
+          "SHY",
+          "BKLN"
+        ],
+        "vol_win": 60
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_sky_aave_tm90_p1",
+      "rank": 6,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "pair_tsmom_defi_lend",
+      "label_en": "SKY/AAVE (defi_lend) vol-hedged slow TSMOM 90d [P1_CALM_TREND]",
+      "label_ru": "Пара SKY/AAVE · тренд (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 2.338,
+      "research_apr_pct": 38.27,
+      "research_max_dd_pct": 7.35,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "tsmom_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "SKY",
+            "AAVE"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 0.0,
+        "exit_z": 0.0,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_crv_pendle_hmr60_p2",
+      "rank": 7,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "pair_hyst_mr_defi_yield",
+      "label_en": "CRV/PENDLE (defi_yield) vol-hedged hysteresis MR 60d [P2_HIGHVOL_CHOP]",
+      "label_ru": "Пара CRV/PENDLE · возврат к среднему (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 2.09,
+      "research_apr_pct": 19.94,
+      "research_max_dd_pct": 3.04,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "CRV",
+            "PENDLE"
+          ]
+        ],
+        "lookback": 60,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A07__s111_155_rc7_28_p2",
+      "rank": 8,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "vol_compression",
+      "label_en": "Long range-compressed coils (7d/28d) in HL #111..#155 during P2 high-vo…",
+      "label_ru": "Крипто HL #111–155: сжатие диапазона 7/28д (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 2.073,
+      "research_apr_pct": 30.73,
+      "research_max_dd_pct": 8.41,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "range_compression",
+        "universe": "hl_150",
+        "rank_lo": 110,
+        "rank_hi": 155,
+        "fast": 7,
+        "slow": 28
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_kas_algo_hmr120",
+      "rank": 9,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_hyst_mr_l1_mid",
+      "label_en": "KAS/ALGO (l1_mid) vol-hedged hysteresis MR 120d",
+      "label_ru": "Пара KAS/ALGO · возврат к среднему (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 2.091,
+      "research_apr_pct": 62.67,
+      "research_max_dd_pct": 16.16,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "KAS",
+            "ALGO"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A03__pair_neo_iota_hmr90",
+      "rank": 10,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_hyst_mr_l1_mid",
+      "label_en": "NEO/IOTA (l1_mid) vol-hedged hysteresis MR 90d",
+      "label_ru": "Пара NEO/IOTA · возврат к среднему (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.989,
+      "research_apr_pct": 30.81,
+      "research_max_dd_pct": 7.92,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "NEO",
+            "IOTA"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A03__pair_init_hemi_tm90",
+      "rank": 11,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_tsmom_l2",
+      "label_en": "INIT/HEMI (l2) vol-hedged slow TSMOM 90d",
+      "label_ru": "Пара INIT/HEMI · тренд (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 2.022,
+      "research_apr_pct": 105.99,
+      "research_max_dd_pct": 20.6,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "tsmom_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "INIT",
+            "HEMI"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 0.0,
+        "exit_z": 0.0,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A02__venue_breadth_dir_majors",
+      "rank": 12,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "venue_breadth",
+      "label_en": "Directional 6-major basket timing: long BTC/ETH/SOL/BNB/LINK/AVAX on ve…",
+      "label_ru": "Ширина спот-рынка: 6 мейджоров (Фаза P4 (альт-ротация))",
+      "venues": [
+        "hyperliquid",
+        "coinbase",
+        "kraken",
+        "upbit",
+        "bitfinex"
+      ],
+      "rebalance_hours": 24,
+      "target_cycles": 30,
+      "research_sharpe": 1.52,
+      "research_apr_pct": 35.87,
+      "research_max_dd_pct": 19.84,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "venue_breadth",
+        "coins": [
+          "BTC",
+          "ETH",
+          "SOL",
+          "BNB",
+          "LINK",
+          "AVAX"
+        ]
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A03__vol_gk_p4_breakout",
+      "rank": 13,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "volatility_geometry",
+      "label_en": "BN 1D (5yr) P4_SPEC_ROTATION specialist: GK compression * 7d momentum b…",
+      "label_ru": "Крипто: сжатие GK × пробой 7д (Фаза P4 (альт-ротация))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.438,
+      "research_apr_pct": 18.92,
+      "research_max_dd_pct": 11.37,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "gk_breakout",
+        "universe": "bn_22",
+        "fast": 7,
+        "slow": 60
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A09__skw_rr25_cm60_chg20_bw",
+      "rank": 14,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "uw_skew_cm60",
+      "label_en": "20d change in RR25 cm60 skew",
+      "label_ru": "UW: сдвиг перекоса опционов RR25 cm60 (20д)",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.693,
+      "research_apr_pct": 55.27,
+      "research_max_dd_pct": 25.48,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "skew_rr25_chg",
+        "universe": "uw_50",
+        "lookback": 20,
+        "deadband": 0.08
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A07__s36_65_liq20_p1",
+      "rank": 15,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "micro_liquidity_flight",
+      "label_en": "Mid-cap liquidity flight: long liquid / short illiquid coins in HL #36.…",
+      "label_ru": "Крипто HL #36–65: бегство в ликвидность (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.742,
+      "research_apr_pct": 35.9,
+      "research_max_dd_pct": 11.89,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "amihud_liq_flight",
+        "universe": "hl_65",
+        "rank_lo": 35,
+        "rank_hi": 65,
+        "lookback": 20
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A03__pair_layer_zora_tm90",
+      "rank": 16,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_tsmom_infra",
+      "label_en": "LAYER/ZORA (infra) vol-hedged slow TSMOM 90d",
+      "label_ru": "Пара LAYER/ZORA · тренд (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.726,
+      "research_apr_pct": 84.55,
+      "research_max_dd_pct": 19.11,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "tsmom_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "LAYER",
+            "ZORA"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 0.0,
+        "exit_z": 0.0,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A08__vg08_rkurt_low_p2_bn",
+      "rank": 17,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "vol_geom_kurt",
+      "label_en": "Low realized kurtosis (21d) in P2 chop on BN-36",
+      "label_ru": "Крипто: низкий эксцесс (хвосты) 21д (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.625,
+      "research_apr_pct": 15.51,
+      "research_max_dd_pct": 6.96,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "low_kurt",
+        "universe": "hl_65",
+        "lookback": 21
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A05__top35_rv_exp_10_40_p1",
+      "rank": 18,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "disjoint_top35",
+      "label_en": "Realized vol expansion breakout (rv10/rv40) on TOP35 (#1-#35) in P1",
+      "label_ru": "Крипто TOP35: расширение RV 10/40д (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.696,
+      "research_apr_pct": 28.99,
+      "research_max_dd_pct": 11.45,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "rv_expansion",
+        "universe": "hl_65",
+        "rank_hi": 35,
+        "fast": 10,
+        "slow": 40,
+        "deadband": 0.02
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A06__comp_vc_borrowz60_all",
+      "rank": 19,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "uw_composite",
+      "label_en": "Orthogonal composite: dealer vanna+charm hedge flow + 60d borrow-fee sq…",
+      "label_ru": "UW: vanna/charm + фильтр borrow 60д",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.596,
+      "research_apr_pct": 21.66,
+      "research_max_dd_pct": 7.73,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "vc_borrow_comp",
+        "universe": "uw_50",
+        "lookback": 60
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A08__h150_body_ratio14_p4",
+      "rank": 20,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "micro_candle",
+      "label_en": "HL-150 candle body/range conviction ratio in P4",
+      "label_ru": "Крипто HL-150: сила тела свечи 14д (Фаза P4 (альт-ротация))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.651,
+      "research_apr_pct": 12.74,
+      "research_max_dd_pct": 4.08,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "body_ratio",
+        "universe": "hl_150",
+        "lookback": 14
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A04__broad_breakout_ats_hl65_14d",
+      "rank": 21,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "crypto_native_flow",
+      "label_en": "Broad participation breakout: price advance exceeding ATS expansion (av…",
+      "label_ru": "Крипто HL-65: широкий пробой vs ATS 14д",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.625,
+      "research_apr_pct": 36.35,
+      "research_max_dd_pct": 12.98,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "broad_breakout_ats",
+        "universe": "hl_65",
+        "fast": 14,
+        "slow": 60
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A08__rf10_beta_asym_p2_bn",
+      "rank": 22,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "vol_geom_beta",
+      "label_en": "Fade upside-minus-downside beta asymmetry in P2 on BN-36",
+      "label_ru": "Крипто: разворот асимметрии беты (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.483,
+      "research_apr_pct": 19.64,
+      "research_max_dd_pct": 11.6,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "beta_asym_fade",
+        "universe": "hl_65",
+        "lookback": 60
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A03__hm_kurt_qual_hl65",
+      "rank": 23,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "higher_moments",
+      "label_en": "HL Expanded 1D (65 coins) low tail-kurtosis quality factor, beta-neutra…",
+      "label_ru": "Крипто HL-65: качество (низкий kurtosis)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.516,
+      "research_apr_pct": 28.99,
+      "research_max_dd_pct": 10.74,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "low_kurt",
+        "universe": "hl_65",
+        "lookback": 21
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A04__w6_rv_tan_xle_vixts_98_126",
+      "rank": 24,
+      "tier": "T1_CORE",
+      "division": "macro_commod_fx_rates",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "ALL",
+      "family": "energy_rv_pair",
+      "label_en": "Clean vs Fossil Energy (TAN/XLE) 126d trend RV gated by VIX/VIX3M < 0.9…",
+      "label_ru": "Зелёная vs нефт. энергетика (TAN/XLE) · 126д",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.225,
+      "research_apr_pct": 6.23,
+      "research_max_dd_pct": 10.04,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "tsmom_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "TAN",
+            "XLE"
+          ]
+        ],
+        "lookback": 126,
+        "vol_win": 60,
+        "vix_ts_max": 0.98,
+        "hyst_days": 5,
+        "vol_target": 0.1,
+        "max_scale": 1.5
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A10__earn_pre_opt_surge_cyc",
+      "rank": 25,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "earnings_flow",
+      "label_en": "Causal quarterly pre-earnings window [70..95d since last report]: 7d/30…",
+      "label_ru": "UW: всплеск колл/пут перед отчётом (70–95д)",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.535,
+      "research_apr_pct": 26.89,
+      "research_max_dd_pct": 9.63,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "earn_pre_opt_surge",
+        "universe": "uw_50",
+        "win_lo": 70,
+        "win_hi": 95
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A02__w5_basket_banks_exch_mr120",
+      "rank": 26,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "w5_duopoly_sector_mr",
+      "label_en": "Zero-selection Wave-5 8-pair duopoly composite (120d, enter 1.5, exit 0…",
+      "label_ru": "Корзина 8 банков/бирж США · MR 120д (Все фазы)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.219,
+      "research_apr_pct": 8.04,
+      "research_max_dd_pct": 6.25,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_basket",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "AON",
+            "FICO"
+          ],
+          [
+            "PNC",
+            "USB"
+          ],
+          [
+            "TFC",
+            "FITB"
+          ],
+          [
+            "AXP",
+            "COF"
+          ],
+          [
+            "CME",
+            "ICE"
+          ],
+          [
+            "NDAQ",
+            "MSCI"
+          ],
+          [
+            "SPGI",
+            "MCO"
+          ],
+          [
+            "KEY",
+            "FITB"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.25,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_cfx_iota_hmr60_p1",
+      "rank": 27,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "pair_hyst_mr_l1_mid",
+      "label_en": "CFX/IOTA (l1_mid) vol-hedged hysteresis MR 60d [P1_CALM_TREND]",
+      "label_ru": "Пара CFX/IOTA · возврат к среднему (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.511,
+      "research_apr_pct": 27.64,
+      "research_max_dd_pct": 9.3,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "CFX",
+            "IOTA"
+          ]
+        ],
+        "lookback": 60,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A03__pair_stx_rune_hmr120",
+      "rank": 28,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_hyst_mr_btc_eco",
+      "label_en": "STX/RUNE (btc_eco) vol-hedged hysteresis MR 120d",
+      "label_ru": "Пара STX/RUNE · возврат к среднему (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.493,
+      "research_apr_pct": 34.65,
+      "research_max_dd_pct": 19.88,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "STX",
+            "RUNE"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A01__fts_bn_carry_voladj_1d",
+      "rank": 29,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "funding_term_structure",
+      "label_en": "Volatility-adjusted funding carry ratio (7d funding / 21d realized vol)",
+      "label_ru": "Крипто: кэрри фандинга / волатильность 21д",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.353,
+      "research_apr_pct": 32.08,
+      "research_max_dd_pct": 18.66,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "carry_voladj",
+        "universe": "hl_65",
+        "fund_win": 7,
+        "vol_win": 21
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A09__opt_cpoi_crypto_p4",
+      "rank": 30,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "uw_options",
+      "label_en": "Long rising call/put OI ratio z60 in CRYPTO_PROXIES P4",
+      "label_ru": "UW: рост call/put OI крипто-прокси (Фаза P4 (альт-ротация))",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.484,
+      "research_apr_pct": 13.7,
+      "research_max_dd_pct": 3.89,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "opt_cpoi_p4",
+        "universe": "crypto_proxies_10",
+        "lookback": 60
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A04__p4_lo_ags_usd_carry",
+      "rank": 31,
+      "tier": "T1_CORE",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "spec_macro",
+      "label_en": "P4-only inverse-vol USD/Short-Rates/Ags stabilizer sleeve (DBA/UUP/SHY/…",
+      "label_ru": "Агро + USD + короткие ставки (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.3,
+      "research_apr_pct": 0.34,
+      "research_max_dd_pct": 0.31,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "invvol_long",
+        "tickers": [
+          "DBA",
+          "UUP",
+          "SHY",
+          "BIL",
+          "CORN",
+          "SOYB"
+        ],
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A03__phase_p1_cont_trend_bn4h",
+      "rank": 32,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "phase_specialist",
+      "label_en": "BN 4h P1_CALM_TREND specialist: continuous-return (low jump ratio) * 30…",
+      "label_ru": "Крипто 4ч: непрерывный тренд без скачков (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 24,
+      "target_cycles": 30,
+      "research_sharpe": 1.391,
+      "research_apr_pct": 32.59,
+      "research_max_dd_pct": 30.48,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_4h_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "cont_trend_jump",
+        "universe": "hl_40_4h",
+        "lookback": 30,
+        "jump_win": 36
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A03__pair_popcat_bome_hmr45",
+      "rank": 33,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_hyst_mr_meme",
+      "label_en": "POPCAT/BOME (meme) vol-hedged hysteresis MR 45d",
+      "label_ru": "Пара POPCAT/BOME · возврат к среднему (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.417,
+      "research_apr_pct": 47.63,
+      "research_max_dd_pct": 24.45,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "POPCAT",
+            "BOME"
+          ]
+        ],
+        "lookback": 45,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A05__hl_bn_vol_share_p1",
+      "rank": 34,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "cross_venue_lead",
+      "label_en": "HL/BN volume share expansion gated to P1_CALM_TREND",
+      "label_ru": "Крипто: доля объёма HL vs CEX (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid",
+        "coinbase",
+        "kraken"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.369,
+      "research_apr_pct": 17.35,
+      "research_max_dd_pct": 7.64,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "hl_cex_vol_share",
+        "universe": "bn_22",
+        "fast": 30,
+        "slow": 180,
+        "deadband": 0.02
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A05__beq_invvol_rates_fx_commod",
+      "rank": 35,
+      "tier": "T1_CORE",
+      "division": "macro_commod_fx_rates",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "ALL",
+      "family": "bond_equity_corr",
+      "label_en": "All-weather macro quartet inverse-vol risk parity {TLT, GLD, DBC, UUP}",
+      "label_ru": "Всепогодный риск-паритет (TLT/GLD/DBC/UUP)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.144,
+      "research_apr_pct": 6.07,
+      "research_max_dd_pct": 6.58,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "invvol_long",
+        "tickers": [
+          "TLT",
+          "GLD",
+          "DBC",
+          "UUP"
+        ],
+        "vol_win": 60
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A09__opt_bb_fade_all_p3",
+      "rank": 36,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "uw_options",
+      "label_en": "Fade euphoric 5d bull/bear options premium imbalance across 50 UW names…",
+      "label_ru": "UW: контр-тренд эйфории опционов (Фаза P3 (макро-кризис))",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.447,
+      "research_apr_pct": 6.89,
+      "research_max_dd_pct": 3.48,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "opt_bb_fade_p3",
+        "universe": "uw_50",
+        "lookback": 5
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_zen_dash_hmr45",
+      "rank": 37,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_hyst_mr_privacy_pow",
+      "label_en": "ZEN/DASH (privacy_pow) vol-hedged hysteresis MR 45d",
+      "label_ru": "Пара ZEN/DASH · возврат к среднему (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.394,
+      "research_apr_pct": 39.67,
+      "research_max_dd_pct": 15.68,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "ZEN",
+            "DASH"
+          ]
+        ],
+        "lookback": 45,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A02__w5_spgi_mco_mr120",
+      "rank": 38,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "w5_duopoly_hyst_mr",
+      "label_en": "Wave-5 vol-hedged SPGI/MCO (ratings_agencies) ALL hysteresis MR (120d,…",
+      "label_ru": "Пара SPGI/MCO · возврат к среднему (Все фазы)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.13,
+      "research_apr_pct": 6.15,
+      "research_max_dd_pct": 5.36,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "SPGI",
+            "MCO"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.25,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_spx_pengu_hmr90_p1p4",
+      "rank": 39,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_P4",
+      "family": "pair_hyst_mr_meme",
+      "label_en": "SPX/PENGU (meme) vol-hedged hysteresis MR 90d [P1_P4]",
+      "label_ru": "Пара SPX/PENGU · возврат к среднему (Фазы P1+P4)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.4,
+      "research_apr_pct": 35.1,
+      "research_max_dd_pct": 16.76,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND",
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "SPX",
+            "PENGU"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A08__h155_vov_pk45_p3",
+      "rank": 40,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "vol_of_vol",
+      "label_en": "HL-155 low Parkinson vol-of-vol (45d) in P3",
+      "label_ru": "Крипто HL-155: низкая vol-of-vol Паркинсона (Фаза P3 (макро-кризис))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.375,
+      "research_apr_pct": 6.55,
+      "research_max_dd_pct": 3.23,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "vov_pk",
+        "universe": "hl_150",
+        "lookback": 45
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A02__cs_downside_beta_prem",
+      "rank": 41,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "classical_cs",
+      "label_en": "Ang-Chen-Xing downside-minus-upside SPY beta risk premium (180d), beta-…",
+      "label_ru": "Премия нижней беты SPY (Все фазы)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 360,
+      "target_cycles": 8,
+      "research_sharpe": 1.097,
+      "research_apr_pct": 13.22,
+      "research_max_dd_pct": 25.8,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "downside_beta",
+        "universe": "us_94",
+        "lookback": 180,
+        "bench": "SPY"
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_aapl_msft_mom90_p4",
+      "rank": 42,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "vol_hedged_duopoly_mom",
+      "label_en": "Vol-hedged Tech_Cloud pair AAPL/MSFT using 90d MOM spread signal (entry…",
+      "label_ru": "Пара AAPL/MSFT · тренд (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.209,
+      "research_apr_pct": 4.94,
+      "research_max_dd_pct": 4.41,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmom_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "AAPL",
+            "MSFT"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 0.75,
+        "exit_z": 0.25,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A03__f1_commod_eq_phys_comp5_vh",
+      "rank": 43,
+      "tier": "T1_CORE",
+      "division": "macro_commod_fx_rates",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "ALL",
+      "family": "miners_vs_metals_rv",
+      "label_en": "Vol-hedged 5-sector commodity-equity vs physical composite (COPX/CPER,…",
+      "label_ru": "Сырьё: акции vs физ. ETF (5 пар) · MR 60д",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.074,
+      "research_apr_pct": 3.63,
+      "research_max_dd_pct": 4.11,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "mr_basket",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "COPX",
+            "CPER"
+          ],
+          [
+            "SIL",
+            "SLV"
+          ],
+          [
+            "GDX",
+            "GLD"
+          ],
+          [
+            "XME",
+            "DBC"
+          ],
+          [
+            "MOO",
+            "DBA"
+          ]
+        ],
+        "lookback": 60,
+        "vol_win": 60
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A10__hip3_borrow_chg_10d",
+      "rank": 44,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "hip3_tradable",
+      "label_en": "HIP-3 34-ticker universe: fade 10d borrow fee spikes (early short-crowd…",
+      "label_ru": "UW/HIP-3: разворот скачков borrow fee 10д",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.289,
+      "research_apr_pct": 19.26,
+      "research_max_dd_pct": 11.07,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "hip3_borrow_chg",
+        "universe": "hip3_34",
+        "lookback": 10
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A08__sg07_us_tb_p1_bn",
+      "rank": 45,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "session_flow",
+      "label_en": "US-session taker buy imbalance (14d) in P1 on BN-36",
+      "label_ru": "Крипто 4ч: дисбаланс покупок US-сессии (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.272,
+      "research_apr_pct": 15.95,
+      "research_max_dd_pct": 8.74,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_4h_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "us_tb_imbalance",
+        "universe": "hl_40_4h",
+        "lookback_days": 14
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A09__ins_buy_p1_hyst",
+      "rank": 46,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1_CALM_TREND",
+      "family": "uw_insider",
+      "label_en": "60d insider net count ratio gated to P1_CALM_TREND (3d hyst)",
+      "label_ru": "UW: чистые покупки инсайдеров 60д (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.148,
+      "research_apr_pct": 12.24,
+      "research_max_dd_pct": 11.59,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "ins_buy_hyst",
+        "universe": "uw_50",
+        "lookback": 60,
+        "hyst_days": 3,
+        "deadband": 0.08
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A07__hl150_amihud_illiq_30d_dn",
+      "rank": 47,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "hl150_midcap_statarb",
+      "label_en": "HL-150 Amihud illiquidity premium 30d CS neutral",
+      "label_ru": "Премия за ликвидность Amihud (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.292,
+      "research_apr_pct": 24.06,
+      "research_max_dd_pct": 13.29,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "amihud_illiq",
+        "universe": "hl_150",
+        "lookback": 30
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A01__fx_em_rev_eu_chf_trio",
+      "rank": 48,
+      "tier": "T1_CORE",
+      "division": "macro_commod_fx_rates",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "ALL",
+      "family": "fx_multi_edge",
+      "label_en": "FX sleeve trio: 1/3 EM 10d CS rev + 1/3 EURGBP 60d MR + 1/3 short EURCHF",
+      "label_ru": "FX трио: EM разворот + EURGBP + шорт EURCHF",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.036,
+      "research_apr_pct": 3.08,
+      "research_max_dd_pct": 3.71,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "fx_trio",
+        "universe": "fx_em",
+        "pair": [
+          "EURGBP=X"
+        ],
+        "short_fx": "EURCHF=X"
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A06__cmd_remx_vixts_98_ls_126",
+      "rank": 49,
+      "tier": "T1_CORE",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "ALL",
+      "family": "commod_vix_gated",
+      "label_en": "Rare earth metals REMX 126d L/S trend gated by VIX/VIX3M < 0.98 (5d hys…",
+      "label_ru": "Редкоземельные (REMX) · тренд 126д (VIX/VIX3M<0.98)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.032,
+      "research_apr_pct": 12.01,
+      "research_max_dd_pct": 16.55,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "trend_ls",
+        "tickers": [
+          "REMX"
+        ],
+        "lookback": 126,
+        "vix_ts_max": 0.98,
+        "hyst_days": 5,
+        "vol_target": 0.12
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A06__amihud60_tech_all",
+      "rank": 50,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "amihud_illiquidity",
+      "label_en": "60d log Amihud illiquidity premium (long less liquid, short most liquid…",
+      "label_ru": "Премия за ликвидность Amihud (Все фазы)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.032,
+      "research_apr_pct": 11.99,
+      "research_max_dd_pct": 16.96,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "amihud_illiq",
+        "universe": "tech_36",
+        "lookback": 60,
+        "deadband": 0.02
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A03__p2_lps_asia_10d_rev",
+      "rank": 51,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "phase_specialist",
+      "label_en": "P2_HIGHVOL_CHOP specialist: Asia-session 10d reversal during choppy ele…",
+      "label_ru": "Крипто 4ч: разворот азиатской сессии 10д (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.218,
+      "research_apr_pct": 15.75,
+      "research_max_dd_pct": 10.4,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_4h_factor",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "asia_session_rev",
+        "universe": "hl_40_4h",
+        "lookback_days": 10
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A04__cs_amihud_illiq_60d",
+      "rank": 52,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "liquidity_factor",
+      "label_en": "Amihud illiquidity premium on defensive stocks (60d)",
+      "label_ru": "Премия за ликвидность Amihud (Все фазы)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.019,
+      "research_apr_pct": 4.55,
+      "research_max_dd_pct": 7.19,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "amihud_illiq",
+        "universe": "defensive_stocks",
+        "lookback": 60,
+        "beta_neutral": true
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A06__cmd_lit_phase_p2_ls_63",
+      "rank": 53,
+      "tier": "T1_CORE",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "commod_vix_gated",
+      "label_en": "Lithium ETF LIT 63d L/S trend isolated to P2 high-vol chop (5d hyst, bi…",
+      "label_ru": "Литий (LIT) · тренд 63д (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.009,
+      "research_apr_pct": 6.26,
+      "research_max_dd_pct": 7.63,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "trend_ls",
+        "tickers": [
+          "LIT"
+        ],
+        "lookback": 63,
+        "hyst_days": 5,
+        "vol_target": 0.12
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A04__w6_xly_phase_p2_lf_126",
+      "rank": 54,
+      "tier": "T1_CORE",
+      "division": "macro_commod_fx_rates",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "us_sector_timing",
+      "label_en": "Consumer Disc XLY 126d trend in P2 high-vol chop (5d hyst, bi-weekly re…",
+      "label_ru": "Потребсектор (XLY) · тренд 126д (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.032,
+      "research_apr_pct": 3.94,
+      "research_max_dd_pct": 4.68,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "trend_lf",
+        "tickers": [
+          "XLY"
+        ],
+        "lookback": 126,
+        "hyst_days": 5,
+        "vol_target": 0.1
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A01__S02_cloud_p2_rev5_bw10",
+      "rank": 55,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "phase_p2_reversal",
+      "label_en": "Cloud/SaaS/Cyber: P2_HIGHVOL_CHOP-gated beta-neutral 5d short-term reve…",
+      "label_ru": "Cloud/SaaS разворот 5д (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.001,
+      "research_apr_pct": 7.1,
+      "research_max_dd_pct": 12.62,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "short_rev",
+        "universe": "cloud_10",
+        "lookback": 5,
+        "deadband": 0.02,
+        "beta_neutral": true
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A10__val_ctry_234y_bn_p1",
+      "rank": 56,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1_CALM_TREND",
+      "family": "amp_value",
+      "label_en": "33 Country ETFs 2y+3y+4y AMP Value (beta-neutral), P1 only",
+      "label_ru": "Value 2–4г по 33 страновым ETF (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 480,
+      "target_cycles": 8,
+      "research_sharpe": 1.062,
+      "research_apr_pct": 5.12,
+      "research_max_dd_pct": 7.43,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "amp_value_234y",
+        "universe": "country_33",
+        "beta_neutral": true
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A09__skew_term_slope_biwk",
+      "rank": 57,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "skew_term",
+      "label_en": "Skew term-structure slope (rr25_cm30 - rr25_cm60, biweekly)",
+      "label_ru": "UW: наклон срочной структуры skew (30−60д)",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.144,
+      "research_apr_pct": 24.82,
+      "research_max_dd_pct": 17.41,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "skew_term_slope",
+        "universe": "uw_50"
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A04__w6_xlf_phase_p4_lf_126",
+      "rank": 58,
+      "tier": "T1_CORE",
+      "division": "macro_commod_fx_rates",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "us_sector_timing",
+      "label_en": "Financials XLF 126d trend in P4 risk-on rotation (5d hyst, bi-weekly re…",
+      "label_ru": "Финансы (XLF) · тренд 126д (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 1.101,
+      "research_apr_pct": 4.96,
+      "research_max_dd_pct": 3.78,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "trend_lf",
+        "tickers": [
+          "XLF"
+        ],
+        "lookback": 126,
+        "hyst_days": 5,
+        "vol_target": 0.1
+      }
+    },
+    {
+      "candidate_id": "W1_W1_A05__comp_em_comp_pead",
+      "rank": 59,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "composite",
+      "label_en": "Implied-move compression QoQ + vol-surge PEAD",
+      "label_ru": "UW: сжатие implied move + PEAD",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.038,
+      "research_apr_pct": 14.13,
+      "research_max_dd_pct": 15.21,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "em_comp_pead",
+        "universe": "uw_50",
+        "lookback": 15
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_nflx_spot_hmr120_p4",
+      "rank": 60,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Media_Telecom pair NFLX/SPOT using 120d HMR spread signal (e…",
+      "label_ru": "Пара NFLX/SPOT · возврат к среднему (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.078,
+      "research_apr_pct": 6.99,
+      "research_max_dd_pct": 6.41,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "NFLX",
+            "SPOT"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A02__w5_dvn_fang_mom90_p4",
+      "rank": 61,
+      "tier": "T1_CORE",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "w5_duopoly_p4_mom",
+      "label_en": "Wave-5 vol-hedged DVN/FANG (energy_permian_ep) P4_SPEC_ROTATION hystere…",
+      "label_ru": "Пара DVN/FANG · тренд (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.034,
+      "research_apr_pct": 3.42,
+      "research_max_dd_pct": 3.39,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmom_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "DVN",
+            "FANG"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 0.5,
+        "exit_z": 0.1,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A09__earn_est_cycle_pre_mom",
+      "rank": 62,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "earnings",
+      "label_en": "Causal estimated next-earnings window (prior report+78..92d) * 20d mome…",
+      "label_ru": "UW: окно перед отчётом × моментум 20д",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 168,
+      "target_cycles": 8,
+      "research_sharpe": 1.001,
+      "research_apr_pct": 19.33,
+      "research_max_dd_pct": 28.7,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "earn_est_cycle_pre_mom",
+        "universe": "uw_50",
+        "win_lo": 78,
+        "win_hi": 92,
+        "mom_win": 20
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A05__lps_us_minus_eu_p1",
+      "rank": 63,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P1_CALM_TREND",
+      "family": "session_lps",
+      "label_en": "US institutional session outperformance vs EU (21d) in P1_CALM_TREND",
+      "label_ru": "Крипто 4ч: сила US-сессии против EU (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 96,
+      "target_cycles": 8,
+      "research_sharpe": 1.07,
+      "research_apr_pct": 19.99,
+      "research_max_dd_pct": 17.65,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_4h_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "us_minus_eu_lps",
+        "universe": "hl_40_4h",
+        "lookback_bars": 126,
+        "deadband": 0.02
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_op_zk_hmr45",
+      "rank": 64,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "ALL",
+      "family": "pair_hyst_mr_l2",
+      "label_en": "OP/ZK (l2) vol-hedged hysteresis MR 45d",
+      "label_ru": "Пара OP/ZK · возврат к среднему (Все фазы)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.077,
+      "research_apr_pct": 31.78,
+      "research_max_dd_pct": 20.66,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "OP",
+            "ZK"
+          ]
+        ],
+        "lookback": 45,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A10__earn_post_dp_ask_pead",
+      "rank": 65,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "ALL",
+      "family": "earnings_flow",
+      "label_en": "Post-earnings [0..15d] darkpool ask-share accumulation drift (strictly…",
+      "label_ru": "UW: PEAD после отчёта + даркпул ask (0–15д)",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.036,
+      "research_apr_pct": 12.06,
+      "research_max_dd_pct": 12.32,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "ALL"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "earn_post_dp_ask_pead",
+        "universe": "uw_50",
+        "win_lo": 0,
+        "win_hi": 15
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A06__opt_bb_20d_p1p4",
+      "rank": 66,
+      "tier": "T1_CORE",
+      "division": "uw_hip3_equities",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1_P4",
+      "family": "phase_specialist",
+      "label_en": "20d options bull/bear premium imbalance gated to P1_CALM_TREND + P4_SPE…",
+      "label_ru": "UW: баланс премий опционов 20д (Фазы P1+P4)",
+      "venues": [
+        "unusual_whales",
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.028,
+      "research_apr_pct": 15.88,
+      "research_max_dd_pct": 20.16,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "uw_hip3_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND",
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "opt_bb_20d",
+        "universe": "uw_50",
+        "lookback": 20
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_kshib_kbonk_hmr60_p2",
+      "rank": 67,
+      "tier": "T1_CORE",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "pair_hyst_mr_meme",
+      "label_en": "kSHIB/kBONK (meme) vol-hedged hysteresis MR 60d [P2_HIGHVOL_CHOP]",
+      "label_ru": "Пара kSHIB/kBONK · возврат к среднему (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 1.003,
+      "research_apr_pct": 8.94,
+      "research_max_dd_pct": 6.25,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "kSHIB",
+            "kBONK"
+          ]
+        ],
+        "lookback": 60,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A07__cmd_metals_energy_p2p3_trend",
+      "rank": 68,
+      "tier": "T2_DIVERSIFIER",
+      "division": "cross_market_etf_ml",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "commodity_rv",
+      "label_en": "Vol-scaled GLD+SLV vs USO+XLE 20/60 trend gated to P2+P3",
+      "label_ru": "Металлы vs энергетика (GLD+SLV/USO+XLE) · тренд",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 0.948,
+      "research_apr_pct": 10.27,
+      "research_max_dd_pct": 15.13,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP",
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "ema_basket",
+        "is_crypto": false,
+        "long_leg": [
+          "GLD",
+          "SLV"
+        ],
+        "short_leg": [
+          "USO",
+          "XLE"
+        ],
+        "fast": 20,
+        "slow": 60,
+        "vol_win": 60
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A03__w6p_avax_dot_hmr90_p2p3",
+      "rank": 69,
+      "tier": "T2_DIVERSIFIER",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "pap_hypercore",
+      "target_phase": "P2_P3",
+      "family": "pair_hyst_mr_l1",
+      "label_en": "AVAX/DOT (l1) vol-hedged hysteresis MR 90d [P2_P3]",
+      "label_ru": "Пара AVAX/DOT · возврат к среднему (Фазы P2+P3)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.945,
+      "research_apr_pct": 9.56,
+      "research_max_dd_pct": 19.6,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP",
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": true,
+        "pairs": [
+          [
+            "AVAX",
+            "DOT"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 1.0,
+        "exit_z": 0.25,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_ups_csx_hmr120_p3",
+      "rank": 70,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Transport pair UPS/CSX using 120d HMR spread signal (entry_z…",
+      "label_ru": "Пара UPS/CSX · возврат к среднему (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.892,
+      "research_apr_pct": 3.81,
+      "research_max_dd_pct": 4.04,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "UPS",
+            "CSX"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A02__p3_dow_lyb_mr120_h3",
+      "rank": 71,
+      "tier": "T2_DIVERSIFIER",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "w6_duopoly_p3_mr",
+      "label_en": "Crisis 120d log-spread MR DOW vs LYB in P3 (h3)",
+      "label_ru": "Пара DOW/LYB · MR 120д (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 0.896,
+      "research_apr_pct": 3.76,
+      "research_max_dd_pct": 5.63,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "mr_z",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "DOW",
+            "LYB"
+          ]
+        ],
+        "lookback": 120,
+        "vol_win": 60,
+        "hyst_days": 3,
+        "deadband": 0.05
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A01__RBD_low_dbeta_180d_p1p3",
+      "rank": 72,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1+P3",
+      "family": "downside_beta",
+      "label_en": "[RBD Regional Banks/Exchanges/Data] Low downside-beta (180d) defensive…",
+      "label_ru": "Премия нижней беты SPY (Фазы P1+P3)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 480,
+      "target_cycles": 8,
+      "research_sharpe": 0.83,
+      "research_apr_pct": 5.18,
+      "research_max_dd_pct": 9.03,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND",
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "low_downside_beta",
+        "universe": "rbd_14",
+        "lookback": 180,
+        "hyst_days": 3,
+        "deadband": 0.02
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A07__proxy_hood_solbtc_p3_mr",
+      "rank": 73,
+      "tier": "T2_DIVERSIFIER",
+      "division": "cross_market_etf_ml",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "crypto_proxy_rv",
+      "label_en": "HOOD vs 50/50 SOL+BTC beta-hedged 20d MR gated to P3_MACRO_CRISIS",
+      "label_ru": "Прокси HOOD vs SOL+BTC · MR 20д (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo",
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.896,
+      "research_apr_pct": 8.25,
+      "research_max_dd_pct": 11.23,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "mr_cross_proxy",
+        "is_crypto": false,
+        "long_yf": [
+          "HOOD"
+        ],
+        "short_hl": [
+          "SOL",
+          "BTC"
+        ],
+        "lookback": 20,
+        "vol_win": 30
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A02__p3_amd_intc_mr120_h3",
+      "rank": 74,
+      "tier": "T2_DIVERSIFIER",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "w6_duopoly_p3_mr",
+      "label_en": "Crisis 120d log-spread MR AMD vs INTC in P3 (h3)",
+      "label_ru": "Пара AMD/INTC · MR 120д (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 0.775,
+      "research_apr_pct": 4.8,
+      "research_max_dd_pct": 5.42,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "mr_z",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "AMD",
+            "INTC"
+          ]
+        ],
+        "lookback": 120,
+        "vol_win": 60,
+        "hyst_days": 3,
+        "deadband": 0.05
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_stld_vale_hmr120_p3",
+      "rank": 75,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Materials pair STLD/VALE using 120d HMR spread signal (entry…",
+      "label_ru": "Пара STLD/VALE · возврат к среднему (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.74,
+      "research_apr_pct": 5.8,
+      "research_max_dd_pct": 9.26,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "STLD",
+            "VALE"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A02__sap_infy_mom120_p3",
+      "rank": 76,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "duopoly_p3_mom",
+      "label_en": "Vol-hedged SAP/INFY (eu_it_enterprise) P3_MACRO_CRISIS hysteresis MOM (…",
+      "label_ru": "Пара SAP/INFY · тренд (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.725,
+      "research_apr_pct": 5.03,
+      "research_max_dd_pct": 10.73,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmom_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "SAP",
+            "INFY"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 0.5,
+        "exit_z": 0.1,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A02__pld_psa_mr120_p3",
+      "rank": 77,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "duopoly_p3_mr",
+      "label_en": "Vol-hedged PLD/PSA (reits_log_storage) P3_MACRO_CRISIS hysteresis MR (1…",
+      "label_ru": "Пара PLD/PSA · возврат к среднему (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.715,
+      "research_apr_pct": 3.21,
+      "research_max_dd_pct": 8.81,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "PLD",
+            "PSA"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.25,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A02__w5_uri_gww_mr120_p3",
+      "rank": 78,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "w5_duopoly_p3_mr",
+      "label_en": "Wave-5 vol-hedged URI/GWW (ind_rental_distrib) P3_MACRO_CRISIS hysteres…",
+      "label_ru": "Пара URI/GWW · возврат к среднему (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.705,
+      "research_apr_pct": 4.83,
+      "research_max_dd_pct": 10.49,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "URI",
+            "GWW"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.25,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A01__p3_crisis_rebound_hb",
+      "rank": 79,
+      "tier": "T2_DIVERSIFIER",
+      "division": "cross_market_etf_ml",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P3_MACRO_CRISIS",
+      "family": "phase_specialist",
+      "label_en": "P3_MACRO_CRISIS dip-buyer: long oversold SMH/QQQ/SPY vs short XLP/XLU/X…",
+      "label_ru": "Отскок кризиса: SMH+QQQ+SPY vs защитные (Фаза P3 (макро-кризис))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.689,
+      "research_apr_pct": 3.38,
+      "research_max_dd_pct": 6.3,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P3_MACRO_CRISIS"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "dd_rebound_basket",
+        "is_crypto": false,
+        "long_leg": [
+          "SMH",
+          "QQQ",
+          "SPY"
+        ],
+        "short_leg": [
+          "XLP",
+          "XLU",
+          "XLV"
+        ],
+        "lookback": 60,
+        "vol_win": 60
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_dri_mcd_hmr120_p1p2",
+      "rank": 80,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1+P2",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Consumer_Travel pair DRI/MCD using 120d HMR spread signal (e…",
+      "label_ru": "Пара DRI/MCD · возврат к среднему (Фазы P1+P2)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.982,
+      "research_apr_pct": 7.6,
+      "research_max_dd_pct": 10.51,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND",
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "DRI",
+            "MCD"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A05__p1_crypto22_resid_sharpe_90d",
+      "rank": 81,
+      "tier": "T2_DIVERSIFIER",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P1_CALM_TREND",
+      "family": "crypto_resid_mom",
+      "label_en": "Binance 22-coin 90d vol-adjusted BTC-beta-stripped residual momentum in…",
+      "label_ru": "Крипто: остаточный Sharpe-моментум 90д (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 0.99,
+      "research_apr_pct": 11.11,
+      "research_max_dd_pct": 14.38,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "resid_sharpe",
+        "universe": "bn_22",
+        "lookback": 90,
+        "vol_win": 60,
+        "beta_win": 45
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A06__ctry_ewy_phase_p2p4_ls_63",
+      "rank": 82,
+      "tier": "T2_DIVERSIFIER",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "country_vix_gated",
+      "label_en": "South Korea equity 63d L/S trend in P2 chop & P4 rotation (5d hyst, bi-…",
+      "label_ru": "Корея (EWY) · тренд 63д (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 0.966,
+      "research_apr_pct": 6.94,
+      "research_max_dd_pct": 9.86,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP",
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "trend_ls",
+        "tickers": [
+          "EWY"
+        ],
+        "lookback": 63,
+        "hyst_days": 5,
+        "vol_target": 0.12
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A09__p2_btc_mr_chop",
+      "rank": 83,
+      "tier": "T2_DIVERSIFIER",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "p2_chop_mr",
+      "label_en": "Strict P2 chop specialist: fade 4d return z30 moves on BTC (|z|>0.7) du…",
+      "label_ru": "BTC разворот 4д в боковике (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 0.946,
+      "research_apr_pct": 16.05,
+      "research_max_dd_pct": 25.03,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "btc_mr_z",
+        "coins": [
+          "BTC"
+        ],
+        "lookback": 4,
+        "z_win": 30,
+        "entry_z": 0.7
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_googl_dis_hmr120_p2",
+      "rank": 84,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Media_Telecom pair GOOGL/DIS using 120d HMR spread signal (e…",
+      "label_ru": "Пара GOOGL/DIS · возврат к среднему (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.924,
+      "research_apr_pct": 6.09,
+      "research_max_dd_pct": 5.42,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "GOOGL",
+            "DIS"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_syy_kr_hmr120_p4",
+      "rank": 85,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Staples pair SYY/KR using 120d HMR spread signal (entry_z=1.…",
+      "label_ru": "Пара SYY/KR · возврат к среднему (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.999,
+      "research_apr_pct": 4.08,
+      "research_max_dd_pct": 2.09,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "SYY",
+            "KR"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W4_W4_A04__p1_ls_metals_vs_gas_fx",
+      "rank": 86,
+      "tier": "T2_DIVERSIFIER",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P1_CALM_TREND",
+      "family": "macro_pair",
+      "label_en": "P1-only calm-regime precious/industrial metals & USD vs weak funding FX…",
+      "label_ru": "Металлы+USD против JPY/газа (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 480,
+      "target_cycles": 8,
+      "research_sharpe": 0.909,
+      "research_apr_pct": 3.79,
+      "research_max_dd_pct": 8.3,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "basket_trend_carry",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "invvol_ls",
+        "long_leg": [
+          "GLD",
+          "SLV",
+          "CPER",
+          "UUP"
+        ],
+        "short_leg": [
+          "FXY",
+          "UNG"
+        ],
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A07__eq_nvda_amd_p2p4_trend",
+      "rank": 87,
+      "tier": "T2_DIVERSIFIER",
+      "division": "cross_market_etf_ml",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P2_HIGHVOL_CHOP",
+      "family": "tech_semis_ai_rv",
+      "label_en": "NVDA vs AMD beta-hedged 20/60 EMA momentum gated to P2+P4",
+      "label_ru": "Пара NVDA/AMD · EMA 20/60 (Фаза P2 (волатильный боковик))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 0.898,
+      "research_apr_pct": 10.8,
+      "research_max_dd_pct": 18.75,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P2_HIGHVOL_CHOP",
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "ema_basket",
+        "is_crypto": false,
+        "long_leg": [
+          "NVDA"
+        ],
+        "short_leg": [
+          "AMD"
+        ],
+        "fast": 20,
+        "slow": 60,
+        "vol_win": 60
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_pru_aig_hmr120_p4",
+      "rank": 88,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Insurance pair PRU/AIG using 120d HMR spread signal (entry_z…",
+      "label_ru": "Пара PRU/AIG · возврат к среднему (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.986,
+      "research_apr_pct": 3.82,
+      "research_max_dd_pct": 3.57,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "PRU",
+            "AIG"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_pld_o_hmr120_p4",
+      "rank": 89,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged REITs pair PLD/O using 120d HMR spread signal (entry_z=1.5/e…",
+      "label_ru": "Пара PLD/O · возврат к среднему (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.969,
+      "research_apr_pct": 3.15,
+      "research_max_dd_pct": 2.94,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "PLD",
+            "O"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A10__val_intl_234y_bn_p1",
+      "rank": 90,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1_CALM_TREND",
+      "family": "amp_value",
+      "label_en": "108 Intl/Def/ADR stocks 2y+3y+4y AMP Value, P1 only",
+      "label_ru": "Value 2–4г по 108 мировым акциям (Фаза P1 (спокойный тренд))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 480,
+      "target_cycles": 8,
+      "research_sharpe": 0.956,
+      "research_apr_pct": 5.14,
+      "research_max_dd_pct": 8.52,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "amp_value_234y",
+        "universe": "intl_108",
+        "beta_neutral": true
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A06__p4_us_eq_top_vmom20_lo",
+      "rank": 91,
+      "tier": "T2_DIVERSIFIER",
+      "division": "phase_vol_regime",
+      "pipeline_route": "regime_overlay",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "spec_eq_mom",
+      "label_en": "P4-only long-only top-15% 20d vol-adj momentum leaders (US 94 stocks)",
+      "label_ru": "Топ-15% моментум США (94 акции) (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 168,
+      "target_cycles": 8,
+      "research_sharpe": 0.962,
+      "research_apr_pct": 9.12,
+      "research_max_dd_pct": 6.5,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "vol_adj_mom_lo",
+        "universe": "us_94",
+        "lookback": 20,
+        "top_pct": 0.15
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_nflx_spot_hmr120_p1p2",
+      "rank": 92,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1+P2",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Media_Telecom pair NFLX/SPOT using 120d HMR spread signal (e…",
+      "label_ru": "Пара NFLX/SPOT · возврат к среднему (Фазы P1+P2)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.883,
+      "research_apr_pct": 12.11,
+      "research_max_dd_pct": 25.13,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND",
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "NFLX",
+            "SPOT"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A02__p4_resid_mom_spec",
+      "rank": 93,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "phase_specialist",
+      "label_en": "P4_SPEC_ROTATION specialist: 6-1m residual momentum vs QQQ gated to P4",
+      "label_ru": "Остаточный моментум 6–1м vs QQQ (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 0.958,
+      "research_apr_pct": 4.13,
+      "research_max_dd_pct": 6.04,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "resid_mom",
+        "universe": "us_94",
+        "bench": "QQQ",
+        "lookback": 126,
+        "skip": 21
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A05__p1p2_ind_amihud_20",
+      "rank": 94,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P1_P2",
+      "family": "phase_specialist",
+      "label_en": "P1+P2 specialist: Amihud 20d liquidity premium outside crisis/rotation",
+      "label_ru": "Премия за ликвидность Amihud (Фазы P1+P2)",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 0.877,
+      "research_apr_pct": 5.0,
+      "research_max_dd_pct": 8.53,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND",
+          "P2_HIGHVOL_CHOP"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "amihud_illiq",
+        "universe": "ind_60",
+        "lookback": 20
+      }
+    },
+    {
+      "candidate_id": "W3_W3_A02__p4_highbeta_em_mom",
+      "rank": 95,
+      "tier": "T2_DIVERSIFIER",
+      "division": "cross_market_etf_ml",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "phase_p4",
+      "label_en": "P4 gated EM-only 21d vol-adjusted momentum",
+      "label_ru": "EM страновой моментум 21д (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 240,
+      "target_cycles": 8,
+      "research_sharpe": 0.953,
+      "research_apr_pct": 3.82,
+      "research_max_dd_pct": 3.75,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_equity_factor",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.15,
+        "mode": "em_vol_mom",
+        "universe": "em_etfs",
+        "lookback": 21
+      }
+    },
+    {
+      "candidate_id": "W2_W2_A10__bn22_flow_enet_h10_p1p4",
+      "rank": 96,
+      "tier": "T2_DIVERSIFIER",
+      "division": "cross_market_etf_ml",
+      "pipeline_route": "forward_paper_multi_market",
+      "target_phase": "P1+P4",
+      "family": "wf_enet_flow",
+      "label_en": "BN-22 Taker-flow-only ElasticNet h=10d, P1+P4",
+      "label_ru": "Крипто ML: ElasticNet по потокам (10д) (Фазы P1+P4)",
+      "venues": [
+        "hyperliquid"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.915,
+      "research_apr_pct": 13.29,
+      "research_max_dd_pct": 14.29,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cs_crypto_1d_factor",
+      "params": {
+        "phase_gate": [
+          "P1_CALM_TREND",
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.12,
+        "mode": "flow_enet",
+        "universe": "bn_22",
+        "horizon": 10
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A02__w5_gd_noc_mr120_p4",
+      "rank": 97,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "w5_duopoly_p4_mr",
+      "label_en": "Wave-5 vol-hedged GD/NOC (defense_primes) P4_SPEC_ROTATION hysteresis M…",
+      "label_ru": "Пара GD/NOC · возврат к среднему (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.929,
+      "research_apr_pct": 4.01,
+      "research_max_dd_pct": 4.53,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "GD",
+            "NOC"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.25,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W5_W5_A02__w5_ulta_deck_mom90_p4",
+      "rank": 98,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "w5_duopoly_p4_mom",
+      "label_en": "Wave-5 vol-hedged ULTA/DECK (specialty_beauty_ftwr) P4_SPEC_ROTATION hy…",
+      "label_ru": "Пара ULTA/DECK · тренд (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.886,
+      "research_apr_pct": 9.28,
+      "research_max_dd_pct": 16.29,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmom_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "ULTA",
+            "DECK"
+          ]
+        ],
+        "lookback": 90,
+        "entry_z": 0.5,
+        "exit_z": 0.1,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_v_cof_hmr120_p4",
+      "rank": 99,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Credit_Cards pair V/COF using 120d HMR spread signal (entry_…",
+      "label_ru": "Пара V/COF · возврат к среднему (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.885,
+      "research_apr_pct": 4.63,
+      "research_max_dd_pct": 4.41,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "V",
+            "COF"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    },
+    {
+      "candidate_id": "W6_W6_A01__w6_mufg_gs_hmr120_p4",
+      "rank": 100,
+      "tier": "T2_DIVERSIFIER",
+      "division": "tradfi_equities_pairs",
+      "pipeline_route": "hip3_tradfi_sleeve",
+      "target_phase": "P4_SPEC_ROTATION",
+      "family": "vol_hedged_duopoly_hmr",
+      "label_en": "Vol-hedged Global_ADR pair MUFG/GS using 120d HMR spread signal (entry_…",
+      "label_ru": "Пара MUFG/GS · возврат к среднему (Фаза P4 (альт-ротация))",
+      "venues": [
+        "yahoo"
+      ],
+      "rebalance_hours": 72,
+      "target_cycles": 10,
+      "research_sharpe": 0.882,
+      "research_apr_pct": 4.8,
+      "research_max_dd_pct": 6.26,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "vol_hedged_pair",
+      "params": {
+        "phase_gate": [
+          "P4_SPEC_ROTATION"
+        ],
+        "gross_target": 1.0,
+        "max_weight": 0.25,
+        "mode": "hmr_pair",
+        "is_crypto": false,
+        "pairs": [
+          [
+            "MUFG",
+            "GS"
+          ]
+        ],
+        "lookback": 120,
+        "entry_z": 1.5,
+        "exit_z": 0.35,
+        "vol_win": 60,
+        "hyst_days": 3
+      }
+    }
+  ]
+}

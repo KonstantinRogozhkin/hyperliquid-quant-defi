@@ -31,6 +31,16 @@ from hl_quant.common.env import uw_api_key
 from hl_quant.common.http import make_client
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
+from hl_quant.data.uw_feed_extras import (
+    DARKPOOL_COLS as _DARKPOOL_COLS,
+    INSIDER_COLS as _INSIDER_COLS,
+    OPTIONS_VOL_COLS as _OPTIONS_VOL_COLS,
+    SKEW_COLS as _SKEW_COLS,
+    parse_darkpool_rows as _parse_darkpool_rows,
+    parse_insider_rows as _parse_insider_rows,
+    parse_options_vol_rows as _parse_options_vol_rows,
+    parse_skew_rows as _parse_skew_rows,
+)
 from hl_quant.domain.instruments import (
     COMMODITY_AND_PREIPO_24X7_BASES,
     CRYPTO_24X7_BASES,
@@ -646,8 +656,13 @@ def run_uw_feed_sync(
     greek_rows: list[dict[str, Any]] = []
     borrow_rows: list[dict[str, Any]] = []
     earnings_rows: list[dict[str, Any]] = []
+    opt_vol_rows: list[dict[str, Any]] = []
+    darkpool_rows: list[dict[str, Any]] = []
+    insider_rows: list[dict[str, Any]] = []
+    skew_rows: list[dict[str, Any]] = []
     errors_count = 0
     tickers_ok: set[str] = set()
+    extra_deadline = time.monotonic() + 120.0
 
     own_client = http_client is None and endpoint_fetcher is None
     client = http_client or (make_client(timeout=20.0, retries=2) if own_client else None)
@@ -696,6 +711,27 @@ def run_uw_feed_sync(
                 logger.warning("UW earnings failed for %s: %s", tk, type(exc).__name__)
             if pace_sec > 0.0 and endpoint_fetcher is None:
                 time.sleep(pace_sec)
+
+        # Additive Goal-100 UW endpoints (live-only, guarded by wall-clock budget).
+        if endpoint_fetcher is None:
+            for tk in equity_tickers:
+                if time.monotonic() >= extra_deadline:
+                    break
+                for ep, params, parser, bucket in (
+                    (f"/stock/{tk}/options-volume", {"limit": 10}, _parse_options_vol_rows, opt_vol_rows),
+                    (f"/darkpool/{tk}", None, _parse_darkpool_rows, darkpool_rows),
+                    (f"/stock/{tk}/insider-buy-sells", None, _parse_insider_rows, insider_rows),
+                    (f"/stock/{tk}/interpolated-iv", None, _parse_skew_rows, skew_rows),
+                ):
+                    try:
+                        payload = _fetch(ep, params)
+                        rows = parser(tk, payload, fetched_at_utc)
+                        if rows:
+                            bucket.extend(rows)
+                    except Exception as exc:
+                        logger.debug("UW optional endpoint %s failed for %s: %s", ep, tk, type(exc).__name__)
+                    if pace_sec > 0.0:
+                        time.sleep(pace_sec)
     finally:
         if own_client and client is not None:
             client.close()
@@ -703,6 +739,14 @@ def run_uw_feed_sync(
     greek_df = _upsert_parquet(greek_path, greek_rows, _GREEK_COLS, ["ticker", "date"])
     borrow_df = _upsert_parquet(borrow_path, borrow_rows, _BORROW_COLS, ["ticker", "date"])
     earnings_df = _upsert_parquet(earnings_path, earnings_rows, _EARNINGS_COLS, ["ticker", "report_date"])
+    if opt_vol_rows:
+        _upsert_parquet(feed_dir / "options_volume.parquet", opt_vol_rows, _OPTIONS_VOL_COLS, ["ticker", "date"])
+    if darkpool_rows:
+        _upsert_parquet(feed_dir / "darkpool.parquet", darkpool_rows, _DARKPOOL_COLS, ["ticker", "date"])
+    if insider_rows:
+        _upsert_parquet(feed_dir / "insider.parquet", insider_rows, _INSIDER_COLS, ["ticker", "filing_date"])
+    if skew_rows:
+        _upsert_parquet(feed_dir / "skew_cm.parquet", skew_rows, _SKEW_COLS, ["ticker", "date"])
 
     manifest_path = feed_dir / "vintage" / "manifest.json"
     raw_manifest = read_json_safe(manifest_path) if manifest_path.is_file() else None

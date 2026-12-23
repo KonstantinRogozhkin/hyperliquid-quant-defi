@@ -150,7 +150,7 @@ def test_forward_paper_tick_48h_cycle_mtm_and_isolation(tmp_path: Path) -> None:
     body = resp.json()
     assert body["forward_paper_summary"]["isolated_from_capital"] is True
     assert body["forward_paper_summary"]["capital_weight_pct"] == 0.0
-    assert len(body["forward_paper_summary"]["candidates"]) == 9
+    assert len(body["forward_paper_summary"]["candidates"]) == 109
     gex_pub = next(c for c in body["forward_paper_summary"]["candidates"] if c["candidate_id"] == "UW_gex_beta_tilt_24h")
     assert gex_pub["status"] == "pending"
     assert gex_pub["capital_weight_pct"] == 0.0
@@ -212,7 +212,11 @@ def test_bitfinex_retries_once_on_429_and_records_status_code(tmp_path: Path, mo
             return _FakeResp(404)
 
     monkeypatch.setattr(venues_mod, "make_client", lambda **kw: _Always429Client())
-    monkeypatch.setattr(venues_mod, "_fetch_hl_contexts", lambda client, coins: ({"BTC": 100.0}, {"BTC": 0.0}))
+    monkeypatch.setattr(venues_mod, "_fetch_hl_all_contexts", lambda client: ({"BTC": 100.0}, {"BTC": 0.0}, {"BTC": 1e8}))
+    monkeypatch.setattr(venues_mod, "fetch_yf_daily_cached", lambda *a, **kw: (pd.DataFrame(), {}, {"status": "ok"}))
+    monkeypatch.setattr(venues_mod, "fetch_hl_ext_daily_cached", lambda *a, **kw: (pd.DataFrame(), {"status": "ok"}))
+    monkeypatch.setattr(venues_mod, "fetch_hl_ext_4h_cached", lambda *a, **kw: pd.DataFrame())
+    monkeypatch.setattr(venues_mod, "fetch_lst_carry_snapshot", lambda *a, **kw: {})
     monkeypatch.setattr(
         venues_mod,
         "_fetch_hl_perp_daily",
@@ -568,3 +572,122 @@ def test_mv_carry_48h_causality_direction_and_fallback() -> None:
 
     # Graceful None on empty hl_funding_hourly.
     assert compute_mv_carry_48h_weights(venue_df, perp_df, pd.DataFrame(), as_of_utc=as_of, min_coins=6) is None
+
+
+def test_goal100_catalog_integrity_and_disjoint_from_core() -> None:
+    from hl_quant.alpha.forward_paper.c3_signal import CANDIDATE_SPECS
+    from hl_quant.alpha.forward_paper.goal100_catalog import VALID_KERNELS, load_goal100_catalog
+
+    universes, specs = load_goal100_catalog()
+    assert len(specs) == 100
+    assert len(universes) >= 10
+    ids = [s.candidate_id for s in specs]
+    assert len(ids) == len(set(ids))
+    core_ids = {c.candidate_id for c in CANDIDATE_SPECS}
+    assert set(ids).isdisjoint(core_ids)
+    assert all(s.kernel in VALID_KERNELS for s in specs)
+    assert sum(1 for s in specs if s.tier == "T1_CORE") == 67
+    assert sum(1 for s in specs if s.tier == "T2_DIVERSIFIER") == 33
+
+
+def test_goal100_regime_causality_and_hysteresis() -> None:
+    from hl_quant.alpha.forward_paper.regime import build_live_regime_panel, hysteresis_phase
+
+    s = pd.Series(["P1_CALM_TREND", "P1_CALM_TREND", "P3_MACRO_CRISIS", "P1_CALM_TREND", "P3_MACRO_CRISIS", "P3_MACRO_CRISIS", "P3_MACRO_CRISIS"])
+    h = hysteresis_phase(s, confirm_days=3)
+    assert list(h) == [
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P1_CALM_TREND",
+        "P3_MACRO_CRISIS",
+    ]
+
+    days = pd.date_range("2026-09-01", "2026-12-21", freq="D", tz="UTC")
+    yf_rows = []
+    for i, d in enumerate(days):
+        yf_rows.append({"day": d, "ticker": "^VIX", "open": 16.0, "high": 16.5, "low": 15.5, "close": 16.0, "volume": 0.0})
+        yf_rows.append({"day": d, "ticker": "^VIX3M", "open": 18.0, "high": 18.5, "low": 17.5, "close": 18.0, "volume": 0.0})
+        yf_rows.append({"day": d, "ticker": "SPY", "open": 500.0 + i * 0.3, "high": 501.0 + i * 0.3, "low": 499.0 + i * 0.3, "close": 500.0 + i * 0.3, "volume": 1e7})
+    yf_df = pd.DataFrame(yf_rows)
+    _, perp_df = _make_synthetic_panel(days=112, end_day="2026-12-21")
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+
+    base = build_live_regime_panel(yf_df, perp_df, None, as_of_utc=as_of)
+    assert not base.empty and base.iloc[-1]["phase"] == "P1_CALM_TREND"
+
+    # Mutating incomplete current day must NOT affect regime panel.
+    yf_mut = yf_df.copy()
+    yf_mut.loc[(yf_mut["day"] == pd.Timestamp("2026-12-21", tz="UTC")) & (yf_mut["ticker"] == "^VIX"), "close"] = 99.0
+    mut = build_live_regime_panel(yf_mut, perp_df, None, as_of_utc=as_of)
+    assert mut.iloc[-1]["vix"] == base.iloc[-1]["vix"]
+    assert mut.iloc[-1]["phase_hyst3"] == base.iloc[-1]["phase_hyst3"]
+
+
+def test_goal100_all_six_kernels_and_phase_gating() -> None:
+    from hl_quant.alpha.forward_paper.goal100_catalog import load_goal100_catalog
+    from hl_quant.alpha.forward_paper.goal100_signals import compute_goal100_target_weights
+
+    _, specs = load_goal100_catalog()
+    by_id = {s.candidate_id: s for s in specs}
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    days = pd.date_range("2026-06-01", "2026-12-21", freq="D", tz="UTC")
+    rng = np.random.default_rng(7)
+
+    yf_rows = []
+    yf_marks = {}
+    for tk in ("AAPL", "MSFT", "BIL", "SHY", "BKLN", "UUP", "FLOT", "SPY", "QQQ", "NEE", "DUK", "SO", "AEP", "D", "EXC", "GLD", "SLV", "CPER", "FXY", "UNG"):
+        px = 100.0 * np.exp(np.cumsum(rng.normal(0.0005, 0.012, len(days))))
+        for d, p in zip(days, px, strict=True):
+            yf_rows.append({"day": d, "ticker": tk, "open": p, "high": p * 1.01, "low": p * 0.99, "close": p, "volume": 1e6})
+        yf_marks[f"yf:{tk}"] = float(px[-1])
+    yf_df = pd.DataFrame(yf_rows)
+
+    venue_df, perp_df = _make_synthetic_panel(days=120, end_day="2026-12-21")
+    perp_df["open"] = perp_df["close"] * 0.998
+    perp_df["high"] = perp_df["close"] * 1.01
+    perp_df["low"] = perp_df["close"] * 0.99
+    bars_4h = pd.date_range(end=as_of - pd.Timedelta(hours=4), periods=120, freq="4h")
+    b4_rows = []
+    for c in sorted(perp_df["coin"].unique()):
+        px = 10.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, len(bars_4h))))
+        for ts, p in zip(bars_4h, px, strict=True):
+            b4_rows.append({"bar_utc": ts, "coin": c, "close": float(p), "volume": 1000.0, "quote_vol": float(p * 1000.0)})
+    b4_df = pd.DataFrame(b4_rows)
+
+    snap = MarketSnapshot(
+        marks={c: 10.0 for c in perp_df["coin"].unique()},
+        funding_hourly={c: 0.00001 for c in perp_df["coin"].unique()},
+        perp_daily=perp_df,
+        venue_daily=venue_df,
+        venue_health={},
+        hl_perp_4h=b4_df,
+        yf_daily=yf_df,
+        yf_marks=yf_marks,
+    )
+    regime_p1 = pd.DataFrame({"phase": ["P1_CALM_TREND"], "phase_hyst3": ["P1_CALM_TREND"], "vix_ts": [0.90]}, index=[as_of.floor("D")])
+    regime_p3 = pd.DataFrame({"phase": ["P3_MACRO_CRISIS"], "phase_hyst3": ["P3_MACRO_CRISIS"], "vix_ts": [1.10]}, index=[as_of.floor("D")])
+
+    # 1. Phase-gated vol_hedged_pair (AAPL/MSFT is P4_SPEC_ROTATION -> flat in P1)
+    assert compute_goal100_target_weights(by_id["W6_W6_A01__w6_aapl_msft_mom90_p4"], snap, regime_p1, {}, as_of_utc=as_of) == {}
+    # 2. Basket carry (ALL phases)
+    w_rates = compute_goal100_target_weights(by_id["W1_W1_A08__rates_bil_bkln_carry"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_rates is not None and len(w_rates) == 3 and all(k.startswith("yf:") for k in w_rates)
+    # 3. Phase-gated basket (P1_CALM_TREND -> active in P1, flat in P3)
+    w_p1 = compute_goal100_target_weights(by_id["W4_W4_A04__p1_lo_usd_short_rates_iv"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_p1 is not None and len(w_p1) >= 3
+    assert compute_goal100_target_weights(by_id["W4_W4_A04__p1_lo_usd_short_rates_iv"], snap, regime_p3, {}, as_of_utc=as_of) == {}
+    # 4. CS equity factor
+    w_eq = compute_goal100_target_weights(by_id["W3_W3_A04__cs_amihud_illiq_60d"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_eq is not None and len(w_eq) >= 5
+    # 5. CS crypto 1D factor
+    w_c1 = compute_goal100_target_weights(by_id["W1_W1_A03__hm_kurt_qual_hl65"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_c1 is not None and len(w_c1) >= 5
+    # 6. CS crypto 4H factor (P1 specialist -> active in P1, flat in P3)
+    w_c4 = compute_goal100_target_weights(by_id["W1_W1_A03__phase_p1_cont_trend_bn4h"], snap, regime_p1, {}, as_of_utc=as_of)
+    assert w_c4 is not None and len(w_c4) >= 5
+    assert compute_goal100_target_weights(by_id["W1_W1_A03__phase_p1_cont_trend_bn4h"], snap, regime_p3, {}, as_of_utc=as_of) == {}
+    # 7. UW/HIP-3 factor gracefully returns None when required UW table is missing.
+    assert compute_goal100_target_weights(by_id["W5_W5_A09__skw_rr25_cm60_chg20_bw"], snap, regime_p1, {}, as_of_utc=as_of) is None

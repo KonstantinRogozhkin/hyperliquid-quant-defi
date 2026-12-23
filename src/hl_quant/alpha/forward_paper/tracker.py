@@ -26,6 +26,9 @@ from hl_quant.alpha.forward_paper.champion_signals import (
     compute_uw_borrow_tilt_48h_weights,
     compute_xfund_spread_24h_weights,
 )
+from hl_quant.alpha.forward_paper.goal100_catalog import Goal100Spec, load_goal100_catalog
+from hl_quant.alpha.forward_paper.goal100_signals import compute_goal100_target_weights
+from hl_quant.alpha.forward_paper.regime import build_live_regime_panel, current_phase_summary
 from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot, fetch_market_snapshot
 from hl_quant.common.io import read_json_safe, write_json_atomic
@@ -90,6 +93,60 @@ def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
         "label_ru": spec.label_ru,
         "venues": list(spec.venues),
         "rebalance_hours": spec.rebalance_hours,
+        "group": "core_champions",
+        "rank": None,
+        "tier": None,
+        "division": None,
+        "pipeline_route": None,
+        "target_phase": "ALL",
+        "family": spec.signal_kind,
+        "research_sharpe": None,
+        "status": "pending",
+        "capital_weight_pct": 0.0,
+        "isolated_from_capital": True,
+        "initial_capital_usd": spec.initial_capital_usd,
+        "nav_usd": spec.initial_capital_usd,
+        "maker_nav_usd": spec.initial_capital_usd,
+        "net_return_pct": 0.0,
+        "maker_return_pct": 0.0,
+        "fee_drag_pct": 0.0,
+        "funding_pnl_usd": 0.0,
+        "ann_sharpe": None,
+        "max_dd_pct": 0.0,
+        "corr_with_pap": None,
+        "live_hours": 0.0,
+        "rebalance_cycles": 0,
+        "target_cycles": spec.target_cycles,
+        "active_positions": 0,
+        "gross_exposure_pct": 0.0,
+        "last_rebalance_utc": None,
+        "next_rebalance_utc": None,
+        "positions": {},
+        "last_marks": {},
+        "fees_paid_usd": 0.0,
+        "maker_fees_paid_usd": 0.0,
+        "first_tick_ms": None,
+        "last_tick_ms": None,
+        "last_rebalance_ms": None,
+        "gate_ready": False,
+    }
+
+
+def _pending_goal100_doc(spec: Goal100Spec) -> dict[str, Any]:
+    return {
+        "candidate_id": spec.candidate_id,
+        "label_en": spec.label_en,
+        "label_ru": spec.label_ru,
+        "venues": list(spec.venues),
+        "rebalance_hours": spec.rebalance_hours,
+        "group": spec.group,
+        "rank": spec.rank,
+        "tier": spec.tier,
+        "division": spec.division,
+        "pipeline_route": spec.pipeline_route,
+        "target_phase": spec.target_phase,
+        "family": spec.family,
+        "research_sharpe": spec.research_sharpe,
         "status": "pending",
         "capital_weight_pct": 0.0,
         "isolated_from_capital": True,
@@ -156,8 +213,8 @@ def _step_candidate(
     last_tick_ms = doc.get("last_tick_ms")
     dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
 
-    all_marks = {**snapshot.marks, **snapshot.hip3_marks}
-    all_funding = {**snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
+    all_marks = {**snapshot.hl_all_marks, **snapshot.marks, **snapshot.hip3_marks, **snapshot.yf_marks}
+    all_funding = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
 
     # Mark-to-market existing positions and accrue hourly funding over elapsed interval.
     price_pnl = 0.0
@@ -342,6 +399,135 @@ def _step_candidate(
     return doc, tick_row
 
 
+def _step_goal100_candidate(
+    spec: Goal100Spec,
+    prev: dict[str, Any],
+    snapshot: MarketSnapshot,
+    regime_df: pd.DataFrame,
+    uw_tables: dict[str, pd.DataFrame],
+    *,
+    now: datetime,
+    now_ms: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    doc = {**_pending_goal100_doc(spec), **prev}
+    positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
+    last_marks: dict[str, float] = {str(k): float(v) for k, v in (doc.get("last_marks") or {}).items()}
+    nav = float(doc.get("nav_usd") or spec.initial_capital_usd)
+    maker_nav = float(doc.get("maker_nav_usd") or spec.initial_capital_usd)
+    funding_pnl_cum = float(doc.get("funding_pnl_usd") or 0.0)
+    fees_cum = float(doc.get("fees_paid_usd") or 0.0)
+    maker_fees_cum = float(doc.get("maker_fees_paid_usd") or 0.0)
+    last_tick_ms = doc.get("last_tick_ms")
+    dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
+
+    all_marks = {**snapshot.hl_all_marks, **snapshot.marks, **snapshot.hip3_marks, **snapshot.yf_marks}
+    all_funding = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
+
+    price_pnl = 0.0
+    funding_pnl = 0.0
+    for sym, qty in positions.items():
+        px_now = all_marks.get(sym)
+        px_prev = last_marks.get(sym)
+        if px_now is None or px_now <= 0.0:
+            continue
+        if px_prev is not None and px_prev > 0.0:
+            price_pnl += qty * (px_now - px_prev)
+        if dt_hours > 0.0 and not sym.startswith("yf:"):
+            fr_h = all_funding.get(sym, 0.0)
+            funding_pnl += -qty * px_now * fr_h * dt_hours
+
+    nav += price_pnl + funding_pnl
+    maker_nav += price_pnl + funding_pnl
+    funding_pnl_cum += funding_pnl
+    updated_marks = {**last_marks, **{k: v for k, v in all_marks.items() if v > 0.0}}
+
+    last_rebal_ms = doc.get("last_rebalance_ms")
+    due_rebal = last_rebal_ms is None or ((now_ms - int(last_rebal_ms)) / 3_600_000.0) >= float(spec.rebalance_hours) - 0.05
+    rebalanced = False
+    turnover_usd = 0.0
+    if due_rebal:
+        try:
+            target_weights = compute_goal100_target_weights(
+                spec,
+                snapshot,
+                regime_df,
+                uw_tables,
+                as_of_utc=pd.Timestamp(now),
+            )
+        except Exception as exc:
+            logger.warning("Goal-100 signal error for %s: %s", spec.candidate_id, exc)
+            target_weights = None
+        if target_weights is not None:
+            all_syms = set(positions) | set(target_weights)
+            new_positions: dict[str, float] = {}
+            for sym in sorted(all_syms):
+                px = updated_marks.get(sym, 0.0)
+                if px <= 0.0:
+                    if sym in positions:
+                        new_positions[sym] = positions[sym]
+                    continue
+                old_qty = positions.get(sym, 0.0)
+                tgt_notional = nav * float(target_weights.get(sym, 0.0))
+                new_qty = tgt_notional / px
+                turnover_usd += abs(new_qty - old_qty) * px
+                if abs(new_qty * px) > 1e-3:
+                    new_positions[sym] = round(new_qty, 8)
+            taker_fee = turnover_usd * (spec.taker_fee_bps / 10_000.0)
+            maker_fee = turnover_usd * (spec.maker_fee_bps / 10_000.0)
+            nav -= taker_fee
+            maker_nav -= maker_fee
+            fees_cum += taker_fee
+            maker_fees_cum += maker_fee
+            positions = new_positions
+            last_rebal_ms = now_ms
+            doc["rebalance_cycles"] = int(doc.get("rebalance_cycles") or 0) + 1
+            doc["last_rebalance_utc"] = _iso_utc(now)
+            doc["next_rebalance_utc"] = _iso_utc(now + timedelta(hours=spec.rebalance_hours))
+            rebalanced = True
+
+    # Keep only marks for active positions in state.json to keep state compact across 109 candidates.
+    compact_marks = {k: updated_marks[k] for k in positions if k in updated_marks}
+    gross_usd = sum(abs(q) * compact_marks.get(c, 0.0) for c, q in positions.items())
+    first_tick_ms = int(doc["first_tick_ms"]) if doc.get("first_tick_ms") is not None else now_ms
+    live_hours = round(max(0.0, (now_ms - first_tick_ms) / 3_600_000.0), 2)
+    init_cap = spec.initial_capital_usd
+    doc.update(
+        {
+            "positions": positions,
+            "last_marks": compact_marks,
+            "nav_usd": round(nav, 4),
+            "maker_nav_usd": round(maker_nav, 4),
+            "net_return_pct": round((nav / init_cap - 1.0) * 100.0, 4),
+            "maker_return_pct": round((maker_nav / init_cap - 1.0) * 100.0, 4),
+            "fee_drag_pct": round((fees_cum / init_cap) * 100.0, 4),
+            "funding_pnl_usd": round(funding_pnl_cum, 4),
+            "fees_paid_usd": round(fees_cum, 4),
+            "maker_fees_paid_usd": round(maker_fees_cum, 4),
+            "active_positions": len(positions),
+            "gross_exposure_pct": round((gross_usd / nav) * 100.0, 2) if nav > 0.0 else 0.0,
+            "first_tick_ms": first_tick_ms,
+            "last_tick_ms": now_ms,
+            "last_rebalance_ms": last_rebal_ms,
+            "live_hours": live_hours,
+            "status": "tracking" if int(doc.get("rebalance_cycles") or 0) > 0 else "pending",
+        }
+    )
+    tick_row = {
+        "ts_ms": now_ms,
+        "observed_at_utc": _iso_utc(now),
+        "candidate_id": spec.candidate_id,
+        "nav_usd": round(nav, 4),
+        "maker_nav_usd": round(maker_nav, 4),
+        "price_pnl_usd": round(price_pnl, 4),
+        "funding_pnl_usd": round(funding_pnl, 4),
+        "turnover_usd": round(turnover_usd, 4),
+        "gross_exposure_pct": doc["gross_exposure_pct"],
+        "active_positions": doc["active_positions"],
+        "rebalanced": bool(rebalanced),
+    }
+    return doc, tick_row
+
+
 def run_forward_paper_tick(
     data_root: Path,
     *,
@@ -392,13 +578,30 @@ def run_forward_paper_tick(
             logger.warning("Failed reading existing forward-paper ticks %s: %s", ticks_path, exc)
 
     uw_tables: dict[str, pd.DataFrame] = {}
-    for tbl in ("earnings_dates", "options_volume", "darkpool", "earnings_estimates", "borrow"):
+    for tbl in ("greek_exposure", "earnings_dates", "options_volume", "darkpool", "earnings_estimates", "borrow", "insider", "skew_cm"):
         tp = data_root / UW_FEED_DIR_NAME / f"{tbl}.parquet"
         if tp.is_file():
             try:
                 uw_tables[tbl] = pd.read_parquet(tp)
             except Exception as exc:
                 logger.warning("Failed reading UW table %s: %s", tp, exc)
+
+    perp_for_regime = snapshot.perp_daily
+    if not snapshot.hl_ext_daily.empty and not snapshot.perp_daily.empty:
+        perp_for_regime = pd.concat(
+            [snapshot.perp_daily[["day", "coin", "close"]], snapshot.hl_ext_daily[["day", "coin", "close"]]],
+            ignore_index=True,
+        ).drop_duplicates(subset=["day", "coin"], keep="last")
+    elif not snapshot.hl_ext_daily.empty:
+        perp_for_regime = snapshot.hl_ext_daily[["day", "coin", "close"]]
+
+    regime_df = build_live_regime_panel(
+        snapshot.yf_daily,
+        perp_for_regime,
+        snapshot.deribit_dvol,
+        as_of_utc=pd.Timestamp(now),
+    )
+    phase_hyst3, phase_raw = current_phase_summary(regime_df)
 
     new_docs: list[dict[str, Any]] = []
     new_rows: list[dict[str, Any]] = []
@@ -411,6 +614,20 @@ def run_forward_paper_tick(
             now_ms=now_ms,
             uw_greek_df=uw_greek_df,
             uw_tables=uw_tables,
+        )
+        new_docs.append(doc)
+        new_rows.append(row)
+
+    _universes, goal100_specs = load_goal100_catalog()
+    for gspec in goal100_specs:
+        doc, row = _step_goal100_candidate(
+            gspec,
+            prev_map.get(gspec.candidate_id, {}),
+            snapshot,
+            regime_df,
+            uw_tables,
+            now=now,
+            now_ms=now_ms,
         )
         new_docs.append(doc)
         new_rows.append(row)
@@ -431,6 +648,8 @@ def run_forward_paper_tick(
         "updated_at_utc": _iso_utc(now),
         "isolated_from_capital": True,
         "capital_weight_pct": 0.0,
+        "current_market_phase": phase_hyst3,
+        "current_market_phase_raw": phase_raw,
         "venue_health": venue_health,
         "candidates": new_docs,
     }
@@ -442,22 +661,37 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
     """Read-only API projection for ``/api/v1/overview`` (never mutates files or touches capital)."""
     state_path = data_root / PAPER_DIR_NAME / STATE_FILE_NAME
     raw = read_json_safe(state_path) if state_path.is_file() else None
+    _universes, goal100_specs = load_goal100_catalog()
     if not isinstance(raw, dict) or not isinstance(raw.get("candidates"), list):
+        default_rows = [_public_candidate_row(_pending_candidate_doc(s)) for s in CANDIDATE_SPECS]
+        default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in goal100_specs)
         return {
             "schema": FORWARD_PAPER_SCHEMA,
             "updated_at_utc": None,
             "isolated_from_capital": True,
             "capital_weight_pct": 0.0,
+            "current_market_phase": None,
+            "current_market_phase_raw": None,
             "venue_health": {},
-            "candidates": [_public_candidate_row(_pending_candidate_doc(s)) for s in CANDIDATE_SPECS],
+            "candidates": default_rows,
         }
+    rows = [_public_candidate_row(c) for c in raw["candidates"] if isinstance(c, dict)]
+    seen_ids = {str(r.get("candidate_id")) for r in rows if r.get("candidate_id")}
+    for s in CANDIDATE_SPECS:
+        if s.candidate_id not in seen_ids:
+            rows.append(_public_candidate_row(_pending_candidate_doc(s)))
+    for s in goal100_specs:
+        if s.candidate_id not in seen_ids:
+            rows.append(_public_candidate_row(_pending_goal100_doc(s)))
     return {
         "schema": str(raw.get("schema") or FORWARD_PAPER_SCHEMA),
         "updated_at_utc": raw.get("updated_at_utc"),
         "isolated_from_capital": True,
         "capital_weight_pct": 0.0,
+        "current_market_phase": raw.get("current_market_phase"),
+        "current_market_phase_raw": raw.get("current_market_phase_raw"),
         "venue_health": raw.get("venue_health") if isinstance(raw.get("venue_health"), dict) else {},
-        "candidates": [_public_candidate_row(c) for c in raw["candidates"] if isinstance(c, dict)],
+        "candidates": rows,
     }
 
 
@@ -469,6 +703,14 @@ def _public_candidate_row(doc: dict[str, Any]) -> dict[str, Any]:
         "label_ru",
         "venues",
         "rebalance_hours",
+        "group",
+        "rank",
+        "tier",
+        "division",
+        "pipeline_route",
+        "target_phase",
+        "family",
+        "research_sharpe",
         "status",
         "capital_weight_pct",
         "isolated_from_capital",

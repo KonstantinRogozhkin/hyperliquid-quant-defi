@@ -179,7 +179,7 @@ def compute_carry_rmom_48h_weights(
         dv = dv[(dv["day"] < cutoff_day) & (dv["currency"] == "BTC")].sort_values("day")
         if not dv.empty:
             dvol_last = float(dv["close"].iloc[-1])
-            btc_log_r = np.log(close["BTC"].where(close["BTC"] > 0.0)).diff()
+            btc_log_r = pd.Series(np.log(close["BTC"].where(close["BTC"] > 0.0)), index=close.index, dtype=float).diff()
             rv21 = btc_log_r.rolling(21, min_periods=14).std().iloc[-1] * math.sqrt(365.0) * 100.0
             if math.isfinite(dvol_last) and math.isfinite(float(rv21)) and (dvol_last - float(rv21)) < 0.0:
                 eff_gross = 0.35 * float(gross_target)
@@ -455,7 +455,8 @@ def compute_hip3_pead_opt_10d_weights(
         if not dp.empty:
             net_p = pd.to_numeric(dp["net_ask_bid_premium"], errors="coerce").fillna(0.0)
             tot_p = pd.to_numeric(dp["total_premium"], errors="coerce").fillna(0.0)
-            ask_sh = pd.to_numeric(dp.get("ask_share", 0.5), errors="coerce").fillna(0.5) - 0.5
+            ask_col = dp["ask_share"] if "ask_share" in dp.columns else pd.Series(0.5, index=dp.index, dtype=float)
+            ask_sh = pd.to_numeric(ask_col, errors="coerce").fillna(0.5) - 0.5
             dp["score"] = (net_p / (tot_p + 1e4)) + 0.5 * ask_sh
             dp_s = dp.groupby("ticker")["score"].apply(lambda s: float(s.ewm(span=5, min_periods=1).mean().iloc[-1]))
             z_dp = _series_cs_z(dp_s)
@@ -719,7 +720,7 @@ def compute_mv_carry_48h_weights(
         )
         min_q = 1e7 if v == "upbit" else 1e4
         qv = qv.where(qv >= min_q)
-        log_qv = np.log1p(qv.clip(lower=0.0))
+        log_qv = pd.DataFrame(np.log1p(qv.clip(lower=0.0)), index=all_days, columns=all_coins, dtype=float)
         mu = log_qv.rolling(window=mv_window, min_periods=mv_min_periods).mean()
         sd = log_qv.rolling(window=mv_window, min_periods=mv_min_periods).std(ddof=1).replace(0.0, np.nan)
         z_v = ((log_qv - mu) / sd).clip(-4.0, 4.0)

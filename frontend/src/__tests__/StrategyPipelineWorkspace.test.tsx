@@ -849,6 +849,7 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
     updated_at_utc: "2026-12-21T16:50:00Z",
     isolated_from_capital: true,
     capital_weight_pct: 0,
+    current_market_phase: "P1_CALM_TREND",
     venue_health: { coinbase: { status: "ok", coins_ok: 20 }, upbit: { status: "degraded", coins_ok: 3 } },
     candidates: [
       {
@@ -907,11 +908,51 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
         next_rebalance_utc: "2026-12-22T12:50:00Z",
         gate_ready: false,
       },
+      {
+        candidate_id: "W1_W1_A08__rates_bil_bkln_carry",
+        label_en: "Ultra-low-duration floating-rate carry (BIL/SHY/BKLN)",
+        label_ru: "Короткие ставки и флоатеры (BIL/SHY/BKLN)",
+        venues: ["yahoo"],
+        rebalance_hours: 240,
+        group: "goal_100",
+        rank: 5,
+        tier: "T1_CORE",
+        division: "macro_commod_fx_rates",
+        pipeline_route: "forward_paper_multi_market",
+        target_phase: "ALL",
+        family: "rates_carry",
+        research_sharpe: 1.87,
+        status: "tracking",
+        capital_weight_pct: 0,
+        isolated_from_capital: true,
+        initial_capital_usd: 25000,
+        nav_usd: 25050,
+        maker_nav_usd: 25060,
+        net_return_pct: 0.2,
+        maker_return_pct: 0.24,
+        fee_drag_pct: 0.01,
+        funding_pnl_usd: 0,
+        ann_sharpe: null,
+        max_dd_pct: 0.1,
+        corr_with_pap: null,
+        live_hours: 24,
+        rebalance_cycles: 1,
+        target_cycles: 8,
+        active_positions: 3,
+        gross_exposure_pct: 99.5,
+        last_rebalance_utc: "2026-12-21T12:50:00Z",
+        next_rebalance_utc: "2026-12-31T12:50:00Z",
+        gate_ready: false,
+      },
     ],
   };
   render(<LangProvider><StrategyPipelineWorkspace data={ov} proMode={false} /></LangProvider>);
   const card = screen.getByTestId("forward-paper-C3_4v_comp_48h");
   const gexCard = screen.getByTestId("forward-paper-UW_gex_beta_tilt_24h");
+  const g100 = screen.getByTestId("pipeline-goal100-table");
+  expect(screen.getByTestId("forward-paper-market-phase")).toHaveTextContent(/P1_CALM_TREND/);
+  expect(within(g100).getByText(/W1_W1_A08__rates_bil_bkln_carry/)).toBeInTheDocument();
+  expect(within(g100).getByText(/1\.87/)).toBeInTheDocument();
   expect(within(gexCard).getByText(/UW \+ HL/)).toBeInTheDocument();
   expect(within(gexCard).getByText(/Next 24h|След\. 24ч/)).toBeInTheDocument();
   const uwStrip = screen.getByTestId("uw-feed-guards-strip");

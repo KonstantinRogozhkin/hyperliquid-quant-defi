@@ -474,6 +474,14 @@ class ForwardPaperCandidateModel(_FlexibleModel):
     label_ru: str | None = None
     venues: list[str] = Field(default_factory=list)
     rebalance_hours: int = 48
+    group: str | None = None
+    rank: int | None = None
+    tier: str | None = None
+    division: str | None = None
+    pipeline_route: str | None = None
+    target_phase: str | None = None
+    family: str | None = None
+    research_sharpe: float | None = None
     status: str = "pending"
     capital_weight_pct: float = 0.0
     isolated_from_capital: bool = True
@@ -504,6 +512,8 @@ class ForwardPaperSummaryModel(_FlexibleModel):
     updated_at_utc: str | None = None
     isolated_from_capital: bool = True
     capital_weight_pct: float = 0.0
+    current_market_phase: str | None = None
+    current_market_phase_raw: str | None = None
     venue_health: dict[str, dict[str, Any]] = Field(default_factory=dict)
     candidates: list[ForwardPaperCandidateModel] = Field(default_factory=list)
 

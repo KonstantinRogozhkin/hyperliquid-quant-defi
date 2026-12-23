@@ -7,6 +7,7 @@ without failing the tick if one external exchange is temporarily unavailable.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
@@ -17,6 +18,13 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.alpha.forward_paper.c3_signal import C3_4V_VENUES, DEFAULT_UNIVERSE
+from hl_quant.alpha.forward_paper.goal100_catalog import all_required_hl_coins, all_required_yf_tickers
+from hl_quant.alpha.forward_paper.market_feeds import (
+    fetch_hl_ext_4h_cached,
+    fetch_hl_ext_daily_cached,
+    fetch_lst_carry_snapshot,
+    fetch_yf_daily_cached,
+)
 from hl_quant.common.http import make_client
 from hl_quant.data.uw_feed import NON_US_EQUITY_COLLISIONS
 
@@ -49,30 +57,47 @@ class MarketSnapshot:
     )
     hip3_marks: dict[str, float] = field(default_factory=dict)
     hip3_funding_hourly: dict[str, float] = field(default_factory=dict)
+    yf_daily: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=["day", "ticker", "open", "high", "low", "close", "volume"])
+    )
+    yf_marks: dict[str, float] = field(default_factory=dict)
+    hl_ext_daily: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=["day", "coin", "open", "high", "low", "close", "volume", "quote_vol", "num_trades"])
+    )
+    hl_all_marks: dict[str, float] = field(default_factory=dict)
+    hl_all_funding_hourly: dict[str, float] = field(default_factory=dict)
+    lst_apy: dict[str, float] = field(default_factory=dict)
 
 
 def _utc_day(ts_ms: int | float) -> pd.Timestamp:
     return pd.Timestamp(int(ts_ms), unit="ms", tz="UTC").floor("D")
 
 
-def _fetch_hl_contexts(client: Any, coins: Sequence[str]) -> tuple[dict[str, float], dict[str, float]]:
+def _fetch_hl_all_contexts(client: Any) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
     resp = client.post(HL_INFO_URL, json={"type": "metaAndAssetCtxs"})
     resp.raise_for_status()
     payload = resp.json()
     universe = payload[0].get("universe", [])
     ctxs = payload[1] if len(payload) > 1 else []
-    wanted = set(coins)
     marks: dict[str, float] = {}
     funding: dict[str, float] = {}
+    day_vols: dict[str, float] = {}
     for meta, ctx in zip(universe, ctxs, strict=False):
         name = str(meta.get("name") or "")
-        if name not in wanted:
+        if not name:
             continue
         px = float(ctx.get("markPx") or ctx.get("midPx") or 0.0)
         if px > 0.0:
             marks[name] = px
         funding[name] = float(ctx.get("funding") or 0.0)
-    return marks, funding
+        day_vols[name] = float(ctx.get("dayNtlVlm") or 0.0)
+    return marks, funding, day_vols
+
+
+def _fetch_hl_contexts(client: Any, coins: Sequence[str]) -> tuple[dict[str, float], dict[str, float]]:
+    all_marks, all_funding, _ = _fetch_hl_all_contexts(client)
+    wanted = set(coins)
+    return {k: v for k, v in all_marks.items() if k in wanted}, {k: v for k, v in all_funding.items() if k in wanted}
 
 
 def _fetch_hl_perp_daily(client: Any, coins: Sequence[str], start_ms: int, end_ms: int) -> pd.DataFrame:
@@ -499,17 +524,18 @@ def fetch_market_snapshot(
     dvol_new = pd.DataFrame(columns=["day", "currency", "close"])
     hip3_marks: dict[str, float] = {}
     hip3_funding: dict[str, float] = {}
+    hl_all_marks: dict[str, float] = {}
+    hl_all_funding: dict[str, float] = {}
+    hl_day_vols: dict[str, float] = {}
 
     with make_client(timeout=timeout_s, retries=1) as client:
-        marks, funding = _fetch_hl_contexts(client, coins)
-        perp_daily = _fetch_hl_perp_daily(client, coins, hl_start_ms, end_ms)
-        hl_fund_new, venue_health["hyperliquid"] = _fetch_hl_funding_history(client, coins, fund_start_ms, end_ms)
-        hl_4h_new, _ = _fetch_hl_perp_4h(client, coins, bar4h_start_ms, end_ms)
-        cex_fund_new, venue_health["binance"] = _fetch_cex_funding_8h(client, coins, cex_start_ms, end_ms)
-        dvol_new, venue_health["deribit"] = _fetch_deribit_dvol(client, dvol_start_ms, end_ms)
-        hip3_marks, hip3_funding, venue_health["hip3"] = _fetch_hl_hip3_contexts(client)
+        hl_all_marks, hl_all_funding, hl_day_vols = _fetch_hl_all_contexts(client)
+        wanted_core = set(coins)
+        marks = {k: v for k, v in hl_all_marks.items() if k in wanted_core}
+        funding = {k: v for k, v in hl_all_funding.items() if k in wanted_core}
 
-        for venue in C3_4V_VENUES:
+        def _run_spot_venue(venue: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+            v_rows: list[dict[str, Any]] = []
             ok_coins = 0
             err_coins = 0
             last_err: str | None = None
@@ -526,14 +552,56 @@ def fetch_market_snapshot(
                             time.sleep(bitfinex_delay_s)
                         rows = _fetch_bitfinex_coin(client, coin, start_ms, end_ms, lookback_days + 5)
                     if rows:
-                        new_rows.extend(rows)
+                        v_rows.extend(rows)
                         ok_coins += 1
                 except Exception as exc:
                     err_coins += 1
                     status_code = getattr(getattr(exc, "response", None), "status_code", None)
                     last_err = f"{type(exc).__name__}({status_code})" if status_code is not None else type(exc).__name__
             status = "ok" if ok_coins >= 5 else ("degraded" if ok_coins > 0 else "down")
-            venue_health[venue] = {"status": status, "coins_ok": ok_coins, "coins_err": err_coins, "last_error": last_err}
+            return venue, v_rows, {"status": status, "coins_ok": ok_coins, "coins_err": err_coins, "last_error": last_err}
+
+        top_active = [k for k, _ in sorted(hl_day_vols.items(), key=lambda kv: kv[1], reverse=True)[:155]]
+        ext_hl_coins = sorted((set(all_required_hl_coins()) | set(top_active)) & set(hl_all_marks)) if hl_all_marks else list(all_required_hl_coins())
+        ext_4h_coins = top_active[:36] if top_active else list(coins)[:36]
+
+        def _run_hl_lane() -> tuple[
+            pd.DataFrame,
+            tuple[pd.DataFrame, dict[str, Any]],
+            tuple[pd.DataFrame, dict[str, Any]],
+            tuple[dict[str, float], dict[str, float], dict[str, Any]],
+            tuple[pd.DataFrame, dict[str, Any]],
+            pd.DataFrame,
+        ]:
+            # Keep all api.hyperliquid.xyz requests in one lane to avoid per-IP 429 rate limits.
+            p_d = _fetch_hl_perp_daily(client, coins, hl_start_ms, end_ms)
+            hf = _fetch_hl_funding_history(client, coins, fund_start_ms, end_ms)
+            h4 = _fetch_hl_perp_4h(client, coins, bar4h_start_ms, end_ms)
+            h3 = _fetch_hl_hip3_contexts(client)
+            h1e = fetch_hl_ext_daily_cached(cache_dir, ext_hl_coins, now_utc=now)
+            h4e = fetch_hl_ext_4h_cached(cache_dir, ext_4h_coins, now_utc=now)
+            return p_d, hf, h4, h3, h1e, h4e
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            f_hl = pool.submit(_run_hl_lane)
+            f_cex = pool.submit(_fetch_cex_funding_8h, client, coins, cex_start_ms, end_ms)
+            f_dvol = pool.submit(_fetch_deribit_dvol, client, dvol_start_ms, end_ms)
+            f_spots = [pool.submit(_run_spot_venue, v) for v in C3_4V_VENUES]
+            f_yf = pool.submit(fetch_yf_daily_cached, cache_dir, all_required_yf_tickers(), now_utc=now)
+            f_lst = pool.submit(fetch_lst_carry_snapshot, cache_dir, now_utc=now)
+
+            perp_daily, (hl_fund_new, hl_health), (hl_4h_new, _), (hip3_marks, hip3_funding, hip3_health), (hl_ext_daily, hlext_health), hl_ext_4h = f_hl.result()
+            venue_health["hyperliquid"] = hl_health
+            venue_health["hip3"] = hip3_health
+            venue_health["hl_ext"] = hlext_health
+            cex_fund_new, venue_health["binance"] = f_cex.result()
+            dvol_new, venue_health["deribit"] = f_dvol.result()
+            for fs in f_spots:
+                v_name, v_rows, v_health = fs.result()
+                new_rows.extend(v_rows)
+                venue_health[v_name] = v_health
+            yf_daily, yf_marks, venue_health["yahoo"] = f_yf.result()
+            lst_apy = f_lst.result()
 
     if new_rows:
         new_df = pd.DataFrame(new_rows)
@@ -584,6 +652,17 @@ def fetch_market_snapshot(
         empty_cols=["day", "currency", "close"],
     )
 
+    # Merge Goal-100 cached 4H candles & record LST APY health.
+    if not hl_ext_4h.empty:
+        hl_perp_4h = (
+            pd.concat([hl_perp_4h, hl_ext_4h[["bar_utc", "coin", "close", "volume", "quote_vol"]]], ignore_index=True)
+            .drop_duplicates(subset=["bar_utc", "coin"], keep="last")
+            .sort_values(["bar_utc", "coin"])
+            .reset_index(drop=True)
+        )
+    if lst_apy:
+        venue_health["defillama"] = {"status": "ok", "pools_ok": len(lst_apy)}
+
     return MarketSnapshot(
         marks=marks,
         funding_hourly=funding,
@@ -596,4 +675,10 @@ def fetch_market_snapshot(
         deribit_dvol=deribit_dvol,
         hip3_marks=hip3_marks,
         hip3_funding_hourly=hip3_funding,
+        yf_daily=yf_daily,
+        yf_marks=yf_marks,
+        hl_ext_daily=hl_ext_daily,
+        hl_all_marks=hl_all_marks,
+        hl_all_funding_hourly=hl_all_funding,
+        lst_apy=lst_apy,
     )

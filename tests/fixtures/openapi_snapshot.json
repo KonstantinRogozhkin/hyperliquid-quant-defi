@@ -1114,6 +1114,28 @@
               ],
               "title": "Corr With Pap"
             },
+            "division": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Division"
+            },
+            "family": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Family"
+            },
             "fee_drag_pct": {
               "default": 0.0,
               "title": "Fee Drag Pct",
@@ -1133,6 +1155,17 @@
               "default": 0.0,
               "title": "Gross Exposure Pct",
               "type": "number"
+            },
+            "group": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group"
             },
             "initial_capital_usd": {
               "default": 25000.0,
@@ -1218,6 +1251,28 @@
               ],
               "title": "Next Rebalance Utc"
             },
+            "pipeline_route": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pipeline Route"
+            },
+            "rank": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rank"
+            },
             "rebalance_cycles": {
               "default": 0,
               "title": "Rebalance Cycles",
@@ -1228,6 +1283,17 @@
               "title": "Rebalance Hours",
               "type": "integer"
             },
+            "research_sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Research Sharpe"
+            },
             "status": {
               "default": "pending",
               "title": "Status",
@@ -1237,6 +1303,28 @@
               "default": 15,
               "title": "Target Cycles",
               "type": "integer"
+            },
+            "target_phase": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Phase"
+            },
+            "tier": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tier"
             },
             "venues": {
               "items": {
@@ -1267,6 +1355,28 @@
               "default": 0.0,
               "title": "Capital Weight Pct",
               "type": "number"
+            },
+            "current_market_phase": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Market Phase"
+            },
+            "current_market_phase_raw": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Market Phase Raw"
             },
             "isolated_from_capital": {
               "default": true,
@@ -7029,6 +7139,28 @@
               ],
               "title": "Corr With Pap"
             },
+            "division": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Division"
+            },
+            "family": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Family"
+            },
             "fee_drag_pct": {
               "default": 0.0,
               "title": "Fee Drag Pct",
@@ -7048,6 +7180,17 @@
               "default": 0.0,
               "title": "Gross Exposure Pct",
               "type": "number"
+            },
+            "group": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Group"
             },
             "initial_capital_usd": {
               "default": 25000.0,
@@ -7133,6 +7276,28 @@
               ],
               "title": "Next Rebalance Utc"
             },
+            "pipeline_route": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pipeline Route"
+            },
+            "rank": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rank"
+            },
             "rebalance_cycles": {
               "default": 0,
               "title": "Rebalance Cycles",
@@ -7143,6 +7308,17 @@
               "title": "Rebalance Hours",
               "type": "integer"
             },
+            "research_sharpe": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Research Sharpe"
+            },
             "status": {
               "default": "pending",
               "title": "Status",
@@ -7152,6 +7328,28 @@
               "default": 15,
               "title": "Target Cycles",
               "type": "integer"
+            },
+            "target_phase": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Phase"
+            },
+            "tier": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tier"
             },
             "venues": {
               "items": {
@@ -7182,6 +7380,28 @@
               "default": 0.0,
               "title": "Capital Weight Pct",
               "type": "number"
+            },
+            "current_market_phase": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Market Phase"
+            },
+            "current_market_phase_raw": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Current Market Phase Raw"
             },
             "isolated_from_capital": {
               "default": true,
