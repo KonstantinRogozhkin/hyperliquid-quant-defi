@@ -19,6 +19,7 @@ import httpx
 from hl_quant.common.http import make_client
 
 from hl_quant.common.num import opt_finite_float
+from hl_quant.data.defillama import resolve_defillama_request
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DEFILLAMA_BORROW_POOLS_URL = "https://yields.llama.fi/poolsBorrow"
@@ -405,7 +406,16 @@ def fetch_hypercore_borrow_reserves(
 def fetch_defillama_borrow_rates(
     client: httpx.Client | None = None,
     *,
-    projects: tuple[str, ...] = ("hyperlend", "felix", "hypurrfi", "aave-v3"),
+    projects: tuple[str, ...] = (
+        "hyperlend-pooled",
+        "hyperlend",
+        "felix-cdp",
+        "felix",
+        "hypurrfi-pooled",
+        "hypurrfi",
+        "morpho-blue",
+        "aave-v3",
+    ),
     timeout_s: float = 6.0,
     now_ms: int | None = None,
     url: str = DEFILLAMA_BORROW_POOLS_URL,
@@ -416,7 +426,8 @@ def fetch_defillama_borrow_rates(
     own_client = client is None
     http_client = client or make_client(timeout=timeout_s, retries=2)
     try:
-        resp = http_client.get(url)
+        req_url, req_headers = resolve_defillama_request(url)
+        resp = http_client.get(req_url, headers=req_headers or None)
         if resp.status_code != 200:
             return {}
         body = resp.json()

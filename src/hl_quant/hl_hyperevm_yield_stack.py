@@ -25,10 +25,9 @@ from hl_quant.common.http import make_client
 
 from hl_quant import hl_boros_fixed_funding as boros, hl_hyperevm_defi as evm
 from hl_quant.common.degradation import note_degraded
+from hl_quant.data.defillama import DEFILLAMA_LEND_BORROW_URL, DEFILLAMA_POOLS_URL, get_defillama
 from hl_quant.portfolio.pt_loop import build_limusd_loop_row_kwargs, build_pendle_pt_loop_row_kwargs
 
-DEFILLAMA_POOLS_URL = "https://yields.llama.fi/pools"
-DEFILLAMA_LEND_BORROW_URL = "https://yields.llama.fi/lendBorrow"
 PENDLE_V2_MARKETS_ALL_URL = "https://api-v2.pendle.finance/core/v1/markets/all"
 ETHENA_YIELD_API_URL = "https://ethena.fi/api/yields/protocol-and-staking-yield"
 # Hard-excluded protocols & assets (exploits, withdrawal freezes, concentrated/KYC/DAT equity traps)
@@ -777,7 +776,7 @@ def fetch_hyperevm_yield_inputs(
     loop_stable_borrow_pool_ids: set[str] = set()
     limusd_borrow_pool_ids: set[str] = set()
 
-    rl = client.get(defillama_url, timeout=25.0)
+    rl = get_defillama(client, defillama_url, timeout=25.0)
     if rl.status_code != 200:
         raise RuntimeError(f"DeFiLlama pools fetch failed with HTTP {rl.status_code}; refusing to emit zero yields")
     dl_payload = rl.json()
@@ -886,7 +885,7 @@ def fetch_hyperevm_yield_inputs(
     limusd_borrow_apr = 0.0
     hyperlend_usdc_util_pct = 0.0
     try:
-        rlb = client.get(defillama_lend_borrow_url, timeout=20.0)
+        rlb = get_defillama(client, defillama_lend_borrow_url, timeout=20.0)
         if rlb.status_code == 200:
             lb_rows = rlb.json()
             if isinstance(lb_rows, dict):
