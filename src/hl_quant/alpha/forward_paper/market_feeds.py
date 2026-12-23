@@ -23,6 +23,7 @@ import pandas as pd
 
 from hl_quant.common.http import make_client
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.data.defillama import resolve_defillama_request
 
 logger = logging.getLogger("hl_quant.alpha.forward_paper.market_feeds")
 
@@ -469,7 +470,8 @@ def fetch_lst_carry_snapshot(
     apy: dict[str, float] = {}
     try:
         with make_client(timeout=timeout_s, retries=1) as client:
-            resp = client.get(DEFILLAMA_POOLS_URL)
+            req_url, req_headers = resolve_defillama_request(DEFILLAMA_POOLS_URL)
+            resp = client.get(req_url, headers=req_headers or None)
             resp.raise_for_status()
             pools = (resp.json() or {}).get("data") or []
             for p in pools:
