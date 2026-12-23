@@ -16,6 +16,7 @@ import sys
 from types import SimpleNamespace
 
 from hl_quant.common.env import (
+    crowdcent_slot,
     env_bool_strict,
     micro_alpha_adaptive_l2_clip,
     spot_perp_allow_baseline_carry,
@@ -1121,4 +1122,18 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
     # Research: 4h-rebalance and linear-EMA shadows of the funding core against its standalone baseline.
     if _env_flag("HL_XS_REBALANCE_SHADOWS", True):
         cmd.append("--rebalance-shadows")
+    return cmd
+
+
+def _crowdcent_ranking_daily_cmd(root: Path, _data_dir: Path, _tg: bool) -> list[str]:
+    """Daily idempotent multi-slot CrowdCent ``hyperliquid-ranking`` submission CLI argv."""
+    cmd = [
+        sys.executable,
+        str(root / "scripts" / "analytics" / "run_hl_crowdcent_ranking.py"),
+        "submit-daily",
+    ]
+    if crowdcent_slot() == 1:
+        cmd.append("--include-experimental")
+    else:
+        cmd.append("--primary-only")
     return cmd

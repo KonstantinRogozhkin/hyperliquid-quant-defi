@@ -1,0 +1,379 @@
+"""Offline unit tests for ``hl_quant.apps.crowdcent``."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import httpx
+import numpy as np
+import pandas as pd
+import pytest
+
+from hl_quant.apps.crowdcent import (
+    HYPERCORE_FEATURE_COLS,
+    CrowdCentAuthError,
+    CrowdCentClient,
+    CrowdCentConfig,
+    GrandmasterEnsemble,
+    RankerEnsemble,
+    augment_v3_lag_features,
+    compute_coin_daily_features,
+    compute_ndcg_tail_weights,
+    compute_recency_weights,
+    evaluate_predictions,
+    make_purged_walkforward_folds,
+    ndcg_at_k,
+    neutralize_predictions,
+    orthogonalize_against_meta,
+    rank_normalize_01,
+    rank_normalize_feature_panel,
+    simulate_rebalanced_ls_portfolio,
+    spearman_rank_corr,
+    top_bottom_spread,
+    validate_submission_df,
+)
+from hl_quant.apps.crowdcent.features import MS_PER_HOUR, _build_btc_hourly_returns
+
+
+def _make_parquet_bytes(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    df.to_parquet(buf, index=False)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Client tests
+# ---------------------------------------------------------------------------
+
+
+def test_client_sends_auth_and_strips_it_on_redirect(tmp_path: Path) -> None:
+    seen_headers: list[tuple[str, str | None]] = []
+    parquet_bytes = _make_parquet_bytes(pd.DataFrame({"id": ["BTC", "ETH"], "pred_10d": [0.2, 0.8]}))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append((str(request.url), request.headers.get("Authorization")))
+        if request.url.host == "crowdcent.com" and request.url.path.endswith("/meta_model/download/"):
+            return httpx.Response(
+                302,
+                headers={"Location": "https://s3.example.com/signed/meta.parquet?sig=abc"},
+            )
+        if request.url.host == "s3.example.com":
+            return httpx.Response(200, content=parquet_bytes)
+        if request.method == "POST" and request.url.path.endswith("/submissions/"):
+            return httpx.Response(202, json={"status": "queued", "slot": 1})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    with CrowdCentClient(api_key="test-secret-key", http_client=http, retry_delay=0.0) as client:
+        dest = tmp_path / "meta.parquet"
+        client.download_meta_model(dest)
+        assert dest.is_file()
+        assert pd.read_parquet(dest).shape == (2, 2)
+
+        sub_df = pd.DataFrame({"id": ["BTC", "ETH"], "pred_10d": [0.25, 0.75], "pred_30d": [0.3, 0.7]})
+        receipt = client.submit_predictions(sub_df, slot=1, queue_next=True, notes="unit-test")
+        assert receipt["status"] == "queued"
+        assert receipt["http_status"] == 202
+
+    api_calls = [auth for url, auth in seen_headers if url.startswith("https://crowdcent.com")]
+    s3_calls = [auth for url, auth in seen_headers if url.startswith("https://s3.example.com")]
+    assert api_calls and all(a == "Api-Key test-secret-key" for a in api_calls)
+    assert s3_calls == [None]
+
+
+def test_client_auth_error_never_leaks_key() -> None:
+    secret = "super-secret-api-key-value"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"detail": f"bad key {secret}"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    with CrowdCentClient(api_key=secret, http_client=http, retry_delay=0.0) as client:
+        with pytest.raises(CrowdCentAuthError) as exc_info:
+            client.get_challenge()
+    assert secret not in str(exc_info.value)
+    assert secret not in repr(client)
+
+
+def test_client_missing_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CROWDCENT_API_KEY", raising=False)
+    with pytest.raises(CrowdCentAuthError):
+        CrowdCentClient()
+
+
+# ---------------------------------------------------------------------------
+# Metrics tests
+# ---------------------------------------------------------------------------
+
+
+def test_metrics_ndcg_spearman_and_orthogonality() -> None:
+    rng = np.random.default_rng(7)
+    n = 120
+    y_true = np.linspace(0.0, 1.0, n)
+    assert ndcg_at_k(y_true, y_true, k=40) == pytest.approx(1.0)
+    assert ndcg_at_k(y_true, -y_true, k=40) < 0.3
+    assert spearman_rank_corr(y_true, y_true) == pytest.approx(1.0)
+    assert spearman_rank_corr(y_true, -y_true) == pytest.approx(-1.0)
+    assert top_bottom_spread(y_true, y_true, k=20) > 0.7
+
+    y_meta = rng.normal(size=n)
+    y_pred = 0.7 * y_meta + 0.3 * rng.normal(size=n)
+    resid = orthogonalize_against_meta(y_pred, y_meta)
+    assert abs(float(np.corrcoef(resid, y_meta)[0, 1])) < 1e-10
+
+    df = pd.DataFrame(
+        {
+            "date": [pd.Timestamp("2026-01-01")] * n,
+            "target": y_true,
+            "pred": y_true + 0.05 * rng.normal(size=n),
+            "meta": y_meta,
+        }
+    )
+    res = evaluate_predictions(df, pred_col="pred", target_col="target", meta_col="meta", k=40)
+    assert res["n_dates"] == 1.0
+    assert res["spearman"] > 0.95
+    assert "unique_spearman" in res
+    assert "unique_ndcg@40" in res
+
+
+# ---------------------------------------------------------------------------
+# Features causality & correctness tests
+# ---------------------------------------------------------------------------
+
+
+def _make_synthetic_hourly(n_hours: int, start_ms: int, seed: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    rng = np.random.default_rng(seed)
+    ts = start_ms + np.arange(n_hours, dtype=np.int64) * MS_PER_HOUR
+    rets = rng.normal(0.0002, 0.01, size=n_hours)
+    close = 100.0 * np.exp(np.cumsum(rets))
+    open_px = np.roll(close, 1)
+    open_px[0] = 100.0
+    high = np.maximum(open_px, close) * (1.0 + rng.uniform(0.001, 0.01, size=n_hours))
+    low = np.minimum(open_px, close) * (1.0 - rng.uniform(0.001, 0.01, size=n_hours))
+    vol = rng.uniform(1000.0, 5000.0, size=n_hours)
+    candles = pd.DataFrame(
+        {
+            "open_ms": ts,
+            "close_ms": ts + MS_PER_HOUR - 1,
+            "open": open_px,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": vol,
+        }
+    )
+    funding = pd.DataFrame(
+        {
+            "ts_ms": ts + MS_PER_HOUR,
+            "funding_rate": rng.normal(0.00002, 0.00005, size=n_hours),
+        }
+    )
+    return candles, funding
+
+
+def test_features_are_strictly_causal() -> None:
+    cfg = CrowdCentConfig()
+    start_ts = pd.Timestamp("2026-01-01 00:00:00")
+    start_ms = int(start_ts.value // 1_000_000)
+    n_hours = 40 * 24  # 40 days
+    cutoff_date = pd.Timestamp("2026-02-05")
+    cutoff_ms = int(cutoff_date.value // 1_000_000)
+
+    btc_c, _ = _make_synthetic_hourly(n_hours, start_ms, seed=1)
+    alt_c, alt_f = _make_synthetic_hourly(n_hours, start_ms, seed=2)
+
+    base = compute_coin_daily_features(
+        "ETH", alt_c, alt_f, _build_btc_hourly_returns(btc_c), [cutoff_date], cfg
+    )
+
+    # Corrupt all bars & funding settlements strictly at or after cutoff_ms
+    alt_c_mut = alt_c.copy()
+    alt_c_mut.loc[alt_c_mut["open_ms"] >= cutoff_ms, ["open", "high", "low", "close", "volume"]] *= 50.0
+    alt_f_mut = alt_f.copy()
+    alt_f_mut.loc[alt_f_mut["ts_ms"] > cutoff_ms, "funding_rate"] = 0.5
+    btc_c_mut = btc_c.copy()
+    btc_c_mut.loc[btc_c_mut["open_ms"] >= cutoff_ms, ["open", "high", "low", "close"]] *= 0.05
+
+    mutated = compute_coin_daily_features(
+        "ETH", alt_c_mut, alt_f_mut, _build_btc_hourly_returns(btc_c_mut), [cutoff_date], cfg
+    )
+
+    for col in HYPERCORE_FEATURE_COLS:
+        v1 = float(base[col].iloc[0])
+        v2 = float(mutated[col].iloc[0])
+        assert np.isfinite(v1), f"Feature {col} should be finite after 35d history"
+        assert v1 == pytest.approx(v2, abs=0.0), f"Causality violation in {col}: {v1} != {v2}"
+
+
+def test_rank_normalize_feature_panel_fills_nan_with_half() -> None:
+    df = pd.DataFrame(
+        {
+            "id": ["A", "B", "C", "D"],
+            "date": [pd.Timestamp("2026-01-01")] * 4,
+            "hl_clv_14d": [0.1, 0.5, 0.9, np.nan],
+        }
+    )
+    out = rank_normalize_feature_panel(df, ["hl_clv_14d"])
+    assert out["hl_clv_14d"].iloc[3] == pytest.approx(0.5)
+    assert out["hl_clv_14d"].min() > 0.0
+    assert out["hl_clv_14d"].max() <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Pipeline tests
+# ---------------------------------------------------------------------------
+
+
+def test_purged_walkforward_folds_enforce_gap() -> None:
+    dates = list(pd.date_range("2024-01-01", "2026-06-01", freq="D"))
+    folds = make_purged_walkforward_folds(dates, n_folds=4, purge_days=31, val_days=120)
+    assert len(folds) == 4
+    for f in folds:
+        assert (f["val_start"] - f["train_end"]).days >= 31
+        assert f["val_end"] >= f["val_start"]
+
+
+def test_validate_submission_df_rejects_bad_inputs() -> None:
+    ids = ["BTC", "ETH", "SOL"]
+    good = pd.DataFrame({"id": ids, "pred_10d": [0.1, 0.5, 0.9], "pred_30d": [0.2, 0.5, 0.8]})
+    validate_submission_df(good, ids)
+
+    # NaN
+    bad_nan = good.copy()
+    bad_nan.loc[0, "pred_10d"] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        validate_submission_df(bad_nan, ids)
+
+    # Out of (0, 1)
+    bad_range = good.copy()
+    bad_range.loc[0, "pred_30d"] = 1.0
+    with pytest.raises(ValueError, match="strictly in"):
+        validate_submission_df(bad_range, ids)
+
+    # Missing ID
+    with pytest.raises(ValueError, match="ID mismatch"):
+        validate_submission_df(good.iloc[:2], ids)
+
+    # Constant predictions
+    bad_const = pd.DataFrame({"id": ids, "pred_10d": [0.5, 0.5, 0.5], "pred_30d": [0.2, 0.5, 0.8]})
+    with pytest.raises(ValueError, match="constant"):
+        validate_submission_df(bad_const, ids)
+
+
+def test_ranker_ensemble_synthetic_fit_predict() -> None:
+    rng = np.random.default_rng(12)
+    n = 400
+    x = pd.DataFrame(rng.uniform(0.0, 1.0, size=(n, 5)), columns=[f"feature_{i}" for i in range(5)])
+    y = rank_normalize_01(x["feature_0"].to_numpy() * 2.0 - x["feature_1"].to_numpy() + 0.1 * rng.normal(size=n))
+    model = RankerEnsemble(hgb_max_iter=30, hgb_max_depth=3, hgb_min_samples_leaf=15, random_seed=12)
+    model.fit(x, y)
+    preds = rank_normalize_01(model.predict(x))
+    assert spearman_rank_corr(y, preds) > 0.85
+
+
+# ---------------------------------------------------------------------------
+# Fund-fit simulator & opt-in scheduler tests
+# ---------------------------------------------------------------------------
+
+
+def test_simulate_rebalanced_ls_portfolio_fee_monotonicity() -> None:
+    dates = pd.date_range("2026-01-01", periods=60, freq="D")
+    coins = ["A", "B", "C", "D", "E", "F"]
+    rng = np.random.default_rng(9)
+    scores = pd.DataFrame(rng.uniform(0.0, 1.0, size=(len(dates), len(coins))), index=dates, columns=coins)
+    rets = pd.DataFrame(rng.normal(0.0, 0.02, size=(len(dates), len(coins))), index=dates, columns=coins)
+
+    r_low, to_low = simulate_rebalanced_ls_portfolio(scores, rets, rebalance_days=10, top_k=2, fee_bps_one_way=1.5)
+    r_high, to_high = simulate_rebalanced_ls_portfolio(scores, rets, rebalance_days=10, top_k=2, fee_bps_one_way=20.0)
+    assert len(r_low) == len(dates) - 1
+    assert to_low == pytest.approx(to_high)
+    assert to_low > 0.0
+    assert float(r_high.sum()) < float(r_low.sum())
+
+
+def test_scheduler_crowdcent_daily_is_opt_in_and_gated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from hl_quant import scheduler as sched
+
+    monkeypatch.delenv("HL_ENABLE_CROWDCENT_DAILY", raising=False)
+    monkeypatch.delenv("CROWDCENT_API_KEY", raising=False)
+    monkeypatch.delenv("HL_CROWDCENT_SLOT", raising=False)
+
+    # Default build_job_specs() and optional list without flag must not include it
+    base_names = {j.name for j in sched.build_job_specs()}
+    assert "crowdcent_ranking_daily" not in base_names
+    opt_off = {j.name for j in sched._apply_optional_v2_scheduler_jobs(sched.build_job_specs())}
+    assert "crowdcent_ranking_daily" not in opt_off
+
+    # Opt-in enabled without key -> job present, credential gate false
+    monkeypatch.setenv("HL_ENABLE_CROWDCENT_DAILY", "true")
+    monkeypatch.setenv("HL_CROWDCENT_SLOT", "2")
+    opt_on = {j.name: j for j in sched._apply_optional_v2_scheduler_jobs(sched.build_job_specs())}
+    job = opt_on["crowdcent_ranking_daily"]
+    assert job.cron_expr == "15 14 * * *"
+    assert job.has_required_credentials()[0] is False
+    assert job.is_enabled()[0] is False
+
+    # With API key set -> gates pass, command targets submit-daily
+    monkeypatch.setenv("CROWDCENT_API_KEY", "dummy-non-empty-key")
+    assert job.has_required_credentials()[0] is True
+    assert job.is_enabled()[0] is True
+    cmd = job.build_command(tmp_path, tmp_path / "data", False)
+    assert str(tmp_path / "scripts" / "analytics" / "run_hl_crowdcent_ranking.py") in cmd
+    assert "submit-daily" in cmd
+
+
+# ---------------------------------------------------------------------------
+# v3 Grandmaster engine tests
+# ---------------------------------------------------------------------------
+
+
+def test_augment_v3_lag_features_and_weights() -> None:
+    rng = np.random.default_rng(5)
+    n = 60
+    data = {
+        f"feature_{i}_lag{lg}": rng.uniform(0.0, 1.0, size=n)
+        for i in (1, 2, 3)
+        for lg in (0, 5, 10, 15)
+    }
+    df = pd.DataFrame(data)
+    aug, cols = augment_v3_lag_features(df)
+    assert len(cols) == 12 + 12  # 12 base + 4 lag-dynamics * 3 indices
+    assert aug[cols].isna().sum().sum() == 0
+
+    dates = pd.date_range("2024-01-01", periods=n, freq="30D")
+    rec_w = compute_recency_weights(dates, half_life_days=540.0)
+    assert rec_w[-1] == pytest.approx(1.0)
+    assert rec_w[0] < rec_w[-1]
+    assert np.all(rec_w >= 0.05)
+
+    y = np.linspace(0.0, 1.0, n)
+    tail_w = compute_ndcg_tail_weights(y, tail_power=2.0)
+    assert tail_w[-1] > tail_w[n // 2]
+    assert tail_w[0] > tail_w[n // 2]
+
+
+def test_neutralize_predictions_reduces_top_pc_exposure() -> None:
+    rng = np.random.default_rng(11)
+    n = 150
+    f = rng.normal(size=(n, 10))
+    # Strongly aligned with first feature
+    p = 2.0 * f[:, 0] + 0.1 * rng.normal(size=n)
+    p_n = neutralize_predictions(p, f, proportion=0.5, n_components=5)
+    c_raw = abs(float(np.corrcoef(p, f[:, 0])[0, 1]))
+    c_neut = abs(float(np.corrcoef(p_n, f[:, 0])[0, 1]))
+    assert c_neut < c_raw
+
+
+def test_grandmaster_ensemble_synthetic_fit_predict() -> None:
+    rng = np.random.default_rng(21)
+    n = 360
+    x = pd.DataFrame(rng.uniform(0.0, 1.0, size=(n, 6)), columns=[f"feature_{i}" for i in range(6)])
+    dates = pd.date_range("2025-01-01", periods=n, freq="D")
+    y = rank_normalize_01(x["feature_0"].to_numpy() * 2.0 - x["feature_1"].to_numpy() + 0.1 * rng.normal(size=n))
+    gm = GrandmasterEnsemble(hgb_max_iter=25, mlp_max_iter=15, include_mlp=True, random_seed=21)
+    gm.fit(x, y, dates=dates)
+    heads = gm.predict_heads(x)
+    assert set(heads.keys()) == {"ridge", "hgb_smooth", "hgb_deep", "hgb_ndcg", "mlp"}
+    preds = gm.predict(x)
+    assert spearman_rank_corr(y, preds) > 0.80

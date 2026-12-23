@@ -13,14 +13,20 @@ from typing import Any, Callable, Sequence
 
 from hl_quant.common.env import (
     ai_council_enabled,
+    crowdcent_daily_enabled,
     env_bool_strict,
+    env_str,
     testnet_execution_enabled,
     uw_api_key,
     uw_feed_enabled,
     xs_meta_include_promoted_pool,
 )
 from hl_quant.common.config_loader import load_env_config, load_scheduler_param_defaults
-from hl_quant.scheduling.commands import _xs_meta_combiner_cmd, job_command_builders
+from hl_quant.scheduling.commands import (
+    _crowdcent_ranking_daily_cmd,
+    _xs_meta_combiner_cmd,
+    job_command_builders,
+)
 from hl_quant.scheduling.common import _env_flag
 
 
@@ -166,6 +172,21 @@ def _mm_testnet_live_enabled() -> tuple[bool, str]:
     if not testnet_execution_enabled():
         return False, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"
     ok, reason = _mm_testnet_live_creds()
+    if not ok:
+        return False, reason
+    return True, "active"
+
+
+def _crowdcent_daily_creds() -> tuple[bool, str]:
+    if not env_str("CROWDCENT_API_KEY"):
+        return False, "disabled (missing CROWDCENT_API_KEY)"
+    return True, "credentials_ok"
+
+
+def _crowdcent_daily_enabled() -> tuple[bool, str]:
+    if not crowdcent_daily_enabled(False):
+        return False, "disabled (set HL_ENABLE_CROWDCENT_DAILY=true to enable)"
+    ok, reason = _crowdcent_daily_creds()
     if not ok:
         return False, reason
     return True, "active"
@@ -872,7 +893,7 @@ def _canonical_job_order() -> dict[str, int]:
     global _CANONICAL_JOB_ORDER_CACHE
     if _CANONICAL_JOB_ORDER_CACHE is None:
         names = [j.name for j in build_job_specs()]
-        for extra in ("xs_meta_combiner",):
+        for extra in ("xs_meta_combiner", "crowdcent_ranking_daily"):
             if extra not in names:
                 names.append(extra)
         _CANONICAL_JOB_ORDER_CACHE = {name: idx for idx, name in enumerate(names)}
@@ -900,6 +921,23 @@ def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
                 build_command=_xs_meta_combiner_cmd,
                 is_enabled=_default_enabled,
                 has_required_credentials=_default_enabled,
+                plane="batch",
+            )
+        )
+    if crowdcent_daily_enabled(False):
+        out.append(
+            JobSpec(
+                name="crowdcent_ranking_daily",
+                description="Daily CrowdCent hyperliquid-ranking prediction & submission (14:15 UTC)",
+                cron_expr="15 14 * * *",
+                minutes=(15,),
+                hours=(14,),
+                timeout_s=600.0,
+                readonly=False,
+                bootstrap_eligible=False,
+                build_command=_crowdcent_ranking_daily_cmd,
+                is_enabled=_crowdcent_daily_enabled,
+                has_required_credentials=_crowdcent_daily_creds,
                 plane="batch",
             )
         )
