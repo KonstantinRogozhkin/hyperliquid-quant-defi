@@ -909,6 +909,42 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
         gate_ready: false,
       },
       {
+        candidate_id: "SA2_L1_UNIFIED_CARRY",
+        label_en: "SA2 L1 Unified-Margin Funding Carry",
+        label_ru: "SA2 L1 Carry с единой маржей",
+        venues: ["hyperliquid", "binance"],
+        rebalance_hours: 48,
+        group: "super_alpha_2",
+        rank: 1,
+        tier: "T0_SUPER_CORE",
+        division: "crypto_perp_onchain",
+        pipeline_route: "L1_CARRY_BASE",
+        target_phase: "ALL",
+        family: "sa2_unified_carry",
+        research_sharpe: 9.59,
+        status: "tracking",
+        capital_weight_pct: 0,
+        isolated_from_capital: true,
+        initial_capital_usd: 25000,
+        nav_usd: 25120,
+        maker_nav_usd: 25135,
+        net_return_pct: 0.48,
+        maker_return_pct: 0.54,
+        fee_drag_pct: 0.02,
+        funding_pnl_usd: 110,
+        ann_sharpe: null,
+        max_dd_pct: 0.05,
+        corr_with_pap: null,
+        live_hours: 24,
+        rebalance_cycles: 1,
+        target_cycles: 15,
+        active_positions: 8,
+        gross_exposure_pct: 99.0,
+        last_rebalance_utc: "2026-12-21T12:50:00Z",
+        next_rebalance_utc: "2026-12-23T12:50:00Z",
+        gate_ready: false,
+      },
+      {
         candidate_id: "W1_W1_A08__rates_bil_bkln_carry",
         label_en: "Ultra-low-duration floating-rate carry (BIL/SHY/BKLN)",
         label_ru: "Короткие ставки и флоатеры (BIL/SHY/BKLN)",
@@ -951,6 +987,8 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
   const gexCard = screen.getByTestId("forward-paper-UW_gex_beta_tilt_24h");
   const g100 = screen.getByTestId("pipeline-goal100-table");
   expect(screen.getByTestId("forward-paper-market-phase")).toHaveTextContent(/P1_CALM_TREND/);
+  expect(within(g100).getByText(/SA2_L1_UNIFIED_CARRY/)).toBeInTheDocument();
+  expect(within(g100).getByText(/Super-Alpha 2\.0 \(1\)/)).toBeInTheDocument();
   expect(within(g100).getByText(/W1_W1_A08__rates_bil_bkln_carry/)).toBeInTheDocument();
   expect(within(g100).getByText(/1\.87/)).toBeInTheDocument();
   expect(within(gexCard).getByText(/UW \+ HL/)).toBeInTheDocument();

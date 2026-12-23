@@ -115,7 +115,13 @@ def all_required_yf_tickers() -> tuple[str, ...]:
             for pair in p.get("pairs") or []:
                 if isinstance(pair, list):
                     tickers.update(str(t) for t in pair)
+    from hl_quant.alpha.forward_paper.super_alpha_catalog import super_alpha_required_yf_tickers
+
+    tickers.update(super_alpha_required_yf_tickers())
     tickers.discard("CL=F")
+    tickers.discard("CL")
+    tickers.discard("GOLD")
+    tickers.discard("SNDK")
     return tuple(sorted(tickers))
 
 
@@ -137,4 +143,8 @@ def all_required_hl_coins() -> tuple[str, ...]:
             val = p.get(key)
             if isinstance(val, list):
                 coins.update(str(c) for c in val)
+    from hl_quant.alpha.forward_paper.super_alpha_catalog import super_alpha_required_hl_coins
+
+    coins.update(super_alpha_required_hl_coins())
+    coins.discard("PAXG")
     return tuple(sorted(coins))

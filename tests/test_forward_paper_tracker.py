@@ -150,7 +150,7 @@ def test_forward_paper_tick_48h_cycle_mtm_and_isolation(tmp_path: Path) -> None:
     body = resp.json()
     assert body["forward_paper_summary"]["isolated_from_capital"] is True
     assert body["forward_paper_summary"]["capital_weight_pct"] == 0.0
-    assert len(body["forward_paper_summary"]["candidates"]) == 109
+    assert len(body["forward_paper_summary"]["candidates"]) == 123
     gex_pub = next(c for c in body["forward_paper_summary"]["candidates"] if c["candidate_id"] == "UW_gex_beta_tilt_24h")
     assert gex_pub["status"] == "pending"
     assert gex_pub["capital_weight_pct"] == 0.0
@@ -691,3 +691,115 @@ def test_goal100_all_six_kernels_and_phase_gating() -> None:
     assert compute_goal100_target_weights(by_id["W1_W1_A03__phase_p1_cont_trend_bn4h"], snap, regime_p3, {}, as_of_utc=as_of) == {}
     # 7. UW/HIP-3 factor gracefully returns None when required UW table is missing.
     assert compute_goal100_target_weights(by_id["W5_W5_A09__skw_rr25_cm60_chg20_bw"], snap, regime_p1, {}, as_of_utc=as_of) is None
+
+
+def test_super_alpha2_catalog_purity_causality_and_kernels() -> None:
+    import ast
+    from hl_quant.alpha.forward_paper.goal100_catalog import load_goal100_catalog
+    from hl_quant.alpha.forward_paper.super_alpha_catalog import load_super_alpha_catalog
+    from hl_quant.alpha.forward_paper.super_alpha_signals import compute_super_alpha_target_weights
+
+    # 1. Zero forbidden ML frameworks inside forward_paper/
+    fp_dir = Path("src/hl_quant/alpha/forward_paper")
+    forbidden = {"torch", "mlx", "lightgbm", "xgboost", "catboost"}
+    for py_file in fp_dir.glob("*.py"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] not in forbidden, f"{py_file} imports {alias.name}"
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module.split(".")[0] not in forbidden, f"{py_file} imports {node.module}"
+
+    # 2. All 14 specs load cleanly with unique IDs and zero excluded tickers
+    universes, specs = load_super_alpha_catalog()
+    assert len(specs) == 14
+    ids = [s.candidate_id for s in specs]
+    assert len(set(ids)) == 14
+    assert all(s.group == "super_alpha_2" for s in specs)
+    for vals in universes.values():
+        assert not ({"CL=F", "CL", "GOLD", "SNDK", "PAXG"} & set(vals))
+
+    # 3. Synthetic snapshot exercising all 14 kernels + strict shift(1) causality
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    rng = np.random.default_rng(42)
+    days = pd.date_range("2026-04-01", "2026-12-21", freq="D", tz="UTC")
+    g_u, _ = load_goal100_catalog()
+    coins = sorted(set(g_u["hl_65"][:14]) | {"BTC", "ETH", "SOL"})
+    perp_rows = []
+    venue_rows = []
+    fr_rows = []
+    hfr_rows = []
+    for c in coins:
+        px = 50.0
+        for d in days:
+            px *= float(np.exp(rng.normal(0.0, 0.025)))
+            vol = float(rng.uniform(1e5, 2e5))
+            perp_rows.append({"day": d, "coin": c, "open": px * 0.99, "high": px * 1.03, "low": px * 0.97, "close": px, "volume": vol / px, "quote_vol": vol * 10.0, "num_trades": 500.0})
+            for v in ("coinbase", "kraken", "bitfinex"):
+                venue_rows.append({"day": d, "venue": v, "coin": c, "volume": 1000.0, "quote_vol": float(1000.0 * px * rng.uniform(0.8, 1.2))})
+            fr_rows.append({"time_utc": d, "coin": c, "funding_rate": float(rng.uniform(0.00005, 0.0004)), "venue": "binance"})
+            hfr_rows.append({"hour_utc": d, "coin": c, "funding_rate": float(rng.uniform(-0.0001, 0.0005)), "premium": 0.0})
+    perp_df = pd.DataFrame(perp_rows)
+    venue_df = pd.DataFrame(venue_rows)
+    fr_df = pd.DataFrame(fr_rows)
+    hfr_df = pd.DataFrame(hfr_rows)
+    bars_4h = pd.date_range(end=as_of, periods=120, freq="4h")
+    b4_rows = []
+    for c in coins:
+        px = 20.0
+        for ts in bars_4h:
+            px *= float(np.exp(rng.normal(0.0, 0.015)))
+            b4_rows.append({"bar_utc": ts, "coin": c, "close": px, "volume": 1000.0, "quote_vol": px * 1000.0})
+    b4_df = pd.DataFrame(b4_rows)
+    yf_tks = sorted({t for vals in universes.values() for t in vals} | {"^VIX", "^VIX3M", "IEF", "UUP", "USO", "AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL"})
+    yf_rows = []
+    yf_marks = {}
+    for tk in yf_tks:
+        px = 100.0 * np.exp(np.cumsum(rng.normal(0.0003, 0.01, len(days))))
+        for d, p in zip(days, px, strict=True):
+            yf_rows.append({"day": d, "ticker": tk, "open": float(p), "high": float(p * 1.01), "low": float(p * 0.99), "close": float(p), "volume": 1e6})
+        yf_marks[f"yf:{tk}"] = float(px[-1])
+    yf_df = pd.DataFrame(yf_rows)
+    dvol_df = pd.DataFrame({"day": days, "currency": "BTC", "close": 50.0 + np.cumsum(rng.normal(0.0, 0.8, len(days)))})
+    marks = {c: float(perp_df[perp_df["coin"] == c]["close"].iloc[-1]) for c in coins}
+    uw_tks = ["AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL"]
+    dp_rows = [{"available_at": d, "ticker": tk, "mid_share": float(rng.uniform(0.2, 0.6)), "bid_share": float(rng.uniform(0.1, 0.4)), "ask_share": float(rng.uniform(0.1, 0.4))} for d in days[-70:] for tk in uw_tks]
+    gk_rows = [{"available_at": d, "ticker": tk, "charm": float(rng.normal(0.0, 1.0)), "vanna": float(rng.normal(0.0, 1.0))} for d in days[-70:] for tk in uw_tks]
+    br_rows = [{"available_at": d, "ticker": tk, "available": float(rng.uniform(1e5, 5e5)), "fee_rate": float(rng.uniform(0.002, 0.02))} for d in days[-70:] for tk in uw_tks]
+    uw_tables = {"darkpool": pd.DataFrame(dp_rows), "greek_exposure": pd.DataFrame(gk_rows), "borrow": pd.DataFrame(br_rows)}
+
+    snap = MarketSnapshot(
+        marks=marks,
+        funding_hourly={c: 0.0001 for c in coins},
+        perp_daily=perp_df,
+        venue_daily=venue_df,
+        venue_health={},
+        hl_funding_hourly=hfr_df,
+        hl_perp_4h=b4_df,
+        cex_funding_8h=fr_df,
+        deribit_dvol=dvol_df,
+        yf_daily=yf_df,
+        yf_marks=yf_marks,
+        hl_all_marks=marks,
+        hl_all_funding_hourly={c: 0.0001 for c in coins},
+    )
+    regime_df = pd.DataFrame({"phase": ["P1_CALM_TREND"], "phase_hyst3": ["P1_CALM_TREND"], "vix_ts": [0.92]}, index=[as_of.floor("D")])
+
+    for spec in specs:
+        w = compute_super_alpha_target_weights(spec, snap, regime_df, uw_tables, as_of_utc=as_of)
+        assert w is not None, f"{spec.candidate_id} returned None on full synthetic snapshot"
+        assert sum(abs(v) for v in w.values()) <= 1.0001, f"{spec.candidate_id} exceeded gross 1.0"
+        if spec.candidate_id == "SA2_ETF_4F_RMOM_VIX":
+            assert len(w) >= 10, f"SA2_ETF_4F_RMOM_VIX produced empty/tiny weights: {w}"
+
+    # Perturbing incomplete current-day bar (2026-12-21) must NOT alter weights (strict shift(1))
+    by_id = {s.candidate_id: s for s in specs}
+    base_w = compute_super_alpha_target_weights(by_id["SA2_WARD_CLUSTER_RV"], snap, regime_df, uw_tables, as_of_utc=as_of)
+    spiked_perp = perp_df.copy()
+    spiked_perp.loc[(spiked_perp["day"] == as_of.floor("D")) & (spiked_perp["coin"] == "SOL"), "close"] *= 5.0
+    from dataclasses import replace
+
+    snap_spiked = replace(snap, perp_daily=spiked_perp)
+    same_w = compute_super_alpha_target_weights(by_id["SA2_WARD_CLUSTER_RV"], snap_spiked, regime_df, uw_tables, as_of_utc=as_of)
+    assert same_w == base_w

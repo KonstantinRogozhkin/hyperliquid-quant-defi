@@ -41,6 +41,7 @@ export function PipelineGoal100Table({
 }) {
   const { lang, t } = useLang();
   const [division, setDivision] = useState<string>("ALL");
+  const [groupFilter, setGroupFilter] = useState<string>("ALL");
   const [phaseFilter, setPhaseFilter] = useState<string>("ALL_FILTER");
   const [tierFilter, setTierFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
@@ -50,15 +51,19 @@ export function PipelineGoal100Table({
   const [showAll, setShowAll] = useState<boolean>(false);
 
   const stats = useMemo(() => {
+    let t0 = 0;
     let t1 = 0;
     let t2 = 0;
+    let sa2 = 0;
     let tracking = 0;
     let active = 0;
     let positive = 0;
     let retSum = 0;
     const byDiv: Record<string, number> = {};
     for (const c of candidates) {
-      if (c.tier === "T1_CORE") t1 += 1;
+      if (c.group === "super_alpha_2") sa2 += 1;
+      if (c.tier === "T0_SUPER_CORE") t0 += 1;
+      else if (c.tier === "T1_CORE" || c.tier === "T1_HIGH_OCTANE") t1 += 1;
       else t2 += 1;
       if (c.status === "tracking" || c.status === "gate_ready") tracking += 1;
       if ((c.active_positions ?? 0) > 0) active += 1;
@@ -69,6 +74,8 @@ export function PipelineGoal100Table({
     }
     return {
       total: candidates.length,
+      sa2,
+      t0,
       t1,
       t2,
       tracking,
@@ -82,6 +89,7 @@ export function PipelineGoal100Table({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = candidates.filter((c) => {
+      if (groupFilter !== "ALL" && c.group !== groupFilter) return false;
       if (division !== "ALL" && c.division !== division) return false;
       if (!matchesPhaseFilter(c.target_phase, phaseFilter)) return false;
       if (tierFilter !== "ALL" && c.tier !== tierFilter) return false;
@@ -109,11 +117,15 @@ export function PipelineGoal100Table({
           return (b.rebalance_cycles ?? 0) - (a.rebalance_cycles ?? 0);
         case "hours":
           return (b.live_hours ?? 0) - (a.live_hours ?? 0);
-        default:
+        default: {
+          const ga = a.group === "super_alpha_2" ? 0 : 1;
+          const gb = b.group === "super_alpha_2" ? 0 : 1;
+          if (ga !== gb) return ga - gb;
           return (a.rank ?? 999) - (b.rank ?? 999);
+        }
       }
     });
-  }, [candidates, division, phaseFilter, tierFilter, statusFilter, query, sortBy]);
+  }, [candidates, groupFilter, division, phaseFilter, tierFilter, statusFilter, query, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -126,10 +138,12 @@ export function PipelineGoal100Table({
       <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
         <div>
           <h3 style={{ margin: 0, fontSize: 14 }}>
-            {t("Goal-100 Orthogonal Forward Pool", "Пул Goal-100 некоррелированных стратегий")}
+            {t("Super-Alpha 2.0 + Goal-100 Orthogonal Forward Pool", "Пул Super-Alpha 2.0 + Goal-100 некоррелированных стратегий")}
           </h3>
           <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-            {fmtInt(stats.total)} {t("strategies", "стратегий")} · T1: {fmtInt(stats.t1)} · T2: {fmtInt(stats.t2)} ·{" "}
+            {fmtInt(stats.total)} {t("strategies", "стратегий")}
+            {stats.sa2 > 0 ? ` · SA2: ${fmtInt(stats.sa2)}` : ""}
+            {stats.t0 > 0 ? ` · T0: ${fmtInt(stats.t0)}` : ""} · T1: {fmtInt(stats.t1)} · T2: {fmtInt(stats.t2)} ·{" "}
             {t("tracking", "в трекинге")}: {fmtInt(stats.tracking)} ·{" "}
             {t("with positions", "с позициями")}: {fmtInt(stats.active)} ·{" "}
             {t("avg net", "ср. net")}:{" "}
@@ -188,6 +202,15 @@ export function PipelineGoal100Table({
           <option value="P3">P3</option>
           <option value="P4">P4</option>
         </select>
+        {stats.sa2 > 0 && (
+          <button
+            type="button"
+            className={`btn btn-sm ${groupFilter === "super_alpha_2" ? "tab-active" : ""}`}
+            onClick={() => { setGroupFilter((g) => g === "super_alpha_2" ? "ALL" : "super_alpha_2"); resetPage(); }}
+          >
+            Super-Alpha 2.0 ({fmtInt(stats.sa2)})
+          </button>
+        )}
         <select
           aria-label={t("Filter by tier", "Фильтр по тиру")}
           value={tierFilter}
@@ -195,6 +218,9 @@ export function PipelineGoal100Table({
           style={{ padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", fontSize: 12 }}
         >
           <option value="ALL">{t("Tier: Any", "Тир: все")}</option>
+          <option value="T0_SUPER_CORE">T0_SUPER_CORE</option>
+          <option value="T1_HIGH_OCTANE">T1_HIGH_OCTANE</option>
+          <option value="T2_UPGRADE">T2_UPGRADE</option>
           <option value="T1_CORE">T1_CORE</option>
           <option value="T2_DIVERSIFIER">T2_DIVERSIFIER</option>
         </select>
@@ -262,7 +288,8 @@ export function PipelineGoal100Table({
                   <td style={{ padding: "6px 8px", whiteSpace: "normal", minWidth: 200 }}>
                     <div style={{ fontWeight: 600 }}>{title}</div>
                     <div className="muted" style={{ fontSize: 10 }}>
-                      <code>{c.candidate_id}</code> · {c.tier === "T1_CORE" ? "T1" : "T2"}
+                      <code>{c.candidate_id}</code> · {c.tier === "T0_SUPER_CORE" ? "T0" : c.tier === "T1_HIGH_OCTANE" ? "T1★" : c.tier === "T2_UPGRADE" ? "T2★" : c.tier === "T1_CORE" ? "T1" : "T2"}
+                      {c.group === "super_alpha_2" ? " · SA2" : ""}
                     </div>
                   </td>
                   <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{divLbl}</td>
