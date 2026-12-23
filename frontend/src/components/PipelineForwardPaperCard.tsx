@@ -44,8 +44,8 @@ export function PipelineForwardPaperCard({
 }) {
   const { lang, t } = useLang();
   const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_FORWARD_PAPER_CANDIDATES;
-  const coreCandidates = candidates.filter((c) => c.group !== "goal_100");
-  const goal100Candidates = candidates.filter((c) => c.group === "goal_100");
+  const coreCandidates = candidates.filter((c) => c.group !== "goal_100" && c.group !== "super_alpha_2");
+  const goal100Candidates = candidates.filter((c) => c.group === "goal_100" || c.group === "super_alpha_2");
   const venueHealth = summary?.venue_health ?? {};
 
   return (

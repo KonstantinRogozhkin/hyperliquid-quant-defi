@@ -29,6 +29,8 @@ from hl_quant.alpha.forward_paper.champion_signals import (
 from hl_quant.alpha.forward_paper.goal100_catalog import Goal100Spec, load_goal100_catalog
 from hl_quant.alpha.forward_paper.goal100_signals import compute_goal100_target_weights
 from hl_quant.alpha.forward_paper.regime import build_live_regime_panel, current_phase_summary
+from hl_quant.alpha.forward_paper.super_alpha_catalog import load_super_alpha_catalog
+from hl_quant.alpha.forward_paper.super_alpha_signals import compute_super_alpha_target_weights
 from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot, fetch_market_snapshot
 from hl_quant.common.io import read_json_safe, write_json_atomic
@@ -408,6 +410,7 @@ def _step_goal100_candidate(
     *,
     now: datetime,
     now_ms: int,
+    signal_fn: Callable[..., dict[str, float] | None] = compute_goal100_target_weights,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     doc = {**_pending_goal100_doc(spec), **prev}
     positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
@@ -447,7 +450,7 @@ def _step_goal100_candidate(
     turnover_usd = 0.0
     if due_rebal:
         try:
-            target_weights = compute_goal100_target_weights(
+            target_weights = signal_fn(
                 spec,
                 snapshot,
                 regime_df,
@@ -455,7 +458,7 @@ def _step_goal100_candidate(
                 as_of_utc=pd.Timestamp(now),
             )
         except Exception as exc:
-            logger.warning("Goal-100 signal error for %s: %s", spec.candidate_id, exc)
+            logger.warning("Forward-paper signal error for %s: %s", spec.candidate_id, exc)
             target_weights = None
         if target_weights is not None:
             all_syms = set(positions) | set(target_weights)
@@ -485,7 +488,7 @@ def _step_goal100_candidate(
             doc["next_rebalance_utc"] = _iso_utc(now + timedelta(hours=spec.rebalance_hours))
             rebalanced = True
 
-    # Keep only marks for active positions in state.json to keep state compact across 109 candidates.
+    # Keep only marks for active positions in state.json to keep state compact across 123 candidates.
     compact_marks = {k: updated_marks[k] for k in positions if k in updated_marks}
     gross_usd = sum(abs(q) * compact_marks.get(c, 0.0) for c, q in positions.items())
     first_tick_ms = int(doc["first_tick_ms"]) if doc.get("first_tick_ms") is not None else now_ms
@@ -618,6 +621,21 @@ def run_forward_paper_tick(
         new_docs.append(doc)
         new_rows.append(row)
 
+    _sa2_universes, sa2_specs = load_super_alpha_catalog()
+    for sspec in sa2_specs:
+        doc, row = _step_goal100_candidate(
+            sspec,
+            prev_map.get(sspec.candidate_id, {}),
+            snapshot,
+            regime_df,
+            uw_tables,
+            now=now,
+            now_ms=now_ms,
+            signal_fn=compute_super_alpha_target_weights,
+        )
+        new_docs.append(doc)
+        new_rows.append(row)
+
     _universes, goal100_specs = load_goal100_catalog()
     for gspec in goal100_specs:
         doc, row = _step_goal100_candidate(
@@ -661,9 +679,11 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
     """Read-only API projection for ``/api/v1/overview`` (never mutates files or touches capital)."""
     state_path = data_root / PAPER_DIR_NAME / STATE_FILE_NAME
     raw = read_json_safe(state_path) if state_path.is_file() else None
+    _sa2_universes, sa2_specs = load_super_alpha_catalog()
     _universes, goal100_specs = load_goal100_catalog()
     if not isinstance(raw, dict) or not isinstance(raw.get("candidates"), list):
         default_rows = [_public_candidate_row(_pending_candidate_doc(s)) for s in CANDIDATE_SPECS]
+        default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in sa2_specs)
         default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in goal100_specs)
         return {
             "schema": FORWARD_PAPER_SCHEMA,
@@ -680,6 +700,9 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
     for s in CANDIDATE_SPECS:
         if s.candidate_id not in seen_ids:
             rows.append(_public_candidate_row(_pending_candidate_doc(s)))
+    for s in sa2_specs:
+        if s.candidate_id not in seen_ids:
+            rows.append(_public_candidate_row(_pending_goal100_doc(s)))
     for s in goal100_specs:
         if s.candidate_id not in seen_ids:
             rows.append(_public_candidate_row(_pending_goal100_doc(s)))
