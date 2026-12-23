@@ -1126,14 +1126,14 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
 
 
 def _crowdcent_ranking_daily_cmd(root: Path, _data_dir: Path, _tg: bool) -> list[str]:
-    """Daily CrowdCent ``hyperliquid-ranking`` prediction and submission CLI argv."""
-    return [
+    """Daily idempotent multi-slot CrowdCent ``hyperliquid-ranking`` submission CLI argv."""
+    cmd = [
         sys.executable,
         str(root / "scripts" / "analytics" / "run_hl_crowdcent_ranking.py"),
-        "submit",
-        "--slot",
-        str(crowdcent_slot()),
-        "--queue-next",
-        "--notes",
-        "scheduled daily hl_quant CrowdCent submission",
+        "submit-daily",
     ]
+    if crowdcent_slot() == 1:
+        cmd.append("--include-experimental")
+    else:
+        cmd.append("--primary-only")
+    return cmd

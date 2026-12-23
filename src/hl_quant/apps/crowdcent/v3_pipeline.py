@@ -1,0 +1,663 @@
+"""v3 Grandmaster strict purge-31 ablation and idempotent 4-slot daily submission pipeline."""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from typing import Any
+
+import httpx
+import numpy as np
+import pandas as pd
+from sklearn.linear_model import Ridge
+
+from hl_quant.apps.crowdcent.client import CrowdCentClient, CrowdCentNotFoundError
+from hl_quant.apps.crowdcent.config import CrowdCentConfig
+from hl_quant.apps.crowdcent.features import (
+    HYPERCORE_FEATURE_COLS,
+    MS_PER_DAY,
+    build_hypercore_feature_panel,
+    fetch_hypercore_universe_panel,
+)
+from hl_quant.apps.crowdcent.metrics import composite_raw_unique_score, evaluate_predictions
+from hl_quant.apps.crowdcent.models import (
+    CHAMPION_HEAD_WEIGHTS,
+    NEURAL_LINEAR_HEAD_WEIGHTS,
+    GrandmasterEnsemble,
+    augment_v3_lag_features,
+    neutralize_predictions,
+)
+from hl_quant.apps.crowdcent.pipeline import (
+    TARGETS,
+    RankerEnsemble,
+    _clean_metrics_dict,
+    _ensure_cc_files,
+    _ensure_date_col,
+    _evaluate_oof_blend,
+    _get_feature_cols,
+    _load_meta_model,
+    _walkforward_hl_predictions,
+    compute_forward_rank_targets_from_candles,
+    make_purged_walkforward_folds,
+    rank_normalize_01,
+    validate_submission_df,
+)
+from hl_quant.common.degradation import note_degraded
+from hl_quant.common.io import write_json_atomic
+
+__all__ = [
+    "run_daily_multi_slot",
+    "run_v3_ablation",
+]
+
+_NEUT_SWEEP: tuple[float, ...] = (0.0, 0.15, 0.30)
+_HL_SWEEP: tuple[float, ...] = (0.0, 0.10, 0.20, 0.30)
+
+
+def _apply_cross_sectional_rank_and_neut(
+    df: pd.DataFrame,
+    raw_col: str,
+    feat_matrix: np.ndarray,
+    *,
+    proportion: float,
+    n_components: int,
+) -> np.ndarray:
+    out = np.zeros(len(df), dtype=np.float64)
+    vals = df[raw_col].to_numpy(dtype=np.float64)
+    dates = pd.to_datetime(df["date"]).dt.tz_localize(None).dt.normalize().reset_index(drop=True)
+    for _dt, idx in dates.groupby(dates, sort=False).groups.items():
+        pos = np.asarray(idx, dtype=np.int64)
+        p_grp = neutralize_predictions(vals[pos], feat_matrix[pos], proportion=proportion, n_components=n_components)
+        out[pos] = rank_normalize_01(p_grp)
+    return out
+
+
+def _cross_horizon_mix(p_self: np.ndarray, p_other: np.ndarray, dates: pd.Series, blend: float) -> np.ndarray:
+    w = max(0.0, min(0.5, float(blend)))
+    if w <= 1e-12:
+        return p_self.copy()
+    out = np.zeros(len(p_self), dtype=np.float64)
+    d_norm = pd.to_datetime(dates).dt.tz_localize(None).dt.normalize().reset_index(drop=True)
+    for _dt, idx in d_norm.groupby(d_norm, sort=False).groups.items():
+        pos = np.asarray(idx, dtype=np.int64)
+        out[pos] = rank_normalize_01((1.0 - w) * rank_normalize_01(p_self[pos]) + w * rank_normalize_01(p_other[pos]))
+    return out
+
+
+def _blend_heads(
+    heads: dict[str, np.ndarray],
+    weights: dict[str, float],
+    dates: pd.Series,
+) -> np.ndarray:
+    active = {k: float(v) for k, v in weights.items() if k in heads and float(v) > 0.0}
+    total = sum(active.values()) or 1.0
+    out = np.zeros(len(dates), dtype=np.float64)
+    d_norm = pd.to_datetime(dates).dt.tz_localize(None).dt.normalize().reset_index(drop=True)
+    for _dt, idx in d_norm.groupby(d_norm, sort=False).groups.items():
+        pos = np.asarray(idx, dtype=np.int64)
+        acc = np.zeros(len(pos), dtype=np.float64)
+        for k, w in active.items():
+            acc += (w / total) * rank_normalize_01(heads[k][pos])
+        out[pos] = acc
+    return out
+
+
+def _eval_pair(df: pd.DataFrame, p10: str, p30: str, *, with_meta: bool) -> dict[str, Any]:
+    m10 = evaluate_predictions(df, pred_col=p10, target_col="target_10d", meta_col="meta_10d" if with_meta else None)
+    m30 = evaluate_predictions(df, pred_col=p30, target_col="target_30d", meta_col="meta_30d" if with_meta else None)
+    comp = composite_raw_unique_score(m10, m30)
+    return {
+        "10d": _clean_metrics_dict(m10),
+        "30d": _clean_metrics_dict(m30),
+        "composite": round(comp, 5) if math.isfinite(comp) else None,
+    }
+
+
+def _safe_load_ablation_winner(cfg: CrowdCentConfig) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "winner_preset": "v3_grandmaster",
+        "winner_neutralization": 0.0,
+        "winner_hl_weight": 0.10,
+        "winner_cross_horizon": cfg.cross_horizon_blend,
+    }
+    path = cfg.cache_dir / "v3_ablation_report.json"
+    if not path.is_file():
+        return defaults
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        winner = data.get("winner") or {}
+        return {
+            "winner_preset": str(winner.get("preset") or "v3_grandmaster"),
+            "winner_neutralization": float(winner.get("neutralization_prop", 0.0)),
+            "winner_hl_weight": float(winner.get("hl_weight", 0.10)),
+            "winner_cross_horizon": float(winner.get("cross_horizon_blend", cfg.cross_horizon_blend)),
+        }
+    except Exception as exc:
+        note_degraded(__name__, "load_ablation_winner", exc)
+        return defaults
+
+
+def run_v3_ablation(
+    cfg: CrowdCentConfig,
+    *,
+    cc_client: CrowdCentClient | None = None,
+    hl_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Run strict ``purge_days=31`` 4-fold walk-forward ablation comparing v2 vs v3 Grandmaster + 18 HL."""
+    owns_cc = cc_client is None
+    client = cc_client if cc_client is not None else CrowdCentClient(cfg.challenge_slug, base_url=cfg.base_url)
+    try:
+        train_path, meta_path, inf_path = _ensure_cc_files(cfg, client)
+    finally:
+        if owns_cc:
+            client.close()
+
+    train_df = _ensure_date_col(pd.read_parquet(train_path), "date")
+    meta_df = _load_meta_model(meta_path)
+    inf_df = pd.read_parquet(inf_path)
+    base_cols = _get_feature_cols(train_df)
+    coins = sorted(inf_df["id"].astype(str).unique())
+
+    aug_df, aug_cols = augment_v3_lag_features(train_df)
+    folds = make_purged_walkforward_folds(
+        train_df["date"].unique(),
+        n_folds=cfg.n_folds,
+        purge_days=cfg.purge_days,
+        val_days=cfg.val_days,
+    )
+
+    oof_rows: list[pd.DataFrame] = []
+    fold_stats: list[dict[str, Any]] = []
+    for f_idx, fold in enumerate(folds, start=1):
+        tr_mask = train_df["date"] <= fold["train_end"]
+        va_mask = (train_df["date"] >= fold["val_start"]) & (train_df["date"] <= fold["val_end"])
+        if int(tr_mask.sum()) < 200 or int(va_mask.sum()) < 50:
+            continue
+
+        tr_idx = np.flatnonzero(tr_mask.to_numpy())
+        va_idx = np.flatnonzero(va_mask.to_numpy())
+        va_out = train_df.iloc[va_idx][["id", "date", "target_10d", "target_30d"]].reset_index(drop=True)
+        x_tr_base = train_df.iloc[tr_idx][base_cols]
+        x_va_base = train_df.iloc[va_idx][base_cols]
+        x_tr_aug = aug_df.iloc[tr_idx][aug_cols]
+        x_va_aug = aug_df.iloc[va_idx][aug_cols]
+        d_tr = train_df.iloc[tr_idx]["date"]
+        d_va = va_out["date"]
+
+        for target_col in TARGETS:
+            tag = "10d" if target_col == "target_10d" else "30d"
+            y_tr = train_df.iloc[tr_idx][target_col].to_numpy(dtype=np.float64)
+
+            v2_m = RankerEnsemble(
+                ridge_alpha=cfg.ridge_alpha,
+                hgb_max_iter=cfg.hgb_max_iter,
+                hgb_max_depth=cfg.hgb_max_depth,
+                hgb_learning_rate=cfg.hgb_learning_rate,
+                hgb_min_samples_leaf=cfg.hgb_min_samples_leaf,
+                ridge_weight=cfg.ridge_weight,
+                random_seed=cfg.random_seed,
+            )
+            v2_m.fit(x_tr_base, y_tr)
+            va_out[f"v2_{tag}"] = v2_m.predict(x_va_base)
+
+            gm = GrandmasterEnsemble(
+                recency_half_life_days=cfg.recency_half_life_days,
+                ndcg_tail_power=cfg.ndcg_tail_power,
+                random_seed=cfg.random_seed,
+                hgb_max_iter=180,
+                mlp_max_iter=18,
+                include_mlp=True,
+            )
+            gm.fit(x_tr_aug, y_tr, dates=d_tr)
+            heads = gm.predict_heads(x_va_aug)
+            for h_name, h_pred in heads.items():
+                va_out[f"h_{h_name}_{tag}"] = h_pred
+            va_out[f"v3_raw_{tag}"] = _blend_heads(heads, CHAMPION_HEAD_WEIGHTS, d_va)
+            va_out[f"nl_raw_{tag}"] = _blend_heads(heads, NEURAL_LINEAR_HEAD_WEIGHTS, d_va)
+
+        oof_rows.append(va_out)
+        fold_stats.append(
+            {
+                "fold": f_idx,
+                "train_end": str(fold["train_end"].date()),
+                "val_start": str(fold["val_start"].date()),
+                "val_end": str(fold["val_end"].date()),
+                "n_train": int(len(tr_idx)),
+                "n_val": int(len(va_idx)),
+            }
+        )
+
+    oof = pd.concat(oof_rows, ignore_index=True)
+    # Apply cross-horizon blend on v3_raw
+    ch_w = float(cfg.cross_horizon_blend)
+    oof["v3_ch_10d"] = _cross_horizon_mix(
+        oof["v3_raw_10d"].to_numpy(dtype=np.float64),
+        oof["v3_raw_30d"].to_numpy(dtype=np.float64),
+        oof["date"],
+        ch_w,
+    )
+    oof["v3_ch_30d"] = _cross_horizon_mix(
+        oof["v3_raw_30d"].to_numpy(dtype=np.float64),
+        oof["v3_raw_10d"].to_numpy(dtype=np.float64),
+        oof["date"],
+        ch_w,
+    )
+
+    oof_m = oof.merge(meta_df[["id", "date", "meta_10d", "meta_30d"]], on=["id", "date"], how="left")
+    ov = oof_m.dropna(subset=["meta_10d", "meta_30d"], how="all").reset_index(drop=True)
+
+    # Full 422d meta-overlap comparison
+    results: dict[str, Any] = {
+        "v2_baseline": _eval_pair(ov, "v2_10d", "v2_30d", with_meta=True),
+        "v3_grandmaster": _eval_pair(ov, "v3_raw_10d", "v3_raw_30d", with_meta=True),
+        "v3_cross_horizon": _eval_pair(ov, "v3_ch_10d", "v3_ch_30d", with_meta=True),
+        "neural_linear": _eval_pair(ov, "nl_raw_10d", "nl_raw_30d", with_meta=True),
+    }
+    head_metrics: dict[str, Any] = {}
+    for h_name in ("ridge", "hgb_smooth", "hgb_deep", "hgb_ndcg", "mlp"):
+        if f"h_{h_name}_10d" in ov.columns:
+            head_metrics[h_name] = _eval_pair(ov, f"h_{h_name}_10d", f"h_{h_name}_30d", with_meta=True)
+
+    # Neutralization sweep on v3_cross_horizon (using base 180 features for PCA factor basis)
+    ov_feat = ov[["id", "date"]].merge(train_df[["id", "date", *base_cols]], on=["id", "date"], how="left")
+    feat_mat = np.nan_to_num(ov_feat[base_cols].to_numpy(dtype=np.float64), nan=0.5)
+    neut_results: dict[str, Any] = {}
+    best_preset = "v2_baseline"
+    best_comp = float(results["v2_baseline"]["composite"] or -1e9)
+    best_neut = 0.0
+    best_ch = 0.0
+
+    for cand_name, cand_ch in (("v3_grandmaster", 0.0), ("v3_cross_horizon", ch_w)):
+        c_val = results[cand_name]["composite"]
+        if c_val is not None and float(c_val) > best_comp + 1e-5:
+            best_comp = float(c_val)
+            best_preset = cand_name
+            best_neut = 0.0
+            best_ch = cand_ch
+
+    for prop in _NEUT_SWEEP:
+        if prop <= 0.0:
+            neut_results["prop_0.00"] = results["v3_cross_horizon"]
+            continue
+        p10_n = _apply_cross_sectional_rank_and_neut(
+            ov, "v3_ch_10d", feat_mat, proportion=prop, n_components=cfg.neutralization_components
+        )
+        p30_n = _apply_cross_sectional_rank_and_neut(
+            ov, "v3_ch_30d", feat_mat, proportion=prop, n_components=cfg.neutralization_components
+        )
+        tmp_n = ov[["date", "target_10d", "target_30d", "meta_10d", "meta_30d"]].copy()
+        tmp_n["p10"] = p10_n
+        tmp_n["p30"] = p30_n
+        res_n = _eval_pair(tmp_n, "p10", "p30", with_meta=True)
+        neut_results[f"prop_{prop:.2f}"] = res_n
+        n_val = res_n["composite"]
+        if n_val is not None and float(n_val) > best_comp + 1e-5:
+            best_comp = float(n_val)
+            best_preset = "v3_cross_horizon"
+            best_neut = prop
+            best_ch = ch_w
+
+    # HyperCore 18-feature strict purge_days=31 blend sweep
+    now_ms = int(time.time() * 1000)
+    candles_by_coin, funding_by_coin = fetch_hypercore_universe_panel(
+        coins,
+        start_ms=now_ms - 210 * MS_PER_DAY,
+        end_ms=now_ms,
+        cfg=cfg,
+        http_client=hl_client,
+        max_workers=4,
+        include_funding=True,
+    )
+    btc_c = candles_by_coin.get("BTC", pd.DataFrame())
+    hl_blend_results: dict[str, Any] = {}
+    best_hl_weight = 0.0
+    if not btc_c.empty:
+        hl_min = pd.to_datetime(int(btc_c["open_ms"].min()), unit="ms", utc=True).tz_localize(None).normalize()
+        hl_max = pd.to_datetime(int(btc_c["open_ms"].max()), unit="ms", utc=True).tz_localize(None).normalize()
+        eval_dates = list(pd.date_range(hl_min + pd.Timedelta(days=31), hl_max - pd.Timedelta(days=12), freq="D"))
+        hl_feat = build_hypercore_feature_panel(
+            coins,
+            eval_dates,
+            cfg=cfg,
+            candles_by_coin=candles_by_coin,
+            funding_by_coin=funding_by_coin,
+            normalize=True,
+        )
+        hl_tgt = compute_forward_rank_targets_from_candles(candles_by_coin, eval_dates)
+        hl_panel = hl_feat.merge(hl_tgt, on=["id", "date"], how="inner").merge(
+            meta_df[["id", "date", "meta_10d", "meta_30d"]], on=["id", "date"], how="left"
+        )
+        hl_oof = _walkforward_hl_predictions(hl_panel, cfg, min_train_dates=20, purge_days=31)
+        if not hl_oof.empty:
+            base_10_col = "v2_10d" if best_preset == "v2_baseline" else ("v3_raw_10d" if best_ch == 0.0 else "v3_ch_10d")
+            base_30_col = "v2_30d" if best_preset == "v2_baseline" else ("v3_raw_30d" if best_ch == 0.0 else "v3_ch_30d")
+            joined = hl_oof.merge(oof[["id", "date", base_10_col, base_30_col]], on=["id", "date"], how="inner")
+            if not joined.empty and joined["date"].nunique() >= 10:
+                j_meta = joined["meta_10d"].notna().any()
+                best_hl_comp = -1e9
+                for w in _HL_SWEEP:
+                    b10 = _evaluate_oof_blend(
+                        joined,
+                        v3_col=base_10_col,
+                        hl_col="hl_pred_10d",
+                        target_col="target_10d",
+                        meta_col="meta_10d" if j_meta else None,
+                        weight_hl=w,
+                    )
+                    b30 = _evaluate_oof_blend(
+                        joined,
+                        v3_col=base_30_col,
+                        hl_col="hl_pred_30d",
+                        target_col="target_30d",
+                        meta_col="meta_30d" if j_meta else None,
+                        weight_hl=w,
+                    )
+                    comp = composite_raw_unique_score(b10, b30)
+                    hl_blend_results[f"w_{w:.2f}"] = {
+                        "10d": _clean_metrics_dict(b10),
+                        "30d": _clean_metrics_dict(b30),
+                        "composite": round(comp, 5) if math.isfinite(comp) else None,
+                    }
+                    if math.isfinite(comp) and comp > best_hl_comp + 1e-5:
+                        best_hl_comp = comp
+                        best_hl_weight = w
+
+    report: dict[str, Any] = {
+        "n_base_features": len(base_cols),
+        "n_aug_features": len(aug_cols),
+        "n_hl_features": len(HYPERCORE_FEATURE_COLS),
+        "purge_days": cfg.purge_days,
+        "folds": fold_stats,
+        "n_meta_overlap_rows": int(len(ov)),
+        "n_meta_overlap_dates": int(ov["date"].nunique()),
+        "models_422d": results,
+        "per_head_422d": head_metrics,
+        "neutralization_sweep": neut_results,
+        "hypercore_18_purge31_sweep": hl_blend_results,
+        "winner": {
+            "preset": "v2" if best_preset == "v2_baseline" else "v3_grandmaster",
+            "source_key": best_preset,
+            "neutralization_prop": best_neut,
+            "cross_horizon_blend": best_ch,
+            "hl_weight": best_hl_weight,
+            "composite_422d": round(best_comp, 5) if math.isfinite(best_comp) else None,
+        },
+    }
+    write_json_atomic(cfg.cache_dir / "v3_ablation_report.json", report)
+    return report
+
+
+def _fit_hl_live_preds(
+    cfg: CrowdCentConfig,
+    expected_ids: list[str],
+    inf_date: pd.Timestamp,
+    *,
+    hl_client: httpx.Client | None = None,
+) -> tuple[dict[str, np.ndarray] | None, int]:
+    now_ms = int(time.time() * 1000)
+    candles_by_coin, funding_by_coin = fetch_hypercore_universe_panel(
+        expected_ids,
+        start_ms=now_ms - 95 * MS_PER_DAY,
+        end_ms=now_ms,
+        cfg=cfg,
+        http_client=hl_client,
+        max_workers=4,
+        include_funding=True,
+    )
+    btc_c = candles_by_coin.get("BTC", pd.DataFrame())
+    if btc_c.empty:
+        return None, 0
+    min_dt = pd.to_datetime(int(btc_c["open_ms"].min()), unit="ms", utc=True).tz_localize(None).normalize()
+    hist_dates = list(pd.date_range(min_dt + pd.Timedelta(days=31), inf_date - pd.Timedelta(days=11), freq="D"))
+    if len(hist_dates) < 15:
+        return None, 0
+    live_panel = build_hypercore_feature_panel(
+        expected_ids,
+        [inf_date],
+        cfg=cfg,
+        candles_by_coin=candles_by_coin,
+        funding_by_coin=funding_by_coin,
+        normalize=True,
+    ).set_index("id").reindex(expected_ids)
+    tr_feat = build_hypercore_feature_panel(
+        expected_ids,
+        hist_dates,
+        cfg=cfg,
+        candles_by_coin=candles_by_coin,
+        funding_by_coin=funding_by_coin,
+        normalize=True,
+    )
+    tr_tgt = compute_forward_rank_targets_from_candles(candles_by_coin, hist_dates)
+    tr_hl = tr_feat.merge(tr_tgt, on=["id", "date"], how="inner")
+    if len(tr_hl) < 200:
+        return None, 0
+
+    hl_cols = list(HYPERCORE_FEATURE_COLS)
+    x_tr = tr_hl[hl_cols].fillna(0.5).to_numpy(dtype=np.float64)
+    x_live = live_panel[hl_cols].fillna(0.5).to_numpy(dtype=np.float64)
+    out: dict[str, np.ndarray] = {}
+    for target_col in TARGETS:
+        tag = "10d" if target_col == "target_10d" else "30d"
+        y_tr = tr_hl[target_col].to_numpy(dtype=np.float64)
+        mask = np.isfinite(y_tr)
+        if int(mask.sum()) < 200:
+            return None, 0
+        ridge = Ridge(alpha=float(cfg.ridge_alpha))
+        ridge.fit(x_tr[mask], y_tr[mask])
+        out[tag] = rank_normalize_01(ridge.predict(x_live))
+    return out, len(hl_cols)
+
+
+def _submitted_slots_for_current_period(client: CrowdCentClient) -> set[int]:
+    try:
+        subs = client.list_submissions(period="current")
+    except Exception as exc:
+        note_degraded(__name__, "list_current_submissions", exc)
+        return set()
+    return {int(s["slot"]) for s in subs if isinstance(s, dict) and s.get("slot") is not None}
+
+
+def run_daily_multi_slot(
+    cfg: CrowdCentConfig,
+    *,
+    force: bool = False,
+    include_experimental: bool = True,
+    cc_client: CrowdCentClient | None = None,
+    hl_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Train shared full-history models once and submit up to 4 diverse CrowdCent slots idempotently."""
+    owns_cc = cc_client is None
+    client = cc_client if cc_client is not None else CrowdCentClient(cfg.challenge_slug, base_url=cfg.base_url)
+    try:
+        already = _submitted_slots_for_current_period(client) if not force else set()
+        winner = _safe_load_ablation_winner(cfg)
+
+        slot_specs: list[dict[str, Any]] = [
+            {
+                "slot": 1,
+                "is_experimental": False,
+                "preset": winner["winner_preset"],
+                "neutralization": winner["winner_neutralization"],
+                "cross_horizon": winner["winner_cross_horizon"],
+                "hl_weight": winner["winner_hl_weight"],
+                "notes": (
+                    f"hl_quant v3 champion ({winner['winner_preset']}, "
+                    f"neut={winner['winner_neutralization']:.2f}, w_hl={winner['winner_hl_weight']:.2f}, 18 HL)"
+                ),
+            }
+        ]
+        if include_experimental:
+            slot_specs.extend(
+                [
+                    {
+                        "slot": 2,
+                        "is_experimental": True,
+                        "preset": "v3_grandmaster",
+                        "neutralization": 0.35,
+                        "cross_horizon": cfg.cross_horizon_blend,
+                        "hl_weight": 0.30,
+                        "notes": "hl_quant v3-exp high-unique (neut=0.35, w_hl=0.30, 18 HL)",
+                    },
+                    {
+                        "slot": 3,
+                        "is_experimental": True,
+                        "preset": "neural_linear",
+                        "neutralization": 0.15,
+                        "cross_horizon": 0.15,
+                        "hl_weight": 0.20,
+                        "notes": "hl_quant v3-exp neural_linear (Ridge+MLP, no GBDT, w_hl=0.20, 18 HL)",
+                    },
+                    {
+                        "slot": 4,
+                        "is_experimental": True,
+                        "preset": "v2",
+                        "neutralization": 0.0,
+                        "cross_horizon": 0.0,
+                        "hl_weight": 0.10,
+                        "notes": "hl_quant v2 control baseline (Ridge+HGB 180f, w_hl=0.10, 18 HL)",
+                    },
+                ]
+            )
+
+        pending_specs = [sp for sp in slot_specs if sp["slot"] not in already]
+        if not pending_specs:
+            return {
+                "skipped": True,
+                "reason": "all_slots_already_submitted_for_current_period",
+                "already_submitted_slots": sorted(already),
+            }
+
+        cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+        train_path = cfg.cache_dir / f"training_data_{cfg.training_version}.parquet"
+        if not train_path.is_file():
+            client.download_training_dataset(cfg.training_version, train_path)
+
+        inf_path = cfg.cache_dir / "inference_current.parquet"
+        inf_source = "current"
+        try:
+            client.download_inference_data("current", inf_path)
+        except CrowdCentNotFoundError:
+            inf_source = "latest"
+            client.download_inference_data("latest", inf_path)
+
+        train_df = _ensure_date_col(pd.read_parquet(train_path), "date")
+        inf_df = _ensure_date_col(pd.read_parquet(inf_path), "date")
+        base_cols = _get_feature_cols(train_df)
+        expected_ids = inf_df["id"].astype(str).tolist()
+        inf_date = pd.Timestamp(inf_df["date"].max()).tz_localize(None).normalize()
+        inf_feat_mat = np.nan_to_num(inf_df[base_cols].to_numpy(dtype=np.float64), nan=0.5)
+
+        aug_tr, aug_cols = augment_v3_lag_features(train_df)
+        aug_inf, _ = augment_v3_lag_features(inf_df)
+
+        # Fit shared models once for all requested slots
+        need_v2 = any(sp["preset"] == "v2" for sp in pending_specs)
+        need_v3 = any(sp["preset"] in ("v3_grandmaster", "neural_linear") for sp in pending_specs)
+
+        v2_preds: dict[str, np.ndarray] = {}
+        gm_heads: dict[str, dict[str, np.ndarray]] = {}
+        for target_col in TARGETS:
+            tag = "10d" if target_col == "target_10d" else "30d"
+            y_tr = train_df[target_col].to_numpy(dtype=np.float64)
+            if need_v2:
+                v2_m = RankerEnsemble(
+                    ridge_alpha=cfg.ridge_alpha,
+                    hgb_max_iter=cfg.hgb_max_iter,
+                    hgb_max_depth=cfg.hgb_max_depth,
+                    hgb_learning_rate=cfg.hgb_learning_rate,
+                    hgb_min_samples_leaf=cfg.hgb_min_samples_leaf,
+                    ridge_weight=cfg.ridge_weight,
+                    random_seed=cfg.random_seed,
+                )
+                v2_m.fit(train_df[base_cols], y_tr)
+                v2_preds[tag] = rank_normalize_01(v2_m.predict(inf_df[base_cols]))
+            if need_v3:
+                gm = GrandmasterEnsemble(
+                    recency_half_life_days=cfg.recency_half_life_days,
+                    ndcg_tail_power=cfg.ndcg_tail_power,
+                    random_seed=cfg.random_seed,
+                    hgb_max_iter=200,
+                    mlp_max_iter=20,
+                    include_mlp=True,
+                )
+                gm.fit(aug_tr[aug_cols], y_tr, dates=train_df["date"])
+                gm_heads[tag] = gm.predict_heads(aug_inf[aug_cols])
+
+        hl_preds, n_hl_feats = _fit_hl_live_preds(cfg, expected_ids, inf_date, hl_client=hl_client)
+
+        slot_results: list[dict[str, Any]] = []
+        for sp in pending_specs:
+            slot_num = int(sp["slot"])
+            preset = str(sp["preset"])
+            neut = float(sp["neutralization"])
+            ch_w = float(sp["cross_horizon"])
+            w_hl = float(sp["hl_weight"])
+
+            if preset == "v2":
+                p10 = v2_preds["10d"].copy()
+                p30 = v2_preds["30d"].copy()
+            else:
+                w_map = NEURAL_LINEAR_HEAD_WEIGHTS if preset == "neural_linear" else CHAMPION_HEAD_WEIGHTS
+                d_inf = pd.Series([inf_date] * len(expected_ids))
+                p10 = _blend_heads(gm_heads["10d"], w_map, d_inf)
+                p30 = _blend_heads(gm_heads["30d"], w_map, d_inf)
+
+            if ch_w > 0.0:
+                p10_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p10) + ch_w * rank_normalize_01(p30))
+                p30_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p30) + ch_w * rank_normalize_01(p10))
+                p10, p30 = p10_mix, p30_mix
+
+            if neut > 0.0:
+                p10 = rank_normalize_01(
+                    neutralize_predictions(p10, inf_feat_mat, proportion=neut, n_components=cfg.neutralization_components)
+                )
+                p30 = rank_normalize_01(
+                    neutralize_predictions(p30, inf_feat_mat, proportion=neut, n_components=cfg.neutralization_components)
+                )
+
+            if hl_preds is not None and w_hl > 0.0:
+                p10 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p10) + w_hl * hl_preds["10d"])
+                p30 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p30) + w_hl * hl_preds["30d"])
+
+            sub_df = pd.DataFrame({"id": expected_ids, "pred_10d": p10, "pred_30d": p30})
+            validate_submission_df(sub_df, expected_ids)
+            slot_path = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
+            sub_df.to_parquet(slot_path, index=False)
+            if slot_num == 1:
+                sub_df.to_parquet(cfg.cache_dir / "submission_latest.parquet", index=False)
+
+            receipt = client.submit_predictions(
+                slot_path,
+                slot=slot_num,
+                queue_next=cfg.queue_next,
+                is_experimental=bool(sp["is_experimental"]),
+                notes=str(sp["notes"]),
+            )
+            entry = {
+                "slot": slot_num,
+                "preset": preset,
+                "is_experimental": bool(sp["is_experimental"]),
+                "neutralization": neut,
+                "cross_horizon": ch_w,
+                "hl_weight": w_hl if hl_preds is not None else 0.0,
+                "n_hl_features": n_hl_feats if hl_preds is not None else 0,
+                "submission_path": str(slot_path),
+                "receipt": receipt,
+            }
+            write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
+            if slot_num == 1:
+                write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
+            slot_results.append(entry)
+
+        return {
+            "skipped": False,
+            "inference_source": inf_source,
+            "inference_date": str(inf_date.date()),
+            "n_rows": len(expected_ids),
+            "already_submitted_slots": sorted(already),
+            "submitted_slots": slot_results,
+        }
+    finally:
+        if owns_cc:
+            client.close()

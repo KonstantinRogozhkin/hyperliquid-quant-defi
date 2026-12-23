@@ -14,6 +14,11 @@ Extracts the exact horizon-matched signals used by our live XS sleeves:
 - ``hl_skew_14d``: 336h rolling skewness of hourly log-returns
 - ``hl_upside_vol_ratio_14d``: ``0.5 * log((mean_336h(r+^2) + 1e-10) / (mean_336h(r-^2) + 1e-10))``
 - ``hl_funding_pos_frac_14d``: ``-mean_336h(funding_1h > 0)`` (inverted positive-funding persistence)
+- ``hl_fip_14d``: Frog-in-the-Pan smooth drift ``sign(sum_336h(resid)) * (mean(resid>0) - mean(resid<0))``
+- ``hl_drawdown_30d``: ``close / rolling_max_720h(close) - 1.0``
+- ``hl_ret_30d_resid``: ``sum_720h(resid_1h)`` (30d idiosyncratic momentum)
+- ``hl_listing_age_log``: ``log1p((open_ms - first_valid_open_ms) / 86_400_000)``
+- ``hl_funding_trend_30d``: ``-(MA_72h(funding_1h) - MA_720h(funding_1h))``
 """
 
 from __future__ import annotations
@@ -63,6 +68,11 @@ HYPERCORE_FEATURE_COLS: tuple[str, ...] = (
     "hl_skew_14d",
     "hl_upside_vol_ratio_14d",
     "hl_funding_pos_frac_14d",
+    "hl_fip_14d",
+    "hl_drawdown_30d",
+    "hl_ret_30d_resid",
+    "hl_listing_age_log",
+    "hl_funding_trend_30d",
 )
 
 
@@ -442,6 +452,21 @@ def compute_coin_daily_features(
     dn_sv = neg_r2.rolling(lb_rvol, min_periods=min_rvol).mean()
     upside_vol_ratio_14d = 0.5 * np.log((up_sv + 1e-10) / (dn_sv + 1e-10))
 
+    # Frog-in-the-Pan (FIP) smooth residual drift over 14d
+    ret336_resid = resid_1h.rolling(lb_rvol, min_periods=min_rvol).sum()
+    pos_frac_r = (resid_1h > 0.0).astype(np.float64).where(resid_1h.notna()).rolling(lb_rvol, min_periods=min_rvol).mean()
+    neg_frac_r = (resid_1h < 0.0).astype(np.float64).where(resid_1h.notna()).rolling(lb_rvol, min_periods=min_rvol).mean()
+    fip_14d = np.sign(ret336_resid) * (pos_frac_r - neg_frac_r)
+
+    # 30d drawdown, 30d idiosyncratic residual return, and strictly causal listing-age proxy
+    lb_30d = 720
+    min_30d = 240
+    roll_max_30d = close.rolling(lb_30d, min_periods=min_30d).max()
+    drawdown_30d = (close / roll_max_30d.replace(0.0, np.nan)) - 1.0
+    ret_30d_resid = resid_1h.rolling(lb_30d, min_periods=min_30d).sum()
+    age_days = np.maximum(0.0, (idx_ms.to_numpy(dtype=np.int64) - min_open) / float(MS_PER_DAY))
+    listing_age_log = pd.Series(np.log1p(age_days), index=idx_ms, dtype=np.float64)
+
     # 1. CLV pressure (14d mean of hourly (2C - H - L) / (H - L))
     rng = high - low
     clv_bar = ((2.0 * close - high - low) / rng.where(rng > 1e-12)).clip(-1.0, 1.0)
@@ -481,11 +506,12 @@ def compute_coin_daily_features(
         vr_parts.append(np.log(ratio_k))
     vr_14d = (sum(vr_parts) / float(len(vr_parts))) if vr_parts else pd.Series(np.nan, index=idx_ms)
 
-    # 5. Funding-derived features (NFRC_30d, Funding Level 14d, Funding Shock 8h-168h, Pos Frac 14d)
+    # 5. Funding-derived features (NFRC_30d, Level 14d, Shock 8h-168h, Pos Frac 14d, Trend 72h-720h)
     nfrc_30d = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
     funding_level_14d = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
     funding_shock = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
     funding_pos_frac_14d = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
+    funding_trend_30d = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
 
     if funding_df is not None and not funding_df.empty:
         f_norm = _normalize_funding_df(funding_df)
@@ -502,6 +528,9 @@ def compute_coin_daily_features(
             funding_pos_frac_14d = -(f_series > 0.0).astype(np.float64).where(f_series.notna()).rolling(
                 lb_fl, min_periods=min_fl
             ).mean()
+            ma_f_72h = f_series.rolling(72, min_periods=24).mean()
+            ma_f_720h = f_series.rolling(720, min_periods=240).mean()
+            funding_trend_30d = -(ma_f_72h - ma_f_720h)
 
             fs_s = max(2, int(cfg.funding_shock_short_hours))
             fs_l = max(fs_s * 2, int(cfg.funding_shock_long_hours))
@@ -533,6 +562,11 @@ def compute_coin_daily_features(
             "hl_skew_14d": skew_14d,
             "hl_upside_vol_ratio_14d": upside_vol_ratio_14d,
             "hl_funding_pos_frac_14d": funding_pos_frac_14d,
+            "hl_fip_14d": fip_14d,
+            "hl_drawdown_30d": drawdown_30d,
+            "hl_ret_30d_resid": ret_30d_resid,
+            "hl_listing_age_log": listing_age_log,
+            "hl_funding_trend_30d": funding_trend_30d,
         },
         index=idx_ms,
     )

@@ -15,11 +15,16 @@ from hl_quant.apps.crowdcent import (
     CrowdCentAuthError,
     CrowdCentClient,
     CrowdCentConfig,
+    GrandmasterEnsemble,
     RankerEnsemble,
+    augment_v3_lag_features,
     compute_coin_daily_features,
+    compute_ndcg_tail_weights,
+    compute_recency_weights,
     evaluate_predictions,
     make_purged_walkforward_folds,
     ndcg_at_k,
+    neutralize_predictions,
     orthogonalize_against_meta,
     rank_normalize_01,
     rank_normalize_feature_panel,
@@ -309,11 +314,66 @@ def test_scheduler_crowdcent_daily_is_opt_in_and_gated(monkeypatch: pytest.Monke
     assert job.has_required_credentials()[0] is False
     assert job.is_enabled()[0] is False
 
-    # With API key set -> gates pass, command targets submit --slot 2
+    # With API key set -> gates pass, command targets submit-daily
     monkeypatch.setenv("CROWDCENT_API_KEY", "dummy-non-empty-key")
     assert job.has_required_credentials()[0] is True
     assert job.is_enabled()[0] is True
     cmd = job.build_command(tmp_path, tmp_path / "data", False)
     assert str(tmp_path / "scripts" / "analytics" / "run_hl_crowdcent_ranking.py") in cmd
-    assert "submit" in cmd
-    assert "2" in cmd
+    assert "submit-daily" in cmd
+
+
+# ---------------------------------------------------------------------------
+# v3 Grandmaster engine tests
+# ---------------------------------------------------------------------------
+
+
+def test_augment_v3_lag_features_and_weights() -> None:
+    rng = np.random.default_rng(5)
+    n = 60
+    data = {
+        f"feature_{i}_lag{lg}": rng.uniform(0.0, 1.0, size=n)
+        for i in (1, 2, 3)
+        for lg in (0, 5, 10, 15)
+    }
+    df = pd.DataFrame(data)
+    aug, cols = augment_v3_lag_features(df)
+    assert len(cols) == 12 + 12  # 12 base + 4 lag-dynamics * 3 indices
+    assert aug[cols].isna().sum().sum() == 0
+
+    dates = pd.date_range("2024-01-01", periods=n, freq="30D")
+    rec_w = compute_recency_weights(dates, half_life_days=540.0)
+    assert rec_w[-1] == pytest.approx(1.0)
+    assert rec_w[0] < rec_w[-1]
+    assert np.all(rec_w >= 0.05)
+
+    y = np.linspace(0.0, 1.0, n)
+    tail_w = compute_ndcg_tail_weights(y, tail_power=2.0)
+    assert tail_w[-1] > tail_w[n // 2]
+    assert tail_w[0] > tail_w[n // 2]
+
+
+def test_neutralize_predictions_reduces_top_pc_exposure() -> None:
+    rng = np.random.default_rng(11)
+    n = 150
+    f = rng.normal(size=(n, 10))
+    # Strongly aligned with first feature
+    p = 2.0 * f[:, 0] + 0.1 * rng.normal(size=n)
+    p_n = neutralize_predictions(p, f, proportion=0.5, n_components=5)
+    c_raw = abs(float(np.corrcoef(p, f[:, 0])[0, 1]))
+    c_neut = abs(float(np.corrcoef(p_n, f[:, 0])[0, 1]))
+    assert c_neut < c_raw
+
+
+def test_grandmaster_ensemble_synthetic_fit_predict() -> None:
+    rng = np.random.default_rng(21)
+    n = 360
+    x = pd.DataFrame(rng.uniform(0.0, 1.0, size=(n, 6)), columns=[f"feature_{i}" for i in range(6)])
+    dates = pd.date_range("2025-01-01", periods=n, freq="D")
+    y = rank_normalize_01(x["feature_0"].to_numpy() * 2.0 - x["feature_1"].to_numpy() + 0.1 * rng.normal(size=n))
+    gm = GrandmasterEnsemble(hgb_max_iter=25, mlp_max_iter=15, include_mlp=True, random_seed=21)
+    gm.fit(x, y, dates=dates)
+    heads = gm.predict_heads(x)
+    assert set(heads.keys()) == {"ridge", "hgb_smooth", "hgb_deep", "hgb_ndcg", "mlp"}
+    preds = gm.predict(x)
+    assert spearman_rank_corr(y, preds) > 0.80

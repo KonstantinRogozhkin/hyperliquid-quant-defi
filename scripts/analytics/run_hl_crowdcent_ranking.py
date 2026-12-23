@@ -19,8 +19,10 @@ from hl_quant.apps.crowdcent import (  # noqa: E402
     CrowdCentClient,
     CrowdCentConfig,
     run_benchmark,
+    run_daily_multi_slot,
     run_meta_model_fund_study,
     run_predict_or_submit,
+    run_v3_ablation,
 )
 from hl_quant.common.dotenv import load_dotenv  # noqa: E402
 
@@ -85,6 +87,27 @@ def predict(
     """Generate and validate ``submission_latest.parquet`` without submitting."""
     cfg = _bootstrap_env()
     result = run_predict_or_submit(cfg, submit=False, hl_weight_override=hl_weight)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@app.command()
+def ablate() -> None:
+    """Run strict purge_days=31 v2 vs v3 Grandmaster ablation + 18 HyperCore feature sweep."""
+    cfg = _bootstrap_env()
+    report = run_v3_ablation(cfg)
+    typer.echo(json.dumps(report, indent=2))
+
+
+@app.command("submit-daily")
+def submit_daily(
+    force: Annotated[bool, typer.Option("--force", help="Re-submit even if current period already has submissions.")] = False,
+    include_experimental: Annotated[
+        bool, typer.Option("--include-experimental/--primary-only", help="Also submit experimental Slots 2-4.")
+    ] = True,
+) -> None:
+    """Train shared full-history models once and idempotently submit up to 4 CrowdCent slots."""
+    cfg = _bootstrap_env()
+    result = run_daily_multi_slot(cfg, force=force, include_experimental=include_experimental)
     typer.echo(json.dumps(result, indent=2))
 
 

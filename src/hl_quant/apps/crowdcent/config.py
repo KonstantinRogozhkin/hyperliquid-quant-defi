@@ -63,3 +63,12 @@ class CrowdCentConfig:
     slot: int = 1
     queue_next: bool = True
     is_experimental: bool = False
+
+    # v3 Grandmaster engine defaults
+    recency_half_life_days: float = 540.0
+    ndcg_tail_power: float = 2.0
+    neutralization_prop: float = 0.0
+    neutralization_components: int = 12
+    cross_horizon_blend: float = 0.20
+    use_lag_features: bool = True
+    model_preset: str = "grandmaster"
