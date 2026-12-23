@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { DEFAULT_FORWARD_PAPER_CANDIDATES } from "../forwardPaperDefaults";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -38,35 +39,48 @@ function venueTag(v: string): string {
 export function PipelineForwardPaperCard({
   summary,
   uwFeedSummary = null,
+  initialGroupFilter = "ALL",
+  viewKey = "all",
 }: {
   summary: ForwardPaperSummary | null;
   uwFeedSummary?: UwFeedSummary | null;
+  initialGroupFilter?: "ALL" | "super_alpha_2" | "goal_100";
+  viewKey?: string;
 }) {
   const { lang, t } = useLang();
+  const [showVenues, setShowVenues] = useState(false);
+  const [showCore, setShowCore] = useState(true);
   const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_FORWARD_PAPER_CANDIDATES;
   const coreCandidates = candidates.filter((c) => c.group !== "goal_100" && c.group !== "super_alpha_2");
   const goal100Candidates = candidates.filter((c) => c.group === "goal_100" || c.group === "super_alpha_2");
   const venueHealth = summary?.venue_health ?? {};
+  const venueEntries = Object.entries(venueHealth);
+  const venueOkCount = venueEntries.filter(([, info]) => String(info?.status ?? "") === "ok").length;
+  const trackingTotal = candidates.filter((c) => c.status === "tracking" || c.status === "gate_ready").length;
 
   return (
     <section
       className="panel"
       aria-labelledby="pipe-forward-paper-title"
-      style={{ marginTop: 12 }}
+      data-testid="pipeline-forward-paper-hub"
+      style={{ marginTop: 0 }}
     >
       <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         <div>
-          <h2 id="pipe-forward-paper-title" style={{ margin: 0, fontSize: 15 }}>
+          <h2 id="pipe-forward-paper-title" style={{ margin: 0, fontSize: 16 }}>
             {t("Forward Paper OOS Tracker (Isolated)", "Бумажный форвард-трекер OOS (изолирован)")}
           </h2>
           <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
             {t(
-              "Isolated multi-class tracking (C3 spot surge, 4-venue spot+carry, UW GEX/borrow tilt, Carry×Trend + DVOL, HIP-3 PEAD, HL−CEX funding spread, liquidation cascade) outside PAP. Gate: OOS Sharpe > 1.0, |r| with PAP < 0.20.",
-              "Изолированный трекинг ортогональных классов (спот C3, спот+кэрри 4 бирж, UW GEX/borrow тилт, Кэрри×Тренд + DVOL, HIP-3 PEAD, спред фандинга HL−CEX, каскады ликвидаций) вне PAP. Ворота: OOS Sharpe > 1.0, |r| с PAP < 0.20.",
+              "123 orthogonal strategies collecting live OOS history outside PAP. Click any row for full passport.",
+              "Изолированный пул стратегий, собирающих живую OOS-историю вне PAP. Нажмите на любую строку для паспорта.",
             )}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <span className="pill" style={{ fontSize: 11 }}>
+            {fmtInt(trackingTotal)}/{fmtInt(candidates.length)} {t("tracking", "в трекинге")}
+          </span>
           <span className="pill" style={{ fontSize: 11 }}>
             {t("0% capital · outside PAP", "0% капитала · вне реестра PAP")}
           </span>
@@ -75,13 +89,29 @@ export function PipelineForwardPaperCard({
               {t("Phase", "Фаза")}: {summary.current_market_phase}
             </span>
           )}
-          {Object.entries(venueHealth).map(([venue, info]) => {
+          {venueEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="forward-paper-venues-toggle"
+              aria-expanded={showVenues}
+              onClick={() => setShowVenues((v) => !v)}
+            >
+              {t("Venues", "Биржи")}: {fmtInt(venueOkCount)}/{fmtInt(venueEntries.length)} ok {showVenues ? "▴" : "▾"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showVenues && venueEntries.length > 0 && (
+        <div data-testid="forward-paper-venues-drawer" className="pipe-venues-drawer">
+          {venueEntries.map(([venue, info]) => {
             const st = String(info?.status ?? "unknown");
             return (
               <span
                 key={venue}
-                className="pill"
-                style={{ fontSize: 11, opacity: st === "ok" ? 1 : 0.7 }}
+                className={`pill ${st === "ok" ? "pipe-pill-ok" : "pipe-pill-amber"}`}
+                style={{ fontSize: 11 }}
                 title={`${venue}: ${st}`}
               >
                 {venueTag(venue)} · {st}
@@ -89,77 +119,97 @@ export function PipelineForwardPaperCard({
             );
           })}
         </div>
-      </div>
+      )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 10, marginTop: 10 }}>
-        {coreCandidates.map((c) => {
-          const title = lang === "ru" ? (c.label_ru || c.candidate_id) : (c.label_en || c.candidate_id);
-          const statusLabel =
-            c.status === "gate_ready"
-              ? t("Gate ready", "Готов к воротам")
-              : c.status === "tracking"
-                ? t("Tracking live", "Идёт наблюдение")
-                : t("Awaiting first worker tick", "Ожидает первого тика воркера");
-          const netCls = signCls(c.net_return_pct);
-          return (
-            <div
-              key={c.candidate_id}
-              data-testid={`forward-paper-${c.candidate_id}`}
-              style={{
-                border: "1px solid var(--border)",
-                borderRadius: 10,
-                padding: 12,
-                background: "var(--surface-2, rgba(255,255,255,0.02))",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-                <strong style={{ fontSize: 13 }}>{title}</strong>
-                <span className="muted" style={{ fontSize: 11 }}>{statusLabel}</span>
-              </div>
-              <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                <code>{c.candidate_id}</code> · {c.venues.map(venueTag).join(" + ")} · {t("cycle", "цикл")} {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)}
-              </div>
+      {goal100Candidates.length > 0 && (
+        <PipelineGoal100Table
+          key={viewKey}
+          candidates={goal100Candidates}
+          currentPhase={summary?.current_market_phase ?? null}
+          initialGroupFilter={initialGroupFilter}
+        />
+      )}
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, marginTop: 10, fontSize: 12 }}>
-                <div>
-                  <div className="muted" style={{ fontSize: 10 }}>{t("Net (5 bps)", "Net (5 б.п.)")}</div>
-                  <div className={netCls} style={{ fontWeight: 600 }}>{fmtPct(c.net_return_pct)}</div>
-                </div>
-                <div>
-                  <div className="muted" style={{ fontSize: 10 }}>{t("Maker ref (1.5 bps)", "Maker ref (1.5 б.п.)")}</div>
-                  <div className={signCls(c.maker_return_pct)}>{fmtPct(c.maker_return_pct)}</div>
-                </div>
-                <div>
-                  <div className="muted" style={{ fontSize: 10 }}>{t("MaxDD", "Макс. просадка")}</div>
-                  <div>{fmtPct(c.max_dd_pct)}</div>
-                </div>
-                <div>
-                  <div className="muted" style={{ fontSize: 10 }}>{t("OOS Sharpe", "OOS Sharpe")}</div>
-                  <div>{c.ann_sharpe == null ? "—" : fx(c.ann_sharpe, 2)}</div>
-                </div>
-                <div>
-                  <div className="muted" style={{ fontSize: 10 }}>{t("r vs PAP", "r к PAP")}</div>
-                  <div>{c.corr_with_pap == null ? "—" : fx(c.corr_with_pap, 2)}</div>
-                </div>
-                <div>
-                  <div className="muted" style={{ fontSize: 10 }}>{t("Gross / Pos", "Экспозиция / поз.")}</div>
-                  <div>{fmtPct(c.gross_exposure_pct)} · {fmtInt(c.active_positions)}</div>
-                </div>
-              </div>
+      <div style={{ marginTop: 14 }}>
+        <div className="pipe-core-head">
+          <button
+            type="button"
+            className="btn btn-sm"
+            data-testid="forward-paper-core-toggle"
+            aria-expanded={showCore}
+            onClick={() => setShowCore((v) => !v)}
+          >
+            {t(`Core Colab Champions (${fmtInt(coreCandidates.length)})`, `Базовые чемпионы Colab (${fmtInt(coreCandidates.length)})`)} {showCore ? "▴" : "▾"}
+          </button>
+        </div>
 
-              <div className="muted" style={{ fontSize: 11, marginTop: 8, display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                <span>
-                  {t("Paper NAV", "Бумажный NAV")}: {fmtUsd(c.nav_usd)} ({t("funding", "фандинг")} {fmtSignedUsd(c.funding_pnl_usd)})
-                </span>
-                <span>
-                  {c.next_rebalance_utc
-                    ? `${t("Next", "След.")} ${fmtInt(c.rebalance_hours)}${t("h", "ч")}: ${c.next_rebalance_utc.slice(5, 16).replace("T", " ")} UTC`
-                    : t("0% capital risk", "0% риска капитала")}
-                </span>
-              </div>
-            </div>
-          );
-        })}
+        {showCore && (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 8, marginTop: 8 }}>
+            {coreCandidates.map((c) => {
+              const title = lang === "ru" ? (c.label_ru || c.candidate_id) : (c.label_en || c.candidate_id);
+              const statusLabel =
+                c.status === "gate_ready"
+                  ? t("Gate ready", "Готов к воротам")
+                  : c.status === "tracking"
+                    ? t("Tracking live", "Идёт наблюдение")
+                    : t("Awaiting first worker tick", "Ожидает первого тика воркера");
+              const netCls = signCls(c.net_return_pct);
+              return (
+                <div
+                  key={c.candidate_id}
+                  data-testid={`forward-paper-${c.candidate_id}`}
+                  className="pipe-oos-core-card"
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                    <strong style={{ fontSize: 13 }}>{title}</strong>
+                    <span className="muted" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{statusLabel}</span>
+                  </div>
+                  <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+                    <code>{c.candidate_id}</code> · {c.venues.map(venueTag).join(" + ")} · {t("cycle", "цикл")} {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)}
+                  </div>
+
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6, marginTop: 8, fontSize: 12 }}>
+                    <div>
+                      <div className="muted" style={{ fontSize: 10 }}>{t("Net (5 bps)", "Net (5 б.п.)")}</div>
+                      <div className={netCls} style={{ fontWeight: 600 }}>{fmtPct(c.net_return_pct)}</div>
+                    </div>
+                    <div>
+                      <div className="muted" style={{ fontSize: 10 }}>{t("Maker ref (1.5 bps)", "Maker ref (1.5 б.п.)")}</div>
+                      <div className={signCls(c.maker_return_pct)}>{fmtPct(c.maker_return_pct)}</div>
+                    </div>
+                    <div>
+                      <div className="muted" style={{ fontSize: 10 }}>{t("MaxDD", "Макс. просадка")}</div>
+                      <div>{fmtPct(c.max_dd_pct)}</div>
+                    </div>
+                    <div>
+                      <div className="muted" style={{ fontSize: 10 }}>{t("OOS Sharpe", "OOS Sharpe")}</div>
+                      <div>{c.ann_sharpe == null ? "—" : fx(c.ann_sharpe, 2)}</div>
+                    </div>
+                    <div>
+                      <div className="muted" style={{ fontSize: 10 }}>{t("r vs PAP", "r к PAP")}</div>
+                      <div>{c.corr_with_pap == null ? "—" : fx(c.corr_with_pap, 2)}</div>
+                    </div>
+                    <div>
+                      <div className="muted" style={{ fontSize: 10 }}>{t("Gross / Pos", "Экспозиция / поз.")}</div>
+                      <div>{fmtPct(c.gross_exposure_pct)} · {fmtInt(c.active_positions)}</div>
+                    </div>
+                  </div>
+
+                  <div className="muted" style={{ fontSize: 11, marginTop: 6, display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                    <span>
+                      {t("Paper NAV", "Бумажный NAV")}: {fmtUsd(c.nav_usd)} ({t("funding", "фандинг")} {fmtSignedUsd(c.funding_pnl_usd)})
+                    </span>
+                    <span>
+                      {c.next_rebalance_utc
+                        ? `${t("Next", "След.")} ${fmtInt(c.rebalance_hours)}${t("h", "ч")}: ${c.next_rebalance_utc.slice(5, 16).replace("T", " ")} UTC`
+                        : t("0% capital risk", "0% риска капитала")}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {uwFeedSummary && (
@@ -233,12 +283,6 @@ export function PipelineForwardPaperCard({
         </div>
       )}
 
-      {goal100Candidates.length > 0 && (
-        <PipelineGoal100Table
-          candidates={goal100Candidates}
-          currentPhase={summary?.current_market_phase ?? null}
-        />
-      )}
     </section>
   );
 }

@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { fmtInt, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { ForwardPaperCandidate } from "../types";
+import { PipelineOosRowDetail } from "./PipelineOosRowDetail";
 
 type SortKey = "rank" | "net" | "sharpe" | "research" | "dd" | "cycles" | "hours";
 
@@ -35,13 +36,15 @@ function matchesPhaseFilter(targetPhase: string | null | undefined, filter: stri
 export function PipelineGoal100Table({
   candidates,
   currentPhase,
+  initialGroupFilter = "ALL",
 }: {
   candidates: ForwardPaperCandidate[];
   currentPhase: string | null;
+  initialGroupFilter?: "ALL" | "super_alpha_2" | "goal_100";
 }) {
   const { lang, t } = useLang();
   const [division, setDivision] = useState<string>("ALL");
-  const [groupFilter, setGroupFilter] = useState<string>("ALL");
+  const [groupFilter, setGroupFilter] = useState<string>(initialGroupFilter);
   const [phaseFilter, setPhaseFilter] = useState<string>("ALL_FILTER");
   const [tierFilter, setTierFilter] = useState<string>("ALL");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
@@ -49,6 +52,7 @@ export function PipelineGoal100Table({
   const [sortBy, setSortBy] = useState<SortKey>("rank");
   const [page, setPage] = useState<number>(0);
   const [showAll, setShowAll] = useState<boolean>(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const stats = useMemo(() => {
     let t0 = 0;
@@ -159,10 +163,50 @@ export function PipelineGoal100Table({
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
         <button
           type="button"
+          className={`btn btn-sm ${groupFilter === "ALL" && statusFilter === "ALL" && sortBy === "rank" ? "tab-active" : ""}`}
+          onClick={() => { setGroupFilter("ALL"); setStatusFilter("ALL"); setSortBy("rank"); resetPage(); }}
+        >
+          {t("All", "Все")} ({fmtInt(stats.total)})
+        </button>
+        {stats.sa2 > 0 && (
+          <button
+            type="button"
+            className={`btn btn-sm pipe-preset-sa2 ${groupFilter === "super_alpha_2" ? "tab-active" : ""}`}
+            onClick={() => { setGroupFilter("super_alpha_2"); setStatusFilter("ALL"); resetPage(); }}
+          >
+            ★ Super-Alpha 2.0 ({fmtInt(stats.sa2)})
+          </button>
+        )}
+        <button
+          type="button"
+          className={`btn btn-sm ${groupFilter === "goal_100" ? "tab-active" : ""}`}
+          onClick={() => { setGroupFilter("goal_100"); setStatusFilter("ALL"); resetPage(); }}
+        >
+          Goal-100 ({fmtInt(stats.total - stats.sa2)})
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${statusFilter === "active" ? "tab-active" : ""}`}
+          onClick={() => { setStatusFilter((s) => s === "active" ? "ALL" : "active"); resetPage(); }}
+        >
+          {t("With positions", "С позициями")} ({fmtInt(stats.active)})
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${sortBy === "net" ? "tab-active" : ""}`}
+          onClick={() => { setSortBy((s) => s === "net" ? "rank" : "net"); resetPage(); }}
+        >
+          {t("Top Net %", "Топ Net %")}
+        </button>
+      </div>
+
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+        <button
+          type="button"
           className={`btn btn-sm ${division === "ALL" ? "tab-active" : ""}`}
           onClick={() => { setDivision("ALL"); resetPage(); }}
         >
-          {t("All", "Все")} ({fmtInt(stats.total)})
+          {t("All divisions", "Все дивизионы")}
         </button>
         {Object.entries(DIV_LABELS).map(([key, lbl]) => {
           const cnt = stats.byDiv[key] ?? 0;
@@ -202,15 +246,6 @@ export function PipelineGoal100Table({
           <option value="P3">P3</option>
           <option value="P4">P4</option>
         </select>
-        {stats.sa2 > 0 && (
-          <button
-            type="button"
-            className={`btn btn-sm ${groupFilter === "super_alpha_2" ? "tab-active" : ""}`}
-            onClick={() => { setGroupFilter((g) => g === "super_alpha_2" ? "ALL" : "super_alpha_2"); resetPage(); }}
-          >
-            Super-Alpha 2.0 ({fmtInt(stats.sa2)})
-          </button>
-        )}
         <select
           aria-label={t("Filter by tier", "Фильтр по тиру")}
           value={tierFilter}
@@ -280,43 +315,56 @@ export function PipelineGoal100Table({
                 : c.status === "tracking"
                   ? ((c.active_positions ?? 0) > 0 ? t("Active", "Активна") : t("Flat", "Ожид. фазы"))
                   : t("Pending", "Ждёт тик");
+              const isExpanded = expandedId === c.candidate_id;
+              const tierCode = c.tier === "T0_SUPER_CORE" ? "T0" : c.tier === "T1_HIGH_OCTANE" ? "T1★" : c.tier === "T2_UPGRADE" ? "T2★" : c.tier === "T1_CORE" ? "T1" : "T2";
+              const tierCls = c.tier === "T0_SUPER_CORE" ? "pipe-tier-t0" : c.tier === "T1_HIGH_OCTANE" ? "pipe-tier-t1s" : c.tier === "T1_CORE" ? "pipe-tier-t1" : "pipe-tier-t2";
+              const dotCls = c.gate_ready ? "pipe-dot-gate" : c.status === "tracking" ? ((c.active_positions ?? 0) > 0 ? "pipe-dot-active" : "pipe-dot-flat") : "pipe-dot-pend";
               return (
-                <tr key={c.candidate_id} style={{ borderBottom: "1px solid var(--border)" }}>
-                  <td className="mono muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
-                    {c.rank != null ? fmtInt(c.rank) : "—"}
-                  </td>
-                  <td style={{ padding: "6px 8px", whiteSpace: "normal", minWidth: 200 }}>
-                    <div style={{ fontWeight: 600 }}>{title}</div>
-                    <div className="muted" style={{ fontSize: 10 }}>
-                      <code>{c.candidate_id}</code> · {c.tier === "T0_SUPER_CORE" ? "T0" : c.tier === "T1_HIGH_OCTANE" ? "T1★" : c.tier === "T2_UPGRADE" ? "T2★" : c.tier === "T1_CORE" ? "T1" : "T2"}
-                      {c.group === "super_alpha_2" ? " · SA2" : ""}
-                    </div>
-                  </td>
-                  <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{divLbl}</td>
-                  <td className="mono" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{shortPhase(c.target_phase)}</td>
-                  <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
-                    {stLabel} · {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)} · {fx(c.live_hours, 0, t("h", "ч"))}
-                  </td>
-                  <td className={`mono ${signCls(c.net_return_pct)}`} style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap", fontWeight: 600 }}>
-                    {fmtPct(c.net_return_pct)}
-                  </td>
-                  <td className={`mono ${signCls(c.maker_return_pct)}`} style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                    {fmtPct(c.maker_return_pct)}
-                  </td>
-                  <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                    {fmtPct(c.max_dd_pct)}
-                  </td>
-                  <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                    {c.ann_sharpe == null ? "—" : fx(c.ann_sharpe, 2)}
-                    <span className="muted"> / {c.research_sharpe == null ? "—" : fx(c.research_sharpe, 2)}</span>
-                  </td>
-                  <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                    {c.corr_with_pap == null ? "—" : fx(c.corr_with_pap, 2)}
-                  </td>
-                  <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
-                    {fmtPct(c.gross_exposure_pct)} · {fmtInt(c.active_positions)}
-                  </td>
-                </tr>
+                <Fragment key={c.candidate_id}>
+                  <tr
+                    className={`pipe-oos-row ${isExpanded ? "pipe-oos-row-open" : ""}`}
+                    onClick={() => setExpandedId((prev) => prev === c.candidate_id ? null : c.candidate_id)}
+                    style={{ borderBottom: "1px solid var(--border)", cursor: "pointer" }}
+                  >
+                    <td className="mono muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
+                      {c.rank != null ? fmtInt(c.rank) : "—"} {isExpanded ? "▾" : "▸"}
+                    </td>
+                    <td style={{ padding: "6px 8px", whiteSpace: "normal", minWidth: 180 }}>
+                      <div style={{ fontWeight: 600 }}>{title}</div>
+                      <div className="muted" style={{ fontSize: 10, display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", marginTop: 2 }}>
+                        <code>{c.candidate_id}</code>
+                        <span className={`pipe-tier-pill ${tierCls}`}>{tierCode}</span>
+                        {c.group === "super_alpha_2" && <span className="pipe-tier-pill pipe-tier-sa2">SA2</span>}
+                      </div>
+                    </td>
+                    <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{divLbl}</td>
+                    <td className="mono" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{shortPhase(c.target_phase)}</td>
+                    <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
+                      <span className={`pipe-status-dot ${dotCls}`} aria-hidden="true" />
+                      {stLabel} · {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)} · {fx(c.live_hours, 0, t("h", "ч"))}
+                    </td>
+                    <td className={`mono ${signCls(c.net_return_pct)}`} style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap", fontWeight: 600 }}>
+                      {fmtPct(c.net_return_pct)}
+                    </td>
+                    <td className={`mono ${signCls(c.maker_return_pct)}`} style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
+                      {fmtPct(c.maker_return_pct)}
+                    </td>
+                    <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
+                      {fmtPct(c.max_dd_pct)}
+                    </td>
+                    <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
+                      {c.ann_sharpe == null ? "—" : fx(c.ann_sharpe, 2)}
+                      <span className="muted"> / {c.research_sharpe == null ? "—" : fx(c.research_sharpe, 2)}</span>
+                    </td>
+                    <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
+                      {c.corr_with_pap == null ? "—" : fx(c.corr_with_pap, 2)}
+                    </td>
+                    <td className="mono" style={{ padding: "6px 8px", textAlign: "right", whiteSpace: "nowrap" }}>
+                      {fmtPct(c.gross_exposure_pct)} · {fmtInt(c.active_positions)}
+                    </td>
+                  </tr>
+                  {isExpanded && <PipelineOosRowDetail candidate={c} colSpan={11} />}
+                </Fragment>
               );
             })}
             {visible.length === 0 && (

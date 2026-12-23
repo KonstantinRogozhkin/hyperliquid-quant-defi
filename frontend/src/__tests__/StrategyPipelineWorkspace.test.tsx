@@ -819,7 +819,7 @@ it("renders isolated forward-paper C3 OOS tracker with 0% capital badge", () => 
   expect(within(section).getAllByText(/Awaiting first worker tick|Ожидает первого тика/i)).toHaveLength(9);
 });
 
-it("displays live isolated forward-paper metrics without affecting PAP roster", () => {
+it("displays live isolated forward-paper metrics without affecting PAP roster", async () => {
   const ov = makeOverview();
   ov.uw_feed_summary = {
     schema: "hl_uw_feed_v1",
@@ -990,7 +990,22 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
   expect(within(g100).getByText(/SA2_L1_UNIFIED_CARRY/)).toBeInTheDocument();
   expect(within(g100).getByText(/Super-Alpha 2\.0 \(1\)/)).toBeInTheDocument();
   expect(within(g100).getByText(/W1_W1_A08__rates_bil_bkln_carry/)).toBeInTheDocument();
-  expect(within(g100).getByText(/1\.87/)).toBeInTheDocument();
+  // Quick nav focuses Super-Alpha 2.0 immediately and hides PAP roster / schematic
+  const user = userEvent.setup();
+  expect(screen.getByTestId("pipeline-quick-nav")).toBeInTheDocument();
+  await user.click(screen.getByTestId("forward-paper-venues-toggle"));
+  expect(screen.getByTestId("forward-paper-venues-drawer")).toBeInTheDocument();
+  await user.click(screen.getByTestId("pipeline-nav-super_alpha_2"));
+  expect(screen.queryByTestId("pipeline-schematic")).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("pipeline-goal100-table")).getByText(/SA2_L1_UNIFIED_CARRY/)).toBeInTheDocument();
+  expect(within(screen.getByTestId("pipeline-goal100-table")).queryByText(/W1_W1_A08__rates_bil_bkln_carry/)).not.toBeInTheDocument();
+  // Click row to expand inline OOS passport detail
+  await user.click(within(screen.getByTestId("pipeline-goal100-table")).getByText(/SA2_L1_UNIFIED_CARRY/));
+  expect(screen.getByTestId("oos-row-passport")).toHaveTextContent(/L1_CARRY_BASE/);
+  // Return to Overview (All)
+  await user.click(screen.getByTestId("pipeline-nav-all"));
+  expect(screen.getByTestId("pipeline-schematic")).toBeInTheDocument();
+  expect(within(screen.getByTestId("pipeline-goal100-table")).getByText(/1\.87/)).toBeInTheDocument();
   expect(within(gexCard).getByText(/UW \+ HL/)).toBeInTheDocument();
   expect(within(gexCard).getByText(/Next 24h|След\. 24ч/)).toBeInTheDocument();
   const uwStrip = screen.getByTestId("uw-feed-guards-strip");
