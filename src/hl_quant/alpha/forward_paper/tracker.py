@@ -12,11 +12,18 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from hl_quant.alpha.forward_paper.c3_signal import CANDIDATE_SPECS, CandidateSpec, compute_c3_target_weights
+from hl_quant.alpha.forward_paper.c3_signal import (
+    C3_4V_VENUES,
+    CANDIDATE_SPECS,
+    CandidateSpec,
+    compute_c3_target_weights,
+)
 from hl_quant.alpha.forward_paper.champion_signals import (
     compute_carry_rmom_48h_weights,
     compute_cascade_absorb_24h_weights,
     compute_hip3_pead_opt_10d_weights,
+    compute_mv_carry_48h_weights,
+    compute_uw_borrow_tilt_48h_weights,
     compute_xfund_spread_24h_weights,
 )
 from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
@@ -229,6 +236,28 @@ def _step_candidate(
                 snapshot.hl_perp_4h,
                 snapshot.hl_funding_hourly,
                 as_of_utc=pd.Timestamp(now),
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
+        elif spec.signal_kind == "uw_borrow_tilt_48h":
+            allow_flat = True
+            target_weights = compute_uw_borrow_tilt_48h_weights(
+                snapshot.perp_daily,
+                (uw_tables or {}).get("borrow"),
+                as_of_utc=pd.Timestamp(now),
+                min_coins=spec.min_coins,
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
+        elif spec.signal_kind == "mv_carry_48h":
+            allow_flat = True
+            target_weights = compute_mv_carry_48h_weights(
+                snapshot.venue_daily,
+                snapshot.perp_daily,
+                snapshot.hl_funding_hourly,
+                as_of_utc=pd.Timestamp(now),
+                venues=C3_4V_VENUES,
+                min_coins=spec.min_coins,
                 gross_target=spec.gross_target,
                 max_weight=spec.max_weight,
             )

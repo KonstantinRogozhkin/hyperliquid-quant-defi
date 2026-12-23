@@ -52,8 +52,8 @@ export function PipelineForwardPaperCard({
           </h2>
           <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
             {t(
-              "Isolated multi-class tracking (C3 spot surge, UW GEX, Carry×Trend + DVOL, HIP-3 PEAD, HL−CEX funding spread, liquidation cascade) outside PAP. Gate: OOS Sharpe > 1.0, |r| with PAP < 0.20.",
-              "Изолированный трекинг ортогональных классов (спот C3, UW GEX, Кэрри×Тренд + DVOL, HIP-3 PEAD, спред фандинга HL−CEX, каскады ликвидаций) вне PAP. Ворота: OOS Sharpe > 1.0, |r| с PAP < 0.20.",
+              "Isolated multi-class tracking (C3 spot surge, 4-venue spot+carry, UW GEX/borrow tilt, Carry×Trend + DVOL, HIP-3 PEAD, HL−CEX funding spread, liquidation cascade) outside PAP. Gate: OOS Sharpe > 1.0, |r| with PAP < 0.20.",
+              "Изолированный трекинг ортогональных классов (спот C3, спот+кэрри 4 бирж, UW GEX/borrow тилт, Кэрри×Тренд + DVOL, HIP-3 PEAD, спред фандинга HL−CEX, каскады ликвидаций) вне PAP. Ворота: OOS Sharpe > 1.0, |r| с PAP < 0.20.",
             )}
           </p>
         </div>

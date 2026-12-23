@@ -1,10 +1,12 @@
-"""Strictly causal signal generators for the 4 Google Colab orthogonal champion alphas.
+"""Strictly causal signal generators for the 6 Google Colab orthogonal champion alphas.
 
-All four run inside the isolated 0%-capital forward-paper OOS tracker (outside PAP):
+All six run inside the isolated 0%-capital forward-paper OOS tracker (outside PAP):
 1. ``Carry_rmom_48h`` (S4 ``4B_bn_carry_rmom_48h`` + ``DVOL-VRP`` overlay)
 2. ``HIP3_pead_opt_10d`` (S8 ``8C_hip3_pead_dp_opt_10d`` on real ``xyz:*`` US-equity perps)
 3. ``Xfund_spread_24h`` (S7 ``7A_2_xfund_spread_24h``, HL 1h x 8 minus CEX 8h funding)
 4. ``Cascade_absorb_24h`` (S6 ``S6B_cascade_absorb_24h``, 4h liquidation cascade snapback)
+5. ``UW_borrow_tilt_48h`` (S2 ``s2_2c_borrow_fee_tilt_48h``, UW crypto-proxy borrow-fee tilt)
+6. ``MV_carry_48h`` (cleaned S1 ``s1_1d_comp_eq_r48h`` without ``TBR_div24h``)
 
 Return contract for all functions:
 - ``None``: insufficient data / missing feed -> skip rebalance (keep prior positions).
@@ -14,11 +16,13 @@ Return contract for all functions:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import math
 
 import numpy as np
 import pandas as pd
+
+from hl_quant.data.uw_feed import CRYPTO_PROXY_TICKERS
 
 
 def _to_utc_ts(ts: pd.Timestamp) -> pd.Timestamp:
@@ -516,3 +520,265 @@ def compute_hip3_pead_opt_10d_weights(
         for tk, val in zip(ordered, w_vec, strict=True)
         if abs(val) > 1e-5
     }
+
+
+def compute_uw_borrow_tilt_48h_weights(
+    perp_daily: pd.DataFrame,
+    borrow_df: pd.DataFrame | None,
+    *,
+    as_of_utc: pd.Timestamp,
+    min_coins: int = 6,
+    min_proxy_tickers: int = 3,
+    gross_target: float = 0.80,
+    max_weight: float = 0.10,
+    deadband: float = 0.20,
+    beta_window: int = 60,
+    beta_min_periods: int = 25,
+    borrow_window: int = 60,
+    borrow_min_periods: int = 20,
+    lag_days: int = 1,
+    ffill_limit: int = 5,
+    min_perp_quote_vol: float = 2_000_000.0,
+) -> dict[str, float] | None:
+    """Champion #5 (S2): UW crypto-proxy short-borrow fee z-score -> crypto beta tilt."""
+    if perp_daily.empty or borrow_df is None or borrow_df.empty or "ticker" not in borrow_df.columns:
+        return None
+    if not {"day", "coin", "close"}.issubset(perp_daily.columns):
+        return None
+
+    as_of = _to_utc_ts(as_of_utc)
+    as_of_day = as_of.floor("D")
+    target_day = as_of_day - pd.Timedelta(days=max(0, int(lag_days)))
+
+    sub = borrow_df.copy()
+    sub["ticker"] = sub["ticker"].astype(str).str.upper()
+    sub = sub[sub["ticker"].isin(CRYPTO_PROXY_TICKERS)]
+    fee_col = "fee_rate_mean" if "fee_rate_mean" in sub.columns else ("fee_rate_last" if "fee_rate_last" in sub.columns else "")
+    if sub.empty or not fee_col:
+        return None
+
+    if "available_at" in sub.columns:
+        ts = pd.to_datetime(sub["available_at"], utc=True, errors="coerce")
+        keep = ts.notna() & (ts <= as_of)
+        sub = sub.loc[keep].copy()
+        sub["avail_day"] = ts.loc[keep].dt.floor("D")
+        sub = sub[sub["avail_day"] <= target_day]
+    elif "date" in sub.columns:
+        avail_day = pd.to_datetime(sub["date"], utc=True, errors="coerce").dt.floor("D")
+        keep = avail_day.notna() & (avail_day <= target_day)
+        sub = sub.loc[keep].copy()
+        sub["avail_day"] = avail_day.loc[keep]
+    else:
+        return None
+    if sub.empty:
+        return None
+
+    sub["log_fee"] = np.log1p(pd.to_numeric(sub[fee_col], errors="coerce").clip(lower=0.0))
+    piv = (
+        sub.groupby(["avail_day", "ticker"], as_index=False)["log_fee"]
+        .mean()
+        .pivot(index="avail_day", columns="ticker", values="log_fee")
+        .sort_index()
+    )
+    if piv.empty:
+        return None
+
+    full_idx = pd.date_range(piv.index.min(), target_day, freq="D", tz="UTC")
+    piv = piv.reindex(full_idx).ffill(limit=ffill_limit)
+    mu = piv.rolling(window=borrow_window, min_periods=borrow_min_periods).mean()
+    sd = piv.rolling(window=borrow_window, min_periods=borrow_min_periods).std(ddof=1).replace(0.0, np.nan)
+    z = ((piv - mu) / sd).clip(-4.0, 4.0)
+
+    if target_day not in z.index:
+        return None
+    last_z = z.loc[target_day]
+    if int(last_z.notna().sum()) < int(min_proxy_tickers):
+        return None
+    macro_sig = float(last_z.median(skipna=True))
+    if not math.isfinite(macro_sig):
+        return None
+    if abs(macro_sig) < float(deadband):
+        return {}
+    direction = 1.0 if macro_sig >= float(deadband) else -1.0
+
+    pdf = perp_daily.copy()
+    pdf["day"] = pd.to_datetime(pdf["day"], utc=True, errors="coerce").dt.floor("D")
+    pdf = pdf.dropna(subset=["day"])
+    pdf = pdf[pdf["day"] < as_of_day]
+    if pdf.empty:
+        return None
+    close = pdf.pivot_table(index="day", columns="coin", values="close", aggfunc="last").sort_index().astype(float)
+    qvol = (
+        pdf.pivot_table(index="day", columns="coin", values="quote_vol", aggfunc="last").reindex_like(close).astype(float)
+        if "quote_vol" in pdf.columns
+        else None
+    )
+    if "BTC" not in close.columns or len(close) < int(beta_min_periods) + 1:
+        return None
+
+    ret = close.pct_change(fill_method=None)
+    btc_r = ret["BTC"]
+    btc_var = btc_r.rolling(window=beta_window, min_periods=beta_min_periods).var(ddof=1).replace(0.0, np.nan)
+    bv_last = btc_var.iloc[-1]
+    if not np.isfinite(bv_last):
+        return None
+
+    coins: list[str] = []
+    sigs: list[float] = []
+    for coin in sorted(str(c) for c in close.columns):
+        px = float(close[coin].iloc[-1]) if pd.notna(close[coin].iloc[-1]) else 0.0
+        if px <= 0.0:
+            continue
+        if qvol is not None:
+            qv = float(qvol[coin].iloc[-1]) if pd.notna(qvol[coin].iloc[-1]) else 0.0
+            if qv < float(min_perp_quote_vol):
+                continue
+        cov_last = ret[coin].rolling(window=beta_window, min_periods=beta_min_periods).cov(btc_r).iloc[-1]
+        if not np.isfinite(cov_last):
+            continue
+        beta = float(np.clip(cov_last / bv_last, -1.0, 4.0))
+        coins.append(coin)
+        sigs.append(direction * beta)
+
+    if len(coins) < int(min_coins):
+        return None
+
+    arr = np.asarray(sigs, dtype=float)
+    w_vec = _clip_neutral_weights(
+        arr - float(np.mean(arr)),
+        gross_target=float(gross_target),
+        max_weight=float(max_weight),
+    )
+    return {c: round(float(val), 6) for c, val in zip(coins, w_vec, strict=True) if abs(val) > 1e-5}
+
+
+def compute_mv_carry_48h_weights(
+    venue_daily: pd.DataFrame,
+    perp_daily: pd.DataFrame,
+    hl_funding_hourly: pd.DataFrame,
+    *,
+    as_of_utc: pd.Timestamp,
+    venues: Sequence[str] = ("coinbase", "kraken", "upbit", "bitfinex"),
+    min_coins: int = 6,
+    gross_target: float = 1.0,
+    max_weight: float = 0.15,
+    mv_window: int = 30,
+    mv_min_periods: int = 10,
+    min_perp_quote_vol: float = 2_000_000.0,
+) -> dict[str, float] | None:
+    """Champion #6 (cleaned S1): Multi-venue spot volume surge + negative 24h HL funding carry.
+
+    Drops the unprofitable ``TBR_div24h`` leg from ``s1_1d_comp_eq_r48h`` and renormalizes
+    the remaining ``0.40 : 0.20`` weights to ``2/3 : 1/3``.
+    """
+    if venue_daily.empty or perp_daily.empty or hl_funding_hourly.empty:
+        return None
+    if not {"day", "coin", "close", "quote_vol"}.issubset(perp_daily.columns):
+        return None
+    if not {"day", "venue", "coin", "quote_vol"}.issubset(venue_daily.columns):
+        return None
+    if not {"hour_utc", "coin", "funding_rate"}.issubset(hl_funding_hourly.columns):
+        return None
+
+    as_of = _to_utc_ts(as_of_utc)
+    cutoff_day = as_of.floor("D")
+    cutoff_hour = as_of.floor("h")
+
+    pdf = perp_daily.copy()
+    pdf["day"] = pd.to_datetime(pdf["day"], utc=True, errors="coerce").dt.floor("D")
+    pdf = pdf.dropna(subset=["day"])
+    pdf = pdf[pdf["day"] < cutoff_day]
+    if pdf.empty:
+        return None
+
+    close = pdf.pivot_table(index="day", columns="coin", values="close", aggfunc="last").sort_index().astype(float)
+    qvol = pdf.pivot_table(index="day", columns="coin", values="quote_vol", aggfunc="last").reindex_like(close).astype(float)
+    all_days = close.index
+    all_coins = sorted(str(c) for c in close.columns)
+    close = close.reindex(index=all_days, columns=all_coins)
+    qvol = qvol.reindex(index=all_days, columns=all_coins)
+    if len(all_days) < max(int(mv_min_periods) + 1, 16) or "BTC" not in close.columns:
+        return None
+
+    sv = venue_daily.copy()
+    sv["day"] = pd.to_datetime(sv["day"], utc=True, errors="coerce").dt.floor("D")
+    sv = sv.dropna(subset=["day"])
+    sv = sv[sv["day"] < cutoff_day]
+    if sv.empty:
+        return None
+
+    venue_rows: list[np.ndarray] = []
+    for v in venues:
+        sub = sv[sv["venue"] == v]
+        if sub.empty:
+            continue
+        qv = (
+            sub.pivot_table(index="day", columns="coin", values="quote_vol", aggfunc="last")
+            .reindex(index=all_days, columns=all_coins)
+            .astype(float)
+        )
+        min_q = 1e7 if v == "upbit" else 1e4
+        qv = qv.where(qv >= min_q)
+        log_qv = np.log1p(qv.clip(lower=0.0))
+        mu = log_qv.rolling(window=mv_window, min_periods=mv_min_periods).mean()
+        sd = log_qv.rolling(window=mv_window, min_periods=mv_min_periods).std(ddof=1).replace(0.0, np.nan)
+        z_v = ((log_qv - mu) / sd).clip(-4.0, 4.0)
+        venue_rows.append(z_v.iloc[-1].to_numpy(dtype=float))
+    if not venue_rows:
+        return None
+
+    with np.errstate(invalid="ignore"):
+        mv_last = np.nanmean(np.stack(venue_rows, axis=0), axis=0)
+    mv_by_coin = {c: float(val) for c, val in zip(all_coins, mv_last, strict=True)}
+
+    hf = hl_funding_hourly.copy()
+    hf["hour_utc"] = pd.to_datetime(hf["hour_utc"], utc=True, errors="coerce").dt.floor("h")
+    hf = hf.dropna(subset=["hour_utc"])
+    hf = hf[(hf["hour_utc"] < cutoff_hour) & (hf["hour_utc"] >= cutoff_hour - pd.Timedelta(hours=24))]
+    if hf.empty:
+        return None
+    f_stats = hf.groupby("coin")["funding_rate"].agg(count="count", mean="mean")
+    f_stats = f_stats[f_stats["count"] >= 6]
+    if len(f_stats) < int(min_coins):
+        return None
+
+    r1d = close.pct_change(fill_method=None)
+    btc_r = r1d["BTC"]
+    btc_var = btc_r.rolling(28, min_periods=14).var().replace(0.0, np.nan)
+    bv_last = btc_var.iloc[-1]
+    if not np.isfinite(bv_last):
+        return None
+
+    coins: list[str] = []
+    mv_vals: list[float] = []
+    nfund_vals: list[float] = []
+    betas: list[float] = []
+    for coin in sorted(str(c) for c in f_stats.index):
+        if coin not in close.columns:
+            continue
+        px = float(close[coin].iloc[-1]) if pd.notna(close[coin].iloc[-1]) else 0.0
+        qv_p = float(qvol[coin].iloc[-1]) if pd.notna(qvol[coin].iloc[-1]) else 0.0
+        mv_val = mv_by_coin.get(coin, float("nan"))
+        if px <= 0.0 or qv_p < float(min_perp_quote_vol) or not math.isfinite(mv_val):
+            continue
+        cov_last = r1d[coin].rolling(28, min_periods=14).cov(btc_r).iloc[-1]
+        if not np.isfinite(cov_last):
+            continue
+        coins.append(coin)
+        mv_vals.append(mv_val)
+        nfund_vals.append(-float(f_stats.loc[coin, "mean"]))
+        betas.append(float(cov_last / bv_last))
+
+    if len(coins) < int(min_coins):
+        return None
+
+    z_mv = _cs_z_array(np.asarray(mv_vals, dtype=float))
+    z_nfund = _cs_z_array(np.asarray(nfund_vals, dtype=float))
+    raw = (2.0 / 3.0) * z_mv + (1.0 / 3.0) * z_nfund
+    return _ols_beta_neutral_weights(
+        coins,
+        raw,
+        np.asarray(betas, dtype=float),
+        gross_target=float(gross_target),
+        max_weight=float(max_weight),
+    )

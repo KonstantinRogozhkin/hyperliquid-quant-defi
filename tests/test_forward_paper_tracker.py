@@ -150,7 +150,7 @@ def test_forward_paper_tick_48h_cycle_mtm_and_isolation(tmp_path: Path) -> None:
     body = resp.json()
     assert body["forward_paper_summary"]["isolated_from_capital"] is True
     assert body["forward_paper_summary"]["capital_weight_pct"] == 0.0
-    assert len(body["forward_paper_summary"]["candidates"]) == 7
+    assert len(body["forward_paper_summary"]["candidates"]) == 9
     gex_pub = next(c for c in body["forward_paper_summary"]["candidates"] if c["candidate_id"] == "UW_gex_beta_tilt_24h")
     assert gex_pub["status"] == "pending"
     assert gex_pub["capital_weight_pct"] == 0.0
@@ -453,3 +453,118 @@ def test_hip3_pead_opt_10d_causality_and_fallbacks(tmp_path: Path) -> None:
     )
     assert w_full is not None and w_full == w_future
     assert w_full["xyz:AMD"] > w_full["xyz:NVDA"]
+
+
+def test_uw_borrow_tilt_48h_causality_deadband_and_fallback() -> None:
+    from hl_quant.alpha.forward_paper import compute_uw_borrow_tilt_48h_weights
+
+    rng = np.random.default_rng(42)
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    days = pd.date_range(end=pd.Timestamp("2026-12-21", tz="UTC"), periods=70, freq="D")
+    btc_ret = rng.normal(0.0, 0.02, size=len(days))
+    beta_map = {
+        "BTC": 1.0,
+        "ALT_LOW1": 0.2,
+        "ALT_LOW2": 0.35,
+        "ALT_MID1": 0.8,
+        "ALT_MID2": 1.0,
+        "ALT_MID3": 1.2,
+        "ALT_MID4": 1.5,
+        "ALT_HI1": 2.0,
+        "ALT_HI2": 2.25,
+        "ALT_HI3": 2.5,
+    }
+    perp_rows = []
+    for coin, beta in beta_map.items():
+        px = 100.0
+        for i, d in enumerate(days):
+            r = btc_ret[i] if coin == "BTC" else beta * btc_ret[i] + float(rng.normal(0.0, 0.002))
+            px *= float(np.exp(r))
+            perp_rows.append({"day": d, "coin": coin, "close": px, "volume": 1e5, "quote_vol": 1e7})
+    perp_df = pd.DataFrame(perp_rows)
+
+    proxy_tickers = ["COIN", "MSTR", "MARA", "RIOT", "CLSK"]
+    target_day = pd.Timestamp("2026-12-20", tz="UTC")
+    borrow_rows = []
+    for tk in proxy_tickers:
+        for d in days:
+            fee = 0.02 + float(rng.normal(0.0, 0.001))
+            if d == target_day:
+                fee = 0.12  # Clear positive borrow-fee shock on lagged completed day.
+            borrow_rows.append({"ticker": tk, "date": d.strftime("%Y-%m-%d"), "fee_rate_mean": fee})
+    borrow_df = pd.DataFrame(borrow_rows)
+
+    w = compute_uw_borrow_tilt_48h_weights(perp_df, borrow_df, as_of_utc=as_of)
+    assert w is not None and len(w) >= 6
+    assert abs(sum(w.values())) < 1e-4
+    assert sum(abs(v) for v in w.values()) <= 0.80 + 1e-4
+    assert max(abs(v) for v in w.values()) <= 0.10 + 1e-4
+    assert w["ALT_HI3"] > 0.0
+    assert w["ALT_LOW1"] < 0.0
+
+    # Strict causality: mutating unlagged as_of_day or adding future rows does not change weights.
+    borrow_mut = borrow_df.copy()
+    borrow_mut.loc[borrow_mut["date"] == "2026-12-21", "fee_rate_mean"] = 5.0
+    borrow_mut = pd.concat(
+        [borrow_mut, pd.DataFrame([{"ticker": "COIN", "date": "2026-12-22", "fee_rate_mean": 9.0}])],
+        ignore_index=True,
+    )
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, borrow_mut, as_of_utc=as_of) == w
+
+    # Deadband: flat borrow fees (|z| < 0.20) return explicit flat {}.
+    flat_rows = [
+        {"ticker": tk, "date": d.strftime("%Y-%m-%d"), "fee_rate_mean": 0.02 + (0.001 if i % 2 == 0 else -0.001)}
+        for tk in proxy_tickers
+        for i, d in enumerate(days)
+    ]
+    flat_rows_df = pd.DataFrame(flat_rows)
+    flat_rows_df.loc[flat_rows_df["date"] == "2026-12-20", "fee_rate_mean"] = 0.02
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, flat_rows_df, as_of_utc=as_of) == {}
+
+    # Missing/empty borrow_df returns None.
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, None, as_of_utc=as_of) is None
+    assert compute_uw_borrow_tilt_48h_weights(perp_df, pd.DataFrame(), as_of_utc=as_of) is None
+
+
+def test_mv_carry_48h_causality_direction_and_fallback() -> None:
+    from hl_quant.alpha.forward_paper import compute_mv_carry_48h_weights
+
+    venue_df, perp_df = _make_synthetic_panel(days=45, end_day="2026-12-21")
+    coins = sorted(perp_df["coin"].unique())
+    as_of = pd.Timestamp("2026-12-21T12:00:00Z")
+    hours = pd.date_range(end=as_of, periods=48, freq="h")
+    hf_rows = [
+        {"hour_utc": h, "coin": c, "funding_rate": (i - len(coins) / 2) * 0.00005, "premium": 0.0}
+        for i, c in enumerate(coins)
+        for h in hours
+    ]
+    hf = pd.DataFrame(hf_rows)
+
+    w_base = compute_mv_carry_48h_weights(venue_df, perp_df, hf, as_of_utc=as_of, min_coins=6)
+    assert w_base is not None and len(w_base) >= 6
+    assert abs(sum(w_base.values())) < 1e-4
+    gross = sum(abs(v) for v in w_base.values())
+    assert 0.50 <= gross <= 1.00 + 1e-4
+    assert max(abs(v) for v in w_base.values()) <= 0.15 + 1e-4
+
+    # Strict causality: mutating incomplete current day/hour must NOT alter weights.
+    venue_mut = venue_df.copy()
+    venue_mut.loc[(venue_mut["day"] == pd.Timestamp("2026-12-21", tz="UTC")) & (venue_mut["coin"] == "SOL"), "quote_vol"] *= 100.0
+    perp_mut = perp_df.copy()
+    perp_mut.loc[perp_mut["day"] == pd.Timestamp("2026-12-21", tz="UTC"), "close"] *= 5.0
+    hf_mut = hf.copy()
+    hf_mut.loc[hf_mut["hour_utc"] == as_of, "funding_rate"] = 0.5
+    assert compute_mv_carry_48h_weights(venue_mut, perp_mut, hf_mut, as_of_utc=as_of, min_coins=6) == w_base
+
+    # Directional check: huge spot volume surge on completed prior day + negative HL funding -> SOL rises & > 0.
+    venue_sol = venue_df.copy()
+    venue_sol.loc[(venue_sol["day"] == pd.Timestamp("2026-12-20", tz="UTC")) & (venue_sol["coin"] == "SOL"), "quote_vol"] *= 100.0
+    hf_sol = hf.copy()
+    hf_sol.loc[hf_sol["coin"] == "SOL", "funding_rate"] = -0.001
+    w_sol = compute_mv_carry_48h_weights(venue_sol, perp_df, hf_sol, as_of_utc=as_of, min_coins=6)
+    assert w_sol is not None
+    assert w_sol.get("SOL", 0.0) > 0.0
+    assert w_sol.get("SOL", 0.0) > w_base.get("SOL", 0.0)
+
+    # Graceful None on empty hl_funding_hourly.
+    assert compute_mv_carry_48h_weights(venue_df, perp_df, pd.DataFrame(), as_of_utc=as_of, min_coins=6) is None

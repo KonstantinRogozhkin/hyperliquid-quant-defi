@@ -95,4 +95,20 @@ export const DEFAULT_FORWARD_PAPER_CANDIDATES: ForwardPaperCandidate[] = [
     4,
     90,
   ),
+  pendingCandidate(
+    "UW_borrow_tilt_48h",
+    "UW Crypto-Proxy Borrow Fee Tilt (48h · 80% Gross)",
+    "UW Borrow-Fee Beta-Тилт крипто-прокси (48ч · 80% gross)",
+    ["unusual_whales", "hyperliquid"],
+    48,
+    15,
+  ),
+  pendingCandidate(
+    "MV_carry_48h",
+    "4-Venue Spot Surge + Neg Funding Carry (48h)",
+    "Спот-всплеск 4 бирж + Кэрри фандинга (48ч)",
+    ["coinbase", "kraken", "upbit", "bitfinex", "hyperliquid"],
+    48,
+    15,
+  ),
 ];
