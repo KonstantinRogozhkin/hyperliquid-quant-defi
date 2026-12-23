@@ -258,11 +258,15 @@ it("ranks running portfolios by live return and leaves out sandbox, Testnet and 
     portfolio("empty", null),
   ];
   const live = { portfolios: { b3: { return_pct: 12.5 } } } as unknown as PortfolioLivePayload;
-  const top = topPortfolios(rows, live);
+  const top = topPortfolios(rows, live, "strategies");
   expect(top).toHaveLength(20);
   expect(top.slice(0, 3).map((r) => r.id)).toEqual(["b3", "b0", "b1"]);
   expect(top[0].return_pct).toBe(12.5);
-  expect(topPortfolios(rows, null)[0].id).toBe("b0");
+  expect(topPortfolios(rows, null, "strategies")[0].id).toBe("b0");
+  // Portfolios and single-strategy books never share a ranking.
+  const mixed = [portfolio("cta", 9, { group: "fund_sleeve" }), portfolio("pf_a", 1, { group: "fund" }), portfolio("b", 5)];
+  expect(topPortfolios(mixed, null, "portfolios").map((r) => r.id)).toEqual(["pf_a"]);
+  expect(topPortfolios(mixed, null, "strategies").map((r) => r.id)).toEqual(["cta", "b"]);
 });
 
 it("draws the trend from 0% at launch to the return shown in the row", () => {
@@ -273,7 +277,7 @@ it("draws the trend from 0% at launch to the return shown in the row", () => {
   expect(launchTrend({ curve: null, return_pct: 1 })).toEqual([]);
 });
 
-it("lists the top portfolios on Home and opens the details of any row", async () => {
+it("splits the top list into portfolios and strategies and opens the details of any row", async () => {
   stubPortfolios([
     portfolio("autopilot", -0.37, { group: "fund", days_tracked: 26 }),
     portfolio("xs_funding_shock_paper", 8.55, { return_7d_pct: -2.64, days_tracked: 18, curve: { dates: ["2026-12-04", "2026-12-05", "2026-12-22"], return_pct: [0, 2.88, 8.55] } }),
@@ -282,33 +286,44 @@ it("lists the top portfolios on Home and opens the details of any row", async ()
   const onOpenPortfolio = vi.fn();
   render(<LangProvider><HomeTopPortfolios onNavigate={onNavigate} onOpenPortfolio={onOpenPortfolio} /></LangProvider>);
   const card = screen.getByTestId("home-top-portfolios");
-  const [, first, second] = await within(card).findAllByRole("row");
-  expect(first).toHaveTextContent("1Name xs_funding_shock_paper18-2.6%+8.6%");
-  expect(second).toHaveTextContent("2Name autopilot26");
-  expect(within(first).getByRole("img", { name: "Name xs_funding_shock_paper: return since launch" })).toBeInTheDocument();
-  // No history, no invented line.
-  expect(within(second).queryByRole("img")).toBeNull();
-  await userEvent.click(within(first).getByRole("button"));
-  expect(onOpenPortfolio.mock.calls).toEqual([["xs_funding_shock_paper"]]);
-  await userEvent.click(within(first).getByText("+8.6%"));
-  expect(onOpenPortfolio).toHaveBeenCalledTimes(2);
-  const link = within(second).getByRole("link");
+  const [head, fund, ...rest] = await within(card).findAllByRole("row");
+  expect(rest).toHaveLength(0);
+  expect(fund).toHaveTextContent("1Name autopilot26");
+  // No history, no invented line; no 7-day figures, no 7-day column.
+  expect(within(fund).queryByRole("img")).toBeNull();
+  expect(head).not.toHaveTextContent("7 days");
+  const link = within(fund).getByRole("link");
   expect(link).toHaveAttribute("href", "/portfolio/autopilot");
   await userEvent.click(link);
-  expect(onOpenPortfolio.mock.calls[2]).toEqual(["autopilot"]);
-  expect(onNavigate).not.toHaveBeenCalled();
+  expect(onOpenPortfolio.mock.calls).toEqual([["autopilot"]]);
+  await userEvent.click(within(card).getByRole("button", { name: /All portfolios/ }));
+  expect(onNavigate).toHaveBeenLastCalledWith("portfolios");
+
+  await userEvent.click(within(card).getByRole("button", { name: "Strategies" }));
+  expect(within(card).getByRole("heading", { name: "Strategies by return" })).toBeInTheDocument();
+  const [bookHead, book, ...others] = within(card).getAllByRole("row");
+  expect(others).toHaveLength(0);
+  expect(bookHead).toHaveTextContent("7 days");
+  expect(book).toHaveTextContent("1Name xs_funding_shock_paper18-2.6%+8.6%");
+  expect(within(book).getByRole("img", { name: "Name xs_funding_shock_paper: return since launch" })).toBeInTheDocument();
+  await userEvent.click(within(book).getByRole("button"));
+  expect(onOpenPortfolio.mock.calls[1]).toEqual(["xs_funding_shock_paper"]);
+  await userEvent.click(within(book).getByText("+8.6%"));
+  expect(onOpenPortfolio).toHaveBeenCalledTimes(3);
+  await userEvent.click(within(card).getByRole("button", { name: /All strategies/ }));
+  expect(onNavigate).toHaveBeenLastCalledWith("strategies", "showcase");
 });
 
 it("keeps the last ranking but flags it when a refresh fails, and shows no rows without data", async () => {
   vi.useFakeTimers();
-  stubPortfolios([portfolio("a", 1)]);
+  stubPortfolios([portfolio("pf_a", 1, { group: "fund" })]);
   const { unmount } = render(<LangProvider><HomeTopPortfolios onNavigate={() => undefined} /></LangProvider>);
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const card = screen.getByTestId("home-top-portfolios");
-  expect(card).toHaveTextContent("Name a");
+  expect(card).toHaveTextContent("Name pf_a");
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
   await act(async () => { await vi.advanceTimersByTimeAsync(HOME_TOP_REFRESH_MS); });
-  expect(card).toHaveTextContent("Name a");
+  expect(card).toHaveTextContent("Name pf_a");
   expect(card).toHaveTextContent("Refresh failed, data as of 2026-12-22 22:47 UTC");
   unmount();
 
