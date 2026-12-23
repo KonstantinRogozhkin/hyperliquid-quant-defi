@@ -21,7 +21,7 @@ from hl_quant import hl_testnet_executor as ex
 from hl_quant import hl_testnet_risk as risk
 from hl_quant import paper_tracker as pt
 from hl_quant.apps.testnet_executor.config import _redact_transfer_error
-from hl_quant.apps.testnet_executor.core import run_executor_with_v2_core
+from hl_quant.apps.testnet_executor.core import ledger_tracked_adapter, run_executor_with_v2_core
 from hl_quant.apps.testnet_executor.plan import ExecutorPlan
 from hl_quant.common.jsonl_log import append_jsonl
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
@@ -475,9 +475,14 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                 )
             )
         if should_reconcile_legs:
-            with httpx.Client(timeout=15.0) as leg_client:
+            leg_orders = (
+                ledger_tracked_adapter(adapter, data_root=ledger_data_root, strategy_id=eff_src)
+                if eff_use_execution_core
+                else contextlib.nullcontext((adapter, True))
+            )
+            with leg_orders as (leg_adapter, leg_entries_ok), httpx.Client(timeout=15.0) as leg_client:
                 leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
-                    adapter,
+                    leg_adapter,
                     meta,
                     post_sl_targets,
                     fetch_account_fn=lambda: ex.fetch_testnet_account(leg_client, account_addr),
@@ -490,8 +495,8 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     leg_chase_timeout_s=0.0 if watchdog_only else leg_chase_timeout_s,
                     max_unhedged_leg_usd=max_unhedged_leg_usd,
                     max_residual_delta_pct_nav=eff_max_residual_delta_pct_nav,
-                    enable_beta_hedge_fallback=not watchdog_only,
-                    allow_entry_orders=not watchdog_only,
+                    enable_beta_hedge_fallback=not watchdog_only and leg_entries_ok,
+                    allow_entry_orders=not watchdog_only and leg_entries_ok,
                     force_residual_unwind=watchdog_only,
                     foreign_coins=foreign_coin_set,
                     initial_bbo=bbo,

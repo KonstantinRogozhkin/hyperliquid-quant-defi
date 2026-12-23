@@ -428,7 +428,14 @@ def run_hip3_equity_rv_paper_tick(
         blackout_symbols=blackout_syms,
     )
     open_blackout_coins = sorted(c for c in pos_by_coin if c in blackout_syms)
-    rebal_due = (not halted) and (
+    # A feed outage returns empty data, which must not read as "no targets, sell everything".
+    # The rebalance waits for the next tick with data; its clock does not move.
+    liquid = {s for s in all_syms if s in eff_ctx and as_float(eff_ctx[s].get("day_vol_usd")) >= eff_cfg.min_day_vol_usd}
+    no_closes = {s for s in liquid if not eff_closes.get(s)}
+    feed_gap = not eff_ctx or (bool(liquid) and no_closes == liquid) or bool(no_closes & (set(pos_by_coin) - blackout_syms))
+    if feed_gap:
+        sig_meta = {**sig_meta, "feed_gap": True}
+    rebal_due = (not halted) and (not feed_gap) and (
         is_cold_start
         or bool(open_blackout_coins)
         or (ts_ms - last_rebal_ms) >= eff_cfg.rebalance_interval_hours * 3_600_000.0

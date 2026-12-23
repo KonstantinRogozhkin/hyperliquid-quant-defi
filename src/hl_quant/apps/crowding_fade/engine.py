@@ -376,7 +376,12 @@ def run_crowding_fade_paper_tick(
         pos_by_coin = {}
 
     targets, scores, snap_meta = compute_crowding_fade_targets(eff_univ, oi_hist, eff_cfg)
-    rebal_due = (not halted) and (
+    # A feed outage returns empty data, which must not read as "no targets, sell everything".
+    # The rebalance waits for the next tick with data; its clock does not move.
+    feed_gap = not eff_univ
+    if feed_gap:
+        snap_meta = {**snap_meta, "feed_gap": True}
+    rebal_due = (not halted) and (not feed_gap) and (
         is_cold_start or (ts_ms - last_rebal_ms) >= eff_cfg.rebalance_interval_hours * 3_600_000.0
     )
     if rebal_due and (targets or pos_by_coin):

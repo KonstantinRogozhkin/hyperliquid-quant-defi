@@ -287,8 +287,10 @@ def test_hip3_equity_rv_flattens_on_empty_targets_and_deducts_locked_margin(tmp_
     d.mkdir(parents=True, exist_ok=True)
     (d / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
-    # No closes => targets == {}; rebalance is due => must flatten xyz:NVDA cleanly!
-    res = run_hip3_equity_rv_paper_tick(None, state_dir=d, cfg=cfg, now_ms=t0 + 3_600_000, market_ctx=ctx, closes_by_sym={})
+    # The feed works but one symbol is no cluster => targets == {}; rebalance is due => flatten xyz:NVDA.
+    res = run_hip3_equity_rv_paper_tick(
+        None, state_dir=d, cfg=cfg, now_ms=t0 + 3_600_000, market_ctx=ctx, closes_by_sym={"xyz:NVDA": [100.0] * 30}
+    )
     st = res["state"]
     assert st["positions"] == []
     assert st["rebalance_count"] == 2

@@ -5,8 +5,12 @@ Moved verbatim from ``scripts/analytics/run_hl_testnet_executor.py``, which stay
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
+import logging
 import math
 from pathlib import Path
+import sqlite3
 import time
 from typing import Any
 
@@ -14,7 +18,10 @@ from hl_quant.execution import core as ec
 from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.domain.instruments import EligibilityPolicy, InstrumentRegistry
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
+
+_logger = logging.getLogger(__name__)
 
 
 def _extract_ctx_value(ctx: Any, keys: tuple[str, ...]) -> tuple[bool, Any]:
@@ -265,6 +272,27 @@ def _prepare_v2_venue_adapter(
         if not hasattr(adapter, "is_agent_wallet"):
             adapter.is_agent_wallet = None  # type: ignore[attr-defined]
     return adapter  # type: ignore[return-value]
+
+
+@contextlib.contextmanager
+def ledger_tracked_adapter(
+    adapter: ex.ExchangeAdapter, *, data_root: Path, strategy_id: str
+) -> Iterator[tuple[ex.ExchangeAdapter, bool]]:
+    """``(adapter, tracked)`` for live orders sent after the core cycle, recorded in the same ``OrderLedger``.
+
+    An order the ledger does not know shows up as position drift on the next boot and halts entries for good.
+    When the ledger cannot be opened the plain adapter is yielded with ``tracked=False``: the caller may still
+    reduce risk, but must not open positions.
+    """
+    try:
+        ledger = OrderLedger(default_order_ledger_path(data_root))
+    except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
+        _logger.warning("order_ledger_unavailable_for_leg_reconcile: %s", safe_exc_summary(exc))
+        yield adapter, False
+        return
+    with ledger:
+        tracked = _prepare_v2_venue_adapter(adapter, execute_testnet=True, ledger=ledger, strategy_id=strategy_id)
+        yield tracked, True  # type: ignore[misc]
 
 
 def _resolve_boot_recent_fills(

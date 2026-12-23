@@ -37,8 +37,9 @@
   },
   "window": "since_deploy",
   "window_pnl_usd": 800.0,
-  "window_sum_sleeve_pnl_usd": 1182.27,
-  "window_rebalance_costs_usd": -5.0
+  "window_sum_sleeve_pnl_usd": null,
+  "window_rebalance_costs_usd": -5.0,
+  "window_unattributed_pnl_usd": null
  },
  "weight_constraints_active": [
   {
@@ -88,7 +89,7 @@
    "actual_weight_pct": 80.0,
    "allocation_usd": 80000.0,
    "pnl_itd_usd": 1205.91,
-   "pnl_window_usd": 1182.27
+   "pnl_window_usd": null
   },
   {
    "sleeve": "crisis_cta",

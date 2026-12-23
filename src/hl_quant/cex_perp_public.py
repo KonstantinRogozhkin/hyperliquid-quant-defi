@@ -29,6 +29,8 @@ import pandas as pd
 from hl_quant import cross_dex_scanner as cds
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import opt_finite_float
+from hl_quant.data.phemex_public import DEFAULT_INTERVAL_H, funding_intervals_h
 from hl_quant.hyperliquid import (
     RETRYABLE_STATUS,
     STATUS_COMPLETE,
@@ -1923,6 +1925,7 @@ def fetch_phemex_live_quotes(
     held_coins: Iterable[str] | None = None,
 ) -> dict[str, cds.DexMarketQuote]:
     """Fetch zero-key live USDT linear perpetual quotes from Phemex (1.0 bps maker / 6.0 bps taker)."""
+    intervals = funding_intervals_h(client, PHEMEX_API)
     resp = client.get(f"{PHEMEX_API}/md/v3/ticker/24hr/all")
     resp.raise_for_status()
     body = resp.json() or {}
@@ -1947,14 +1950,10 @@ def fetch_phemex_live_quotes(
         if raw_mark <= 0.0:
             continue
         mark = raw_mark * px_scale
-        try:
-            fr_8h = float(item.get("fundingRateRr") or 0.0)
-            if not math.isfinite(fr_8h):
-                fr_8h = 0.0
-        except (TypeError, ValueError):
-            fr_8h = 0.0
-        rate_h = fr_8h / 8.0
-        apr_pct = fr_8h * 109_500.0
+        # ``fundingRateRr`` is the rate of one settlement, every 4 or 8 hours depending on the contract.
+        interval_h = intervals.get(raw_sym, DEFAULT_INTERVAL_H)
+        rate_h = (opt_finite_float(item.get("fundingRateRr")) or 0.0) / interval_h
+        apr_pct = rate_h * 876_000.0
         bid = _pos_float(item.get("bidRp")) * px_scale
         ask = _pos_float(item.get("askRp")) * px_scale
         sp_bps = ((ask - bid) / (0.5 * (ask + bid)) * 1e4) if (bid > 0.0 and ask >= bid) else None
@@ -1973,7 +1972,7 @@ def fetch_phemex_live_quotes(
             oi_usd=oi_usd,
             spread_bps=sp_bps,
             oracle_px=(idx_raw * px_scale) if idx_raw > 0.0 else None,
-            funding_interval_h=8.0,
+            funding_interval_h=interval_h,
             next_funding_ms=None,
         )
     return out

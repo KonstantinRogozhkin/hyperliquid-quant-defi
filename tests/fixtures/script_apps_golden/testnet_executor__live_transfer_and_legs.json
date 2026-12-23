@@ -69,6 +69,7 @@
   "fetch_testnet_account",
   [
    "reconcile_unhedged_leg_imbalance",
+   "TestnetExecutorVenueAdapter",
    [
     "allow_entry_orders",
     "cancel_unconfirmed_coins",

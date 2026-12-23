@@ -489,8 +489,9 @@ def exec_live_transfer_and_legs(root: Path, mp: pytest.MonkeyPatch) -> dict[str,
     _FakeLiveAdapter.log = []
     mp.setattr(ex, "HyperliquidTestnetSDKAdapter", _FakeLiveAdapter)
 
-    def _reconcile(*_a: Any, **kw: Any) -> dict[str, Any]:
-        calls.append(["reconcile_unhedged_leg_imbalance", sorted(k for k in kw if not k.startswith("fetch_"))])
+    def _reconcile(*a: Any, **kw: Any) -> dict[str, Any]:
+        # The adapter must be the ledger-tracked one: an order sent past the ledger halts entries on the next boot.
+        calls.append(["reconcile_unhedged_leg_imbalance", type(a[0]).__name__, sorted(k for k in kw if not k.startswith("fetch_"))])
         return {"status": "balanced", "actions": []}
 
     mp.setattr(ex, "reconcile_unhedged_leg_imbalance", _reconcile)
