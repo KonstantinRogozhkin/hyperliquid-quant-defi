@@ -35,9 +35,22 @@ from hl_quant.apps.crowdcent.models import (
     compute_recency_weights,
     neutralize_predictions,
 )
+from hl_quant.apps.crowdcent.macro import (
+    MACRO_REGIME_COLS,
+    build_macro_regime_panel,
+    merge_macro_features,
+)
 from hl_quant.apps.crowdcent.v3_pipeline import (
     run_daily_multi_slot,
     run_v3_ablation,
+)
+from hl_quant.apps.crowdcent.v4_ensemble import (
+    build_meta_residual_targets,
+    compute_v4_champion_blend,
+    compute_v4_high_unique_blend,
+    fit_predict_macro_blend,
+    fit_predict_meta_residual_hgb,
+    has_lightgbm,
 )
 from hl_quant.apps.crowdcent.metrics import (
     composite_raw_unique_score,
@@ -64,6 +77,7 @@ __all__ = [
     "DEFAULT_CHALLENGE_SLUG",
     "DEFAULT_HL_INFO_URL",
     "HYPERCORE_FEATURE_COLS",
+    "MACRO_REGIME_COLS",
     "NEURAL_LINEAR_HEAD_WEIGHTS",
     "CrowdCentAPIError",
     "CrowdCentAuthError",
@@ -74,16 +88,24 @@ __all__ = [
     "RankerEnsemble",
     "augment_v3_lag_features",
     "build_hypercore_feature_panel",
+    "build_macro_regime_panel",
+    "build_meta_residual_targets",
     "composite_raw_unique_score",
     "compute_coin_daily_features",
     "compute_forward_rank_targets_from_candles",
     "compute_ndcg_tail_weights",
     "compute_recency_weights",
+    "compute_v4_champion_blend",
+    "compute_v4_high_unique_blend",
     "evaluate_predictions",
     "fetch_hypercore_candles_1h",
     "fetch_hypercore_funding_1h",
     "fetch_hypercore_universe_panel",
+    "fit_predict_macro_blend",
+    "fit_predict_meta_residual_hgb",
+    "has_lightgbm",
     "make_purged_walkforward_folds",
+    "merge_macro_features",
     "ndcg_at_k",
     "neutralize_predictions",
     "orthogonalize_against_meta",

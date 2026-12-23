@@ -18,11 +18,16 @@ from hl_quant.apps.crowdcent import (
     GrandmasterEnsemble,
     RankerEnsemble,
     augment_v3_lag_features,
+    build_macro_regime_panel,
+    build_meta_residual_targets,
     compute_coin_daily_features,
     compute_ndcg_tail_weights,
     compute_recency_weights,
+    compute_v4_champion_blend,
+    compute_v4_high_unique_blend,
     evaluate_predictions,
     make_purged_walkforward_folds,
+    merge_macro_features,
     ndcg_at_k,
     neutralize_predictions,
     orthogonalize_against_meta,
@@ -377,3 +382,64 @@ def test_grandmaster_ensemble_synthetic_fit_predict() -> None:
     assert set(heads.keys()) == {"ridge", "hgb_smooth", "hgb_deep", "hgb_ndcg", "mlp"}
     preds = gm.predict(x)
     assert spearman_rank_corr(y, preds) > 0.80
+
+
+# ---------------------------------------------------------------------------
+# v4 macro-vol regime & meta-residual blend tests
+# ---------------------------------------------------------------------------
+
+
+def test_macro_merge_and_v4_blends(tmp_path: Path) -> None:
+    macro_panel = pd.DataFrame(
+        {
+            "date": pd.date_range("2026-01-01", periods=10, freq="D"),
+            "vix_level": np.linspace(15.0, 24.0, 10),
+            "vix_term_slope": np.linspace(-0.1, 0.05, 10),
+            "vix_z60": np.linspace(-1.0, 1.0, 10),
+            "vvix_ratio": np.full(10, 5.0),
+            "skew_z60": np.zeros(10),
+            "btc_dvol_z60": np.linspace(-0.5, 0.8, 10),
+            "eth_btc_dvol_spread": np.full(10, 6.0),
+            "dvol_chg_14d": np.full(10, -0.05),
+        }
+    )
+    df = pd.DataFrame(
+        {
+            "id": ["BTC", "ETH", "SOL"],
+            "date": [pd.Timestamp("2026-01-05")] * 3,
+            "feature_43_lag0": [0.2, 0.5, 0.8],
+            "feature_23_lag0": [0.3, 0.6, 0.9],
+            "feature_25_lag0": [0.1, 0.4, 0.7],
+        }
+    )
+    merged, added = merge_macro_features(df, macro_panel)
+    assert len(added) == 8 + 6
+    assert merged[added].isna().sum().sum() == 0
+
+    # Empty macro directory returns empty frame cleanly
+    empty_mp = build_macro_regime_panel(cboe_dir=tmp_path, deribit_dir=tmp_path)
+    assert empty_mp.empty
+
+    rng = np.random.default_rng(99)
+    n = 40
+    a10, a30 = rng.uniform(size=n), rng.uniform(size=n)
+    c10, c30 = rng.uniform(size=n), rng.uniform(size=n)
+    b10, b30 = rng.uniform(size=n), rng.uniform(size=n)
+    ch10, ch30 = compute_v4_champion_blend(a10, a30, c10, c30, b10, b30)
+    hu10, hu30 = compute_v4_high_unique_blend(a10, a30, c10, c30, b10, b30)
+    for arr in (ch10, ch30, hu10, hu30):
+        assert len(arr) == n
+        assert np.all((arr > 0.0) & (arr < 1.0))
+
+    ov = pd.DataFrame(
+        {
+            "date": [pd.Timestamp("2026-01-01")] * n,
+            "target_10d": rng.uniform(size=n),
+            "target_30d": rng.uniform(size=n),
+            "meta_10d": rng.uniform(size=n),
+            "meta_30d": rng.uniform(size=n),
+        }
+    )
+    tgt = build_meta_residual_targets(ov)
+    assert tgt["y_uniq_10d"].notna().all()
+    assert tgt["y_uniq_30d"].notna().all()
