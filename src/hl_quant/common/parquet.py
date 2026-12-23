@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import stat
 import threading
+from typing import Any
 
 import pandas as pd
+
+DEFAULT_PARQUET_MAX_AGE_DAYS = 30.0
+DEFAULT_PARQUET_MAX_ROWS = 50_000
 
 
 _GLOBAL_PARQUET_CACHE: dict[Path, tuple[tuple[int, int, int, int], pd.DataFrame]] = {}
@@ -49,3 +54,38 @@ def read_parquet_cached(
     if parquet_cache is not None:
         parquet_cache[key] = df
     return df
+
+
+def write_parquet_atomic(path: Path, df: pd.DataFrame) -> None:
+    """Atomically write ``df`` to ``path`` using a pid/thread-unique temp file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        df.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+def append_parquet_bounded(
+    path: Path,
+    rows: list[dict[str, Any]],
+    *,
+    max_age_days: float = DEFAULT_PARQUET_MAX_AGE_DAYS,
+    max_rows: int = DEFAULT_PARQUET_MAX_ROWS,
+) -> pd.DataFrame:
+    """Append ``rows`` to a Parquet file with optional ``ts_ms`` age and row-count retention."""
+    if not rows:
+        return pd.read_parquet(path) if path.is_file() else pd.DataFrame()
+    new_df = pd.DataFrame(rows)
+    combined = pd.concat([pd.read_parquet(path), new_df], ignore_index=True) if path.is_file() else new_df
+    if max_age_days > 0.0 and "ts_ms" in combined.columns and not combined.empty:
+        ts_num = pd.to_numeric(combined["ts_ms"], errors="coerce")
+        if ts_num.notna().any():
+            cutoff = float(ts_num.max()) - float(max_age_days) * 86_400_000.0
+            combined = combined.loc[ts_num.isna() | (ts_num >= cutoff)].reset_index(drop=True)
+    if max_rows > 0 and len(combined) > max_rows:
+        combined = combined.tail(max_rows).reset_index(drop=True)
+    write_parquet_atomic(path, combined)
+    return combined

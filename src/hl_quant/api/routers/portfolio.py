@@ -23,6 +23,7 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
     api = ctx.api
     _cached_subroute = ctx.cached_subroute
     resolved_data_root = ctx.data_root
+    should_warmup = ctx.should_warmup
 
     @router.get("/api/v1/v2/architecture", response_model=V2ArchitectureResponse)
     def v2_architecture(response: Response) -> Response:
@@ -87,7 +88,7 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
         api._no_store(response)
-        snapshot = ctx.analytics_cache.get()
+        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
         payload = _cached_subroute(
             "portfolios",
             lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
@@ -106,14 +107,14 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
         api._no_store(response)
-        snapshot = ctx.analytics_cache.get()
+        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
+        base = _cached_subroute(
+            "portfolios",
+            lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
+            source_version=snapshot.version,
+        )
 
         def _build() -> dict[str, Any]:
-            base = _cached_subroute(
-                "portfolios",
-                lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
-                source_version=snapshot.version,
-            )
             return build_live_overlay(resolved_data_root, base if isinstance(base, dict) else {})
 
         return _cached_subroute("portfolios_live", _build, source_version=snapshot.version, ttl_seconds=2)
@@ -131,7 +132,7 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         if store_for_row_id(resolved_data_root, portfolio_id) is None:
             raise HTTPException(status_code=404, detail="not a fund portfolio")
-        snapshot = ctx.analytics_cache.get()
+        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
         base = _cached_subroute(
             "portfolios",
             lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),

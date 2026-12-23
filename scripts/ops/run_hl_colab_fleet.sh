@@ -25,6 +25,7 @@ tar -czf "${WORK_DIR}/code_bundle.tar.gz" -C "${ROOT_DIR}" \
   src/hl_quant/__init__.py \
   src/hl_quant/funding_arb.py \
   src/hl_quant/alpha_families.py \
+  src/hl_quant/common \
   scripts/analytics/run_hl_colab_shard.py
 
 run_worker() {

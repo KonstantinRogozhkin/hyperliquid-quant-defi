@@ -11,22 +11,15 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
-import math
 from pathlib import Path
 import time
 from typing import Any
 
 from hl_quant.common.io import read_json_safe as _read_json, write_json_atomic as _write_json_atomic
+from hl_quant.common.num import as_float as _f
 from hl_quant.common.state_io import exclusive_directory, read_state
 from hl_quant.common.portfolio_store import portfolio_store
-
-
-def _f(v: object, default: float = 0.0) -> float:
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
+from hl_quant.risk.violations import merge_halt_reasons, parse_drawdown_pct_or_halt
 
 
 def _read_latch(path: Path) -> dict[str, Any] | None:
@@ -85,7 +78,10 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
     # 1. Testnet Risk Probe
     risk = _read_json(data_root / "hl_testnet_risk" / "latest.json")
     if isinstance(risk, dict):
-        dd_pct = _f(risk.get("drawdown_pct"))
+        dd_pct, dd_err = parse_drawdown_pct_or_halt(risk.get("drawdown_pct"))
+        if dd_err is not None:
+            severity, manual_ack_required = "halted", True
+            reasons.append(dd_err)
         ks_pct = _f(risk.get("kill_switch_drawdown_pct"), 10.0)
         if ks_pct > 0.0 and dd_pct >= ks_pct:
             severity = "halted"
@@ -170,12 +166,11 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
             breaches = ", ".join(str(b) for b in (rec.get("breaches") or [])[:3])
             reasons.append({"source": "reconciliation", "code": "reconciliation_drift", "detail": breaches or "ledger drift"})
 
-    # Latch manual-ack halts until explicitly cleared; honor degraded cooldown
+    # Latch manual-ack halts until explicitly cleared; preserve prior halt reasons when concurrent events appear
     if prev.get("tripped") and (prev.get("manual_ack_required") or prev.get("severity") in ("halted", "halt")) and severity != "halted":
         severity = "halted"
         manual_ack_required = True
-        if not reasons and isinstance(prev.get("reasons"), list):
-            reasons = list(prev["reasons"])
+        reasons = merge_halt_reasons(prev.get("reasons"), reasons)
 
     tripped = severity in ("degraded", "halted")
     cooldown_ms = int(cfg.degraded_cooldown_minutes * 60_000)

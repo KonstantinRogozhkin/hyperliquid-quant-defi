@@ -246,15 +246,20 @@ def _record_ledger_outcome(
 
 
 def _ensure_testnet_pinned(target: Any, *, label: str) -> None:
-    """Fail closed if a live Testnet adapter or its SDK exchange points away from ``TESTNET_API_URL``."""
-    api_url = str(getattr(target, "api_url", TESTNET_API_URL) or "")
-    if api_url != TESTNET_API_URL:
-        raise ValueError(f"{label} is hard-pinned to {TESTNET_API_URL} (got api_url={api_url!r})")
-    exch = getattr(target, "_exchange", None)
-    if exch is not None:
-        exch_base = getattr(exch, "base_url", None)
-        if exch_base is not None and str(exch_base) != TESTNET_API_URL:
-            raise ValueError(f"{label} exchange base_url is hard-pinned to {TESTNET_API_URL} (got {exch_base!r})")
+    """Fail closed if a live Testnet adapter or any wrapped adapter/SDK exchange points away from ``TESTNET_API_URL``."""
+    seen: set[int] = set()
+    cur: Any = target
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        api_url = getattr(cur, "api_url", None)
+        if api_url is None or str(api_url) != TESTNET_API_URL:
+            raise ValueError(f"{label} is hard-pinned to {TESTNET_API_URL} (got api_url={api_url!r})")
+        exch = getattr(cur, "_exchange", None)
+        if exch is not None:
+            exch_base = getattr(exch, "base_url", None)
+            if exch_base is not None and str(exch_base) != TESTNET_API_URL:
+                raise ValueError(f"{label} exchange base_url is hard-pinned to {TESTNET_API_URL} (got {exch_base!r})")
+        cur = getattr(cur, "_inner", None)
 
 
 # --------------------------------------------------------------------------- Cycle Cloid Proxy

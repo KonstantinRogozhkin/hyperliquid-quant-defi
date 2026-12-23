@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.degradation import note_degraded
+
 PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
 
@@ -101,19 +103,54 @@ def _percentile_sorted(sorted_vals: list[float], q: float) -> float:
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac
 
 
-def _read_optional_jsonl_tail(path: Path, limit: int = 500) -> list[dict[str, Any]]:
-    if not path.is_file():
+def _read_optional_jsonl_tail(path: Path, limit: int = 500, *, block_size: int = 65_536) -> list[dict[str, Any]]:
+    if limit <= 0 or not path.is_file():
         return []
-    out: list[dict[str, Any]] = []
     try:
-        for line in path.read_text(encoding="utf-8").splitlines()[-limit:]:
-            if not line.strip():
-                continue
-            obj = json.loads(line)
-            if isinstance(obj, dict):
-                out.append(obj)
-    except Exception:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            pos = fh.tell()
+            if pos <= 0:
+                return []
+            chunks: list[bytes] = []
+            nonempty_seen = 0
+            carry = b""
+            while pos > 0 and nonempty_seen < limit:
+                read_sz = min(block_size, pos)
+                pos -= read_sz
+                fh.seek(pos, os.SEEK_SET)
+                buf = fh.read(read_sz)
+                if not buf:
+                    break
+                parts = (buf + carry).split(b"\n")
+                if pos > 0:
+                    carry = parts[0]
+                    complete = parts[1:]
+                else:
+                    carry = b""
+                    complete = parts
+                chunks.append(buf)
+                nonempty_seen += sum(1 for ln in complete if ln.strip())
+    except OSError:
         return []
+    raw_lines = b"".join(reversed(chunks)).splitlines()
+    if pos > 0 and raw_lines:
+        raw_lines = raw_lines[1:]
+    out: list[dict[str, Any]] = []
+    for b_line in reversed(raw_lines):
+        line = b_line.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError as exc:
+            note_degraded(__name__, "jsonl_tail_parse", exc)
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+            if len(out) >= limit:
+                break
+    out.reverse()
     return out
 
 

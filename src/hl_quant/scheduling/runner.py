@@ -401,36 +401,42 @@ class WorkerScheduler(
                 self._last_started_dt[job.name] = start_dt
             self.publish_status(start_dt)
 
-            cmd = job.build_command(self.root_dir, self.data_dir, self.telegram_enabled and not quiet)
-            env = dict(os.environ)
-            src_path = str(self.root_dir / "src")
-            env["PYTHONPATH"] = f"{src_path}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_path
-            env["PYTHONUNBUFFERED"] = "1"
-
-            print(f"[hl-worker] starting {job.name} ({job.cron_expr})", flush=True)
-            job_retries = job.retries if job.retries is not None else (self.readonly_retries if job.readonly else 0)
-            max_attempts = 1 + max(0, int(job_retries))
             exit_code = 1
             attempts_used = 0
             last_err: str | None = None
-            for attempt in range(1, max_attempts + 1):
-                if attempt > 1 and self._stop_event.is_set():
-                    break
-                attempts_used = attempt
-                self._thread_local.last_stderr = None
-                exit_code = self._runner(cmd, env, job.timeout_s)
-                last_err = getattr(self._thread_local, "last_stderr", None)
-                if exit_code == 0 or attempt >= max_attempts or self._stop_event.is_set():
-                    break
-                if job.name in ("settlement_study", "metamodel_paper") and exit_code == 2:
-                    break
-                print(
-                    f"[hl-worker] readonly job {job.name} failed (rc={exit_code}); "
-                    f"retrying in {self.readonly_retry_delay_s:.0f}s (attempt {attempt + 1}/{max_attempts})",
-                    flush=True,
-                )
-                if self._stop_event.wait(timeout=self.readonly_retry_delay_s):
-                    break
+            try:
+                cmd = job.build_command(self.root_dir, self.data_dir, self.telegram_enabled and not quiet)
+                env = dict(os.environ)
+                src_path = str(self.root_dir / "src")
+                env["PYTHONPATH"] = f"{src_path}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_path
+                env["PYTHONUNBUFFERED"] = "1"
+
+                print(f"[hl-worker] starting {job.name} ({job.cron_expr})", flush=True)
+                job_retries = job.retries if job.retries is not None else (self.readonly_retries if job.readonly else 0)
+                max_attempts = 1 + max(0, int(job_retries))
+                for attempt in range(1, max_attempts + 1):
+                    if attempt > 1 and self._stop_event.is_set():
+                        break
+                    attempts_used = attempt
+                    self._thread_local.last_stderr = None
+                    exit_code = self._runner(cmd, env, job.timeout_s)
+                    last_err = getattr(self._thread_local, "last_stderr", None)
+                    if exit_code == 0 or attempt >= max_attempts or self._stop_event.is_set():
+                        break
+                    if job.name in ("settlement_study", "metamodel_paper") and exit_code == 2:
+                        break
+                    print(
+                        f"[hl-worker] readonly job {job.name} failed (rc={exit_code}); "
+                        f"retrying in {self.readonly_retry_delay_s:.0f}s (attempt {attempt + 1}/{max_attempts})",
+                        flush=True,
+                    )
+                    if self._stop_event.wait(timeout=self.readonly_retry_delay_s):
+                        break
+            except Exception as exc:
+                attempts_used = max(1, attempts_used)
+                exit_code = 1
+                last_err = _redact_worker_error(f"{type(exc).__name__}: {exc}")[:240]
+                print(f"[hl-worker] job {job.name} raised unexpected exception: {last_err}", flush=True)
             duration = round(time.monotonic() - t0, 2)
             end_dt = datetime.now(tz=timezone.utc)
             end_utc_str = end_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -665,7 +671,23 @@ class WorkerScheduler(
                         except Exception:
                             self._unmark_job_queued(job.name)
                             raise
-                    futures = {f for f in futures if not f.done()}
+                    still_running: set[Future[int]] = set()
+                    for f in futures:
+                        if not f.done():
+                            still_running.add(f)
+                            continue
+                        try:
+                            exc = f.exception()
+                        except Exception as fut_exc:
+                            exc = fut_exc
+                        if exc is not None:
+                            note_degraded(__name__, "worker_future_exception", exc)
+                            print(
+                                f"[hl-worker] unexpected exception in job future: "
+                                f"{_redact_worker_error(f'{type(exc).__name__}: {exc}')[:240]}",
+                                flush=True,
+                            )
+                    futures = still_running
                     self.publish_status(now_utc)
                     wait_s = self._next_poll_wait_seconds(datetime.now(tz=timezone.utc), poll_seconds)
                     self._stop_event.wait(timeout=wait_s)

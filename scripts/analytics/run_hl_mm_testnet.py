@@ -26,6 +26,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant import hl_circuit_breaker as cb  # noqa: E402
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant.execution.mm_testnet_halted import halted_status_payload  # noqa: E402
@@ -130,6 +131,7 @@ def main(
     replay_l2: Path | None = typer.Option(None, help="Optional local L2 parquet file for offline replay"),
     benchmark_latency: bool = typer.Option(False, help="Run 5,000-tick hot-path tick-to-quote latency benchmark and exit"),
     output_dir: Path = typer.Option(ROOT / "data/paper/hl_mm_testnet", help="Directory for MM session artifacts"),
+    data_root: Path | None = typer.Option(None, "--data-root", help="Optional data root containing circuit_breaker.json (defaults to output_dir.parent)"),
     telegram: bool = typer.Option(False, help="Send Rich HTML MM session report to Telegram"),
     live_ledger: bool = typer.Option(
         True,
@@ -181,6 +183,7 @@ def main(
         quotes_df = pd.concat(quote_frames, ignore_index=True) if quote_frames else pd.DataFrame()
     else:
         account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
+        eff_data_root = data_root if data_root is not None else output_dir.parent
         adapter: ex.ExchangeAdapter
         if execute_testnet:
             # Live MM quotes only on its own account (a dedicated wallet or a sub-account): its
@@ -192,11 +195,14 @@ def main(
             halted, halt_reason = mtl.is_halted(output_dir)
             if halted:
                 typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, halt_reason, live_ledger and replay_l2 is None, max_drawdown_pct))); return
+            cb_halted, cb_reason = cb.is_entries_halted(eff_data_root)
+            if cb_halted:
+                typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, f"circuit_breaker:{cb_reason}", live_ledger and replay_l2 is None, max_drawdown_pct))); return
             priv_key = os.getenv(mm_acct.key_env, "").strip()
             if mm_acct.vault_address is not None:
-                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, vault_address=mm_acct.vault_address)
+                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, vault_address=mm_acct.vault_address, require_agent_wallet=True)
             else:
-                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, mm_acct.address)
+                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, mm_acct.address, require_agent_wallet=True)
             account_addr = mm_acct.address
         else:
             adapter = ex.DryRunAdapter()
@@ -213,7 +219,7 @@ def main(
                     enable_lead_lag=lead_lag,
                     enable_dead_man_switch=dead_man_switch,
                     params=params,
-                    audit_log_path=output_dir / "mm_audit.jsonl",
+                    audit_log_path=output_dir / "mm_audit.jsonl", data_root=eff_data_root,
                 )
             )
             summaries, fills_df, quotes_df = res["summaries"], res["fills_df"], res["quotes_df"]
@@ -230,44 +236,26 @@ def main(
                 enable_dead_man_switch=dead_man_switch,
                 flatten_on_exit=flatten_on_exit,
                 params=params,
-                audit_log_path=output_dir / "mm_audit.jsonl",
+                audit_log_path=output_dir / "mm_audit.jsonl", data_root=eff_data_root,
             )
             summaries = {coin_list[0]: summary}
 
     output_dir.mkdir(parents=True, exist_ok=True)
     if execute_testnet and live_ledger and replay_l2 is None:
-        ledger = mtl.update_mm_testnet_ledger(
-            output_dir,
-            address=account_addr,
-            now_ms=int(time.time() * 1000),
-            max_drawdown_pct=max_drawdown_pct,
-        )
-        typer.echo(
-            json.dumps(
-                {k: ledger.get(k) for k in ("equity_usd", "net_flows_usd", "pnl_usd", "fills_count", "drawdown_pct", "halted")}
-            ),
-            err=True,
-        )
+        ledger = mtl.update_mm_testnet_ledger(output_dir, address=account_addr, now_ms=int(time.time() * 1000), max_drawdown_pct=max_drawdown_pct)
+        typer.echo(json.dumps({k: ledger.get(k) for k in ("equity_usd", "net_flows_usd", "pnl_usd", "fills_count", "drawdown_pct", "halted")}), err=True)
     md_parts = [mm.format_mm_report_markdown(s, params) for s in summaries.values()]
     md = "\n---\n\n".join(md_parts)
     _atomic_write_text(output_dir / "report.md", md)
-    _atomic_write_text(
-        output_dir / "summary.json",
-        json.dumps({"params": params.to_dict(), "summaries": {k: v.to_dict() for k, v in summaries.items()}}, indent=2),
-    )
+    _atomic_write_text(output_dir / "summary.json", json.dumps({"params": params.to_dict(), "summaries": {k: v.to_dict() for k, v in summaries.items()}}, indent=2))
     if not quotes_df.empty:
         quotes_tmp = output_dir / f".quotes.tmp.{os.getpid()}.parquet"
-        quotes_df.to_parquet(quotes_tmp, index=False)
-        quotes_tmp.replace(output_dir / "quotes.parquet")
+        quotes_df.to_parquet(quotes_tmp, index=False); quotes_tmp.replace(output_dir / "quotes.parquet")
     if not fills_df.empty:
         fills_tmp = output_dir / f".fills.tmp.{os.getpid()}.parquet"
-        fills_df.to_parquet(fills_tmp, index=False)
-        fills_tmp.replace(output_dir / "fills.parquet")
-
+        fills_df.to_parquet(fills_tmp, index=False); fills_tmp.replace(output_dir / "fills.parquet")
     if telegram:
-        token, chat_id, thread_id = pt.load_telegram_credentials(
-            (ROOT / ".env",)
-        )
+        token, chat_id, thread_id = pt.load_telegram_credentials((ROOT / ".env",))
         if token and chat_id:
             for s in summaries.values():
                 try:

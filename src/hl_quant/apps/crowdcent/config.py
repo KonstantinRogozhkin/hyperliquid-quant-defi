@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from hl_quant.common.env import (
+    crowdcent_slot,
+    data_dir as env_data_dir,
+    data_root as env_data_root,
+)
 
 __all__ = [
     "DEFAULT_BASE_URL",
@@ -17,6 +23,18 @@ DEFAULT_BASE_URL = "https://crowdcent.com/api"
 DEFAULT_HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 
 
+def _default_cache_dir() -> Path:
+    if d := env_data_dir():
+        return Path(d) / "paper" / "hl_crowdcent"
+    if r := env_data_root():
+        return Path(r) / "hl_crowdcent"
+    return Path(".neira/research-cache/crowdcent")
+
+
+def _default_hypercore_cache_dir() -> Path:
+    return _default_cache_dir() / "hypercore"
+
+
 @dataclass(frozen=True, slots=True)
 class CrowdCentConfig:
     """Immutable configuration matching our production XS sleeve feature windows."""
@@ -24,8 +42,8 @@ class CrowdCentConfig:
     challenge_slug: str = DEFAULT_CHALLENGE_SLUG
     base_url: str = DEFAULT_BASE_URL
     training_version: str = "3.0"
-    cache_dir: Path = Path(".neira/research-cache/crowdcent")
-    hypercore_cache_dir: Path = Path(".neira/research-cache/crowdcent/hypercore")
+    cache_dir: Path = field(default_factory=_default_cache_dir)
+    hypercore_cache_dir: Path = field(default_factory=_default_hypercore_cache_dir)
     hl_info_url: str = DEFAULT_HL_INFO_URL
 
     # Purged walk-forward validation parameters (31d >= 30d target horizon)
@@ -60,7 +78,7 @@ class CrowdCentConfig:
     random_seed: int = 42
 
     # Submission defaults
-    slot: int = 1
+    slot: int = field(default_factory=crowdcent_slot)
     queue_next: bool = True
     is_experimental: bool = False
 

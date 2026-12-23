@@ -5,12 +5,12 @@ from __future__ import annotations
 import csv
 from datetime import datetime, timezone
 import io
-import json
 import math
 from pathlib import Path
 from typing import Any
 
 from hl_quant import hl_analytics_risk as ar
+from hl_quant.common.io import csv_safe_cell as _csv_cell, read_json_safe as _read_json
 from hl_quant.domain.positions import position_rows
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
@@ -63,16 +63,6 @@ def _f(v: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
 
 
 def _fmt_utc(ts_ms: int) -> str:
@@ -298,7 +288,9 @@ def render_strategy_csv(
     for row in _strategy_series(analytics, strategy_id):
         g_sp = row.get("gross_share_price")
         n_sp = row.get("net_share_price")
-        g_ret = round((float(g_sp) - 1.0) * 100.0, 4) if isinstance(g_sp, (int, float)) else ""
-        n_ret = round((float(n_sp) - 1.0) * 100.0, 4) if isinstance(n_sp, (int, float)) else ""
-        writer.writerow([row.get("date", ""), g_sp if g_sp is not None else "", n_sp if n_sp is not None else "", g_ret, n_ret, row.get("phase", "paper")])
+        g_ok = isinstance(g_sp, (int, float)) and not isinstance(g_sp, bool) and math.isfinite(g_sp)
+        n_ok = isinstance(n_sp, (int, float)) and not isinstance(n_sp, bool) and math.isfinite(n_sp)
+        g_ret = round((float(g_sp) - 1.0) * 100.0, 4) if (g_ok and isinstance(g_sp, (int, float))) else ""
+        n_ret = round((float(n_sp) - 1.0) * 100.0, 4) if (n_ok and isinstance(n_sp, (int, float))) else ""
+        writer.writerow([_csv_cell(v) for v in (row.get("date", ""), g_sp if g_ok else "", n_sp if n_ok else "", g_ret, n_ret, row.get("phase", "paper"))])
     return buf.getvalue()

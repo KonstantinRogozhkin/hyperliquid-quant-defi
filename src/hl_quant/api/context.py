@@ -60,7 +60,7 @@ class ApiContext:
     allowed_cors_set: set[str]
     api_http_telemetry: Any
     lifespan: Callable[[FastAPI], Any]
-    cache_lock: threading.Lock
+    cache_lock: threading.Lock | threading.RLock
     overview_response_cache: dict[str, Any]
     analytics_cache: AnalyticsCache
     artifact_fingerprint: Callable[..., tuple[Any, ...]]
@@ -169,7 +169,7 @@ def build_api_context(
     }
     # Read once here: patching ``hl_quant.api.context.time`` before ``create_app()`` pins every cache clock.
     clock = time
-    cache_lock = threading.Lock()
+    cache_lock = threading.RLock()
     freshness = FreshnessEvaluator(
         api=api, data_root=resolved_data_root, build_sha=resolved_sha, cache_lock=cache_lock, clock=clock
     )
@@ -199,14 +199,15 @@ def build_api_context(
     def _doctor_checks(
         window: str, epoch_id: str | None, overview: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        e_key = api._resolve_epoch_cache_key(resolved_data_root, epoch_id, build_sha=resolved_sha)
         return _cached_subroute(
-            f"doctor:{window}:{epoch_id or ''}",
+            f"doctor:{window}:{e_key or ''}",
             lambda: api.build_doctor_diagnostics_payload(
                 resolved_data_root,
                 window=window,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
-                epoch_id=epoch_id,
+                epoch_id=e_key,
                 overview=overview if overview is not None else overview_builder.payload(sanitized=True),
                 # Serve the last good analytics while a background rebuild runs (server mode, same
                 # SWR rule as /api/v1/analytics) so a doctor miss never blocks on a full rebuild.

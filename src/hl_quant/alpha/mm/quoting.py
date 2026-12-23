@@ -875,10 +875,11 @@ def compute_as_quotes(
         if cal_floor_valid and calibrated_min_half_spread_bps > unload_cap:
             unload_cap = calibrated_min_half_spread_bps
         lead_lim = lead_pull_bps if lead_pull_bps > 0.0 else 2.0
-        if q_lots >= 0.5 and liq_bias <= 0.0 and lead_imp <= lead_lim:
+        actual_inv_lots = inv_usd / order_unit_usd
+        if actual_inv_lots >= 0.5 and liq_bias <= 0.0 and lead_imp <= lead_lim:
             if ask_half_spread_bps > unload_cap:
                 ask_half_spread_bps = unload_cap
-        elif q_lots <= -0.5 and liq_bias >= 0.0 and lead_imp >= -lead_lim:
+        elif actual_inv_lots <= -0.5 and liq_bias >= 0.0 and lead_imp >= -lead_lim:
             if bid_half_spread_bps > unload_cap:
                 bid_half_spread_bps = unload_cap
 

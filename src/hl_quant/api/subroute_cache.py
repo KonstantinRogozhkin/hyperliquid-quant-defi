@@ -36,7 +36,7 @@ class SubrouteCache:
     def __init__(
         self,
         *,
-        lock: threading.Lock,
+        lock: threading.Lock | threading.RLock,
         sanitize: Callable[[Any], Any],
         max_entries: int = SUBROUTE_CACHE_MAX,
         max_misses: int = SUBROUTE_MISS_CACHE_MAX,
@@ -47,11 +47,11 @@ class SubrouteCache:
         self._sanitize = sanitize
         self._max_entries = int(max_entries)
         self._max_misses = int(max_misses)
-        self._stripes: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(max(1, lock_stripes)))
+        self._stripes: tuple[threading.RLock, ...] = tuple(threading.RLock() for _ in range(max(1, lock_stripes)))
         self.entries: OrderedDict[str, tuple[Any, Any]] = OrderedDict()
         self.misses: OrderedDict[str, Any] = OrderedDict()
 
-    def stripe_lock(self, route_key: str) -> threading.Lock:
+    def stripe_lock(self, route_key: str) -> threading.RLock:
         """Build lock of ``route_key`` (one of a fixed set, by a stable hash of the key)."""
         digest = hashlib.blake2b(route_key.encode("utf-8"), digest_size=4).digest()
         return self._stripes[int.from_bytes(digest, "big") % len(self._stripes)]

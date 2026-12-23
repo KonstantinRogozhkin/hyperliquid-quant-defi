@@ -57,9 +57,10 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         w_clean = api._validate_window(window, default="itd")
         e_clean = api._validate_epoch_id(epoch_id)
+        e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
         snapshot_cache = (
             analytics_cache if w_clean == "itd" else window_caches.get(w_clean)
-        ) if e_clean is None else None
+        ) if e_key is None else None
         if snapshot_cache is not None:
             if request.headers.get("if-none-match"):
                 # The client can already hold a newer version than this process's warm copy.
@@ -78,18 +79,18 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 headers={"Cache-Control": "no-store", "ETag": etag},
             )
 
-        version = analytics_cache.version(w_clean, e_clean)
+        version = analytics_cache.version(w_clean, e_key)
         not_mod = _maybe_not_modified(request, response, version.etag)
         if not_mod is not None:
             return not_mod
         payload = _cached_subroute(
-            f"analytics:{w_clean}:{e_clean or ''}",
+            f"analytics:{w_clean}:{e_key or ''}",
             lambda: api.build_desk_analytics_payload(
                 resolved_data_root,
                 window=w_clean,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
-                epoch_id=e_clean,
+                epoch_id=e_key,
             ),
             source_version=version,
         )

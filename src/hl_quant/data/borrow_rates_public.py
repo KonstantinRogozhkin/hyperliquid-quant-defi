@@ -11,7 +11,9 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import json
 import math
+import os
 from pathlib import Path
+import threading
 import time
 from typing import Any
 
@@ -331,9 +333,9 @@ def _write_disk_cache(cache_path: Path | None, reserves: Mapping[str, BorrowRese
         return
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_path.with_suffix(".tmp.json")
+        tmp = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps({"cached_at_ms": int(now_ms), "reserves": {k: v.to_dict() for k, v in reserves.items()}}, indent=2), encoding="utf-8")
-        tmp.replace(cache_path)
+        os.replace(tmp, cache_path)
     except OSError:
         return
 
@@ -434,11 +436,20 @@ def fetch_defillama_borrow_rates(
         pools = body.get("data") if isinstance(body, Mapping) else body
         if not isinstance(pools, list):
             return {}
-        best_by_coin: dict[str, BorrowReserveState] = {}
+        def _chain_rank(chain_raw: str) -> int:
+            c = chain_raw.strip().lower()
+            if "hyperliquid" in c or "hyperevm" in c:
+                return 2
+            if not c:
+                return 1
+            return 0
+
+        best_by_coin: dict[str, tuple[tuple[int, int, float], BorrowReserveState]] = {}
         for pool in pools:
             if not isinstance(pool, Mapping):
                 continue
             proj = str(pool.get("project") or "").strip().lower()
+            chain = str(pool.get("chain") or "")
             symbol = str(pool.get("symbol") or "").strip().upper()
             borrow_apr = opt_finite_float(pool.get("apyBaseBorrow"))
             if (proj_set and proj not in proj_set) or not symbol or "-" in symbol or "/" in symbol or borrow_apr is None or borrow_apr < 0.0:
@@ -455,10 +466,12 @@ def fetch_defillama_borrow_rates(
                 total_supplied_usd=round(supplied_usd, 2), source=f"defillama:{proj}" if proj else "defillama",
                 ts_ms=ts_now,
             )
-            prev = best_by_coin.get(symbol)
-            if prev is None or (cand.available_liquidity_usd > prev.available_liquidity_usd and cand.utilization_pct < 90.0):
-                best_by_coin[symbol] = cand
-        return best_by_coin
+            # Prefer HyperEVM/Hyperliquid pools over other chains, healthy (<90% util) over unhealthy, then liquidity.
+            cand_key = (_chain_rank(chain), 1 if cand.utilization_pct < 90.0 else 0, cand.available_liquidity_usd)
+            prev_entry = best_by_coin.get(symbol)
+            if prev_entry is None or cand_key > prev_entry[0]:
+                best_by_coin[symbol] = (cand_key, cand)
+        return {sym: entry[1] for sym, entry in best_by_coin.items()}
     except Exception:
         return {}
     finally:

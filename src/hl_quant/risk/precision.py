@@ -284,12 +284,7 @@ def _step_order_passive_one_tick(order: PlannedOrder, spec: AssetSpec | None) ->
     px = float(order.limit_px)
     if not (math.isfinite(px) and px > 0.0):
         return None
-    # One minimal price step consistent with HL 5-sig-fig / (6 - sz_decimals) tick grid
-    max_dec = max(0, 6 - int(sz_dec))
-    dec_step = 10.0 ** (-max_dec)
-    sig_exp = int(math.floor(math.log10(px))) - 4
-    sig_step = 10.0**sig_exp
-    tick = max(dec_step, sig_step)
+    tick = _minimal_hl_tick(px * (1.0 - 1e-9) if order.side == "buy" else px, sz_dec)
     raw_px = (px - tick) if order.side == "buy" else (px + tick)
     if raw_px <= 0.0:
         return None

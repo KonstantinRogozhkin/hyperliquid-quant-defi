@@ -57,7 +57,6 @@ def is_dry_run_audit_rec(rec: dict[str, Any]) -> bool:
     return False
 
 
-
 def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:
     """Return experimental analytics IDs that currently have zero live Autopilot capital allocation."""
     eff = set(EXPERIMENTAL_ANALYTICS_IDS)

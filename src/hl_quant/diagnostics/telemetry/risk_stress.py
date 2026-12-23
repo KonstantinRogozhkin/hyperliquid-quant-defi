@@ -269,16 +269,21 @@ def build_risk_stress_payload(
             if not isinstance(p, dict):
                 continue
             if d_strat == "stat_arb_paper":
-                long_n = abs(_f(p.get("long_notional_usd")))
-                short_n = abs(_f(p.get("short_notional_usd")))
-                if long_n > 0.0 or short_n > 0.0:
-                    sleeve_gross += long_n + short_n
+                ntl_a = abs(_f(p.get("notional_a_usd")))
+                ntl_b = abs(_f(p.get("notional_b_usd")))
+                if ntl_a > 0.0 or ntl_b > 0.0:
+                    sleeve_gross += ntl_a + ntl_b
                 else:
-                    leg_n = abs(_f(p.get("leg_notional_usd")))
-                    if leg_n > 0.0:
-                        sleeve_gross += 2.0 * leg_n
+                    long_n = abs(_f(p.get("long_notional_usd")))
+                    short_n = abs(_f(p.get("short_notional_usd")))
+                    if long_n > 0.0 or short_n > 0.0:
+                        sleeve_gross += long_n + short_n
                     else:
-                        sleeve_gross += abs(_f(p.get("gross_notional_usd") or p.get("notional_usd")))
+                        leg_n = abs(_f(p.get("leg_notional_usd")))
+                        if leg_n > 0.0:
+                            sleeve_gross += 2.0 * leg_n
+                        else:
+                            sleeve_gross += abs(_f(p.get("gross_notional_usd") or p.get("notional_usd")))
             elif d_strat == "listing_short_paper":
                 coin_n = abs(_f(p.get("notional_usd")))
                 btc_px = _f(p.get("last_btc_px"), _f(p.get("btc_entry_px")))
@@ -288,6 +293,10 @@ def build_risk_stress_payload(
                 sleeve_gross += abs(_f(p.get("signed_notional_usd") or p.get("notional_usd")))
         if sleeve_gross <= 0.0:
             sleeve_gross = max(0.0, _f(s_doc.get("gross_notional_usd")))
+        if sleeve_gross <= 0.0 and d_strat == "stat_arb_paper" and s_eq > 0.0:
+            gross_lev = max(0.0, _f(s_doc.get("gross_leverage")))
+            if gross_lev > 0.0:
+                sleeve_gross = gross_lev * s_eq
         xsec_statarb_gross_notional_usd += sleeve_gross * d_scale
 
     scenarios = [

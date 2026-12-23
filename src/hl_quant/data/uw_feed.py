@@ -665,7 +665,8 @@ def run_uw_feed_sync(
     extra_deadline = time.monotonic() + 120.0
 
     own_client = http_client is None and endpoint_fetcher is None
-    client = http_client or (make_client(timeout=20.0, retries=2) if own_client else None)
+    # ``_uw_get_json`` owns 429 exponential backoff; disable transport-level retries to avoid 9x amplification.
+    client = http_client or (make_client(timeout=20.0, retries=0) if own_client else None)
     try:
         def _fetch(path: str, params: dict[str, Any] | None = None) -> Any:
             if endpoint_fetcher is not None:

@@ -31,13 +31,28 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 import json
+import math
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, TypeVar
 
-__all__ = ["dict_or_empty", "read_json_safe", "write_json_atomic"]
+__all__ = ["csv_safe_cell", "dict_or_empty", "read_json_safe", "write_json_atomic"]
+
+
+def csv_safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula prefixes on strings and drop non-finite floats."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else ""
+    if isinstance(value, int):
+        return value
+    s = str(value)
+    return ("'" + s) if (s and s[0] in ("=", "+", "-", "@", "\t", "\r")) else s
 
 _T = TypeVar("_T")
 

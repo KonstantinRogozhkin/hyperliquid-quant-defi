@@ -892,9 +892,9 @@ def test_opp8_cross_venue_v1_v2_arb_depth_simulates_both_books(monkeypatch: pyte
         assert res_rev["spread_apr_pct"] == pytest.approx(-70.0)
         assert all(c["net_payback_taker_h"] is None for c in res_rev["clips"])
 
-        # Invalid cross-venue specs raise ValueError
+        # Invalid cross-venue specs raise LookupError (MarketNotFoundError)
         for bad_v in ("okx:okx", "okx:unknown", "okx:aster:bybit", "hyperliquid"):
-            with pytest.raises(ValueError):
+            with pytest.raises(LookupError):
                 svc.get_live_arb_depth("ETH", bad_v)
     finally:
         svc.close()

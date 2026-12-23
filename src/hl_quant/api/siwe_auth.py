@@ -28,6 +28,7 @@ import secrets
 import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from eth_account import Account
 from eth_account.messages import encode_defunct
@@ -286,10 +287,16 @@ class SiweAuthManager:
             raise AuthError(401, "SIWE domain mismatch")
 
         uri_raw = parsed.get("uri", "").strip()
-        if uri_raw and clean_expected:
-            uri_host = uri_raw.split("://", 1)[-1].split("/", 1)[0].strip().lower()
-            if uri_host and uri_host != clean_expected:
-                raise AuthError(401, "SIWE URI host mismatch")
+        if not uri_raw:
+            raise AuthError(400, "Missing SIWE URI")
+        try:
+            parsed_uri = urlparse(uri_raw)
+        except ValueError as exc:
+            raise AuthError(401, "Invalid SIWE URI") from exc
+        if parsed_uri.scheme.lower() not in {"http", "https"} or not parsed_uri.netloc:
+            raise AuthError(401, "Invalid SIWE URI")
+        if clean_expected and parsed_uri.netloc.lower() != clean_expected:
+            raise AuthError(401, "SIWE URI host mismatch")
 
         issued_ts = _parse_iso_ts(parsed["issued at"])
         if issued_ts is None or issued_ts > now + 300 or issued_ts < now - NONCE_TTL_S - 300:

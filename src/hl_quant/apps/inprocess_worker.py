@@ -358,6 +358,9 @@ class InProcessLoopRunner:
                     try:
                         with os.fdopen(fd, "w", encoding="utf-8") as out:
                             out.write("\n".join(keep) + "\n")
+                        cur_umask = os.umask(0o077)
+                        os.umask(cur_umask)
+                        os.chmod(tmp, 0o644 & ~cur_umask)
                         os.replace(tmp, self.runs_log_path)
                     except OSError:
                         Path(tmp).unlink(missing_ok=True)

@@ -28,6 +28,7 @@ import random
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from typing import Self
 
 import httpx
 
@@ -266,10 +267,28 @@ def _normalize_allowlist(paths: Iterable[str]) -> list[str]:
     return out
 
 
+class OwnedHttpClientMixin:
+    """Context manager closing ``self.client`` only when constructed internally."""
+
+    _owns_client: bool
+    client: httpx.Client
+
+    def close(self) -> None:
+        if self._owns_client:
+            self.client.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
 __all__ = [
     "DEFAULT_TIMEOUT_S",
     "IDEMPOTENT_METHODS",
     "NEVER_RETRY_PATH_SUFFIXES",
+    "OwnedHttpClientMixin",
     "READ_ONLY_POST_PATHS",
     "RETRY_STATUSES",
     "RetryPolicy",

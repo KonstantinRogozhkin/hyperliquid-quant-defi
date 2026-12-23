@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 import httpx
+from hl_quant.common.http import OwnedHttpClientMixin
 import yaml
 
 
@@ -453,12 +454,14 @@ def _hash_source(label: str, payload: Any) -> str:
     return f"{label}:{sha256(raw).hexdigest()}"
 
 
-class BinanceClient:
-    """Minimal Binance Spot client; it never writes except through ``create_ioc``."""
-
+class _KeyedHttpClient(OwnedHttpClientMixin):
     def __init__(self, api_key: str, api_secret: str, *, client: httpx.Client | None = None):
         self.api_key, self.api_secret = api_key, api_secret
-        self.client = client or httpx.Client(timeout=10.0)
+        self._owns_client, self.client = client is None, client or httpx.Client(timeout=10.0)
+
+
+class BinanceClient(_KeyedHttpClient):
+    """Minimal Binance Spot client; it never writes except through ``create_ioc``."""
 
     def _signed(self, method: str, path: str, params: Mapping[str, Any] | None = None) -> dict[str, Any] | list[dict[str, Any]]:
         values = {key: str(value) for key, value in (params or {}).items() if value is not None}
@@ -537,12 +540,8 @@ class BinanceClient:
         return payload if isinstance(payload, list) else []
 
 
-class BybitClient:
+class BybitClient(_KeyedHttpClient):
     """Bybit V5 signed client for the isolated linear micro-test subaccount."""
-
-    def __init__(self, api_key: str, api_secret: str, *, client: httpx.Client | None = None):
-        self.api_key, self.api_secret = api_key, api_secret
-        self.client = client or httpx.Client(timeout=10.0)
 
     def _private(self, method: str, path: str, *, params: Mapping[str, Any] | None = None, body: Mapping[str, Any] | None = None) -> dict[str, Any]:
         timestamp = str(int(time.time() * 1000))

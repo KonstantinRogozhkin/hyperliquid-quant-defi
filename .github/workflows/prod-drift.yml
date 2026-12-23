@@ -20,9 +20,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           fetch-depth: 300
+          persist-credentials: false
       - name: Compare production build with main
-        run: python3 scripts/ops/check_prod_drift.py --url https://hl.rogozhkin.com --grace-min 45
+        env:
+          DOKPLOY_PUBLIC_URL: ${{ vars.DOKPLOY_PUBLIC_URL || 'https://hl.rogozhkin.com' }}
+        run: python3 scripts/ops/check_prod_drift.py --url "$DOKPLOY_PUBLIC_URL" --grace-min 45
