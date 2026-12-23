@@ -17,6 +17,7 @@ from hl_quant.api.context import ApiContext
 def register_alphas_routes(router: APIRouter, ctx: ApiContext) -> None:
     """Register the ``alphas`` routes on ``router`` (handlers moved verbatim from ``create_app``)."""
     api = ctx.api
+    _cached_subroute = ctx.cached_subroute
     resolved_data_root = ctx.data_root
 
     @router.get("/api/v1/promoted-alphas")
@@ -25,5 +26,7 @@ def register_alphas_routes(router: APIRouter, ctx: ApiContext) -> None:
         from hl_quant.hl_promoted_alpha_pool import build_promoted_alphas_view
 
         api._no_store(response)
-        payload = build_promoted_alphas_view(resolved_data_root)
-        return api._sanitize_json_inner(payload, expose_addr=False)
+        return _cached_subroute(
+            "promoted_alphas",
+            lambda: build_promoted_alphas_view(resolved_data_root),
+        )

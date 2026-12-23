@@ -173,6 +173,8 @@ def test_api_live_arb_history_validation_and_success(tmp_path: Path) -> None:
     assert res2.status_code == 200
     mock_desk.get_live_arb_history.assert_called_with("SOL", "binance:bybit", short_hl=False)
 
-    # Missing market -> 404
-    mock_desk.get_live_arb_history.side_effect = ValueError("Market XYZ not found")
+    # Missing market -> 404 (MarketNotFoundError)
+    from hl_quant.api.live_service_base import MarketNotFoundError
+
+    mock_desk.get_live_arb_history.side_effect = MarketNotFoundError("Market XYZ not found")
     assert client.get("/api/v1/live/arb-history?coin=XYZ&venue=bybit").status_code == 404

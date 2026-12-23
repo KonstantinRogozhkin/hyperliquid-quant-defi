@@ -2759,20 +2759,14 @@ class HyperliquidTestnetSDKAdapter:
     def modify_bulk_alo_orders(self, modifications: list[tuple[int, PlannedOrder]]) -> list[dict[str, Any]]:
         if not modifications:
             return []
-        reqs: list[ModifyRequest] = [
-            {
-                "oid": int(oid),
-                "order": {
-                    "coin": o.coin,
-                    "is_buy": o.side == "buy",
-                    "sz": o.sz,
-                    "limit_px": o.limit_px,
-                    "order_type": {"limit": {"tif": "Alo"}},
-                    "reduce_only": o.reduce_only,
-                },
-            }
-            for oid, o in modifications
-        ]
+        if any(str(o.tif) != "Alo" for _, o in modifications):
+            raise ValueError("modify_bulk_alo_orders requires pure ALO orders")
+        reqs: list[ModifyRequest] = []
+        for oid, o in modifications:
+            ord_spec: dict[str, Any] = {"coin": o.coin, "is_buy": o.side == "buy", "sz": o.sz, "limit_px": o.limit_px, "order_type": {"limit": {"tif": "Alo"}}, "reduce_only": o.reduce_only}
+            if (cloid_obj := self._build_sdk_cloid(o.cloid)) is not None:
+                ord_spec["cloid"] = cloid_obj
+            reqs.append({"oid": int(oid), "order": ord_spec})  # type: ignore[arg-type]
         resp = self._exchange.bulk_modify_orders_new(reqs)
         statuses, err_msg = extract_hl_order_statuses(resp)
         out: list[dict[str, Any]] = []
@@ -5257,9 +5251,11 @@ def execute_rebalance_cycle(
         for c, w in (eff_target_weights or {}).items()
         if isinstance(w, (int, float)) and math.isfinite(float(w)) and abs(float(w)) > 1e-9
     }
+    from hl_quant.common.env import resolve_code_version as _resolve_code_version
+
     summary["surveillance_meta"] = {
         "algo_id": sleeve_id or "hl_testnet_alo_executor",
-        "code_version": os.environ.get("APP_GIT_SHA", "local"),
+        "code_version": _resolve_code_version(),
         "decision_reason": str(summary.get("derisk_mode") or summary.get("status") or "rebalance"),
         "risk_snapshot_sha256": risk_snap_hash,
         "pre_trade_bbo": pre_trade_bbo_meta,

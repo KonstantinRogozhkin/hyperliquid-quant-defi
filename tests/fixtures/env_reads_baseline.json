@@ -17,7 +17,7 @@
  "hl_hyperevm_defi.py": 7,
  "hl_promoted_alpha_pool.py": 1,
  "hl_reconciliation.py": 1,
- "hl_testnet_executor.py": 3,
+ "hl_testnet_executor.py": 2,
  "live_stop_watch.py": 1,
  "paper_tracker.py": 7,
  "scheduling/commands.py": 65,

@@ -231,12 +231,25 @@ def _clean_metrics_dict(m: dict[str, float]) -> dict[str, float | None]:
     return {k: (round(float(v), 5) if math.isfinite(float(v)) else None) for k, v in m.items()}
 
 
+TRAINING_DATA_TTL_SECONDS = 24.0 * 3600.0
+
+
+def _is_cache_fresh(path: Path, max_age_s: float = TRAINING_DATA_TTL_SECONDS) -> bool:
+    """Return True when ``path`` exists and its mtime is strictly newer than ``max_age_s``."""
+    if not path.is_file():
+        return False
+    try:
+        return (time.time() - path.stat().st_mtime) < max_age_s
+    except OSError:
+        return False
+
+
 def _ensure_cc_files(cfg: CrowdCentConfig, cc_client: CrowdCentClient) -> tuple[Path, Path, Path]:
     cfg.cache_dir.mkdir(parents=True, exist_ok=True)
     train_path = cfg.cache_dir / f"training_data_{cfg.training_version}.parquet"
     meta_path = cfg.cache_dir / "meta_model.parquet"
     inf_path = cfg.cache_dir / "inference_current.parquet"
-    if not train_path.is_file():
+    if not _is_cache_fresh(train_path):
         cc_client.download_training_dataset(cfg.training_version, train_path)
     if not meta_path.is_file():
         cc_client.download_meta_model(meta_path)
@@ -468,7 +481,6 @@ def run_benchmark(
                     part_b["overlap_v3_only_composite"] = round(base_comp, 5) if math.isfinite(base_comp) else None
 
                     blend_results: dict[str, Any] = {}
-                    best_comp = base_comp
                     for w in HL_BLEND_CANDIDATES:
                         b10 = _evaluate_oof_blend(
                             joined,
@@ -492,19 +504,13 @@ def run_benchmark(
                             "30d": _clean_metrics_dict(b30),
                             "composite": round(comp, 5) if math.isfinite(comp) else None,
                         }
-                        if math.isfinite(comp) and (not math.isfinite(best_comp) or comp > best_comp + 1e-5):
-                            best_comp = comp
-                            best_hl_weight = w
                     part_b["blends"] = blend_results
                 else:
-                    # No v3 overlap dates (e.g. training_data ends before HyperCore 208d window):
-                    # use modest orthogonal sleeve weight only when hl_only standalone shows positive unique IC
+                    # Diagnostic-only; production best_hl_weight is selected strictly from purge_days=31 below.
                     hl_comp = composite_raw_unique_score(m10_hl, m30_hl)
                     part_b["hl_only_composite"] = round(hl_comp, 5) if math.isfinite(hl_comp) else None
-                    if math.isfinite(hl_comp) and hl_comp > 0.01:
-                        best_hl_weight = 0.20
 
-            # Strict purge_days=31 sub-audit (zero label overlap for target_30d)
+            # Strict purge_days=31 sub-audit (zero label overlap for target_30d) — governs production best_hl_weight.
             hl_oof_p31 = _walkforward_hl_predictions(hl_panel, cfg, min_train_dates=20, purge_days=31)
             if not hl_oof_p31.empty:
                 p31_meta = hl_oof_p31["meta_10d"].notna().any()
@@ -522,11 +528,13 @@ def run_benchmark(
                 )
                 part_b["hl_only_purge31_10d"] = _clean_metrics_dict(m10_p31)
                 part_b["hl_only_purge31_30d"] = _clean_metrics_dict(m30_p31)
+                p31_has_overlap = False
                 if not oof_v3.empty:
                     j31 = hl_oof_p31.merge(
                         oof_v3[["id", "date", "v3_pred_10d", "v3_pred_30d"]], on=["id", "date"], how="inner"
                     )
                     if not j31.empty and j31["date"].nunique() >= 5:
+                        p31_has_overlap = True
                         j31_meta = j31["meta_10d"].notna().any()
                         b31_10 = evaluate_predictions(
                             j31, pred_col="v3_pred_10d", target_col="target_10d", meta_col="meta_10d" if j31_meta else None
@@ -536,6 +544,7 @@ def run_benchmark(
                         )
                         b31_comp = composite_raw_unique_score(b31_10, b31_30)
                         part_b["purge31_v3_only_composite"] = round(b31_comp, 5) if math.isfinite(b31_comp) else None
+                        best_p31_comp = b31_comp
                         blends_p31: dict[str, Any] = {}
                         for w in HL_BLEND_CANDIDATES:
                             bp10 = _evaluate_oof_blend(
@@ -560,7 +569,17 @@ def run_benchmark(
                                 "30d": _clean_metrics_dict(bp30),
                                 "composite": round(pc, 5) if math.isfinite(pc) else None,
                             }
+                            if math.isfinite(pc) and (
+                                pc > best_p31_comp + 1e-5 if math.isfinite(best_p31_comp) else pc > 0.0
+                            ):
+                                best_p31_comp = pc
+                                best_hl_weight = w
                         part_b["blends_purge31"] = blends_p31
+                if not p31_has_overlap:
+                    hl_p31_comp = composite_raw_unique_score(m10_p31, m30_p31)
+                    part_b["hl_only_purge31_composite"] = round(hl_p31_comp, 5) if math.isfinite(hl_p31_comp) else None
+                    if math.isfinite(hl_p31_comp) and hl_p31_comp > 0.01:
+                        best_hl_weight = 0.20
 
     report: dict[str, Any] = {
         "challenge_slug": cfg.challenge_slug,
@@ -603,7 +622,7 @@ def run_predict_or_submit(
     try:
         cfg.cache_dir.mkdir(parents=True, exist_ok=True)
         train_path = cfg.cache_dir / f"training_data_{cfg.training_version}.parquet"
-        if not train_path.is_file():
+        if not _is_cache_fresh(train_path):
             client.download_training_dataset(cfg.training_version, train_path)
 
         inf_path = cfg.cache_dir / "inference_current.parquet"

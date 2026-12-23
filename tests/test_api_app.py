@@ -390,7 +390,7 @@ def test_analytics_many_distinct_epoch_ids_stay_bounded(tmp_path: Path, monkeypa
     for idx in range(150):
         r = client.get(f"/api/v1/analytics?window=since_deploy&epoch_id=ep-{idx}")
         assert r.status_code == 200
-        assert r.json()["epoch_id"] == f"ep-{idx}"
+        assert r.json()["epoch_id"] == "__unknown__"
 
 
 def test_overview_base_payback_revalidates_after_wall_clock_ttl_without_file_changes(tmp_path: Path, monkeypatch):

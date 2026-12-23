@@ -465,6 +465,7 @@ class MarketDataBus:
         self._books: dict[str, BookSnapshot] = {}
         self._depth_cache: dict[str, tuple[float, float, float]] = {}  # coin -> (bid_usd5, ask_usd5, imbalance5)
         self._trades: dict[str, deque[dict[str, Any]]] = {}
+        self._mids: dict[str, float] = {}
         self._oracle: dict[str, float] = {}
         self._funding: dict[str, float] = {}
         self._subscribers: set[asyncio.Queue[MarketDataSnapshot]] = set()
@@ -496,9 +497,12 @@ class MarketDataBus:
         self._subscribed_coins = None if coins is None else {str(c).strip() for c in coins if str(c).strip()}
 
     def drop_coin_book(self, coin: str) -> None:
-        """Remove a coin's cached book/depth when dynamically unsubscribed."""
+        """Remove a coin's cached book/depth/trades/funding/mid when dynamically unsubscribed."""
         self._books.pop(coin, None)
         self._depth_cache.pop(coin, None)
+        self._trades.pop(coin, None)
+        self._funding.pop(coin, None)
+        self._mids.pop(coin, None)
         if self._subscribed_coins is not None:
             self._subscribed_coins.discard(coin)
 
@@ -647,9 +651,10 @@ class MarketDataBus:
             if not coin or (self.ignore_spot_index_mids and coin.startswith("@")):
                 continue
             px = _opt_pos_float(raw_px)
-            if px is None or self._oracle.get(coin) == px:
+            if px is None or self._mids.get(coin) == px:
                 continue
-            self._oracle[coin] = px
+            # Keep allMids separate from authoritative activeAssetCtx oraclePx.
+            self._mids[coin] = px
             updated = True
         return updated
 
@@ -751,11 +756,11 @@ class MarketDataBus:
         books_by_coin = dict(self._books)
         if hot_only:
             recent_trades: dict[str, list[dict[str, Any]]] = {}
-            oracle_map = {c: self._oracle[c] for c in self._books if c in self._oracle}
+            oracle_map = {c: self._oracle[c] if c in self._oracle else self._mids[c] for c in self._books if c in self._oracle or c in self._mids}
             funding_map = {c: self._funding[c] for c in self._books if c in self._funding}
         else:
             recent_trades = {c: [dict(tr) for tr in dq] for c, dq in self._trades.items()}
-            oracle_map = dict(self._oracle)
+            oracle_map = {**self._mids, **self._oracle}
             funding_map = dict(self._funding)
         stale_coins = tuple(sorted(c for c, bk in self._books.items() if (ref_ms - bk.ts_ms) > self.max_stale_ms))
         return MarketDataSnapshot(
@@ -850,6 +855,7 @@ class MarketDataDaemon:
         reconnect_base_sec: float = 1.0,
         reconnect_max_sec: float = 30.0,
         ping_interval_sec: float = 20.0,
+        max_silent_sec: float = 30.0,
         subscribe_all_mids: bool = True,
         subscribe_active_asset_ctx: bool = False,
         ws_connect_fn: Callable[..., Any] | None = None,
@@ -867,6 +873,7 @@ class MarketDataDaemon:
         self.reconnect_base_sec: float = max(0.01, float(reconnect_base_sec))
         self.reconnect_max_sec: float = max(self.reconnect_base_sec, float(reconnect_max_sec))
         self.ping_interval_sec: float = max(1.0, float(ping_interval_sec))
+        self.max_silent_sec: float = max(0.0, float(max_silent_sec))
         self.subscribe_all_mids: bool = bool(subscribe_all_mids)
         self.subscribe_active_asset_ctx: bool = bool(subscribe_active_asset_ctx)
         self._ws_connect_fn: Callable[..., Any] | None = ws_connect_fn
@@ -968,6 +975,7 @@ class MarketDataDaemon:
                             last_full_flush = time.monotonic()
                             last_flush = last_full_flush
                         last_ping = time.monotonic()
+                        last_msg_mono = last_ping
                         last_coin_refresh = last_ping
                         got_message_this_conn = False
 
@@ -991,8 +999,14 @@ class MarketDataDaemon:
 
                             try:
                                 raw = await asyncio.wait_for(ws.recv(), timeout=recv_timeout)
-                            except asyncio.TimeoutError:
+                            except asyncio.TimeoutError as exc:
+                                if self.max_silent_sec > 0.0 and (time.monotonic() - last_msg_mono) >= self.max_silent_sec:
+                                    raise asyncio.TimeoutError(
+                                        f"MarketDataDaemon silent for >= {self.max_silent_sec:.1f}s; reconnecting"
+                                    ) from exc
                                 continue
+
+                            last_msg_mono = time.monotonic()
 
                             if isinstance(raw, bytes):
                                 raw_text = raw.decode("utf-8", errors="replace")
@@ -1022,6 +1036,8 @@ class MarketDataDaemon:
                     raise
                 except Exception:
                     self.bus.ws_connected = False
+                    if self.bus.flush_to_store(force=True) is not None:
+                        flushes += 1
                     if _should_stop():
                         break
                     self.bus.reconnect_count += 1
@@ -1035,14 +1051,9 @@ class MarketDataDaemon:
                 flushes += 1
 
         return {
-            "ws_url": self.ws_url,
-            "coins": list(self.coins),
-            "duration_sec": round(time.monotonic() - started, 3),
-            "seq": self.bus.seq,
-            "messages_ingested": messages_ingested,
-            "reconnect_count": self.bus.reconnect_count,
-            "dropped_messages": self.bus.dropped_messages,
-            "flushes": flushes,
+            "ws_url": self.ws_url, "coins": list(self.coins), "duration_sec": round(time.monotonic() - started, 3),
+            "seq": self.bus.seq, "messages_ingested": messages_ingested, "reconnect_count": self.bus.reconnect_count,
+            "dropped_messages": self.bus.dropped_messages, "flushes": flushes,
         }
 
 
@@ -1123,12 +1134,7 @@ def extract_mids_and_ctxs_from_bus(
     mark_map, oi_map, vol_map = _m("mark_by_coin"), _m("oi_by_coin"), _m("day_vol_by_coin")
     snap_ts_ms = max(0, _safe_int(snapshot.get("ts_ms"), 0))
 
-    coins = list(dict.fromkeys(
-        str(c).strip()
-        for src in (books, bbo, mids_raw, ctxs_raw, oracle_map, funding_map, mark_map, oi_map, vol_map)
-        for c in src
-        if str(c or "").strip()
-    ))
+    coins = list(dict.fromkeys(str(c).strip() for src in (books, bbo, mids_raw, ctxs_raw, oracle_map, funding_map, mark_map, oi_map, vol_map) for c in src if str(c or "").strip()))
 
     mids: dict[str, float] = {}
     ctxs: dict[str, dict[str, Any]] = {}
@@ -1146,13 +1152,8 @@ def extract_mids_and_ctxs_from_bus(
                     coin_ts = max(0, _safe_int(bbo_e[2], 0))
 
         bbo_mid = (0.5 * (best_bid + best_ask)) if (best_bid and best_ask and best_ask >= best_bid) else None
-        mid_px = _first_val(
-            _opt_pos_float, bk.get("mid_px"), bbo_mid, mids_raw.get(coin),
-            rc.get("midPx"), rc.get("mid_px"), mark_map.get(coin), rc.get("markPx"), rc.get("mark_px"), oracle_map.get(coin),
-        )
-        mark_px = _first_val(
-            _opt_pos_float, mark_map.get(coin), rc.get("markPx"), rc.get("mark_px"), mid_px, oracle_map.get(coin),
-        )
+        mid_px = _first_val(_opt_pos_float, bk.get("mid_px"), bbo_mid, mids_raw.get(coin), rc.get("midPx"), rc.get("mid_px"), mark_map.get(coin), rc.get("markPx"), rc.get("mark_px"), oracle_map.get(coin))
+        mark_px = _first_val(_opt_pos_float, mark_map.get(coin), rc.get("markPx"), rc.get("mark_px"), mid_px, oracle_map.get(coin))
         oracle_px = _first_val(_opt_pos_float, oracle_map.get(coin), rc.get("oraclePx"), rc.get("oracle_px"), mark_px)
         funding = _first_val(_opt_finite_float, funding_map.get(coin), rc.get("funding"), rc.get("funding_rate_h"))
         oi_usd = _first_val(_opt_nonneg_float, oi_map.get(coin), rc.get("oi_usd"))
@@ -1162,12 +1163,7 @@ def extract_mids_and_ctxs_from_bus(
                 oi_usd = raw_oi * mark_px
         day_vol_usd = _first_val(_opt_nonneg_float, vol_map.get(coin), rc.get("day_vol_usd"), rc.get("dayNtlVlm"))
 
-        spread_bps = _first_val(
-            _opt_nonneg_float,
-            bk.get("spread_bps"),
-            (((best_ask - best_bid) / bbo_mid) * 1e4) if (bbo_mid and best_bid and best_ask) else None,
-            rc.get("spread_bps"),
-        )
+        spread_bps = _first_val(_opt_nonneg_float, bk.get("spread_bps"), (((best_ask - best_bid) / bbo_mid) * 1e4) if (bbo_mid and best_bid and best_ask) else None, rc.get("spread_bps"))
         if spread_bps is None:
             imp = rc.get("impactPxs")
             if isinstance(imp, Sequence) and not isinstance(imp, (str, bytes)) and len(imp) >= 2:
@@ -1181,12 +1177,7 @@ def extract_mids_and_ctxs_from_bus(
             continue
 
         entry: dict[str, Any] = {"coin": coin, "ts_ms": coin_ts or snap_ts_ms}
-        for k, v in (
-            ("mid_px", mid_px), ("mark_px", mark_px), ("oracle_px", oracle_px),
-            ("funding", funding), ("funding_rate_h", funding),
-            ("oi_usd", oi_usd), ("day_vol_usd", day_vol_usd), ("spread_bps", spread_bps),
-            ("best_bid", best_bid), ("best_ask", best_ask), ("top5_depth_usd", _opt_nonneg_float(bk.get("top5_depth_usd"))),
-        ):
+        for k, v in (("mid_px", mid_px), ("mark_px", mark_px), ("oracle_px", oracle_px), ("funding", funding), ("funding_rate_h", funding), ("oi_usd", oi_usd), ("day_vol_usd", day_vol_usd), ("spread_bps", spread_bps), ("best_bid", best_bid), ("best_ask", best_ask), ("top5_depth_usd", _opt_nonneg_float(bk.get("top5_depth_usd")))):
             if v is not None:
                 entry[k] = v
         if "only_isolated" in rc:

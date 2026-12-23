@@ -28,6 +28,11 @@ from typing import Any
 
 import httpx
 
+from hl_quant.execution.mm_ledger_helpers import (
+    account_equity_usd_by_mode as account_equity_usd,
+    fetch_user_abstraction as _fetch_user_abstraction,
+    read_ledger_halted as _read_ledger_halted,
+)
 from hl_quant.hl_testnet_executor import TESTNET_INFO_URL
 
 LEDGER_FILE = "ledger.json"
@@ -134,15 +139,6 @@ def _testnet_post(client: httpx.Client) -> InfoPost:
     return _post
 
 
-def account_equity_usd(perp_state: dict[str, Any], spot_state: dict[str, Any] | None) -> float:
-    """Perp account value plus spot USDC: transfers can land on either side of the account."""
-    margin = perp_state.get("marginSummary") if isinstance(perp_state, dict) else None
-    perp_val = _f((margin or {}).get("accountValue"))
-    spot_usdc = 0.0
-    for bal in (spot_state or {}).get("balances") or []:
-        if isinstance(bal, dict) and str(bal.get("coin") or "").upper() == "USDC":
-            spot_usdc += _f(bal.get("total"))
-    return perp_val + spot_usdc
 
 
 def net_flow_usd(updates: list[dict[str, Any]], address: str) -> float:
@@ -244,8 +240,7 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def is_halted(out_dir: Path) -> tuple[bool, str]:
-    doc = _read_ledger(out_dir)
-    return bool(doc.get("halted")), str(doc.get("halt_reason") or "")
+    return _read_ledger_halted(out_dir / LEDGER_FILE)
 
 
 def reset_halt(out_dir: Path, *, now_ms: int) -> dict[str, Any]:
@@ -284,6 +279,7 @@ def update_mm_testnet_ledger(
     post: InfoPost | None = None,
     client: httpx.Client | None = None,
     max_drawdown_pct: float = DEFAULT_MAX_DRAWDOWN_PCT,
+    user_abstraction: str | None = None,
 ) -> dict[str, Any]:
     """Read the sub-account from Testnet, update ``ledger.json`` and append a ``ticks.parquet`` row.
 
@@ -298,6 +294,7 @@ def update_mm_testnet_ledger(
         perp = q({"type": "clearinghouseState", "user": address})
         if not isinstance(perp, dict) or not isinstance(perp.get("marginSummary"), dict):
             raise RuntimeError("clearinghouseState unavailable for MM sub-account")
+        abstraction = _fetch_user_abstraction(q, address, override=user_abstraction)
         spot = q({"type": "spotClearinghouseState", "user": address})
         updates = q({"type": "userNonFundingLedgerUpdates", "user": address, "startTime": 0})
         if not isinstance(updates, list):
@@ -320,7 +317,7 @@ def update_mm_testnet_ledger(
         if owns and http is not None:
             http.close()
 
-    equity = account_equity_usd(perp, spot if isinstance(spot, dict) else None)
+    equity = account_equity_usd(perp, spot if isinstance(spot, dict) else None, user_abstraction=abstraction)
     flows = net_flow_usd([u for u in updates if isinstance(u, dict)], address)
     pnl = equity - flows
     open_positions = [

@@ -137,6 +137,7 @@ def register_auth_routes(router: APIRouter, ctx: ApiContext) -> None:
         return {
             "token": raw_token,
             "token_preview": f"{raw_token[:12]}...{raw_token[-6:]}",
+            "jti": api_claims.jti,
             "scope": api_claims.scope,
             "address": api_claims.address,
             "is_admin": api_claims.is_admin,

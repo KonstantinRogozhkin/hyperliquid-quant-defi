@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sqlite3
 import tarfile
@@ -108,39 +109,36 @@ def create_data_backup(
     stamp = now.strftime("%Y%m%d_%H%M%S")
     archive_path = dest_dir / f"hl_data_{stamp}.tar.gz"
 
-    files_to_pack: list[tuple[Path, Path]] = []
-    if root.exists():
-        for p in sorted(root.rglob("*")):
-            if not p.is_file():
-                continue
-            rel = p.relative_to(root)
-            if _should_include(rel):
-                files_to_pack.append((p, rel))
-
+    files_to_pack: list[tuple[Path, Path]] = [
+        (p, p.relative_to(root))
+        for p in (sorted(root.rglob("*")) if root.exists() else ())
+        if p.is_file() and _should_include(p.relative_to(root))
+    ]
     sqlite_files = _discover_sqlite_files(root)
-    total_files_count = len(files_to_pack) + len(sqlite_files)
+    packed_count = len(files_to_pack) + len(sqlite_files)
 
     if dry_run:
-        return {
-            "status": "dry_run",
-            "archive_path": str(archive_path),
-            "files_count": total_files_count,
-            "pruned": [],
-        }
+        return {"status": "dry_run", "archive_path": str(archive_path), "files_count": packed_count, "pruned": []}
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_dir / f".tmp_hl_data_{stamp}_{os.getpid()}.tar.gz"
+    packed_count = 0
     try:
         with tempfile.TemporaryDirectory(prefix="hl_sqlite_backup_") as tmp_dir_str:
             tmp_dir = Path(tmp_dir_str)
             with tarfile.open(tmp_path, "w:gz") as tf:
                 for src, rel in files_to_pack:
-                    tf.add(src, arcname=str(rel))
+                    try:
+                        tf.add(src, arcname=str(rel)); packed_count += 1
+                    except FileNotFoundError as exc:
+                        logging.getLogger(__name__).warning("backup skipped vanished file %s: %s", src, exc)
                 for idx, db_src in enumerate(sqlite_files):
                     rel = db_src.relative_to(root)
                     snap_path = tmp_dir / f"snap_{idx}_{db_src.name}"
-                    _hot_backup_sqlite(db_src, snap_path, timeout=5.0)
-                    tf.add(snap_path, arcname=str(rel))
+                    try:
+                        _hot_backup_sqlite(db_src, snap_path, timeout=5.0); tf.add(snap_path, arcname=str(rel)); packed_count += 1
+                    except FileNotFoundError as exc:
+                        logging.getLogger(__name__).warning("backup skipped vanished sqlite %s: %s", db_src, exc)
         tmp_path.replace(archive_path)
     finally:
         if tmp_path.exists():
@@ -156,7 +154,7 @@ def create_data_backup(
     return {
         "status": "ok",
         "archive_path": str(archive_path),
-        "files_count": total_files_count,
+        "files_count": packed_count,
         "bytes": archive_path.stat().st_size if archive_path.exists() else 0,
         "retained_count": min(len(existing), keep_n),
         "pruned": pruned,

@@ -23,6 +23,7 @@ from hl_quant import paper_tracker as pt
 from hl_quant.apps.testnet_executor.config import _redact_transfer_error
 from hl_quant.apps.testnet_executor.core import run_executor_with_v2_core
 from hl_quant.apps.testnet_executor.plan import ExecutorPlan
+from hl_quant.common.jsonl_log import append_jsonl
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 from hl_quant.risk.xs_neutrality import check_account
 
@@ -82,7 +83,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
         if execute_testnet:
             if not (priv_key and account_addr):
                 raise typer.BadParameter("HL_TESTNET_PRIVATE_KEY and HL_TESTNET_ACCOUNT_ADDRESS are required for --execute-testnet")
-            adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr)
+            adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, require_agent_wallet=True)
         else:
             adapter = ex.DryRunAdapter()
     # Cap HWM ratcheting at oracle-adjusted equity so thin-book mark spikes cannot inflate HWM,
@@ -239,8 +240,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     "collateral_before": collateral_diag,
                     **spot_transfer_result,
                 }
-                with transfer_audit_path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(audit_rec, default=str) + "\n")
+                append_jsonl(transfer_audit_path, [audit_rec], max_bytes=10 * 1024 * 1024, keep=2)
             except OSError:
                 pass
         if execute_testnet and account_addr and spot_transfer_result.get("transferred"):
@@ -509,8 +509,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                         "residual_delta_pct_nav": round(residual_delta_pct_nav, 4),
                         "leg_reconciliation": leg_reconciliation,
                     }
-                    with wd_log_path.open("a", encoding="utf-8") as fh:
-                        fh.write(json.dumps(wd_rec, default=str) + "\n")
+                    append_jsonl(wd_log_path, [wd_rec], max_bytes=10 * 1024 * 1024, keep=2)
                 except OSError:
                     pass
         if xs_constraints is not None and execute_testnet and account_addr:

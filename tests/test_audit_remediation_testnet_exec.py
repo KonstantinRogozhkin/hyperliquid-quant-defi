@@ -18,7 +18,8 @@ def _spec(coin: str, sz_decimals: int = 3) -> ex.AssetSpec:
 
 
 class _RecordingAdapter:
-    def __init__(self) -> None:
+    def __init__(self, *, api_url: str | None = None) -> None:
+        self.api_url = api_url
         self.alo_batches: list[list[ex.PlannedOrder]] = []
         self.alo_orders: list[ex.PlannedOrder] = []
         self.ioc_orders: list[ex.PlannedOrder] = []
@@ -514,7 +515,7 @@ def test_runner_skips_reconciliation_on_kill_switch_or_flat_account(monkeypatch:
     monkeypatch.setattr(ex, "fetch_testnet_funding_apr", lambda _c: {"BTC": 5.0, "ETH": 5.0})
     monkeypatch.setattr(runner.risk, "fetch_testnet_asset_ctxs", lambda _c: {})
     monkeypatch.setattr(runner.pta, "fetch_all_user_ledger_updates", lambda _c, _a: [])
-    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: _RecordingAdapter())
+    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: _RecordingAdapter(api_url=ex.TESTNET_API_URL))
     monkeypatch.setattr(
         ex,
         "execute_rebalance_cycle",

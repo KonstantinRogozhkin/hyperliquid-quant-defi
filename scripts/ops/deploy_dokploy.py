@@ -39,13 +39,13 @@ def _require_env(name: str) -> str:
     return val
 
 
-_SECRET_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+_SECRET_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9_-]{12,}|\bAIza[A-Za-z0-9_-]{16,}")
+_SECRET_AUTH_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+|\bhlro_[A-Za-z0-9._-]+")
 _SECRET_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 
 
 def _redact_snippet(text: str) -> str:
-    s = _SECRET_TOKEN_RE.sub("bot[REDACTED]", text)
-    return _SECRET_HEX64_RE.sub("0x[REDACTED_KEY]", s)
+    return _SECRET_HEX64_RE.sub("0x[REDACTED_KEY]", _SECRET_AUTH_RE.sub("[REDACTED]", _SECRET_TOKEN_RE.sub("[REDACTED]", text)))
 
 
 def upsert_env_var(env_text: str, key: str, value: str) -> str:

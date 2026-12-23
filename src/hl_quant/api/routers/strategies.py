@@ -7,6 +7,7 @@ Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared 
 
 from __future__ import annotations
 
+from collections import Counter
 import re
 from typing import Any
 
@@ -22,6 +23,7 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
     _cached_subroute = ctx.cached_subroute
     build_payload = ctx.build_payload
     resolved_data_root = ctx.data_root
+    should_warmup = ctx.should_warmup
 
     @router.get("/api/v1/strategies/{strategy_id}")
     def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
@@ -37,7 +39,7 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
         resolved_id = api._resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
         if resolved_id not in api.STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
-        snapshot = ctx.analytics_cache.get()
+        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
         payload = _cached_subroute(
             f"strategy_detail:{resolved_id}",
             lambda: build_strategy_detail_payload(resolved_data_root, resolved_id, analytics=snapshot.raw),
@@ -60,10 +62,10 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
         resolved_id = api._resolve_strategy_route_id(strategy_id, STRATEGY_ID_ALIASES)
         if resolved_id not in api.STRATEGY_NAMES and resolved_id not in STRATEGY_MANDATES:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
-        snapshot = ctx.analytics_cache.get()
+        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
         csv_res = _cached_subroute(
             f"strategy_csv:{resolved_id}",
-            lambda: render_strategy_csv(resolved_data_root, resolved_id, analytics=snapshot.raw),
+            lambda: render_strategy_csv(resolved_data_root, resolved_id, analytics=snapshot.sanitized),
             source_version=snapshot.version,
         )
         if csv_res is None:
@@ -117,7 +119,7 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
             payload = build_activity_log_payload(
                 resolved_data_root,
                 tail_fn=lambda path, n: api._tail_jsonl_lines(path, max_lines=n),
-                limit=eff_lim,
+                limit=MAX_LIMIT,
                 build_info=dict(build_payload),
             )
             # Titles/details may quote raw exchange or job errors: apply the same error-text redaction
@@ -128,4 +130,17 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
                         ev[key] = api._redact_error_text(ev[key], expose_addr=expose_addr)
             return payload
 
-        return _cached_subroute(f"activity:{eff_lim}", _build_activity)
+        base_payload = _cached_subroute("activity", _build_activity)
+        events = list(base_payload.get("events") or [])[:eff_lim]
+        total = int(base_payload.get("total_available") or len(events))
+        return {
+            **base_payload,
+            "limit": eff_lim,
+            "truncated": total > eff_lim,
+            "events": events,
+            "counts": {
+                "level": dict(Counter(e["level"] for e in events)),
+                "category": dict(Counter(e["category"] for e in events)),
+                "mode": dict(Counter(e["mode"] for e in events)),
+            },
+        }

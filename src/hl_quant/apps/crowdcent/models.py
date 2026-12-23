@@ -248,8 +248,14 @@ class GrandmasterEnsemble:
         if len(y_fit) < 40:
             raise ValueError(f"Insufficient training samples for GrandmasterEnsemble: {len(y_fit)}")
 
-        if dates is not None:
-            d_arr = pd.Series(dates).iloc[np.flatnonzero(mask)]
+        eff_dates = dates if dates is not None else (x_df.index if isinstance(x_df.index, pd.DatetimeIndex) else None)
+        if eff_dates is not None:
+            d_arr = pd.Series(eff_dates).iloc[np.flatnonzero(mask)]
+            d_ts = pd.to_datetime(d_arr, errors="coerce")
+            order = np.argsort(d_ts.to_numpy(dtype="datetime64[ns]"), kind="mergesort")
+            x_fit = x_fit[order]
+            y_fit = y_fit[order]
+            d_arr = d_arr.iloc[order]
             rec_w = compute_recency_weights(d_arr, half_life_days=self.recency_half_life_days)
         else:
             rec_w = np.ones(len(y_fit), dtype=np.float64)

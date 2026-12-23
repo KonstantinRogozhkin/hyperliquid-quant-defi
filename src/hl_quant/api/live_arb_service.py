@@ -22,6 +22,7 @@ from hl_quant.api.live_service_base import (
     VENUE_LABELS,
     VENUE_TYPES,
     LiveDeskServiceBase,
+    MarketNotFoundError,
     _fmt_utc_sec,
     cache_ttl_s,
     logger,
@@ -188,9 +189,11 @@ class LiveArbService(LiveDeskServiceBase):
             "leg_b_type": leg_b_type,
             "direction": direction,
             "short_hl": short_a,
+            "leg_a_mark_px": q_a.mark_px,
             "hl_mark_px": q_a.mark_px,
             "venue_mark_px": q_b.mark_px,
             "favorable_basis_bps": round(favorable_basis_bps, 2),
+            "leg_a_apr_pct": round(q_a.funding_apr_pct, 2),
             "hl_apr_pct": round(q_a.funding_apr_pct, 2),
             "venue_apr_pct": round(q_b.funding_apr_pct, 2),
             "spread_apr_pct": round(abs_apr, 2),
@@ -614,36 +617,43 @@ class LiveArbService(LiveDeskServiceBase):
     ) -> dict[str, Any]:
         """Fetch L2 orderbooks for HL vs target venue OR cross-venue ``v1:v2`` and evaluate multi-clip executable basis (2s TTL).
 
-        Concurrent identical requests share one upstream computation (singleflight).
+        Raw L2 orderbooks are cached per ``(coin, venue)`` separately from ``clip_usd`` so varying clip
+        sizes share one singleflight/book cache entry and never evict ``arb_spreads`` or ``meta`` keys.
         """
-        sf_key = f"arb_depth:{str(coin).strip()}:{str(venue).strip().lower()}:{clip_usd!r}:{int(bool(short_hl))}"
-        return self._singleflight(
-            sf_key,
-            lambda: self._fetch_live_arb_depth(
-                coin, venue, clip_usd=clip_usd, short_hl=short_hl, force=force, now_s=now_s
-            ),
-        )
-
-    def _fetch_live_arb_depth(
-        self,
-        coin: str,
-        venue: str,
-        *,
-        clip_usd: float = 10_000.0,
-        short_hl: bool = True,
-        force: bool = False,
-        now_s: float | None = None,
-    ) -> dict[str, Any]:
-        now_mono = time.monotonic()
         clean_coin = str(coin).strip()
         clean_venue = str(venue).strip().lower()
         raw_clip = float(clip_usd)
         if not math.isfinite(raw_clip) or raw_clip <= 0.0:
             raise ValueError("clip_usd must be a finite positive number")
         eff_clip = round(raw_clip, 2)
-        cache_key = f"arb_depth:{clean_coin}:{clean_venue}:{eff_clip}:{int(bool(short_hl))}"
+        book_key = f"{clean_coin}:{clean_venue}"
+
         eff_ttl = 0.0 if force else 2.0
-        ok, cached, _ = self._cache_get(cache_key, eff_ttl, now_mono)
+        ok, book_bundle = self._depth_book_cache_get(book_key, eff_ttl, time.monotonic())
+        if not ok or not isinstance(book_bundle, dict):
+            book_bundle = self._singleflight(
+                f"arb_depth_book:{book_key}",
+                lambda: self._fetch_depth_book_bundle(clean_coin, clean_venue, force=force, now_s=now_s),
+            )
+        return self._evaluate_depth_clips(
+            clean_coin,
+            clean_venue,
+            book_bundle,
+            eff_clip=eff_clip,
+            short_hl=bool(short_hl),
+        )
+
+    def _fetch_depth_book_bundle(
+        self,
+        clean_coin: str,
+        clean_venue: str,
+        *,
+        force: bool = False,
+        now_s: float | None = None,
+    ) -> dict[str, Any]:
+        book_key = f"{clean_coin}:{clean_venue}"
+        eff_ttl = 0.0 if force else 2.0
+        ok, cached = self._depth_book_cache_get(book_key, eff_ttl, time.monotonic())
         if ok and isinstance(cached, dict):
             return cached
 
@@ -652,10 +662,10 @@ class LiveArbService(LiveDeskServiceBase):
         if ":" in clean_venue:
             parts = [p.strip() for p in clean_venue.split(":")]
             if len(parts) != 2 or not parts[0] or not parts[1] or parts[0] == parts[1]:
-                raise ValueError(f"Unsupported venue pair for depth check: {clean_venue}")
+                raise MarketNotFoundError(f"Unsupported venue pair for depth check: {clean_venue}")
             leg_a_venue, leg_b_venue = parts[0], parts[1]
             if leg_a_venue not in venue_fetchers or leg_b_venue not in venue_fetchers:
-                raise ValueError(f"Unsupported venue pair for depth check: {clean_venue}")
+                raise MarketNotFoundError(f"Unsupported venue pair for depth check: {clean_venue}")
             leg_a_label = VENUE_LABELS.get(leg_a_venue, leg_a_venue)
             leg_b_label = VENUE_LABELS.get(leg_b_venue, leg_b_venue)
             venue_label = f"{leg_a_label} ↔ {leg_b_label}"
@@ -665,7 +675,7 @@ class LiveArbService(LiveDeskServiceBase):
             )
         else:
             if clean_venue not in venue_fetchers or clean_venue == "hyperliquid":
-                raise ValueError(f"Unsupported venue for depth check: {clean_venue}")
+                raise MarketNotFoundError(f"Unsupported venue for depth check: {clean_venue}")
             leg_a_venue, leg_b_venue = "hyperliquid", clean_venue
             leg_a_label = "HL"
             leg_b_label = VENUE_LABELS.get(clean_venue, clean_venue)
@@ -691,7 +701,7 @@ class LiveArbService(LiveDeskServiceBase):
         q_a = q_a_map.get(clean_coin)
         q_b = q_b_map.get(clean_coin)
         if q_a is None or q_b is None:
-            raise ValueError(f"Market {clean_coin} not found on {leg_a_venue} and {leg_b_venue}")
+            raise MarketNotFoundError(f"Market {clean_coin} not found on {leg_a_venue} and {leg_b_venue}")
 
         def _fetch_leg_book(
             v_name: str, q_obj: cds.DexMarketQuote
@@ -704,6 +714,45 @@ class LiveArbService(LiveDeskServiceBase):
         fut_b = self._arb_pool.submit(_fetch_leg_book, leg_b_venue, q_b)
         a_bids, a_asks = fut_a.result(timeout=self._arb_deadline_s)
         b_bids, b_asks = fut_b.result(timeout=self._arb_deadline_s)
+
+        wall_now = float(now_s if now_s is not None else time.time())
+        bundle: dict[str, Any] = {
+            "leg_a_venue": leg_a_venue,
+            "leg_b_venue": leg_b_venue,
+            "leg_a_label": leg_a_label,
+            "leg_b_label": leg_b_label,
+            "venue_label": venue_label,
+            "taker_rt_bps": taker_rt_bps,
+            "q_a": q_a,
+            "q_b": q_b,
+            "a_bids": a_bids,
+            "a_asks": a_asks,
+            "b_bids": b_bids,
+            "b_asks": b_asks,
+            "observed_at_utc": _fmt_utc_sec(wall_now),
+        }
+        self._depth_book_cache_put(book_key, bundle, time.monotonic())
+        return bundle
+
+    @staticmethod
+    def _evaluate_depth_clips(
+        clean_coin: str,
+        clean_venue: str,
+        bundle: dict[str, Any],
+        *,
+        eff_clip: float,
+        short_hl: bool,
+    ) -> dict[str, Any]:
+        leg_a_venue = bundle["leg_a_venue"]
+        leg_b_venue = bundle["leg_b_venue"]
+        leg_a_label = bundle["leg_a_label"]
+        leg_b_label = bundle["leg_b_label"]
+        venue_label = bundle["venue_label"]
+        taker_rt_bps = bundle["taker_rt_bps"]
+        q_a = bundle["q_a"]
+        q_b = bundle["q_b"]
+        a_bids, a_asks = bundle["a_bids"], bundle["a_asks"]
+        b_bids, b_asks = bundle["b_bids"], bundle["b_asks"]
 
         short_a = bool(short_hl)
         book_mid_basis_bps = cds.compute_book_mid_basis_bps(
@@ -759,8 +808,7 @@ class LiveArbService(LiveDeskServiceBase):
                 }
             )
 
-        wall_now = float(now_s if now_s is not None else time.time())
-        result = {
+        return {
             "coin": clean_coin,
             "venue": clean_venue,
             "venue_label": venue_label,
@@ -771,7 +819,7 @@ class LiveArbService(LiveDeskServiceBase):
             "direction": direction,
             "short_hl": short_a,
             "clip_usd": eff_clip,
-            "observed_at_utc": _fmt_utc_sec(wall_now),
+            "observed_at_utc": bundle["observed_at_utc"],
             "book_mid_basis_bps": book_mid_basis_bps,
             "mark_basis_bps": mark_basis_bps,
             "hl_spread_apr_pct": leg_a_spread_apr,
@@ -783,9 +831,6 @@ class LiveArbService(LiveDeskServiceBase):
             "taker_rt_bps": taker_rt_bps,
             "clips": clips,
         }
-        done_mono = time.monotonic()
-        self._cache_put(cache_key, result, done_mono)
-        return result
 
     def get_live_arb_history(
         self,
@@ -829,15 +874,15 @@ class LiveArbService(LiveDeskServiceBase):
         if ":" in clean_venue:
             parts = clean_venue.split(":")
             if len(parts) != 2 or parts[0] == parts[1]:
-                raise ValueError(f"Unsupported venue pair for spread history: {clean_venue}")
+                raise MarketNotFoundError(f"Unsupported venue pair for spread history: {clean_venue}")
             leg_a_venue, leg_b_venue = parts[0], parts[1]
             if leg_a_venue not in venue_fetchers or leg_b_venue not in venue_fetchers:
-                raise ValueError(f"Unsupported venue pair for spread history: {clean_venue}")
+                raise MarketNotFoundError(f"Unsupported venue pair for spread history: {clean_venue}")
             leg_a_label = VENUE_LABELS.get(leg_a_venue, leg_a_venue)
             leg_b_label = VENUE_LABELS.get(leg_b_venue, leg_b_venue)
         else:
             if clean_venue not in venue_fetchers or clean_venue == "hyperliquid":
-                raise ValueError(f"Unsupported venue for spread history: {clean_venue}")
+                raise MarketNotFoundError(f"Unsupported venue for spread history: {clean_venue}")
             leg_a_venue, leg_b_venue = "hyperliquid", clean_venue
             leg_a_label = "HL"
             leg_b_label = VENUE_LABELS.get(clean_venue, clean_venue)
@@ -863,7 +908,7 @@ class LiveArbService(LiveDeskServiceBase):
         q_a = q_a_map.get(clean_coin)
         q_b = q_b_map.get(clean_coin)
         if q_a is None or q_b is None:
-            raise ValueError(f"Market {clean_coin} not found on {leg_a_venue} and {leg_b_venue}")
+            raise MarketNotFoundError(f"Market {clean_coin} not found on {leg_a_venue} and {leg_b_venue}")
 
         wall_now = float(now_s if now_s is not None else time.time())
         live_ticks = self._get_live_ticks(clean_coin, clean_venue, bool(short_hl))

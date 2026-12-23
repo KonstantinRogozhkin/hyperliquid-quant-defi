@@ -69,6 +69,7 @@ class TestnetExecutorVenueAdapter:
         self.ledger: OrderLedger | None = ledger
         self.strategy_id: str = str(strategy_id)
         self.namespace: str = str(namespace)
+        self._boot_ms: int = int(time.time() * 1000)
         self._cloid_seq: int = 0
         self._oid_index: dict[int, tuple[str, PlannedOrder]] = {}
 
@@ -86,7 +87,7 @@ class TestnetExecutorVenueAdapter:
             self.strategy_id,
             order.coin,
             order.side,
-            f"auto_{self._cloid_seq}",
+            f"auto_{self._boot_ms}_{self._cloid_seq}",
             leg_index=order.child_index,
         )
         return replace(order, cloid=cloid)
@@ -149,24 +150,31 @@ class TestnetExecutorVenueAdapter:
             self._record_submitted(ord_c, ts_ms=ts_ms)
         recs = self._inner.modify_bulk_alo_orders(prepped)
         for (old_oid, ord_c), rec in zip(prepped, recs, strict=False):
-            prev = self._oid_index.pop(old_oid, None)
-            if prev is not None and self.ledger is not None:
-                prev_cloid, prev_ord = prev
-                self.ledger.append_event(
-                    OrderEventType.ORDER_CANCELLED,
-                    cloid=prev_cloid,
-                    venue=self.mode,
-                    strategy_id=self.strategy_id,
-                    coin=prev_ord.coin,
-                    side=prev_ord.side,
-                    tif=prev_ord.tif,
-                    reduce_only=prev_ord.reduce_only,
-                    oid=old_oid,
-                    limit_px=prev_ord.limit_px,
-                    order_sz=prev_ord.sz,
-                    payload={"reason": "modify_replace"},
-                    ts_ms=ts_ms,
-                )
+            confirmed_replaced = False
+            if isinstance(rec, dict) and not rec.get("error"):
+                statuses, err_msg = extract_hl_order_statuses(rec.get("response"))
+                if err_msg is None and statuses:
+                    st0 = statuses[0]
+                    confirmed_replaced = isinstance(st0, dict) and ("resting" in st0 or "filled" in st0)
+            if confirmed_replaced:
+                prev = self._oid_index.pop(old_oid, None)
+                if prev is not None and self.ledger is not None:
+                    prev_cloid, prev_ord = prev
+                    self.ledger.append_event(
+                        OrderEventType.ORDER_CANCELLED,
+                        cloid=prev_cloid,
+                        venue=self.mode,
+                        strategy_id=self.strategy_id,
+                        coin=prev_ord.coin,
+                        side=prev_ord.side,
+                        tif=prev_ord.tif,
+                        reduce_only=prev_ord.reduce_only,
+                        oid=old_oid,
+                        limit_px=prev_ord.limit_px,
+                        order_sz=prev_ord.sz,
+                        payload={"reason": "modify_replace"},
+                        ts_ms=ts_ms,
+                    )
             self._record_response_outcome(ord_c, rec, ts_ms=ts_ms)
         return recs
 

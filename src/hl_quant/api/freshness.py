@@ -101,7 +101,7 @@ class FreshnessEvaluator:
         api: ModuleType,
         data_root: Path,
         build_sha: str,
-        cache_lock: threading.Lock,
+        cache_lock: threading.Lock | threading.RLock,
         clock: Any = time,
     ) -> None:
         self._api = api

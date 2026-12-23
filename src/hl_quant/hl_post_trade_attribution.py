@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.risk.beta_helpers import estimate_coin_btc_beta as _estimate_coin_btc_beta
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import canonicalize_coin, is_hip3_growth_market
 from hl_quant.hl_testnet_executor import extract_hl_order_statuses, load_logged_order_oids
@@ -273,7 +274,7 @@ def fetch_markout_series(
     out: dict[str, list[tuple[int, float]]] = {}
     for coin, t0 in first_by_coin.items():
         pts_by_t: dict[int, float] = {}
-        cur_start = max(0, t0 - 60_000)
+        cur_start = max(0, t0 - 60 * 60_000)
         for _ in range(20):
             if cur_start >= end_ms:
                 break
@@ -342,7 +343,7 @@ def _lookup_benchmark_return_bps(
     """Unsigned benchmark return (bps) over ``[fill_ms, fill_ms + horizon_ms]`` from 1m closes."""
     if not series or fill_ms <= 0:
         return None
-    # Anchor p0 to the latest completed close at/before fill_ms (or first close within 60s after fill_ms)
+    # Anchor p0 strictly to the latest completed close at/before fill_ms (never look ahead).
     lo0, hi0 = 0, len(series)
     while lo0 < hi0:
         mid = (lo0 + hi0) // 2
@@ -353,8 +354,6 @@ def _lookup_benchmark_return_bps(
     idx0 = lo0 - 1
     if idx0 >= 0 and fill_ms - series[idx0][0] <= 120_000:
         p0 = series[idx0][1]
-    elif lo0 < len(series) and series[lo0][0] - fill_ms <= 60_000:
-        p0 = series[lo0][1]
     else:
         return None
 
@@ -374,34 +373,6 @@ def _lookup_benchmark_return_bps(
     return (p1 - p0) / p0 * 1e4
 
 
-def _estimate_coin_btc_beta(
-    coin_series: list[tuple[int, float]] | None,
-    btc_series: list[tuple[int, float]] | None,
-) -> float:
-    """Estimate rolling 1m return beta of ``coin`` onto ``BTC`` (clamped to ``[0.0, 2.5]``)."""
-    if not coin_series or not btc_series or len(coin_series) < 6 or len(btc_series) < 6:
-        return 1.0
-    btc_map = {t: px for t, px in btc_series if px > 0}
-    c_rets: list[float] = []
-    b_rets: list[float] = []
-    for k in range(1, len(coin_series)):
-        t_prev, c0 = coin_series[k - 1]
-        t_cur, c1 = coin_series[k]
-        b0 = btc_map.get(t_prev)
-        b1 = btc_map.get(t_cur)
-        if b0 and b1 and c0 > 0 and c1 > 0 and 0 < (t_cur - t_prev) <= 120_000:
-            c_rets.append((c1 - c0) / c0)
-            b_rets.append((b1 - b0) / b0)
-    if len(b_rets) < 5:
-        return 1.0
-    b_mean = sum(b_rets) / len(b_rets)
-    c_mean = sum(c_rets) / len(c_rets)
-    var_b = sum((x - b_mean) ** 2 for x in b_rets)
-    if var_b <= 1e-14:
-        return 1.0
-    cov_cb = sum((c - c_mean) * (b - b_mean) for c, b in zip(c_rets, b_rets, strict=False))
-    beta = cov_cb / var_b
-    return max(0.0, min(2.5, beta)) if math.isfinite(beta) else 1.0
 
 
 def count_audit_actions(audit_log_path: Path | None, *, min_ts_ms: int | None = None) -> int:
@@ -1244,7 +1215,6 @@ def compute_post_trade_attribution(
         growth_mode_coins if growth_mode_coins is not None else snap_gm_coins
     )
     btc_bench_series = markout_series.get("BTC")
-    beta_cache: dict[str, float] = {}
     mk_cache = load_markout_cache(markout_cache_path)
     mk_cache_dirty = False
     usd_fee_tokens = {"", "USDC", "USD", "USDT", "USDT0", "USDH", "USDE"}
@@ -1338,10 +1308,17 @@ def compute_post_trade_attribution(
                     if coin.upper() == "BTC":
                         conf_bps = 0.0
                     else:
-                        if coin not in beta_cache:
-                            beta_cache[coin] = _estimate_coin_btc_beta(markout_series.get(coin), btc_bench_series)
+                        from hl_quant.instrument_registry import is_crypto_dvol_sensitive_coin
+
+                        is_hip3_non_crypto = (":" in coin) and not is_crypto_dvol_sensitive_coin(coin)
+                        beta_val = _estimate_coin_btc_beta(
+                            markout_series.get(coin),
+                            btc_bench_series,
+                            max_ts_ms=f_ms,
+                            default_beta=0.0 if is_hip3_non_crypto else 1.0,
+                        )
                         btc_ret = _lookup_benchmark_return_bps(btc_bench_series, f_ms, MARKOUT_HORIZON_MS)
-                        conf_bps = (sgn * beta_cache[coin] * btc_ret) if btc_ret is not None else None
+                        conf_bps = (sgn * beta_val * btc_ret) if btc_ret is not None else None
                     if conf_bps is not None:
                         dmk_bps = mk_bps - conf_bps
                 elif cached_entry and cached_entry.get("dmk_bps") is not None and cached_entry.get("conf_bps") is not None:

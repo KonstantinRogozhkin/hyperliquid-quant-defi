@@ -289,7 +289,7 @@ class OverviewBuilder:
         data_root: Path,
         build_payload: dict[str, Any],
         freshness: FreshnessEvaluator,
-        cache_lock: threading.Lock,
+        cache_lock: threading.Lock | threading.RLock,
         health: Callable[[], tuple[dict[str, Any], list[Any]]],
         clock: Any = time,
     ) -> None:
@@ -423,7 +423,12 @@ class OverviewBuilder:
                 with self._lock:
                     self._bg_refreshing = False
 
-        threading.Thread(target=_worker, name="hl-api-ov-swr", daemon=True).start()
+        try:
+            threading.Thread(target=_worker, name="hl-api-ov-swr", daemon=True).start()
+        except Exception:
+            with self._lock:
+                self._bg_refreshing = False
+            raise
 
 
 __all__ = [

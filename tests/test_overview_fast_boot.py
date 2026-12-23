@@ -107,6 +107,10 @@ def test_overview_and_doctor_share_cached_24h_payload(tmp_path: Path, monkeypatc
         epoch_calls += 1
         return compare(*args, **kwargs)
 
+    from types import SimpleNamespace
+    import time as _time
+
+    monkeypatch.setattr("hl_quant.api.context.time", SimpleNamespace(time=lambda: 1_796_000_100.0, monotonic=_time.monotonic))
     monkeypatch.setattr(telemetry, "compute_deploy_epoch_comparison", counting_comparison)
     monkeypatch.setattr(api_app, "build_doctor_diagnostics_payload", counting_doctor)
     app = create_app(data_root=tmp_path, warmup=False)

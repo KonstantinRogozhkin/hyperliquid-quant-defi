@@ -172,6 +172,8 @@ class _FakeInfo:
             return {"balances": []}
         if kind == "userNonFundingLedgerUpdates":
             return list(self.updates)
+        if kind == "userAbstraction":
+            return "standard"
         if kind == "userFillsByTime":
             return [f for f in self.fills if int(f["time"]) >= int(body["startTime"])]
         raise AssertionError(kind)
@@ -346,7 +348,7 @@ def test_runner_quotes_on_subaccount_and_updates_live_ledger(tmp_path: Path, mon
     assert res.exit_code == 0, res.output
     (args, kwargs), = adapter_calls
     assert args == (_TEST_KEY, MASTER)
-    assert kwargs == {"vault_address": SUB}
+    assert kwargs == {"vault_address": SUB, "require_agent_wallet": True}
     assert session_kwargs["account_address"] == SUB  # fills/open orders are read for the sub-account
     assert session_kwargs["execute_live"] is True
     assert session_kwargs["coins"] == ["BTC", "ETH"]
@@ -376,7 +378,7 @@ def test_runner_quotes_on_dedicated_wallet_with_its_own_key(tmp_path: Path, monk
     monkeypatch.setattr(testnet_cli.mtl, "update_mm_testnet_ledger", lambda *_a, **_k: {})
     res = CliRunner().invoke(testnet_cli.app, ["--coins", "BTC", "--execute-testnet", "--output-dir", str(tmp_path)])
     assert res.exit_code == 0, res.output
-    assert adapter_calls == [((_MM_KEY, OTHER), {})]  # its own key, no vaultAddress, never the master key
+    assert adapter_calls == [((_MM_KEY, OTHER), {"require_agent_wallet": True})]  # its own key, no vaultAddress, never the master key
     assert session_kwargs["account_address"] == OTHER
 
 
