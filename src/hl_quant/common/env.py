@@ -31,8 +31,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 import math
 import os
+from pathlib import Path
 
 TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 FALSY: frozenset[str] = frozenset({"0", "false", "no", "off"})
@@ -179,6 +181,23 @@ def describe_registry() -> list[dict[str, object]]:
 def build_sha(default: str = "dev") -> str:
     """``HL_BUILD_SHA`` stripped, or ``default`` when unset/blank."""
     return env_str("HL_BUILD_SHA", default)
+
+
+def resolve_code_version(build_info_path: Path | None = None, *, fallback: str = "local") -> str:
+    """Resolve deployed code SHA from ``HL_BUILD_SHA``, falling back to ``build-info.json``."""
+    ver = (build_sha() or "").strip()
+    if ver == "dev":
+        ver = ""
+    if not ver:
+        try:
+            bi_path = build_info_path or (Path(__file__).resolve().parents[3] / "build-info.json")
+            if bi_path.is_file():
+                bi_doc = json.loads(bi_path.read_text(encoding="utf-8"))
+                if isinstance(bi_doc, dict):
+                    ver = str(bi_doc.get("sha") or bi_doc.get("build_sha") or bi_doc.get("git_sha") or "").strip()
+        except (OSError, ValueError):
+            ver = ""
+    return ver or fallback
 
 
 def data_root() -> str | None:

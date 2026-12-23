@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.api.live_service_base import MarketNotFoundError
 from hl_quant.api.siwe_auth import SessionClaims
 
 
@@ -98,6 +99,7 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
         if net not in {"mainnet", "testnet"}:
             raise HTTPException(status_code=400, detail="network must be 'mainnet' or 'testnet'")
 
+        _enforce_live_fanout_rate_limit(request)
         try:
             payload = live_desk.get_live_account(target_addr, network=net, force=bool(force))
         except Exception as exc:
@@ -170,7 +172,7 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
                 clean_venue,
                 **depth_kwargs,
             )
-        except ValueError as exc:
+        except MarketNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             api.logger.warning("live_arb_depth fetch failed (%s/%s): %s", clean_coin, clean_venue, type(exc).__name__)
@@ -203,7 +205,7 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
                 clean_venue,
                 **hist_kwargs,
             )
-        except ValueError as exc:
+        except MarketNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             api.logger.warning("live_arb_history fetch failed (%s/%s): %s", clean_coin, clean_venue, type(exc).__name__)

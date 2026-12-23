@@ -35,6 +35,7 @@ import pandas as pd
 
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import hl_liquidation_and_funding_alpha as liq
+from hl_quant.common.parquet import append_parquet_bounded as _append_parquet, write_parquet_atomic as _write_parquet_atomic
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,23 +82,6 @@ def _f(v: object, default: float = 0.0) -> float:
     return x if math.isfinite(x) else default
 
 
-def _write_parquet_atomic(path: Path, df: pd.DataFrame) -> None:
-    tmp = path.with_suffix(".tmp.parquet")
-    df.to_parquet(tmp, index=False)
-    tmp.replace(path)
-
-
-def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> pd.DataFrame:
-    if not rows:
-        return pd.read_parquet(path) if path.is_file() else pd.DataFrame()
-    new_df = pd.DataFrame(rows)
-    if path.is_file():
-        old = pd.read_parquet(path)
-        combined = pd.concat([old, new_df], ignore_index=True)
-    else:
-        combined = new_df
-    _write_parquet_atomic(path, combined)
-    return combined
 
 
 # --------------------------------------------------------------------------- H2 / H4 / H5 Pure Extractors

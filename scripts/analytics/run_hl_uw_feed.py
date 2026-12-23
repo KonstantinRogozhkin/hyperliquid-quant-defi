@@ -27,6 +27,8 @@ def main() -> None:
         f"errors={snap.get('errors_count', 0)} vintage_written={snap.get('vintage_files_written', 0)} "
         f"at {snap.get('updated_at_utc')}"
     )
+    if snap.get("status") == "error":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

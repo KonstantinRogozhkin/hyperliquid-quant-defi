@@ -310,6 +310,35 @@ class PlannedOrder:
 # --------------------------------------------------------------------------- Drawdown & kill-switch gates
 
 
+def parse_drawdown_pct_or_halt(raw_dd: object) -> tuple[float, dict[str, str] | None]:
+    """Parse ``drawdown_pct`` strictly; return a ``corrupt_drawdown_pct`` halt reason if non-finite."""
+    if raw_dd is None:
+        return 0.0, None
+    try:
+        dd_val = float(raw_dd)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        dd_val = float("nan")
+    if not math.isfinite(dd_val):
+        return 0.0, {"source": "testnet_risk", "code": "corrupt_drawdown_pct", "detail": f"drawdown_pct={raw_dd!r}"}
+    return dd_val, None
+
+
+def merge_halt_reasons(prev_reasons: object, new_reasons: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Preserve prior latched halt reasons while appending any new distinct ``(source, code)`` entries."""
+    if not isinstance(prev_reasons, list) or not prev_reasons:
+        return new_reasons
+    merged: list[dict[str, str]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for item in [*prev_reasons, *new_reasons]:
+        if not isinstance(item, dict):
+            continue
+        key = (str(item.get("source") or ""), str(item.get("code") or ""))
+        if key not in seen_keys:
+            seen_keys.add(key)
+            merged.append(item)
+    return merged
+
+
 def drawdown_pct(equity_usd: float, high_water_mark_usd: float) -> float:
     """Percent drawdown of ``equity_usd`` below the high-water mark (0 when at/above HWM or HWM unset)."""
     if not (math.isfinite(equity_usd) and math.isfinite(high_water_mark_usd)) or high_water_mark_usd <= 0:

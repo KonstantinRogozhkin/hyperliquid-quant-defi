@@ -410,6 +410,7 @@ def test_pr123_watchdog_only_never_opens_entries_and_unwinds_naked_position(
     hwm3 = tmp_path / "hwm3.json"
     ex.save_high_water_mark(hwm3, 1_200.0, net_external_flow_usd=0.0, last_equity_usd=1_200.0)
     adp3 = _StatefulSeqAdapter()
+    adp3.api_url = ex.TESTNET_API_URL
     monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: adp3)
     rec_calls_3: list[dict[str, Any]] = []
     with patch.object(ex, "reconcile_unhedged_leg_imbalance", side_effect=lambda *_a, **kw: rec_calls_3.append(kw) or {}):

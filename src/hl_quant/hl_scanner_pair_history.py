@@ -151,9 +151,9 @@ def _hip3_history_frame(data_root: Path) -> Any:
     if not path.exists():
         return None
     try:
-        import pandas as pd
+        from hl_quant.hl_analytics_risk import _read_parquet_cached
 
-        return pd.read_parquet(path)
+        return _read_parquet_cached(path)
     except Exception:  # noqa: BLE001 - corrupt/partial parquet degrades to "no scanner history"
         return None
 

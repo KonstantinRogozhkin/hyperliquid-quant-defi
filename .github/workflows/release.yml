@@ -13,6 +13,7 @@ on:
       - "pyproject.toml"
       - "uv.lock"
       - "docker-compose.dokploy.yml"
+      - ".github/actions/**"
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
@@ -71,7 +72,7 @@ jobs:
       UV_NO_PROGRESS: "1"
       UV_COMPILE_BYTECODE: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
@@ -90,7 +91,7 @@ jobs:
       UV_NO_PROGRESS: "1"
       UV_COMPILE_BYTECODE: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
@@ -109,12 +110,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "22"
           cache: "npm"
@@ -140,21 +141,21 @@ jobs:
       SHA: ${{ needs.gate.outputs.sha }}
       BUILT_AT: ${{ needs.gate.outputs.built_at }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build backend image (local load for smoke test)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/backend.Dockerfile
@@ -171,7 +172,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=hl-backend
 
       - name: Build worker image (local load for smoke test)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/backend.Dockerfile
@@ -188,7 +189,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=hl-worker
 
       - name: Build frontend image (local load for smoke test)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/frontend.Dockerfile
@@ -339,7 +340,7 @@ jobs:
     needs: [gate, verify-typecheck, verify-unit, verify-frontend, build-and-push]
     if: needs.gate.outputs.ready == 'true' && vars.DOKPLOY_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ needs.gate.outputs.sha }}
@@ -348,7 +349,7 @@ jobs:
       DOKPLOY_COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
       DOKPLOY_PUBLIC_URL: ${{ vars.DOKPLOY_PUBLIC_URL }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false

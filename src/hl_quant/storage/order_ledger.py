@@ -249,6 +249,7 @@ class OrderLedger:
         self._rlock = _get_path_rlock(self.lock_path)
         self._lock_depth = 0
         self._lock_fd: int | None = None
+        self._lock_exclusive = False
         self._writes_since_checkpoint = 0
         self._last_checkpoint_mono = time.monotonic()
         self._total_maintenance_ns = 0
@@ -269,6 +270,15 @@ class OrderLedger:
         """Acquire re-entrant thread RLock + POSIX advisory ``fcntl.flock`` on ``<db_path>.lock``."""
         with self._rlock:
             if self._lock_depth > 0:
+                if (
+                    not shared
+                    and not self._lock_exclusive
+                    and not self.read_only
+                    and fcntl is not None
+                    and self._lock_fd is not None
+                ):
+                    fcntl.flock(self._lock_fd, fcntl.LOCK_EX)
+                    self._lock_exclusive = True
                 self._lock_depth += 1
                 try:
                     yield
@@ -296,12 +306,14 @@ class OrderLedger:
                         raise
 
             self._lock_fd = fd
+            self._lock_exclusive = not shared
             self._lock_depth = 1
             try:
                 self._sync_conn_identity()
                 yield
             finally:
                 self._lock_depth = 0
+                self._lock_exclusive = False
                 self._lock_fd = None
                 if fd is not None:
                     try:
@@ -429,22 +441,27 @@ class OrderLedger:
             return None
         with self._file_lock():
             conn = self._require_conn()
-            archive_path, new_conn = compact_and_rollover_db(
-                db_path=self.db_path,
-                conn=conn,
-                schema_sql=_SCHEMA_SQL,
-                busy_timeout_ms=self._busy_timeout_ms,
-                wal_autocheckpoint=self._wal_autocheckpoint,
-                synchronous_mode=self._synchronous_mode,
-                max_db_bytes=max_db_bytes,
-                max_archives=max_archives,
-                now_ms=now_ms,
-                hot_backup_fn=self.hot_backup,
-                open_orders=self.get_open_orders(),
-                get_net_positions_fn=lambda v: self.get_net_positions(venue=v),
-                last_fill_prices_fn=lambda v: self._last_fill_prices(venue=v),
-                side_sign_fn=_side_sign,
-            )
+            try:
+                archive_path, new_conn = compact_and_rollover_db(
+                    db_path=self.db_path,
+                    conn=conn,
+                    schema_sql=_SCHEMA_SQL,
+                    busy_timeout_ms=self._busy_timeout_ms,
+                    wal_autocheckpoint=self._wal_autocheckpoint,
+                    synchronous_mode=self._synchronous_mode,
+                    max_db_bytes=max_db_bytes,
+                    max_archives=max_archives,
+                    now_ms=now_ms,
+                    hot_backup_fn=self.hot_backup,
+                    open_orders=self.get_open_orders(),
+                    get_net_positions_fn=lambda v: self.get_net_positions(venue=v),
+                    last_fill_prices_fn=lambda v: self._last_fill_prices(venue=v),
+                    side_sign_fn=_side_sign,
+                )
+            except Exception:
+                self._conn = None
+                self._db_identity = None
+                raise
             self._conn = new_conn
             self._db_identity = stat_db_identity(self.db_path)
             if archive_path is not None:
@@ -654,11 +671,12 @@ class OrderLedger:
 
     def get_order(self, cloid: str) -> OrderRecord | None:
         """Fold all lifecycle events for ``cloid`` into an immutable ``OrderRecord``."""
-        conn = self._require_conn()
-        rows = conn.execute(
-            "SELECT * FROM order_events WHERE cloid = ? ORDER BY seq ASC",
-            (str(cloid),),
-        ).fetchall()
+        with self._file_lock(shared=True):
+            conn = self._require_conn()
+            rows = conn.execute(
+                "SELECT * FROM order_events WHERE cloid = ? ORDER BY seq ASC",
+                (str(cloid),),
+            ).fetchall()
         if not rows:
             return None
         return _fold_rows(rows)
@@ -669,24 +687,25 @@ class OrderLedger:
         venue: str | None = None,
         strategy_id: str | None = None,
     ) -> list[OrderRecord]:
-        conn = self._require_conn()
-        clauses: list[str] = ["event_type NOT IN (?, ?)"]
-        params: list[Any] = [
-            OrderEventType.UNTRACKED_EXCHANGE_ORDER.value,
-            OrderEventType.UNTRACKED_EXCHANGE_POSITION.value,
-        ]
-        if venue is not None:
-            clauses.append("venue = ?")
-            params.append(str(venue))
-        if strategy_id is not None:
-            clauses.append("strategy_id = ?")
-            params.append(str(strategy_id))
+        with self._file_lock(shared=True):
+            conn = self._require_conn()
+            clauses: list[str] = ["event_type NOT IN (?, ?)"]
+            params: list[Any] = [
+                OrderEventType.UNTRACKED_EXCHANGE_ORDER.value,
+                OrderEventType.UNTRACKED_EXCHANGE_POSITION.value,
+            ]
+            if venue is not None:
+                clauses.append("venue = ?")
+                params.append(str(venue))
+            if strategy_id is not None:
+                clauses.append("strategy_id = ?")
+                params.append(str(strategy_id))
 
-        where_sql = " WHERE " + " AND ".join(clauses)
-        rows = conn.execute(
-            f"SELECT * FROM order_events{where_sql} ORDER BY cloid ASC, seq ASC",
-            params,
-        ).fetchall()
+            where_sql = " WHERE " + " AND ".join(clauses)
+            rows = conn.execute(
+                f"SELECT * FROM order_events{where_sql} ORDER BY cloid ASC, seq ASC",
+                params,
+            ).fetchall()
 
         grouped: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
@@ -707,24 +726,21 @@ class OrderLedger:
         strategy_id: str | None = None,
     ) -> list[OrderRecord]:
         """Return all managed orders whose folded state is in ``NON_TERMINAL_STATES``."""
-        return [
-            rec
-            for rec in self._get_all_orders(venue=venue, strategy_id=strategy_id)
-            if rec.state in NON_TERMINAL_STATES
-        ]
+        with self._file_lock(shared=True):
+            return [
+                rec
+                for rec in self._get_all_orders(venue=venue, strategy_id=strategy_id)
+                if rec.state in NON_TERMINAL_STATES
+            ]
 
     def get_net_positions(self, *, venue: str | None = None) -> dict[str, float]:
         """Fold signed filled base quantities per coin (omitting ``abs(qty) <= 1e-12``)."""
-        conn = self._require_conn()
-        if venue is not None:
-            rows = conn.execute(
-                "SELECT coin, side, fill_sz FROM order_events WHERE fill_sz > 0.0 AND venue = ? ORDER BY seq ASC",
-                (str(venue),),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT coin, side, fill_sz FROM order_events WHERE fill_sz > 0.0 ORDER BY seq ASC"
-            ).fetchall()
+        with self._file_lock(shared=True):
+            conn = self._require_conn()
+            if venue is not None:
+                rows = conn.execute("SELECT coin, side, fill_sz FROM order_events WHERE fill_sz > 0.0 AND venue = ? ORDER BY seq ASC", (str(venue),)).fetchall()
+            else:
+                rows = conn.execute("SELECT coin, side, fill_sz FROM order_events WHERE fill_sz > 0.0 ORDER BY seq ASC").fetchall()
 
         net: dict[str, float] = {}
         for row in rows:
@@ -736,16 +752,12 @@ class OrderLedger:
         return {c: qty for c, qty in sorted(net.items()) if abs(qty) > 1e-12}
 
     def _last_fill_prices(self, *, venue: str | None = None) -> dict[str, float]:
-        conn = self._require_conn()
-        if venue is not None:
-            rows = conn.execute(
-                "SELECT coin, fill_px FROM order_events WHERE fill_sz > 0.0 AND fill_px IS NOT NULL AND venue = ? ORDER BY seq ASC",
-                (str(venue),),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT coin, fill_px FROM order_events WHERE fill_sz > 0.0 AND fill_px IS NOT NULL ORDER BY seq ASC"
-            ).fetchall()
+        with self._file_lock(shared=True):
+            conn = self._require_conn()
+            if venue is not None:
+                rows = conn.execute("SELECT coin, fill_px FROM order_events WHERE fill_sz > 0.0 AND fill_px IS NOT NULL AND venue = ? ORDER BY seq ASC", (str(venue),)).fetchall()
+            else:
+                rows = conn.execute("SELECT coin, fill_px FROM order_events WHERE fill_sz > 0.0 AND fill_px IS NOT NULL ORDER BY seq ASC").fetchall()
         prices: dict[str, float] = {}
         for row in rows:
             px = float(row["fill_px"])
@@ -1041,16 +1053,29 @@ class OrderLedger:
             ex_raw = _opt_finite_float(exchange_positions.get(coin))
             ex_val = ex_raw if ex_raw is not None else 0.0
 
+            def _record_unpriced(drift_row: dict[str, Any], diff_val: float, c: str = coin, ev: float = ex_val) -> None:
+                position_drifts.append(drift_row)
+                self.append_event(
+                    OrderEventType.UNTRACKED_EXCHANGE_POSITION, cloid=f"untracked_pos:{venue}:{c}", venue=venue,
+                    strategy_id="reconcile_on_boot", coin=c, side="buy" if ev >= 0.0 else "sell",
+                    tif="", payload=drift_row, ts_ms=ts_v,
+                )
+                breaches.append(f"boot_position_drift_unpriced:{c}:{diff_val:.8f}")
+
             if mark_prices is not None:
-                mark_px = _opt_finite_float(mark_prices.get(coin))
-                if mark_px is None or mark_px <= 0.0:
-                    mark_px = last_px_map.get(coin, 1.0)
-                loc_usd = loc_qty * mark_px
-                ex_usd = ex_val * mark_px
+                mark_px = _opt_finite_float(mark_prices.get(coin)) or last_px_map.get(coin)
+                if mark_px is None or mark_px <= 0.0 or not math.isfinite(mark_px):
+                    diff = ex_val - loc_qty
+                    if abs(diff) > 1e-12:
+                        _record_unpriced({"coin": coin, "local_qty": round(loc_qty, 8), "exchange_qty": round(ex_val, 8), "diff_qty": round(diff, 8), "unpriced": True, "untracked": (coin not in known_ledger_coins) and abs(ex_val) > 1e-12}, diff)
+                    continue
+                loc_usd, ex_usd = loc_qty * mark_px, ex_val * mark_px
             else:
-                ref_px = last_px_map.get(coin, 1.0)
-                loc_usd = loc_qty * ref_px
-                ex_usd = ex_val
+                ref_px = last_px_map.get(coin)
+                if abs(loc_qty) > 1e-12 and (ref_px is None or ref_px <= 0.0 or not math.isfinite(ref_px)):
+                    _record_unpriced({"coin": coin, "local_qty": round(loc_qty, 8), "exchange_notional_usd": round(ex_val, 2), "unpriced": True, "untracked": (coin not in known_ledger_coins) and abs(ex_val) > 1e-12}, ex_val - loc_qty)
+                    continue
+                loc_usd, ex_usd = ((loc_qty * ref_px) if (ref_px is not None and ref_px > 0.0) else 0.0), ex_val
 
             drift_usd = abs(ex_usd - loc_usd)
             is_untracked_ex = (coin not in known_ledger_coins) and abs(ex_val) > 1e-12 and abs(ex_usd) > 1e-6
@@ -1128,23 +1153,8 @@ class OrderLedger:
             ).fetchone()
         last_recon: dict[str, Any] | None = None
         if last_row is not None:
-            last_recon = {
-                "run_id": int(last_row["run_id"]),
-                "ts_ms": int(last_row["ts_ms"]),
-                "ok": bool(last_row["ok"]),
-                "breaches": json.loads(str(last_row["breaches_json"])),
-                "summary": json.loads(str(last_row["summary_json"])),
-            }
-
-        summary: dict[str, Any] = {
-            "observed_at_ms": ts_v,
-            "total_events": total_events,
-            "open_orders_count": len(open_orders_list),
-            "open_orders": open_orders_list,
-            "net_positions": net_positions,
-            "reconciliation_runs_count": recon_runs_count,
-            "last_reconciliation": last_recon,
-        }
+            last_recon = {"run_id": int(last_row["run_id"]), "ts_ms": int(last_row["ts_ms"]), "ok": bool(last_row["ok"]), "breaches": json.loads(str(last_row["breaches_json"])), "summary": json.loads(str(last_row["summary_json"]))}
+        summary: dict[str, Any] = {"observed_at_ms": ts_v, "total_events": total_events, "open_orders_count": len(open_orders_list), "open_orders": open_orders_list, "net_positions": net_positions, "reconciliation_runs_count": recon_runs_count, "last_reconciliation": last_recon}
 
         out_path = Path(path)
         out_path.parent.mkdir(parents=True, exist_ok=True)

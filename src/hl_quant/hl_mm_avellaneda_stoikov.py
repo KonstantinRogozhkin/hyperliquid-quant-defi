@@ -34,6 +34,8 @@ from hl_quant.common.http import make_client
 import numpy as np
 import pandas as pd
 
+from hl_quant import hl_circuit_breaker as _circuit_breaker
+from hl_quant.execution.mm_testnet_halted import CircuitBreakerPollGuard, cancel_active_orders_for_cb_halt
 from hl_quant.common.env import env_bool, mm_fast_scratch_sec
 from hl_quant.common.num import strict_float
 from hl_quant.common.io import dict_or_empty
@@ -1591,6 +1593,7 @@ def run_live_mm_session(
     flatten_on_exit: bool = False,
     params: ASParams = ASParams(),
     audit_log_path: Path | None = None,
+    data_root: Path | None = None,
     client: httpx.Client | None = None,
     tkan_forecaster: TemporalKANSplineForecaster | None = None,
     alpha_decay_monitor: RollingAlphaDecayMonitor | None = None,
@@ -1726,11 +1729,13 @@ def run_live_mm_session(
         last_dms_mono = time.monotonic()
         last_book_ok_mono = time.monotonic()
         rest_peak_pnl = 0.0
+        cb_guard = CircuitBreakerPollGuard(data_root, execute_live=execute_live, is_entries_halted_fn=_circuit_breaker.is_entries_halted)
 
         deadline = time.monotonic() + max(1.0, duration_sec)
         while live_init_ok:
             loop_start = time.monotonic()
             now_ms = int(time.time() * 1000)
+            cb_halt_reason = cb_guard.check(loop_start)
             # Stale market data must not keep quotes alive: only extend the exchange-side Dead Man's
             # Switch while books keep arriving, so a frozen feed lets it fire and pull the quotes.
             if (
@@ -1855,13 +1860,13 @@ def run_live_mm_session(
                 tkan_tilt_bps=tkan_tilt,
                 tkan_decayed=tkan_decayed,
             )
-            eff_halt = fill_sync_halt or adverse_halt or dec.halt_reason
+            eff_halt = cb_halt_reason or fill_sync_halt or adverse_halt or dec.halt_reason
             if eff_halt:
                 halt_events.append(eff_halt)
                 to_cancel = [{"coin": coin, "oid": o["oid"]} for o in active_orders.values() if o.get("oid") is not None]
                 if to_cancel:
                     try:
-                        c_resps = adapter.cancel_all_open_orders(to_cancel)
+                        c_resps = adapter.cancel_all_open_orders(to_cancel, fast=True)
                     except Exception as exc:
                         c_resps = [{"status": "err", "response": str(exc)}]
                     if _cancel_response_ok(c_resps):
@@ -3002,6 +3007,7 @@ async def run_live_mm_ws_session(
     params: ASParams = ASParams(),
     ws_url: str = TESTNET_WS_URL,
     audit_log_path: Path | None = None,
+    data_root: Path | None = None,
     client: httpx.Client | None = None,
     ws_messages: list[dict[str, Any]] | None = None,
     tkan_forecaster: TemporalKANSplineForecaster | None = None,
@@ -3028,6 +3034,7 @@ async def run_live_mm_ws_session(
         params=params,
         ws_url=ws_url,
         audit_log_path=audit_log_path,
+        data_root=data_root,
         client=client,
         ws_messages=ws_messages,
         tkan_forecasters={coin: tkan_forecaster} if tkan_forecaster is not None else None,
@@ -3052,6 +3059,7 @@ async def run_multi_coin_mm_ws_session(
     params: ASParams = ASParams(),
     ws_url: str = TESTNET_WS_URL,
     audit_log_path: Path | None = None,
+    data_root: Path | None = None,
     client: httpx.Client | None = None,
     ws_messages: list[dict[str, Any]] | None = None,
     tkan_forecasters: dict[str, TemporalKANSplineForecaster] | None = None,
@@ -3140,6 +3148,7 @@ async def run_multi_coin_mm_ws_session(
     unsynced_fill_oids: dict[int, int] = {}
     ws_fills_unsynced = False
     ws_live_init_ok = True
+    cb_guard = CircuitBreakerPollGuard(data_root, execute_live=execute_live, is_entries_halted_fn=_circuit_breaker.is_entries_halted)
 
     try:
         meta = fetch_testnet_meta(http)
@@ -3500,23 +3509,12 @@ async def run_multi_coin_mm_ws_session(
             if not can_act and eff_interval_ms > min_action_interval_ms and elapsed_ms >= min_action_interval_ms:
                 st["rate_limit_throttles"] += 1
 
-            eff_halt = ws_reconcile_halt or adverse_halt or dec.halt_reason
+            eff_halt = cb_guard.check(now_mono) or ws_reconcile_halt or adverse_halt or dec.halt_reason
             if eff_halt:
                 st["halt_events"].append(eff_halt)
-                to_c = [{"coin": c_name, "oid": o["oid"]} for o in active_orders[c_name].values() if o.get("oid") is not None]
-                if to_c and can_act:
-                    st["api_attempts"] += len(to_c)
-                    try:
-                        c_resps = await asyncio.to_thread(adapter.cancel_all_open_orders, to_c)
-                    except Exception as exc:
-                        c_resps = [{"status": "err", "response": str(exc)}]
-                    if _cancel_response_ok(c_resps):
-                        st["cancelled"] += len(to_c)
-                        active_orders[c_name].clear()
-                    elif _cancel_response_confirmed_gone(c_resps):
-                        active_orders[c_name].clear()
-                    last_action_mono[c_name] = now_mono
-                elif not to_c:
+                if any(o.get("oid") is not None for o in active_orders[c_name].values()):
+                    await cancel_active_orders_for_cb_halt([c_name], active_orders, stats, last_action_mono, adapter, None, now_mono, cancel_ok_fn=_cancel_response_ok, cancel_gone_fn=_cancel_response_confirmed_gone)
+                else:
                     active_orders[c_name].clear()
             elif can_act:
                 st["half_spreads"].append(dec.half_spread_bps)
@@ -3614,6 +3612,8 @@ async def run_multi_coin_mm_ws_session(
                                 stop_session = True
                                 break
                             now_mono = time.monotonic()
+                            if cb_now := cb_guard.check(now_mono):
+                                await cancel_active_orders_for_cb_halt(coin_list, active_orders, stats, last_action_mono, adapter, cb_now, now_mono, cancel_ok_fn=_cancel_response_ok, cancel_gone_fn=_cancel_response_confirmed_gone)
                             if now_mono - last_ping >= 25.0:
                                 await ws.send(json.dumps({"method": "ping"}))
                                 last_ping = now_mono

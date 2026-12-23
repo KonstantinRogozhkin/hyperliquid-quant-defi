@@ -111,21 +111,24 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         w_clean = api._validate_window(window, default="itd")
         e_clean = api._validate_epoch_id(epoch_id)
+        e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
         norm_status = api._normalize_trades_status(status)
         s_arg, s_key = api._normalize_trades_strategy(strategy)
         eff_limit = min(int(limit), 1000)
-        key = f"trades:{s_key}:{norm_status}:{eff_limit}:{w_clean}:{e_clean or ''}"
+        key = f"trades:{s_key}:{norm_status}:{w_clean}:{e_key or ''}"
         payload = _cached_subroute(
             key,
             lambda: api.build_trades_payload(
                 resolved_data_root,
                 strategy=s_arg,
                 status=norm_status,
-                limit=eff_limit,
+                limit=1000,
                 window=w_clean,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
-                epoch_id=e_clean,
+                epoch_id=e_key,
             ),
         )
-        return prevalidated_json(payload, response)
+        sliced_trades = list(payload.get("trades") or [])[:eff_limit]
+        sliced_payload = {**payload, "trades": sliced_trades, "count": len(sliced_trades)}
+        return prevalidated_json(sliced_payload, response)

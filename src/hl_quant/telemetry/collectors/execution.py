@@ -78,3 +78,31 @@ def collect_execution_funnel(b: _PromBuilder, ctx: MetricsContext) -> None:
                     rpc_p95 = _num(chain_doc.get("rpc_latency_ms"))
     if rpc_p95 is not None:
         b.emit("hl_hyperevm_rpc_latency_p95_ms", rpc_p95, help_text="HyperEVM RPC p95 latency ms")
+    if data_root is not None:
+        mm_live_path = Path(data_root) / "hl_mm_testnet_live" / "ledger.json"
+        if mm_live_path.is_file():
+            mm_live_ledger = _read_optional_json(mm_live_path)
+            halted_val = (
+                1
+                if (
+                    not isinstance(mm_live_ledger, dict)
+                    or not isinstance(mm_live_ledger.get("halted"), bool)
+                    or mm_live_ledger["halted"]
+                )
+                else 0
+            )
+            open_pos_val = (
+                (_num(mm_live_ledger.get("open_positions_count")) or 0)
+                if isinstance(mm_live_ledger, dict)
+                else 0
+            )
+            b.emit(
+                "hl_mm_testnet_live_halted",
+                halted_val,
+                help_text="Live Testnet MM sub-account halt latch (1=halted, 0=active)",
+            )
+            b.emit(
+                "hl_mm_testnet_live_open_positions",
+                open_pos_val,
+                help_text="Open positions count on the live Testnet MM sub-account",
+            )

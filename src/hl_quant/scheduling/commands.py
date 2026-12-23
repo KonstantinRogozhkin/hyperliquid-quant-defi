@@ -1043,9 +1043,9 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             "--state-dir",
             str(data_dir / "paper/hl_hlp_flow_liq_paper"),
             "--onchain-path",
-            str(data_dir / "analytics/hl_onchain_events/latest_snapshot.json"),
+            str(data_dir / "paper/hl_onchain_events/latest_snapshot.json"),
             "--hlp-hedge-path",
-            str(data_dir / "analytics/hl_hlp_hedge/snapshot.json"),
+            str(data_dir / "paper/hl_hlp_hedge/snapshot.json"),
         ]
 
     def _ai_council_tick_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
@@ -1125,12 +1125,14 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
     return cmd
 
 
-def _crowdcent_ranking_daily_cmd(root: Path, _data_dir: Path, _tg: bool) -> list[str]:
+def _crowdcent_ranking_daily_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
     """Daily idempotent multi-slot CrowdCent ``hyperliquid-ranking`` submission CLI argv."""
     cmd = [
         sys.executable,
         str(root / "scripts" / "analytics" / "run_hl_crowdcent_ranking.py"),
         "submit-daily",
+        "--cache-dir",
+        str(data_dir / "paper" / "hl_crowdcent"),
     ]
     if crowdcent_slot() == 1:
         cmd.append("--include-experimental")

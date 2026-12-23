@@ -20,6 +20,8 @@ services:
       HL_ADMIN_WALLETS: ${HL_ADMIN_WALLETS:-}
       HL_MAINNET_WATCH_ADDRESSES: ${HL_MAINNET_WATCH_ADDRESSES:-}
       HL_LIVE_CACHE_TTL_S: ${HL_LIVE_CACHE_TTL_S:-4}
+      HL_REVOKED_API_TOKEN_JTIS: ${HL_REVOKED_API_TOKEN_JTIS:-}
+      HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN: ${HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN:-}
       HL_ORDER_LEDGER_MAX_MB: ${HL_ORDER_LEDGER_MAX_MB:-50}
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
@@ -137,6 +139,9 @@ services:
       DEFILLAMA_API_KEY: ${DEFILLAMA_API_KEY:-}
       HL_UW_FEED_ENABLED: ${HL_UW_FEED_ENABLED:-true}
       HL_UW_MAX_TICKERS: ${HL_UW_MAX_TICKERS:-40}
+      HL_ENABLE_CROWDCENT_DAILY: ${HL_ENABLE_CROWDCENT_DAILY:-false}
+      CROWDCENT_API_KEY: ${CROWDCENT_API_KEY:-}
+      HL_CROWDCENT_SLOT: ${HL_CROWDCENT_SLOT:-1}
       HL_ORDER_LEDGER_MAX_MB: ${HL_ORDER_LEDGER_MAX_MB:-50}
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
@@ -171,6 +176,16 @@ services:
       NUMEXPR_NUM_THREADS: "1"
     volumes:
       - hl-data:/app/data:rw
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_live_marks/snapshot.json')); sys.exit(0 if (time.time()*1000 - int(s.get('ts_ms', 0))) < 60000 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
     stop_grace_period: 15s
     restart: unless-stopped
 

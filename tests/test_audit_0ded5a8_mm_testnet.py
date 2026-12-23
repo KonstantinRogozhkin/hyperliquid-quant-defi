@@ -861,7 +861,7 @@ def test_testnet_spot_usdc_deadlock_detection_and_opt_in_testnet_only_transfer(
 
     # Opt-in live Testnet transfer calls adapter.transfer_spot_usdc_to_perps, logs audit entry, and refreshes account
     class _FakeLiveAdapter(ex.DryRunAdapter):
-        def __init__(self, _pk: str, _addr: str) -> None:
+        def __init__(self, _pk: str, _addr: str, **_kw: object) -> None:
             super().__init__()
             self.api_url = ex.TESTNET_API_URL
             self.transfer_calls: list[dict] = []
@@ -975,7 +975,7 @@ def test_h1_auto_transfer_blocked_by_circuit_breaker_drawdown_and_capital_floor(
     transfer_attempts: list[float] = []
 
     class _SpyAdapter(ex.DryRunAdapter):
-        def __init__(self, _pk: str, _addr: str) -> None:
+        def __init__(self, _pk: str, _addr: str, **_kw: object) -> None:
             super().__init__()
             self.api_url = ex.TESTNET_API_URL
 
@@ -1090,7 +1090,7 @@ def test_h1_auto_transfer_exception_redacted_and_never_aborts_reduce_only_unwind
     placed_orders: list[dict] = []
 
     class _FailingTransferAdapter(ex.DryRunAdapter):
-        def __init__(self, _pk: str, _addr: str) -> None:
+        def __init__(self, _pk: str, _addr: str, **_kw: object) -> None:
             super().__init__()
             self.api_url = ex.TESTNET_API_URL
 

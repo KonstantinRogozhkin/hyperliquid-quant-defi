@@ -43,7 +43,7 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     **{
         spec.id: spec.artifact_key
         for spec in STRATEGY_REGISTRY
-        if spec.artifact_key and (spec.engine in PAPER_SLEEVE_ENGINES or spec.engine == "combiner")
+        if spec.artifact_key and (spec.engine in PAPER_SLEEVE_ENGINES or spec.engine in {"combiner", "mm"})
     },
     "onchain_events": "onchain_events",
     "metamodel_paper": "metamodel_paper",
@@ -62,6 +62,9 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "testnet_attribution": "testnet_attribution",
     "testnet_risk_probe": "testnet_risk",
     "testnet_reconciliation": "reconciliation",
+    "forward_paper_tracker": "forward_paper",
+    "uw_feed_daily": "uw_feed",
+    "ai_council_tick": "ai_council_tick",
 }
 
 

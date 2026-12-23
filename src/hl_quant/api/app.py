@@ -167,6 +167,7 @@ __all__ = [
     "_read_testnet_audit_tail",
     "_redact_error_text",
     "_request_origin_context",
+    "_resolve_epoch_cache_key",
     "_resolve_strategy_route_id",
     "_sanitize_json_inner",
     "_supports_split_metrics_render",
@@ -257,6 +258,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         ("fund_portfolios", "hl_portfolios/last_run.json"),
         ("forward_paper", "hl_forward_paper/state.json"),
         ("uw_feed", "hl_uw_feed/snapshot.json"),
+        ("ai_council_tick", "hl_ai_council/last_run.json"),
     ]
 )
 
@@ -616,6 +618,47 @@ def _validate_epoch_id(epoch_id: str | None) -> str | None:
     return cleaned
 
 
+_UNKNOWN_EPOCH_CACHE_KEY = "__unknown__"
+
+
+def _resolve_epoch_cache_key(
+    data_root: Path,
+    epoch_id: str | None,
+    *,
+    build_sha: str | None = None,
+) -> str | None:
+    """Map an already-validated ``epoch_id`` to a bounded cache key.
+
+    Returns ``None`` when ``epoch_id`` is absent or matches the current deploy epoch (routing back
+    to the primary current-epoch cache), the matching historical epoch ID when present in
+    ``deploy_epoch.json['history']``, or the single canonical ``"__unknown__"`` sentinel otherwise
+    so arbitrary caller strings can never thrash or bloat ``SubrouteCache``.
+    """
+    if epoch_id is None:
+        return None
+    cleaned = str(epoch_id).strip()
+    if not cleaned:
+        return None
+    epoch_doc = _read_json(data_root / "deploy_epoch.json") or {}
+    worker_doc = _read_json(data_root / "hl_worker_status.json") or {}
+    resolved_sha = str(
+        epoch_doc.get("build_sha") or worker_doc.get("build_sha") or build_sha or "dev"
+    ).strip() or "dev"
+    canonical_current = str(epoch_doc.get("epoch_id") or resolved_sha).strip() or resolved_sha
+    if cleaned in {canonical_current, resolved_sha}:
+        return None
+    raw_history = epoch_doc.get("history")
+    history: list[Any] = raw_history if isinstance(raw_history, list) else []
+    for entry in reversed(history):
+        if not isinstance(entry, dict):
+            continue
+        h_id = str(entry.get("epoch_id") or "").strip()
+        h_sha = str(entry.get("build_sha") or "").strip()
+        if cleaned in {h_id, h_sha} and (entry.get("cutoff_ms") or entry.get("started_at_utc")):
+            return h_id or h_sha
+    return _UNKNOWN_EPOCH_CACHE_KEY
+
+
 def _normalize_trades_status(status: str | None) -> str:
     norm = str(status or "closed").strip().lower()
     return norm if norm in {"closed", "open", "all"} else "closed"
@@ -877,13 +920,20 @@ def _request_origin_context(request: Request) -> tuple[str, str, bool]:
 
 
 def _enforce_same_origin(request: Request, expected_host: str, allowed_cors_origins: set[str]) -> None:
+    _ = allowed_cors_origins  # CORS is GET-only and non-credentialed; never bypasses auth CSRF checks.
     origin = request.headers.get("origin", "").strip()
     if not origin:
+        sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            raise HTTPException(status_code=403, detail="Cross-site auth request rejected")
         return
-    if origin in allowed_cors_origins:
-        return
-    parsed = urlparse(origin)
-    if (parsed.netloc or "").lower() != expected_host.lower():
+    try:
+        parsed = urlparse(origin)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="Invalid Origin header") from exc
+    _, _, is_https = _request_origin_context(request)
+    expected_scheme = "https" if is_https else "http"
+    if (parsed.scheme or "").lower() != expected_scheme or (parsed.netloc or "").lower() != expected_host.lower():
         raise HTTPException(status_code=403, detail="Cross-origin auth request rejected")
 
 

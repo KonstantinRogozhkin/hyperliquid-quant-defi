@@ -29,6 +29,10 @@ logger = logging.getLogger("hl_quant.live_desk")
 
 _T = TypeVar("_T")
 
+
+class MarketNotFoundError(LookupError):
+    """Raised when a requested (coin, venue) market pair is unavailable on upstream venues."""
+
 HL_MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info"
 HL_TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
 HLP_VAULT_ADDRESS = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"
@@ -206,6 +210,7 @@ class LiveDeskServiceBase:
         self._client_lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._cache: dict[str, tuple[float, Any]] = {}
+        self._depth_book_cache: dict[str, tuple[float, Any]] = {}
         self._venue_cache: dict[str, tuple[float, dict[str, cds.DexMarketQuote]]] = {}
         self._venue_slow_until: dict[str, tuple[float, str]] = {}
         self._arb_bg_refreshing: dict[str, bool] = {}
@@ -307,11 +312,30 @@ class LiveDeskServiceBase:
             return False, None, age
 
     def _cache_put(self, key: str, value: Any, now_mono: float) -> None:
+        protected = ("arb_spreads:", "perp_meta:", "spot_meta:")
         with self._cache_lock:
             if len(self._cache) >= 128 and key not in self._cache:
-                oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
+                evictable = [k for k in self._cache if not k.startswith(protected)]
+                pool = evictable if evictable else list(self._cache.keys())
+                oldest_key = min(pool, key=lambda k: self._cache[k][0])
                 self._cache.pop(oldest_key, None)
             self._cache[key] = (now_mono, value)
+
+    def _depth_book_cache_get(self, key: str, ttl_s: float, now_mono: float) -> tuple[bool, Any]:
+        with self._cache_lock:
+            hit = self._depth_book_cache.get(key)
+            if hit is None:
+                return False, None
+            if max(0.0, now_mono - hit[0]) <= ttl_s:
+                return True, hit[1]
+            return False, None
+
+    def _depth_book_cache_put(self, key: str, value: Any, now_mono: float) -> None:
+        with self._cache_lock:
+            if len(self._depth_book_cache) >= 128 and key not in self._depth_book_cache:
+                oldest_key = min(self._depth_book_cache, key=lambda k: self._depth_book_cache[k][0])
+                self._depth_book_cache.pop(oldest_key, None)
+            self._depth_book_cache[key] = (now_mono, value)
 
     def _post_hl_info(self, info_url: str, body: dict[str, Any]) -> Any:
         resp = self._client().post(info_url, json=body)

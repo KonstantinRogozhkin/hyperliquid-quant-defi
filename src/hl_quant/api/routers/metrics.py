@@ -46,7 +46,7 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
     @router.get("/api/v1/metrics")
     def prometheus_metrics(request: Request) -> PlainTextResponse:
         expected_token = os.environ.get("HL_METRICS_BEARER_TOKEN", "").strip()
-        require_auth = os.environ.get("HL_REQUIRE_METRICS_AUTH", "").strip().lower() in {"1", "true", "yes"}
+        require_auth = os.environ.get("HL_REQUIRE_METRICS_AUTH", "").strip().lower() in {"1", "true", "yes", "on"}
         if expected_token:
             auth_raw = request.headers.get("authorization", "").strip()
             scheme, _, supplied = auth_raw.partition(" ")

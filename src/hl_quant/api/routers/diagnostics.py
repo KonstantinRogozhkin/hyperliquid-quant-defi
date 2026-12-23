@@ -40,8 +40,9 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         w_clean = api._validate_window(window, default="24h")
         e_clean = api._validate_epoch_id(epoch_id)
+        e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
         eff_limit = min(int(limit), 100)
-        key = f"gates:{w_clean}:{eff_limit}:{e_clean or ''}"
+        key = f"gates:{w_clean}:{eff_limit}:{e_key or ''}"
         return _cached_subroute(
             key,
             lambda: api.build_gates_diagnostics_payload(
@@ -50,7 +51,7 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 limit=eff_limit,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
-                epoch_id=e_clean,
+                epoch_id=e_key,
             ),
         )
 
@@ -64,8 +65,9 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         w_clean = api._validate_window(window, default="itd")
         e_clean = api._validate_epoch_id(epoch_id)
+        e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
         attr_etag = _weak_etag(
-            f"autopilot_attribution:{w_clean}:{e_clean or ''}",
+            f"autopilot_attribution:{w_clean}:{e_key or ''}",
             _artifact_fingerprint(
                 id(api.build_autopilot_attribution_payload),
                 ttl_seconds=60,
@@ -86,10 +88,10 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 window=w_clean,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
-                epoch_id=e_clean,
+                epoch_id=e_key,
             )
 
-        return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_clean or ''}", _build)
+        return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_key or ''}", _build)
 
     @router.get("/api/v1/diagnostics/doctor", response_model=DoctorDiagnosticsResponse)
     def diagnostics_doctor(
@@ -101,9 +103,10 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         w_clean = api._validate_window(window, default="24h")
         e_clean = api._validate_epoch_id(epoch_id)
+        e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
         doc_fp = _artifact_fingerprint(id(api.build_doctor_diagnostics_payload), ttl_seconds=30)
         doc_etag = _weak_etag(
-            f"doctor:{w_clean}:{e_clean or ''}",
+            f"doctor:{w_clean}:{e_key or ''}",
             doc_fp,
             extra=_freshness_validator(doc_fp, max_age_bucket_s=120),
         )
@@ -113,7 +116,7 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
 
-        checks = ctx.doctor_checks(w_clean, e_clean)
+        checks = ctx.doctor_checks(w_clean, e_key)
         # Epoch comparison always spans the entire ledger, independent of the
         # checks' window. Cache and sanitize it separately from the health summary.
         epochs = _cached_subroute(
@@ -132,14 +135,15 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         w_clean = api._validate_window(window, default="7d")
         e_clean = api._validate_epoch_id(epoch_id)
+        e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
         return _cached_subroute(
-            f"recon_bridge:{w_clean}:{e_clean or ''}",
+            f"recon_bridge:{w_clean}:{e_key or ''}",
             lambda: api.build_live_reconciliation_bridge_payload(
                 resolved_data_root,
                 window=w_clean,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
-                epoch_id=e_clean,
+                epoch_id=e_key,
             ),
         )
 

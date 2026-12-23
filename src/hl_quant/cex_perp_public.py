@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 import json
 import math
+import os
 from pathlib import Path
 import threading
 import time
@@ -1454,15 +1455,11 @@ def _save_mexc_disk_cycle_cache(
                     if isinstance(v, dict) and (now_wall_s - _pos_float(v.get("saved_at_s"))) < _MEXC_DISK_CACHE_TTL_SEC:
                         doc[str(k)] = v
         for sym, (cyc, nxt_ms, _fr, _mono) in updates.items():
-            doc[sym] = {
-                "collect_cycle_h": float(cyc),
-                "next_settle_ms": int(nxt_ms) if nxt_ms else None,
-                "saved_at_s": round(now_wall_s, 1),
-            }
+            doc[sym] = {"collect_cycle_h": float(cyc), "next_settle_ms": int(nxt_ms) if nxt_ms else None, "saved_at_s": round(now_wall_s, 1)}
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_path.with_suffix(".tmp.json")
+        tmp = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        tmp.replace(cache_path)
+        os.replace(tmp, cache_path)
     except (OSError, TypeError, ValueError) as exc:  # disk I/O or a non-serialisable cache entry
         note_degraded(__name__, "mexc.disk_cache_write", exc)
 

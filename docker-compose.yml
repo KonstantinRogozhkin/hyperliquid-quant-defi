@@ -24,6 +24,8 @@ services:
       HL_ADMIN_WALLETS: ${HL_ADMIN_WALLETS:-}
       HL_MAINNET_WATCH_ADDRESSES: ${HL_MAINNET_WATCH_ADDRESSES:-}
       HL_LIVE_CACHE_TTL_S: ${HL_LIVE_CACHE_TTL_S:-4}
+      HL_REVOKED_API_TOKEN_JTIS: ${HL_REVOKED_API_TOKEN_JTIS:-}
+      HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN: ${HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN:-}
     volumes:
       - ./data:/app/data:ro
     ports:
@@ -89,6 +91,16 @@ services:
       HL_BUILD_SHA: ${DEPLOY_SHA:-local}
     volumes:
       - ./data:/app/data:rw
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_market_data_bus/snapshot.json')); sys.exit(0 if (time.time()*1000 - int(s.get('ts_ms', 0))) < 60000 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
     stop_grace_period: 15s
     restart: unless-stopped
 
@@ -111,6 +123,16 @@ services:
       HL_ENABLE_TESTNET_EXECUTION: ${HL_ENABLE_TESTNET_EXECUTION:-false}
     volumes:
       - ./data:/app/data:rw
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_low_latency_runner/state.json')); sys.exit(0 if (time.time()*1000 - int(s.get('observed_at_ms', 0))) < 60000 else 1)"
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
     stop_grace_period: 15s
     restart: unless-stopped
 

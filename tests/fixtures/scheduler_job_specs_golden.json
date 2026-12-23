@@ -831,7 +831,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_hlp_flow_liq_paper_tick.py", "--state-dir", "<DATA>/paper/hl_hlp_flow_liq_paper", "--onchain-path", "<DATA>/analytics/hl_onchain_events/latest_snapshot.json", "--hlp-hedge-path", "<DATA>/analytics/hl_hlp_hedge/snapshot.json"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_hlp_flow_liq_paper_tick.py", "--state-dir", "<DATA>/paper/hl_hlp_flow_liq_paper", "--onchain-path", "<DATA>/paper/hl_onchain_events/latest_snapshot.json", "--hlp-hedge-path", "<DATA>/paper/hl_hlp_hedge/snapshot.json"],
     "command_telegram": null
    },
    {

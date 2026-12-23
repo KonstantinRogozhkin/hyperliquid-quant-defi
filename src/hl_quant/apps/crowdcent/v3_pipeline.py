@@ -36,6 +36,7 @@ from hl_quant.apps.crowdcent.pipeline import (
     _ensure_date_col,
     _evaluate_oof_blend,
     _get_feature_cols,
+    _is_cache_fresh,
     _load_meta_model,
     _walkforward_hl_predictions,
     compute_forward_rank_targets_from_candles,
@@ -472,10 +473,11 @@ def run_daily_multi_slot(
     try:
         already = _submitted_slots_for_current_period(client) if not force else set()
         winner = _safe_load_ablation_winner(cfg)
+        primary_slot = max(1, int(cfg.slot))
 
         slot_specs: list[dict[str, Any]] = [
             {
-                "slot": 1,
+                "slot": primary_slot,
                 "is_experimental": False,
                 "preset": winner["winner_preset"],
                 "neutralization": winner["winner_neutralization"],
@@ -488,37 +490,36 @@ def run_daily_multi_slot(
             }
         ]
         if include_experimental:
-            slot_specs.extend(
-                [
-                    {
-                        "slot": 2,
-                        "is_experimental": True,
-                        "preset": "v3_grandmaster",
-                        "neutralization": 0.35,
-                        "cross_horizon": cfg.cross_horizon_blend,
-                        "hl_weight": 0.30,
-                        "notes": "hl_quant v3-exp high-unique (neut=0.35, w_hl=0.30, 18 HL)",
-                    },
-                    {
-                        "slot": 3,
-                        "is_experimental": True,
-                        "preset": "neural_linear",
-                        "neutralization": 0.15,
-                        "cross_horizon": 0.15,
-                        "hl_weight": 0.20,
-                        "notes": "hl_quant v3-exp neural_linear (Ridge+MLP, no GBDT, w_hl=0.20, 18 HL)",
-                    },
-                    {
-                        "slot": 4,
-                        "is_experimental": True,
-                        "preset": "v2",
-                        "neutralization": 0.0,
-                        "cross_horizon": 0.0,
-                        "hl_weight": 0.10,
-                        "notes": "hl_quant v2 control baseline (Ridge+HGB 180f, w_hl=0.10, 18 HL)",
-                    },
-                ]
-            )
+            exp_specs = [
+                {
+                    "slot": 2,
+                    "is_experimental": True,
+                    "preset": "v3_grandmaster",
+                    "neutralization": 0.35,
+                    "cross_horizon": cfg.cross_horizon_blend,
+                    "hl_weight": 0.30,
+                    "notes": "hl_quant v3-exp high-unique (neut=0.35, w_hl=0.30, 18 HL)",
+                },
+                {
+                    "slot": 3,
+                    "is_experimental": True,
+                    "preset": "neural_linear",
+                    "neutralization": 0.15,
+                    "cross_horizon": 0.15,
+                    "hl_weight": 0.20,
+                    "notes": "hl_quant v3-exp neural_linear (Ridge+MLP, no GBDT, w_hl=0.20, 18 HL)",
+                },
+                {
+                    "slot": 4,
+                    "is_experimental": True,
+                    "preset": "v2",
+                    "neutralization": 0.0,
+                    "cross_horizon": 0.0,
+                    "hl_weight": 0.10,
+                    "notes": "hl_quant v2 control baseline (Ridge+HGB 180f, w_hl=0.10, 18 HL)",
+                },
+            ]
+            slot_specs.extend(sp for sp in exp_specs if int(sp["slot"]) != primary_slot)
 
         pending_specs = [sp for sp in slot_specs if sp["slot"] not in already]
         if not pending_specs:
@@ -530,7 +531,7 @@ def run_daily_multi_slot(
 
         cfg.cache_dir.mkdir(parents=True, exist_ok=True)
         train_path = cfg.cache_dir / f"training_data_{cfg.training_version}.parquet"
-        if not train_path.is_file():
+        if not _is_cache_fresh(train_path):
             client.download_training_dataset(cfg.training_version, train_path)
 
         inf_path = cfg.cache_dir / "inference_current.parquet"
@@ -624,7 +625,7 @@ def run_daily_multi_slot(
             validate_submission_df(sub_df, expected_ids)
             slot_path = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
             sub_df.to_parquet(slot_path, index=False)
-            if slot_num == 1:
+            if slot_num == primary_slot:
                 sub_df.to_parquet(cfg.cache_dir / "submission_latest.parquet", index=False)
 
             receipt = client.submit_predictions(
@@ -646,7 +647,7 @@ def run_daily_multi_slot(
                 "receipt": receipt,
             }
             write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
-            if slot_num == 1:
+            if slot_num == primary_slot:
                 write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
             slot_results.append(entry)
 
