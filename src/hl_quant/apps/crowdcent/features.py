@@ -10,6 +10,10 @@ Extracts the exact horizon-matched signals used by our live XS sleeves:
 - ``hl_funding_shock_8_168``: ``-(MA_8h(funding_1h) - MA_168h(funding_1h))``
 - ``hl_btc_beta_7d``: 168h rolling OLS beta vs BTC (clipped ``[0, 3]``)
 - ``hl_rvol_14d``: 336h rolling std of hourly log-returns
+- ``hl_amihud_14d``: ``-mean_336h(|ret_1h| / log1p(vol_usd))`` (inverted Amihud illiquidity)
+- ``hl_skew_14d``: 336h rolling skewness of hourly log-returns
+- ``hl_upside_vol_ratio_14d``: ``0.5 * log((mean_336h(r+^2) + 1e-10) / (mean_336h(r-^2) + 1e-10))``
+- ``hl_funding_pos_frac_14d``: ``-mean_336h(funding_1h > 0)`` (inverted positive-funding persistence)
 """
 
 from __future__ import annotations
@@ -55,6 +59,10 @@ HYPERCORE_FEATURE_COLS: tuple[str, ...] = (
     "hl_funding_shock_8_168",
     "hl_btc_beta_7d",
     "hl_rvol_14d",
+    "hl_amihud_14d",
+    "hl_skew_14d",
+    "hl_upside_vol_ratio_14d",
+    "hl_funding_pos_frac_14d",
 )
 
 
@@ -415,8 +423,24 @@ def compute_coin_daily_features(
         resid_1h = ret_1h - beta_7d * btc_r
 
     lb_rvol = max(48, int(cfg.rvol_lookback_hours))
+    min_rvol = max(48, lb_rvol // 3)
     rvol_14d = ret_1h.rolling(lb_rvol, min_periods=48).std()
     vol_72h = ret_1h.rolling(72, min_periods=24).std().clip(lower=0.002)
+
+    # Inverted Amihud illiquidity: -mean_336h(|ret_1h| / log1p(vol_usd))
+    log_vol = pd.Series(np.log1p(vol_usd.clip(lower=0.0).to_numpy(dtype=np.float64)), index=idx_ms)
+    amihud_bar = ret_1h.abs() / log_vol.replace(0.0, np.nan)
+    amihud_14d = -amihud_bar.rolling(lb_rvol, min_periods=min_rvol).mean()
+
+    # 14d hourly return skewness
+    skew_14d = ret_1h.rolling(lb_rvol, min_periods=min_rvol).skew().clip(-10.0, 10.0)
+
+    # 14d upside/downside hourly semivariance ratio
+    pos_r2 = ret_1h.clip(lower=0.0).pow(2)
+    neg_r2 = ret_1h.clip(upper=0.0).pow(2)
+    up_sv = pos_r2.rolling(lb_rvol, min_periods=min_rvol).mean()
+    dn_sv = neg_r2.rolling(lb_rvol, min_periods=min_rvol).mean()
+    upside_vol_ratio_14d = 0.5 * np.log((up_sv + 1e-10) / (dn_sv + 1e-10))
 
     # 1. CLV pressure (14d mean of hourly (2C - H - L) / (H - L))
     rng = high - low
@@ -457,10 +481,11 @@ def compute_coin_daily_features(
         vr_parts.append(np.log(ratio_k))
     vr_14d = (sum(vr_parts) / float(len(vr_parts))) if vr_parts else pd.Series(np.nan, index=idx_ms)
 
-    # 5. Funding-derived features (NFRC_30d, Funding Level 14d, Funding Shock 8h-168h)
+    # 5. Funding-derived features (NFRC_30d, Funding Level 14d, Funding Shock 8h-168h, Pos Frac 14d)
     nfrc_30d = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
     funding_level_14d = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
     funding_shock = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
+    funding_pos_frac_14d = pd.Series(np.nan, index=idx_ms, dtype=np.float64)
 
     if funding_df is not None and not funding_df.empty:
         f_norm = _normalize_funding_df(funding_df)
@@ -472,7 +497,11 @@ def compute_coin_daily_features(
             ).reindex(idx_ms)
 
             lb_fl = max(48, int(cfg.funding_level_lookback_hours))
-            funding_level_14d = -f_series.rolling(lb_fl, min_periods=max(48, lb_fl // 3)).sum()
+            min_fl = max(48, lb_fl // 3)
+            funding_level_14d = -f_series.rolling(lb_fl, min_periods=min_fl).sum()
+            funding_pos_frac_14d = -(f_series > 0.0).astype(np.float64).where(f_series.notna()).rolling(
+                lb_fl, min_periods=min_fl
+            ).mean()
 
             fs_s = max(2, int(cfg.funding_shock_short_hours))
             fs_l = max(fs_s * 2, int(cfg.funding_shock_long_hours))
@@ -500,6 +529,10 @@ def compute_coin_daily_features(
             "hl_funding_shock_8_168": funding_shock,
             "hl_btc_beta_7d": beta_7d,
             "hl_rvol_14d": rvol_14d,
+            "hl_amihud_14d": amihud_14d,
+            "hl_skew_14d": skew_14d,
+            "hl_upside_vol_ratio_14d": upside_vol_ratio_14d,
+            "hl_funding_pos_frac_14d": funding_pos_frac_14d,
         },
         index=idx_ms,
     )

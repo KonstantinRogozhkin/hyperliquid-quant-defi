@@ -19,6 +19,7 @@ from hl_quant.apps.crowdcent import (  # noqa: E402
     CrowdCentClient,
     CrowdCentConfig,
     run_benchmark,
+    run_meta_model_fund_study,
     run_predict_or_submit,
 )
 from hl_quant.common.dotenv import load_dotenv  # noqa: E402
@@ -66,6 +67,14 @@ def benchmark() -> None:
     """Run purged walk-forward benchmark comparing v3.0 daily features vs HyperCore 1h features."""
     cfg = _bootstrap_env()
     report = run_benchmark(cfg)
+    typer.echo(json.dumps(report, indent=2))
+
+
+@app.command("fund-study")
+def fund_study() -> None:
+    """Run Stage 0 fund-fit backtest evaluating CrowdCent meta_model.parquet against V5 XS proxies."""
+    cfg = _bootstrap_env()
+    report = run_meta_model_fund_study(cfg)
     typer.echo(json.dumps(report, indent=2))
 
 

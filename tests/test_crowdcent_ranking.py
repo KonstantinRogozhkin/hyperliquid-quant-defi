@@ -23,6 +23,7 @@ from hl_quant.apps.crowdcent import (
     orthogonalize_against_meta,
     rank_normalize_01,
     rank_normalize_feature_panel,
+    simulate_rebalanced_ls_portfolio,
     spearman_rank_corr,
     top_bottom_spread,
     validate_submission_df,
@@ -264,3 +265,55 @@ def test_ranker_ensemble_synthetic_fit_predict() -> None:
     model.fit(x, y)
     preds = rank_normalize_01(model.predict(x))
     assert spearman_rank_corr(y, preds) > 0.85
+
+
+# ---------------------------------------------------------------------------
+# Fund-fit simulator & opt-in scheduler tests
+# ---------------------------------------------------------------------------
+
+
+def test_simulate_rebalanced_ls_portfolio_fee_monotonicity() -> None:
+    dates = pd.date_range("2026-01-01", periods=60, freq="D")
+    coins = ["A", "B", "C", "D", "E", "F"]
+    rng = np.random.default_rng(9)
+    scores = pd.DataFrame(rng.uniform(0.0, 1.0, size=(len(dates), len(coins))), index=dates, columns=coins)
+    rets = pd.DataFrame(rng.normal(0.0, 0.02, size=(len(dates), len(coins))), index=dates, columns=coins)
+
+    r_low, to_low = simulate_rebalanced_ls_portfolio(scores, rets, rebalance_days=10, top_k=2, fee_bps_one_way=1.5)
+    r_high, to_high = simulate_rebalanced_ls_portfolio(scores, rets, rebalance_days=10, top_k=2, fee_bps_one_way=20.0)
+    assert len(r_low) == len(dates) - 1
+    assert to_low == pytest.approx(to_high)
+    assert to_low > 0.0
+    assert float(r_high.sum()) < float(r_low.sum())
+
+
+def test_scheduler_crowdcent_daily_is_opt_in_and_gated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from hl_quant import scheduler as sched
+
+    monkeypatch.delenv("HL_ENABLE_CROWDCENT_DAILY", raising=False)
+    monkeypatch.delenv("CROWDCENT_API_KEY", raising=False)
+    monkeypatch.delenv("HL_CROWDCENT_SLOT", raising=False)
+
+    # Default build_job_specs() and optional list without flag must not include it
+    base_names = {j.name for j in sched.build_job_specs()}
+    assert "crowdcent_ranking_daily" not in base_names
+    opt_off = {j.name for j in sched._apply_optional_v2_scheduler_jobs(sched.build_job_specs())}
+    assert "crowdcent_ranking_daily" not in opt_off
+
+    # Opt-in enabled without key -> job present, credential gate false
+    monkeypatch.setenv("HL_ENABLE_CROWDCENT_DAILY", "true")
+    monkeypatch.setenv("HL_CROWDCENT_SLOT", "2")
+    opt_on = {j.name: j for j in sched._apply_optional_v2_scheduler_jobs(sched.build_job_specs())}
+    job = opt_on["crowdcent_ranking_daily"]
+    assert job.cron_expr == "15 14 * * *"
+    assert job.has_required_credentials()[0] is False
+    assert job.is_enabled()[0] is False
+
+    # With API key set -> gates pass, command targets submit --slot 2
+    monkeypatch.setenv("CROWDCENT_API_KEY", "dummy-non-empty-key")
+    assert job.has_required_credentials()[0] is True
+    assert job.is_enabled()[0] is True
+    cmd = job.build_command(tmp_path, tmp_path / "data", False)
+    assert str(tmp_path / "scripts" / "analytics" / "run_hl_crowdcent_ranking.py") in cmd
+    assert "submit" in cmd
+    assert "2" in cmd

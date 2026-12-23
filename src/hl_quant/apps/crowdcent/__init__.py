@@ -22,6 +22,10 @@ from hl_quant.apps.crowdcent.features import (
     fetch_hypercore_universe_panel,
     rank_normalize_feature_panel,
 )
+from hl_quant.apps.crowdcent.fund_study import (
+    run_meta_model_fund_study,
+    simulate_rebalanced_ls_portfolio,
+)
 from hl_quant.apps.crowdcent.metrics import (
     composite_raw_unique_score,
     evaluate_predictions,
@@ -66,7 +70,9 @@ __all__ = [
     "rank_normalize_01",
     "rank_normalize_feature_panel",
     "run_benchmark",
+    "run_meta_model_fund_study",
     "run_predict_or_submit",
+    "simulate_rebalanced_ls_portfolio",
     "spearman_rank_corr",
     "top_bottom_spread",
     "validate_submission_df",

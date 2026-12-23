@@ -504,6 +504,64 @@ def run_benchmark(
                     if math.isfinite(hl_comp) and hl_comp > 0.01:
                         best_hl_weight = 0.20
 
+            # Strict purge_days=31 sub-audit (zero label overlap for target_30d)
+            hl_oof_p31 = _walkforward_hl_predictions(hl_panel, cfg, min_train_dates=20, purge_days=31)
+            if not hl_oof_p31.empty:
+                p31_meta = hl_oof_p31["meta_10d"].notna().any()
+                m10_p31 = evaluate_predictions(
+                    hl_oof_p31,
+                    pred_col="hl_pred_10d",
+                    target_col="target_10d",
+                    meta_col="meta_10d" if p31_meta else None,
+                )
+                m30_p31 = evaluate_predictions(
+                    hl_oof_p31,
+                    pred_col="hl_pred_30d",
+                    target_col="target_30d",
+                    meta_col="meta_30d" if p31_meta else None,
+                )
+                part_b["hl_only_purge31_10d"] = _clean_metrics_dict(m10_p31)
+                part_b["hl_only_purge31_30d"] = _clean_metrics_dict(m30_p31)
+                if not oof_v3.empty:
+                    j31 = hl_oof_p31.merge(
+                        oof_v3[["id", "date", "v3_pred_10d", "v3_pred_30d"]], on=["id", "date"], how="inner"
+                    )
+                    if not j31.empty and j31["date"].nunique() >= 5:
+                        j31_meta = j31["meta_10d"].notna().any()
+                        b31_10 = evaluate_predictions(
+                            j31, pred_col="v3_pred_10d", target_col="target_10d", meta_col="meta_10d" if j31_meta else None
+                        )
+                        b31_30 = evaluate_predictions(
+                            j31, pred_col="v3_pred_30d", target_col="target_30d", meta_col="meta_30d" if j31_meta else None
+                        )
+                        b31_comp = composite_raw_unique_score(b31_10, b31_30)
+                        part_b["purge31_v3_only_composite"] = round(b31_comp, 5) if math.isfinite(b31_comp) else None
+                        blends_p31: dict[str, Any] = {}
+                        for w in HL_BLEND_CANDIDATES:
+                            bp10 = _evaluate_oof_blend(
+                                j31,
+                                v3_col="v3_pred_10d",
+                                hl_col="hl_pred_10d",
+                                target_col="target_10d",
+                                meta_col="meta_10d" if j31_meta else None,
+                                weight_hl=w,
+                            )
+                            bp30 = _evaluate_oof_blend(
+                                j31,
+                                v3_col="v3_pred_30d",
+                                hl_col="hl_pred_30d",
+                                target_col="target_30d",
+                                meta_col="meta_30d" if j31_meta else None,
+                                weight_hl=w,
+                            )
+                            pc = composite_raw_unique_score(bp10, bp30)
+                            blends_p31[f"w_{w:.2f}"] = {
+                                "10d": _clean_metrics_dict(bp10),
+                                "30d": _clean_metrics_dict(bp30),
+                                "composite": round(pc, 5) if math.isfinite(pc) else None,
+                            }
+                        part_b["blends_purge31"] = blends_p31
+
     report: dict[str, Any] = {
         "challenge_slug": cfg.challenge_slug,
         "training_version": cfg.training_version,
@@ -632,25 +690,29 @@ def run_predict_or_submit(
         )
         validate_submission_df(sub_df, expected_ids)
 
+        eff_slot = cfg.slot if slot is None else int(slot)
         out_path = cfg.cache_dir / "submission_latest.parquet"
+        slot_path = cfg.cache_dir / f"submission_slot{eff_slot}.parquet"
         sub_df.to_parquet(out_path, index=False)
+        sub_df.to_parquet(slot_path, index=False)
 
         result: dict[str, Any] = {
             "inference_source": inf_source,
             "inference_date": str(inf_date.date()),
             "n_rows": int(len(sub_df)),
+            "slot": eff_slot,
             "hl_weight": hl_weight if hl_used else 0.0,
             "hl_features_applied": hl_used,
-            "submission_path": str(out_path),
+            "n_hl_features": len(HYPERCORE_FEATURE_COLS) if hl_used else 0,
+            "submission_path": str(slot_path),
             "submitted": False,
         }
 
         if submit:
-            eff_slot = cfg.slot if slot is None else int(slot)
             eff_queue = cfg.queue_next if queue_next is None else bool(queue_next)
             eff_exp = cfg.is_experimental if is_experimental is None else bool(is_experimental)
             receipt = client.submit_predictions(
-                out_path,
+                slot_path,
                 slot=eff_slot,
                 queue_next=eff_queue,
                 is_experimental=eff_exp,
@@ -658,6 +720,7 @@ def run_predict_or_submit(
             )
             result["submitted"] = True
             result["receipt"] = receipt
+            write_json_atomic(cfg.cache_dir / f"last_submission_slot{eff_slot}.json", result)
             write_json_atomic(cfg.cache_dir / "last_submission.json", result)
 
         return result

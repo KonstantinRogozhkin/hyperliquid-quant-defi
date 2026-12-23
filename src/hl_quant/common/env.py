@@ -290,3 +290,13 @@ def uw_max_tickers() -> int:
         return max(10, int(raw))
     except ValueError:
         return 40
+
+
+def crowdcent_daily_enabled(default: bool = False) -> bool:
+    """``HL_ENABLE_CROWDCENT_DAILY``: enable daily CrowdCent ``hyperliquid-ranking`` submission job."""
+    return env_bool("HL_ENABLE_CROWDCENT_DAILY", default)
+
+
+def crowdcent_slot(default: int = 1) -> int:
+    """``HL_CROWDCENT_SLOT``: target CrowdCent submission slot clamped to ``[1, 5]``."""
+    return env_int("HL_CROWDCENT_SLOT", default, min=1, max=5)
