@@ -18,7 +18,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from hl_quant.portfolio.compare_equity import anchor_virtual_curve, cumulative_pnl
+from hl_quant.portfolio.compare_equity import anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -69,17 +69,6 @@ def compact_position(snap: PositionSnapshot) -> dict[str, Any]:
 def _positive_days_pct(row: dict[str, Any]) -> float | None:
     net = opt_finite_float(row.get("positive_days_net_pct"))
     return net if net is not None else opt_finite_float(row.get("positive_days_pct"))
-
-
-def _is_open(row: dict[str, Any]) -> bool:
-    """Drop empty slots: zero-allocation Autopilot sleeves, flat legs."""
-    notional = row.get("notional_usd")
-    weight = row.get("weight_pct")
-    if notional is not None and abs(notional) >= 0.01:
-        return True
-    if weight is not None and abs(weight) >= 0.01:
-        return True
-    return notional is None and weight is None
 
 
 def _artifact_paths(data_root: Path, portfolio_id: str, virtual_dir: Path | None = None) -> list[Path]:
@@ -420,10 +409,11 @@ def build_portfolio_compare_payload(
             snapshots = read_positions("allocator", state)
         else:
             raw_positions, state, _ladder = read_strategy_positions(data_root, pid)
-            # A book outside the registry has no rows to read (and no schema to read them with).
+            if pid == "mm_paper_queue" and raw_positions:
+                raw_positions = filter_mm_raw_positions(raw_positions)
             snapshots = snapshot_rows(pid, raw_positions) if raw_positions else []
         compact = [compact_position(snap) for snap in snapshots]
-        open_rows = [c for c in compact if _is_open(c)]
+        open_rows = build_mm_open_rows(raw_positions, snapshots, compact_position) if (pid == "mm_paper_queue" and raw_positions) else ([] if (pid == "metamodel" and mm_disabled) else [c for c in compact if _is_open(c, pid=pid)])
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":
             state = ap_state
@@ -433,15 +423,17 @@ def build_portfolio_compare_payload(
         ret_all = opt_finite_float(net_ret.get("all_time"))
         if ret_all is None:
             ret_all = opt_finite_float(gross_ret.get("all_time"))
-        equity = opt_finite_float(row.get("equity_usd"))
+        gross_equity = opt_finite_float(row.get("equity_usd"))
         start_cap = opt_finite_float((state or {}).get("starting_capital_usd")) if pid != "crisis_cta" else None
         net_equity = None
         if pid == "autopilot" or own is not None:
             net_equity = opt_finite_float((state or {}).get("net_equity_usd"))
+        equity = net_equity if (net_equity is not None and (pid == "autopilot" or own is not None)) else gross_equity
         pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
         if pid == "crisis_cta":
             cta_pnl = opt_finite_float(dict_or_empty((ap_state or {}).get("cta_state")).get("cum_pnl_usd"))
             pnl = cta_pnl if cta_pnl is not None else pnl
+        extra_cash = cash_fields(state if pid != "crisis_cta" else None, equity=equity, gross_equity=gross_equity, is_fund=(pid == "autopilot" or own is not None), open_count=len(open_rows))
         curve = _curve(curves.get(pid))
         excess = virtual_excess_pct(own, start_cap)
         if excess is None and curve and ret_all is not None and len(curve["dates"]) >= 2:
@@ -472,6 +464,7 @@ def build_portfolio_compare_payload(
                 "last_update_ms": last_update,
                 "equity_usd": _round(equity),
                 "net_equity_usd": _round(net_equity),
+                **extra_cash,
                 "pnl_usd": _round(pnl),
                 "starting_capital_usd": _round(start_cap),
                 "return_pct": _round(ret_all, 4),

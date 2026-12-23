@@ -449,8 +449,12 @@ def resolve_held_mix(
             mark_now = mark_prev  # a PT keeps the yield it was bought at until it is quoted again
         maturity = lot.get("maturity_ms")
         if lot.get("fixed") and maturity:
-            tau_prev = (int(maturity) - (prev_ms or now_ms)) / MS_PER_YEAR
             tau_now = (int(maturity) - now_ms) / MS_PER_YEAR
+            tau_prev = (
+                tau_now + hours / HOURS_PER_YEAR
+                if hours > 0.0
+                else (int(maturity) - (prev_ms or now_ms)) / MS_PER_YEAR
+            )
             if split_pt_loop(inst)[1] > 1.0:
                 loop_ret = _mark_loop(lot, q_map, tau_prev=tau_prev, tau_now=tau_now, hours=hours)
                 if loop_ret is not None:

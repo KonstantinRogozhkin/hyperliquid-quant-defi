@@ -264,3 +264,54 @@ def select_ensemble(
         directions=directions, max_direction_share=policy.max_direction_share, max_share=policy.max_single_model_share,
     )
     return shares, summary
+
+
+def partition_model_counts(models: Any) -> dict[str, int]:
+    """Partition ``models`` into disjoint counts summing exactly to ``len(models)``."""
+    active = quarantined = retired = capacity_excluded = deferred = inactive_signal = 0
+    for row in models:
+        status = str(row.get("status") or "active").strip().lower()
+        if status == "retired":
+            retired += 1
+        elif bool(row.get("quarantined")) or status == "quarantined":
+            quarantined += 1
+        elif bool(row.get("capacity_excluded")):
+            capacity_excluded += 1
+        elif row.get("deferred_reason") or bool(row.get("budget_deferred")):
+            deferred += 1
+        elif bool(row.get("active_signal")):
+            active += 1
+        else:
+            inactive_signal += 1
+    return {
+        "active_models": active,
+        "quarantined_models": quarantined,
+        "retired_models": retired,
+        "capacity_excluded_models": capacity_excluded,
+        "deferred_models": deferred,
+        "inactive_signal_models": inactive_signal,
+    }
+
+
+def model_count_fields(models: Any, *, include_active: bool = False) -> dict[str, Any]:
+    """Return disjoint model counts plus ``models_count_reconciled`` for summary payloads."""
+    part = partition_model_counts(models)
+    out: dict[str, Any] = {k: v for k, v in part.items() if include_active or k != "active_models"}
+    out["models_count_reconciled"] = sum(part.values()) == len(models)
+    return out
+
+
+def apply_display_sharpe_floor(
+    models: list[dict[str, Any]],
+    *,
+    min_hours: float,
+) -> list[dict[str, Any]]:
+    """Suppress annualized ``live_sharpe`` until a model has ``min_hours`` elapsed."""
+    out: list[dict[str, Any]] = []
+    for row in models:
+        hours = _opt_float(row.get("live_hours")) or 0.0
+        if row.get("live_sharpe") is not None and hours < min_hours:
+            out.append({**row, "live_sharpe": None})
+        else:
+            out.append(row)
+    return out

@@ -24,6 +24,7 @@ from hl_quant.alpha.forward_paper.market_feeds import (
     fetch_hl_ext_daily_cached,
     fetch_lst_carry_snapshot,
     fetch_yf_daily_cached,
+    write_parquet_atomic,
 )
 from hl_quant.common.http import make_client
 from hl_quant.data.uw_feed import NON_US_EQUITY_COLLISIONS
@@ -470,8 +471,7 @@ def _merge_parquet_cache(
     keep_from = pd.Timestamp(now_utc).floor("D") - pd.Timedelta(days=keep_days)
     combined = combined[combined[time_col] >= keep_from].reset_index(drop=True)
     try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        combined.to_parquet(cache_file, index=False)
+        write_parquet_atomic(combined, cache_file)
     except Exception as exc:
         logger.warning("Failed writing forward-paper cache %s: %s", cache_file, exc)
     return combined
@@ -610,8 +610,7 @@ def fetch_market_snapshot(
         combined = combined.drop_duplicates(subset=["day", "venue", "coin"], keep="last").sort_values(["day", "venue", "coin"])
         keep_from = pd.Timestamp(now).floor("D") - pd.Timedelta(days=120)
         combined = combined[combined["day"] >= keep_from].reset_index(drop=True)
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        combined.to_parquet(cache_path, index=False)
+        write_parquet_atomic(combined, cache_path)
     else:
         combined = cached_df
 
@@ -638,7 +637,7 @@ def fetch_market_snapshot(
         cex_fund_new,
         time_col="time_utc",
         dedup_cols=["time_utc", "coin"],
-        keep_days=7,
+        keep_days=60,
         now_utc=now,
         empty_cols=["time_utc", "coin", "funding_rate", "venue"],
     )

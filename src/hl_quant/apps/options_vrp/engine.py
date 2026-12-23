@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 import httpx
@@ -18,6 +21,7 @@ from hl_quant.apps.options_vrp.pricing import (
     fetch_deribit_option_chain,
     fetch_hl_hourly_closes,
 )
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 
@@ -200,11 +204,128 @@ def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
         try:
             old_df = pd.read_parquet(ticks_path)
             df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
-        except Exception:
+        except Exception as exc:
+            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
+            try:
+                os.replace(ticks_path, corrupt_path)
+            except OSError as rename_exc:
+                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
+            note_degraded(__name__, "options_vrp.read_ticks", exc)
             df = new_df
     else:
         df = new_df
-    df.to_parquet(ticks_path, index=False)
+    ticks_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ticks_path.with_name(
+        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    try:
+        df.to_parquet(tmp_path, index=False)
+        os.replace(tmp_path, ticks_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _estimate_locked_margin_usd(
+    positions: list[dict[str, Any]],
+    hedges: dict[str, dict[str, Any]],
+) -> float:
+    """Estimate encumbered margin across open option structures and perp hedges."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for pos in positions:
+        und = str(pos.get("underlying") or pos.get("coin") or "").upper()
+        regime = str(pos.get("regime") or "short_vrp")
+        sid = str(pos.get("structure_id") or f"{und}:{regime}")
+        groups.setdefault(sid, []).append(pos)
+
+    locked = 0.0
+    for legs in groups.values():
+        regime = str(legs[0].get("regime") or "short_vrp")
+        if regime == "short_vrp":
+            call_risk = 0.0
+            put_risk = 0.0
+            for opt_t in ("C", "P"):
+                shorts = [p for p in legs if str(p.get("option_type") or "") == opt_t and as_float(p.get("qty")) < 0.0]
+                longs = [p for p in legs if str(p.get("option_type") or "") == opt_t and as_float(p.get("qty")) > 0.0]
+                if not shorts:
+                    continue
+                for sp in shorts:
+                    s_qty = abs(as_float(sp.get("qty")))
+                    s_k = as_float(sp.get("strike"))
+                    if longs:
+                        width = max(abs(as_float(lp.get("strike")) - s_k) for lp in longs)
+                    else:
+                        width = max(1.0, s_k * 0.20)
+                    risk = width * s_qty
+                    if opt_t == "C":
+                        call_risk += risk
+                    else:
+                        put_risk += risk
+            locked += max(call_risk, put_risk)
+        elif regime == "skew_harvest":
+            shorts = [p for p in legs if as_float(p.get("qty")) < 0.0]
+            longs = [p for p in legs if as_float(p.get("qty")) > 0.0]
+            for sp in shorts:
+                s_qty = abs(as_float(sp.get("qty")))
+                s_k = as_float(sp.get("strike"))
+                width = max((abs(as_float(lp.get("strike")) - s_k) for lp in longs), default=max(1.0, s_k * 0.20))
+                locked += width * s_qty
+        elif regime == "calendar_spread":
+            # Back long leg debit is already paid from cash; encumber residual risk on short front leg.
+            for sp in legs:
+                q_leg = as_float(sp.get("qty"))
+                if q_leg < 0.0:
+                    locked += abs(q_leg) * max(
+                        as_float(sp.get("mark_price_usd"), 0.0),
+                        as_float(sp.get("entry_price_usd"), 0.0),
+                    )
+        # long_gamma is fully debit-paid out of cash, so no additional margin is locked.
+
+    for h in hedges.values():
+        locked += abs(as_float(h.get("qty")) * as_float(h.get("mark_px"))) / 3.0
+    return locked
+
+
+def _fetch_hl_funding_rates(client: httpx.Client) -> dict[str, float]:
+    """Best-effort fetch of Hyperliquid native perp hourly funding rates."""
+    from hl_quant.apps.options_vrp.config import HL_INFO_URL
+
+    out: dict[str, float] = {}
+    try:
+        resp = client.post(HL_INFO_URL, json={"type": "metaAndAssetCtxs"}, timeout=8.0)
+        if resp.status_code != 200:
+            return out
+        payload = resp.json()
+        if not isinstance(payload, list) or len(payload) < 2:
+            return out
+        meta, ctxs = payload[0], payload[1]
+        for u, x in zip((meta or {}).get("universe") or [], ctxs or [], strict=False):
+            if not isinstance(u, dict) or not isinstance(x, dict) or u.get("isDelisted"):
+                continue
+            coin = str(u.get("name") or "").strip().upper()
+            if coin:
+                out[coin] = as_float(x.get("funding"), 0.0)
+    except Exception as exc:
+        note_degraded(__name__, "options_vrp.fetch_funding", exc)
+    return out
+
+
+def _resolve_pos_spot(
+    pos: dict[str, Any],
+    q: OptionQuote | None,
+    spot_by_coin: dict[str, float],
+    hedges: dict[str, dict[str, Any]],
+) -> float:
+    und = str(pos.get("underlying") or "").upper()
+    if q is not None and q.underlying_price > 0.0:
+        return q.underlying_price
+    live = spot_by_coin.get(und, 0.0)
+    if live > 0.0:
+        return live
+    last_s = as_float(pos.get("last_spot_px"), 0.0)
+    if last_s > 0.0:
+        return last_s
+    return as_float((hedges.get(und) or {}).get("mark_px"), 0.0)
 
 
 def _init_state(cfg: OptionsVrpConfig, ts_ms: int) -> dict[str, Any]:
@@ -239,6 +360,7 @@ def run_options_vrp_paper_tick(
     now_ms: int | None = None,
     chains_by_coin: dict[str, list[OptionQuote]] | None = None,
     closes_by_coin: dict[str, list[float]] | None = None,
+    funding_rates_by_coin: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent delta-hedged short-dated options VRP paper tick."""
     eff_cfg = cfg or OptionsVrpConfig()
@@ -292,14 +414,27 @@ def run_options_vrp_paper_tick(
     cum_idle = as_float(state.get("cum_idle_yield_usd"), 0.0)
     closed_cnt = int(as_float(state.get("closed_condors_count"), 0.0))
 
-    # 1. Idle Tier-0 yield accrual on cash
-    if dt_hours > 0.0 and cash > 0.0:
-        idle_earn = cash * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
-        cash += idle_earn
-        cum_idle += idle_earn
-
-    # 2. Mark perp hedges to live spot
+    prev_positions: list[dict[str, Any]] = list(state.get("positions") or [])
     hedges: dict[str, dict[str, Any]] = dict(state.get("perp_hedges") or {})
+    if funding_rates_by_coin is not None:
+        eff_funding = {str(k).upper(): as_float(v, 0.0) for k, v in funding_rates_by_coin.items()}
+    elif client is not None and hedges:
+        eff_funding = _fetch_hl_funding_rates(client)
+    else:
+        eff_funding = {}
+
+    # 1. Idle Tier-0 yield accrual only on free unencumbered cash (never on short-option premium liabilities)
+    if dt_hours > 0.0 and cash > 0.0:
+        est_option_mtm = sum(as_float(p.get("qty"), 0.0) * as_float(p.get("mark_price_usd"), 0.0) for p in prev_positions)
+        est_equity = cash + est_option_mtm
+        locked_margin = _estimate_locked_margin_usd(prev_positions, hedges)
+        free_cash = min(cash, max(0.0, est_equity - locked_margin))
+        if free_cash > 0.0:
+            idle_earn = free_cash * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
+            cash += idle_earn
+            cum_idle += idle_earn
+
+    # 2. Mark perp hedges to live spot & accrue Hyperliquid hourly perp funding
     for coin, h in list(hedges.items()):
         spot = spot_by_coin.get(coin)
         if spot is None or spot <= 0.0:
@@ -307,31 +442,48 @@ def run_options_vrp_paper_tick(
         qty = as_float(h.get("qty"), 0.0)
         mark_px = as_float(h.get("mark_px"), spot)
         pnl = qty * (spot - mark_px)
-        cash += pnl
-        cum_hedge_pnl += pnl
+        fund_h = eff_funding.get(coin.upper(), 0.0)
+        # Long perp (qty > 0) pays positive funding; short perp (qty < 0) receives positive funding
+        funding_pnl = -qty * spot * fund_h * dt_hours if dt_hours > 0.0 else 0.0
+        cash += pnl + funding_pnl
+        cum_hedge_pnl += pnl + funding_pnl
         h["mark_px"] = round(spot, 4)
 
     # 3. Mark and expire option legs (with paired closeout for calendar_spread back legs)
     expired_calendar_coins: set[str] = set()
+    closed_structure_ids: set[str] = set()
     kept_positions: list[dict[str, Any]] = []
     option_mtm_usd = 0.0
     net_delta_by_coin: dict[str, float] = {}
-    for pos in list(state.get("positions") or []):
+    for pos in prev_positions:
         name = str(pos.get("instrument_name") or "")
         und = str(pos.get("underlying") or "").upper()
         regime = str(pos.get("regime") or "short_vrp")
+        sid = str(pos.get("structure_id") or f"{und}:{regime}")
         qty = as_float(pos.get("qty"), 0.0)  # negative for short legs, positive for long wings
         strike = as_float(pos.get("strike"), 0.0)
         opt_t = str(pos.get("option_type") or "C")
         exp_ms = int(as_float(pos.get("expiry_ms"), 0.0))
         q = quote_by_name.get(name)
-        spot = q.underlying_price if q is not None else spot_by_coin.get(und, 0.0)
+        spot = _resolve_pos_spot(pos, q, spot_by_coin, hedges)
+        if spot > 0.0:
+            pos["last_spot_px"] = round(spot, 4)
 
         if ts_ms >= exp_ms:
+            if spot <= 0.0:
+                # Defer expiry settlement when no valid spot price is available instead of settling puts at 0.0.
+                mark_usd = as_float(pos.get("mark_price_usd"), 0.0)
+                delta = as_float(pos.get("delta"), 0.0)
+                option_mtm_usd += qty * mark_usd
+                net_delta_by_coin[und] = net_delta_by_coin.get(und, 0.0) + qty * delta
+                kept_positions.append(pos)
+                continue
             intrinsic = max(0.0, spot - strike) if opt_t == "C" else max(0.0, strike - spot)
             # Settlement cashflow: long receives intrinsic, short pays intrinsic
             cash += qty * intrinsic
-            closed_cnt += 1
+            if sid not in closed_structure_ids:
+                closed_structure_ids.add(sid)
+                closed_cnt += 1
             if regime == "calendar_spread" and qty < 0.0:
                 expired_calendar_coins.add(und)
             continue
@@ -339,10 +491,13 @@ def run_options_vrp_paper_tick(
         if q is not None:
             mark_usd = q.mark_price_usd
             delta = q.delta
-        else:
+        elif spot > 0.0:
             t_yr = max(0.0, (exp_ms - ts_ms) / (365.0 * 86_400_000.0))
             iv = as_float(pos.get("entry_iv_pct"), 50.0) / 100.0
             mark_usd, delta = bs_price_and_delta(spot, strike, t_yr, iv, opt_t)
+        else:
+            mark_usd = as_float(pos.get("mark_price_usd"), 0.0)
+            delta = as_float(pos.get("delta"), 0.0)
         pos["mark_price_usd"] = round(mark_usd, 4)
         pos["delta"] = round(delta, 4)
         pos["coin"] = und
@@ -358,16 +513,19 @@ def run_options_vrp_paper_tick(
         for pos in kept_positions:
             und = str(pos.get("underlying") or "").upper()
             regime = str(pos.get("regime") or "short_vrp")
+            sid = str(pos.get("structure_id") or f"{und}:{regime}")
             qty = as_float(pos.get("qty"), 0.0)
             if regime == "calendar_spread" and qty > 0.0 and und in expired_calendar_coins:
                 name = str(pos.get("instrument_name") or "")
                 q = quote_by_name.get(name)
-                spot = q.underlying_price if q is not None else spot_by_coin.get(und, 0.0)
+                spot = _resolve_pos_spot(pos, q, spot_by_coin, hedges)
                 exit_px = (q.bid_price_usd or q.mark_price_usd) if q is not None else as_float(pos.get("mark_price_usd"), 0.0)
                 fee = abs(qty) * spot * (eff_cfg.option_fee_bps / 1e4)
                 cash += qty * exit_px - fee
                 cum_costs += fee
-                closed_cnt += 1
+                if sid not in closed_structure_ids:
+                    closed_structure_ids.add(sid)
+                    closed_cnt += 1
                 continue
             option_mtm_usd += qty * as_float(pos.get("mark_price_usd"), 0.0)
             net_delta_by_coin[und] = net_delta_by_coin.get(und, 0.0) + qty * as_float(pos.get("delta"), 0.0)
@@ -381,6 +539,12 @@ def run_options_vrp_paper_tick(
             by_coin.setdefault(str(pos.get("underlying") or "").upper(), []).append(pos)
         close_coins: set[str] = set()
         for und, legs in by_coin.items():
+            # Skip active TP/SL/gamma-pin exit when spot is unavailable (avoid closing on stale/zero spot).
+            if any(
+                _resolve_pos_spot(p, quote_by_name.get(str(p.get("instrument_name") or "")), spot_by_coin, hedges) <= 0.0
+                for p in legs
+            ):
+                continue
             regime = str(legs[0].get("regime") or "short_vrp")
             min_dte = min(max(0.0, (as_float(p.get("expiry_ms"), ts_ms) - ts_ms) / 86_400_000.0) for p in legs)
             if regime in ("short_vrp", "skew_harvest"):
@@ -408,13 +572,18 @@ def run_options_vrp_paper_tick(
             net_delta_by_coin = {}
             for pos in kept_positions:
                 und = str(pos.get("underlying") or "").upper()
+                regime = str(pos.get("regime") or "short_vrp")
+                sid = str(pos.get("structure_id") or f"{und}:{regime}")
                 qty = as_float(pos.get("qty"), 0.0)
                 if und in close_coins:
                     px = as_float(pos.get("mark_price_usd"), 0.0)
-                    fee = abs(qty) * spot_by_coin.get(und, 0.0) * (eff_cfg.option_fee_bps / 1e4)
+                    spot = _resolve_pos_spot(pos, quote_by_name.get(str(pos.get("instrument_name") or "")), spot_by_coin, hedges)
+                    fee = abs(qty) * spot * (eff_cfg.option_fee_bps / 1e4)
                     cash += qty * px - fee
                     cum_costs += fee
-                    closed_cnt += 1
+                    if sid not in closed_structure_ids:
+                        closed_structure_ids.add(sid)
+                        closed_cnt += 1
                     continue
                 option_mtm_usd += qty * as_float(pos.get("mark_price_usd"), 0.0)
                 net_delta_by_coin[und] = net_delta_by_coin.get(und, 0.0) + qty * as_float(pos.get("delta"), 0.0)
@@ -432,7 +601,8 @@ def run_options_vrp_paper_tick(
         for pos in kept_positions:
             qty = as_float(pos.get("qty"), 0.0)
             px = as_float(pos.get("mark_price_usd"), 0.0)
-            fee = abs(qty) * spot_by_coin.get(str(pos.get("underlying") or "").upper(), 0.0) * (eff_cfg.option_fee_bps / 1e4)
+            spot = _resolve_pos_spot(pos, quote_by_name.get(str(pos.get("instrument_name") or "")), spot_by_coin, hedges)
+            fee = abs(qty) * spot * (eff_cfg.option_fee_bps / 1e4)
             cash += qty * px - fee
             cum_costs += fee
         kept_positions = []
@@ -542,6 +712,7 @@ def run_options_vrp_paper_tick(
             net_credit_usd = sum(-q_leg * px for _, q_leg, px in legs)
             if net_credit_usd <= 0.0:
                 continue
+            structure_id = f"{u}:short_vrp:{ts_ms}"
             for leg_key, q_leg, fill_px in legs:
                 oq = condor[leg_key]
                 fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
@@ -552,6 +723,7 @@ def run_options_vrp_paper_tick(
                 kept_positions.append({
                     "coin": u,
                     "regime": "short_vrp",
+                    "structure_id": structure_id,
                     "instrument_name": oq.instrument_name,
                     "underlying": u,
                     "expiry_ms": oq.expiry_ms,
@@ -560,6 +732,7 @@ def run_options_vrp_paper_tick(
                     "qty": q_leg,
                     "entry_price_usd": round(fill_px, 4),
                     "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "last_spot_px": round(oq.underlying_price, 4),
                     "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
                     "entry_iv_pct": oq.mark_iv_pct,
                     "delta": oq.delta,
@@ -578,6 +751,7 @@ def run_options_vrp_paper_tick(
             qty_abs = round(max_per_coin_long_prem / unit_cost, 4)
             if qty_abs <= 0.0:
                 continue
+            structure_id = f"{u}:long_gamma:{ts_ms}"
             for oq, fill_px in ((straddle["long_c"], ask_c), (straddle["long_p"], ask_p)):
                 fee = qty_abs * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
                 cash -= (qty_abs * fill_px) + fee
@@ -585,6 +759,7 @@ def run_options_vrp_paper_tick(
                 kept_positions.append({
                     "coin": u,
                     "regime": "long_gamma",
+                    "structure_id": structure_id,
                     "instrument_name": oq.instrument_name,
                     "underlying": u,
                     "expiry_ms": oq.expiry_ms,
@@ -593,6 +768,7 @@ def run_options_vrp_paper_tick(
                     "qty": qty_abs,
                     "entry_price_usd": round(fill_px, 4),
                     "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "last_spot_px": round(oq.underlying_price, 4),
                     "net_pnl_usd": round(qty_abs * (oq.mark_price_usd - fill_px), 4),
                     "entry_iv_pct": oq.mark_iv_pct,
                     "delta": oq.delta,
@@ -614,6 +790,7 @@ def run_options_vrp_paper_tick(
             qty_abs = round(max_per_coin_cal_debit / unit_risk, 4)
             if qty_abs <= 0.0:
                 continue
+            structure_id = f"{u}:calendar_spread:{ts_ms}"
             for oq, q_leg, fill_px in ((fq, -qty_abs, front_bid), (bq, +qty_abs, back_ask)):
                 fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
                 cash += (-q_leg * fill_px) - fee
@@ -623,6 +800,7 @@ def run_options_vrp_paper_tick(
                 kept_positions.append({
                     "coin": u,
                     "regime": "calendar_spread",
+                    "structure_id": structure_id,
                     "instrument_name": oq.instrument_name,
                     "underlying": u,
                     "expiry_ms": oq.expiry_ms,
@@ -631,6 +809,7 @@ def run_options_vrp_paper_tick(
                     "qty": q_leg,
                     "entry_price_usd": round(fill_px, 4),
                     "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "last_spot_px": round(oq.underlying_price, 4),
                     "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
                     "entry_iv_pct": oq.mark_iv_pct,
                     "delta": oq.delta,
@@ -649,6 +828,7 @@ def run_options_vrp_paper_tick(
             l_px = lg_q.ask_price_usd or lg_q.mark_price_usd
             if qty_abs <= 0.0 or s_px <= l_px:
                 continue
+            structure_id = f"{u}:skew_harvest:{ts_ms}"
             for oq, q_leg, fill_px in ((sl_q, -qty_abs, s_px), (lg_q, +qty_abs, l_px)):
                 fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
                 cash += (-q_leg * fill_px) - fee
@@ -658,6 +838,7 @@ def run_options_vrp_paper_tick(
                 kept_positions.append({
                     "coin": u,
                     "regime": "skew_harvest",
+                    "structure_id": structure_id,
                     "instrument_name": oq.instrument_name,
                     "underlying": u,
                     "expiry_ms": oq.expiry_ms,
@@ -666,6 +847,7 @@ def run_options_vrp_paper_tick(
                     "qty": q_leg,
                     "entry_price_usd": round(fill_px, 4),
                     "mark_price_usd": round(oq.mark_price_usd, 4),
+                    "last_spot_px": round(oq.underlying_price, 4),
                     "net_pnl_usd": round(q_leg * (oq.mark_price_usd - fill_px), 4),
                     "entry_iv_pct": oq.mark_iv_pct,
                     "delta": oq.delta,

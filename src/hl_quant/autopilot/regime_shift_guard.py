@@ -50,8 +50,10 @@ def evaluate_non_protective_regime_shift_gate(
     if norm_reason != "regime_shift":
         return RegimeShiftGateResult(allowed=True, reason="not_regime_shift")
 
-    cost = max(0.0, float(est_cost_usd)) if math.isfinite(est_cost_usd) else 0.0
-    turnover = max(0.0, float(turnover_usd)) if math.isfinite(turnover_usd) else 0.0
+    if not math.isfinite(est_cost_usd) or not math.isfinite(turnover_usd):
+        return RegimeShiftGateResult(allowed=False, reason="non_finite_cost_input", payback_days_est=None)
+    cost = max(0.0, float(est_cost_usd))
+    turnover = max(0.0, float(turnover_usd))
     cost_bps = (cost / turnover) * 10_000.0 if turnover > 1e-9 else 0.0
     if cost <= 0.01 or cost_bps < float(min_high_cost_bps):
         return RegimeShiftGateResult(allowed=True, reason="low_cost_rotation")

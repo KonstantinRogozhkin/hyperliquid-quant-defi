@@ -253,7 +253,7 @@ def _find_position(raw_positions: Any, symbol: str) -> dict[str, Any] | None:
     return None
 
 
-def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> dict[str, Any] | None:
+def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str, *, data_root: Path | None = None) -> dict[str, Any] | None:
     """Describe one open position's legs from a paper strategy ``state.json`` (``None`` if not found)."""
     if not isinstance(state, dict):
         return None
@@ -302,11 +302,8 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         venue = str(pos.get("cex_venue") or "").lower()
         hl_coin = str(pos.get("coin") or symbol)
         cex_sym = str(pos.get("cex_raw_symbol") or "") or None
-        hl_leg_args = {"fetch_venue": "hl", "fetch_symbol": hl_coin,
-                       "entry_px": pos.get("entry_hl_mark_px"), "last_px": pos.get("last_hl_px")}
-        cex_leg_args = {
-            "fetch_venue": venue if (cex_sym and venue in SUPPORTED_CANDLE_VENUES) else None,
-            "fetch_symbol": cex_sym,
+        hl_leg_args = {"fetch_venue": "hl", "fetch_symbol": hl_coin, "entry_px": pos.get("entry_hl_mark_px"), "last_px": pos.get("last_hl_px")}
+        cex_leg_args = {"fetch_venue": venue if (cex_sym and venue in SUPPORTED_CANDLE_VENUES) else None, "fetch_symbol": cex_sym,
             "entry_px": pos.get("entry_cex_mark_px"),
             "last_px": pos.get("last_cex_px"),
         }
@@ -365,23 +362,21 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str) -> di
         else:
             w_a = w_b = 1.0
         weights = (w_a, w_b) if long_a else (w_b, w_a)
-        legs = [
-            _leg("long", "hl", lg["symbol"], fetch_venue="hl", fetch_symbol=lg["fetch_symbol"],
-                 entry_px=lg["entry_px"], last_px=lg["last_px"]),
-            _leg("short", "hl", sh["symbol"], fetch_venue="hl", fetch_symbol=sh["fetch_symbol"],
-                 entry_px=sh["entry_px"], last_px=sh["last_px"]),
-        ]
+        legs = [_leg("long", "hl", lg["symbol"], fetch_venue="hl", fetch_symbol=lg["fetch_symbol"], entry_px=lg["entry_px"], last_px=lg["last_px"]),
+                _leg("short", "hl", sh["symbol"], fetch_venue="hl", fetch_symbol=sh["fetch_symbol"], entry_px=sh["entry_px"], last_px=sh["last_px"])]
         return {**base, "kind": "pair", "legs": legs, "entry_z": _f(pos.get("entry_z")), "leg_weights": weights}
 
     if strategy_id == "spot_perp_paper":
         reverse = pos.get("direction") == "reverse"
         spot_side, perp_side = ("short", "long") if reverse else ("long", "short")
-        spot_leg = _leg(spot_side, "hl_spot", symbol, fetch_venue=None, fetch_symbol=None,
-                        entry_px=pos.get("entry_spot_px"), last_px=pos.get("last_spot_px"))
-        perp_leg = _leg(perp_side, "hl", symbol, fetch_venue="hl", fetch_symbol=symbol,
-                        entry_px=pos.get("entry_perp_px"), last_px=pos.get("last_perp_px"))
-        legs = [perp_leg, spot_leg] if reverse else [spot_leg, perp_leg]
-        return {**base, "kind": "same_asset", "legs": legs}
+        spot_pair = str(pos.get("spot_pair") or "").strip()
+        if not spot_pair and data_root is not None:
+            from hl_quant.hl_scanner_pair_history import _spot_perp_opportunity
+            spot_pair = str((_spot_perp_opportunity(Path(data_root), symbol) or {}).get("spot_pair") or "").strip()
+        ok_s = bool(spot_pair and (spot_pair.startswith("@") or "/" in spot_pair))
+        spot_leg = _leg(spot_side, "hl_spot", spot_pair or symbol, fetch_venue="hl" if ok_s else None, fetch_symbol=spot_pair if ok_s else None, entry_px=pos.get("entry_spot_px"), last_px=pos.get("last_spot_px"))
+        perp_leg = _leg(perp_side, "hl", symbol, fetch_venue="hl", fetch_symbol=symbol, entry_px=pos.get("entry_perp_px"), last_px=pos.get("last_perp_px"))
+        return {**base, "kind": "same_asset", "legs": [perp_leg, spot_leg] if reverse else [spot_leg, perp_leg]}
 
     return None
 
@@ -675,7 +670,7 @@ def build_position_spread_payload(
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    info = resolve_position(state, strategy_id, symbol)
+    info = resolve_position(state, strategy_id, symbol, data_root=Path(data_root))
     if info is None:
         return None
 

@@ -147,7 +147,7 @@ def _consecutive_day_step_mask(idx: pd.Index) -> np.ndarray | None:
             except (ValueError, TypeError):
                 pass
 
-    idx_dt = pd.to_datetime(idx, utc=True, errors="coerce")
+    idx_dt = pd.to_datetime(idx, utc=True, errors="coerce", format="mixed")
     if idx_dt.isna().any():
         return None
     us = idx_dt.tz_convert(None).to_numpy(dtype="datetime64[us]").astype(np.int64)

@@ -15,9 +15,12 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import logging
+import os
 from pathlib import Path
+import threading
 from typing import Any
 from urllib.parse import quote
+import uuid
 
 import pandas as pd
 
@@ -43,6 +46,21 @@ LST_CACHE_NAME = "lst_yields_cache.json"
 _YF_COLS = ["day", "ticker", "open", "high", "low", "close", "volume"]
 _HL1D_COLS = ["day", "coin", "open", "high", "low", "close", "volume", "quote_vol", "num_trades"]
 _HL4H_COLS = ["bar_utc", "coin", "open", "high", "low", "close", "volume", "quote_vol"]
+
+
+def write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
+    """Write a DataFrame to parquet atomically via same-directory temp file + fsync + os.replace."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp.parquet")
+    try:
+        df.to_parquet(tmp, index=False)
+        with open(tmp, "rb+") as fh:
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float) -> bool:
@@ -183,28 +201,32 @@ def fetch_yf_daily_cached(
     last_err: str | None = None
 
     with make_client(timeout=timeout_s, retries=1) as client:
-        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
-            futs: dict[Any, str] = {
-                pool.submit(_fetch_one_yf, client, tk, cold=(tk in cold_set)): tk for tk in ordered
-            }
-            try:
-                for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
-                    tk = futs[fut]
-                    try:
-                        rows = fut.result()
-                        if rows:
-                            new_rows.extend(rows)
-                            ok_n += 1
-                    except Exception as exc:
-                        err_n += 1
-                        code = getattr(getattr(exc, "response", None), "status_code", None)
-                        last_err = f"{type(exc).__name__}({code})" if code is not None else type(exc).__name__
-                        logger.debug("YF fetch skipped for %s: %s", tk, last_err)
-            except TimeoutError as exc:
-                logger.warning("YF daily fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
-                for fut in futs:
-                    if not fut.done():
-                        fut.cancel()
+        pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
+        timed_out = False
+        futs: dict[Any, str] = {
+            pool.submit(_fetch_one_yf, client, tk, cold=(tk in cold_set)): tk for tk in ordered
+        }
+        try:
+            for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
+                tk = futs[fut]
+                try:
+                    rows = fut.result()
+                    if rows:
+                        new_rows.extend(rows)
+                        ok_n += 1
+                except Exception as exc:
+                    err_n += 1
+                    code = getattr(getattr(exc, "response", None), "status_code", None)
+                    last_err = f"{type(exc).__name__}({code})" if code is not None else type(exc).__name__
+                    logger.debug("YF fetch skipped for %s: %s", tk, last_err)
+        except TimeoutError as exc:
+            timed_out = True
+            logger.warning("YF daily fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
+            for fut in futs:
+                if not fut.done():
+                    fut.cancel()
+        finally:
+            pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     if new_rows:
         fresh = pd.DataFrame(new_rows, columns=_YF_COLS)
@@ -214,8 +236,7 @@ def fetch_yf_daily_cached(
         keep_from = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=760)
         combined = combined[combined["day"] >= keep_from].reset_index(drop=True)
         try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            combined.to_parquet(cache_path, index=False)
+            write_parquet_atomic(combined, cache_path)
         except Exception as exc:
             logger.warning("Failed writing YF daily cache %s: %s", cache_path, exc)
     else:
@@ -321,34 +342,38 @@ def fetch_hl_ext_daily_cached(
     err_n = 0
 
     with make_client(timeout=timeout_s, retries=1) as client:
-        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
-            futs: dict[Any, str] = {
-                pool.submit(
-                    _fetch_one_hl_candle,
-                    client,
-                    coin,
-                    "1d",
-                    cold_start_ms if coin in cold_set else warm_start_ms,
-                    end_ms,
-                ): coin
-                for coin in ordered
-            }
-            try:
-                for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
-                    coin = futs[fut]
-                    try:
-                        rows = fut.result()
-                        if rows:
-                            new_rows.extend(rows)
-                            ok_n += 1
-                    except Exception as exc:
-                        err_n += 1
-                        logger.debug("HL ext 1D skipped for %s: %s", coin, type(exc).__name__)
-            except TimeoutError as exc:
-                logger.warning("HL ext 1D fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
-                for fut in futs:
-                    if not fut.done():
-                        fut.cancel()
+        pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
+        timed_out = False
+        futs: dict[Any, str] = {
+            pool.submit(
+                _fetch_one_hl_candle,
+                client,
+                coin,
+                "1d",
+                cold_start_ms if coin in cold_set else warm_start_ms,
+                end_ms,
+            ): coin
+            for coin in ordered
+        }
+        try:
+            for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
+                coin = futs[fut]
+                try:
+                    rows = fut.result()
+                    if rows:
+                        new_rows.extend(rows)
+                        ok_n += 1
+                except Exception as exc:
+                    err_n += 1
+                    logger.debug("HL ext 1D skipped for %s: %s", coin, type(exc).__name__)
+        except TimeoutError as exc:
+            timed_out = True
+            logger.warning("HL ext 1D fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
+            for fut in futs:
+                if not fut.done():
+                    fut.cancel()
+        finally:
+            pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     if new_rows:
         fresh = pd.DataFrame(new_rows, columns=_HL1D_COLS)
@@ -358,8 +383,7 @@ def fetch_hl_ext_daily_cached(
         keep_from = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=240)
         combined = combined[combined["day"] >= keep_from].reset_index(drop=True)
         try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            combined.to_parquet(cache_path, index=False)
+            write_parquet_atomic(combined, cache_path)
         except Exception as exc:
             logger.warning("Failed writing HL ext 1D cache %s: %s", cache_path, exc)
     else:
@@ -409,32 +433,36 @@ def fetch_hl_ext_4h_cached(
     new_rows: list[dict[str, Any]] = []
 
     with make_client(timeout=timeout_s, retries=1) as client:
-        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
-            futs: dict[Any, str] = {
-                pool.submit(
-                    _fetch_one_hl_candle,
-                    client,
-                    coin,
-                    "4h",
-                    int((now_utc.timestamp() - (cold_days if coin in cold_set else warm_days) * 86400.0) * 1000.0),
-                    end_ms,
-                ): coin
-                for coin in wanted
-            }
-            try:
-                for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
-                    coin = futs[fut]
-                    try:
-                        rows = fut.result()
-                        if rows:
-                            new_rows.extend(rows)
-                    except Exception as exc:
-                        logger.debug("HL ext 4H skipped for %s: %s", coin, type(exc).__name__)
-            except TimeoutError as exc:
-                logger.warning("HL ext 4H fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
-                for fut in futs:
-                    if not fut.done():
-                        fut.cancel()
+        pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
+        timed_out = False
+        futs: dict[Any, str] = {
+            pool.submit(
+                _fetch_one_hl_candle,
+                client,
+                coin,
+                "4h",
+                int((now_utc.timestamp() - (cold_days if coin in cold_set else warm_days) * 86400.0) * 1000.0),
+                end_ms,
+            ): coin
+            for coin in wanted
+        }
+        try:
+            for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
+                coin = futs[fut]
+                try:
+                    rows = fut.result()
+                    if rows:
+                        new_rows.extend(rows)
+                except Exception as exc:
+                    logger.debug("HL ext 4H skipped for %s: %s", coin, type(exc).__name__)
+        except TimeoutError as exc:
+            timed_out = True
+            logger.warning("HL ext 4H fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
+            for fut in futs:
+                if not fut.done():
+                    fut.cancel()
+        finally:
+            pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     if new_rows:
         fresh = pd.DataFrame(new_rows, columns=_HL4H_COLS)
@@ -444,8 +472,7 @@ def fetch_hl_ext_4h_cached(
         keep_from = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=30)
         combined = combined[combined["bar_utc"] >= keep_from].reset_index(drop=True)
         try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            combined.to_parquet(cache_path, index=False)
+            write_parquet_atomic(combined, cache_path)
             _write_meta(meta_path, now_utc, {"coins": len(wanted)})
         except Exception as exc:
             logger.warning("Failed writing HL ext 4H cache %s: %s", cache_path, exc)

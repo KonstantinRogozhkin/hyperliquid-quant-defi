@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import logging
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from hl_quant.alpha.forward_paper.champion_signals import (
 )
 from hl_quant.alpha.forward_paper.goal100_catalog import Goal100Spec, load_goal100_catalog
 from hl_quant.alpha.forward_paper.goal100_signals import compute_goal100_target_weights
+from hl_quant.alpha.forward_paper.market_feeds import write_parquet_atomic
 from hl_quant.alpha.forward_paper.regime import build_live_regime_panel, current_phase_summary
 from hl_quant.alpha.forward_paper.super_alpha_catalog import load_super_alpha_catalog
 from hl_quant.alpha.forward_paper.super_alpha_signals import compute_super_alpha_target_weights
@@ -423,11 +425,25 @@ def _step_goal100_candidate(
     last_tick_ms = doc.get("last_tick_ms")
     dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
 
-    all_marks = {**snapshot.hl_all_marks, **snapshot.marks, **snapshot.hip3_marks, **snapshot.yf_marks}
+    base_marks = {**snapshot.hl_all_marks, **snapshot.marks, **snapshot.hip3_marks, **snapshot.yf_marks}
+    all_marks = {
+        **base_marks,
+        **{
+            f"spot:{k}": v
+            for k, v in base_marks.items()
+            if v > 0.0 and not k.startswith(("yf:", "xyz:", "spot:", "lst:"))
+        },
+        **{
+            f"lst:{k}": v
+            for k, v in base_marks.items()
+            if v > 0.0 and not k.startswith(("yf:", "xyz:", "spot:", "lst:"))
+        },
+    }
     all_funding = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
 
     price_pnl = 0.0
     funding_pnl = 0.0
+    staking_pnl = 0.0
     for sym, qty in positions.items():
         px_now = all_marks.get(sym)
         px_prev = last_marks.get(sym)
@@ -435,13 +451,20 @@ def _step_goal100_candidate(
             continue
         if px_prev is not None and px_prev > 0.0:
             price_pnl += qty * (px_now - px_prev)
-        if dt_hours > 0.0 and not sym.startswith("yf:"):
-            fr_h = all_funding.get(sym, 0.0)
-            funding_pnl += -qty * px_now * fr_h * dt_hours
+        if dt_hours > 0.0:
+            if sym.startswith("lst:"):
+                base_coin = sym[4:]
+                apy = float(snapshot.lst_apy.get(base_coin, 0.0) or 0.0)
+                if qty > 0.0 and apy > 0.0:
+                    staking_pnl += qty * px_now * apy * (dt_hours / (365.0 * 24.0))
+            elif not sym.startswith(("yf:", "spot:")):
+                fr_h = all_funding.get(sym, 0.0)
+                funding_pnl += -qty * px_now * fr_h * dt_hours
 
-    nav += price_pnl + funding_pnl
-    maker_nav += price_pnl + funding_pnl
-    funding_pnl_cum += funding_pnl
+    carry_pnl = funding_pnl + staking_pnl
+    nav += price_pnl + carry_pnl
+    maker_nav += price_pnl + carry_pnl
+    funding_pnl_cum += carry_pnl
     updated_marks = {**last_marks, **{k: v for k, v in all_marks.items() if v > 0.0}}
 
     last_rebal_ms = doc.get("last_rebalance_ms")
@@ -522,7 +545,7 @@ def _step_goal100_candidate(
         "nav_usd": round(nav, 4),
         "maker_nav_usd": round(maker_nav, 4),
         "price_pnl_usd": round(price_pnl, 4),
-        "funding_pnl_usd": round(funding_pnl, 4),
+        "funding_pnl_usd": round(carry_pnl, 4),
         "turnover_usd": round(turnover_usd, 4),
         "gross_exposure_pct": doc["gross_exposure_pct"],
         "active_positions": doc["active_positions"],
@@ -578,7 +601,15 @@ def run_forward_paper_tick(
         try:
             prev_ticks = pd.read_parquet(ticks_path)
         except Exception as exc:
-            logger.warning("Failed reading existing forward-paper ticks %s: %s", ticks_path, exc)
+            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{now_ms}")
+            logger.error(
+                "Corrupt forward-paper ticks %s (%s); quarantining to %s before continuing",
+                ticks_path,
+                exc,
+                corrupt_path,
+            )
+            os.replace(ticks_path, corrupt_path)
+            prev_ticks = pd.DataFrame()
 
     uw_tables: dict[str, pd.DataFrame] = {}
     for tbl in ("greek_exposure", "earnings_dates", "options_volume", "darkpool", "earnings_estimates", "borrow", "insider", "skew_cm"):
@@ -652,7 +683,7 @@ def run_forward_paper_tick(
 
     all_ticks = pd.concat([prev_ticks, pd.DataFrame(new_rows)], ignore_index=True) if not prev_ticks.empty else pd.DataFrame(new_rows)
     all_ticks = all_ticks.drop_duplicates(subset=["ts_ms", "candidate_id"], keep="last").sort_values(["ts_ms", "candidate_id"]).reset_index(drop=True)
-    all_ticks.to_parquet(ticks_path, index=False)
+    write_parquet_atomic(all_ticks, ticks_path)
 
     for doc in new_docs:
         stats = _compute_metrics_from_ticks(all_ticks, doc["candidate_id"], pap_ticks_path)

@@ -381,15 +381,28 @@ def _build_trade_history(
 
             # On SETTLEMENT_CLOSE rows, settlement_capture_usd aliases pure funding_pnl_usd (since PR #124).
             # Only add settlement_pnl when funding_pnl is absent/zero (preserving legacy pre-PR #124 rows).
+            collateral_yield_pnl = _first_opt_f(
+                rec.get("collateral_yield_usd"),
+                rec.get("cum_collateral_yield_usd"),
+                rec.get("staking_yield_usd"),
+            )
             eff_settlement_pnl = (
                 0.0
                 if (act == "SETTLEMENT_CLOSE" and funding_pnl is not None and abs(funding_pnl) > 1e-9)
                 else _f(settlement_pnl)
             )
-            gross_alpha = round(
-                _f(funding_pnl) + _f(basis_pnl) + eff_settlement_pnl,
-                4,
-            )
+            base_gross_alpha = _f(funding_pnl) + _f(basis_pnl) + eff_settlement_pnl + _f(collateral_yield_pnl)
+            if (
+                strategy == "spot_perp_paper"
+                and net_pnl is not None
+                and collateral_yield_pnl is None
+                and (funding_pnl is not None or basis_pnl is not None)
+            ):
+                yield_residual = round((net_pnl + rt_cost_usd) - base_gross_alpha, 4)
+                if abs(yield_residual) > 1e-4:
+                    collateral_yield_pnl = yield_residual
+                    base_gross_alpha += yield_residual
+            gross_alpha = round(base_gross_alpha, 4)
 
             open_entry_fee = _opt_f(prev_open.get("entry_fee_usd"))
             open_entry_slip = _opt_f(prev_open.get("entry_slippage_usd"))
@@ -751,6 +764,11 @@ def _build_trade_history(
                     "funding_pnl_usd": round(funding_pnl, 4) if funding_pnl is not None else 0.0,
                     "basis_pnl_usd": round(basis_pnl, 4) if basis_pnl is not None else 0.0,
                     "basis_or_pair_pnl_usd": round(basis_pnl, 4) if basis_pnl is not None else 0.0,
+                    **(
+                        {"collateral_yield_usd": round(collateral_yield_pnl, 4)}
+                        if (collateral_yield_pnl is not None and abs(collateral_yield_pnl) > 1e-6)
+                        else {}
+                    ),
                     "settlement_capture_usd": round(settlement_pnl, 4) if settlement_pnl is not None else 0.0,
                     "costs_breakdown_usd": {
                         "entry_fee": entry_fee,

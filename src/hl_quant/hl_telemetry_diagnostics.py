@@ -30,9 +30,7 @@ submodule instead.
 
 from __future__ import annotations
 
-from hl_quant.domain.strategy_registry import (
-    telemetry_sleeve_folders as telemetry_sleeve_folders,
-)
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders as telemetry_sleeve_folders
 from hl_quant.hl_analytics_risk import (
     _read_parquet_cached as _read_parquet_cached,
     extract_sleeve_cash_and_sweep as extract_sleeve_cash_and_sweep,
@@ -168,6 +166,7 @@ from hl_quant.diagnostics.telemetry.metrics_bundle import (
     iter_open_positions_excess_roe as iter_open_positions_excess_roe,
 )
 from hl_quant.diagnostics.telemetry.deploy_epochs import (
+    MAX_PRIOR_EPOCHS as MAX_PRIOR_EPOCHS,
     _CLOSING_TRADE_ACTIONS as _CLOSING_TRADE_ACTIONS,
     _FUND_FEE_FIELDS as _FUND_FEE_FIELDS,
     _EPOCH_EXTRA_SLEEVE_FOLDERS as _EPOCH_EXTRA_SLEEVE_FOLDERS,
@@ -269,7 +268,7 @@ __all__ = [
     "compute_position_excess_roe_vs_tier0",
     "iter_open_positions_excess_roe",
     "build_metrics_diagnostics_bundle",
-    "_EPOCH_EXTRA_SLEEVE_FOLDERS",
+    "MAX_PRIOR_EPOCHS", "_EPOCH_EXTRA_SLEEVE_FOLDERS",
     "_CLOSING_TRADE_ACTIONS",
     "_FUND_FEE_FIELDS",
     "_OPENING_TRADE_ACTIONS",

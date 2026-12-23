@@ -327,7 +327,8 @@ def _reconcile_costs(
                     hist_tail_sweep_cost = float(np.maximum(0.0, _nr_reb - _nr_ov).sum())
         except Exception:
             hist_tail_sweep_cost = 0.0
-    cur_tail_sweep_cost = tick_nav_rebal_cost if (not book.is_initial and not decision.should_rebalance) else 0.0
+    tick_phys_rebal_cost = 0.0 if book.nav_guard_triggered else gross.physical_rebal_cost_usd
+    cur_tail_sweep_cost = tick_phys_rebal_cost if (not book.is_initial and not decision.should_rebalance) else 0.0
     reconstructed_cum_rebal_cost = round(
         hist_bootstrap_cost + hist_rebal_sum + eff_cum_pa_rebal_cost + hist_tail_sweep_cost + cur_tail_sweep_cost,
         4,

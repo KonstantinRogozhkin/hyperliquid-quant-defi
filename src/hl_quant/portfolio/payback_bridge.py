@@ -98,3 +98,69 @@ def attribute_remaining_autopilot_pnl(
             extra_alpha += rem_pnl
             alpha_by_sleeve[rem_s] = round(alpha_by_sleeve.get(rem_s, 0.0) + rem_pnl, 2)
     return extra_carry, extra_alpha
+
+
+def is_metamodel_disabled(
+    mm_state: Mapping[str, Any] | None,
+    mm_paper: Mapping[str, Any] | None,
+    worker_status: Mapping[str, Any] | None,
+) -> bool:
+    """Return True when the Metamodel paper job is paused/disabled in state or worker status."""
+    jobs = (worker_status or {}).get("jobs") or []
+    job = next((j for j in jobs if isinstance(j, Mapping) and j.get("name") == "metamodel_paper"), None)
+    return (
+        bool((mm_state or {}).get("disabled"))
+        or bool((mm_paper or {}).get("disabled"))
+        or bool(job and (job.get("enabled") is False or str(job.get("state") or "").strip().lower() == "disabled"))
+    )
+
+
+def metamodel_churn_row(
+    *,
+    mm_tag: str,
+    mm_days: float,
+    mm_daily_carry: float,
+    mm_daily_fee_burn: float,
+    mm_disabled: bool,
+    fmt_signed_usd: Any,
+) -> dict[str, Any]:
+    """Build the churn-detector card for Paper Metamodel HL+CEX."""
+    churning = mm_daily_fee_burn > max(0.0, mm_daily_carry)
+    return {
+        "strategy_id": "metamodel_paper",
+        "label_en": f"Paper Metamodel HL+CEX ({mm_tag})",
+        "label_ru": f"Метамодель HL+CEX ({mm_tag})",
+        "days_observed": round(mm_days, 1),
+        "daily_carry_usd": round(mm_daily_carry, 2),
+        "daily_fee_burn_usd": round(mm_daily_fee_burn, 2),
+        "fee_to_carry_ratio": round(mm_daily_fee_burn / max(mm_daily_carry, 0.01), 2)
+        if (not mm_disabled and mm_daily_carry > 0.01)
+        else None,
+        "verdict": "idle_cash" if mm_disabled else ("fee_churn_warning" if churning else "healthy_carry"),
+        "note_en": (
+            "Paused/disabled — stale positions and fee-burn projections suppressed."
+            if mm_disabled
+            else (
+                f"Fee burn (-${mm_daily_fee_burn:.2f}/d) > funding carry ({fmt_signed_usd(mm_daily_carry)}/d) — inter-boundary XS freeze, 0.35x XS scale & 2.5% deadband active."
+                if churning
+                else f"Funding carry ({fmt_signed_usd(mm_daily_carry)}/d) covers rebalance fees (-${mm_daily_fee_burn:.2f}/d)."
+            )
+        ),
+        "note_ru": (
+            "На паузе / отключена — устаревшие позиции и прогноз комиссий скрыты."
+            if mm_disabled
+            else (
+                f"Комиссии ребаланса (-${mm_daily_fee_burn:.2f}/дн) выше фандинга ({fmt_signed_usd(mm_daily_carry)}/дн) — включены заморозка XS между ребалансами, масштаб 0.35x и порог 2.5%."
+                if churning
+                else f"Фандинг ({fmt_signed_usd(mm_daily_carry)}/дн) перекрывает комиссии ротации (-${mm_daily_fee_burn:.2f}/дн)."
+            )
+        ),
+        "worst_coin": None,
+        "worst_coin_pnl_usd": None,
+        "worst_coin_share_pct": None,
+        "best_coin": None,
+        "best_coin_pnl_usd": None,
+        "recovery_days_at_15pct_apr": None,
+        "thin_book_guards_active": False,
+        "recent_blocked_coins": [],
+    }

@@ -519,6 +519,7 @@
       ],
       "cap_weight": 0.0,
       "cap_weight_pct": 0.0,
+      "concentration_within_limit": false,
       "core_active_models": 0,
       "core_thresholds": {
        "cap_weight_pct": 15.0,
@@ -2935,6 +2936,7 @@
      ],
      "cap_weight": 0.0,
      "cap_weight_pct": 0.0,
+     "concentration_within_limit": false,
      "core_active_models": 0,
      "core_thresholds": {
       "cap_weight_pct": 15.0,

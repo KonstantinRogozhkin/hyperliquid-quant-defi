@@ -33,6 +33,7 @@ _EPOCH_EXTRA_SLEEVE_FOLDERS: tuple[tuple[str, str], ...] = (
 
 _CLOSING_TRADE_ACTIONS = frozenset({"CLOSE", "SETTLEMENT_CLOSE", "CLOSE_SHORT", "FILL"})
 _OPENING_TRADE_ACTIONS = frozenset({"OPEN", "SETTLEMENT_OPEN"})
+MAX_PRIOR_EPOCHS = 10
 
 
 def _extract_trade_row_fee_usd(rec: dict[str, Any], *, has_open_rows: bool) -> float:
@@ -451,8 +452,16 @@ def _compute_sleeve_deploy_epochs(
 
     current_epoch = evaluated_epochs[cur_idx] if cur_idx is not None else None
     raw_priors = [ep for idx, ep in enumerate(evaluated_epochs) if idx != cur_idx]
-    prior_epochs = [ep for ep in raw_priors if ep["duration_hours"] >= min_h - 1e-9]
-    filtered_short_count = len(raw_priors) - len(prior_epochs)
+    all_prior_epochs = [ep for ep in raw_priors if ep["duration_hours"] >= min_h - 1e-9]
+    filtered_short_count = len(raw_priors) - len(all_prior_epochs)
+    prior_totals = {
+        "net_pnl_usd": round(sum(_f(ep.get("net_pnl_usd")) for ep in all_prior_epochs), 4),
+        "fees_usd": round(sum(_f(ep.get("fees_usd")) for ep in all_prior_epochs), 4),
+        "trades_count": sum(int(_f(ep.get("trades_count"))) for ep in all_prior_epochs),
+        "count": len(all_prior_epochs),
+    }
+    prior_epochs = all_prior_epochs[-MAX_PRIOR_EPOCHS:] if len(all_prior_epochs) > MAX_PRIOR_EPOCHS else all_prior_epochs
+    prior_truncated_count = len(all_prior_epochs) - len(prior_epochs)
 
     if current_epoch is not None and prior_epochs:
         prior_ref = prior_epochs[-1]
@@ -494,13 +503,18 @@ def _compute_sleeve_deploy_epochs(
             "prior_config_hash": None,
         }
 
-    return {
+    out_ep: dict[str, Any] = {
         "strategy_id": canonical_strategy_id(strategy_id) or strategy_id,
         "current_epoch": current_epoch,
         "prior_epochs": prior_epochs,
         "filtered_short_epochs_count": filtered_short_count,
         "epoch_delta_vs_prior": epoch_delta,
     }
+    if prior_truncated_count > 0:
+        out_ep["prior_epochs_truncated_count"] = prior_truncated_count
+        out_ep["prior_epochs_total_count"] = len(all_prior_epochs)
+    out_ep["_prior_totals"] = prior_totals
+    return out_ep
 
 
 def compute_deploy_epoch_comparison(
@@ -582,10 +596,15 @@ def compute_deploy_epoch_comparison(
         if isinstance(cur, dict):
             cur_net_pnl += _f(cur.get("net_pnl_usd"))
             cur_fees += _f(cur.get("fees_usd"))
-        for pr in s_ep.get("prior_epochs") or []:
-            if isinstance(pr, dict):
-                prior_net_pnl += _f(pr.get("net_pnl_usd"))
-                prior_fees += _f(pr.get("fees_usd"))
+        pt = s_ep.get("_prior_totals")
+        if isinstance(pt, dict):
+            prior_net_pnl += _f(pt.get("net_pnl_usd"))
+            prior_fees += _f(pt.get("fees_usd"))
+        else:
+            for pr in s_ep.get("prior_epochs") or []:
+                if isinstance(pr, dict):
+                    prior_net_pnl += _f(pr.get("net_pnl_usd"))
+                    prior_fees += _f(pr.get("fees_usd"))
 
     cur_trades = 0
     prior_trades = 0
@@ -598,12 +617,22 @@ def compute_deploy_epoch_comparison(
             active_cur_sleeves += 1
             cur_trades += int(_f(cur.get("trades_count")))
             cur_hours_list.append(_f(cur.get("duration_hours")))
-        priors = s_ep.get("prior_epochs") or []
-        if priors:
-            sleeves_with_priors += 1
-            for pr in priors:
-                if isinstance(pr, dict):
-                    prior_trades += int(_f(pr.get("trades_count")))
+        pt = s_ep.get("_prior_totals")
+        if isinstance(pt, dict):
+            if int(_f(pt.get("count"))) > 0:
+                sleeves_with_priors += 1
+                prior_trades += int(_f(pt.get("trades_count")))
+        else:
+            priors = s_ep.get("prior_epochs") or []
+            if priors:
+                sleeves_with_priors += 1
+                for pr in priors:
+                    if isinstance(pr, dict):
+                        prior_trades += int(_f(pr.get("trades_count")))
+    for s_ep in sleeves_out.values():
+        s_ep.pop("_prior_totals", None)
+    if autopilot_ep is not None:
+        autopilot_ep.pop("_prior_totals", None)
     if autopilot_ep is not None and isinstance(autopilot_ep.get("current_epoch"), dict):
         ap_h = _f(autopilot_ep["current_epoch"].get("duration_hours"))
         if ap_h > 0.0:

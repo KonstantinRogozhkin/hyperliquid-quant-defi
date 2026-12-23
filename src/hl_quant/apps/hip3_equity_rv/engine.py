@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
 
 import httpx
@@ -234,11 +237,25 @@ def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
             old_df = pd.read_parquet(ticks_path)
             df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
         except Exception as exc:
+            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
+            try:
+                os.replace(ticks_path, corrupt_path)
+            except OSError as rename_exc:
+                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
             note_degraded(__name__, "append_tick_read_parquet", exc)
             df = new_df
     else:
         df = new_df
-    df.to_parquet(ticks_path, index=False)
+    ticks_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = ticks_path.with_name(
+        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    try:
+        df.to_parquet(tmp_path, index=False)
+        os.replace(tmp_path, ticks_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _init_state(cfg: Hip3EquityRvConfig, ts_ms: int) -> dict[str, Any]:
@@ -322,9 +339,15 @@ def run_hip3_equity_rv_paper_tick(
     rebal_cnt = int(as_float(state.get("rebalance_count"), 0.0))
     last_rebal_ms = int(as_float(state.get("last_rebalance_ms"), 0.0))
 
-    # 1. Idle Tier-0 yield accrual on equity (perps collateralized in stablecoin/yield reserve)
+    # 1. Idle Tier-0 yield accrual on free equity (minus estimated locked margin)
     if dt_hours > 0.0 and equity > 0.0:
-        idle_earn = equity * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
+        prev_gross = sum(
+            abs(as_float(p.get("signed_notional_usd"), as_float(p.get("notional_usd"))))
+            for p in (state.get("positions") or [])
+        )
+        locked_margin = prev_gross / max(eff_cfg.target_gross_leverage, 1.0)
+        free_equity = max(0.0, equity - locked_margin)
+        idle_earn = free_equity * (eff_cfg.tier0_idle_apr_pct / 100.0) * (dt_hours / HOURS_PER_YEAR)
         equity += idle_earn
         cum_idle += idle_earn
 
@@ -410,7 +433,7 @@ def run_hip3_equity_rv_paper_tick(
         or bool(open_blackout_coins)
         or (ts_ms - last_rebal_ms) >= eff_cfg.rebalance_interval_hours * 3_600_000.0
     )
-    if rebal_due and targets:
+    if rebal_due and (targets or pos_by_coin):
         sym_cluster = sig_meta.get("symbol_cluster") or {}
         next_positions: list[dict[str, Any]] = []
         all_coins = sorted(set(pos_by_coin) | set(targets))
@@ -422,7 +445,12 @@ def run_hip3_equity_rv_paper_tick(
             mark_px = as_float((eff_ctx.get(coin) or {}).get("mark_px"), as_float((cur_pos or {}).get("mark_px")))
             if mark_px <= 0.0:
                 continue
-            if coin not in blackout_syms and abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight and cur_pos is not None:
+            if (
+                coin not in blackout_syms
+                and abs(tgt_w) >= 1e-6
+                and abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight
+                and cur_pos is not None
+            ):
                 next_positions.append(cur_pos)
                 continue
             tgt_ntl = tgt_w * equity

@@ -106,7 +106,7 @@ def _ticker_key(tk: str, snapshot: MarketSnapshot) -> str:
 
 
 def _sa2_unified_carry(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day: pd.Timestamp) -> dict[str, float] | None:
-    """WB_01: positive persistent funding-carry rank (perp leg scaled 1x DN proxy)."""
+    """WB_01: delta-neutral positive persistent funding-carry (short perp + paired long spot hedge)."""
     fr = snapshot.cex_funding_8h
     if fr is None or fr.empty or not {"time_utc", "coin", "funding_rate"}.issubset(fr.columns):
         return None
@@ -120,13 +120,24 @@ def _sa2_unified_carry(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day: 
         return None
     ema_s = daily.ewm(span=21, min_periods=1).mean().iloc[-1]
     pos_frac = (daily.tail(30) > 0.0).mean()
-    # Select coins with positive persistent carry; short perp notional (collect funding) vs spot-proxy
+    # Select coins with positive persistent carry; short perp paired with equal long spot leg.
     score = (ema_s * pos_frac).where((ema_s > 0.00005) & (pos_frac >= 0.55)).dropna()
     if score.empty:
         return {}
     inv_vol = 1.0 / (daily.tail(30)[score.index].std(ddof=1).fillna(1e-4).clip(lower=1e-5))
     raw = {str(c): -float(v) for c, v in (score * inv_vol).items() if str(c) in snapshot.hl_all_marks or str(c) in snapshot.marks}
-    return _clip_scale_weights(raw, gross_target=float(spec.params.get("gross", 1.0)), max_weight=float(spec.params.get("max_w", 0.12)))
+    perp_w = _clip_scale_weights(
+        raw,
+        gross_target=0.5 * float(spec.params.get("gross", 1.0)),
+        max_weight=float(spec.params.get("max_w", 0.12)),
+    )
+    if not perp_w:
+        return {}
+    hedged: dict[str, float] = {}
+    for coin, w in perp_w.items():
+        hedged[coin] = w
+        hedged[f"spot:{coin}"] = round(-w, 6)
+    return hedged
 
 
 def _sa2_xv_fund_hyst(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day: pd.Timestamp) -> dict[str, float] | None:
@@ -169,8 +180,18 @@ def _sa2_uw_table_clean(uw_tables: Mapping[str, pd.DataFrame], name: str, cutoff
     return out
 
 
+def _uw_greek_series(gk: pd.DataFrame, net_col: str, call_col: str, put_col: str) -> pd.Series | None:
+    if {call_col, put_col}.issubset(gk.columns):
+        c_s = pd.to_numeric(gk[call_col], errors="coerce")
+        p_s = pd.to_numeric(gk[put_col], errors="coerce")
+        return pd.concat([c_s, p_s], axis=1).sum(axis=1, min_count=1)
+    if net_col in gk.columns:
+        return pd.to_numeric(gk[net_col], errors="coerce")
+    return None
+
+
 def _sa2_uw_mp4_ortho(spec: Goal100Spec, snapshot: MarketSnapshot, uw_tables: Mapping[str, pd.DataFrame], cutoff_day: pd.Timestamp) -> dict[str, float] | None:
-    """WB_05: +corr(dp_mid, ret), -corr(dp_bid, next_ret), charm-vanna co-move, borrow depletion."""
+    """WB_05: +corr(dp_flow, ret), -corr(dp_bid, next_ret), charm-vanna co-move, borrow depletion."""
     yf_c = _yf_close(snapshot, cutoff_day)
     dp = _sa2_uw_table_clean(uw_tables, "darkpool", cutoff_day)
     gk = _sa2_uw_table_clean(uw_tables, "greek_exposure", cutoff_day)
@@ -179,40 +200,68 @@ def _sa2_uw_mp4_ortho(spec: Goal100Spec, snapshot: MarketSnapshot, uw_tables: Ma
         return None
     rets = yf_c.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).tail(60)
     pillars: list[pd.Series] = []
-    if not dp.empty and "mid_share" in dp.columns:
-        mpiv = dp.pivot_table(index="_dt", columns="ticker", values="mid_share", aggfunc="last").sort_index().tail(60)
-        idx = mpiv.index.intersection(rets.index)
-        if len(idx) >= 20:
-            cols = [t for t in mpiv.columns if t in rets.columns and t not in _EXCLUDED_EQ]
-            c_mid = pd.Series({t: mpiv.loc[idx, t].corr(rets.loc[idx, t]) for t in cols}).dropna()
-            if len(c_mid) >= 5:
-                pillars.append(_rank_norm(c_mid))
-        if "bid_share" in dp.columns and len(idx) >= 20:
-            bpiv = dp.pivot_table(index="_dt", columns="ticker", values="bid_share", aggfunc="last").sort_index().tail(60)
+    if not dp.empty:
+        dp_work = dp.copy()
+        p1_col: str | None = None
+        if "mid_share" in dp_work.columns:
+            p1_col = "mid_share"
+        elif {"net_ask_bid_premium", "total_premium"}.issubset(dp_work.columns):
+            nab = pd.to_numeric(dp_work["net_ask_bid_premium"], errors="coerce")
+            tot = pd.to_numeric(dp_work["total_premium"], errors="coerce").replace(0.0, np.nan)
+            dp_work["_dp_imbal"] = (nab / tot).clip(-1.0, 1.0)
+            p1_col = "_dp_imbal"
+        elif "ask_share" in dp_work.columns:
+            p1_col = "ask_share"
+        if p1_col is not None:
+            mpiv = dp_work.pivot_table(index="_dt", columns="ticker", values=p1_col, aggfunc="last").sort_index().tail(60)
+            idx = mpiv.index.intersection(rets.index)
+            if len(idx) >= 20:
+                cols = [t for t in mpiv.columns if t in rets.columns and t not in _EXCLUDED_EQ]
+                c_mid = pd.Series({t: mpiv.loc[idx, t].corr(rets.loc[idx, t]) for t in cols}).dropna()
+                if len(c_mid) >= 5:
+                    pillars.append(_rank_norm(c_mid))
+
+        p2_col: str | None = None
+        if "bid_share" in dp_work.columns:
+            p2_col = "bid_share"
+        elif "ask_share" in dp_work.columns:
+            dp_work["_bid_proxy"] = 1.0 - pd.to_numeric(dp_work["ask_share"], errors="coerce")
+            p2_col = "_bid_proxy"
+        if p2_col is not None:
+            bpiv = dp_work.pivot_table(index="_dt", columns="ticker", values=p2_col, aggfunc="last").sort_index().tail(60)
             idx_b = bpiv.index.intersection(rets.index)
-            nret = rets.shift(-1)
-            cols_b = [t for t in bpiv.columns if t in nret.columns and t not in _EXCLUDED_EQ]
-            c_bid = pd.Series({t: -bpiv.loc[idx_b, t].corr(nret.loc[idx_b, t]) for t in cols_b}).dropna()
-            if len(c_bid) >= 5:
-                pillars.append(_rank_norm(c_bid))
-    if not gk.empty and {"charm", "vanna"}.issubset(gk.columns):
-        ch = gk.pivot_table(index="_dt", columns="ticker", values="charm", aggfunc="last").sort_index().tail(60)
-        va = gk.pivot_table(index="_dt", columns="ticker", values="vanna", aggfunc="last").sort_index().tail(60)
-        idx_g = ch.index.intersection(va.index).intersection(rets.index)
-        if len(idx_g) >= 20:
-            cols_g = [t for t in ch.columns if t in va.columns and t in rets.columns and t not in _EXCLUDED_EQ]
-            cv = pd.Series({t: (ch.loc[idx_g, t].corr(rets.loc[idx_g, t]) or 0.0) - (va.loc[idx_g, t].corr(rets.loc[idx_g, t]) or 0.0) for t in cols_g}).dropna()
-            if len(cv) >= 5:
-                pillars.append(_rank_norm(cv))
-    if not br.empty and "available" in br.columns:
-        bp = br.pivot_table(index="_dt", columns="ticker", values="available", aggfunc="last").sort_index().tail(60)
-        depl = -bp.pct_change(fill_method=None)
-        idx_r = depl.index.intersection(rets.index)
-        if len(idx_r) >= 20:
-            cols_r = [t for t in depl.columns if t in rets.columns and t not in _EXCLUDED_EQ]
-            cb = pd.Series({t: depl.loc[idx_r, t].corr(rets.loc[idx_r, t]) for t in cols_r}).dropna()
-            if len(cb) >= 5:
-                pillars.append(_rank_norm(cb))
+            if len(idx_b) >= 20:
+                nret = rets.shift(-1)
+                cols_b = [t for t in bpiv.columns if t in nret.columns and t not in _EXCLUDED_EQ]
+                c_bid = pd.Series({t: -bpiv.loc[idx_b, t].corr(nret.loc[idx_b, t]) for t in cols_b}).dropna()
+                if len(c_bid) >= 5:
+                    pillars.append(_rank_norm(c_bid))
+    if not gk.empty:
+        ch_s = _uw_greek_series(gk, "charm", "call_charm", "put_charm")
+        va_s = _uw_greek_series(gk, "vanna", "call_vanna", "put_vanna")
+        if ch_s is not None and va_s is not None:
+            gk_work = gk.copy()
+            gk_work["_charm"] = ch_s
+            gk_work["_vanna"] = va_s
+            ch = gk_work.pivot_table(index="_dt", columns="ticker", values="_charm", aggfunc="last").sort_index().tail(60)
+            va = gk_work.pivot_table(index="_dt", columns="ticker", values="_vanna", aggfunc="last").sort_index().tail(60)
+            idx_g = ch.index.intersection(va.index).intersection(rets.index)
+            if len(idx_g) >= 20:
+                cols_g = [t for t in ch.columns if t in va.columns and t in rets.columns and t not in _EXCLUDED_EQ]
+                cv = pd.Series({t: (ch.loc[idx_g, t].corr(rets.loc[idx_g, t]) or 0.0) - (va.loc[idx_g, t].corr(rets.loc[idx_g, t]) or 0.0) for t in cols_g}).dropna()
+                if len(cv) >= 5:
+                    pillars.append(_rank_norm(cv))
+    if not br.empty:
+        avail_col = "short_shares_available_last" if "short_shares_available_last" in br.columns else ("available" if "available" in br.columns else None)
+        if avail_col is not None:
+            bp = br.pivot_table(index="_dt", columns="ticker", values=avail_col, aggfunc="last").sort_index().tail(60)
+            depl = -bp.pct_change(fill_method=None)
+            idx_r = depl.index.intersection(rets.index)
+            if len(idx_r) >= 20:
+                cols_r = [t for t in depl.columns if t in rets.columns and t not in _EXCLUDED_EQ]
+                cb = pd.Series({t: depl.loc[idx_r, t].corr(rets.loc[idx_r, t]) for t in cols_r}).dropna()
+                if len(cb) >= 5:
+                    pillars.append(_rank_norm(cb))
     if not pillars:
         return None
     comb = pd.concat(pillars, axis=1).mean(axis=1).dropna()
@@ -234,14 +283,20 @@ def _sa2_uw_mp6_lowto(spec: Goal100Spec, snapshot: MarketSnapshot, uw_tables: Ma
         piv = dp.pivot_table(index="_dt", columns="ticker", values="ask_share", aggfunc="last").sort_index().tail(20)
         if len(piv) >= 5:
             pillars.append(_rank_norm(piv.mean()))
-    if not gk.empty and "vanna" in gk.columns:
-        piv = gk.pivot_table(index="_dt", columns="ticker", values="vanna", aggfunc="last").sort_index().tail(20)
-        if len(piv) >= 5:
-            pillars.append(_rank_norm(piv.mean()))
-    if not br.empty and "fee_rate" in br.columns:
-        piv = br.pivot_table(index="_dt", columns="ticker", values="fee_rate", aggfunc="last").sort_index().tail(20)
-        if len(piv) >= 5:
-            pillars.append(_rank_norm(-piv.mean()))
+    if not gk.empty:
+        va_s = _uw_greek_series(gk, "vanna", "call_vanna", "put_vanna")
+        if va_s is not None:
+            gk_work = gk.copy()
+            gk_work["_vanna"] = va_s
+            piv = gk_work.pivot_table(index="_dt", columns="ticker", values="_vanna", aggfunc="last").sort_index().tail(20)
+            if len(piv) >= 5:
+                pillars.append(_rank_norm(piv.mean()))
+    if not br.empty:
+        fee_col = next((c for c in ("fee_rate_mean", "fee_rate_last", "fee_rate") if c in br.columns), None)
+        if fee_col is not None:
+            piv = br.pivot_table(index="_dt", columns="ticker", values=fee_col, aggfunc="last").sort_index().tail(20)
+            if len(piv) >= 5:
+                pillars.append(_rank_norm(-piv.mean()))
     if not ov.empty and {"bullish_premium", "bearish_premium"}.issubset(ov.columns):
         tmp = ov.copy()
         bp = pd.to_numeric(tmp["bullish_premium"], errors="coerce").fillna(0.0)
@@ -279,8 +334,15 @@ def _sa2_4h_semivar_ob7(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day:
     dn_sv = (rets.clip(upper=0.0) ** 2).mean()
     sv_asym = (up_sv - dn_sv) / (up_sv + dn_sv + 1e-10)
     mom7 = (piv.iloc[-1] / piv.iloc[max(0, len(piv) - 43)] - 1.0).replace([np.inf, -np.inf], np.nan)
-    fr_lvl = pd.Series(snapshot.hl_all_funding_hourly)
-    sig = _ols_orth_series(sv_asym, mom7, fr_lvl.reindex(sv_asym.index).fillna(0.0))
+    fr_lvl = pd.Series(0.0, index=sv_asym.index, dtype=float)
+    hf = snapshot.hl_funding_hourly
+    if hf is not None and not hf.empty and {"hour_utc", "coin", "funding_rate"}.issubset(hf.columns):
+        hc = hf[["hour_utc", "coin", "funding_rate"]].copy()
+        hc["hour_utc"] = pd.to_datetime(hc["hour_utc"], utc=True, errors="coerce")
+        hc = hc[hc["hour_utc"].notna() & (hc["hour_utc"] < cutoff_day) & (hc["hour_utc"] >= cutoff_day - pd.Timedelta(days=14))]
+        if not hc.empty:
+            fr_lvl = hc.groupby("coin")["funding_rate"].mean().reindex(sv_asym.index).fillna(0.0)
+    sig = _ols_orth_series(sv_asym, mom7, fr_lvl)
     z = _cs_z_series(sig)
     if z.empty:
         return {}
@@ -416,7 +478,12 @@ def _sa2_ward_cluster_rv(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day
     inter_sig = cl_mean - float(cl_mean.mean())
     intra_sig = mom - cl_mean
     rv = rets.tail(30).std(ddof=1).replace(0.0, np.nan).fillna(rets.std(ddof=1).median() or 0.03)
-    sig = _cs_z_series((inter_sig + intra_sig) / rv)
+    z_inter = _cs_z_series(inter_sig / rv)
+    z_intra = _cs_z_series(intra_sig / rv)
+    w_inter = float(spec.params.get("inter_weight", 0.5))
+    w_intra = float(spec.params.get("intra_weight", 1.0 - w_inter))
+    combined = (w_inter * z_inter.reindex(cols).fillna(0.0)) + (w_intra * z_intra.reindex(cols).fillna(0.0))
+    sig = _cs_z_series(combined)
     if sig.empty:
         return {}
     sig = _beta_neutralize(sig, _btc_betas(close[cols], 30))
@@ -585,9 +652,15 @@ def _sa2_dvol_vrp_alts(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day: 
         return None
     z60 = float((vrp.iloc[-1] - vrp.tail(60).mean()) / (vrp.tail(60).std(ddof=1) or 1.0))
     scale = float(np.clip(z60 / 1.5, -1.0, 1.0))
-    if abs(scale) < 0.05:
+    if abs(scale) < 1e-6:
         return {}
-    alts = [c for c in close.columns if c not in ("BTC", "ETH") and c not in _EXCLUDED_COINS and (c in snapshot.hl_all_marks or c in snapshot.marks)][:18]
+    cand_alts = [c for c in close.columns if c not in ("BTC", "ETH") and c not in _EXCLUDED_COINS and (c in snapshot.hl_all_marks or c in snapshot.marks)]
+    qvol = _hl_panel(snapshot, "quote_vol", cutoff_day)
+    if not qvol.empty:
+        liq = qvol.tail(30).mean().reindex(cand_alts).fillna(0.0)
+        alts = [str(c) for c in liq.sort_values(ascending=False).index[:18]]
+    else:
+        alts = cand_alts[:18]
     if len(alts) < 4:
         return None
     iv = 1.0 / close[alts].pct_change(fill_method=None).tail(30).std(ddof=1).replace(0.0, np.nan).dropna()
@@ -597,7 +670,8 @@ def _sa2_dvol_vrp_alts(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day: 
     raw: dict[str, float] = {"BTC": 0.25 * scale, "ETH": 0.25 * scale}
     for c, w in iv.items():
         raw[str(c)] = -0.5 * scale * float(w)
-    return _clip_scale_weights(raw, gross_target=float(spec.params.get("gross", 1.0)), max_weight=float(spec.params.get("max_w", 0.25)), demean=False)
+    gross_eff = float(spec.params.get("gross", 1.0)) * float(abs(scale))
+    return _clip_scale_weights(raw, gross_target=gross_eff, max_weight=float(spec.params.get("max_w", 0.25)), demean=False)
 
 
 def compute_super_alpha_target_weights(

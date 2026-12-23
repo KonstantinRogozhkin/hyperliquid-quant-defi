@@ -206,6 +206,7 @@ def _open_trade_rows(
             live_excess_t0 = cap_eff["excess_roe_vs_tier0_pct"] if isinstance(cap_eff, dict) else None
 
             o_funding_usd = _f(pos.get("cum_funding_usd"), _f(pos.get("funding_usd")))
+            o_collat_yield_usd = _f(pos.get("cum_collateral_yield_usd")) if strategy == "spot_perp_paper" else 0.0
             if strategy == "listing_short_paper":
                 ls_size = _f(pos.get("size"))
                 ls_epx = _f(pos.get("entry_px"))
@@ -216,8 +217,10 @@ def _open_trade_rows(
                 o_basis_usd = ls_size * (ls_epx - ls_mpx) + ls_bsize * (ls_bmpx - ls_bepx)
             elif strategy == "stat_arb_paper" and pos.get("cum_pair_pnl_usd") is not None:
                 o_basis_usd = _f(pos.get("cum_pair_pnl_usd")) - o_funding_usd
-            elif strategy in xsec_ids and strategy != "promoted_alpha_pool_paper" and pos.get("cum_price_pnl_usd") is not None:
+            elif strategy in xsec_ids and pos.get("cum_price_pnl_usd") is not None:
                 o_basis_usd = _f(pos.get("cum_price_pnl_usd"))
+            elif strategy == "boros_paper" and pos.get("mtm_value_usd") is not None:
+                o_basis_usd = _f(pos.get("mtm_value_usd"))
             else:
                 o_basis_usd = _f(pos.get("cum_basis_mtm_usd"))
 
@@ -272,8 +275,25 @@ def _open_trade_rows(
             est_rt_cost_o = _opt_f(pos.get("est_rt_cost_usd"))
             if est_rt_cost_o is None or est_rt_cost_o <= 0.0:
                 est_rt_cost_o = cum_cost_o * 2.0 if cum_cost_o > 0.0 else 0.0
-            earned_o = o_funding_usd + o_basis_usd + _f(pos.get("mtm_value_usd"))
-            if pos.get("payback_achieved"):
+            earned_o = o_funding_usd + o_basis_usd + o_collat_yield_usd
+            if strategy == "boros_paper" and pos.get("mtm_value_usd") is None:
+                earned_o += _f(pos.get("mtm_value_usd"))
+            o_net_pnl_usd = (
+                round(o_funding_usd + o_basis_usd + o_collat_yield_usd - cum_cost_o, 4)
+                if pos.get("net_pnl_usd") is None
+                else round(_f(pos.get("net_pnl_usd")) + open_partial_net, 4)
+            )
+            o_gross_alpha_usd = round(o_funding_usd + o_basis_usd + o_collat_yield_usd, 4)
+            if pos.get("net_pnl_usd") is not None:
+                o_identity_diff = round((o_net_pnl_usd + cum_cost_o) - o_gross_alpha_usd, 4)
+                if abs(o_identity_diff) > 1e-4:
+                    o_basis_usd = round(o_basis_usd + o_identity_diff, 4)
+                    o_gross_alpha_usd = round(o_funding_usd + o_basis_usd + o_collat_yield_usd, 4)
+                    earned_o = o_funding_usd + o_basis_usd + o_collat_yield_usd
+            o_payback_achieved = bool(pos.get("payback_achieved")) or (
+                o_net_pnl_usd > 0.0 and (est_rt_cost_o <= 1e-6 or earned_o >= est_rt_cost_o - 1e-6)
+            )
+            if o_payback_achieved:
                 pb_prog_pct = 100.0
             elif est_rt_cost_o > 1e-6:
                 pb_prog_pct = round(max(0.0, min(100.0, (earned_o / est_rt_cost_o) * 100.0)), 1)
@@ -339,11 +359,6 @@ def _open_trade_rows(
             if o_hold_hours is None:
                 st_last_ms = int(_f(st.get("last_tick_ms")))
                 o_hold_hours = round((st_last_ms - open_ms) / 3_600_000.0, 2) if (open_ms > 0 and st_last_ms > open_ms) else 0.0
-            o_net_pnl_usd = (
-                round(o_funding_usd + o_basis_usd - cum_cost_o, 4)
-                if strategy == "listing_short_paper" and pos.get("net_pnl_usd") is None
-                else round(_f(pos.get("net_pnl_usd")) + open_partial_net, 4)
-            )
             open_row: dict[str, Any] = {
                 "trade_id": open_trade_id,
                 "strategy": strategy,
@@ -369,13 +384,14 @@ def _open_trade_rows(
                 "entry_cost_bps": None,
                 "exit_cost_bps": None,
                 "round_trip_cost_usd": round(cum_cost_o, 4),
-                "gross_alpha_usd": round(o_funding_usd + o_basis_usd, 4),
+                "gross_alpha_usd": o_gross_alpha_usd,
                 "funding_pnl_usd": round(o_funding_usd, 4),
                 "basis_pnl_usd": round(o_basis_usd, 4),
                 "basis_or_pair_pnl_usd": round(o_basis_usd, 4),
+                **({"collateral_yield_usd": round(o_collat_yield_usd, 4)} if abs(o_collat_yield_usd) > 1e-6 else {}),
                 "settlement_capture_usd": 0.0,
                 "net_pnl_usd": o_net_pnl_usd,
-                "payback_achieved": bool(pos.get("payback_achieved")),
+                "payback_achieved": o_payback_achieved,
                 "exit_reason": None,
                 "exit_reason_raw": None,
                 "capital_efficiency": cap_eff,

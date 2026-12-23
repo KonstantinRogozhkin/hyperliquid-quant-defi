@@ -651,6 +651,7 @@ def build_gates_diagnostics_payload(
         # False-Positive Audit: trades that passed gates yet failed payback / exited prematurely
         passed_failed_pb_24h = 0
         gate_leakage_pct: float | None = None
+        closed_in_win: list[dict[str, Any]] = []
         history = histories.get(strat_key) if histories is not None else None
         if strat_key in _STRATEGY_FOLDERS:
             if history is None:
@@ -855,6 +856,13 @@ def build_gates_diagnostics_payload(
         else:
             tot_eval = rej_for_rate
             pass_rate = None
+        if tot_eval == 0 and closed_in_win:
+            # Closed trades in the window prove signals previously passed gates even when no
+            # rejection counters or window OPEN rows were persisted (e.g. xsec_alpha_paper).
+            passed_i = max(int(passed_i or 0), len(closed_in_win))
+            tot_eval = rej_for_rate + passed_i
+            pass_rate = round((passed_i / tot_eval) * 100.0, 2) if tot_eval > 0 else None
+            rate_scope = "closed_trades_fallback"
 
         breakdown_window_applied = False
         breakdown_truncated = False

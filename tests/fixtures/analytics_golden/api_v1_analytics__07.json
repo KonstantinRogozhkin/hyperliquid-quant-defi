@@ -465,8 +465,11 @@
       "rate_source": "fallback_current_rate",
       "starting_capital_usd": 250000.0,
       "tier0_benchmark_equity_usd": 250384.93,
-      "tier0_benchmark_return_pct": 0.154
-     }
+      "tier0_benchmark_return_pct": 0.154,
+      "window": "7d"
+     },
+     "window": "7d",
+     "window_return_pct": -0.0351
     },
     {
      "apy_min_days": 14.0,
@@ -677,7 +680,9 @@
      "sharpe_net": null,
      "sortino_gross": null,
      "sortino_net": null,
-     "strategy_id": "spot_perp_paper"
+     "strategy_id": "spot_perp_paper",
+     "window": "7d",
+     "window_return_pct": -0.074
     },
     {
      "apy_min_days": 14.0,
@@ -873,7 +878,9 @@
      "sharpe_net": null,
      "sortino_gross": null,
      "sortino_net": null,
-     "strategy_id": "cex_dex_paper"
+     "strategy_id": "cex_dex_paper",
+     "window": "7d",
+     "window_return_pct": -0.0027
     },
     {
      "apy_min_days": 14.0,
@@ -1069,7 +1076,9 @@
      "sharpe_net": null,
      "sortino_gross": null,
      "sortino_net": null,
-     "strategy_id": "stat_arb_paper"
+     "strategy_id": "stat_arb_paper",
+     "window": "7d",
+     "window_return_pct": 0.3818
     },
     {
      "apy_min_days": 14.0,
@@ -1281,7 +1290,9 @@
      "sharpe_net": null,
      "sortino_gross": null,
      "sortino_net": null,
-     "strategy_id": "boros_paper"
+     "strategy_id": "boros_paper",
+     "window": "7d",
+     "window_return_pct": -0.4027
     },
     {
      "apy_min_days": 14.0,
@@ -1494,7 +1505,9 @@
      "sharpe_net": null,
      "sortino_gross": null,
      "sortino_net": null,
-     "strategy_id": "micro_alpha_paper"
+     "strategy_id": "micro_alpha_paper",
+     "window": "7d",
+     "window_return_pct": -0.0142
     },
     {
      "apy_min_days": 14.0,
@@ -1681,7 +1694,9 @@
      "sharpe_net": null,
      "sortino_gross": null,
      "sortino_net": null,
-     "strategy_id": "testnet_alo"
+     "strategy_id": "testnet_alo",
+     "window": "7d",
+     "window_return_pct": -6.244
     }
    ],
    "market_exposure": {},
@@ -2340,7 +2355,8 @@
     "rate_source": "fallback_current_rate",
     "starting_capital_usd": 250000.0,
     "tier0_benchmark_equity_usd": 250384.93,
-    "tier0_benchmark_return_pct": 0.154
+    "tier0_benchmark_return_pct": 0.154,
+    "window": "7d"
    },
    "window": "7d",
    "window_applied": true,

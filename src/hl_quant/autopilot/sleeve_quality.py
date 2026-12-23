@@ -220,7 +220,7 @@ def _compute_shrunk_sleeve_quality_scores(
         base_eq = _sleeve_health_baseline_equity_usd(info, as_float(info.get("starting_capital_usd"), 0.0))
         cur_eq = as_float(info.get("equity_usd"), base_eq)
         rets = [float(v) for v in (info.get("returns") or []) if not isinstance(v, bool) and math.isfinite(float(v))]
-        raw_dts = info.get("dt_hours")
+        raw_dts = info.get("dt_hours") or info.get("returns_dt_hours")
         dts = (
             [max(0.0, as_float(d, 0.0)) for d in raw_dts]
             if isinstance(raw_dts, (list, tuple)) and len(raw_dts) == len(rets)

@@ -1042,6 +1042,7 @@ def collect_desk_sleeve_metrics(
         )
         _lev = round(_gross_ntl / max(_eq, 1.0), 4) if _eq > 0.0 else 0.0
         _halted = bool(_st_doc.get("dd_stop_halted"))
+        _sh_rets, _sh_dts = _read_sleeve_tick_returns_with_dt(data_root / _folder / "ticks.parquet")
         _state_docs_by_sleeve[_sid] = _st_doc
         out[_sid] = {
             "active": not _halted,
@@ -1053,8 +1054,8 @@ def collect_desk_sleeve_metrics(
             "cum_costs_usd": as_float(_st_doc.get("cum_costs_usd")),
             "cum_idle_yield_usd": as_float(_st_doc.get("cum_idle_yield_usd")),
             "trailing_dd_pct": as_float(_st_doc.get("max_drawdown_pct")),
-            "returns": [],
-            "returns_dt_hours": [],
+            "returns": _sh_rets,
+            "returns_dt_hours": _sh_dts,
             "venue": _venue,
         }
     for s_name, t_path in _ticks_by_sleeve.items():

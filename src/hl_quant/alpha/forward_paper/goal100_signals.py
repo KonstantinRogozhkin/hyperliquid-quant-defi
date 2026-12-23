@@ -395,8 +395,9 @@ def _kernel_basket_trend_carry(
             return None
         hc = hf.copy()
         hc["hour_utc"] = pd.to_datetime(hc["hour_utc"], utc=True, errors="coerce")
-        hc = hc[hc["hour_utc"] >= cutoff_day - pd.Timedelta(days=14)]
+        hc = hc[hc["hour_utc"].notna() & (hc["hour_utc"] >= cutoff_day - pd.Timedelta(days=14)) & (hc["hour_utc"] < cutoff_day)]
         out: dict[str, float] = {}
+        half_w = 0.25 * gross
         for coin in ("ETH", "SOL"):
             apy = snapshot.lst_apy.get(coin)
             if apy is None:
@@ -406,7 +407,8 @@ def _kernel_basket_trend_carry(
                 continue
             fund_ann = float(sub.mean()) * 24.0 * 365.0
             if apy + fund_ann > 0.0:
-                out[coin] = -0.5
+                out[coin] = round(-half_w, 6)
+                out[f"lst:{coin}"] = round(half_w, 6)
         return out if out else {}
 
     if mode == "venue_breadth":
@@ -417,11 +419,14 @@ def _kernel_basket_trend_carry(
         btc = hl_c["BTC"].dropna()
         if float(btc.iloc[-1]) <= float(btc.rolling(30, min_periods=15).mean().iloc[-1]):
             return {}
-        recent_days = sv["day"].dropna().sort_values().unique()
+        svc = sv.copy()
+        svc["day"] = pd.to_datetime(svc["day"], utc=True, errors="coerce").dt.floor("D")
+        svc = svc[svc["day"].notna() & (svc["day"] < cutoff_day)]
+        recent_days = svc["day"].sort_values().unique()
         if len(recent_days) == 0:
             return None
         last_d = recent_days[-1]
-        sub = sv[sv["day"] == last_d]
+        sub = svc[svc["day"] == last_d]
         n_active = int(sub["coin"].nunique()) if "coin" in sub.columns else 0
         if n_active < 8:
             return {}
@@ -706,14 +711,24 @@ def _kernel_cs_crypto_1d_factor(
         hf = snapshot.hl_funding_hourly
         if hf.empty or not {"hour_utc", "coin", "funding_rate"}.issubset(hf.columns):
             return None
-        f_mean = hf.groupby("coin")["funding_rate"].mean() * 24.0
+        hc = hf.copy()
+        hc["hour_utc"] = pd.to_datetime(hc["hour_utc"], utc=True, errors="coerce")
+        hc = hc[hc["hour_utc"].notna() & (hc["hour_utc"] < cutoff_day)]
+        if hc.empty:
+            return None
+        f_mean = hc.groupby("coin")["funding_rate"].mean() * 24.0
         rv = log_r.tail(int(p.get("vol_win", 21))).std(ddof=1).replace(0.0, np.nan)
         sig = (-f_mean.reindex(cols)) / rv
     elif mode == "hl_cex_vol_share":
         sv = snapshot.venue_daily
         if sv.empty or not {"day", "coin", "quote_vol"}.issubset(sv.columns):
             return None
-        cex_q = sv.groupby(["day", "coin"])["quote_vol"].sum().unstack("coin").reindex(columns=cols).sort_index()
+        svc = sv.copy()
+        svc["day"] = pd.to_datetime(svc["day"], utc=True, errors="coerce").dt.floor("D")
+        svc = svc[svc["day"].notna() & (svc["day"] < cutoff_day)]
+        if svc.empty:
+            return None
+        cex_q = svc.groupby(["day", "coin"])["quote_vol"].sum().unstack("coin").reindex(columns=cols).sort_index()
         hl_q = qvol[cols].reindex(index=cex_q.index).fillna(0.0)
         share = hl_q / (hl_q + cex_q).replace(0.0, np.nan)
         if len(share) < 35:

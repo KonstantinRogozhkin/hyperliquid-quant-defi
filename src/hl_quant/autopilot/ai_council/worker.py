@@ -36,6 +36,7 @@ from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.common.config_loader import default_config_root
 from hl_quant.common.env import env_bool
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.jsonl_log import append_jsonl
 from hl_quant.common.num import as_int
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -51,10 +52,16 @@ def _audit_path(data_root: Path, portfolio_id: str) -> Path:
     return Path(data_root) / COUNCIL_DIR / DECISIONS_SUBDIR / portfolio_id / "audit.jsonl"
 
 
+_AUDIT_MAX_BYTES = 10 * 1024 * 1024
+
+
 def _append_audit(path: Path, record: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=True, separators=(",", ":")) + "\n")
+    append_jsonl(
+        path,
+        [json.dumps(record, ensure_ascii=True, separators=(",", ":"))],
+        max_bytes=_AUDIT_MAX_BYTES,
+        keep=2,
+    )
 
 
 def _packet_summary(packet: Any) -> dict[str, Any]:

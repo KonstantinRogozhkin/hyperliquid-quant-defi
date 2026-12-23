@@ -16,7 +16,7 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, resolve_hlp_reserve_earned_usd
+from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, is_metamodel_disabled, metamodel_churn_row, resolve_hlp_reserve_earned_usd
 from hl_quant.common.num import strict_float
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
@@ -942,12 +942,15 @@ def _build_closed_deals_analytics(
                 exit_c = abs(_sf(row.get("cost_usd"), 0.0))
                 rt_c = _sf(row.get("round_trip_cost_usd"), open_cost_by_sym.get(sym, exit_c) + exit_c)
                 has_net = row.get("final_net_pnl_usd") is not None and not pd.isna(row.get("final_net_pnl_usd"))
+                row_fund = row.get("funding_pnl_usd") if row.get("funding_pnl_usd") is not None and not pd.isna(row.get("funding_pnl_usd")) else row.get("cum_funding_usd")
+                row_basis = row.get("basis_pnl_usd") if row.get("basis_pnl_usd") is not None and not pd.isna(row.get("basis_pnl_usd")) else row.get("cum_basis_mtm_usd")
+                row_collat = row.get("collateral_yield_usd") if row.get("collateral_yield_usd") is not None and not pd.isna(row.get("collateral_yield_usd")) else row.get("cum_collateral_yield_usd")
                 if has_net:
                     net_v = _sf(row.get("final_net_pnl_usd"), 0.0)
                 elif row.get("net_pnl_usd") is not None and not pd.isna(row.get("net_pnl_usd")):
                     net_v = _sf(row.get("net_pnl_usd"), 0.0)
-                elif row.get("cum_funding_usd") is not None and not pd.isna(row.get("cum_funding_usd")):
-                    net_v = _sf(row.get("cum_funding_usd"), 0.0) + _sf(row.get("cum_basis_mtm_usd"), 0.0) - rt_c
+                elif row_fund is not None and not pd.isna(row_fund):
+                    net_v = _sf(row_fund, 0.0) + _sf(row_basis, 0.0) + _sf(row_collat, 0.0) - rt_c
                 else:
                     net_v = None
                 paid_ok = bool(row.get("paid_back")) if row.get("paid_back") is not None and not pd.isna(row.get("paid_back")) else (bool(net_v is not None and net_v >= 0.0))
@@ -982,11 +985,13 @@ def _build_closed_deals_analytics(
         sp_open_pos = _extract_positions_list(sp_state.get("positions"))
         open_f = sum(_sf(p.get("cum_funding_usd"), 0.0) for _, p in sp_open_pos)
         open_b = sum(_sf(p.get("cum_basis_mtm_usd"), 0.0) for _, p in sp_open_pos)
+        open_y = sum(_sf(p.get("cum_collateral_yield_usd"), 0.0) for _, p in sp_open_pos)
         open_c = sum(abs(_sf(p.get("cum_cost_usd"), _sf(p.get("entry_cost_usd"), 0.0))) for _, p in sp_open_pos)
         closed_f = _sf(sp_state.get("cum_funding_usd"), 0.0) - open_f
         closed_b = _sf(sp_state.get("cum_basis_mtm_usd"), 0.0) - open_b
+        closed_y = _sf(sp_state.get("cum_collateral_yield_usd"), 0.0) - open_y
         closed_c = max(0.0, abs(_sf(sp_state.get("cum_costs_usd"), 0.0)) - open_c)
-        sp_real_pnl = round(closed_f + closed_b - closed_c, 2)
+        sp_real_pnl = round(closed_f + closed_b + closed_y - closed_c, 2)
     elif sp_has_row_net:
         sp_real_pnl = round(sum(r["net_pnl_usd"] for r in sp_closed_rows if r["net_pnl_usd"] is not None), 2)
     else:
@@ -2433,6 +2438,8 @@ def build_payback_payload(
         sa_row["alpha_price_pnl_usd"] = round(sa_price_pnl, 2)
 
     # 4. Paper Metamodel HL+CEX ($100k)
+    _ws = ov.get("worker_status")
+    mm_disabled = is_metamodel_disabled(mm_state, mm_paper, _ws if isinstance(_ws, dict) else read_json_safe(data_root / "hl_worker_status.json"))
     mm_start = _sf((mm_paper or {}).get("starting_capital_usd"), _sf(mm_state.get("starting_capital_usd"), 100_000.0))
     mm_eq = _sf((mm_paper or {}).get("equity_usd"), _sf(mm_state.get("equity_usd"), mm_start))
     mm_fund = _sf((mm_paper or {}).get("cum_funding_usd"), _sf(mm_state.get("cum_funding_usd"), 0.0))
@@ -2444,7 +2451,7 @@ def build_payback_payload(
             mm_costs = abs(float(pd.to_numeric(mm_ticks_df["cost_pnl_usd"], errors="coerce").fillna(0.0).sum()))
     mm_days = _ticks_observed_days(mm_ticks_df)
     mm_basis = (mm_eq - mm_start) - mm_fund + mm_costs
-    mm_pos_raw = dict_or_empty(mm_state.get("positions"))
+    mm_pos_raw = dict_or_empty(mm_state.get("positions")) if not mm_disabled else {}
     mm_open_items = [
         (str(sym), v)
         for sym, v in mm_pos_raw.items()
@@ -2454,8 +2461,8 @@ def build_payback_payload(
     mm_active_ntl = sum(metamodel_position_gross(v) * mm_eq for _, v in mm_open_items)
     mm_exit_cost = mm_active_ntl * 0.00035
     mm_ongoing_costs = _post_bootstrap_cost_usd(mm_ticks_df, "cost_pnl_usd", mm_costs)
-    mm_daily_carry = mm_fund / mm_days if mm_days > 0 else 0.0
-    mm_daily_fee_burn = mm_ongoing_costs / mm_days if mm_days > 0 else 0.0
+    mm_daily_carry = 0.0 if mm_disabled else (mm_fund / mm_days if mm_days > 0 else 0.0)
+    mm_daily_fee_burn = 0.0 if mm_disabled else (mm_ongoing_costs / mm_days if mm_days > 0 else 0.0)
     for sym, v in sorted(mm_open_items, key=lambda kv: -metamodel_position_gross(kv[1])):
         hl_w = _sf(v.get("hl_weight"), 0.0)
         cex_w = _sf(v.get("cex_weight"), 0.0)
@@ -2882,7 +2889,6 @@ def build_payback_payload(
             collat_inc_apr = max(0.0, _sf(ap_cap_eff_pb.get("portfolio_incremental_apr_pct"), 0.0))
             if collat_inc_apr > 0.0:
                 ap_gross_daily += ap_eq * (collat_inc_apr / 100.0) / 365.0
-            ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_yield_collateral_usd"), 0.0))
         if ap_cap_eff_pb.get("standing_margin_netting_recycle_enabled") and not reserve_blocked:
             raw_recycled_u = ap_cap_eff_pb.get("recycled_hc_margin_usd")
             if raw_recycled_u is not None:
@@ -2897,8 +2903,6 @@ def build_payback_payload(
                     recycle_inc_apr = min(recycle_inc_apr, max_recycle_apr)
                 if recycle_inc_apr > 0.0:
                     ap_gross_daily += ap_eq * (recycle_inc_apr / 100.0) / 365.0
-        if ap_cap_eff_pb.get("standing_margin_netting_recycle_enabled"):
-            ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_margin_netting_recycle_usd"), 0.0))
         # Gated Portable Alpha Overlay: add strictly pure excess alpha minus Tier-0 opportunity cost
         # of incremental HyperCore margin (zero double-counting with Tier-0 sweep or collateral yield).
         ap_pa_pb = (
@@ -2929,9 +2933,21 @@ def build_payback_payload(
                 ap_exit_cost += b_exit * ov_ratio
                 ap_active_ntl += b_act * ov_ratio
                 ap_reserve_ntl = max(0.0, ap_reserve_ntl - ov_m_u)
-            ap_earned_carry += max(0.0, _sf((autopilot or {}).get("cum_portable_alpha_net_pnl_usd"), 0.0))
         _ex_c, _ex_a = attribute_remaining_autopilot_pnl(autopilot, ap_sleeve_cum_pnl, _ap_attributed_cum_sleeves, ap_alpha_price_pnl_by_sleeve)
         ap_earned_carry += _ex_c; ap_alpha_price_pnl += _ex_a
+        # When crisis_cta is at 0% allocation, sleeve_cum_pnl_usd["crisis_cta"] is NET of cta_cum_cost
+        # while ap_sunk_fees also retains cta_cum_cost. Gross up ap_alpha_price_pnl by cta_cum_cost so
+        # ap_basis_mtm does not absorb a phantom +cta_cum_cost offset.
+        if (
+            cta_cum_cost > 0.0
+            and "crisis_cta" not in _ap_attributed_cum_sleeves
+            and "crisis_cta" in ap_sleeve_cum_pnl
+            and abs(_sf(ap_sleeve_cum_pnl.get("crisis_cta"), 0.0)) > 1e-6
+        ):
+            ap_alpha_price_pnl += cta_cum_cost
+            ap_alpha_price_pnl_by_sleeve["crisis_cta"] = round(
+                ap_alpha_price_pnl_by_sleeve.get("crisis_cta", 0.0) + cta_cum_cost, 2
+            )
     else:
         ap_gross_daily = (
             sp_gross_daily * (85_000.0 / max(sp_eq, 1.0))
@@ -3028,14 +3044,27 @@ def build_payback_payload(
     ap_row["alpha_price_pnl_by_sleeve_usd"] = dict(sorted(ap_alpha_price_pnl_by_sleeve.items()))
 
     # 6. Live Hyperliquid Testnet ALO
-    tn_cap_base = max(
-        0.0,
-        _sf((tn_attr or {}).get("deposited_capital_usd"), 0.0),
-        _sf((tn_risk or {}).get("capital_base_usd"), 0.0),
-        _sf(tn_hwm.get("capital_base_usd"), 0.0),
-        _sf(tn_hwm.get("initial_capital_usd"), 0.0),
-        _sf(tn_hwm.get("net_external_flow_usd"), 0.0),
-    )
+    tn_attr_ts = int(_sf((tn_attr or {}).get("observed_at_ms"), 0.0))
+    tn_risk_ts = int(_sf((tn_risk or {}).get("observed_at_ms"), 0.0))
+    tn_risk_newer = tn_risk is not None and tn_risk_ts >= tn_attr_ts and _sf(tn_risk.get("equity_usd"), 0.0) > 0
+    tn_net_flow_cand = 0.0
+    if tn_risk_newer and isinstance(tn_risk, dict) and tn_risk.get("net_external_flow_usd") is not None:
+        tn_net_flow_cand = _sf(tn_risk.get("net_external_flow_usd"), 0.0)
+    elif isinstance(tn_attr, dict) and tn_attr.get("net_external_flow_usd") is not None:
+        tn_net_flow_cand = _sf(tn_attr.get("net_external_flow_usd"), 0.0)
+    elif tn_hwm.get("net_external_flow_usd") is not None:
+        tn_net_flow_cand = _sf(tn_hwm.get("net_external_flow_usd"), 0.0)
+
+    if tn_net_flow_cand > 0.0:
+        tn_cap_base = tn_net_flow_cand
+    else:
+        tn_cap_base = max(
+            0.0,
+            _sf((tn_attr or {}).get("deposited_capital_usd"), 0.0),
+            _sf((tn_risk or {}).get("capital_base_usd"), 0.0),
+            _sf(tn_hwm.get("capital_base_usd"), 0.0),
+            _sf(tn_hwm.get("initial_capital_usd"), 0.0),
+        )
     if tn_cap_base <= 0 and tn_audit_recent:
         for r_aud in tn_audit_recent:
             if isinstance(r_aud, dict) and not is_dry_run_audit_rec(r_aud) and _sf(r_aud.get("capital_base_usd"), 0.0) > 0:
@@ -3046,9 +3075,6 @@ def build_payback_payload(
     if tn_cap_base <= 0:
         tn_cap_base = 1_000.0
 
-    tn_attr_ts = int(_sf((tn_attr or {}).get("observed_at_ms"), 0.0))
-    tn_risk_ts = int(_sf((tn_risk or {}).get("observed_at_ms"), 0.0))
-    tn_risk_newer = tn_risk is not None and tn_risk_ts >= tn_attr_ts and _sf(tn_risk.get("equity_usd"), 0.0) > 0
     if tn_risk_newer:
         raw_tn_eq = _sf((tn_risk or {}).get("equity_usd"), tn_cap_base)
         tn_open_cnt = int(_sf((tn_risk or {}).get("open_positions"), _sf((tn_risk or {}).get("open_positions_count"), 0.0)))
@@ -3059,12 +3085,7 @@ def build_payback_payload(
         raw_tn_eq = tn_cap_base
         tn_open_cnt = 0
 
-    tn_net_flow = (
-        _sf((tn_attr or {}).get("net_external_flow_usd"), tn_cap_base)
-        if isinstance(tn_attr, dict) and tn_attr.get("net_external_flow_usd") is not None
-        else tn_cap_base
-    )
-    tn_eq = tn_cap_base + (raw_tn_eq - tn_net_flow)
+    tn_eq = raw_tn_eq
 
     tn_fund = _sf((tn_attr or {}).get("funding_pnl_usd"), 0.0)
     tn_fees = abs(_sf((tn_attr or {}).get("fees_usd"), 0.0))
@@ -3520,36 +3541,7 @@ def build_payback_payload(
             "thin_book_guards_active": False,
             "recent_blocked_coins": [],
         },
-        {
-            "strategy_id": "metamodel_paper",
-            "label_en": f"Paper Metamodel HL+CEX ({mm_tag})",
-            "label_ru": f"Метамодель HL+CEX ({mm_tag})",
-            "days_observed": round(mm_days, 1),
-            "daily_carry_usd": round(mm_daily_carry, 2),
-            "daily_fee_burn_usd": round(mm_daily_fee_burn, 2),
-            "fee_to_carry_ratio": round(mm_daily_fee_burn / max(abs(mm_daily_carry), 0.01), 2)
-            if abs(mm_daily_carry) > 0.01
-            else None,
-            "verdict": "fee_churn_warning" if mm_daily_fee_burn > max(0.0, mm_daily_carry) else "healthy_carry",
-            "note_en": (
-                f"Fee burn (-${mm_daily_fee_burn:.2f}/d) > funding carry ({_fmt_signed_usd(mm_daily_carry)}/d) — inter-boundary XS freeze, 0.35x XS scale & 2.5% deadband active."
-                if mm_daily_fee_burn > max(0.0, mm_daily_carry)
-                else f"Funding carry ({_fmt_signed_usd(mm_daily_carry)}/d) covers rebalance fees (-${mm_daily_fee_burn:.2f}/d)."
-            ),
-            "note_ru": (
-                f"Комиссии ребаланса (-${mm_daily_fee_burn:.2f}/дн) выше фандинга ({_fmt_signed_usd(mm_daily_carry)}/дн) — включены заморозка XS между ребалансами, масштаб 0.35x и порог 2.5%."
-                if mm_daily_fee_burn > max(0.0, mm_daily_carry)
-                else f"Фандинг ({_fmt_signed_usd(mm_daily_carry)}/дн) перекрывает комиссии ротации (-${mm_daily_fee_burn:.2f}/дн)."
-            ),
-            "worst_coin": None,
-            "worst_coin_pnl_usd": None,
-            "worst_coin_share_pct": None,
-            "best_coin": None,
-            "best_coin_pnl_usd": None,
-            "recovery_days_at_15pct_apr": None,
-            "thin_book_guards_active": False,
-            "recent_blocked_coins": [],
-        },
+        metamodel_churn_row(mm_tag=mm_tag, mm_days=mm_days, mm_daily_carry=mm_daily_carry, mm_daily_fee_burn=mm_daily_fee_burn, mm_disabled=mm_disabled, fmt_signed_usd=_fmt_signed_usd),
         {
             "strategy_id": "testnet_alo_live",
             "label_en": f"Live Testnet ALO ({tn_tag})",
@@ -3557,8 +3549,8 @@ def build_payback_payload(
             "days_observed": round(tn_days, 1),
             "daily_carry_usd": round(tn_daily_carry, 2),
             "daily_fee_burn_usd": round(tn_daily_fees, 2),
-            "fee_to_carry_ratio": round(tn_daily_fees / max(abs(tn_daily_carry), 0.01), 2)
-            if abs(tn_daily_carry) > 0.01
+            "fee_to_carry_ratio": round(tn_daily_fees / max(tn_daily_carry, 0.01), 2)
+            if tn_daily_carry > 0.01
             else None,
             "verdict": "thin_book_outlier" if worst_loss_share_pct >= 40.0 else ("fee_churn_warning" if tn_daily_fees > max(0.0, tn_daily_carry) else "healthy_carry"),
             "note_en": (

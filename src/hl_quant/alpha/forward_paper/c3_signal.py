@@ -313,8 +313,11 @@ def compute_c3_target_weights(
     if not venue_mats:
         return {}
     stacked = np.stack(venue_mats, axis=0)
-    with np.errstate(invalid="ignore"):
-        comp_last = np.nanmedian(stacked[:, -1, :], axis=0)
+    last_slice = stacked[:, -1, :]
+    comp_last = np.full(last_slice.shape[1], np.nan, dtype=float)
+    valid_cols = np.any(np.isfinite(last_slice), axis=0)
+    if np.any(valid_cols):
+        comp_last[valid_cols] = np.nanmedian(last_slice[:, valid_cols], axis=0)
 
     r1d = close.pct_change(fill_method=None)
     btc_series = r1d["BTC"] if "BTC" in r1d.columns else r1d.mean(axis=1)

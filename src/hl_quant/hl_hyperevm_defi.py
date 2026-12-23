@@ -33,7 +33,7 @@ from urllib.parse import urlparse
 import httpx
 from hl_quant.common.http import make_client
 
-from hl_quant.common.num import as_float
+from hl_quant.common.num import as_float, combine_leg_slippage_bps as _combine_leg_slippage_bps
 from hl_quant.common.degradation import note_degraded
 
 HYPEREVM_RPC_URL = "https://rpc.hyperliquid.xyz/evm"
@@ -435,7 +435,7 @@ def compute_v3_virtual_depth_and_slippage(
             overflow_ratio = (clip - real_tick_usd) / real_tick_usd
             cliff_bps = float(tick_spacing_bps or 0.0) * min(overflow_ratio, 500.0)
             base_imp += cliff_bps
-        return min(base_imp, 9999.0)
+        return min(max(base_imp, 0.0), 9999.0)
 
     impacts = {c: round(_impact_bps(c), 2) for c in clips_usd}
     return round(v_depth_usd, 2), impacts
@@ -1177,11 +1177,9 @@ def scan_hyperevm_vs_hypercore_arb(
         )
         core_legs = 2.0 if pool.core_quote_perp is not None else 1.0
         stable_legs = 1.0 if pool.quote_symbol == "USDT0" else 0.0
-        tot_slip_5k = round(slips[5_000.0] + core_legs * core_hedge_slip_5k_bps + stable_legs * stable_leg_slip_5k_bps, 2)
-        tot_slip_25k = round(slips[25_000.0] + core_legs * core_hedge_slip_25k_bps + stable_legs * stable_leg_slip_25k_bps, 2)
-        tot_slip_100k = round(
-            slips[100_000.0] + core_legs * core_hedge_slip_100k_bps + stable_legs * stable_leg_slip_100k_bps, 2
-        )
+        tot_slip_5k = _combine_leg_slippage_bps(slips[5_000.0], core_legs * core_hedge_slip_5k_bps + stable_legs * stable_leg_slip_5k_bps)
+        tot_slip_25k = _combine_leg_slippage_bps(slips[25_000.0], core_legs * core_hedge_slip_25k_bps + stable_legs * stable_leg_slip_25k_bps)
+        tot_slip_100k = _combine_leg_slippage_bps(slips[100_000.0], core_legs * core_hedge_slip_100k_bps + stable_legs * stable_leg_slip_100k_bps)
         net_bps = abs(peg_adj_bps) - pool.fee_bps - eff_core_fee_bps - extra_stable_fee
         net_5k = net_bps - tot_slip_5k
         net_25k = net_bps - tot_slip_25k
@@ -1207,7 +1205,7 @@ def scan_hyperevm_vs_hypercore_arb(
                 slippage_25k_bps=tot_slip_25k,
                 slippage_100k_bps=tot_slip_100k,
                 net_arb_25k_bps=round(net_25k, 2),
-                executable=(net_5k > 0.0) and (liq > 0),
+                executable=(net_5k > 0.0) and (liq > 0) and (tot_slip_5k < 9999.0),
             )
         )
     results.sort(key=lambda r: -r.net_arb_bps)
@@ -1419,9 +1417,9 @@ def scan_stable_peg_sweep_opportunities(
                 side=swap_side,
                 tick_spacing_bps=1.0,
             )
-            slip_5k = float(impacts.get(5_000.0, 9999.0))
-            slip_25k = float(impacts.get(25_000.0, 9999.0))
-            slip_100k = float(impacts.get(100_000.0, 9999.0))
+            slip_5k = round(min(9999.0, max(0.0, float(impacts.get(5_000.0, 9999.0)))), 2)
+            slip_25k = round(min(9999.0, max(0.0, float(impacts.get(25_000.0, 9999.0)))), 2)
+            slip_100k = round(min(9999.0, max(0.0, float(impacts.get(100_000.0, 9999.0)))), 2)
             net_5k = round(net_0 - slip_5k, 2)
             net_25k = round(net_0 - slip_25k, 2)
             if batch_balances:
@@ -1448,8 +1446,8 @@ def scan_stable_peg_sweep_opportunities(
                     side=eq_swap_side,
                     tick_spacing_bps=1.0,
                 )
-                eq_slip_5k = float(eq_impacts.get(5_000.0, 9999.0))
-                eq_slip_25k = float(eq_impacts.get(25_000.0, 9999.0))
+                eq_slip_5k = round(min(9999.0, max(0.0, float(eq_impacts.get(5_000.0, 9999.0)))), 2)
+                eq_slip_25k = round(min(9999.0, max(0.0, float(eq_impacts.get(25_000.0, 9999.0)))), 2)
             eq_net_edge = abs(eq_disloc_bps) - float(fee_bps) - min(eq_slip_5k, eq_slip_25k)
             tvl_ok = onchain_tvl is None or onchain_tvl >= 50_000.0
             disloc_exec = bool(abs(eq_disloc_bps) >= 15.0 and eq_net_edge >= float(min_net_edge_bps) and tvl_ok)

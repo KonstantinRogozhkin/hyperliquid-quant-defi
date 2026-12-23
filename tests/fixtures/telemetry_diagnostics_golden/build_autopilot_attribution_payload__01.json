@@ -34,7 +34,11 @@
    "sleeve_epoch_reset_skew_usd": 0.0,
    "tick_timestamp_asynchronicity_usd": -17.07,
    "rounding_dust_usd": 0.0
-  }
+  },
+  "window": "24h",
+  "window_pnl_usd": 0.0,
+  "window_sum_sleeve_pnl_usd": null,
+  "window_rebalance_costs_usd": -5.0
  },
  "weight_constraints_active": [
   {
@@ -69,7 +73,8 @@
    "target_weight_pct": 0.0,
    "actual_weight_pct": 100.0,
    "allocation_usd": 249998.23,
-   "pnl_itd_usd": 18.93
+   "pnl_itd_usd": 18.93,
+   "pnl_window_usd": null
   },
   {
    "sleeve": "hlp_savings_reserve",
@@ -79,7 +84,8 @@
    "target_weight_pct": 0.0,
    "actual_weight_pct": 0.0,
    "allocation_usd": 1.77,
-   "pnl_itd_usd": 3.14
+   "pnl_itd_usd": 3.14,
+   "pnl_window_usd": null
   }
  ],
  "rebalances": [

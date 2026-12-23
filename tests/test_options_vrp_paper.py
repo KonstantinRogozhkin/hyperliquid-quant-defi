@@ -270,5 +270,5 @@ def test_options_vrp_opens_calendar_spread_and_paired_closeout_on_front_expiry(t
         closes_by_coin={"BTC": _mid_closes()},
     )
     assert res2["state"]["positions"] == []
-    assert res2["state"]["closed_condors_count"] == 2
+    assert res2["state"]["closed_condors_count"] == 1
     assert res2["state"]["cum_costs_usd"] > st1["cum_costs_usd"]
