@@ -26,6 +26,7 @@ from hl_quant.apps.crowdcent import (
     compute_v4_champion_blend,
     compute_v4_high_unique_blend,
     evaluate_predictions,
+    fit_predict_track_a_v4,
     make_purged_walkforward_folds,
     merge_macro_features,
     ndcg_at_k,
@@ -33,6 +34,7 @@ from hl_quant.apps.crowdcent import (
     orthogonalize_against_meta,
     rank_normalize_01,
     rank_normalize_feature_panel,
+    refresh_macro_caches,
     simulate_rebalanced_ls_portfolio,
     spearman_rank_corr,
     top_bottom_spread,
@@ -443,3 +445,68 @@ def test_macro_merge_and_v4_blends(tmp_path: Path) -> None:
     tgt = build_meta_residual_targets(ov)
     assert tgt["y_uniq_10d"].notna().all()
     assert tgt["y_uniq_30d"].notna().all()
+
+
+def test_refresh_macro_caches_mock_and_fail_open(tmp_path: Path) -> None:
+    cboe_dir = tmp_path / "cboe"
+    deribit_dir = tmp_path / "deribit"
+    cboe_dir.mkdir()
+    deribit_dir.mkdir()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "VIX_History.csv" in url:
+            return httpx.Response(200, text="DATE,OPEN,HIGH,LOW,CLOSE\n12/20/2026,17.0,18.0,16.5,17.5\n")
+        if "SKEW_History.csv" in url:
+            return httpx.Response(500, text="upstream error")
+        if "cdn.cboe.com" in url:
+            return httpx.Response(200, text="DATE,VAL\n12/20/2026,20.0\n")
+        if "deribit.com" in url:
+            return httpx.Response(
+                200,
+                json={"result": {"data": [[1766188800000, 50.0, 52.0, 49.0, 51.0]]}},
+            )
+        return httpx.Response(404)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    st = refresh_macro_caches(cboe_dir=cboe_dir, deribit_dir=deribit_dir, http_client=http, max_age_hours=0.0)
+    assert st["VIX_History.csv"] is True
+    assert st["SKEW_History.csv"] is False
+    assert st["BTC_DVOL_1D.json"] is True
+    assert st["ETH_DVOL_1D.json"] is True
+    assert (cboe_dir / "VIX_History.csv").is_file()
+    assert not (cboe_dir / "SKEW_History.csv").exists()
+    assert (deribit_dir / "BTC_DVOL_1D.json").is_file()
+
+
+def test_fit_predict_track_a_v4_synthetic() -> None:
+    rng = np.random.default_rng(77)
+    n_dates = 10
+    coins_per_date = 30
+    rows = []
+    for _d_i, dt in enumerate(pd.date_range("2026-01-01", periods=n_dates, freq="D")):
+        f = rng.uniform(0.0, 1.0, size=(coins_per_date, 4))
+        y10 = rank_normalize_01(f[:, 0] - f[:, 1] + 0.05 * rng.normal(size=coins_per_date))
+        y30 = rank_normalize_01(f[:, 0] + f[:, 2] + 0.05 * rng.normal(size=coins_per_date))
+        for c_i in range(coins_per_date):
+            rows.append(
+                {
+                    "id": f"C{c_i}",
+                    "date": dt,
+                    "feature_0": f[c_i, 0],
+                    "feature_1": f[c_i, 1],
+                    "feature_2": f[c_i, 2],
+                    "feature_3": f[c_i, 3],
+                    "target_10d": y10[c_i],
+                    "target_30d": y30[c_i],
+                }
+            )
+    tr = pd.DataFrame(rows)
+    inf = tr[tr["date"] == tr["date"].max()].reset_index(drop=True)
+    cfg = CrowdCentConfig(hgb_max_iter=20, hgb_min_samples_leaf=10)
+    res = fit_predict_track_a_v4(tr, inf, ["feature_0", "feature_1", "feature_2", "feature_3"], cfg)
+    for key in ("pred_10d", "pred_30d", "lgb_rank_10d", "lgb_rank_30d", "v2_10d", "v2_30d"):
+        arr = res[key]
+        assert len(arr) == coins_per_date
+        assert np.all((arr > 0.0) & (arr < 1.0))
+    assert spearman_rank_corr(inf["target_10d"].to_numpy(), res["pred_10d"]) > 0.70

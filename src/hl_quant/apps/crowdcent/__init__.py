@@ -39,6 +39,7 @@ from hl_quant.apps.crowdcent.macro import (
     MACRO_REGIME_COLS,
     build_macro_regime_panel,
     merge_macro_features,
+    refresh_macro_caches,
 )
 from hl_quant.apps.crowdcent.v3_pipeline import (
     run_daily_multi_slot,
@@ -50,6 +51,7 @@ from hl_quant.apps.crowdcent.v4_ensemble import (
     compute_v4_high_unique_blend,
     fit_predict_macro_blend,
     fit_predict_meta_residual_hgb,
+    fit_predict_track_a_v4,
     has_lightgbm,
 )
 from hl_quant.apps.crowdcent.metrics import (
@@ -103,6 +105,7 @@ __all__ = [
     "fetch_hypercore_universe_panel",
     "fit_predict_macro_blend",
     "fit_predict_meta_residual_hgb",
+    "fit_predict_track_a_v4",
     "has_lightgbm",
     "make_purged_walkforward_folds",
     "merge_macro_features",
@@ -111,6 +114,7 @@ __all__ = [
     "orthogonalize_against_meta",
     "rank_normalize_01",
     "rank_normalize_feature_panel",
+    "refresh_macro_caches",
     "run_benchmark",
     "run_daily_multi_slot",
     "run_meta_model_fund_study",
