@@ -1,11 +1,19 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FundPace } from "../components/FundPace";
 import { FundRiskWatch, lossBudgetLeft } from "../components/FundRiskWatch";
 import { FundEquityChart } from "../components/HomeVisuals";
-import { HOME_ACCOUNT_REFRESH_MS, HomeWalletCard, minLiqBufferPct } from "../components/HomeWalletCard";
+import { HOME_TOP_REFRESH_MS, HomeTopPortfolios, launchTrend, topPortfolios } from "../components/HomeTopPortfolios";
+import { HOME_ACCOUNT_REFRESH_MS, minLiqBufferPct, useHomeAccount } from "../homeAccount";
 import { LangProvider } from "../i18n";
-import type { AuthSessionPayload, LiveAccountPayload, PaperRiskWatch, PaybackStrategyRow } from "../types";
+import type {
+  LiveAccountPayload,
+  PaperRiskWatch,
+  PaybackStrategyRow,
+  PortfolioCompareRow,
+  PortfolioLivePayload,
+} from "../types";
 
 const HOUR = 3_600_000;
 const stamp = Date.parse("2026-12-15T14:35:00Z");
@@ -136,14 +144,7 @@ it("plots fund equity since launch, not just the last day", () => {
   expect(labels[labels.length - 1]).toMatch(/Dec/);
 });
 
-const session: AuthSessionPayload = {
-  authenticated: true,
-  address: "0x6b9C00000000000000000000000000000000a3fD",
-  is_admin: false,
-  admin_lock_enabled: false,
-  expires_at_utc: null,
-  available_accounts: [],
-};
+const address = "0x6b9C00000000000000000000000000000000a3fD";
 
 function account(): LiveAccountPayload {
   return {
@@ -156,42 +157,15 @@ function account(): LiveAccountPayload {
   } as unknown as LiveAccountPayload;
 }
 
-it("summarizes the signed-in wallet from the read-only account endpoint", async () => {
-  localStorage.setItem("hl_desk_lang", "ru");
+it("reads the signed-in wallet from the read-only account endpoint", async () => {
   const fetchMock = vi.fn(async (_url: string) => new Response(JSON.stringify(account()), { status: 200 }));
   vi.stubGlobal("fetch", fetchMock);
-  render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
-  const card = screen.getByTestId("home-wallet-card");
-  expect(card).toHaveTextContent("0x6b9C...a3fD");
-  await waitFor(() => expect(card).toHaveTextContent("Активны (2 позиции)"));
-  expect(card).toHaveTextContent("4 ордера");
-  expect(card).toHaveTextContent("Безопасно");
-  expect(card).toHaveTextContent("30% до ликвидации");
-  expect(String(fetchMock.mock.calls[0][0])).toContain("/api/v1/live/account?network=mainnet&address=0x6b9C");
-});
-
-it("never invents wallet figures when the account request fails or nobody is signed in", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
-  const { rerender } = render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
-  await waitFor(() => expect(screen.getAllByText("No data yet")).toHaveLength(3));
-  rerender(<LangProvider><HomeWalletCard session={null} onNavigate={() => undefined} /></LangProvider>);
-  expect(screen.getByTestId("home-wallet-card")).toHaveTextContent("Connect MetaMask");
+  const { result } = renderHook(() => useHomeAccount(address));
+  expect(result.current).toEqual({ status: "loading" });
+  await waitFor(() => expect(result.current).toEqual({ status: "ok", account: account() }));
+  expect(minLiqBufferPct(account())).toBeCloseTo(30, 6);
   expect(minLiqBufferPct({ positions: [] } as unknown as LiveAccountPayload)).toBeNull();
-});
-
-it("keeps a failed open-orders request as unavailable instead of zero orders", async () => {
-  const degraded = {
-    ...account(),
-    degraded_sections: ["open_orders"],
-    summary: { ...account().summary, open_orders_count: null },
-    open_orders: [],
-  } as unknown as LiveAccountPayload;
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(degraded), { status: 200 })));
-  render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
-  const card = screen.getByTestId("home-wallet-card");
-  await waitFor(() => expect(card).toHaveTextContent("Active (2 positions)"));
-  expect(card).toHaveTextContent("Orders unavailable");
-  expect(card).not.toHaveTextContent("0 orders");
+  expect(String(fetchMock.mock.calls[0][0])).toContain("/api/v1/live/account?network=mainnet&address=0x6b9C");
 });
 
 it("re-reads the account while Home stays open and drops the snapshot if a refresh fails", async () => {
@@ -200,16 +174,13 @@ it("re-reads the account while Home stays open and drops the snapshot if a refre
     .fn(async (_url: string) => new Response("{}", { status: 503 }))
     .mockImplementationOnce(async () => new Response(JSON.stringify(account()), { status: 200 }));
   vi.stubGlobal("fetch", fetchMock);
-  render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
+  const { result } = renderHook(() => useHomeAccount(address));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  const card = screen.getByTestId("home-wallet-card");
-  expect(card).toHaveTextContent("Active (2 positions)");
+  expect(result.current?.status).toBe("ok");
 
   await act(async () => { await vi.advanceTimersByTimeAsync(HOME_ACCOUNT_REFRESH_MS); });
   expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(card).not.toHaveTextContent("Active (2 positions)");
-  expect(card).not.toHaveTextContent("Safe");
-  expect(screen.getAllByText("No data yet")).toHaveLength(3);
+  expect(result.current).toEqual({ status: "error" });
 });
 
 it("stops polling the wallet account while the tab is hidden and resumes when it is visible again", async () => {
@@ -223,7 +194,7 @@ it("stops polling the wallet account while the tab is hidden and resumes when it
   try {
     const fetchMock = vi.fn(async (_url: string) => new Response(JSON.stringify(account()), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    render(<LangProvider><HomeWalletCard session={session} onNavigate={() => undefined} /></LangProvider>);
+    renderHook(() => useHomeAccount(address));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -259,4 +230,90 @@ it("never labels an almost-spent loss buffer as safe in normal mode", () => {
   const panel = screen.getByTestId("fund-risk-watch");
   expect(panel).toHaveTextContent("Near the limit");
   expect(panel).not.toHaveTextContent("Safe");
+});
+
+function portfolio(id: string, return_pct: number | null, over: Partial<PortfolioCompareRow> = {}): PortfolioCompareRow {
+  return {
+    id, name: `Name ${id}`, group: "book", status: "running", return_pct, return_7d_pct: null, days_tracked: 5, ...over,
+  } as PortfolioCompareRow;
+}
+
+function stubPortfolios(rows: PortfolioCompareRow[], live: unknown = null) {
+  const fetchMock = vi.fn(async (url: string) =>
+    String(url).includes("/portfolios/live")
+      ? new Response(JSON.stringify(live ?? {}), { status: live ? 200 : 503 })
+      : new Response(JSON.stringify({ generated_at_utc: "2026-12-22 22:47 UTC", portfolios: rows }), { status: 200 }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+it("ranks running portfolios by live return and leaves out sandbox, Testnet and rows without a result", () => {
+  const many = Array.from({ length: 25 }, (_, i) => portfolio(`b${i}`, -i));
+  const rows = [
+    ...many,
+    portfolio("sandboxed", 90, { group: "sandbox" }),
+    portfolio("testnet", 80, { group: "live" }),
+    portfolio("stale", 70, { status: "stale" }),
+    portfolio("empty", null),
+  ];
+  const live = { portfolios: { b3: { return_pct: 12.5 } } } as unknown as PortfolioLivePayload;
+  const top = topPortfolios(rows, live);
+  expect(top).toHaveLength(20);
+  expect(top.slice(0, 3).map((r) => r.id)).toEqual(["b3", "b0", "b1"]);
+  expect(top[0].return_pct).toBe(12.5);
+  expect(topPortfolios(rows, null)[0].id).toBe("b0");
+});
+
+it("draws the trend from 0% at launch to the return shown in the row", () => {
+  const curve = (return_pct: number[]) => ({ dates: return_pct.map(() => "2026-12-20"), return_pct });
+  expect(launchTrend({ curve: curve([0, 2.9, 8.5]), return_pct: 8.3 })).toEqual([0, 2.9, 8.3]);
+  // This curve starts at the first day's close, after launch.
+  expect(launchTrend({ curve: curve([0.09, 0.13, 0.1]), return_pct: 0.07 })).toEqual([0, 0.09, 0.13, 0.07]);
+  expect(launchTrend({ curve: null, return_pct: 1 })).toEqual([]);
+});
+
+it("lists the top portfolios on Home and opens the details of any row", async () => {
+  stubPortfolios([
+    portfolio("autopilot", -0.37, { group: "fund", days_tracked: 26 }),
+    portfolio("xs_funding_shock_paper", 8.55, { return_7d_pct: -2.64, days_tracked: 18, curve: { dates: ["2026-12-04", "2026-12-05", "2026-12-22"], return_pct: [0, 2.88, 8.55] } }),
+  ]);
+  const onNavigate = vi.fn();
+  const onOpenPortfolio = vi.fn();
+  render(<LangProvider><HomeTopPortfolios onNavigate={onNavigate} onOpenPortfolio={onOpenPortfolio} /></LangProvider>);
+  const card = screen.getByTestId("home-top-portfolios");
+  const [, first, second] = await within(card).findAllByRole("row");
+  expect(first).toHaveTextContent("1Name xs_funding_shock_paper18-2.6%+8.6%");
+  expect(second).toHaveTextContent("2Name autopilot26");
+  expect(within(first).getByRole("img", { name: "Name xs_funding_shock_paper: return since launch" })).toBeInTheDocument();
+  // No history, no invented line.
+  expect(within(second).queryByRole("img")).toBeNull();
+  await userEvent.click(within(first).getByRole("button"));
+  expect(onOpenPortfolio.mock.calls).toEqual([["xs_funding_shock_paper"]]);
+  await userEvent.click(within(first).getByText("+8.6%"));
+  expect(onOpenPortfolio).toHaveBeenCalledTimes(2);
+  const link = within(second).getByRole("link");
+  expect(link).toHaveAttribute("href", "/portfolio/autopilot");
+  await userEvent.click(link);
+  expect(onOpenPortfolio.mock.calls[2]).toEqual(["autopilot"]);
+  expect(onNavigate).not.toHaveBeenCalled();
+});
+
+it("keeps the last ranking but flags it when a refresh fails, and shows no rows without data", async () => {
+  vi.useFakeTimers();
+  stubPortfolios([portfolio("a", 1)]);
+  const { unmount } = render(<LangProvider><HomeTopPortfolios onNavigate={() => undefined} /></LangProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const card = screen.getByTestId("home-top-portfolios");
+  expect(card).toHaveTextContent("Name a");
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(HOME_TOP_REFRESH_MS); });
+  expect(card).toHaveTextContent("Name a");
+  expect(card).toHaveTextContent("Refresh failed, data as of 2026-12-22 22:47 UTC");
+  unmount();
+
+  render(<LangProvider><HomeTopPortfolios onNavigate={() => undefined} /></LangProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByTestId("home-top-portfolios")).toHaveTextContent("Portfolio data is unavailable.");
+  expect(screen.queryByRole("table")).toBeNull();
 });

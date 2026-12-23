@@ -11,7 +11,7 @@ import type {
   WorkspaceId,
 } from "../types";
 import { FundEquityChart } from "./HomeVisuals";
-import { HomeWalletCard } from "./HomeWalletCard";
+import { HomeTopPortfolios } from "./HomeTopPortfolios";
 import { SimpleHome } from "./SimpleHome";
 
 // PRO-only board (~40 KB with its helpers): loaded on demand so the default Simple Home stays light.
@@ -56,6 +56,7 @@ export function HomeWorkspace({
   walletSession,
   onNavigate,
   onOpenStrategy,
+  onOpenPortfolio,
 }: {
   data: OverviewPayload | null;
   analytics?: AnalyticsPayload | null;
@@ -63,6 +64,7 @@ export function HomeWorkspace({
   walletSession: AuthSessionPayload | null;
   onNavigate: (ws: WorkspaceId, sub?: string) => void;
   onOpenStrategy?: (strategyId: string) => void;
+  onOpenPortfolio?: (portfolioId: string) => void;
 }) {
   const { lang, t } = useLang();
 
@@ -199,7 +201,6 @@ export function HomeWorkspace({
         </button>
       </section>}
 
-      {/* Two Clear Money Pillars: Demo Autopilot Fund vs Personal Wallet */}
       {proMode && <div className="home-pillars">
         {/* Pillar 1: Autopilot Fund ($250k Demo) */}
         <section className="card home-pillar-card" data-testid="home-fund-card">
@@ -297,8 +298,7 @@ export function HomeWorkspace({
           </div>
         </section>
 
-        {/* Pillar 2: Personal Wallet (Hyperliquid Real · MetaMask SIWE) */}
-        <HomeWalletCard session={walletSession} onNavigate={onNavigate} />
+        <HomeTopPortfolios onNavigate={onNavigate} onOpenPortfolio={onOpenPortfolio} />
       </div>}
 
       {/* Live PnL & Autopilot Status Board (24h / 7d / Deploy / ITD) */}

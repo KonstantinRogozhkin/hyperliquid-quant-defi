@@ -40,7 +40,7 @@ export function CommandPalette({
   onClose: () => void;
   data: OverviewPayload | null;
   proMode: boolean;
-  onTogglePro: () => void;
+  onTogglePro?: () => void;
   onRefresh: () => void;
   onNavigate: (ws: WorkspaceId, sub?: string) => void;
   onSelectDeal?: (deal: PaybackOpenPositionRow) => void;
@@ -299,9 +299,9 @@ export function CommandPalette({
 
     // Quick actions
     items.push(
-      {
+      ...(onTogglePro ? [{
         id: "act-mode",
-        group: "action",
+        group: "action" as const,
         icon: "🎛",
         title: proMode
           ? t("Switch to Simple mode", "Переключить в Простой режим")
@@ -310,7 +310,7 @@ export function CommandPalette({
         meta: proMode ? "PRO → Simple" : "Simple → PRO",
         keywords: "pro simple mode detail режим простой про",
         onSelect: onTogglePro,
-      },
+      }] : []),
       {
         id: "act-lang",
         group: "action",

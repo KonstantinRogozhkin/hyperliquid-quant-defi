@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PortfolioDetailModal } from "../components/PortfolioDetailModal";
 import { limitRows, PortfolioPage, rebalanceReason, sleeveWeights } from "../components/PortfolioPage";
 import { LangProvider } from "../i18n";
 import { pathToRoute, portfolioPageId, routeToPath } from "../routes";
@@ -234,6 +235,34 @@ describe("PortfolioPage", () => {
     renderPage();
     const watch = await screen.findByTestId("portfolio-risk-watch");
     expect(watch.textContent).toContain("No risk estimate for this portfolio yet.");
+  });
+
+  it("opens in a dialog that closes by Escape only while no other dialog covers it", async () => {
+    mockDetail(200, makePayload());
+    const onClose = vi.fn();
+    const onOpenPage = vi.fn();
+    const modal = (covered: boolean) => (
+      <LangProvider>
+        <PortfolioDetailModal portfolioId="pf_max_sharpe" covered={covered} onClose={onClose} onOpenPage={onOpenPage} onOpenStrategy={vi.fn()} />
+      </LangProvider>
+    );
+    const { rerender } = render(modal(true));
+    const dialog = screen.getByRole("dialog", { name: "Portfolio details" });
+    expect(await within(dialog).findByTestId("portfolio-page-title")).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("portfolio-page-back")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+
+    const user = userEvent.setup();
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    rerender(modal(false));
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    const page = within(dialog).getByRole("link", { name: /Open full page/ });
+    expect(page).toHaveAttribute("href", "/portfolio/pf_max_sharpe");
+    await user.click(page);
+    expect(onOpenPage).toHaveBeenCalledTimes(1);
   });
 
   it("shows the not-found state on 404 and goes back to the compare page", async () => {
