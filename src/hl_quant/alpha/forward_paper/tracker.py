@@ -13,6 +13,12 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.alpha.forward_paper.c3_signal import CANDIDATE_SPECS, CandidateSpec, compute_c3_target_weights
+from hl_quant.alpha.forward_paper.champion_signals import (
+    compute_carry_rmom_48h_weights,
+    compute_cascade_absorb_24h_weights,
+    compute_hip3_pead_opt_10d_weights,
+    compute_xfund_spread_24h_weights,
+)
 from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot, fetch_market_snapshot
 from hl_quant.common.io import read_json_safe, write_json_atomic
@@ -130,6 +136,7 @@ def _step_candidate(
     now: datetime,
     now_ms: int,
     uw_greek_df: pd.DataFrame | None = None,
+    uw_tables: dict[str, pd.DataFrame] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     doc = {**_pending_candidate_doc(spec), **prev}
     positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
@@ -142,18 +149,21 @@ def _step_candidate(
     last_tick_ms = doc.get("last_tick_ms")
     dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
 
+    all_marks = {**snapshot.marks, **snapshot.hip3_marks}
+    all_funding = {**snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
+
     # Mark-to-market existing positions and accrue hourly funding over elapsed interval.
     price_pnl = 0.0
     funding_pnl = 0.0
     for coin, qty in positions.items():
-        px_now = snapshot.marks.get(coin)
+        px_now = all_marks.get(coin)
         px_prev = last_marks.get(coin)
         if px_now is None or px_now <= 0.0:
             continue
         if px_prev is not None and px_prev > 0.0:
             price_pnl += qty * (px_now - px_prev)
         if dt_hours > 0.0:
-            fr_h = snapshot.funding_hourly.get(coin, 0.0)
+            fr_h = all_funding.get(coin, 0.0)
             # Positive funding: longs pay, shorts receive.
             funding_pnl += -qty * px_now * fr_h * dt_hours
 
@@ -162,7 +172,7 @@ def _step_candidate(
     funding_pnl_cum += funding_pnl
 
     # Update mark reference for all visible symbols.
-    updated_marks = {**last_marks, **{k: v for k, v in snapshot.marks.items() if v > 0.0}}
+    updated_marks = {**last_marks, **{k: v for k, v in all_marks.items() if v > 0.0}}
 
     # Rebalance strictly on first tick or once >= rebalance_hours elapsed.
     last_rebal_ms = doc.get("last_rebalance_ms")
@@ -170,12 +180,55 @@ def _step_candidate(
     rebalanced = False
     turnover_usd = 0.0
     if due_rebal:
+        allow_flat = False
+        target_weights: dict[str, float] | None
         if spec.signal_kind == "uw_gex_beta_tilt":
             target_weights = compute_uw_gex_beta_tilt_weights(
                 snapshot.perp_daily,
                 uw_greek_df if uw_greek_df is not None else pd.DataFrame(),
                 as_of_utc=pd.Timestamp(now),
                 min_coins=spec.min_coins,
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
+        elif spec.signal_kind == "carry_rmom_48h":
+            allow_flat = True
+            target_weights = compute_carry_rmom_48h_weights(
+                snapshot.perp_daily,
+                snapshot.hl_funding_hourly,
+                snapshot.deribit_dvol,
+                as_of_utc=pd.Timestamp(now),
+                min_coins=spec.min_coins,
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
+        elif spec.signal_kind == "hip3_pead_opt_10d":
+            allow_flat = True
+            target_weights = compute_hip3_pead_opt_10d_weights(
+                snapshot.hip3_marks,
+                uw_tables or {},
+                as_of_utc=pd.Timestamp(now),
+                min_tickers=spec.min_coins,
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
+        elif spec.signal_kind == "xfund_spread_24h":
+            allow_flat = True
+            target_weights = compute_xfund_spread_24h_weights(
+                snapshot.perp_daily,
+                snapshot.hl_funding_hourly,
+                snapshot.cex_funding_8h,
+                as_of_utc=pd.Timestamp(now),
+                min_coins=spec.min_coins,
+                gross_target=spec.gross_target,
+                max_weight=spec.max_weight,
+            )
+        elif spec.signal_kind == "cascade_absorb_24h":
+            allow_flat = True
+            target_weights = compute_cascade_absorb_24h_weights(
+                snapshot.hl_perp_4h,
+                snapshot.hl_funding_hourly,
+                as_of_utc=pd.Timestamp(now),
                 gross_target=spec.gross_target,
                 max_weight=spec.max_weight,
             )
@@ -189,7 +242,9 @@ def _step_candidate(
                 gross_target=spec.gross_target,
                 max_weight=spec.max_weight,
             )
-        if target_weights:
+        should_apply = target_weights is not None and (allow_flat or bool(target_weights))
+        if should_apply:
+            assert target_weights is not None
             all_coins = set(positions) | set(target_weights)
             new_positions: dict[str, float] = {}
             for coin in sorted(all_coins):
@@ -307,6 +362,15 @@ def run_forward_paper_tick(
         except Exception as exc:
             logger.warning("Failed reading existing forward-paper ticks %s: %s", ticks_path, exc)
 
+    uw_tables: dict[str, pd.DataFrame] = {}
+    for tbl in ("earnings_dates", "options_volume", "darkpool", "earnings_estimates", "borrow"):
+        tp = data_root / UW_FEED_DIR_NAME / f"{tbl}.parquet"
+        if tp.is_file():
+            try:
+                uw_tables[tbl] = pd.read_parquet(tp)
+            except Exception as exc:
+                logger.warning("Failed reading UW table %s: %s", tp, exc)
+
     new_docs: list[dict[str, Any]] = []
     new_rows: list[dict[str, Any]] = []
     for spec in CANDIDATE_SPECS:
@@ -317,6 +381,7 @@ def run_forward_paper_tick(
             now=now,
             now_ms=now_ms,
             uw_greek_df=uw_greek_df,
+            uw_tables=uw_tables,
         )
         new_docs.append(doc)
         new_rows.append(row)

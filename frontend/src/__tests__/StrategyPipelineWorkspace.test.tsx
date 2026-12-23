@@ -810,7 +810,11 @@ it("renders isolated forward-paper C3 OOS tracker with 0% capital badge", () => 
   expect(within(section).getByTestId("forward-paper-C3_4v_comp_48h")).toBeInTheDocument();
   expect(within(section).getByTestId("forward-paper-C3_cbkrup_48h")).toBeInTheDocument();
   expect(within(section).getByTestId("forward-paper-UW_gex_beta_tilt_24h")).toBeInTheDocument();
-  expect(within(section).getAllByText(/Awaiting first worker tick|Ожидает первого тика/i)).toHaveLength(3);
+  expect(within(section).getByTestId("forward-paper-Carry_rmom_48h")).toBeInTheDocument();
+  expect(within(section).getByTestId("forward-paper-HIP3_pead_opt_10d")).toBeInTheDocument();
+  expect(within(section).getByTestId("forward-paper-Xfund_spread_24h")).toBeInTheDocument();
+  expect(within(section).getByTestId("forward-paper-Cascade_absorb_24h")).toBeInTheDocument();
+  expect(within(section).getAllByText(/Awaiting first worker tick|Ожидает первого тика/i)).toHaveLength(7);
 });
 
 it("displays live isolated forward-paper metrics without affecting PAP roster", () => {
