@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 5209, // 4,925 backend + 284 frontend
+  automatedTests: 5292, // 4,991 backend + 301 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–21, 2026", ru: "18–21 дек 2026" },
+    range: { en: "Dec 18–22, 2026", ru: "18–22 дек 2026" },
     label: {
-      en: "V5 Live Fund, Proactive Earnings Protection & Zero-Cost AI Council",
-      ru: "Боевой фонд V5, защита от отчётности акций и бесплатный Совет ИИ",
+      en: "V5 Live Fund, Tighter Coin-Level Risk & Top-20 Home Leaderboard",
+      ru: "Боевой фонд V5, точечный контроль риска и рейтинг Топ-20 на главной",
     },
     subtitle: {
-      en: "Live V5 Graduated fund, 58% cheaper rebalances, US-equity earnings shields, 67 clean models & zero-cost AI Arena",
-      ru: "Боевой портфель V5, снижение затрат на перекладки на 58%, щиты перед отчётами акций, 67 моделей и Совет ИИ без затрат",
+      en: "20% directional cap, 0.15% coin risk limit, honest fee & reserve math, start-date-stable baskets & Top-20 Portfolios home view",
+      ru: "Лимит 20% на направленные корзины, порог 0,15% на монету, честная база комиссий и рейтинг Топ-20 портфелей на главной",
     },
     accent: "violet",
   },
@@ -528,16 +528,220 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Боевой фонд V5, -58% цены перекладок, в 2,4× больше капитала лидерам, щиты на отчётность и -33% веса сводки",
     },
   },
+  {
+    date: "2026-12-22",
+    shortLabel: "22 Dec",
+    prs: 13,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "20% directional cap (-47% daily swing), honest fee & reserve math, Top-20 Home leaderboard & live V5 wiki",
+      ru: "Лимит 20% на корзины (-47% колебаний), честный учёт комиссий и резерва, Топ-20 на главной и живой гид V5",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-22",
+    era: "ai-arena-v3",
+    date: "2026-12-22",
+    versionTag: "2026-12-22 · 13 PRs",
+    categories: ["yield", "safety", "ui"],
+    isFeatured: true,
+    title: {
+      en: "Tighter 20% directional risk cap, honest fee & yield accounting, and Top-20 Home leaderboard",
+      ru: "Жёсткий лимит 20% на направленные корзины, честный учёт комиссий и рейтинг Топ-20 на главной",
+    },
+    summary: {
+      en: "After a sharp +14% ZEC spike in 30 minutes cost the fund roughly $1\u202F100 across overlapping baskets, live directional exposure was capped at 20% (down from 55%) with a 4% volatility target and a strict 0.15% daily risk cap per coin—cutting typical directional daily swings by 47% ($945 → $497) and worst-day replay loss by 34% (-$2\u202F140 → -$1\u202F420). Accounting and yield safeguards were tightened across the board: unverified leveraged yield positions now unwind safely to 1x, rebalance cost tracking reflects full traded volume, freeze-mode exits can rotate directly into hedged carry, a shadow averaging upgrade raised 83-day start-date consistency to 99%, and the Home screen now leads with a live Top-20 Portfolios & Strategies leaderboard plus a live V5 fund guide.",
+      ru: "После резкого рывка ZEC на +14% за полчаса, стоившего фонду около $1\u202F100 из-за совпадения позиций в трёх корзинах, общий лимит направленных стратегий снижен с 55% до 20% при цели волатильности 4% и ограничении риска до 0,15% капитала на одну монету — это снизило обычное дневное колебание корзин на 47% ($945 → $497) и худший дневной убыток на 34% (-$2\u202F140 → -$1\u202F420). Одновременно усилены точность учёта и защита резерва: неподтверждённое плечо автоматически сбрасывается в безопасный 1x режим, комиссии считаются с полного объёма сделок, при заморозке капитал может переходить в захеджированный carry, теневое сглаживание подняло стабильность от даты старта до 99%, а главная страница получила живой рейтинг Топ-20 портфелей и стратегий вместе с обновлённым гидом V5.",
+    },
+    highlights: [
+      {
+        category: "safety",
+        en: "Cut the live directional basket ceiling from 55% to 20% (volatility target lowered from 9.5% to 4%) and added live per-coin risk sizing capped at 0.15% of fund capital per day, with a 5% safety buffer below coin limits. On 90-day live-position checks, typical daily directional swings fall 47% ($945 → $497); on 167-day replay, worst-day loss drops 34% (-$2\u202F140 → -$1\u202F420) and maximum drawdown drops 38% (1.24% → 0.77%) as freed capital shifts smoothly into the steady Yield Reserve.",
+        ru: "Лимит направленных корзин в живом фонде снижен с 55% до 20% (цель колебаний с 9,5% до 4%), а риск каждой монеты теперь оценивается по текущим позициям и ограничен 0,15% капитала в день с 5% защитным запасом до потолка. На 90-дневных данных обычное дневное колебание корзин падает на 47% ($945 → $497), а на прогоне за 167 дней худший день сокращается на 34% (-$2\u202F140 → -$1\u202F420) и просадка — на 38% (1,24% → 0,77%) с перетоком свободного капитала в спокойный резерв.",
+      },
+      {
+        category: "safety",
+        en: "Hardened Yield Reserve protection and stress testing: leveraged positions without verified $100\u202Fk+ borrowing capacity or at least +1% net spread over unleveraged yield automatically step down to 1x base assets without phantom turnover penalties, over-limit issuers are trimmed precisely without rebuilding healthy lots (preventing -$539 style swap losses), and stress reports now test -5% and -10% de-pegs across the entire ~$100\u202Fk Yield Reserve.",
+        ru: "Усилена защита доходного резерва и стресс-тесты: позиции с плечом без подтверждённого рынка займа от $100\u202Fk и запаса доходности от +1% автоматически переводятся в базовый режим 1x без ложных штрафов за оборот, превышение лимита на одного эмитента срезается точечно без пересборки здоровых лотов (исключая лишние потери уровня -$539), а стресс-тест теперь оценивает риск отклонения курса на -5% и -10% по всему резерву (~$100\u202Fk).",
+      },
+      {
+        category: "yield",
+        en: "Fixed two major accounting distortions and boosted freeze-mode flexibility: rebalance fee tracking now uses full traded volume instead of locked margin (revealing true exit costs such as ~$26 vs. $3.07 on a 35% exit) so the 14-day payback gate filters weak trades honestly, Yield Reserve rates reflect real live quotes (~14.7% vs. stale 17.05%), fund payback totals include actual historical results from closed sleeves, and during daily-loss freezes capital exiting directional baskets can rotate into hedged carry instead of sitting idle.",
+        ru: "Устранены два искажения учёта и расширена гибкость в защитном режиме: стоимость перекладок теперь считается от реального объёма сделок (например, ~$26 вместо $3,07 при выходе на 35%), чтобы 14-дневный порог окупаемости честно отсекал слабые сделки, доходность резерва пересчитана по реальным котировкам (~14,7% вместо застрявших 17,05%), окупаемость фонда учитывает фактический результат закрытых рукавов, а при дневной заморозке капитал из направленных корзин может переходить в хеджированный carry.",
+      },
+      {
+        category: "yield",
+        en: "Aligned AI Council decision math and tested start-date-independent positioning: AI advisors now use the exact same expected-return and cost-payback rules as the live fund, AI Arena excludes outage-skipping or fallback-heavy models under a clean Dec 22 cohort baseline with updated provider pricing, 4 shadow V5 study portfolios track alternative risk mixes, and a new shadow smoothing rule lifted 83-day start-date correlation from 11% and 47% to 99% while cutting replay drawdown by more than half.",
+        ru: "Выровнены правила Совета ИИ и проверена независимость позиций от даты старта: советники ИИ теперь получают ту же оценку доходности и те же фильтры окупаемости, что и боевой фонд, рейтинг AI Арены исключает модели со сбоями на новом чистом срезе с 22 декабря и актуальными тарифами провайдеров, запущены 4 сравнительных портфеля V5, а новое теневое правило сглаживания подняло совпадение позиций при разных датах старта с 11% и 47% до 99% при снижении просадки более чем вдвое.",
+      },
+      {
+        category: "ui",
+        en: "Launched the Top-20 Portfolios & Strategies leaderboard on the Home screen (with dedicated tabs, 1-minute updates, launch-to-date mini-charts, age in days, net returns after fees, and instant detail modals; PRO navigation is now default), unified Strategy Catalog and strategy-page returns with honest short-history and risk labels, and rewrote the /wiki guide in plain RU/EN for live V5 Graduated rules with a live 'Where the Money Sits' breakdown and 5\u202F292 automated checks.",
+        ru: "На главной странице запущен рейтинг Топ-20 с отдельными вкладками «Портфели» и «Стратегии» (обновление раз в минуту, возраст в днях, мини-графики, чистая доходность после комиссий и окна деталей по клику; режим PRO включён по умолчанию), унифицированы годовые ставки и честные пометки риска в каталоге стратегий, гид /wiki переписан простым языком под живые правила V5 с блоком «Где лежат деньги», а число автопроверок выросло до 5\u202F292.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Directional cap", ru: "Лимит корзин" }, value: "55% → 20%", tone: "ok" },
+      { label: { en: "Daily basket swing", ru: "Дневной разброс" }, value: "$945 → $497 (-47%)", tone: "ok" },
+      { label: { en: "Worst replay day", ru: "Худший день" }, value: "-$2\u202F140 → -$1\u202F420", tone: "info" },
+      { label: { en: "Start-date parity", ru: "Стабильность старта" }, value: "11% → 99%", tone: "violet" },
+      { label: { en: "Automated checks", ru: "Автопроверки" }, value: "5\u202F209 → 5\u202F292", tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Lower directional risk, 99% start-date consistency & expanded safety checks",
+          ru: "Ниже риск направленных корзин, 99% стабильности от даты старта и больше проверок",
+        },
+        subtitle: {
+          en: "Measured improvements from tightening live directional caps, capping per-coin risk, and validating start-date-independent smoothing.",
+          ru: "Подтверждённые показатели после снижения лимитов направленных корзин, ограничения риска на монету и проверки стабильного сглаживания.",
+        },
+        rows: [
+          {
+            label: { en: "Live allocation ceiling for directional baskets", ru: "Лимит направленных стратегий в живом фонде" },
+            beforeLabel: "55%",
+            afterLabel: "20%",
+            beforePct: 100,
+            afterPct: 36,
+            deltaLabel: { en: "-35 pts cap", ru: "-35 п.п. лимита" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Typical daily swing of directional baskets (90d)", ru: "Обычное дневное колебание корзин (90д)" },
+            beforeLabel: "$945",
+            afterLabel: "$497",
+            beforePct: 100,
+            afterPct: 53,
+            deltaLabel: { en: "-47% swing", ru: "-47% колебаний" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Worst-day loss across 167-day replay", ru: "Худший день на проверке за 167 дней" },
+            beforeLabel: "-$2\u202F140",
+            afterLabel: "-$1\u202F420",
+            beforePct: 100,
+            afterPct: 66,
+            deltaLabel: { en: "-34% tail loss", ru: "-34% потерь" },
+            tone: "info",
+          },
+          {
+            label: { en: "Position match across launch dates (83d shadow)", ru: "Совпадение позиций при разном старте (83д)" },
+            beforeLabel: "11%",
+            afterLabel: "99%",
+            beforePct: 11,
+            afterPct: 99,
+            deltaLabel: { en: "+88 pts parity", ru: "+88 п.п. точности" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Automated verification coverage", ru: "Автоматические проверки надёжности" },
+            beforeLabel: "5\u202F209",
+            afterLabel: "5\u202F292",
+            beforePct: 98,
+            afterPct: 100,
+            deltaLabel: { en: "+83 checks", ru: "+83 проверки" },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "How the upgraded fund controls coin risk, true trade costs & executive reporting",
+          ru: "Как обновлённый фонд контролирует риск монет, реальные комиссии и отчётность",
+        },
+        subtitle: {
+          en: "Four connected layers protect against sharp coin spikes, verify reserve safety, keep AI advice honest, and surface Top-20 rankings.",
+          ru: "Четыре рубежа защищают от резких скачков монет, проверяют надёжность резерва, выравнивают Совет ИИ и показывают рейтинг Топ-20.",
+        },
+        steps: [
+          {
+            label: { en: "Coin-level risk cap", ru: "Лимит риска на монету" },
+            value: { en: "≤0.15% / coin", ru: "≤0,15% на монету" },
+            detail: { en: "Measures live coin volatility and caps directional baskets at 20% (4% vol target)", ru: "Оценивает текущие монеты и держит корзины до 20% при цели 4%" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Reserve & freeze shield", ru: "Защита резерва и пауз" },
+            value: { en: "1x safe · freeze carry", ru: "1x база · хедж в паузе" },
+            detail: { en: "Unwinds unverified leverage to 1x and shifts freeze exits into hedged carry", ru: "Сбрасывает неподтверждённое плечо в 1x и переводит капитал в хедж" },
+            tone: "info",
+          },
+          {
+            label: { en: "Full-volume cost & AI parity", ru: "Честные издержки и ИИ" },
+            value: { en: "14d full-volume gate", ru: "Фильтр 14д от оборота" },
+            detail: { en: "Prices full two-sided trade volume and gives AI advisors matching return rules", ru: "Учитывает полный оборот сделок и даёт Совету ИИ единые правила" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Top-20 Home & live V5 wiki", ru: "Топ-20 и живой гид V5" },
+            value: { en: "Portfolios & Strategies", ru: "Портфели и Стратегии" },
+            detail: { en: "1-minute Home rankings with detail modals, unified APRs & live V5 fund guide", ru: "Минутный рейтинг на главной с окнами деталей, единым APR и гидом V5" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "13 updates by business focus", ru: "13 обновлений по направлениям" },
+        totalLabel: { en: "13 PRs merged", ru: "13 PR влито" },
+        diffSummary: { en: "165 files updated", ru: "165 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 6,
+            detail: {
+              en: "Freeze-mode hedged carry, 4 V5 comparison trials, full-volume fee math, honest payback & start-date consistency",
+              ru: "Перекладка в хедж при заморозке, 4 тест-сравнения V5, полный учёт комиссий, честная окупаемость и стабильность от старта",
+            },
+          },
+          {
+            category: "ui",
+            count: 5,
+            detail: {
+              en: "Top-20 Portfolios & Strategies tabs on Home, detail modals, unified catalog APRs, AI Arena fairness & live V5 wiki",
+              ru: "Вкладки «Портфели» и «Стратегии» на главной, окна деталей, единый APR, честная AI Арена и живой гид V5",
+            },
+          },
+          {
+            category: "safety",
+            count: 2,
+            detail: {
+              en: "20% directional cap, 0.15% per-coin risk limit, 1x unverified reserve safety & full reserve de-peg stress tests",
+              ru: "Лимит 20% на корзины, порог 0,15% на монету, сброс неподтверждённого плеча в 1x и стресс-тест всего резерва",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 432, title: "feat(frontend): вкладки «Портфели» и «Стратегии» в рейтинге на главной", date: "2026-12-22" },
+      { number: 430, title: "feat(frontend): топ-20 портфелей на главной с окном подробностей, PRO по умолчанию", date: "2026-12-22" },
+      { number: 429, title: "feat(xs): теневая книга с линейной EMA — позиции Funding Shock/VR не зависят от даты старта", date: "2026-12-22" },
+      { number: 428, title: "feat(autopilot): риск XS по текущим монетам, лимит монеты по волатильности, XS до 20%", date: "2026-12-22" },
+      { number: 412, title: "feat(autopilot): замены в carry при заморозке, стресс депега Yield Stack и сравнение V5", date: "2026-12-22" },
+      { number: 426, title: "fix(ui,docs): /wiki, README, документация и скиллы под действующую политику V5", date: "2026-12-22" },
+      { number: 424, title: "fix(ai-arena,yield-stack,ui): синхронизация окупаемости, точечный forced_cap, цены API, честное сравнение и интерфейс Арены", date: "2026-12-22" },
+      { number: 425, title: "fix(audit): PT loop 1x без рынка займа, payback 14д, XS↔XS, AI Арена и Tier-0", date: "2026-12-22" },
+      { number: 423, title: "fix(ui): унифицировать APR каталога стратегий, ставки резервов, позиции XS, риск и вёрстку", date: "2026-12-22" },
+      { number: 422, title: "fix(autopilot): симметричная окупаемость XS→XS, телеметрия aligned_xs_shrunk, точечный выход PT loop и LIMUSD в стресс-тесте", date: "2026-12-22" },
+      { number: 421, title: "feat(autopilot): единая история XS для окупаемости, запас 5% у лимита на монету, выход из убыточного PT loop и стресс-тест депега", date: "2026-12-22" },
+      { number: 420, title: "fix(reporting,mm): честная окупаемость фонда, LIVE_PROFILE=None, фильтр лидеров Арены, INV-02 за 24ч, Yield Stack в стоимости до взаимозачёта и снимок halted MM", date: "2026-12-22" },
+      { number: 416, title: "fix(autopilot): переоценка PT loop по частям и издержки ребаланса от объёма сделок", date: "2026-12-22" },
+    ],
+  },
   {
     id: "daily-2026-12-21",
     era: "ai-arena-v3",
     date: "2026-12-21",
     versionTag: "2026-12-21 · 16 PRs",
     categories: ["yield", "safety", "ui", "architecture"],
-    isFeatured: true,
     title: {
       en: "Live fund upgraded to V5 Graduated, 58% lower rebalance costs, earnings shields & zero-cost AI Council",
       ru: "Боевой фонд переведён на V5 Graduated, затраты на перекладки снижены на 58%, защита от отчётности и бесплатный Совет ИИ",
