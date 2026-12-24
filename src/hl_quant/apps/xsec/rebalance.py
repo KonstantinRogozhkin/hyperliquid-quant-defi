@@ -67,6 +67,7 @@ def schedule_rebalance(
     config_epoch_changed: bool,
     force_rebalance: bool,
     valuation: Valuation,
+    entries_halted: bool = False,
 ) -> RebalancePlan:
     # 4. Scheduled Cross-Sectional Rebalance (every rebalance_interval_hours, initial open, or immediate DD halt)
     last_rebal_ms = int(state.get("last_rebalance_ms") or 0)
@@ -92,6 +93,7 @@ def schedule_rebalance(
     rebal_due = dd_emergency_flatten or (
         (not valuation.nav_guard_triggered)
         and (not exit_only)
+        and (not entries_halted)
         and (
             force_rebalance
             or config_epoch_changed

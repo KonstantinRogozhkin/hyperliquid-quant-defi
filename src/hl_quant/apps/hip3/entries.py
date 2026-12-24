@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hl_quant import hl_hip3_builder_arb as hip3
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.apps.hip3.admission import admit_candidate
 from hl_quant.apps.hip3.candidates import screen_candidate
 from hl_quant.apps.hip3.closing import close_position
@@ -173,7 +174,7 @@ def open_pair(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilderOpp) 
 def allocate_pairs(tk: Hip3Tick) -> None:
     """4. Open qualified new pairs within slot and split-margin limits."""
     cfg = tk.cfg
-    exit_only = tk.exit_only
+    exit_only = stop_entries(tk.state, tk.state_dir, tk.ts_ms) or tk.exit_only
     nav_guard_triggered = tk.nav_guard_triggered
     opps = tk.opps
     positions = tk.positions

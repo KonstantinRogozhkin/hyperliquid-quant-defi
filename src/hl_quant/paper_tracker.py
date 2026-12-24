@@ -20,7 +20,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from hl_quant.apps.entry_halt import halt_note
 from hl_quant.common.http import make_client
+from hl_quant.execution.fund_halt import fund_entry_halt
 import numpy as np
 import pandas as pd
 
@@ -581,6 +583,7 @@ def run_paper_tick(
     prev_pos_full: dict[str, dict[str, Any]] = dict_or_empty(state.get("positions"))
     prev_pos: dict[str, dict[str, Any]] = {k: dict(v) for k, v in prev_pos_full.items() if isinstance(v, dict)}
     nav_guard_triggers = max(0, _int_safe(state.get("nav_guard_triggers"), 0))
+    entry_halt = fund_entry_halt(state_dir.parent, tick_hour_ms)
 
     def _normalize_okx_k_px(venue: str, coin_name: str, px_val: float) -> float:
         if (
@@ -889,15 +892,16 @@ def run_paper_tick(
         # coin tries to switch/add an unquotable CEX venue, retain its existing held legs untouched.
         raw_targets: dict[str, dict[str, Any]] = {}
         live_frozen_coins: set[str] = set()
-        for c, t in all_raw_targets.items():
+        # A tripped breaker freezes every leg as it is: cutting some without buying others would unhedge the book.
+        for c, t in ({c: all_raw_targets.get(c) or {} for c in prev_pos} if entry_halt else all_raw_targets).items():
             if c in stale_excluded:
                 continue
-            if _live_feed_ok(c):
+            if not entry_halt and _live_feed_ok(c):
                 raw_targets[c] = t
             elif c in prev_pos:
                 old_p = prev_pos[c]
                 old_legs = pre_trade_legs[c]
-                if set(_cex_legs(t)).issubset(set(old_legs)):
+                if not entry_halt and set(_cex_legs(t)).issubset(set(old_legs)):
                     raw_targets[c] = t
                 else:
                     live_frozen_coins.add(c)
@@ -1173,11 +1177,7 @@ def run_paper_tick(
     }
 
     # Seed cumulative totals from prior state (or back-fill from prior non-clamped ticks when upgrading)
-    if (
-        "cum_funding_usd" in state
-        and "cum_price_pnl_usd" in state
-        and "cum_costs_usd" in state
-    ):
+    if all(k in state for k in ("cum_funding_usd", "cum_price_pnl_usd", "cum_costs_usd")):
         prev_cum_fund = as_float(state.get("cum_funding_usd"), 0.0)
         prev_cum_px = as_float(state.get("cum_price_pnl_usd"), 0.0)
         prev_cum_costs = as_float(state.get("cum_costs_usd"), 0.0)
@@ -1189,9 +1189,7 @@ def run_paper_tick(
         prev_cum_px = as_float(old_t["price_pnl_usd"].sum(), 0.0) if "price_pnl_usd" in old_t.columns else 0.0
         prev_cum_costs = as_float((-old_t["cost_pnl_usd"]).clip(lower=0.0).sum(), 0.0) if "cost_pnl_usd" in old_t.columns else 0.0
     else:
-        prev_cum_fund = 0.0
-        prev_cum_px = 0.0
-        prev_cum_costs = 0.0
+        prev_cum_fund = prev_cum_px = prev_cum_costs = 0.0
 
     cum_funding_usd = round(prev_cum_fund + fund_pnl_usd, 4)
     cum_price_pnl_usd = round(prev_cum_px + price_pnl_usd, 4)
@@ -1273,6 +1271,7 @@ def run_paper_tick(
         ),
         "positions": new_positions,
         "sleeves": [{"name": s.spec.name, "weight": s.weight} for s in active_sleeves],
+        **halt_note(state, entry_halt, tick_hour_ms),
     }
     commit_paper_tick(
         state_dir,

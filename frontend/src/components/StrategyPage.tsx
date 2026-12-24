@@ -10,6 +10,7 @@ import { getStrategyGuide, STRATEGY_GUIDE_GROUPS } from "../strategyGuides";
 import type { AnalyticsPayload, OverviewPayload, StrategyDetailPayload } from "../types";
 import { buildCatalogRows } from "../strategyCatalog";
 import { strategyChartPoints, type ChartMode, type FeeMode, type Range } from "../strategyChart";
+import { EntryHaltNotice } from "./EntryHaltNotice";
 import { ExecutionDryRunCard } from "./ExecutionDryRunCard";
 import { PnlWaterfall, PositionsTable, ScoreBar, tierLabel } from "./StrategyDetailModal";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
@@ -177,9 +178,7 @@ export function StrategyPage({
     ["terms", t("Terms & updates", "Условия и история")],
   ];
 
-  const copyLink = () => {
-    navigator.clipboard?.writeText(window.location.href).then(() => setCopied(true), () => undefined);
-  };
+  const copyLink = () => void navigator.clipboard?.writeText(window.location.href).then(() => setCopied(true), () => undefined);
 
   if (isReserveGuide && guide) {
     return (
@@ -205,6 +204,7 @@ export function StrategyPage({
           <ArrowLeftIcon size={16} aria-hidden="true" /> {t("Strategy catalog", "Каталог стратегий")}
         </button>
 
+        <EntryHaltNotice data={data} strategyId={strategyId} />
         <section className="sp-hero">
           <div className="sp-hero-head">
             <div className="sp-hero-title">

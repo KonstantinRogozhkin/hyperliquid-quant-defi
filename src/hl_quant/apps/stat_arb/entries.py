@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.apps.stat_arb.candidates import screen_candidate
 from hl_quant.apps.stat_arb.context import Flow, StatArbCandidate, StatArbTick
 from hl_quant.apps.stat_arb.execution import _quote_alo_pair_legs
@@ -181,10 +182,10 @@ def open_pair(tk: StatArbTick, cand: StatArbCandidate, s: dict[str, Any]) -> Flo
 
 
 def allocate_pairs(tk: StatArbTick) -> None:
-    """4. Rank the signals and open new pairs on |z| >= entry_z (skipped on intrahour exit_only ticks)."""
+    """4. Rank the signals and open new pairs on |z| >= entry_z (not on exit_only ticks or under the breaker)."""
     btc_vol_regime = tk.btc_vol_regime
     cfg = tk.cfg
-    exit_only = tk.exit_only
+    exit_only = stop_entries(tk.state, tk.state_dir, tk.ts_ms) or tk.exit_only
     positions = tk.positions
     retired_open_pair_ids = tk.retired_open_pair_ids
     signals = tk.signals
@@ -192,7 +193,7 @@ def allocate_pairs(tk: StatArbTick) -> None:
     # Prune expired cooldowns
     tk.pair_cooldowns_ms = {k: v for k, v in tk.pair_cooldowns_ms.items() if v > ts_ms}
 
-    # 4. New Entries on |z| >= entry_z (skipped on intrahour exit_only risk/TP ticks)
+    # 4. New Entries on |z| >= entry_z (skipped on intrahour exit_only risk/TP ticks and while the breaker is tripped)
     cur_eq = tk.free_cash + sum(as_float(p.get("margin_locked_usd")) for p in positions.values())
     tk.cur_eq = cur_eq
     min_free = cur_eq * cfg.min_cash_buffer_share

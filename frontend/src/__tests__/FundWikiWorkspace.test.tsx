@@ -191,10 +191,15 @@ describe("fund wiki model", () => {
     expect(screen.getByTestId("fund-wiki-workspace")).not.toHaveTextContent("$1 391");
   });
 
-  it("does not claim that the breaker stops the demo books", () => {
-    expect(BLUEPRINT_EDGES.some((e) => e.from === "circuit_breaker" && e.to === "child_books")).toBe(false);
+  it("says that the breaker stops the demo books and that Testnet trouble stops Testnet only", () => {
+    expect(BLUEPRINT_EDGES.some((e) => e.from === "circuit_breaker" && e.to === "child_books")).toBe(true);
     const breaker = BLUEPRINT_NODES.find((n) => n.id === "circuit_breaker")!;
-    expect(breaker.summary.en).toContain("demo books of the strategies do not read it");
+    expect(breaker.summary.en).toContain("the demo books of the strategies");
+    expect(breaker.summary.en).toContain("Trouble on the Testnet account stops Testnet only");
+    const testnetOnly = { tripped: true, severity: "halted", fund: { tripped: false, reasons: [] } };
+    expect(liveScenario(livePayload({ circuit_breaker: testnetOnly }))).toBe("normal");
+    renderWiki(livePayload({ circuit_breaker: testnetOnly }));
+    expect(screen.getByTestId("fw-node-circuit_breaker")).toHaveTextContent("Testnet only");
   });
 
   it("reads the tick interval from cron", () => {

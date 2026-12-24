@@ -6,6 +6,7 @@ import {
   type BiText,
   type BlueprintNode,
 } from "../fundGuideData";
+import { onlyTestnetHalted } from "../fundBreaker";
 import { liveScenario } from "../fundWikiModel";
 import { fmtUsd, workerLiveness } from "../helpers";
 import { useLang } from "../i18n";
@@ -36,7 +37,9 @@ function liveChips(data: OverviewPayload | null): Record<string, Chip> {
     chips.circuit_breaker =
       liveScenario(data) === "circuit_breaker"
         ? { text: { en: "tripped", ru: "сработал" }, tone: "danger" }
-        : { text: { en: "not tripped", ru: "не сработал" }, tone: "ok" };
+        : onlyTestnetHalted(data)
+          ? { text: { en: "Testnet only", ru: "только Testnet" }, tone: "warn" }
+          : { text: { en: "not tripped", ru: "не сработал" }, tone: "ok" };
   }
   const reserve = watch?.reserve_guard;
   if (reserve) {

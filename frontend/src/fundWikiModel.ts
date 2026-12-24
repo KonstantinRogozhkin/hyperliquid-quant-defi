@@ -1,4 +1,5 @@
 /** Pure helpers behind `/wiki`: live fund weights, the protection mode in force and what each mode does. */
+import { fundHalted } from "./fundBreaker";
 import policy from "./fundPolicy.json";
 import { fmtPct, num } from "./helpers";
 import { freshRiskWatch } from "./riskWatch";
@@ -98,7 +99,7 @@ export function weightsUnder(scenario: RiskScenarioId, held: FundWeights): FundW
 
 /** The protection in force right now; null while there is no fresh risk check to tell. */
 export function liveScenario(data: OverviewPayload | null): RiskScenarioId | null {
-  if (data?.circuit_breaker?.tripped) return "circuit_breaker";
+  if (fundHalted(data)) return "circuit_breaker";
   const watch = freshRiskWatch(data);
   const mode = watch?.budget?.mode;
   if (mode === "freeze" || mode === "defensive") return mode;

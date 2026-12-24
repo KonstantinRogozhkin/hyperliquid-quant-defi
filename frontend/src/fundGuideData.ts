@@ -415,20 +415,20 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
     title: { en: "Circuit breaker", ru: "Стоп-кран" },
     subtitle: { en: "Shared by the whole platform", ru: "Общий для всей платформы" },
     summary: {
-      en: "One switch that the fund and the order executors read before adding risk. New entries stop, exits keep working. The demo books of the strategies do not read it and keep trading.",
-      ru: "Общий рубильник: фонд и контуры исполнения ордеров читают его перед увеличением риска. Новые входы останавливаются, выходы продолжают работать. Демо-книги стратегий его не читают и торгуют дальше.",
+      en: "One switch that the fund, the demo books of the strategies and the order executors read before adding risk. Nothing new is opened and nothing open grows; exits, stops and accounting keep working. Trouble on the Testnet account stops Testnet only.",
+      ru: "Общий рубильник: фонд, демо-книги стратегий и контуры исполнения ордеров читают его перед увеличением риска. Новые позиции не открываются, старые не растут, а выходы, стопы и учёт работают. Проблемы тестового счёта останавливают только Testnet.",
     },
     rules: [
       {
-        label: { en: "Trips on", ru: "Срабатывает при" },
-        value: {
-          en: "Testnet drawdown, market stress, ledger mismatch, NAV jump",
-          ru: "просадке Testnet, стрессе рынка, расхождении учёта, скачке NAV",
-        },
+        label: { en: "Stops the fund and the books", ru: "Останавливает фонд и книги" },
+        value: { en: "market stress, NAV jump", ru: "стресс рынка, скачок NAV" },
       },
       {
-        label: { en: "Price vs oracle", ru: "Цена против оракула" },
-        value: same(`≥ ${pct(guards.breaker_oracle_dev_pct)}`),
+        label: { en: "Stops Testnet only", ru: "Останавливает только Testnet" },
+        value: {
+          en: `drawdown or capital floor of its account, ledger mismatch, price ≥ ${pct(guards.breaker_oracle_dev_pct)} off the oracle`,
+          ru: `просадка или предел капитала его счёта, расхождение учёта, цена в ≥ ${pct(guards.breaker_oracle_dev_pct)} от оракула`,
+        },
       },
       {
         label: { en: "After market stress", ru: "После рыночного стресса" },
@@ -436,8 +436,8 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
       },
     ],
     fallback: {
-      en: "A full halt is cleared only by hand. An unreadable breaker file also counts as a halt.",
-      ru: "Полная остановка снимается только вручную. Нечитаемый файл стоп-крана тоже считается остановкой.",
+      en: "A full halt of Testnet is cleared only by hand. An unreadable breaker file stops everyone.",
+      ru: "Полная остановка Testnet снимается только вручную. Нечитаемый файл стоп-крана останавливает всех.",
     },
     deepLink: { workspace: "system", label: { en: "Open breaker state", ru: "Открыть статус стоп-крана" } },
   },
@@ -507,6 +507,7 @@ export const BLUEPRINT_EDGES: BlueprintEdge[] = [
   { from: "paper_risk_watch", to: "precheck", label: { en: "urgent decision", ru: "срочное решение" } },
   { from: "reserve_peg_watch", to: "precheck", label: { en: "reserve state", ru: "состояние резерва" } },
   { from: "circuit_breaker", to: "precheck", label: { en: "ban on new risk", ru: "запрет нового риска" } },
+  { from: "circuit_breaker", to: "child_books", label: { en: "ban on new positions", ru: "запрет новых позиций" } },
   { from: "booking", to: "shadow_arena", label: { en: "same snapshot", ru: "тот же снимок" } },
   { from: "shadow_arena", to: "promotion_gate", label: { en: "result by day", ru: "результат по дням" } },
   { from: "promotion_gate", to: "primary_policy", label: { en: "manual PR", ru: "ручной PR" } },
@@ -605,17 +606,17 @@ export const RISK_SCENARIOS: RiskScenario[] = [
     tone: "danger",
     title: { en: "Circuit breaker", ru: "Стоп-кран" },
     trigger: {
-      en: "Testnet drawdown, market stress, price far from oracle or ledger mismatch",
-      ru: "Просадка Testnet, стресс рынка, отрыв цены от оракула или расхождение учёта",
+      en: "Market stress or a sudden jump of the fund's NAV",
+      ru: "Стресс рынка или резкий скачок NAV фонда",
     },
     cash: { en: "Tier-0 reserve", ru: "Резерв Tier-0" },
     recovery: {
-      en: `By itself after a ${guards.breaker_cooldown_minutes} min pause, or by hand after a full halt`,
-      ru: `Сам через ${guards.breaker_cooldown_minutes} мин паузы или вручную после полной остановки`,
+      en: `By itself ${guards.breaker_cooldown_minutes} min after the last alarm`,
+      ru: `Сам через ${guards.breaker_cooldown_minutes} мин после последней тревоги`,
     },
     summary: {
-      en: "The fund and the order executors stop adding risk. Regular rebalancing pauses, while exits and protective cuts keep working. The demo books keep trading inside the shares the fund already holds.",
-      ru: "Фонд и контуры исполнения ордеров не наращивают риск. Обычный ребаланс на паузе, а выходы и защитные сокращения работают. Демо-книги продолжают торговать внутри долей, которые фонд уже держит.",
+      en: "The fund, the demo books and the order executors stop adding risk. Regular rebalancing pauses and the books open nothing new, while exits, stops and protective cuts keep working.",
+      ru: "Фонд, демо-книги и контуры исполнения ордеров не наращивают риск. Обычный ребаланс на паузе, книги не открывают новых позиций, а выходы, стопы и защитные сокращения работают.",
     },
     riskOn: { tone: "hold", text: { en: "No buying", ru: "Без покупок" } },
     yieldStack: { tone: "hold", text: { en: "No new deposits", ru: "Без новых вложений" } },

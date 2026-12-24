@@ -16,6 +16,7 @@ from hl_quant.apps.cross_dex.context import CrossDexTick, EntryPlan, SpreadBook
 from hl_quant.apps.cross_dex.pricing import _estimate_exit_cost_usd, _other_supports_maker_alo
 from hl_quant.apps.cross_dex.sizing import size_entry
 from hl_quant.apps.cross_dex.state import _is_underwater_rotatable_pos, _rotation_excess_carry_usd
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.common.num import as_float
 
 
@@ -249,7 +250,7 @@ def allocate_pairs(
 ) -> tuple[list[str], dict[str, int]]:
     """Walk the candidate pool; open admitted pairs into free or rotated-out slots. Returns (opened, gated stats)."""
     cfg = tick.cfg
-    exit_only = tick.exit_only
+    exit_only = stop_entries(tick.state, tick.state_dir, tick.ts_ms) or tick.exit_only
     nav_guard_triggered = tick.nav_guard_triggered
     eff_idle_apr_pct = tick.eff_idle_apr_pct
     positions = tick.positions
