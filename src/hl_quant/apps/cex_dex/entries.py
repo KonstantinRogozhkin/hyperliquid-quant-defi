@@ -5,7 +5,7 @@ from typing import Any
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.depth import size_from_books
-from hl_quant.apps.cex_dex.eligibility import screen_spread
+from hl_quant.apps.cex_dex.eligibility import SpreadSignal, screen_spread
 from hl_quant.apps.cex_dex.fills import open_pair
 from hl_quant.apps.cex_dex.history import SpreadHistory
 from hl_quant.apps.cex_dex.pricing import quote_entry
@@ -13,6 +13,44 @@ from hl_quant.apps.cex_dex.rotation import check_payback_and_rotate
 from hl_quant.apps.cex_dex.state import _resolve_canonical_blacklist
 from hl_quant.apps.cex_dex.valuation import PairBook
 from hl_quant.common.num import as_float
+from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
+
+# A leg whose maintenance margin takes this share of its initial margin (1 / leverage) is opened next to its
+# liquidation. On Hyperliquid that is a leg at the coin's own maximum leverage: 3x at maxLeverage 3.
+MAX_MMR_SHARE_OF_INITIAL_MARGIN = 0.5
+
+
+def has_margin_room(*, r: dict[str, Any], tick: PairTick, market: PairMarket, signal: SpreadSignal) -> bool:
+    """False (with a recorded rejection) when a leg would start too close to its liquidation."""
+    venue_mmr = market.margin_tiers.rate(
+        signal.venue,
+        r["cex_raw_symbol"],
+        coin=signal.coin,
+        mark_px=market.cex_maps[signal.venue][signal.coin].mark_px,
+        notional_usd=tick.cfg.slot_notional_usd,
+    )
+    hl_mmr = lc.leg_maintenance_margin_rate(signal.hl_cand_q.max_leverage if signal.hl_cand_q else None)
+    detail = ""
+    if venue_mmr is None and market.margin_tiers.should_know(signal.venue):
+        detail = f"mmr_unknown:{signal.venue}"  # a failed source must not let a pair in
+    for venue, mmr in (("hyperliquid", hl_mmr), (signal.venue, venue_mmr or lc.FALLBACK_LEG_MMR)):
+        limit = MAX_MMR_SHARE_OF_INITIAL_MARGIN / max(tick.cfg.per_leg_leverage, 1.0)
+        if mmr >= limit - 1e-9:
+            detail = f"mmr:{venue}:{mmr * 100:.1f}%>={limit * 100:.1f}%"
+            break
+    if detail:
+        record_gate_rejection(
+            tick.state,
+            ts_ms=tick.ts_ms,
+            symbol=signal.coin,
+            venue=signal.venue,
+            apr_pct=signal.apr_cand,
+            reason="margin_cap",
+            detail=detail,
+            direction=signal.cand_dir,
+            short_hl=signal.cand_short_hl,
+        )
+    return not detail
 
 
 def allocate_pairs(
@@ -79,7 +117,7 @@ def allocate_pairs(
         if len(book.positions) >= tick.cfg.max_slots and not has_rotatable_slot():
             break
         signal = screen_spread(r=r, tick=tick, market=market, book=book, history=history, budget=budget)
-        if signal is None:
+        if signal is None or not has_margin_room(r=r, tick=tick, market=market, signal=signal):
             continue
         depth = size_from_books(r=r, tick=tick, market=market, book=book, signal=signal)
         if depth is None:

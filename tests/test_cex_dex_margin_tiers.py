@@ -170,3 +170,46 @@ def test_a_lost_source_does_not_close_a_pair_whose_rate_was_known(tmp_path: Path
     assert held["SOL"]["cex_mmr"] == 0.0065
     reasons, _ = _close_reasons(tmp_path / "b", px=68.0, cached_rate=None, cex_mmr=held["SOL"]["cex_mmr"])
     assert reasons == []
+
+
+# --------------------------------------------------------------------------- entries next to the liquidation
+
+
+def _enter(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch, *, max_leverage: int = 10, cached_rate: float | None = 0.0065, leverage: float = 3.0
+) -> tuple[list[str], list[str]]:
+    """One entry tick on Bybit's live quotes whose risk-limit endpoint is down; returns (opened coins, margin rejections)."""
+    if cached_rate is not None:
+        cache = {"bybit": {"retry_ms": 0, "symbols": {"SOLUSDT": {"next_ms": NOW + H, "tiers": [[1e5, cached_rate]]}}}}
+        state_dir.mkdir(parents=True)
+        (state_dir / "margin_tiers.json").write_text(json.dumps(cache), encoding="utf-8")
+    quote = _q("bybit", 0.0, px=100.0, raw="SOLUSDT", funding_interval_h=8.0)
+    monkeypatch.setattr(cdx.cex, "fetch_bybit_live_quotes", lambda _c: {"SOL": quote})
+    client = httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(500)))
+    res = cdx.run_cex_dex_paper_tick(
+        client, state_dir=state_dir, now_ms=NOW, book_fetcher=lambda *_: _book(100.0), usdt_usdc_fx=1.0,
+        cfg=cdx.CexDexPaperConfig(
+            enabled_cex_venues=("bybit",), entry_apr_pct=10.0, min_persistence_ticks=1, use_ewma_entry_gate=False,
+            idle_cash_lending_apr_pct=0.0, per_leg_leverage=leverage,
+        ),
+        hl_quotes={"SOL": _q("hyperliquid", 150.0, px=100.0, raw="SOL", max_leverage=max_leverage)},
+    )  # fmt: skip
+    rejected = [r["detail"] for r in res["state"].get("recent_gate_rejections") or [] if r["reason"] == "margin_cap"]
+    return list(res["state"]["positions"]), rejected
+
+
+@pytest.mark.parametrize(
+    ("kw", "rejection"),
+    [
+        ({"max_leverage": 5}, None),
+        ({"max_leverage": 3}, "mmr:hyperliquid:16.7%>=16.7%"),
+        ({"max_leverage": 3, "leverage": 2.0}, None),
+        ({"cached_rate": 0.2}, "mmr:bybit:20.0%>=16.7%"),
+        ({"cached_rate": None}, "mmr_unknown:bybit"),
+    ],
+)
+def test_no_entry_where_maintenance_takes_half_of_the_initial_margin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kw: dict[str, Any], rejection: str | None
+) -> None:
+    opened, rejected = _enter(tmp_path / "p", monkeypatch, **kw)
+    assert (opened, rejected) == ((["SOL"], []) if rejection is None else ([], [rejection]))
