@@ -28,8 +28,9 @@ def evaluate_exits(tk: Hip3Tick) -> None:
     state = tk.state
     ts_ms = tk.ts_ms
     # 2. Evaluate exits: split-margin leg liquidation, carry decay, oracle divergence spike, or delisted/missing legs
-    hip3_online = bool(by_symbol)
-    tk.hip3_online = hip3_online
+    # DEXs (builders, Lighter, Variational) with at least one market on this tick: "xyz:NVDA" -> "xyz".
+    online_dexes = {sym.split(":", 1)[0] for sym in by_symbol}
+    tk.hip3_online = bool(online_dexes)
     admission = CarryAdmission(state, cfg.to_dict(), ts_ms) if net_entry_guard else None
     tk.admission = admission
     closed_this_tick: set[str] = set()
@@ -57,7 +58,13 @@ def evaluate_exits(tk: Hip3Tick) -> None:
         elif is_legacy_lighter and (not cfg.enable_lighter_rwa) and (s_mkt and l_mkt):
             exit_reason = "venue_disabled_policy"
         elif not (s_mkt and l_mkt):
-            if not hip3_online:
+            missing_dexes = {
+                str(pos[leg]).split(":", 1)[0]
+                for leg, mkt in (("short_symbol", s_mkt), ("long_symbol", l_mkt))
+                if not mkt
+            }
+            if not missing_dexes <= online_dexes:
+                # Venue feed outage: hold position untouched rather than force-closing on synthetic slippage.
                 continue
             # Wall-clock ticks, not invocations (see cross_dex_paper).
             pos["missing_streak"] = pc.advance_streak(

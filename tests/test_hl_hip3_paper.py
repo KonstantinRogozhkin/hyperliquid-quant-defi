@@ -278,6 +278,9 @@ def test_hip3_loss_on_apr_flip_requires_fresh_spaced_reentry(tmp_path: Path, rev
         min_clean_streak=3, min_streak_spacing_hours=1.0, enable_soft_persistence_entry=True,
         entry_apr_pct=20, use_taker_fees=True, use_passive_alo=False,
         block_off_hours_entries=False, max_payback_hours=72,
+        # The reversed direction keeps the negative ticks before the flip in its EWMA and history: those gates
+        # would block it longer than the streak, which is what this test is about.
+        use_ewma_entry_gate=False, min_half_life_to_breakeven_ratio=0.0,
     )
 
     def tick(hour: float, flipped: bool = False, *, exit_only: bool = False):

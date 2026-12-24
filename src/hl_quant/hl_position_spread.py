@@ -56,7 +56,7 @@ DERIBIT_CHART_URL = "https://www.deribit.com/api/v2/public/get_tradingview_chart
 
 STRATEGY_STATE_FILES: dict[str, str] = position_spread_state_files()
 
-_NON_FETCHABLE_DEX_PREFIXES = frozenset({"extended", "paradex"})
+_NON_FETCHABLE_DEX_PREFIXES = frozenset({"extended", "paradex", "variational", "grvt"})
 
 _AUTOPILOT_RESERVE_KEY_ALIASES: dict[str, str] = {
     "tier0_lending_reserve": "tier0_lending_reserve",

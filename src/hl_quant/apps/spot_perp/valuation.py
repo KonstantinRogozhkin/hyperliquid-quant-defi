@@ -6,6 +6,7 @@ from typing import Any
 
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import persistence_clock as pc
+from hl_quant.alpha.carry.lifecycle import held_hours
 from hl_quant.alpha.carry.spot_perp.borrow import _evaluate_spot_perp_live_borrow, verify_live_borrow_availability
 from hl_quant.alpha.carry.spot_perp.models import HOURS_PER_YEAR, NAV_GUARD_CONFIRM_MS
 from hl_quant.alpha.carry.spot_perp.sizing import (
@@ -236,14 +237,12 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
         opp = market.by_base.get(base)
         if opp is None:
             if tick.prev_ms > 0:
-                opened_ms_raw = as_int(pos.get("opened_ms"), 0)
-                if opened_ms_raw > 0:
-                    pos["hours_held"] = round(
-                        max(as_float(pos.get("hours_held"), 0.0), max(0.0, (tick.ts_ms - opened_ms_raw) / 3_600_000.0)),
-                        2,
-                    )
-                else:
-                    pos["hours_held"] = round(as_float(pos.get("hours_held"), 0.0) + book.dt_hours, 2)
+                pos["hours_held"] = held_hours(
+                    stored_hours=as_float(pos.get("hours_held"), 0.0),
+                    opened_ms=as_int(pos.get("opened_ms"), 0),
+                    now_ms=tick.ts_ms,
+                    step_hours=book.dt_hours,
+                )
             continue
         qty = as_float(pos.get("qty"), 0.0)
         prev_spot = as_float(pos.get("last_spot_px"), 0.0)
@@ -311,7 +310,14 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
         elif settled_r is not None:
             fund_pnl = fund_sign * perp_notional * as_float(settled_r, 0.0)
         else:
-            fund_pnl = fund_sign * perp_notional * as_float(opp.funding_rate_h, 0.0) * pos_dt_hours
+            # ``fundingHistory`` failed: live, the coupon of every ``:00`` crossed is due in full, whatever
+            # part of the hour this tick covers. Injected markets keep the pro-rata accrual.
+            due_hours = (
+                pc.settled_hours_between(p_start, tick.ts_ms, cap_hours=book.dt_cap_h)
+                if sources.markets is None and p_start > 0
+                else pos_dt_hours
+            )
+            fund_pnl = fund_sign * perp_notional * as_float(opp.funding_rate_h, 0.0) * due_hours
         if not (math.isfinite(spot_pnl) and math.isfinite(perp_pnl) and math.isfinite(fund_pnl)):
             continue
 
@@ -356,6 +362,12 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
             pos["cum_cost_usd"] = round(as_float(pos.get("cum_cost_usd"), 0.0) + borrow_fee_usd, 4)
             book.tick_costs_usd += borrow_fee_usd
 
+        if not pos_is_boros and pos.get("rate_mode") == "boros_fixed":
+            # The lock matured: its margin is cash again before a new lock is considered.
+            book.free_cash = round(book.free_cash + max(0.0, as_float(pos.get("boros_margin_usd"), 0.0)), 4)
+            pos["rate_mode"] = "floating"
+            pos["boros_margin_usd"] = 0.0
+
         # Evaluate switching floating position to Boros fixed-rate lock (funding collateral from free_cash)
         if tick.cfg.enable_boros_fixed_lock and not is_rev and not pos_is_boros and base.upper() in eff_boros:
             b_info = eff_boros[base.upper()]
@@ -391,18 +403,6 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
                 pos["boros_locked_apr_pct"] = round(net_coupon_apr, 2)
                 pos["boros_maturity_ms"] = b_mat_ms if b_mat_ms > tick.ts_ms else tick.ts_ms + int(b_days * 86_400_000)
                 pos["boros_margin_usd"] = req_boros_margin
-            elif pos.get("rate_mode") == "boros_fixed":
-                released_bm = as_float(pos.get("boros_margin_usd"), 0.0)
-                if released_bm > 0:
-                    book.free_cash = round(book.free_cash + released_bm, 4)
-                pos["rate_mode"] = "floating"
-                pos["boros_margin_usd"] = 0.0
-        elif not pos_is_boros and pos.get("rate_mode") == "boros_fixed":
-            released_bm = as_float(pos.get("boros_margin_usd"), 0.0)
-            if released_bm > 0:
-                book.free_cash = round(book.free_cash + released_bm, 4)
-            pos["rate_mode"] = "floating"
-            pos["boros_margin_usd"] = 0.0
 
         # Update perp margin with unrealized perp PnL + funding accrued on perp account
         cur_perp_margin_val = as_float(pos.get("perp_margin_usd"), 0.0)
@@ -437,7 +437,12 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
             pos["perp_liq_distance_pct"] = round(
                 max(0.0, (perp_margin / max(perp_notional, 1.0) - mmr) / (1.0 + mmr) * 100.0), 2
             )
-        pos["hours_held"] = round(as_float(pos.get("hours_held"), 0.0) + pos_dt_hours, 2)
+        pos["hours_held"] = held_hours(
+            stored_hours=as_float(pos.get("hours_held"), 0.0),
+            opened_ms=as_int(pos.get("opened_ms"), 0),
+            now_ms=tick.ts_ms,
+            step_hours=pos_dt_hours,
+        )
         if "non_finite_funding" not in opp.reject_reason and math.isfinite(opp.funding_apr_pct):
             pos["live_funding_apr_pct"] = opp.funding_apr_pct
         if "non_finite_mark" not in opp.reject_reason and math.isfinite(opp.mark_basis_bps):

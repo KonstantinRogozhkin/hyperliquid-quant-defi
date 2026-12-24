@@ -176,6 +176,21 @@ def resolve_soft_persistence(
     return SoftPersistenceSettings(enabled=enabled, starter_scale=scale, hurdle_mult=hurdle)
 
 
+# --------------------------------------------------------------------------- spread EWMA
+
+# ``ewma_alpha`` was set for the original 4h cadence (0.35 / 0.45 = a 6.4h / 4.6h half-life). The ticks
+# now run every 30 minutes, so its weight follows the elapsed time instead of the number of ticks.
+SPREAD_EWMA_ALPHA_HOURS = 4.0
+
+
+def spread_ewma_weight(alpha: float, *, prev_ms: int, now_ms: int) -> float:
+    """Weight of the live spread in its EWMA after ``now_ms - prev_ms``; ``alpha`` itself without a previous tick."""
+    base = max(0.05, min(1.0, float(alpha)))
+    if prev_ms <= 0 or now_ms <= prev_ms:
+        return base
+    return 1.0 - (1.0 - base) ** ((now_ms - prev_ms) / (SPREAD_EWMA_ALPHA_HOURS * 3_600_000.0))
+
+
 # --------------------------------------------------------------------------- payback
 
 

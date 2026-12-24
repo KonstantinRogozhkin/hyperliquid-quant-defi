@@ -48,9 +48,7 @@
     "cum_idle_yield_usd": 0.0,
     "cum_tier0_lending_yield_usd": 0.0,
     "equity_usd": 99843.653,
-    "ewma_apr_by_key": {
-     "ZETA@binance:long_hl": 40.0
-    },
+    "ewma_apr_by_key": {},
     "free_cash_usd": 9984.3653,
     "fx_peg_deviation_bps": 200.0,
     "gate_rejections": {},
@@ -161,14 +159,7 @@
      }
     },
     "share_price": 0.998437,
-    "spread_history_by_key": {
-     "ZETA@binance:long_hl": [
-      [
-       1700036000000.0,
-       40.0
-      ]
-     ]
-    },
+    "spread_history_by_key": {},
     "spread_streaks": {
      "ZETA@binance:long_hl": {
       "first_ms": 1700036000000,
@@ -246,9 +237,7 @@
    "cum_idle_yield_usd": 0.0,
    "cum_tier0_lending_yield_usd": 0.0,
    "equity_usd": 99843.653,
-   "ewma_apr_by_key": {
-    "ZETA@binance:long_hl": 40.0
-   },
+   "ewma_apr_by_key": {},
    "free_cash_usd": 9984.3653,
    "fx_peg_deviation_bps": 200.0,
    "gate_rejections": {},
@@ -359,14 +348,7 @@
     }
    },
    "share_price": 0.998437,
-   "spread_history_by_key": {
-    "ZETA@binance:long_hl": [
-     [
-      1700036000000.0,
-      40.0
-     ]
-    ]
-   },
+   "spread_history_by_key": {},
    "spread_streaks": {
     "ZETA@binance:long_hl": {
      "first_ms": 1700036000000,
