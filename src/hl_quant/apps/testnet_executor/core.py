@@ -19,6 +19,7 @@ from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.domain.instruments import EligibilityPolicy, InstrumentRegistry
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.storage.ledger_baseline import ledger_is_unused, record_position_baseline
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 
 _logger = logging.getLogger(__name__)
@@ -289,9 +290,10 @@ def ensure_position_baseline(
     drift, which halts entries for good. A ledger that already has history is never touched here: its
     difference with the exchange needs ``scripts/analytics/run_hl_testnet_ack_drift.py``.
     """
-    if not ledger.is_unused(venue=venue):
+    if not ledger_is_unused(ledger, venue=venue):
         return []
-    rows = ledger.record_position_baseline(
+    rows = record_position_baseline(
+        ledger,
         account.positions_sz,
         venue=venue,
         reason="unused_ledger",
@@ -441,7 +443,7 @@ def run_executor_with_v2_core(
             # Strictly fail closed whenever the ledger has any history, or when a fresh ledger boots against a
             # flat exchange. Only a ledger that never tracked this venue (new or quarantined file) takes the
             # pre-existing exchange positions as its opening balance instead of a spurious migration halt.
-            if has_non_foreign_exchange_state and ledger.is_unused(venue=venue_adapter.mode):
+            if has_non_foreign_exchange_state and ledger_is_unused(ledger, venue=venue_adapter.mode):
                 position_baseline = ensure_position_baseline(
                     ledger,
                     account=account,

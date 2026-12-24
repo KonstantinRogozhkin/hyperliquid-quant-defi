@@ -29,7 +29,8 @@ from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant import hl_testnet_risk as risk  # noqa: E402
 from hl_quant.apps.testnet_executor.plan import resolve_foreign_scope  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
-from hl_quant.hl_circuit_breaker import evaluate_before_testnet, evaluate_global_circuit_breaker  # noqa: E402
+from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
+from hl_quant.execution.breaker_freshness import evaluate_before_testnet  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 

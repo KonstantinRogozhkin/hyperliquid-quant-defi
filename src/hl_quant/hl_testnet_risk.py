@@ -24,6 +24,7 @@ import httpx
 
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.common.num import strict_float
+from hl_quant.execution.info_reads import post_info_with_retries
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,25 +91,10 @@ def fetch_testnet_asset_ctxs(client: httpx.Client) -> dict[str, AssetCtx]:
 MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info"
 
 
-def fetch_mainnet_asset_ctxs(
-    client: httpx.Client, *, max_attempts: int = 3, retry_delay_s: float = 0.5
-) -> dict[str, AssetCtx]:
-    """Read Mainnet ``metaAndAssetCtxs``: the real 24h volume / open interest of each perp.
-
-    Transport errors, 429 and 5xx are retried. The per-attempt timeout is short because the Testnet
-    quotes read before this call go stale after ``RiskLimits.max_stale_feed_sec`` (30 s).
-    """
-    for attempt in range(1, max_attempts + 1):
-        try:
-            resp = client.post(MAINNET_INFO_URL, json={"type": "metaAndAssetCtxs"}, timeout=5.0)
-            resp.raise_for_status()
-            return parse_asset_ctxs(resp.json())
-        except httpx.HTTPError as exc:
-            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-            if attempt == max_attempts or (status is not None and status < 500 and status != 429):
-                raise
-            time.sleep(retry_delay_s * attempt)
-    raise RuntimeError("unreachable: max_attempts must be positive")
+def fetch_mainnet_asset_ctxs(client: httpx.Client, *, retry_delay_s: float = 0.5) -> dict[str, AssetCtx]:
+    """Read Mainnet ``metaAndAssetCtxs``: the real 24h volume / open interest of each perp."""
+    resp = post_info_with_retries(client, MAINNET_INFO_URL, {"type": "metaAndAssetCtxs"}, retry_delay_s=retry_delay_s)
+    return parse_asset_ctxs(resp.json())
 
 
 def overlay_mainnet_liquidity(

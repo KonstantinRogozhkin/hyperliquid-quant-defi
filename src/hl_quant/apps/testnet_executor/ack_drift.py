@@ -15,6 +15,7 @@ from typing import Any
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.apps.testnet_executor.core import _build_mark_prices
 from hl_quant.apps.testnet_executor.plan import resolve_foreign_scope
+from hl_quant.storage.ledger_baseline import record_position_baseline
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 
 VENUE = "testnet_live"
@@ -72,7 +73,8 @@ def acknowledge_position_drift(
             mark_prices=marks,
             now_ms=ts_ms,
         )
-        corrected = ledger.record_position_baseline(
+        corrected = record_position_baseline(
+            ledger,
             account.positions_sz,
             venue=VENUE,
             reason=f"operator_ack: {reason.strip()}",
