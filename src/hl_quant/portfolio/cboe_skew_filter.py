@@ -15,6 +15,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.degradation import note_degraded
+
 DEFAULT_CBOE_SKEW_THRESHOLD = 145.0
 DEFAULT_HIGH_SKEW_SCALE = 0.60
 
@@ -78,8 +80,8 @@ def read_latest_cboe_skew(data_root: Path | None) -> float | None:
                     val = float(raw)
                     if math.isfinite(val) and val > 0.0:
                         return val
-        except (OSError, ValueError, TypeError):
-            pass
+        except (OSError, ValueError, TypeError) as exc:
+            note_degraded(__name__, "read_cboe_skew_json", exc)
 
     csv_path = root / "cboe" / "SKEW_History.csv"
     if csv_path.is_file():
@@ -93,12 +95,14 @@ def read_latest_cboe_skew(data_root: Path | None) -> float | None:
                         continue
                     try:
                         cand = float(raw_val)
-                    except ValueError:
+                    except ValueError as exc:
+                        note_degraded(__name__, "parse_cboe_skew_row", exc)
                         continue
                     if math.isfinite(cand) and cand > 0.0:
                         latest = cand
             return latest
-        except OSError:
+        except OSError as exc:
+            note_degraded(__name__, "read_cboe_skew_csv", exc)
             return None
     return None
 

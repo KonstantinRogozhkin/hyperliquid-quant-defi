@@ -129,7 +129,7 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
             for f in dc_fields(PaperRiskPolicy):
                 assert getattr(spec.policy, f.name) == getattr(primary.policy, f.name), f.name
             continue
-        if spec.cohort is not None or spec.is_primary or spec.id in {"astra_v3_tilt", "v4_ortho_2x", "v5_target_30", "lab_v5_dvol_vrp"}:
+        if spec.cohort is not None or spec.is_primary or spec.id in {"astra_v3_tilt", "v4_ortho_2x", "v5_target_30", "lab_v5_dvol_vrp", "lab_v5_cboe_skew"}:
             continue  # forward-trial arms, live V5 primary, and V3/V4/V5 challengers keep their own configured limits
         # Virtual benchmark portfolios of the market-neutral fund keep profile N's limits.
         assert spec.policy is not None
