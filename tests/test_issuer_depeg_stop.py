@@ -285,6 +285,7 @@ def test_no_quote_no_sale_but_the_lower_price_is_booked(
     assert stale["status"] == "WARN" and "min old" in stale["summary"]
     (row,) = [r for r in yield_stack_rows(after, 100_000.0, stack_apr_pct=12, tier0_apr_pct=6, exit_cost_bps=0, blocked=False) if "sUSDx" in r["symbol"]]
     assert row["status_en"] == "Stablecoin at $0.940"
+    assert row["asset_px"] == 0.94
 
     # The price is not booked twice, and a recovery comes back into the NAV.
     source.llama = source.pendle = PAR

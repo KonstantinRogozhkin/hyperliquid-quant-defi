@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import tempfile
 
 import yaml
 
+from hl_quant.common.io import write_json_atomic
 from hl_quant.metrics import render_prometheus_metrics
+from hl_quant.portfolio import issuer_peg
 
 ROOT = Path(__file__).resolve().parents[1]
 DASH_PATH = ROOT / "docs" / "grafana" / "hyperliquid_quant_defi_dashboard.json"
@@ -284,13 +287,17 @@ def _sample_full_metrics_names() -> set[str]:
             "data_completeness": {"has_attribution": True, "comparable_sources": True},
         },
     }
-    text = render_prometheus_metrics(
-        overview,
-        analytics=analytics,
-        diagnostics=diagnostics,
-        v2_architecture={"market_data_bus": {"present": True, "ts_ms": 1_795_806_000_000, "ws_connected": True}},
-        now_utc=datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc),
-    )
+    with tempfile.TemporaryDirectory() as tmp:
+        issuers = {"observed_ms": 1_795_806_000_000, "issuers": {"axis": {"price": 0.998}}}
+        write_json_atomic(Path(tmp) / issuer_peg.ISSUER_PRICE_FILE, issuers)
+        text = render_prometheus_metrics(
+            overview,
+            analytics=analytics,
+            diagnostics=diagnostics,
+            v2_architecture={"market_data_bus": {"present": True, "ts_ms": 1_795_806_000_000, "ws_connected": True}},
+            data_root=tmp,
+            now_utc=datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc),
+        )
     names = set()
     for ln in text.splitlines():
         if ln and not ln.startswith("#"):
@@ -341,8 +348,8 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     assert len(groups) == 2
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
-    assert len(crit_rules) == 15
-    assert len(warn_rules) == 29
+    assert len(crit_rules) == 16
+    assert len(warn_rules) == 31
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -350,8 +357,8 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
                 assert m in emitted, f"Prometheus alert '{rule['alert']}' references unknown metric '{m}'"
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
-    assert len(graf["groups"][0]["rules"]) == 15
-    assert len(graf["groups"][1]["rules"]) == 29
+    assert len(graf["groups"][0]["rules"]) == 16
+    assert len(graf["groups"][1]["rules"]) == 31
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"
@@ -425,6 +432,32 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
         assert "bool(" not in expr, f"Invalid PromQL bool(...) function in '{rule['title']}'; use '< bool' / '> bool'"
         for m in metric_re.findall(expr):
             assert m in emitted, f"Grafana alert '{rule['title']}' references unknown metric '{m}'"
+
+
+def test_issuer_price_alerts_use_the_funds_own_thresholds():
+    prom = yaml.safe_load(PROM_ALERTS_PATH.read_text(encoding="utf-8"))
+    graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
+    alerts = {r["alert"]: (grp["name"], r) for grp in prom["groups"] for r in grp["rules"]}
+    rules = {r["uid"]: (grp["name"], r) for grp in graf["groups"] for r in grp["rules"]}
+    stale_s = issuer_peg.READING_TTL_MS // 1000
+    for alert, uid, severity, op, limit in (
+        ("HLYieldStackIssuerDepegCritical", "hl-crit-issuer-depeg", "critical", "<", issuer_peg.STOP_BELOW),
+        ("HLYieldStackIssuerPegWeak", "hl-warn-issuer-peg-weak", "warning", "<", issuer_peg.NO_BUY_BELOW),
+        ("HLYieldStackIssuerPricesStale", "hl-warn-issuer-prices-stale", "warning", ">", stale_s),
+    ):
+        (prom_group, p), (graf_group, g) = alerts[alert], rules[uid]
+        assert prom_group.endswith(severity) and graf_group.endswith(severity)
+        assert p["labels"]["severity"] == g["labels"]["severity"] == severity
+        assert p["for"] == g["for"]
+        assert f"{op} {limit}" in p["expr"]
+        evaluator = g["data"][1]["model"]["conditions"][0]["evaluator"]
+        assert evaluator == {"type": "lt" if op == "<" else "gt", "params": [limit]}
+    # A paused fund takes no readings, so an old one is not a fault then.
+    for expr in (alerts["HLYieldStackIssuerPricesStale"][1]["expr"], rules["hl-warn-issuer-prices-stale"][1]["data"][0]["model"]["expr"]):
+        assert expr.endswith('and on() hl_artifact_enabled{artifact="autopilot"} == 1')
+        assert "or vector(0)" in expr  # a watch that never wrote a reading has no metric to be old
+    # Grafana expands $NAME in the titles of provisioned rules, so "$0.97" there would lose its zero.
+    assert not [r["title"] for _, r in rules.values() if re.search(r"\$\w", r["title"])]
 
 
 def test_grafana_dashboard_json_is_in_sync_with_builder():

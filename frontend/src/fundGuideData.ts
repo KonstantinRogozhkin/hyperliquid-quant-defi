@@ -3,7 +3,7 @@
  * `tests/invariants/test_fund_wiki_policy_mirror.py` compares with the live config: do not type limits here.
  */
 import policy from "./fundPolicy.json";
-import { fmtInt, fmtPct } from "./helpers";
+import { fmtInt, fmtPct, fmtPriceUsd } from "./helpers";
 import { share, type RiskScenarioId } from "./fundWikiModel";
 import type { WorkspaceId } from "./types";
 
@@ -390,6 +390,16 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
         value: {
           en: `${guards.peg_ttl_minutes} min (rate), ${guards.protocol_ttl_hours} h (protocols)`,
           ru: `${guards.peg_ttl_minutes} мин (курс), ${guards.protocol_ttl_hours} ч (протоколы)`,
+        },
+      },
+      {
+        label: {
+          en: `Stablecoins behind Pendle PT, every ${guards.issuer_reading_minutes} min`,
+          ru: `Стейблкоины под Pendle PT, раз в ${guards.issuer_reading_minutes} мин`,
+        },
+        value: {
+          en: `below ${fmtPriceUsd(guards.issuer_no_buy_below)}: no buying, below ${fmtPriceUsd(guards.issuer_stop_below)} twice in a row: the lot is sold`,
+          ru: `ниже ${fmtPriceUsd(guards.issuer_no_buy_below)} не докупаем, ниже ${fmtPriceUsd(guards.issuer_stop_below)} дважды подряд продаём лот`,
         },
       },
     ],

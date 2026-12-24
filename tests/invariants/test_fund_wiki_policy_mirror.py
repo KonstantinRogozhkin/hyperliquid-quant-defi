@@ -22,6 +22,7 @@ from hl_quant.autopilot.portfolios.excess import MAX_DRAWDOWN_PCT, MIN_DAYS
 from hl_quant.autopilot.portfolios.spec import primary_policy
 from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT, RISK_ON
 from hl_quant.hl_circuit_breaker import CircuitBreakerConfig
+from hl_quant.portfolio import issuer_peg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIRROR = ROOT / "frontend" / "src" / "fundPolicy.json"
@@ -98,6 +99,9 @@ def _live_policy() -> dict[str, Any]:
             "stop_cooldown_minutes": live_stop_watch.TRIGGER_COOLDOWN_MS / 60_000,
             "breaker_cooldown_minutes": breaker.degraded_cooldown_minutes,
             "breaker_oracle_dev_pct": breaker.max_mark_oracle_dev_pct,
+            "issuer_reading_minutes": issuer_peg.SAMPLE_INTERVAL_MS / 60_000,
+            "issuer_no_buy_below": issuer_peg.NO_BUY_BELOW,
+            "issuer_stop_below": issuer_peg.STOP_BELOW,
         },
         "promotion": {"min_days": MIN_DAYS, "max_drawdown_pct": MAX_DRAWDOWN_PCT},
     }

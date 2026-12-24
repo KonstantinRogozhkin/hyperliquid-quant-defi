@@ -77,3 +77,43 @@ it("shows reserve admission separately from the portfolio loss limit", () => {
   } }));
   expect(screen.getByTestId("fund-risk-watch")).toHaveTextContent("USDT0/USDC outside tolerance");
 });
+
+it("names the real cause of every reserve pause, in both languages", () => {
+  const cases: Array<[string, RegExp, RegExp]> = [
+    ["peg_deviation", /USDT0\/USDC outside tolerance/, /Курс USDT0\/USDC вышел за пределы допуска/],
+    ["peg_unavailable", /No fresh USDT0\/USDC rate/, /Нет свежего курса USDT0\/USDC/],
+    ["confirm_recovery", /waiting for a second quote/, /ждём вторую котировку/],
+    ["protocol_data_stale", /scan is out of date/, /Данные скана HyperEVM или Yield Stack устарели/],
+    // The scan's own peg reading: no scan measures a protocol's risk.
+    ["protocol_alert", /HyperEVM scan saw USDT0\/USDC outside tolerance/, /скан HyperEVM показал курс USDT0\/USDC вне допуска/],
+    ["something_new", /Waiting for fresh confirmation/, /Ожидаем подтверждения/],
+  ];
+  for (const [reason, en, ru] of cases) {
+    for (const [lang, text] of [["en", en], ["ru", ru]] as const) {
+      localStorage.setItem("hl_desk_lang", lang);
+      const { unmount } = render(view({ ...mark, reserve_guard: {
+        blocked: true, reason, observed_ms: stamp, usdt0_per_usdc_deviation_bps: 2,
+      } }));
+      expect(screen.getByRole("status")).toHaveTextContent(text);
+      expect(screen.getByRole("status")).not.toHaveTextContent(/protocol risk|риску протокола/i);
+      unmount();
+    }
+  }
+});
+
+it("explains a weak issuer stablecoin even without a fresh risk estimate", () => {
+  const peg = (status: string) => [
+    { check_id: "CARRY_NEGATIVE_EXCESS_ROE", status: "WARN", summary: "other" },
+    { check_id: "YIELD_STACK_ISSUER_PEG", status, summary: "Stablecoin off its peg: axis $0.940" },
+  ];
+  const page = (status: string, watch: PaperRiskWatch | null = mark) => <LangProvider>
+    <FundRiskWatch fund={{ last_tick_ms: tick }} watch={watch} sleeveName={(s) => s} alerts={peg(status)} />
+  </LangProvider>;
+  const { unmount } = render(page("WARN"));
+  expect(screen.getByRole("status")).toHaveTextContent("below $0.99, unconfirmed or out of date");
+  expect(screen.getByRole("status")).toHaveAttribute("title", expect.stringContaining("axis $0.940"));
+  unmount();
+  localStorage.setItem("hl_desk_lang", "ru");
+  render(page("CRIT", null));
+  expect(screen.getByText(/стоит меньше \$0\.97.*продаёт лот/)).toBeInTheDocument();
+});

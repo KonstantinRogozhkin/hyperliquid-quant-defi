@@ -13,179 +13,21 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 from typing import Any
 
-DS = {"type": "prometheus", "uid": "${datasource}"}
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
 
-
-def _target(
-    ref_id: str,
-    expr: str,
-    *,
-    legend: str = "",
-    instant: bool = False,
-    table: bool = False,
-) -> dict[str, Any]:
-    t: dict[str, Any] = {
-        "refId": ref_id,
-        "expr": expr,
-        "datasource": DS,
-    }
-    if legend:
-        t["legendFormat"] = legend
-    if instant:
-        t["instant"] = True
-        t["range"] = False
-    if table:
-        t["format"] = "table"
-    return t
-
-
-def _stat(
-    pid: int,
-    title: str,
-    expr: str,
-    x: int,
-    y: int,
-    w: int,
-    h: int = 4,
-    *,
-    description: str | None = None,
-    unit: str | None = None,
-    decimals: int | None = None,
-    mappings: list[dict[str, Any]] | None = None,
-    thresholds: list[dict[str, Any]] | None = None,
-    color_mode: str = "value",
-) -> dict[str, Any]:
-    defaults: dict[str, Any] = {}
-    if unit:
-        defaults["unit"] = unit
-    if decimals is not None:
-        defaults["decimals"] = decimals
-    if mappings:
-        defaults["mappings"] = mappings
-    if thresholds:
-        defaults["thresholds"] = {"mode": "absolute", "steps": thresholds}
-    panel: dict[str, Any] = {
-        "id": pid,
-        "type": "stat",
-        "title": title,
-        "datasource": DS,
-        "gridPos": {"h": h, "w": w, "x": x, "y": y},
-        "targets": [_target("A", expr, instant=True)],
-        "options": {
-            "reduceOptions": {"values": False, "calcs": ["lastNotNull"], "fields": ""},
-            "orientation": "auto",
-            "textMode": "auto",
-            "colorMode": color_mode,
-            "graphMode": "none",
-            "justifyMode": "auto",
-        },
-        "fieldConfig": {"defaults": defaults, "overrides": []},
-    }
-    if description:
-        panel["description"] = description
-    return panel
-
-
-def _row(pid: int, title: str, y: int) -> dict[str, Any]:
-    return {
-        "id": pid,
-        "type": "row",
-        "title": title,
-        "collapsed": False,
-        "gridPos": {"h": 1, "w": 24, "x": 0, "y": y},
-    }
-
-
-def _timeseries(
-    pid: int,
-    title: str,
-    targets: list[dict[str, Any]],
-    x: int,
-    y: int,
-    w: int,
-    h: int = 7,
-    *,
-    description: str | None = None,
-    unit: str | None = None,
-    decimals: int | None = None,
-    thresholds: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    defaults: dict[str, Any] = {
-        "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "auto",
-            "spanNulls": True,
-        }
-    }
-    if unit:
-        defaults["unit"] = unit
-    if decimals is not None:
-        defaults["decimals"] = decimals
-    if thresholds:
-        defaults["thresholds"] = {"mode": "absolute", "steps": thresholds}
-    panel: dict[str, Any] = {
-        "id": pid,
-        "type": "timeseries",
-        "title": title,
-        "datasource": DS,
-        "gridPos": {"h": h, "w": w, "x": x, "y": y},
-        "targets": targets,
-        "options": {
-            "legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "min", "max"]},
-            "tooltip": {"mode": "multi", "sort": "desc"},
-        },
-        "fieldConfig": {"defaults": defaults, "overrides": []},
-    }
-    if description:
-        panel["description"] = description
-    return panel
-
-
-def _bargauge(
-    pid: int,
-    title: str,
-    targets: list[dict[str, Any]],
-    x: int,
-    y: int,
-    w: int,
-    h: int = 7,
-    *,
-    description: str | None = None,
-    unit: str | None = None,
-    thresholds: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    defaults: dict[str, Any] = {}
-    if unit:
-        defaults["unit"] = unit
-    if thresholds:
-        defaults["thresholds"] = {"mode": "absolute", "steps": thresholds}
-    panel: dict[str, Any] = {
-        "id": pid,
-        "type": "bargauge",
-        "title": title,
-        "datasource": DS,
-        "gridPos": {"h": h, "w": w, "x": x, "y": y},
-        "targets": targets,
-        "options": {
-            "reduceOptions": {"values": False, "calcs": ["lastNotNull"], "fields": ""},
-            "orientation": "horizontal",
-            "displayMode": "gradient",
-            "showUnfilled": True,
-        },
-        "fieldConfig": {"defaults": defaults, "overrides": []},
-    }
-    if description:
-        panel["description"] = description
-    return panel
-
-
-def _override(field_name: str, props: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"matcher": {"id": "byName", "options": field_name}, "properties": props}
+from hl_quant.telemetry.grafana_panels import (  # noqa: E402
+    DS,
+    bargauge as _bargauge,
+    override as _override,
+    row as _row,
+    stat as _stat,
+    target as _target,
+    timeseries as _timeseries,
+)
 
 
 def _strategy_leaderboard_table(
@@ -2077,6 +1919,38 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
 
+    peg_y = max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in panels)
+    panels.append(_row(next_id(), "13. Yield Stack — стейблкоины эмитентов", peg_y))
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Цена стейблкоина по эмитентам ($)",
+            [_target("A", "min by (issuer) (hl_yield_stack_issuer_price_usd)", legend="{{issuer}}")],
+            0,
+            peg_y + 1,
+            18,
+            8,
+            decimals=3,
+            description="Цена, подтверждённая двумя источниками. Ниже $0.99 фонд не докупает эмитента, ниже $0.97 на двух замерах подряд продаёт лот. Пока источники расходятся, подтверждённой цены нет и новых точек тоже.",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 0.97}, {"color": "green", "value": 0.99}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Возраст замеров стейблкоинов",
+            "time() - max(hl_yield_stack_issuer_prices_observed_ms) / 1000",
+            18,
+            peg_y + 1,
+            6,
+            8,
+            unit="s",
+            decimals=0,
+            description="Воркер замеряет цены раз в 10 минут. Через час без замеров фонд не докупает PT, а стоп при обесценивании не работает.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1500}, {"color": "red", "value": 3600}],
+        )
+    )
+
     for _p in panels:
         if _p.get("type") != "row":
             _ru = PANEL_RU_DESCRIPTIONS.get(str(_p.get("title") or ""))
@@ -2113,8 +1987,7 @@ def build_dashboard() -> dict[str, Any]:
 
 
 def main() -> None:
-    root = Path(__file__).resolve().parents[2]
-    out = root / "docs" / "grafana" / "hyperliquid_quant_defi_dashboard.json"
+    out = ROOT / "docs" / "grafana" / "hyperliquid_quant_defi_dashboard.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     dash = build_dashboard()
     tmp = out.with_suffix(".json.tmp")

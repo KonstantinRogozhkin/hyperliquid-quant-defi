@@ -366,15 +366,29 @@ def nyse_early_closes(year: int) -> frozenset[date]:
     return frozenset(days)
 
 
-# Weekday closures of the Korea Exchange. Seollal, Chuseok and substitute holidays follow the lunar calendar and
-# yearly KRX notices, so they are listed, not computed: add each year's dates when KRX publishes them.
+# Weekday closures of the Korea Exchange: public holidays with their substitute days and the last weekday of the year.
+# The lunar ones cannot be computed, so each year is copied from the exchange's own list once it is out
+# (global.krx.co.kr, Market Closing(Holiday), read 2026-12-24). An election or a temporary public holiday is
+# announced only weeks ahead: add it here when it is.
 KRX_HOLIDAYS: frozenset[date] = frozenset(
     {
         date(2026, 12, 25),
         date(2026, 12, 31),  # year-end closing
         date(2027, 1, 1),
+        date(2027, 2, 8),  # Seollal is Sunday, Feb 7
+        date(2027, 2, 9),  # substitute for Seollal
         date(2027, 3, 1),
+        date(2027, 5, 3),  # substitute for Labour Day
         date(2027, 5, 5),
+        date(2027, 5, 13),  # Buddha's Birthday
+        date(2027, 7, 19),  # substitute for Constitution Day
+        date(2027, 8, 16),  # substitute for Liberation Day
+        date(2027, 9, 14),  # Chuseok, three days
+        date(2027, 9, 15),
+        date(2027, 9, 16),
+        date(2027, 10, 4),  # substitute for National Foundation Day
+        date(2027, 10, 11),  # substitute for Hangul Day
+        date(2027, 12, 27),  # substitute for Christmas
         date(2027, 12, 31),  # year-end closing
     }
 )

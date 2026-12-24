@@ -70,7 +70,7 @@
 
 **Файлы:** `src/hl_quant/hl_cross_dex_paper.py`, `scripts/analytics/run_hl_cross_dex_paper_tick.py`, `scripts/ops/run_hl_cross_dex_paper_tick.sh`, артефакты `data/paper/hl_cross_dex_paper/`, тесты `tests/test_hl_cross_dex_paper.py`.
 
-Проверяет на реальных 4-часовых тиках, держатся ли кросс-DEX спреды на **Hyperliquid × Lighter × Extended** дольше их времени окупаемости по L2-стакану:
+Проверяет на реальных тиках (в воркере раз в 30 минут), держатся ли кросс-DEX спреды на **Hyperliquid × Lighter × Extended** дольше их времени окупаемости по L2-стакану:
 - **Persistence Gate (`>= 2` разнесённых тика, включая H1 Basis+Carry combo):** отсекает минутные спайки фандинга до открытия бумажной пары.
 - **Жёсткий лимит L2-проскальзывания (`<= 5.0 б.п.` на клипе `5k USD/ногу`):** защищает от входа в тонкие стаканы, кредит за выгодный базис ограничен марк-спредом (`mark-capped basis credit`), а оценка NAV учитывает полные издержки выхода (`exit-cost liquidation NAV`) и защиту от недоступности одной из площадок (`venue-outage guard`).
 - **Вход и H1 Combo:** классический фандинг-спред `>= 15% APR` (окупаемость `<= 96 ч`) либо комбинированный вход **H1 Basis+Carry** (`NEAR +18.8% APR` на Extended с `+13.6 б.п.` исполнимым базисом и окупаемостью **2 ч**), до `5` дельта-нейтральных пар (`1.0x` gross).

@@ -965,6 +965,8 @@ export interface FundPositionRow {
   sleeve_allocation_usd: number;
   fund_scale: number;
   maturity_ms?: number | null;
+  /** Dollar price of the issuer's stablecoin, only on a Yield Stack lot marked down with it. */
+  asset_px?: number | null;
 }
 
 export interface PaybackChurnRow {
