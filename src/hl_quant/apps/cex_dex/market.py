@@ -84,6 +84,7 @@ def load_hyperliquid_quotes_from_bus(
             oracle_px=oracle_px if oracle_px > 0 else None,
             funding_interval_h=1.0,
             next_funding_ms=next_funding_ms,
+            max_leverage=int(as_float(ctx.get("max_leverage"))) or None,
         )
     return out or None
 

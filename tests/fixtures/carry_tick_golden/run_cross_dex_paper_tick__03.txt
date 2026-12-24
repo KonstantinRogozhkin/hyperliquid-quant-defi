@@ -15,9 +15,7 @@
     "cum_tier0_lending_yield_usd": 0.4936,
     "equity_usd": 50000.4061,
     "est_exit_costs_usd": 0,
-    "ewma_apr_by_key": {
-     "LIT@aster:Short HL / Long aster": 78.84
-    },
+    "ewma_apr_by_key": {},
     "free_cash_usd": 0.0,
     "gate_rejections": {},
     "gross_leverage": 0.0,
@@ -43,14 +41,7 @@
     "recent_gate_rejections": [],
     "reserve_apr_pct": 10.42,
     "reserve_yield_usd": 0.4936,
-    "spread_history_by_key": {
-     "LIT@aster:Short HL / Long aster": [
-      [
-       1796680000000.0,
-       78.84
-      ]
-     ]
-    },
+    "spread_history_by_key": {},
     "spread_streaks": {},
     "starting_capital_usd": 50000.0,
     "swept_to_treasury_usd": 50000.4061,
@@ -190,7 +181,7 @@
      2.0,
      0.2625,
      1.7625,
-     1.0,
+     2.0,
      0.4125,
      2.175,
      0.0,
@@ -242,9 +233,7 @@
    "cum_tier0_lending_yield_usd": 0.4936,
    "equity_usd": 50000.4061,
    "est_exit_costs_usd": 0,
-   "ewma_apr_by_key": {
-    "LIT@aster:Short HL / Long aster": 78.84
-   },
+   "ewma_apr_by_key": {},
    "free_cash_usd": 0.0,
    "gate_rejections": {},
    "gross_leverage": 0.0,
@@ -270,14 +259,7 @@
    "recent_gate_rejections": [],
    "reserve_apr_pct": 10.42,
    "reserve_yield_usd": 0.4936,
-   "spread_history_by_key": {
-    "LIT@aster:Short HL / Long aster": [
-     [
-      1796680000000.0,
-      78.84
-     ]
-    ]
-   },
+   "spread_history_by_key": {},
    "spread_streaks": {},
    "starting_capital_usd": 50000.0,
    "swept_to_treasury_usd": 50000.4061,
@@ -326,7 +308,7 @@
     "exit_reason": "blacklisted_pair",
     "final_net_pnl_usd": 0.4125,
     "funding_pnl_usd": 2.175,
-    "hours_held": 1.0,
+    "hours_held": 2.0,
     "l2_slip_bps": 2.0,
     "leg_notional_usd": 1750.0,
     "limit_px": 0.9998003492023507,

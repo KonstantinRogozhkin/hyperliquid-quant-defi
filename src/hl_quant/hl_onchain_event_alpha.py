@@ -30,6 +30,7 @@ from typing import Any
 
 import httpx
 from hl_quant.common.http import make_client
+from hl_quant.common.io import read_json_safe, write_json_atomic
 import numpy as np
 import pandas as pd
 
@@ -431,6 +432,11 @@ def evaluate_alert_cooldown(
     return new_keys, suppressed, updated
 
 
+def mark_alerts_sent(state_dir: Path, res: dict[str, Any]) -> None:
+    """Start the cooldown of the new alerts of a ``defer_alert_state=True`` tick once they were delivered."""
+    write_json_atomic(state_dir / "alert_state.json", res["alert_state"])
+
+
 def grade_forward_outcomes(
     parquet_path: Path,
     mark_prices: dict[str, float],
@@ -645,8 +651,12 @@ def run_onchain_event_tick(
     perps_raw: dict[str, dict[str, Any]] | None = None,
     force_live_evm: bool = False,
     evm_snapshot_max_age_sec: float = 300.0,
+    defer_alert_state: bool = False,
 ) -> dict[str, Any]:
-    """Run one read-only H2 + H4 + H5 + H6 + MM PnL Inversion scan, grade outcomes, and persist ledgers."""
+    """Run one read-only H2 + H4 + H5 + H6 + MM PnL Inversion scan, grade outcomes, and persist ledgers.
+
+    ``defer_alert_state=True``: an undelivered alert repeats until the caller calls :func:`mark_alerts_sent`.
+    """
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
 
@@ -807,15 +817,7 @@ def run_onchain_event_tick(
         active_alert_map[f"MM_PNL:{hlp_mm_pnl['mm_pnl_regime']}"] = abs(float(hlp_mm_pnl.get("hlp_pnl_delta_usd") or 0.0))
 
     alert_state_path = state_dir / "alert_state.json"
-    prev_alert_state: dict[str, dict[str, float]] = {}
-    if alert_state_path.is_file():
-        try:
-            loaded = json.loads(alert_state_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                prev_alert_state = loaded
-        except Exception:
-            prev_alert_state = {}
-
+    prev_alert_state: dict[str, dict[str, float]] = read_json_safe(alert_state_path) or {}
     new_alert_keys, suppressed_alert_keys, updated_alert_state = evaluate_alert_cooldown(
         active_alert_map,
         prev_alert_state,
@@ -823,9 +825,8 @@ def run_onchain_event_tick(
         cooldown_sec=cfg.alert_cooldown_sec,
         escalation_mult=cfg.alert_escalation_mult,
     )
-    tmp_as = alert_state_path.with_suffix(".tmp.json")
-    tmp_as.write_text(json.dumps(updated_alert_state, indent=2), encoding="utf-8")
-    tmp_as.replace(alert_state_path)
+    if not (defer_alert_state and new_alert_keys):
+        write_json_atomic(alert_state_path, updated_alert_state)
 
     summary = {
         "ts_ms": ts_ms,
@@ -845,9 +846,8 @@ def run_onchain_event_tick(
         "h5_events": h5_rows,
         "h6_events": h6_rows,
     }
-    tmp_js = latest_path.with_suffix(".tmp.json")
-    tmp_js.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
-    tmp_js.replace(latest_path)
+    write_json_atomic(latest_path, summary)
+    summary["alert_state"] = updated_alert_state
     return summary
 
 

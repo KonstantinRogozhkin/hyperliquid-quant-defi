@@ -410,6 +410,7 @@
         "dependencies": 0,
         "endpoint": "position_spread_history",
         "endpoint_params": [
+          "request",
           "response",
           "strategy_id",
           "symbol"
@@ -430,6 +431,7 @@
         "dependencies": 0,
         "endpoint": "scanner_pair_history",
         "endpoint_params": [
+          "request",
           "response",
           "kind",
           "base",
@@ -1371,6 +1373,7 @@
         "dependencies": 0,
         "endpoint": "position_spread_history",
         "endpoint_params": [
+          "request",
           "response",
           "strategy_id",
           "symbol"
@@ -1391,6 +1394,7 @@
         "dependencies": 0,
         "endpoint": "scanner_pair_history",
         "endpoint_params": [
+          "request",
           "response",
           "kind",
           "base",

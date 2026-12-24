@@ -574,7 +574,7 @@ export function LivePnlBoard({
   const paMarginPct = num(paObj?.zero_netting_margin_util_pct);
   const paMmrX = num(paObj?.zero_netting_stressed_mmr_x);
 
-  const rebalCount = (attribution?.rebalances ?? []).length;
+  const rebalCount = Math.max(attribution?.rebalances?.length ?? 0, Object.values(attribution?.rebalance_reasons ?? {}).reduce((a, b) => a + b, 0)); // `rebalances` holds the latest 100 only
   const rebalTurnUsd = num(attribution?.window_turnover_usd);
   const rebalCostUsd = num(attribution?.window_rebalance_cost_usd);
 
@@ -1024,8 +1024,8 @@ export function LivePnlBoard({
           <>
             {" "}
             {t(
-              `Showing latest ${closedTrades.trades.length} of ${closedTrades.total_available} closed trades for winrate/funding/fees.`,
-              `Показаны последние ${closedTrades.trades.length} из ${closedTrades.total_available} закрытых сделок для winrate/фандинга/комиссий.`,
+              `Win rate, funding, fees, top trades and exit reasons cover the latest ${closedTrades.trades.length} of ${closedTrades.total_available} closed trades.`,
+              `Winrate, фандинг, комиссии, топ сделок и причины закрытий — по последним ${closedTrades.trades.length} из ${closedTrades.total_available} закрытых сделок.`,
             )}
           </>
         )}

@@ -455,19 +455,12 @@ def _compute_lookthrough_metrics(
     sleeves = [s for s in (ap.get("sleeves") or []) if isinstance(s, dict)]
     alloc_map = dict_or_empty(ap.get("sleeve_allocations_usd"))
 
-    sp_st = ov["spot_perp_paper"] if isinstance(ov.get("spot_perp_paper"), dict) else _read_json(data_root / "hl_spot_perp_paper" / "state.json")
-    cd_st = ov["cross_dex_paper"] if isinstance(ov.get("cross_dex_paper"), dict) else _read_json(data_root / "hl_cross_dex_paper" / "state.json")
-    cx_st = ov["cex_dex_paper"] if isinstance(ov.get("cex_dex_paper"), dict) else _read_json(data_root / "hl_cex_dex_paper" / "state.json")
-    hp_st = ov["hip3_paper"] if isinstance(ov.get("hip3_paper"), dict) else _read_json(data_root / "hl_hip3_paper" / "state.json")
-    sa_st = ov["stat_arb_paper"] if isinstance(ov.get("stat_arb_paper"), dict) else _read_json(data_root / "hl_stat_arb_paper" / "state.json")
-    bo_st = ov["boros_paper"] if isinstance(ov.get("boros_paper"), dict) else _read_json(data_root / "hl_boros_paper" / "state.json")
-    ma_st = ov["micro_alpha_paper"] if isinstance(ov.get("micro_alpha_paper"), dict) else _read_json(data_root / "hl_micro_alpha_paper" / "state.json")
-    xs_st = ov["xsec_alpha_paper"] if isinstance(ov.get("xsec_alpha_paper"), dict) else _read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
-    xsfs_st = ov["xs_funding_shock_paper"] if isinstance(ov.get("xs_funding_shock_paper"), dict) else _read_json(data_root / "hl_xs_funding_shock_paper" / "state.json")
-    xssv_st = ov["xs_session_vol_paper"] if isinstance(ov.get("xs_session_vol_paper"), dict) else _read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
-    xsclv_st = ov["xs_clv_pressure_paper"] if isinstance(ov.get("xs_clv_pressure_paper"), dict) else _read_json(data_root / "hl_xs_clv_pressure_paper" / "state.json")
-    xsfvr_st = ov["xs_funding_vr_paper"] if isinstance(ov.get("xs_funding_vr_paper"), dict) else _read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
-    ls_st = ov["listing_short_paper"] if isinstance(ov.get("listing_short_paper"), dict) else _read_json(data_root / "hl_listing_short_paper" / "state.json")
+    # Every registered paper sleeve, so a sleeve that gets its first weight is not looked through as empty.
+    sleeve_docs: dict[str, dict[str, Any] | None] = {
+        sid: ov[sid] if isinstance(ov.get(sid), dict) else _read_json(data_root / folder / "state.json")
+        for sid, folder in _STRATEGY_FOLDERS.items()
+    }
+    sp_st = sleeve_docs.get("spot_perp_paper")
     ys_snap = ov["yield_stack"] if isinstance(ov.get("yield_stack"), dict) else _read_json(data_root / "hl_hyperevm_yield_stack" / "snapshot.json")
     hlp_apr = _f((ov.get("hlp_metrics") or {}).get("apr_pct"), _f((sp_st or {}).get("hlp_apr_pct"), 0.0))
     ap_rt_lt = dict_or_empty(ap.get("risk_telemetry"))
@@ -488,22 +481,6 @@ def _compute_lookthrough_metrics(
         strats = [r for r in (ys_snap.get("strategies") or []) if isinstance(r, dict) and is_allocatable_yield_stack_strategy(r)]
         if strats:
             ys_best_apr = max(_f(r.get("net_deposit_apr_pct")) for r in strats)
-
-    sleeve_docs: dict[str, dict[str, Any] | None] = {
-        "spot_perp_paper": sp_st,
-        "cross_dex_paper": cd_st,
-        "cex_dex_paper": cx_st,
-        "hip3_paper": hp_st,
-        "stat_arb_paper": sa_st,
-        "boros_paper": bo_st,
-        "micro_alpha_paper": ma_st,
-        "xsec_alpha_paper": xs_st,
-        "xs_funding_shock_paper": xsfs_st,
-        "xs_session_vol_paper": xssv_st,
-        "xs_clv_pressure_paper": xsclv_st,
-        "xs_funding_vr_paper": xsfvr_st,
-        "listing_short_paper": ls_st,
-    }
 
     idle_cash_usd = 0.0
     hlp_usd = 0.0
@@ -543,6 +520,7 @@ def _compute_lookthrough_metrics(
         "xs_clv_pressure_paper": lb_beta.get("xs_clv_pressure_paper"),
         "xs_funding_vr_paper": lb_beta.get("xs_funding_vr_paper"),
         "listing_short_paper": lb_beta.get("listing_short_paper") if "listing_short_paper" in lb_beta else lb_beta.get("listing_short"),
+        "promoted_alpha_pool_paper": lb_beta.get("promoted_alpha_pool_paper"),
     }
 
     def _estimate_lookthrough_sleeve_apr_pct(
@@ -714,6 +692,9 @@ def _compute_lookthrough_metrics(
             sleeve_est_apr_map[sname] = s_apr
             sleeve_swept_frac_map[sname] = min(1.0, max(0.0, s_swept_t0 / s_eq))
             weighted_apr_sum += wt * s_apr
+        elif ap_apr is not None:
+            # No child state to look through: the allocator still sized the weight on this expectation.
+            weighted_apr_sum += wt * ap_apr
         s_ols_beta = lb_beta_aliases.get(sname)
         if s_ols_beta is not None:
             s_eff_beta = s_ols_beta

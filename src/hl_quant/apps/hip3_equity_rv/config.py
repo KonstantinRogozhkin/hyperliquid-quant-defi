@@ -58,6 +58,7 @@ class Hip3EquityRvConfig:
     min_cluster_active_symbols: int = 3
     rebalance_interval_hours: float = 6.0
     rebalance_deadband_weight: float = 0.04
+    max_book_net_weight: float = 0.01  # net the deadband may leave in the dollar-neutral book
     maker_fee_bps: float = 0.30
     slippage_bps: float = 2.5
     max_dd_stop_pct: float = 6.0

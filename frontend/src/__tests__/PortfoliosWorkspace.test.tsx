@@ -134,6 +134,19 @@ describe("PortfoliosWorkspace", () => {
     expect(onOpen).toHaveBeenCalledWith("xs_funding_vr_paper");
   });
 
+  it("counts open positions of the books, not the fund's shares in them, and opens a book from the keyboard", async () => {
+    const withSleeves = PAYLOAD.portfolios.map((r) => (r.id === "autopilot" ? { ...r, positions_count: 8 } : r));
+    mockPortfolios({ ...PAYLOAD, portfolios: withSleeves, summary: { ...PAYLOAD.summary, open_positions: 10 } });
+    renderWs();
+    const books = await screen.findByTestId("portfolios-books-table");
+    expect(screen.getByText("Open positions").nextElementSibling).toHaveTextContent(/^2$/);
+    const name = within(within(books).getByTestId("portfolio-row-xs_funding_vr_paper")).getByRole("button");
+    name.focus();
+    await userEvent.setup().keyboard("{Enter}");
+    expect(screen.getByTestId("portfolio-detail")).toBeTruthy();
+    expect(name).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("filters to running books only", async () => {
     mockPortfolios(PAYLOAD);
     renderWs();

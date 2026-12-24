@@ -525,6 +525,12 @@ def compute_capital_efficiency(
     }
 
 
+def open_trade_id_pair(pos: dict[str, Any], pair: str) -> str:
+    """The pair a CEX x DEX or cross-DEX trade carries in its closed ID (``ENA@bitget``), so the ID survives the close."""
+    venue = str(pos.get("cex_venue") or pos.get("other_dex") or "").strip()
+    return f"{pair}@{venue}" if venue and "@" not in pair else pair
+
+
 def _make_check(
     check_id: str,
     *,
@@ -551,6 +557,7 @@ def _make_check(
 
 
 __all__ = [
+    "open_trade_id_pair",
     "CANONICAL_STRATEGY_MAP",
     "STRATEGY_MODE_MAP",
     "canonical_strategy_id",

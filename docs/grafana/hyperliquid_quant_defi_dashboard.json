@@ -571,7 +571,7 @@
       "id": 11,
       "type": "table",
       "title": "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
-      "description": "Сводная таблица всех основных стратегий: капитал, доходность, чистый PnL, текущая годовая ставка (Live APR), число позиций, плечо и просадка.",
+      "description": "Сводная таблица всех основных стратегий: капитал, доходность, чистый PnL, текущая годовая ставка (Live APR), число позиций, плечо и просадка. Live APR фонда складывается из рукавов с наблюдаемой ставкой; вес остальных (XS, Micro-Alpha и др.) показывает hl_autopilot_live_apr_uncovered_weight_pct.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -585,7 +585,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (strategy, category, mode) (hl_strategy_status_ok{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_status_ok{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -596,7 +596,7 @@
         },
         {
           "refId": "B",
-          "expr": "max by (strategy, category, mode) (hl_strategy_equity_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_equity_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -607,7 +607,7 @@
         },
         {
           "refId": "C",
-          "expr": "max by (strategy, category, mode) (hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -618,7 +618,7 @@
         },
         {
           "refId": "D",
-          "expr": "max by (strategy, category, mode) (hl_strategy_net_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -629,7 +629,7 @@
         },
         {
           "refId": "E",
-          "expr": "max by (strategy, category, mode) (hl_strategy_net_pnl_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_net_pnl_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -640,7 +640,7 @@
         },
         {
           "refId": "F",
-          "expr": "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_funding_pnl_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -651,7 +651,7 @@
         },
         {
           "refId": "G",
-          "expr": "max by (strategy, category, mode) (hl_strategy_costs_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_costs_usd{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -662,7 +662,7 @@
         },
         {
           "refId": "H",
-          "expr": "max by (strategy, category, mode) (hl_strategy_live_apr_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_live_apr_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -673,7 +673,7 @@
         },
         {
           "refId": "I",
-          "expr": "max by (strategy, category, mode) (hl_strategy_open_positions{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_open_positions{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -684,7 +684,7 @@
         },
         {
           "refId": "J",
-          "expr": "max by (strategy, category, mode) (hl_strategy_leverage{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_leverage{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -695,7 +695,7 @@
         },
         {
           "refId": "K",
-          "expr": "max by (strategy, category, mode) (hl_strategy_max_dd_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_max_dd_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -706,7 +706,7 @@
         },
         {
           "refId": "L",
-          "expr": "max by (strategy, category, mode) (hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark\"})",
+          "expr": "max by (strategy, category, mode) (hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1146,7 +1146,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA\"}",
+          "expr": "hl_strategy_share_price{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1203,7 +1203,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA\"}",
+          "expr": "hl_strategy_return_pct{category=~\"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -6675,7 +6675,7 @@
         "defaults": {},
         "overrides": []
       },
-      "description": "Путь каждого ордера на бирже: отправлено, отклонено ALO (пересечение), отменено по таймауту, исполнено полностью."
+      "description": "Путь ордеров на бирже за последние 7 дней: отправлено, отклонено ALO (пересечение), отменено по таймауту, исполнено полностью."
     },
     {
       "id": 96,
@@ -6950,7 +6950,7 @@
         },
         "overrides": []
       },
-      "description": "Потери живого исполнения на Testnet относительно бумажной модели из-за пропущенных заливок (missed fills) в bps."
+      "description": "Потери живого исполнения на Testnet относительно бумажной модели из-за пропущенных заливок (missed fills) в bps. Нет данных, пока отчёт Testnet не содержит tracking_error_components_bps."
     },
     {
       "id": 101,
@@ -7786,7 +7786,7 @@
         },
         "overrides": []
       },
-      "description": "Отставание живого исполнения от бумажной модели (Implementation Shortfall, bps). Алерт при |shortfall| > 15 bps."
+      "description": "Отставание живого исполнения от бумажной модели (Implementation Shortfall, bps) за 7 дней. Нет данных, если Testnet и бумажная книга торгуют разные сигналы. Алерт при |shortfall| > 15 bps."
     },
     {
       "id": 116,

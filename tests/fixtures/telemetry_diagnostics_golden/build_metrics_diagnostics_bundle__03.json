@@ -256,6 +256,22 @@
  "autopilot_target_jump_turnover_24h_pct": null,
  "autopilot_unattributed_pnl_abs_usd": 0.0,
  "live_unhedged_residual_delta_pct": {},
+ "reconciliation_bridge": {
+  "window": "itd",
+  "window_applied": false,
+  "total_tracking_diff_bps": 0.0,
+  "data_completeness": {
+   "has_attribution": false,
+   "has_paper_comparison": false,
+   "comparable_sources": false,
+   "has_window_fills": false,
+   "has_testnet_risk": false,
+   "windowed_paper_components_available": false,
+   "adverse_markout_measured": false,
+   "fees_and_funding_measured": false,
+   "partial_alo_measured": false
+  }
+ },
  "gate_pass_rate_24h_pct": {},
  "exec_orders_total": {},
  "fill_latencies_ms": {},

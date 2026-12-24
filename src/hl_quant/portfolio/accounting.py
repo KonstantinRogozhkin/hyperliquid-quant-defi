@@ -7,6 +7,7 @@ interest and fill assumptions belong to the strategy, never to the ledger.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 
 def cost_from_bps(notional_usd: float, rate_bps: float) -> float:
@@ -81,3 +82,12 @@ class FillCosts:
         fraction = min(1.0, max(0.0, close_fraction))
         closed = FillCosts(self.fee * fraction, self.slippage * fraction)
         return closed, FillCosts(self.fee - closed.fee, self.slippage - closed.slippage)
+
+
+def max_drawdown_pct(series: list[float]) -> float:
+    peak, worst = -math.inf, 0.0
+    for v in series:
+        peak = max(peak, v)
+        if peak > 0:
+            worst = max(worst, (peak - v) / peak * 100.0)
+    return worst

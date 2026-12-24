@@ -126,9 +126,9 @@ export const GLOSSARY_TIPS_EN = {
   kpiAutopilot:
     "The master portfolio that spreads capital across several market-neutral strategies (sleeves). Gross = return before fees; Net HWM = after management and performance fees (performance fee is only charged above the previous peak).",
   kpiAutopilotLev:
-    "Leverage = total position size divided by capital. CTA = share of the trend-following (directional) sleeve, capped at 5%. Drift = how far any sleeve has wandered from its target weight.",
+    "Leverage = total position size divided by capital. CTA = share of the trend-following (directional) sleeve: the cap is 2% and the fund does not use it now. Drift = how far any sleeve has wandered from its target weight.",
   kpiSpotPerp:
-    "Classic cash-and-carry: buy the coin on spot, short the same amount on perps, and collect funding. 10% of capital sits in HLP as a reserve. Blended APR = expected yearly yield of the whole mix.",
+    "Classic cash-and-carry: buy the coin on spot, short the same amount on perps, and collect funding. Free capital waits for deals in Tier-0 lending. Blended APR = expected yearly yield of the whole mix.",
   kpiSpotPerpLev:
     "Current leverage, its 30-day maximum, and Δ (delta) — how much the portfolio would gain or lose if the market moves. For a neutral strategy delta should stay near 0%.",
   kpiNavGuards:
@@ -150,7 +150,7 @@ export const GLOSSARY_TIPS_EN = {
   blkTierConc:
     "How capital is split between large, mid and small coins. Smaller coins are usually less liquid and riskier.",
   secSleeves:
-    "The strategies (sleeves) inside the autopilot, their target and actual weights. When a sleeve drifts more than 3% from target the portfolio is rebalanced. The directional CTA sleeve is capped at 5%.",
+    "The strategies (sleeves) inside the autopilot, their target and actual weights. When a sleeve drifts 5% from target, or the drifts add up to 10%, the fund considers a rebalance. The directional CTA sleeve is capped at 2%.",
   blkSpotPerpScanner:
     "Coins where buying spot and shorting the perp currently pays a good funding yield, after costs. ELIGIBLE = passes all filters and may be traded.",
 
@@ -454,7 +454,7 @@ export const GLOSSARY_TIPS_EN = {
   colActual:
     "Current actual share of the portfolio.",
   colDriftPct:
-    "Actual minus target. At ±3% or more the portfolio is rebalanced (highlighted).",
+    "Actual minus target. At ±5% or more the fund considers a rebalance (highlighted).",
   colAllocation:
     "Dollars currently allocated to this sleeve.",
   colPair:
@@ -504,7 +504,7 @@ export const GLOSSARY_TIPS_EN = {
 
   /* ───────────────────────────── Portfolio: active market-neutral deals ───────────────────────────── */
   secActiveDeals:
-    "Positions that earn money without betting on price direction: we hold the same asset long in one place and short in another, so price moves cancel out and we keep the funding difference or the spread convergence. Click any row to open its chart.",
+    "Positions that earn money without betting on price direction: we hold the same asset long in one place and short in another, so price moves cancel out and we keep the funding difference or the spread convergence. In cross-sectional baskets each row is one coin: longs and shorts offset each other across the whole basket. Click a pair to open its chart.",
   colDealAsset:
     "The instrument the deal is built on. For reserves (HLP, lending) it is where idle cash is parked; the % in brackets is its share of the portfolio.",
   colDealStrategy:
@@ -518,7 +518,7 @@ export const GLOSSARY_TIPS_EN = {
   colDealLiveApr:
     "Daily carry converted to a yearly % of the notional. It is a snapshot, not a promise: +700% usually means a short funding spike that will fade, −30% means a temporary unfavourable hour.",
   colDealNetPnl:
-    "Total result since the deal was opened: collected funding + change of the spread between the legs − entry fees − estimated exit fees. This is what you would keep if you closed it now.",
+    "Total result since the deal was opened: collected funding + change of the spread between the legs − entry fees. Exit fees are not included: closing the deal now would leave you with less by their amount.",
   colDealPayback:
     "How much of the round-trip fees (entry + exit) the deal has already earned back. 100% means it stays profitable even after closing. Reserves have no trading fees, so they are 100% from day one; CTA hedges are protection and are not expected to pay back on their own.",
 
@@ -592,7 +592,7 @@ export const GLOSSARY_TIPS_EN = {
   sdEquity:
     "Current value of the strategy's paper account, including open positions marked at live prices.",
   sdReturn:
-    "Total return since the strategy started tracking. Net = after all trading fees and slippage, gross = before them.",
+    "Total return since the strategy started tracking. Both figures are after trading fees and slippage; net is also after the model fund fees (1% a year for management and 20% of new profit, 10% for the fund).",
   sdApy:
     "The return converted to a yearly rate with compounding. Over a short track record it swings a lot — check the days tracked next to it.",
   sdSharpe:
@@ -608,7 +608,7 @@ export const GLOSSARY_TIPS_EN = {
   sdDays:
     "How long the strategy has a track record. Fewer than ~30 days means every ratio here is still noisy.",
   sdFeeMode:
-    "Net figures subtract every fee and slippage; gross figures show the raw edge before costs. The gap between them is what execution costs.",
+    "Gross is the result after trading fees and slippage; net also subtracts the model fund fees: 1% a year for management and 20% of new profit (10% for the fund). What execution costs is on the PnL breakdown tab.",
   sdUnderwater:
     "How far below its previous peak the strategy was on each day. A flat line at 0% means it kept making new highs; deep or long dips show painful periods.",
   sdHorizons:
@@ -658,7 +658,7 @@ export const GLOSSARY_TIPS_EN = {
   colCatCapital:
     "Standalone strategy equity (or Autopilot reserve allocation) and cumulative net return since inception after fees.",
   colCatApr:
-    "Current annualized net APR compared against target working APR, plus daily net carry pace ($/day) when available.",
+    "Net annualized return since the start, next to the target working APR. A losing strategy shows its loss for the period, not annualized. The line below is the forecast at the current carry pace, or income per day.",
   colCatTrend:
     "Inline net share-price / equity sparkline over tracked observations. Green = net gain, red = net drawdown.",
   colCatRisk:

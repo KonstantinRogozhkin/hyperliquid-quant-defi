@@ -14,6 +14,7 @@ from hl_quant.diagnostics.telemetry._shared import (
     make_trade_id,
 )
 from hl_quant.domain.strategy_registry import xsec_engine_ids
+from hl_quant.diagnostics.standards import open_trade_id_pair
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id, compute_capital_efficiency, strategy_mode
 
 
@@ -129,7 +130,7 @@ def _open_trade_rows(
                 open_qual = sleeve_tag
             open_trade_id = make_trade_id(
                 canon_sid,
-                pair,
+                open_trade_id_pair(pos, pair),
                 open_ms if open_ms > 0 else None,
                 fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
                 qualifier=open_qual,

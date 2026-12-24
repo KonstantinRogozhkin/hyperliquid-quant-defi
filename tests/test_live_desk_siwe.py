@@ -105,11 +105,17 @@ def _mock_hl_transport(call_counter: dict[str, int], *, unified: bool = True) ->
                 json=[
                     {
                         "tokens": [{"index": 0, "name": "USDC"}, {"index": 1, "name": "HYPE"}],
-                        "universe": [{"tokens": [1, 0], "name": "HYPE/USDC"}],
+                        "universe": [{"tokens": [1, 0], "name": "@107"}],
                     },
-                    [{"midPx": "25.0", "markPx": "25.0"}],
+                    # As on the exchange: ``ctxs`` also carries a delisted pair, so the lists are not index-aligned.
+                    [
+                        {"coin": "@3", "midPx": "0.001", "markPx": "0.001"},
+                        {"coin": "@107", "midPx": "25.0", "markPx": "25.0"},
+                    ],
                 ],
             )
+        if req_type == "perpDexs":
+            return httpx.Response(200, json=[None])
         if req_type == "frontendOpenOrders":
             return httpx.Response(
                 200,
@@ -421,8 +427,11 @@ def test_review_fixes_port_origin_degraded_feeds_token_fees_and_stalled_venue(
             return httpx.Response(
                 200,
                 json=[
-                    {"tokens": [{"index": 0, "name": "USDC"}, {"index": 1, "name": "HYPE"}], "universe": [{"tokens": [1, 0]}]},
-                    [{"midPx": "25.0"}],
+                    {
+                        "tokens": [{"index": 0, "name": "USDC"}, {"index": 1, "name": "HYPE"}],
+                        "universe": [{"tokens": [1, 0], "name": "@107"}],
+                    },
+                    [{"coin": "@3", "midPx": "0.001"}, {"coin": "@107", "midPx": "25.0"}],
                 ],
             )
         if req_type == "userFills":

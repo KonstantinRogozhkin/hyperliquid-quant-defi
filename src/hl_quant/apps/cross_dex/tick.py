@@ -132,6 +132,7 @@ def run_cross_dex_paper_tick(
     quotes = load_venue_quotes(
         client,
         cfg=cfg,
+        state=state,
         state_dir=state_dir,
         ts_ms=ts_ms,
         hl_quotes=hl_quotes,

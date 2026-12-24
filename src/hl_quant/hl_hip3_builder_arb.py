@@ -423,6 +423,7 @@ def scan_hip3_cross_builder_arb(
     round_trip_fee_bps: float = 6.0,  # 2 legs × 2 sides × 1.5 bps Tier-0 maker (zero bridge!)
     book_fetcher: Any = None,
     enrich_top_n: int = 12,
+    all_pairs: bool = False,  # every venue pair of a base symbol (without books), not only the best ranked one
 ) -> list[Hip3CrossBuilderOpp]:
     """Identify same-chain HIP-3 cross-builder funding arbitrage pairs and verify L2 VWAP depth."""
     by_base: dict[str, list[Hip3BuilderMarket]] = {}
@@ -493,13 +494,12 @@ def scan_hip3_cross_builder_arb(
                     min_growth_lock_days_left=min_lock,
                 )
                 pair_cands.append((rank_key, cand_opp))
-        if pair_cands:
-            pair_cands.sort(key=lambda t: t[0], reverse=True)
-            candidates_by_base[base] = [c for _, c in pair_cands]
-            prelim.append(pair_cands[0][1])
+        ranked = [c for _, c in sorted(pair_cands, key=lambda t: t[0], reverse=True)]
+        candidates_by_base[base] = ranked
+        prelim.extend(ranked if all_pairs else ranked[:1])
 
     prelim.sort(key=lambda o: (-o.spread_apr_pct, -min(o.short_vol_usd, o.long_vol_usd)))
-    if book_fetcher is None:
+    if book_fetcher is None or all_pairs:
         return prelim
 
     book_cache: dict[str, tuple[list[tuple[float, float]], list[tuple[float, float]]]] = {}

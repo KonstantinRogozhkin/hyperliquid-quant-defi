@@ -792,7 +792,7 @@ def test_m7_exec_orders_total_shadow_ledger_fallback_and_missed_fills(tmp_path: 
     )
     out_live = compute_execution_funnel_and_te(tmp_path)
     assert "hl_testnet" in out_live["exec_orders_total"]
-    assert out_live["exec_orders_total"]["hl_testnet"]["submitted"] == 5
+    assert out_live["exec_orders_total"]["hl_testnet"]["submitted"] == 6  # 5 accepted + 1 rejected
     assert "hl_shadow_ledger" not in out_live["exec_orders_total"]
 
 

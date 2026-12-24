@@ -327,10 +327,26 @@ def compute_series_performance(
         except Exception:
             dates_dt.append(datetime.now(tz=timezone.utc))
 
-    def _pack_horizons(series: list[float]) -> tuple[dict[str, float | None], dict[str, float | None]]:
+    intra_dt: list[datetime] = []
+    if intraday_dates and intraday_gross_shares and len(intraday_dates) == len(intraday_gross_shares):
+        for ds in intraday_dates:
+            try:
+                d_i = datetime.fromisoformat(ds.replace("Z", "+00:00"))
+                if d_i.tzinfo is None:
+                    d_i = d_i.replace(tzinfo=timezone.utc)
+                intra_dt.append(d_i)
+            except Exception:
+                intra_dt.append(datetime.now(tz=timezone.utc))
+
+    def _pack_horizons(
+        series: list[float], ticks: list[float] | None
+    ) -> tuple[dict[str, float | None], dict[str, float | None]]:
+        # A daily point holds its day's close, so from daily dates "7d" would run from the END of day D-7
+        # and miss up to a day. Ticks give the full window, as in the fund's own row (``FundLedger.bounds``).
+        win_dt, win_vals = (intra_dt, ticks) if ticks and len(ticks) == len(intra_dt) else (dates_dt, series)
         raw = {
-            "7d": _window_return(dates_dt, series, days_back=7),
-            "30d": _window_return(dates_dt, series, days_back=30),
+            "7d": _window_return(win_dt, win_vals, days_back=7),
+            "30d": _window_return(win_dt, win_vals, days_back=30),
             "ytd": _window_return(dates_dt, series, ytd=True, inception_share=inception_share),
             "all_time": _window_return(dates_dt, series, inception_share=inception_share),
         }
@@ -339,8 +355,8 @@ def compute_series_performance(
         apy_map = {k: (_annualize_return_pct(r, d) if r is not None else None) for k, (r, d) in raw.items()}
         return rets_map, apy_map
 
-    gross_ret, gross_apy = _pack_horizons(gross_shares)
-    net_ret, net_apy = _pack_horizons(net_s)
+    gross_ret, gross_apy = _pack_horizons(gross_shares, intraday_gross_shares)
+    net_ret, net_apy = _pack_horizons(net_s, intraday_net_shares)
 
     # Trailing 90-day daily log returns for Sharpe, Sortino & Probabilistic Sharpe Ratio (PSR).
     # Require >= min_sharpe_days (default 14) elapsed calendar days so short tracks never emit inflated ratios.
@@ -352,6 +368,8 @@ def compute_series_performance(
     unique_cal_days = len(set(utc_ords))
     elapsed_days = max((dates_dt[-1] - dates_dt[0]).total_seconds() / 86_400.0, 0.0) if dates_dt else 0.0
     cutoff_90d_ord = (utc_ords[-1] - 90) if utc_ords else 0
+    # The UTC day of the last tick may still be open: a few hours must not weigh as a full daily return.
+    open_day_ord = intra_dt[-1].astimezone(timezone.utc).toordinal() if intra_dt else None
 
     def _daily_arrays(series: list[float]) -> tuple[np.ndarray, np.ndarray]:
         by_day: dict[int, float] = {}
@@ -372,6 +390,9 @@ def compute_series_performance(
     ) -> tuple[float | None, float | None, float | None]:
         if unique_cal_days < min_sharpe_days or elapsed_days < float(min_sharpe_days) or series_len < 5:
             return None, None, None
+        if open_day_ord is not None:
+            closed = full_ords < open_day_ord
+            full_ords, full_vals = full_ords[closed], full_vals[closed]
         # Always resample to real observed UTC calendar-day closes (never raw 4h intraday ticks),
         # slice the trailing 90d calendar window, and drop non-consecutive gaps.
         mask_90d = full_ords >= cutoff_90d_ord
@@ -448,16 +469,7 @@ def compute_series_performance(
     cur_dd_g = _current_drawdown_pct(gross_shares, inception_share=inception_share)
     cur_dd_n = _current_drawdown_pct(net_s, inception_share=inception_share)
     obs_count = len(dates)
-    if intraday_dates and intraday_gross_shares and len(intraday_dates) == len(intraday_gross_shares):
-        intra_dt: list[datetime] = []
-        for ds in intraday_dates:
-            try:
-                d_i = datetime.fromisoformat(ds.replace("Z", "+00:00"))
-                if d_i.tzinfo is None:
-                    d_i = d_i.replace(tzinfo=timezone.utc)
-                intra_dt.append(d_i)
-            except Exception:
-                intra_dt.append(datetime.now(tz=timezone.utc))
+    if intra_dt and intraday_dates and intraday_gross_shares:
         tick_dd_g, tick_rec_g, tick_under_g = _compute_drawdown_stats(
             intra_dt, intraday_gross_shares, inception_share=inception_share
         )

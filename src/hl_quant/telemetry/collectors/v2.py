@@ -45,6 +45,14 @@ def _emit_v2_architecture_metrics(b: _PromBuilder, v2_arch: dict[str, Any] | Non
         ws_connected,
         help_text="1 if Architecture v2.2 MarketDataBus WebSocket feed is connected else 0",
     )
+    # A killed daemon leaves its last snapshot behind with ws_connected=true: only its age shows that.
+    snapshot_ts_ms = _num(md.get("ts_ms"))
+    if snapshot_ts_ms is not None:
+        b.emit(
+            "hl_v2_market_data_snapshot_timestamp_seconds",
+            round(snapshot_ts_ms / 1000.0, 3),
+            help_text="Unix time of the latest live price snapshot written by the market-data daemon",
+        )
     b.emit(
         "hl_v2_market_data_stale_coins",
         stale_coins if stale_coins is not None else 0.0,

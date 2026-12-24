@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.diagnostics.standards import open_trade_id_pair
 from hl_quant.hl_diagnostics_doctor import (
     canonical_strategy_id,
     resolve_deploy_epoch,
@@ -362,7 +363,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                     tl_qual = _clean_str(pos.get("sleeve"), book_sleeve, "h2_bounce", default="") or None
                 cand_id = make_trade_id(
                     canon_sid,
-                    pair,
+                    open_trade_id_pair(pos, pair),
                     open_ms if open_ms > 0 else None,
                     fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
                     qualifier=tl_qual,

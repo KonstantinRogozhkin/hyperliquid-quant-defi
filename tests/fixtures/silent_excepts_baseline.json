@@ -240,10 +240,6 @@
   "broad": 0
  },
  "src/hl_quant/hl_activity_log.py": {
-  "all": 2,
-  "broad": 0
- },
- "src/hl_quant/hl_allocation_archive.py": {
   "all": 1,
   "broad": 0
  },
@@ -312,7 +308,7 @@
   "broad": 2
  },
  "src/hl_quant/hl_payback.py": {
-  "all": 4,
+  "all": 3,
   "broad": 0
  },
  "src/hl_quant/hl_portfolio_compare.py": {

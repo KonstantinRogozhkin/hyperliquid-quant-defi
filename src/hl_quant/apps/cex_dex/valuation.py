@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.alpha.carry.cex_dex.models import NAV_GUARD_CONFIRM_MS
 from hl_quant.alpha.carry.cex_dex.spreads import _count_discrete_settlements, hours_to_next_cex_settlement
 from hl_quant.apps.cex_dex.context import PairMarket, PairTick
@@ -122,19 +123,28 @@ def mark_pairs(
         cex_pnl = (-hl_sign) * cex_ntl * ((cur_cex_px - p0_cex) / p0_cex) if p0_cex > 0 else 0.0
         basis_pnl = hl_pnl + cex_pnl
 
-        prev_live_dir = as_float(pos.get("live_spread_apr_pct"), 0.0)
-        live_dir_apr = (
-            hl_sign * (cq.funding_apr_pct - hl_q.funding_apr_pct)
-            if (math.isfinite(cq.funding_apr_pct) and math.isfinite(hl_q.funding_apr_pct))
-            else prev_live_dir
-        )
-        # Note: hl_sign == -1 means short HL (earns +hl_rate) & long CEX (pays +cex_rate)
         live_cex_iv_h = float(
             getattr(cq, "funding_interval_h", None)
             or getattr(cq, "funding_interval_hours", None)
             or pos.get("cex_funding_interval_hours")
             or 8.0
         )
+        cex_apr_pct = cq.funding_apr_pct
+        cur_cex_rate_h = as_float(cq.funding_rate_h, 0.0)
+        pos_iv_h = as_float(pos.get("cex_funding_interval_hours"), 0.0)
+        if getattr(cq, "interval_verified", True) is False and pos_iv_h > 0.0 and pos_iv_h != live_cex_iv_h:
+            # The settlement rate is live, but its interval was assumed (8h) because the venue's interval
+            # endpoint failed: spread it over the interval this position already knows.
+            cex_apr_pct *= live_cex_iv_h / pos_iv_h
+            cur_cex_rate_h *= live_cex_iv_h / pos_iv_h
+            live_cex_iv_h = pos_iv_h
+        prev_live_dir = as_float(pos.get("live_spread_apr_pct"), 0.0)
+        live_dir_apr = (
+            hl_sign * (cex_apr_pct - hl_q.funding_apr_pct)
+            if (math.isfinite(cex_apr_pct) and math.isfinite(hl_q.funding_apr_pct))
+            else prev_live_dir
+        )
+        # Note: hl_sign == -1 means short HL (earns +hl_rate) & long CEX (pays +cex_rate)
         live_cex_next_ms = int(getattr(cq, "next_funding_ms", 0) or 0)
         pos["cex_funding_interval_hours"] = live_cex_iv_h
         if live_cex_next_ms > 0:
@@ -148,7 +158,6 @@ def mark_pairs(
         else:
             use_discrete_pos = False
         cur_hl_rate_h = as_float(hl_q.funding_rate_h, 0.0)
-        cur_cex_rate_h = as_float(cq.funding_rate_h, 0.0)
         pre_settle_hl_rate_h = as_float(pos.get("last_hl_funding_rate_h"), cur_hl_rate_h)
         pre_settle_cex_rate_h = as_float(pos.get("last_cex_funding_rate_h"), cur_cex_rate_h)
         if use_discrete_pos and p_start > 0:
@@ -228,9 +237,12 @@ def mark_pairs(
         raw_cex_m = prev_cex_m + cex_pnl + cex_fund_leg
         if not (math.isfinite(raw_hl_m) and math.isfinite(raw_cex_m)):
             continue
-        leg_mmr = 0.025
+        if hl_q.max_leverage:
+            pos["hl_max_leverage"] = int(hl_q.max_leverage)
+        hl_mmr = lc.leg_maintenance_margin_rate(as_float(pos.get("hl_max_leverage"), 0.0))
+        cex_mmr = lc.leg_maintenance_margin_rate(None)
         pos["split_margin_leg_liquidated"] = bool(
-            raw_hl_m <= new_hl_ntl * leg_mmr or raw_cex_m <= new_cex_ntl * leg_mmr
+            raw_hl_m <= new_hl_ntl * hl_mmr or raw_cex_m <= new_cex_ntl * cex_mmr
         )
         pos["hl_notional_usd"] = new_hl_ntl
         pos["cex_notional_usd"] = new_cex_ntl

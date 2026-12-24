@@ -27,6 +27,7 @@ def test_doctor_overall_status_reflects_failed_invariants(tmp_path: Path, monkey
         tmp_path / "hl_autopilot" / "state.json",
         {"starting_capital_usd": 100_000.0, "gross_equity_usd": 100_000.0, "risk_telemetry": {"tier0_lending_apr_pct": 5.0}},
     )
+    _write_json(tmp_path / "hl_spot_perp_paper" / "state.json", {"equity_usd": 50_000.0, "positions": {}})
 
     # 1) Critical invariant failure -> overall_status == "CRIT"
     monkeypatch.setattr(

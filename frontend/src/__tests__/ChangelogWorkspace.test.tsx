@@ -247,5 +247,6 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(screen.getByTestId("changelog-vis-comparison-daily-2026-12-16")).toBeInTheDocument();
     expect(screen.getByTestId("changelog-vis-flow-daily-2026-12-16")).toBeInTheDocument();
     expect(screen.getByTestId("changelog-vis-breakdown-daily-2026-12-16")).toBeInTheDocument();
-  });
+  // Renders the whole release history several times: close to the default 5 s even on an idle machine
+  }, 30_000);
 });

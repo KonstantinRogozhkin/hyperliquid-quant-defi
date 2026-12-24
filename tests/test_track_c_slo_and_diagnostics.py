@@ -75,7 +75,7 @@ def test_slo_metrics_empty_data_root_defaults_are_finite_and_valid(tmp_path: Pat
 
 
 def test_slo_metrics_populated_artifacts_values(tmp_path: Path) -> None:
-    # 1. Paper-vs-Live shortfall from attribution paper_comparison: (0.82 - 1.05) * 100 = -23.0 bps
+    # 1. Lifetime returns with different start dates are not an execution shortfall: no gauge from them.
     _write_json(
         tmp_path / "hl_testnet_attribution" / "attribution.json",
         {
@@ -106,7 +106,7 @@ def test_slo_metrics_populated_artifacts_values(tmp_path: Path) -> None:
     _assert_valid_openmetrics_structure(text)
     samples = _parse_samples(text)
 
-    assert samples["hl_quant_paper_vs_live_shortfall_bps"] == pytest.approx(-23.0, abs=1e-6)
+    assert "hl_quant_paper_vs_live_shortfall_bps" not in samples
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="p50"}'] == pytest.approx(300.0, abs=1e-6)
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="p95"}'] == pytest.approx(576.0, abs=1e-6)
     assert samples['hl_quant_execution_signal_to_ack_ms{stat="latest"}'] == pytest.approx(620.0, abs=1e-6)

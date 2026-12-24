@@ -1,6 +1,7 @@
 /** Pure helpers behind `/wiki`: live fund weights, the protection mode in force and what each mode does. */
 import policy from "./fundPolicy.json";
 import { fmtPct, num } from "./helpers";
+import { freshRiskWatch } from "./riskWatch";
 import type { OverviewPayload } from "./types";
 
 export const YIELD_STACK = "hyperevm_yield_stack";
@@ -95,12 +96,13 @@ export function weightsUnder(scenario: RiskScenarioId, held: FundWeights): FundW
   return out;
 }
 
-/** The protection in force right now; null while there is no live data to tell. */
+/** The protection in force right now; null while there is no fresh risk check to tell. */
 export function liveScenario(data: OverviewPayload | null): RiskScenarioId | null {
   if (data?.circuit_breaker?.tripped) return "circuit_breaker";
-  const mode = data?.autopilot_watch?.budget?.mode;
+  const watch = freshRiskWatch(data);
+  const mode = watch?.budget?.mode;
   if (mode === "freeze" || mode === "defensive") return mode;
-  if (data?.autopilot_watch?.reserve_guard?.blocked) return "reserve_blocked";
+  if (watch?.reserve_guard?.blocked) return "reserve_blocked";
   return mode === "normal" ? "normal" : null;
 }
 

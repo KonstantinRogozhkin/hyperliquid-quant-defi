@@ -328,7 +328,8 @@ def test_m1_nginx_conf_cache_control_no_store_and_security_headers() -> None:
 
     _, _, assets_after = nginx_conf.partition("location /assets/")
     assets_block = assets_after.split("}", 1)[0]
-    assert 'add_header Cache-Control "public, max-age=31536000, immutable" always;' in assets_block
+    # Without "always": the year-long immutable header must not stick to a 404 of a missing chunk.
+    assert 'add_header Cache-Control "public, max-age=31536000, immutable";' in assets_block
 
 
 # --------------------------------------------------------------------------- M4: Candles, autopilot, ticks, pagination, basis_stats

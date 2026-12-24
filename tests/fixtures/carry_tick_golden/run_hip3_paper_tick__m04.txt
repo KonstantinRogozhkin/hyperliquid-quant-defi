@@ -23,10 +23,24 @@
        55.0
       ]
      ],
+     "SKHX:io:SKHX->xyz:SKHX": [
+      [
+       1700000100000.0,
+       -50.0
+      ],
+      [
+       1700014500000.0,
+       5.0
+      ]
+     ],
      "SKHX:xyz:SKHX->io:SKHX": [
       [
        1700000100000.0,
        50.0
+      ],
+      [
+       1700014500000.0,
+       -5.0
       ]
      ],
      "TTWO:xyz:TTWO->io:TTWO": [
@@ -43,6 +57,10 @@
       [
        1700000100000.0,
        50.0
+      ],
+      [
+       1700014500000.0,
+       10.0
       ]
      ]
     },
@@ -62,9 +80,10 @@
     "ewma_apr_by_key": {
      "AAOI:xyz:AAOI->io:AAOI": 40.0,
      "NVDA:xyz:NVDA->io:NVDA": 55.0,
-     "SKHX:xyz:SKHX->io:SKHX": 50.0,
+     "SKHX:io:SKHX->xyz:SKHX": 5.0,
+     "SKHX:xyz:SKHX->io:SKHX": -5.0,
      "TTWO:xyz:TTWO->io:TTWO": 60.0,
-     "UNITREE:xyz:UNITREE->io:UNITREE": 50.0
+     "UNITREE:xyz:UNITREE->io:UNITREE": 10.0
     },
     "free_cash_usd": 5000.2364,
     "gate_breakdown": {
@@ -103,6 +122,7 @@
     "median_oracle_div_bps_by_key": {
      "AAOI:xyz:AAOI->io:AAOI": 8.0,
      "NVDA:xyz:NVDA->io:NVDA": 8.0,
+     "SKHX:io:SKHX->xyz:SKHX": 7.99,
      "SKHX:xyz:SKHX->io:SKHX": 8.0,
      "TTWO:xyz:TTWO->io:TTWO": 8.0,
      "UNITREE:xyz:UNITREE->io:UNITREE": 8.0
@@ -123,6 +143,9 @@
      "NVDA:xyz:NVDA->io:NVDA": [
       8.0,
       8.0
+     ],
+     "SKHX:io:SKHX->xyz:SKHX": [
+      7.99
      ],
      "SKHX:xyz:SKHX->io:SKHX": [
       8.0,
@@ -287,7 +310,7 @@
       "ewma_24h_apr_at_entry": 50.0,
       "ewma_spread_apr_pct": 38.6535,
       "execution_tif": "Alo",
-      "hours_held": 17.0,
+      "hours_held": 13.0,
       "last_accrual_ms": 1700014500000,
       "last_long_funding_rate_h": 0.0,
       "last_long_px": 120.0,
@@ -396,7 +419,7 @@
       "ewma_24h_apr_at_entry": 50.0,
       "ewma_spread_apr_pct": 13.9654,
       "execution_tif": "Alo",
-      "hours_held": 4.5,
+      "hours_held": 0.5,
       "last_accrual_ms": 1700014500000,
       "last_long_funding_rate_h": -5.707762557077626e-06,
       "last_long_px": 120.0,
@@ -464,8 +487,7 @@
         "t_plus_h": 0.5,
         "ts_ms": 1700014500000
        }
-      ],
-      "underwater_roe_streak": 0
+      ]
      },
      "UNITREE": {
       "_last_hyst_ms": 1700014500000,
@@ -908,10 +930,24 @@
       55.0
      ]
     ],
+    "SKHX:io:SKHX->xyz:SKHX": [
+     [
+      1700000100000.0,
+      -50.0
+     ],
+     [
+      1700014500000.0,
+      5.0
+     ]
+    ],
     "SKHX:xyz:SKHX->io:SKHX": [
      [
       1700000100000.0,
       50.0
+     ],
+     [
+      1700014500000.0,
+      -5.0
      ]
     ],
     "TTWO:xyz:TTWO->io:TTWO": [
@@ -928,6 +964,10 @@
      [
       1700000100000.0,
       50.0
+     ],
+     [
+      1700014500000.0,
+      10.0
      ]
     ]
    },
@@ -947,9 +987,10 @@
    "ewma_apr_by_key": {
     "AAOI:xyz:AAOI->io:AAOI": 40.0,
     "NVDA:xyz:NVDA->io:NVDA": 55.0,
-    "SKHX:xyz:SKHX->io:SKHX": 50.0,
+    "SKHX:io:SKHX->xyz:SKHX": 5.0,
+    "SKHX:xyz:SKHX->io:SKHX": -5.0,
     "TTWO:xyz:TTWO->io:TTWO": 60.0,
-    "UNITREE:xyz:UNITREE->io:UNITREE": 50.0
+    "UNITREE:xyz:UNITREE->io:UNITREE": 10.0
    },
    "free_cash_usd": 5000.2364,
    "gate_breakdown": {
@@ -988,6 +1029,7 @@
    "median_oracle_div_bps_by_key": {
     "AAOI:xyz:AAOI->io:AAOI": 8.0,
     "NVDA:xyz:NVDA->io:NVDA": 8.0,
+    "SKHX:io:SKHX->xyz:SKHX": 7.99,
     "SKHX:xyz:SKHX->io:SKHX": 8.0,
     "TTWO:xyz:TTWO->io:TTWO": 8.0,
     "UNITREE:xyz:UNITREE->io:UNITREE": 8.0
@@ -1008,6 +1050,9 @@
     "NVDA:xyz:NVDA->io:NVDA": [
      8.0,
      8.0
+    ],
+    "SKHX:io:SKHX->xyz:SKHX": [
+     7.99
     ],
     "SKHX:xyz:SKHX->io:SKHX": [
      8.0,
@@ -1172,7 +1217,7 @@
      "ewma_24h_apr_at_entry": 50.0,
      "ewma_spread_apr_pct": 38.6535,
      "execution_tif": "Alo",
-     "hours_held": 17.0,
+     "hours_held": 13.0,
      "last_accrual_ms": 1700014500000,
      "last_long_funding_rate_h": 0.0,
      "last_long_px": 120.0,
@@ -1281,7 +1326,7 @@
      "ewma_24h_apr_at_entry": 50.0,
      "ewma_spread_apr_pct": 13.9654,
      "execution_tif": "Alo",
-     "hours_held": 4.5,
+     "hours_held": 0.5,
      "last_accrual_ms": 1700014500000,
      "last_long_funding_rate_h": -5.707762557077626e-06,
      "last_long_px": 120.0,
@@ -1349,8 +1394,7 @@
        "t_plus_h": 0.5,
        "ts_ms": 1700014500000
       }
-     ],
-     "underwater_roe_streak": 0
+     ]
     },
     "UNITREE": {
      "_last_hyst_ms": 1700014500000,

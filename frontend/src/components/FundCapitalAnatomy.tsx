@@ -2,6 +2,7 @@ import policy from "../fundPolicy.json";
 import { bookRows, CASH, POOL, share, TIER0, xsWeight, YIELD_STACK, type FundBook } from "../fundWikiModel";
 import { fmtUsd } from "../helpers";
 import { useLang } from "../i18n";
+import { freshRiskWatch } from "../riskWatch";
 import { STRATEGY_SUB_PREFIX } from "../routes";
 import { getStrategyGuideMeta, humanSleeveName } from "../strategyGuideMeta";
 import type { OverviewPayload, WorkspaceId } from "../types";
@@ -18,7 +19,7 @@ export function FundCapitalAnatomy({ data, book, onNavigate }: Props) {
   const rows = bookRows(book.actual);
   const total = rows.reduce((sum, row) => sum + row.weight, 0) || 1;
   const observed = data?.autopilot?.observed_at_utc;
-  const buffer = data?.autopilot_watch?.next_loss_buffer_usd;
+  const buffer = freshRiskWatch(data)?.next_loss_buffer_usd;
   const overlayCap = policy.limits.portable_alpha_overlay_cap;
 
   const name = (id: string) =>

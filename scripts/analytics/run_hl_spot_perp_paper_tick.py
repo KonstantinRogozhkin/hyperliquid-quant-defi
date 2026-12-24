@@ -33,36 +33,6 @@ def _load_json_safe(path: Path) -> dict | None:
         return None
 
 
-def _load_boros_rates(root: Path) -> dict[str, dict] | None:
-    merged: dict[str, dict] = {}
-    local = spa.load_local_boros_fixed_rates(root / "data")
-    if isinstance(local, dict):
-        merged.update(local)
-    fp = _load_json_safe(root / "data/paper/hl_frontier_persistence/latest.json")
-    if fp:
-        bm = fp.get("boros_markets")
-        if isinstance(bm, dict):
-            for k, v in bm.items():
-                if isinstance(v, dict):
-                    merged.setdefault(str(k).upper(), v)
-        elif isinstance(bm, list):
-            for row in bm:
-                if not isinstance(row, dict):
-                    continue
-                base = str(row.get("underlying") or row.get("base_symbol") or row.get("coin") or "").upper()
-                bid = row.get("fixed_bid_apr_pct") or row.get("fixed_apr_pct") or row.get("best_bid_apr_pct")
-                if base and bid is not None:
-                    merged.setdefault(
-                        base,
-                        {
-                            "fixed_bid_apr_pct": float(bid),
-                            "maturity_ms": int(row.get("maturity_ms") or 0),
-                            "days_to_maturity": float(row.get("days_to_maturity") or 28.0),
-                        },
-                    )
-    return merged or None
-
-
 @app.command()
 def main(
     state_dir: Path = typer.Option(ROOT / "data/paper/hl_spot_perp_paper", help="Spot+Perp paper ledger directory"),
@@ -270,17 +240,18 @@ def main(
         enable_realistic_alo_fill_model=enable_realistic_alo_fill_model,
         allow_baseline_floor_carry=allow_baseline_floor_carry,
     )
-    liq_signals = _load_json_safe(ROOT / "data/paper/hl_liq_funding/latest.json")
-    boros_rates = _load_boros_rates(ROOT)
+    # Snapshots of the other worker jobs (Boros, liquidation clusters, HyperEVM yields) sit next to this ledger.
+    paper_root = state_dir.parent
+    liq_signals = _load_json_safe(paper_root / "hl_liq_funding_alpha" / "snapshot.json")
     with make_client(timeout=25.0, retries=2) as client:
         res = spa.run_spot_perp_paper_tick(
             client,
             state_dir=state_dir,
             cfg=cfg,
-            boros_rates=boros_rates,
+            boros_rates=spa.load_local_boros_fixed_rates(paper_root),
             liq_signals=liq_signals,
             exit_only=exit_only,
-            data_root=ROOT / "data",
+            data_root=paper_root,
         )
 
     if res.get("status") == "duplicate_hour_skipped":
