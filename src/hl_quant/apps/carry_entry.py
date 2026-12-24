@@ -63,22 +63,22 @@ def record_signed_spread(
 ) -> bool:
     """Advance the spread EWMA and history of a pair whose direction ``key`` earns ``apr_pct`` now.
 
-    The scanners always report the direction with the positive spread, so the opposite one must be fed
-    ``-apr_pct``: otherwise a pair that flips every few hours reads as a steady shelf. The opposite key is
-    kept only after it has been the reported one, and a direction reported for the first time starts from
-    the negated record of its opposite. Returns whether the direction already had a record.
+    The scanners always report the direction with the positive spread, so a pair that flips every few hours
+    used to read as a steady shelf in both. The pair has one signed series, stored under ``key`` and, negated,
+    under ``opposite_key`` once that direction has been reported too. Returns whether it had a record already.
     """
-    warmed = key in ewma_by_key or opposite_key in ewma_by_key
-    if key not in ewma_by_key and opposite_key in ewma_by_key:
-        ewma_by_key[key] = -ewma_by_key[opposite_key]
-        history_by_key[key] = [[ts, -apr] for ts, apr in history_by_key.get(opposite_key) or []]
-    for k, apr in ((key, apr_pct), (opposite_key, -apr_pct)):
-        prev = ewma_by_key.get(k)
-        if prev is None and k != key:
-            continue
-        ewma_by_key[k] = round(apr if prev is None else ewma_weight * apr + (1.0 - ewma_weight) * float(prev), 4)
-        hist = history_by_key.setdefault(k, [])
-        if not hist or (now_ms - int(hist[-1][0])) >= max(1, min_spacing_ms):
-            hist.append([float(now_ms), round(apr, 4)])
-            del hist[:-window]
-    return warmed
+    own, opposite = history_by_key.get(key) or [], history_by_key.get(opposite_key) or []
+    # State written before 24 December 2026 holds only the positive ticks of each direction: merge them.
+    signed = {ts: -apr for ts, apr in opposite} | {ts: apr for ts, apr in own}
+    series = [[ts, signed[ts]] for ts in sorted(signed)]
+    prev = ewma_by_key.get(key)
+    if opposite_key in ewma_by_key and (prev is None or (opposite and (not own or opposite[-1][0] > own[-1][0]))):
+        prev = -ewma_by_key[opposite_key]
+    ewma = round(apr_pct if prev is None else ewma_weight * apr_pct + (1.0 - ewma_weight) * float(prev), 4)
+    if not series or (now_ms - int(series[-1][0])) >= max(1, min_spacing_ms):
+        series.append([float(now_ms), round(apr_pct, 4)])
+    series = series[-window:]
+    ewma_by_key[key], history_by_key[key] = ewma, series
+    if opposite_key in ewma_by_key:
+        ewma_by_key[opposite_key], history_by_key[opposite_key] = -ewma, [[ts, -apr] for ts, apr in series]
+    return prev is not None

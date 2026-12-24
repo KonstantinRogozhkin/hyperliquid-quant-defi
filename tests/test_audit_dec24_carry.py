@@ -98,6 +98,19 @@ def test_signed_spread_record_feeds_both_directions() -> None:
     assert [row[0] for row in hist["b"]] == [3.0 * H, 4.0 * H, 5.0 * H]
 
 
+def test_one_sided_histories_written_before_the_fix_are_merged() -> None:
+    """Prod state holds the positive ticks of each direction only: the first tick must restore the signed series."""
+    ewma = {"a": 60.0, "b": 58.0}
+    hist = {"a": [[0.0, 60.0], [6.0 * H, 62.0]], "b": [[2.0 * H, 55.0], [4.0 * H, 57.0], [8.0 * H, 59.0]]}
+    record_signed_spread(
+        ewma, hist, key="a", opposite_key="b", apr_pct=60.0, ewma_weight=0.1, now_ms=10 * H, min_spacing_ms=H, window=48
+    )
+    assert [v for _, v in hist["a"]] == [60.0, -55.0, -57.0, 62.0, -59.0, 60.0]
+    assert hist["b"] == [[ts, -v] for ts, v in hist["a"]]
+    # "b" was the direction reported last, so its EWMA is the current one and the +60 of "a" is stale.
+    assert ewma["a"] == pytest.approx(0.1 * 60.0 - 0.9 * 58.0) and ewma["b"] == -ewma["a"]
+
+
 def _cex_tick(state_dir: Path, cfg: cdx.CexDexPaperConfig, ts: int, apr: float, **kw: Any) -> dict[str, Any]:
     return cdx.run_cex_dex_paper_tick(
         state_dir=state_dir,
