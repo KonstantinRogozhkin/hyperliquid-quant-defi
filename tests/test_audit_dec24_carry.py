@@ -17,6 +17,7 @@ from hl_quant import hl_cex_dex_paper as cdx
 from hl_quant import hl_cross_dex_paper as xdp
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import hl_hip3_paper as hp
+from hl_quant import hl_spot_perp_arb as spa
 from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.apps.carry_entry import record_signed_spread
@@ -654,3 +655,132 @@ def test_cex_dex_exit_profile_describes_what_the_exits_do(tmp_path: Path) -> Non
             book_fetcher=lambda *_: _deep(),
         )["trades_this_tick"]
     assert [(t["paid_back"], t["reason"].split("(")[0]) for t in closed] == [(False, "underwater_roe_exit")]
+
+
+# --------------------------------------------------------------------------- spot_perp
+
+
+def _spot_pos(**kw: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "base_symbol": "BTC", "spot_pair": "@142", "spot_token": "UBTC", "asset_tier": "Crypto - Large Cap", "qty": 0.1,
+        "direction": "forward", "max_leverage": 40, "last_spot_px": 100_000.0, "last_perp_px": 100_000.0,
+        "spot_notional_usd": 10_000.0, "spot_collateral_usd": 10_000.0, "perp_notional_usd": 10_000.0,
+        "perp_margin_usd": 8_000.0, "rate_mode": "floating", "boros_margin_usd": 0.0, "opened_ms": WED - 48 * H,
+        "last_accrual_ms": WED - 30 * M, "hours_held": 47.5, "entry_cost_usd": 5.0, "cum_cost_usd": 5.0,
+        "entry_funding_apr_pct": 11.0,
+    }
+    return {**base, **kw}
+
+
+def _spot_state(state_dir: Path, pos: dict[str, Any], *, last_tick_ms: int) -> None:
+    state_dir.mkdir(parents=True)
+    margin = float(pos["perp_margin_usd"]) + float(pos["boros_margin_usd"])
+    doc = {
+        "starting_capital_usd": 50_000.0, "equity_usd": 50_000.0, "free_cash_usd": 40_000.0 - margin, "hlp_reserve_usd": 0.0,
+        "swept_treasury_usd": 0.0, "last_tick_ms": last_tick_ms, "positions": {"BTC": pos},
+    }
+    (state_dir / "state.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _spot_cfg(**kw: Any) -> spa.SpotPerpPaperConfig:
+    base: dict[str, Any] = {
+        "min_tick_interval_ms": 1_200_000, "hlp_reserve_share": 0.0, "max_hlp_reserve_share": 0.0,
+        "enable_treasury_auto_sweep": False, "enable_idle_hlp_sweep": False, "enable_yield_bearing_collateral": False,
+    }
+    return spa.SpotPerpPaperConfig(**{**base, **kw})
+
+
+def test_spot_perp_cli_reads_the_files_the_worker_jobs_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from hl_quant.scheduler import build_job_specs
+    from scripts.analytics import run_hl_spot_perp_paper_tick as cli
+
+    data = tmp_path / "data"
+    jobs = {j.name: j.build_command(tmp_path, data, False) for j in build_job_specs()}
+
+    def arg(job: str, flag: str) -> Path:
+        return Path(jobs[job][jobs[job].index(flag) + 1])
+
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    liq = {"clusters": [{"coin": "BTC", "mark_px": 100.0, "nearest_short_liq_px": 112.9}, {"coin": "ETH", "mark_px": 1.0}]}
+    market = {"is_hyperliquid": True, "underlying": "BTC", "best_bid_apr_pct": 18.0, "days_to_maturity": 40}
+    yields = {"peg_healthy": True, "inputs": {"khype_apy_pct": 1.9}, "strategies": []}
+    for path, doc in (
+        (arg("liq_funding_alpha", "--output-dir") / "snapshot.json", liq),
+        (arg("boros_paper", "--snapshot-path"), {"observed_at_ms": now, "markets": [market]}),
+        (arg("boros_paper", "--snapshot-path").parents[1] / "hl_hyperevm_yield_stack" / "snapshot.json", yields),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    seen: dict[str, Any] = {}
+
+    def fake_tick(_client: Any, **kw: Any) -> dict[str, Any]:
+        seen.update(kw)
+        return {"status": "duplicate_hour_skipped"}
+
+    monkeypatch.setattr(cli.spa, "run_spot_perp_paper_tick", fake_tick)
+    res = CliRunner().invoke(cli.app, ["--state-dir", str(arg("spot_perp_paper", "--state-dir")), "--exit-only"])
+    assert res.exit_code == 0, res.output
+    assert spa._extract_upside_squeeze_coins(seen["liq_signals"]) == {"BTC"}
+    assert seen["boros_rates"]["BTC"]["fixed_bid_apr_pct"] == 18.0
+    assert spa._load_yield_benchmarks(seen["data_root"], seen["cfg"])[2] == yields["inputs"]
+
+
+@pytest.mark.parametrize("matured", [False, True])
+def test_spot_perp_new_boros_lock_returns_the_margin_of_the_matured_one(tmp_path: Path, matured: bool) -> None:
+    pos = _spot_pos(
+        rate_mode="boros_fixed", boros_locked_apr_pct=15.0, boros_margin_usd=1_000.0,
+        boros_maturity_ms=WED - H if matured else WED + 5 * 24 * H,
+    )
+    _spot_state(tmp_path / "p", pos, last_tick_ms=WED - 30 * M)
+    book = ([(99_999.0, 50.0)], [(100_001.0, 50.0)])
+    market = {
+        "base_symbol": "BTC", "spot_pair": "@142", "spot_token": "UBTC", "quote_token": "USDC", "spot_mid_px": 100_000.0,
+        "perp_mark_px": 100_000.0, "perp_oracle_px": 100_000.0, "funding_rate_h": 0.0000125, "spot_day_vol_usd": 5e7,
+        "perp_day_vol_usd": 1e9, "perp_oi_usd": 1e9, "max_leverage": 40,
+    }
+    state = spa.run_spot_perp_paper_tick(
+        None, state_dir=tmp_path / "p", cfg=_spot_cfg(), now_ms=WED, markets=[market], book_fetcher=lambda *_: book,
+        hlp_summary=(10.0, 1e8), exit_only=True,
+        boros_rates={"BTC": {"fixed_bid_apr_pct": 25.0, "maturity_ms": WED + 60 * 24 * H, "days_to_maturity": 60.0}},
+    )["state"]
+    held = state["positions"]["BTC"]
+    assert (held["rate_mode"], held["boros_margin_usd"]) == ("boros_fixed", 1_000.0)
+    assert (held["boros_locked_apr_pct"] > 20.0) is matured
+    assert state["free_cash_usd"] == pytest.approx(31_000.0, abs=1.0)
+    assert state["equity_usd"] == pytest.approx(50_000.0, abs=1.0)
+
+
+def test_spot_perp_failed_funding_history_still_pays_the_whole_coupon(tmp_path: Path) -> None:
+    """Ticks run at :57 and :12: the ``:00`` coupon used to be paid for the 15 minutes between them."""
+    settle = WED // H * H + H
+    rate = 0.0001
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        kind = json.loads(req.content or b"{}").get("type")
+        if kind == "metaAndAssetCtxs":
+            ctx = {"markPx": "100000", "oraclePx": "100000", "funding": str(rate), "dayNtlVlm": "1e9", "openInterest": "10000"}
+            return httpx.Response(200, json=[{"universe": [{"name": "BTC", "maxLeverage": 40}]}, [ctx]])
+        if kind == "spotMetaAndAssetCtxs":
+            meta = {
+                "tokens": [{"index": 0, "name": "USDC"}, {"index": 1, "name": "UBTC"}],
+                "universe": [{"name": "@142", "tokens": [1, 0]}],
+            }
+            return httpx.Response(200, json=[meta, [{"coin": "@142", "midPx": "100000", "dayNtlVlm": "5e7"}]])
+        if kind == "l2Book":
+            levels = [[{"px": "99999", "sz": "50"}], [{"px": "100001", "sz": "50"}]]
+            return httpx.Response(200, json={"levels": levels})
+        return httpx.Response(500)  # fundingHistory included
+
+    prev = settle - 3 * M
+    _spot_state(tmp_path / "p", _spot_pos(last_accrual_ms=prev, opened_ms=prev - 48 * H, hours_held=48.0), last_tick_ms=prev)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        state = spa.run_spot_perp_paper_tick(
+            client, state_dir=tmp_path / "p", cfg=_spot_cfg(enable_boros_fixed_lock=False), now_ms=settle + 12 * M,
+            hlp_summary=(10.0, 1e8), boros_rates={}, exit_only=True,
+        )["state"]
+    held = state["positions"]["BTC"]
+    assert held["cum_funding_usd"] == pytest.approx(10_000.0 * rate)
+    assert held["hours_held"] == 48.25
