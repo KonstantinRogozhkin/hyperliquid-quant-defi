@@ -835,6 +835,23 @@ def test_specs_target_phase_matches_phase_gate() -> None:
             assert tp_tokens == _tokens(gate), f"{cid}: target_phase={tp!r} != phase_gate={gate!r}"
 
 
+def test_ranked_slice_labels_name_the_coins_that_are_traded() -> None:
+    """``hl_150`` starts at rank 66, and the kernel takes the whole list when a slice begins past its end."""
+    from hl_quant.alpha.forward_paper.goal100_catalog import load_goal100_catalog
+
+    universes, specs = load_goal100_catalog()
+    ranked = [s for s in specs if "rank_lo" in s.params]
+    assert ranked
+    for spec in ranked:
+        name, size = spec.params["universe"], len(universes[spec.params["universe"]])
+        lo, hi = spec.params["rank_lo"], min(spec.params["rank_hi"], size)
+        if lo >= size:
+            lo, hi = 0, size
+        first = {"hl_65": 0, "hl_150": 65}[name]
+        for label in (spec.label_en, spec.label_ru):
+            assert f"HL #{first + lo + 1}–{first + hi}" in label, spec.candidate_id
+
+
 def test_pending_candidate_does_not_accrue_live_hours() -> None:
     """Candidates with rebalance_cycles == 0 keep first_tick_ms=None and live_hours=0.0 until first rebalance."""
     from hl_quant.alpha.forward_paper.goal100_catalog import load_goal100_catalog
