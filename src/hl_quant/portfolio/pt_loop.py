@@ -22,7 +22,7 @@ def estimate_stable_borrow_apr_pct(
     *,
     hyperlend_usdc_apy_pct: float,
     morpho_feusd_apy_pct: float,
-    hyperlend_usdc_utilization_pct: float,
+    hyperlend_usdc_utilization_pct: float | None,
     pt_chain: str = "",
     eth_fluid_lite_usdc_apy_pct: float = 0.0,
     arb_morpho_gtusdgp_apy_pct: float = 0.0,
@@ -47,34 +47,49 @@ def build_limusd_loop_row_kwargs(
     limusd_borrow_apr_pct: float,
     hlp_apr_pct: float,
     liquidity_usd: float = 0.0,
+    borrow_pool_unavailable: bool = False,
 ) -> dict[str, Any] | None:
-    """Return kwargs for a 2.0x LIMUSD loop row when borrow is strictly below supply."""
+    """Return kwargs for a 2.0x LIMUSD loop row, or ``None`` when supply or borrow is not quoted.
+
+    A loop that does not pay (or whose loan pool is unusable) stays in the snapshot as a blocked row at its real,
+    possibly negative, net APR: that is what a loop already held earns.
+    """
     if liminal_limusd_apy_pct <= 0.0 or limusd_borrow_apr_pct <= 0.0:
         return None
-    if (liminal_limusd_apy_pct - limusd_borrow_apr_pct) < PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT:
-        return None
-    if limusd_borrow_apr_pct > PT_LOOP_MAX_BORROW_APR_PCT:
-        return None
     loop_net = liminal_limusd_apy_pct * LIMUSD_LOOP_LEVERAGE - limusd_borrow_apr_pct - LIMUSD_LOOP_FRICTION_PCT
-    if loop_net <= liminal_limusd_apy_pct + PT_LOOP_MIN_UPLIFT_PCT:
-        return None
-    clamped_net = round(max(0.0, loop_net), 2)
+    neg_carry_blocked = (
+        (liminal_limusd_apy_pct - limusd_borrow_apr_pct) < PT_LOOP_MIN_SPREAD_OVER_BORROW_PCT
+        or limusd_borrow_apr_pct > PT_LOOP_MAX_BORROW_APR_PCT
+        or loop_net <= liminal_limusd_apy_pct + PT_LOOP_MIN_UPLIFT_PCT
+    )
+    blocked = neg_carry_blocked or borrow_pool_unavailable
+    net = round(loop_net, 2)
+    if neg_carry_blocked:
+        rate_type = "Blocked (Neg-Carry LIMUSD Loop)"
+    elif borrow_pool_unavailable:
+        rate_type = "Blocked (Borrow Unavailable)"
+    else:
+        rate_type = "Variable (LIMUSD Loop)"
     return {
         "name": "Liminal Basis (LIMUSD) Loop 2x (HyperEVM)",
-        "rate_type": "Variable (LIMUSD Loop)",
+        "rate_type": rate_type,
         "gross_stacked_apr_pct": round(float(liminal_limusd_apy_pct) * LIMUSD_LOOP_LEVERAGE, 2),
         "capital_efficiency_pct": 100.0,
-        "net_deposit_apr_pct": clamped_net,
-        "spread_vs_hlp_pct": round(clamped_net - float(hlp_apr_pct), 2),
+        "net_deposit_apr_pct": net,
+        "spread_vs_hlp_pct": round(net - float(hlp_apr_pct), 2),
         "perp_leverage": LIMUSD_LOOP_LEVERAGE,
         "liq_buffer_pct": LIMUSD_LOOP_LIQ_BUFFER_PCT,
         "key_risks": (
-            f"2x LIMUSD loop (borrow ~{limusd_borrow_apr_pct:.2f}%, буфер {LIMUSD_LOOP_LIQ_BUFFER_PCT:.1f}%), "
+            f"LIMUSD LOOP BLOCKED (borrow {limusd_borrow_apr_pct:.2f}% / net {loop_net:.2f}% vs unlev "
+            f"{liminal_limusd_apy_pct:.2f}%); не лупить!"
+            if blocked
+            else f"2x LIMUSD loop (borrow ~{limusd_borrow_apr_pct:.2f}%, буфер {LIMUSD_LOOP_LIQ_BUFFER_PCT:.1f}%), "
             f"лимит borrow <= {PT_LOOP_MAX_BORROW_APR_PCT:.1f}%"
         ),
-        "allocatable": True,
+        "allocatable": not blocked,
         "issuer_group": "liminal",
         "chain": "HyperEVM",
+        "borrow_apr_pct": round(float(limusd_borrow_apr_pct), 4),
         "liquidity_usd": round(float(liquidity_usd), 2),
     }
 
@@ -90,7 +105,7 @@ def build_pendle_pt_loop_row_kwargs(
     pt_drag: float,
     hyperlend_usdc_apy_pct: float,
     morpho_feusd_apy_pct: float,
-    hyperlend_usdc_utilization_pct: float,
+    hyperlend_usdc_utilization_pct: float | None,
     hlp_apr_pct: float,
     eth_fluid_lite_usdc_apy_pct: float = 0.0,
     arb_morpho_gtusdgp_apy_pct: float = 0.0,

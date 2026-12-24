@@ -30,6 +30,7 @@ from hl_quant.autopilot.rebalance_plan import _plan_transfers, _rebalance_bands
 from hl_quant.autopilot.rebalance_plan import _rebalance_step_limit_reason as _rebalance_step_limit_reason
 from hl_quant.autopilot.reserve_guard import reserve_guard
 from hl_quant.autopilot.risk_budget import (
+    RESERVE,
     PaperRiskPolicy,
     opening_budget,
     read_watch,
@@ -39,6 +40,7 @@ from hl_quant.autopilot.state import (
     _load_or_init_autopilot_state,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, _backfill_tick_history, _load_tick_market, _read_tick_sleeves
+from hl_quant.autopilot.yield_stack import carry_unquoted_held_lots
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.storage.fund_ledger import fund_tick
@@ -136,6 +138,11 @@ def _run_autopilot_tick_locked(
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
     sleeves = _read_tick_sleeves(data_root, cfg) if sleeve_snapshot is None else sleeve_snapshot
+    reserve_info = sleeves.get(RESERVE)
+    if cfg.hold_yield_stack_mix and isinstance(reserve_info, dict):
+        quoted = carry_unquoted_held_lots(state, reserve_info, now_ms=ts_ms)
+        if quoted is not reserve_info:  # a snapshot shared by several portfolios stays as it was
+            sleeves = {**sleeves, RESERVE: quoted}
     guard = reserve_guard(data_root, ts_ms) if risk_policy else None
     if guard and guard.blocked:
         sleeves.setdefault("tier0_lending_reserve", {}).update(

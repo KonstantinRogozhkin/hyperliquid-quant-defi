@@ -13,12 +13,17 @@ At maturity the lot redeems at par into cash (Tier-0) without an exit cost.
 A PT loop lot is ``L`` units of that PT against ``L - 1`` units of floating debt. It is marked from its two
 parts, the PT's own yield and the borrow rate, never from the net loop APR: a dearer borrow is a cost, not a
 bond gain. The parts stay quoted when the loop itself is blocked, re-levered or too short to open anew.
+
+Entry filters (implied yield, pool liquidity, days to maturity) decide what may be bought, never what a held lot
+is worth: a held PT is marked at any live quote of its own series (``PtMark``). A lot nobody quotes is held, not
+sold, while the Pendle feed is down and until ``MISSING_CONFIRM_SNAPSHOTS`` snapshots in a row leave it out
+(``carry_unquoted_lots``).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any
 
@@ -32,6 +37,10 @@ HOME_CHAINS = frozenset({"", "hyperevm", "hyperliquid", "hypercore"})
 _PT_DAYS_RE = re.compile(r",?\s*(\d+(?:\.\d+)?)d\)")
 _PT_LOOP_RE = re.compile(r"\s+Loop\s+(\d+(?:\.\d+)?)x")
 _ANY_LOOP_RE = re.compile(r"\bloop\s+(\d+(?:\.\d+)?)x", re.IGNORECASE)
+# A held issuer is sold as gone only after this many different snapshots in a row without it.
+MISSING_CONFIRM_SNAPSHOTS = 3
+# A lot's maturity comes from whole days in the row name; two series of one PT are at least a week apart.
+_PT_SERIES_TOLERANCE_MS = 3 * MS_PER_DAY
 
 
 def instrument_leverage(instrument: object) -> float:
@@ -59,6 +68,15 @@ class InstrumentQuote:
     unverified_borrow: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class PtMark:
+    """Live net yield of one PT series, quoted whether or not the series may be bought."""
+
+    instrument_id: str
+    apr_pct: float
+    maturity_ms: int
+
+
 def split_pt_loop(instrument_id: str) -> tuple[str, float]:
     """``(plain PT id, leverage)`` of an instrument id; leverage 1.0 when it is not a PT loop."""
     m = _PT_LOOP_RE.search(instrument_id) if instrument_id.startswith("Pendle PT-") else None
@@ -72,25 +90,29 @@ def pt_loop_apr_pct(pt_yield_pct: float, borrow_apr_pct: float, leverage: float)
     return leverage * pt_yield_pct - (leverage - 1.0) * borrow_apr_pct - PT_LOOP_FRICTION_PCT
 
 
+def undated_instrument(name: str) -> tuple[str, float | None]:
+    """``(id, days)`` of a row name: the id drops the days to maturity, which change every day."""
+    m = _PT_DAYS_RE.search(name)
+    if m is None:
+        return name, None
+    bare = (name[: m.start()] + ")" + name[m.end():]).replace(" )", ")").replace("()", "")
+    return " ".join(bare.split()), float(m.group(1))
+
+
 def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuote:
     """Read a ``hl_hyperevm_yield_stack`` strategy row as an instrument quote.
 
-    Only a plain Pendle PT (``Fixed (Pendle PT)`` without a perp hedge) is a fixed-rate lot. Its row
-    name carries the days to maturity (``Pendle PT-sUSDx (Ethereum, 96d)``); the id drops them so the
-    same PT keeps one identity as maturity approaches.
+    Only a plain Pendle PT (``Fixed (Pendle PT)`` without a perp hedge) is a fixed-rate lot. Row names
+    carry the days to maturity (``Pendle PT-sUSDx (Ethereum, 96d)``); the id drops them so the same
+    instrument keeps one identity as maturity approaches.
     """
     name = str(row.get("name") or "").strip()
     rate_type = str(row.get("rate_type") or "").strip().lower()
     blocked = row.get("allocatable") is False or rate_type.startswith("blocked")
-    is_loop = split_pt_loop(name)[1] > 1.0
-    fixed = (rate_type.startswith("fixed (pendle pt") or (blocked and is_loop)) and "perp" not in name.lower()
-    days: float | None = None
-    instrument_id = name
-    if fixed:
-        m = _PT_DAYS_RE.search(name)
-        if m:
-            days = float(m.group(1))
-            instrument_id = (name[: m.start()] + ")" + name[m.end():]).replace(" )", ")").replace("()", "").strip()
+    is_loop = instrument_leverage(name) > 1.0
+    is_pt_loop = split_pt_loop(name)[1] > 1.0
+    fixed = (rate_type.startswith("fixed (pendle pt") or (blocked and is_pt_loop)) and "perp" not in name.lower()
+    instrument_id, days = undated_instrument(name)
     try:
         apr = float(row.get("net_deposit_apr_pct") or 0.0)
     except (TypeError, ValueError):
@@ -105,7 +127,7 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
         apr_pct=apr,
         fixed=fixed and days is not None,
         chain=str(row.get("chain") or "").strip(),
-        days_to_maturity=days,
+        days_to_maturity=days if fixed else None,
         borrow_apr_pct=borrow if borrow > 0.0 else None,
         tradable=not blocked,
         unverified_borrow="unverified" in rate_type,
@@ -113,9 +135,82 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
 
 
 def mark_only_quotes(rows: Iterable[Any]) -> list[InstrumentQuote]:
-    """Blocked PT loops: closed to new money, but their borrow rate still marks a held loop on the same PT."""
+    """Blocked loops: closed to new money, but their borrow rate still marks a held loop on the same collateral."""
     quotes = (parse_instrument_quote(r, str(r.get("issuer_group") or "")) for r in rows if isinstance(r, Mapping))
     return [q for q in quotes if not q.tradable and q.borrow_apr_pct is not None]
+
+
+def pt_marks(rows: Iterable[Any]) -> list[PtMark]:
+    """Read the scanner's ``pendle_pt_marks`` (every live series of the allowlisted PTs) as marks."""
+    out: list[PtMark] = []
+    for r in rows:
+        if not isinstance(r, Mapping):
+            continue
+        try:
+            apr, maturity = float(r["net_apr_pct"]), int(r["maturity_ms"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if r.get("symbol") and maturity > 0:
+            out.append(PtMark(f"Pendle {r['symbol']} ({r.get('chain') or 'Ethereum'})", apr, maturity))
+    return out
+
+
+def _series_mark(marks: Iterable[PtMark], lot: Mapping[str, Any]) -> PtMark | None:
+    """The live mark of the very series a fixed lot holds, matched by name and maturity."""
+    maturity = lot.get("maturity_ms")
+    if not lot.get("fixed") or not maturity:
+        return None
+    base, _ = split_pt_loop(str(lot.get("instrument") or ""))
+    near = [m for m in marks if m.instrument_id == base and abs(m.maturity_ms - int(maturity)) <= _PT_SERIES_TOLERANCE_MS]
+    return min(near, key=lambda m: abs(m.maturity_ms - int(maturity))) if near else None
+
+
+def carry_unquoted_lots(
+    held_fractions: Mapping[str, float],
+    held_lots: Mapping[str, Mapping[str, Any]],
+    protocol_aprs: Mapping[str, float],
+    *,
+    pt_feed_ok: bool,
+    marks: Iterable[PtMark] = (),
+    quotes_ms: int = 0,
+    now_ms: int = 0,
+    runoff_days: float = 15.0,
+) -> tuple[dict[str, InstrumentQuote], dict[str, dict[str, Any]]]:
+    """Held lots without a quote that must be kept at their last mark: ``(issuer -> quote, updated lots)``.
+
+    A PT lot is kept for as long as the Pendle feed is down: no answer is not a missing issuer. Any other lot is
+    kept until ``MISSING_CONFIRM_SNAPSHOTS`` different snapshots (``quotes_ms``) in a row leave its issuer out.
+    """
+    marks = list(marks)
+    carried: dict[str, InstrumentQuote] = {}
+    lots = {str(p): dict(lot) for p, lot in held_lots.items() if isinstance(lot, Mapping)}
+    for p, lot in lots.items():
+        if float(held_fractions.get(p) or 0.0) <= 1e-9:
+            continue
+        feed_down = bool(lot.get("fixed")) and not pt_feed_ok
+        if not feed_down:
+            if p in protocol_aprs or _series_mark(marks, lot) is not None or _runs_off(lot, now_ms, runoff_days):
+                lot.pop("missing_snapshots", None)
+                lot.pop("missing_quotes_ms", None)
+                continue
+            if not quotes_ms or quotes_ms != lot.get("missing_quotes_ms"):
+                lot["missing_snapshots"] = int(lot.get("missing_snapshots") or 0) + 1
+                lot["missing_quotes_ms"] = quotes_ms
+            if lot["missing_snapshots"] >= MISSING_CONFIRM_SNAPSHOTS:
+                continue
+        elif _runs_off(lot, now_ms, runoff_days):
+            continue
+        maturity = lot.get("maturity_ms")
+        carried[p] = InstrumentQuote(
+            instrument_id=str(lot.get("instrument") or ""),
+            group=p,
+            apr_pct=float(lot.get("mark_apr_pct") or 0.0),
+            fixed=bool(lot.get("fixed")),
+            chain=str(lot.get("chain") or ""),
+            days_to_maturity=(int(maturity) - now_ms) / MS_PER_DAY if maturity else None,
+            borrow_apr_pct=lot.get("borrow_apr_pct"),
+        )
+    return carried, lots
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,19 +435,25 @@ def _blocked_loop_unlevered_breach(
     quotes: Mapping[str, InstrumentQuote],
     min_spread_pct: float,
 ) -> list[str]:
-    """Issuers holding a blocked PT loop whose net APR no longer clears unlevered PT + risk premium."""
+    """Issuers holding a blocked loop whose net APR no longer clears the unlevered instrument + risk premium."""
     breached: list[str] = []
     req_spread = max(0.0, float(min_spread_pct))
     for p in sorted(drifted):
         lot = lots.get(p) or {}
         inst = str(lot.get("instrument") or "")
         base, lev = split_pt_loop(inst)
-        if lev <= 1.0:
+        if lev > 1.0:
+            loop_quotes = [q for k, q in quotes.items() if q.borrow_apr_pct is not None and split_pt_loop(k)[0] == base]
+            unlevered_apr = quotes[base].apr_pct if base in quotes else lot.get("pt_yield_pct")
+        elif instrument_leverage(inst) > 1.0:
+            # A floating loop (LIMUSD): the plain instrument is the issuer's best quote without leverage.
+            loop_quotes = [quotes[inst]] if inst in quotes else []
+            plain = [q.apr_pct for q in quotes.values() if q.group == p and q.tradable and q.borrow_apr_pct is None]
+            unlevered_apr = max(plain, default=None)
+        else:
             continue
-        loop_quotes = [q for k, q in quotes.items() if q.borrow_apr_pct is not None and split_pt_loop(k)[0] == base]
         if not loop_quotes or any(q.tradable for q in loop_quotes):
             continue
-        unlevered_apr = quotes[base].apr_pct if base in quotes else lot.get("pt_yield_pct")
         if unlevered_apr is None:
             continue
         if float(lot.get("mark_apr_pct") or 0.0) < float(unlevered_apr) + req_spread:
@@ -401,12 +502,18 @@ def resolve_held_mix(
     now_ms: int = 0,
     prev_ms: int = 0,
     accrual_hours: float = 0.0,
+    marks: Iterable[PtMark] = (),
+    unquoted: Iterable[str] = (),
 ) -> YieldStackMix:
     """Accrue the held mix over the tick, then decide whether to move it to the target.
 
     ``protocol_cap(p)`` is issuer ``p``'s cap as a share of NAV; ``alloc_weight`` is the stack's.
     An empty target (no issuer beats Tier-0) is a real target: the held mix exits to Tier-0 once that pays.
+    ``marks`` price held PTs that may no longer be bought. ``unquoted`` names the issuers kept at their last mark
+    (``carry_unquoted_lots``): with no price for them the mix is not re-optimized.
     """
+    marks = list(marks)
+    unquoted = sorted(unquoted)
     q_map: Mapping[str, InstrumentQuote] = quotes or {}
     hours = max(0.0, accrual_hours)
     held = {str(p): float(f) for p, f in (held_fractions or {}).items() if float(f) > 1e-9}
@@ -425,15 +532,27 @@ def resolve_held_mix(
     #    adopted at its best quote now, like a first tick.
     lots: dict[str, dict[str, Any]] = {}
     rets: dict[str, float] = {}
+    forward: dict[str, float] = {}
     delevered_unverified: list[str] = []
     for p in held:
         lot = dict(held_lots[p]) if held_lots and isinstance(held_lots.get(p), Mapping) else _new_lot(
             p, q_map, protocol_aprs.get(p, tier0_apr_pct), prev_ms or now_ms
         )
-        inst = str(lot.get("instrument") or "")
+        inst = undated_instrument(str(lot.get("instrument") or ""))[0]
+        lot["instrument"] = inst
         base_inst, loop_lev = split_pt_loop(inst)
+        # The lot's own series is marked at its live quote even when it may no longer be bought (depeg, thin pool).
+        own = _series_mark(marks, lot)
+        lot_quotes = q_map
+        if own is not None:
+            base_quote = q_map.get(base_inst) or InstrumentQuote(
+                base_inst, p, own.apr_pct, True, str(lot.get("chain") or ""), None, tradable=False
+            )
+            lot_quotes = {**q_map, base_inst: replace(base_quote, apr_pct=own.apr_pct)}
+        # A yield nobody would buy at prices the lot, but it is not income to plan on.
+        unbuyable = own is not None and not lot_quotes[base_inst].tradable
         if loop_lev > 1.0 and _is_unverified_pt_loop(inst, q_map):
-            base_q = q_map.get(base_inst)
+            base_q = lot_quotes.get(base_inst)
             plain_apr = base_q.apr_pct if base_q is not None else float(lot.get("pt_yield_pct") or lot.get("mark_apr_pct") or 0.0)
             maturity_val = lot.get("maturity_ms")
             lot = {
@@ -449,8 +568,8 @@ def resolve_held_mix(
             delevered_unverified.append(p)
             continue
         mark_prev = float(lot.get("mark_apr_pct") or 0.0)
-        if inst and inst in q_map:
-            mark_now = q_map[inst].apr_pct
+        if inst and inst in lot_quotes:
+            mark_now = lot_quotes[inst].apr_pct
         elif not inst and p in protocol_aprs:
             mark_now = float(protocol_aprs[p])
         elif not lot.get("fixed") and p in protocol_aprs:
@@ -467,11 +586,15 @@ def resolve_held_mix(
                 else (int(maturity) - (prev_ms or now_ms)) / MS_PER_YEAR
             )
             if split_pt_loop(inst)[1] > 1.0:
-                loop_ret = _mark_loop(lot, q_map, tau_prev=tau_prev, tau_now=tau_now, hours=hours)
+                loop_ret = _mark_loop(lot, lot_quotes, tau_prev=tau_prev, tau_now=tau_now, hours=hours)
                 if loop_ret is not None:
                     rets[p], lots[p] = loop_ret, lot
+                    if unbuyable:
+                        forward[p] = min(lot["mark_apr_pct"], float(lot.get("entry_apr_pct") or 0.0))
                     continue
             rets[p] = pt_price(mark_now, tau_now) / pt_price(mark_prev, tau_prev) - 1.0
+            if unbuyable:
+                forward[p] = min(mark_now, float(lot.get("entry_apr_pct") or 0.0))
         else:
             rets[p] = mark_now / 100.0 / HOURS_PER_YEAR * hours
         lot["mark_apr_pct"] = round(mark_now, 4)
@@ -489,9 +612,16 @@ def resolve_held_mix(
     for p in matured:
         drifted.pop(p, None)
         lots.pop(p, None)
-    held_apr = sum(f * float(lots[p]["mark_apr_pct"]) for p, f in drifted.items()) + max(
-        0.0, 1.0 - sum(drifted.values())
-    ) * tier0_apr_pct
+
+    def _mix_apr(fracs: Mapping[str, float], of_lots: Mapping[str, Mapping[str, Any]]) -> float:
+        """Forward APR of a mix; whatever it leaves unallocated earns Tier-0."""
+        lot_apr = sum(
+            f * (forward[p] if p in forward and of_lots[p] is lots.get(p) else float(of_lots[p]["mark_apr_pct"]))
+            for p, f in fracs.items()
+        )
+        return lot_apr + max(0.0, 1.0 - sum(fracs.values())) * tier0_apr_pct
+
+    held_apr = _mix_apr(drifted, lots)
 
     # 3. Price the move to the target: each leg at its own instrument's cost; changing the instrument
     #    inside a group exits the whole held lot and enters the whole target lot.
@@ -535,9 +665,7 @@ def resolve_held_mix(
             else:
                 new_fracs.pop(p, None)
                 new_lots.pop(p, None)
-        new_held_apr = sum(f * float(new_lots[p]["mark_apr_pct"]) for p, f in new_fracs.items()) + max(
-            0.0, 1.0 - sum(new_fracs.values())
-        ) * tier0_apr_pct
+        new_held_apr = _mix_apr(new_fracs, new_lots)
         exit_cost_usd = alloc_usd * exit_cost_frac / 1e4
         return YieldStackMix(
             new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
@@ -545,9 +673,14 @@ def resolve_held_mix(
         )
 
     # An issuer without a quote is sold on its own. A PT close to maturity only left the scanner's window:
-    # it redeems at par for free, so it is held and keeps the yield it was last marked at.
+    # it redeems at par for free, so it is held and keeps the yield it was last marked at. A PT whose series is
+    # still quoted only left the entry filters: it is held at that quote.
     missing = sorted(
-        p for p in drifted if p not in protocol_aprs and not _runs_off(lots[p], now_ms, policy.pt_runoff_days)
+        p
+        for p in drifted
+        if p not in protocol_aprs
+        and not _runs_off(lots[p], now_ms, policy.pt_runoff_days)
+        and _series_mark(marks, lots[p]) is None
     )
     if missing:
         return _exit_issuers(missing, f"forced_missing({','.join(missing)})")
@@ -571,9 +704,7 @@ def resolve_held_mix(
             else:
                 new_fracs.pop(p, None)
                 new_lots.pop(p, None)
-        new_held_apr = sum(f * float(new_lots[p]["mark_apr_pct"]) for p, f in new_fracs.items()) + max(
-            0.0, 1.0 - sum(new_fracs.values())
-        ) * tier0_apr_pct
+        new_held_apr = _mix_apr(new_fracs, new_lots)
         trim_cost_usd = alloc_usd * trim_cost_frac / 1e4
         return YieldStackMix(
             new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
@@ -588,12 +719,12 @@ def resolve_held_mix(
     if blocked_exit:
         return _exit_issuers(blocked_exit, f"forced_blocked_loop({','.join(blocked_exit)})")
     uplift_daily_usd = (target_apr_pct - held_apr) / 100.0 * alloc_usd / 365.0
-    if changes and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
+    if not unquoted and changes and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
         return _switch("switch_payback")
     hold_reason = (
         f"delevered_unverified_pt_loop({','.join(sorted(delevered_unverified))})"
         if delevered_unverified
-        else ("matured" if matured else "held")
+        else ("matured" if matured else (f"held_unquoted({','.join(unquoted)})" if unquoted else "held"))
     )
     return YieldStackMix(drifted, round(held_apr, 4), dict(target_fractions), target_apr_pct, 0.0, False,
                          hold_reason, lots, period_ret, matured)

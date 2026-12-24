@@ -24,7 +24,7 @@ import httpx
 from hl_quant.common.http import make_client
 
 from hl_quant import hl_boros_fixed_funding as boros, hl_hyperevm_defi as evm
-from hl_quant.common.degradation import note_degraded
+from hl_quant.common.degradation import note_degraded, warn_degraded
 from hl_quant.data.defillama import DEFILLAMA_LEND_BORROW_URL, DEFILLAMA_POOLS_URL, get_defillama
 from hl_quant.portfolio.pt_loop import build_limusd_loop_row_kwargs, build_pendle_pt_loop_row_kwargs
 
@@ -55,6 +55,9 @@ MIN_PENDLE_PT_LIQUIDITY_USD = 2_000_000.0
 MIN_HYPEREVM_PENDLE_PT_LIQUIDITY_USD = 500_000.0
 MIN_PENDLE_PT_TTM_DAYS = 14.0
 MAX_PENDLE_PT_TTM_DAYS = 180.0
+# Implied yields a new PT lot may be bought at; outside the range the quote is a depeg or a broken pool.
+MIN_PENDLE_PT_IMPLIED_PCT = 0.5
+MAX_PENDLE_PT_IMPLIED_PCT = 45.0
 _CHAIN_ID_NAMES: dict[int, str] = {
     1: "Ethereum",
     42161: "Arbitrum",
@@ -100,7 +103,8 @@ class HyperEvmYieldInputs:
     khype_borrow_apr_pct: float = 0.0
     khype_borrow_pool_unavailable: bool = False
     limusd_borrow_apr_pct: float = 0.0
-    hyperlend_usdc_utilization_pct: float = 0.0
+    limusd_borrow_pool_unavailable: bool = False
+    hyperlend_usdc_utilization_pct: float | None = 0.0  # None: not quoted, so the pool is gated
     hyperlend_usdc_utilization_gated: bool = False
     felix_feusd_stability_apy_pct: float = 0.0
     felix_feusd_stability_tvl_usd: float = 0.0
@@ -133,6 +137,8 @@ class HyperEvmYieldInputs:
     midas_mhyper_tvl_usd: float = 0.0
     pendle_feed_ok: bool = False
     pendle_pt_markets: tuple[dict[str, Any], ...] = ()
+    # Every live series of the allowlisted stable PTs, entry filters aside: prices lots already held.
+    pendle_pt_marks: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -175,14 +181,14 @@ def is_allocatable_yield_stack_strategy(row: dict[str, Any] | YieldStackStrategy
 
 
 def is_tier0_lending_pool_eligible(inputs: dict[str, Any] | None, apy_key: str) -> bool:
-    """Return False when a lending pool is utilization-gated (e.g. HyperLend USDC > 88% utilization)."""
+    """Return False when a lending pool is utilization-gated (e.g. HyperLend USDC > 88% utilization or unknown)."""
     if not isinstance(inputs, dict):
         return True
     if apy_key == "hyperlend_usdc_apy_pct":
         if bool(inputs.get("hyperlend_usdc_utilization_gated")):
             return False
-        util_pct = _f(inputs.get("hyperlend_usdc_utilization_pct"), 0.0)
-        if util_pct > HYPERLEND_MAX_SAFE_UTILIZATION_PCT:
+        util_raw = inputs.get("hyperlend_usdc_utilization_pct", 0.0)
+        if util_raw is None or _f(util_raw, 0.0) > HYPERLEND_MAX_SAFE_UTILIZATION_PCT:
             return False
     return True
 
@@ -334,8 +340,8 @@ def build_hyperevm_yield_strategies(
     elif borrow_pool_unavailable:
         loop_rate_type = "Blocked (Borrow Unavailable)"
         loop_risks = (
-            f"BORROW POOL UNAVAILABLE (все найденные пулы отклонены по TVL/utilization > "
-            f"{BORROW_POOL_MAX_UTILIZATION_PCT:.0f}%, live borrow {live_borrow_apr:.2f}%); не лупить!"
+            f"BORROW POOL UNAVAILABLE (нет пула с подтверждённой utilization <= "
+            f"{BORROW_POOL_MAX_UTILIZATION_PCT:.0f}% и TVL, live borrow {live_borrow_apr:.2f}%); не лупить!"
         )
     else:
         loop_rate_type = "Fixed (Boros)" if use_boros_loop else "Floating"
@@ -439,7 +445,7 @@ def build_hyperevm_yield_strategies(
                 liquidity_usd=round(inp.liminal_limusd_tvl_usd, 2),
             )
         )
-        llk = build_limusd_loop_row_kwargs(liminal_limusd_apy_pct=inp.liminal_limusd_apy_pct, limusd_borrow_apr_pct=inp.limusd_borrow_apr_pct, hlp_apr_pct=inp.hlp_apr_pct, liquidity_usd=inp.liminal_limusd_tvl_usd)
+        llk = build_limusd_loop_row_kwargs(liminal_limusd_apy_pct=inp.liminal_limusd_apy_pct, limusd_borrow_apr_pct=inp.limusd_borrow_apr_pct, hlp_apr_pct=inp.hlp_apr_pct, liquidity_usd=inp.liminal_limusd_tvl_usd, borrow_pool_unavailable=inp.limusd_borrow_pool_unavailable)
         if llk is not None:
             rows.append(YieldStackStrategyRow(**llk))
 
@@ -609,18 +615,9 @@ def fetch_hype_funding_30d_apr(
     return round(apr_7d, 2), round(apr_30d, 2)
 
 
-def parse_pendle_v2_pt_markets(
-    raw_markets: list[dict[str, Any]],
-    *,
-    now_ms: int | None = None,
-    min_liquidity_usd: float = MIN_PENDLE_PT_LIQUIDITY_USD,
-    min_hyperevm_liquidity_usd: float = MIN_HYPEREVM_PENDLE_PT_LIQUIDITY_USD,
-    min_ttm_days: float = MIN_PENDLE_PT_TTM_DAYS,
-    max_ttm_days: float = MAX_PENDLE_PT_TTM_DAYS,
-) -> list[dict[str, Any]]:
-    """Filter Pendle v2 `/core/v1/markets/all` entries to audited, liquid, non-trap fixed-yield PTs."""
-    ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-    best_by_group: dict[str, dict[str, Any]] = {}
+def _live_pendle_pt_series(raw_markets: list[dict[str, Any]], *, ref_ms: int) -> list[dict[str, Any]]:
+    """Every unexpired, quoted series of the allowlisted PTs, before any entry filter."""
+    out: list[dict[str, Any]] = []
     for m in raw_markets:
         if not isinstance(m, dict):
             continue
@@ -635,9 +632,9 @@ def parse_pendle_v2_pt_markets(
         if any(ex in sym_up for ex in EXCLUDED_ASSETS):
             continue
         details = m["details"] if isinstance(m.get("details"), dict) else m
-        raw_implied = _f(details.get("impliedApy"), _f(m.get("impliedApy"), 0.0))
-        implied_pct = raw_implied * 100.0 if 0.0 < raw_implied <= 5.0 else raw_implied
-        if not (0.5 <= implied_pct <= 45.0):
+        # Always a fraction: a deep depeg quotes 15.6 (1 560% a year), which must not read as 15.6%.
+        implied_pct = _f(details.get("impliedApy"), _f(m.get("impliedApy"), 0.0)) * 100.0
+        if implied_pct <= 0.0:
             continue
         liq_raw = details.get("liquidity", m.get("liquidity"))
         liq_usd = _f(liq_raw.get("usd") if isinstance(liq_raw, dict) else liq_raw, 0.0)
@@ -654,7 +651,7 @@ def parse_pendle_v2_pt_markets(
                 ttm_days = (dt_exp.timestamp() * 1000.0 - ref_ms) / 86_400_000.0
             except ValueError:
                 ttm_days = 0.0
-        if not (min_ttm_days <= ttm_days <= max_ttm_days):
+        if ttm_days <= 0.0:
             continue
         matched: tuple[str, float, bool] | None = None
         for token_sub, group, drag_pct, is_hype_lst in _PENDLE_PT_ALLOWLIST:
@@ -666,22 +663,76 @@ def parse_pendle_v2_pt_markets(
         issuer_group, drag_pct, is_hype_lst = matched
         if is_hype_lst and chain_id != 999:
             continue
-        req_liq = min_hyperevm_liquidity_usd if (chain_id == 999 and is_hype_lst) else min_liquidity_usd
-        if liq_usd < req_liq:
+        out.append(
+            {
+                "symbol": name if sym_up.startswith("PT-") else f"PT-{name}",
+                "issuer_group": issuer_group,
+                "chain": _CHAIN_ID_NAMES[chain_id],
+                "chain_id": chain_id,
+                "implied_pct": implied_pct,
+                "drag_pct": drag_pct,
+                "liq_usd": liq_usd,
+                "tvl_usd": tvl_usd,
+                "ttm_days": ttm_days,
+                "is_hype_lst": is_hype_lst,
+            }
+        )
+    return out
+
+
+def parse_pendle_v2_pt_marks(raw_markets: list[dict[str, Any]], *, now_ms: int | None = None) -> list[dict[str, Any]]:
+    """Live net yield of every allowlisted stable PT series, whatever its yield, liquidity or days to maturity.
+
+    The entry filters keep a depegged or drained PT from being bought. A lot already held must still be marked at
+    its price, or its loss never reaches the NAV.
+    """
+    ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    return [
+        {
+            "symbol": s["symbol"],
+            "issuer_group": s["issuer_group"],
+            "chain": s["chain"],
+            "net_apr_pct": round(s["implied_pct"] - s["drag_pct"], 2),
+            "liquidity_usd": round(s["liq_usd"], 2),
+            "maturity_ms": int(ref_ms + s["ttm_days"] * 86_400_000.0),
+        }
+        for s in _live_pendle_pt_series(raw_markets, ref_ms=ref_ms)
+        if not s["is_hype_lst"] and s["liq_usd"] > 0.0
+    ]
+
+
+def parse_pendle_v2_pt_markets(
+    raw_markets: list[dict[str, Any]],
+    *,
+    now_ms: int | None = None,
+    min_liquidity_usd: float = MIN_PENDLE_PT_LIQUIDITY_USD,
+    min_hyperevm_liquidity_usd: float = MIN_HYPEREVM_PENDLE_PT_LIQUIDITY_USD,
+    min_ttm_days: float = MIN_PENDLE_PT_TTM_DAYS,
+    max_ttm_days: float = MAX_PENDLE_PT_TTM_DAYS,
+) -> list[dict[str, Any]]:
+    """Filter Pendle v2 `/core/v1/markets/all` entries to audited, liquid, non-trap fixed-yield PTs."""
+    ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    best_by_group: dict[str, dict[str, Any]] = {}
+    for s in _live_pendle_pt_series(raw_markets, ref_ms=ref_ms):
+        if not (MIN_PENDLE_PT_IMPLIED_PCT <= s["implied_pct"] <= MAX_PENDLE_PT_IMPLIED_PCT):
             continue
-        pt_symbol = name if sym_up.startswith("PT-") else f"PT-{name}"
+        if not (min_ttm_days <= s["ttm_days"] <= max_ttm_days):
+            continue
+        if s["liq_usd"] < (min_hyperevm_liquidity_usd if s["is_hype_lst"] else min_liquidity_usd):
+            continue
+        issuer_group = s["issuer_group"]
         row = {
-            "symbol": pt_symbol,
+            "symbol": s["symbol"],
             "issuer_group": issuer_group,
-            "chain": _CHAIN_ID_NAMES[chain_id],
-            "chain_id": chain_id,
-            "implied_apy_pct": round(implied_pct, 2),
-            "bridge_roll_drag_pct": drag_pct,
-            "net_deposit_apr_pct": round(max(0.0, implied_pct - drag_pct), 2),
-            "liquidity_usd": round(liq_usd, 2),
-            "tvl_usd": round(tvl_usd, 2),
-            "days_to_maturity": round(ttm_days, 1),
-            "is_hype_lst": is_hype_lst,
+            "chain": s["chain"],
+            "chain_id": s["chain_id"],
+            "implied_apy_pct": round(s["implied_pct"], 2),
+            "bridge_roll_drag_pct": s["drag_pct"],
+            "net_deposit_apr_pct": round(max(0.0, s["implied_pct"] - s["drag_pct"]), 2),
+            "liquidity_usd": round(s["liq_usd"], 2),
+            "tvl_usd": round(s["tvl_usd"], 2),
+            "days_to_maturity": round(s["ttm_days"], 1),
+            "is_hype_lst": s["is_hype_lst"],
         }
         prev = best_by_group.get(issuer_group)
         if prev is None or (row["days_to_maturity"] >= 20.0 and row["liquidity_usd"] >= 2_000_000.0, row["implied_apy_pct"], row["liquidity_usd"]) > (prev["days_to_maturity"] >= 20.0 and prev["liquidity_usd"] >= 2_000_000.0, prev["implied_apy_pct"], prev["liquidity_usd"]):
@@ -694,19 +745,23 @@ def fetch_pendle_v2_pt_markets(
     *,
     pendle_url: str = PENDLE_V2_MARKETS_ALL_URL,
     now_ms: int | None = None,
-) -> tuple[bool, list[dict[str, Any]]]:
-    """Fetch and filter active Pendle v2 fixed-yield PTs (graceful fail-open on upstream outage)."""
+) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(feed ok, PTs open to new money, marks of every live series)`` from Pendle v2.
+
+    An outage returns ``(False, [], [])``: the allocator then keeps held PTs at their last mark.
+    """
     try:
         r = client.get(pendle_url, timeout=15.0)
         if r.status_code != 200:
-            return False, []
+            raise RuntimeError(f"Pendle markets HTTP {r.status_code}")
         payload = r.json()
         raw_list = payload.get("markets") if isinstance(payload, dict) else payload
-        if not isinstance(raw_list, list):
-            return False, []
-        return True, parse_pendle_v2_pt_markets(raw_list, now_ms=now_ms)
-    except Exception:
-        return False, []
+        if not isinstance(raw_list, list) or not raw_list:
+            raise RuntimeError("Pendle markets payload is empty or malformed")
+        return True, parse_pendle_v2_pt_markets(raw_list, now_ms=now_ms), parse_pendle_v2_pt_marks(raw_list, now_ms=now_ms)
+    except Exception as exc:
+        warn_degraded(__name__, "pendle_pt_markets", exc)
+        return False, [], []
 
 
 def fetch_hyperevm_yield_inputs(
@@ -882,11 +937,15 @@ def fetch_hyperevm_yield_inputs(
     # Optional live DeFiLlama /lendBorrow lookup for real liquid borrow APRs & pool utilization guards
     liquid_khype_borrow_aprs: list[float] = []
     rejected_khype_borrow_aprs: list[float] = []
-    limusd_borrow_apr = 0.0
-    hyperlend_usdc_util_pct = 0.0
+    liquid_limusd_borrow_aprs: list[float] = []
+    rejected_limusd_borrow_aprs: list[float] = []
+    # A pool whose utilization is unknown (feed down, no row, no totals) is not fit for use: None, never 0%.
+    hyperlend_usdc_util_pct: float | None = None
     try:
         rlb = get_defillama(client, defillama_lend_borrow_url, timeout=20.0)
-        if rlb.status_code == 200:
+        if rlb.status_code != 200:
+            note_degraded(__name__, "hyperlend_reserves", RuntimeError(f"lendBorrow HTTP {rlb.status_code}"))
+        else:
             lb_rows = rlb.json()
             if isinstance(lb_rows, dict):
                 lb_rows = lb_rows.get("data")
@@ -905,29 +964,29 @@ def fetch_hyperevm_yield_inputs(
                     util_pct = (
                         min(100.0, max(0.0, (tot_bor / tot_sup) * 100.0))
                         if (tot_sup > 0.0 and tot_bor >= 0.0)
-                        else 0.0
+                        else None
                     )
+                    util_ok = util_pct is not None and util_pct <= BORROW_POOL_MAX_UTILIZATION_PCT
                     if pid in loop_stable_borrow_pool_ids and net_b > 0.0:
-                        sup_ok = tot_sup <= 0.0 or tot_sup >= min_yield_stack_tvl_usd
-                        util_ok = util_pct <= BORROW_POOL_MAX_UTILIZATION_PCT
-                        if sup_ok and util_ok:
+                        if util_ok and tot_sup >= min_yield_stack_tvl_usd:
                             liquid_khype_borrow_aprs.append(net_b)
                         else:
                             rejected_khype_borrow_aprs.append(net_b)
-                    if pid in limusd_borrow_pool_ids and net_b > 0.0 and util_pct <= BORROW_POOL_MAX_UTILIZATION_PCT:
-                        limusd_borrow_apr = min(limusd_borrow_apr, net_b) if limusd_borrow_apr > 0.0 else net_b
-                    if pid == hyperlend_usdc_pool_id and tot_sup > 0.0 and tot_bor >= 0.0:
+                    if pid in limusd_borrow_pool_ids and net_b > 0.0:
+                        (liquid_limusd_borrow_aprs if util_ok else rejected_limusd_borrow_aprs).append(net_b)
+                    if pid == hyperlend_usdc_pool_id:
                         hyperlend_usdc_util_pct = util_pct
     except Exception as exc:
         note_degraded(__name__, "hyperlend_reserves", exc)
-    khype_borrow_pool_unavailable = bool((not liquid_khype_borrow_aprs) and rejected_khype_borrow_aprs)
+    khype_borrow_pool_unavailable = not liquid_khype_borrow_aprs
     if liquid_khype_borrow_aprs:
         khype_borrow_apr = min(liquid_khype_borrow_aprs)
     elif rejected_khype_borrow_aprs:
         khype_borrow_apr = min(rejected_khype_borrow_aprs)
     else:
         khype_borrow_apr = 0.0
-    hyperlend_util_gated = hyperlend_usdc_util_pct > HYPERLEND_MAX_SAFE_UTILIZATION_PCT
+    limusd_borrow_apr = min(liquid_limusd_borrow_aprs or rejected_limusd_borrow_aprs or [0.0])
+    hyperlend_util_gated = hyperlend_usdc_util_pct is None or hyperlend_usdc_util_pct > HYPERLEND_MAX_SAFE_UTILIZATION_PCT
 
     # Optional live Ethena sUSDe 30d yield lookup (falls back to DefiLlama SUSDE)
     susde_live_apr = susde_dl_apy
@@ -944,7 +1003,7 @@ def fetch_hyperevm_yield_inputs(
         note_degraded(__name__, "ethena_susde_apr", exc)
 
     # Optional live Pendle v2 fixed-yield PT markets
-    pendle_ok, pendle_pts = fetch_pendle_v2_pt_markets(client, pendle_url=pendle_url, now_ms=now_ms)
+    pendle_ok, pendle_pts, pendle_marks = fetch_pendle_v2_pt_markets(client, pendle_url=pendle_url, now_ms=now_ms)
 
     return HyperEvmYieldInputs(
         observed_at_ms=now_ms,
@@ -971,7 +1030,8 @@ def fetch_hyperevm_yield_inputs(
         khype_borrow_apr_pct=round(khype_borrow_apr, 2),
         khype_borrow_pool_unavailable=khype_borrow_pool_unavailable,
         limusd_borrow_apr_pct=round(limusd_borrow_apr, 2),
-        hyperlend_usdc_utilization_pct=round(hyperlend_usdc_util_pct, 2),
+        limusd_borrow_pool_unavailable=not liquid_limusd_borrow_aprs,
+        hyperlend_usdc_utilization_pct=None if hyperlend_usdc_util_pct is None else round(hyperlend_usdc_util_pct, 2),
         hyperlend_usdc_utilization_gated=hyperlend_util_gated,
         felix_feusd_stability_apy_pct=round(felix_stab_apy, 2),
         felix_feusd_stability_tvl_usd=round(felix_stab_tvl, 2),
@@ -1001,6 +1061,7 @@ def fetch_hyperevm_yield_inputs(
         midas_mhyper_tvl_usd=round(midas_mhyper_tvl, 2),
         pendle_feed_ok=pendle_ok,
         pendle_pt_markets=tuple(pendle_pts),
+        pendle_pt_marks=tuple(pendle_marks),
     )
 
 

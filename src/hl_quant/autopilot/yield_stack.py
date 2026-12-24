@@ -4,10 +4,57 @@ Extracted verbatim from ``hl_quant.hl_autopilot`` (now a re-export facade)."""
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
-from hl_quant.common.num import as_float
+from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.portfolio.yield_stack_mix import PtMark, carry_unquoted_lots
+
+
+def held_pt_marks(t0_info: dict[str, Any]) -> list[PtMark]:
+    """Live marks of the Pendle PT series, bought or not (``pendle_pt_marks`` of the Yield Stack snapshot)."""
+    return [PtMark(**m) for m in t0_info.get("yield_stack_pt_marks") or [] if isinstance(m, dict)]
+
+
+def carry_unquoted_held_lots(state: dict[str, Any], t0_info: dict[str, Any], *, now_ms: int) -> dict[str, Any]:
+    """``t0_info`` with the held lots that are unquoted for now put back at their last mark.
+
+    Without this a Pendle outage or one incomplete snapshot looks like issuers leaving the market: the stack
+    sells them at 25 bps, and the fund cuts the stack's target weight. The lots' missing-snapshot counters are
+    kept in ``state``.
+    """
+    held = dict_or_empty(state.get("yield_stack_held_mix"))
+    lots = dict_or_empty(state.get("yield_stack_held_lots"))
+    if not held or not lots:
+        return t0_info
+    aprs = dict_or_empty(t0_info.get("yield_stack_protocol_aprs"))
+    carried, state["yield_stack_held_lots"] = carry_unquoted_lots(
+        held,
+        lots,
+        aprs,
+        pt_feed_ok=t0_info.get("yield_stack_pt_feed_ok") is not False,
+        marks=held_pt_marks(t0_info),
+        quotes_ms=as_int(t0_info.get("yield_stack_quotes_ms")),
+        now_ms=now_ms,
+    )
+    if not carried:
+        return t0_info
+    new_aprs = {**aprs, **{p: max(q.apr_pct, as_float(aprs.get(p))) for p, q in carried.items()}}
+    return {
+        **t0_info,
+        "yield_stack_protocol_aprs": new_aprs,
+        "yield_stack_protocol_count": len(new_aprs),
+        "yield_stack_apr_pct": max(as_float(t0_info.get("yield_stack_apr_pct")), *(q.apr_pct for q in carried.values())),
+        "yield_stack_instrument_quotes": {
+            **dict_or_empty(t0_info.get("yield_stack_instrument_quotes")),
+            **{q.instrument_id: asdict(q) for q in carried.values() if q.instrument_id},
+        },
+        # An empty snapshot reads as an unhealthy stack; any other reason (the peg) stands.
+        "yield_stack_healthy": bool(t0_info.get("yield_stack_healthy")) or not aprs,
+        "yield_stack_unquoted": sorted(carried),
+    }
 
 
 def _yield_stack_qualifying_protocols(cfg: AutopilotConfig, t0_info: dict[str, Any]) -> list[tuple[str, float]]:

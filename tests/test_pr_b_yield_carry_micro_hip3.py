@@ -55,7 +55,11 @@ def test_pendle_pt_loop_25x_and_limusd_loop_2x() -> None:
     assert lim_row is not None and lim_row["allocatable"] is True
     assert lim_row["net_deposit_apr_pct"] == pytest.approx(20.65, abs=0.05)
 
-    assert build_limusd_loop_row_kwargs(liminal_limusd_apy_pct=6.5, limusd_borrow_apr_pct=6.0, hlp_apr_pct=3.7) is None
+    # A loop that does not pay is quoted as blocked: its real APR still marks a loop already held.
+    blocked = build_limusd_loop_row_kwargs(liminal_limusd_apy_pct=6.5, limusd_borrow_apr_pct=6.0, hlp_apr_pct=3.7)
+    assert blocked is not None and blocked["allocatable"] is False and blocked["rate_type"].startswith("Blocked")
+    assert blocked["net_deposit_apr_pct"] == pytest.approx(6.65) and blocked["borrow_apr_pct"] == 6.0
+    assert build_limusd_loop_row_kwargs(liminal_limusd_apy_pct=6.5, limusd_borrow_apr_pct=0.0, hlp_apr_pct=3.7) is None
 
 
 def test_oai_aliases_in_pre_ipo_bases() -> None:
