@@ -32,7 +32,7 @@ _BASELINE: dict[str, int] = {
     "autopilot/weights.py": 6,
     "diagnostics/standards.py": 1,
     "diagnostics/telemetry/_shared.py": 1,
-    "diagnostics/telemetry/lookthrough.py": 3,
+    "diagnostics/telemetry/lookthrough.py": 2,
     "hl_activity_log.py": 1,
     "hl_capital_efficiency.py": 1,
     "hl_counterfactual.py": 2,

@@ -53,7 +53,6 @@
     "equity_curve": [],
     "equity_usd": 90007.565,
     "ewma_apr_by_key": {
-     "SOL@bybit:long_hl": 35.04,
      "SOL@bybit:short_hl": 78.84
     },
     "free_cash_usd": 9000.7565,
@@ -185,12 +184,6 @@
     "schema_version": 1,
     "share_price": 0.900076,
     "spread_history_by_key": {
-     "SOL@bybit:long_hl": [
-      [
-       1796714400000.0,
-       35.04
-      ]
-     ],
      "SOL@bybit:short_hl": [
       [
        1796700000000.0,
@@ -302,7 +295,6 @@
    "equity_curve": [],
    "equity_usd": 90007.565,
    "ewma_apr_by_key": {
-    "SOL@bybit:long_hl": 35.04,
     "SOL@bybit:short_hl": 78.84
    },
    "free_cash_usd": 9000.7565,
@@ -434,12 +426,6 @@
    "schema_version": 1,
    "share_price": 0.900076,
    "spread_history_by_key": {
-    "SOL@bybit:long_hl": [
-     [
-      1796714400000.0,
-      35.04
-     ]
-    ],
     "SOL@bybit:short_hl": [
      [
       1796700000000.0,

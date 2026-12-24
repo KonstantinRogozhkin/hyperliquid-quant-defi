@@ -580,7 +580,7 @@ def test_pr120_round2_codex_fixes_disambig_timeline_flat_denom_statarb_fields_an
     assert attr_spot.windowed_attribution["24h"]["mtm_boundary_available"] is False
     assert attr_spot.windowed_attribution["24h"]["testnet_return_pct"] is None
 
-    # Non-USD feeToken + builderFee normalized identically to ITD in windowed attribution,
+    # Non-USD feeToken normalized (builderFee is already inside fee) identically to ITD in windowed attribution,
     # and stale ending paper tick (12h before obs_ms) leaves 24h paper_return_pct as None.
     stale_paper_dir = tmp_path / "stale_paper"
     stale_paper_dir.mkdir(parents=True, exist_ok=True)
@@ -594,12 +594,12 @@ def test_pr120_round2_codex_fixes_disambig_timeline_flat_denom_statarb_fields_an
     fee_snap = {
         **flat_snap,
         "fills": [
-            {"coin": "ETH", "px": 3000.0, "sz": 0.1, "side": "B", "fee": 0.001, "builderFee": 1.0, "feeToken": "ETH", "closedPnl": 104.0, "time": now_ms - 3_600_000, "tid": 11, "oid": 111, "crossed": False}
+            {"coin": "ETH", "px": 3000.0, "sz": 0.1, "side": "B", "fee": 0.001, "builderFee": 1.0, "feeToken": "ETH", "closedPnl": 103.0, "time": now_ms - 3_600_000, "tid": 11, "oid": 111, "crossed": False}
         ],
     }
     attr_fee = compute_post_trade_attribution(fee_snap, paper_dir=stale_paper_dir)
-    # 0.001 ETH * 3000 + $1 builderFee = $4.0 total USD fee -> net = $100 on $1000 start = 10.0%
-    assert abs(attr_fee.windowed_attribution["24h"]["fees_usd"] - (-4.0)) < 1e-3
+    # 0.001 ETH * 3000 = $3.0 total USD fee, builderFee included -> net = $100 on $1000 start = 10.0%
+    assert abs(attr_fee.windowed_attribution["24h"]["fees_usd"] - (-3.0)) < 1e-3
     assert abs(attr_fee.windowed_attribution["24h"]["testnet_return_pct"] - 10.0) < 1e-3
     assert attr_fee.windowed_attribution["24h"]["paper_return_pct"] is None
 

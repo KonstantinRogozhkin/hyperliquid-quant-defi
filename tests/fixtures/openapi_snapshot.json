@@ -2010,6 +2010,21 @@
               ],
               "title": "Closed Summary"
             },
+            "fund_positions": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fund Positions"
+            },
             "generated_at_utc": {
               "title": "Generated At Utc",
               "type": "string"
@@ -8034,6 +8049,21 @@
                 }
               ],
               "title": "Closed Summary"
+            },
+            "fund_positions": {
+              "anyOf": [
+                {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fund Positions"
             },
             "generated_at_utc": {
               "title": "Generated At Utc",

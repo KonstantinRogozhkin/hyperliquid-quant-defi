@@ -13,6 +13,7 @@ from hl_quant import cross_dex_scanner as cds
 from hl_quant import persistence_clock as pc
 from hl_quant.apps.cross_dex.config import CrossDexPaperConfig
 from hl_quant.apps.cross_dex.context import VenueQuotes
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.num import as_float
 from hl_quant.data.market_data_bus import (
     extract_mids_and_ctxs_from_bus,
@@ -115,6 +116,7 @@ def fetch_hyperliquid_quotes_with_bus(
                     oracle_px=oracle_px if oracle_px > 0 else None,
                     funding_interval_h=1.0,
                     next_funding_ms=next_funding_ms,
+                    max_leverage=int(as_float(ctx.get("max_leverage"))) or None,
                 )
             if out:
                 return out
@@ -122,10 +124,29 @@ def fetch_hyperliquid_quotes_with_bus(
     return cds.fetch_hyperliquid_quotes(client, info_url=info_url)
 
 
+def fetch_aster_open_interest_usd(client: httpx.Client, quote: cds.DexMarketQuote) -> float:
+    """USD open interest of one Aster market; ``0.0`` when it could not be read."""
+    try:
+        resp = client.get(f"{cds.ASTER_FAPI}/fapi/v1/openInterest", params={"symbol": quote.raw_symbol}, timeout=1.5)
+        resp.raise_for_status()
+        return round(max(0.0, as_float(resp.json().get("openInterest"))) * quote.mark_px, 2)
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        note_degraded(__name__, "aster.open_interest", exc)
+        return 0.0
+
+
+def _hl_priority_coins(hl_q: dict[str, cds.DexMarketQuote]) -> list[str]:
+    """Hyperliquid's 15 largest |funding| (>= 18% APR), then its 20 most traded coins."""
+    by_apr = sorted(hl_q, key=lambda c: -abs(float(hl_q[c].funding_apr_pct or 0.0)))[:15]
+    by_vol = sorted(hl_q, key=lambda c: -float(hl_q[c].day_vol_usd or 0.0))[:20]
+    return list(dict.fromkeys([*(c for c in by_apr if abs(float(hl_q[c].funding_apr_pct or 0.0)) >= 18.0), *by_vol]))
+
+
 def load_venue_quotes(
     client: httpx.Client,
     *,
     cfg: CrossDexPaperConfig,
+    state: dict[str, Any],
     state_dir: Path,
     ts_ms: int,
     hl_quotes: dict[str, cds.DexMarketQuote] | None,
@@ -184,22 +205,7 @@ def load_venue_quotes(
         aster_q = aster_quotes
     elif cfg.enable_aster and lighter_quotes is None:
         try:
-            hl_apr_prio = [
-                c
-                for c, hq in sorted(
-                    hl_q.items(),
-                    key=lambda kv: -abs(float(getattr(kv[1], "funding_apr_pct", 0.0) or 0.0)),
-                )[:15]
-                if abs(float(getattr(hq, "funding_apr_pct", 0.0) or 0.0)) >= 18.0
-            ]
-            hl_vol_prio = [
-                c
-                for c, _ in sorted(
-                    hl_q.items(),
-                    key=lambda kv: -float(getattr(kv[1], "day_vol_usd", 0.0) or 0.0),
-                )[:20]
-            ]
-            hl_prio = list(dict.fromkeys([*hl_apr_prio, *hl_vol_prio]))
+            hl_prio = _hl_priority_coins(hl_q)
             try:
                 aster_q = cds.fetch_aster_quotes(
                     client,
@@ -228,7 +234,15 @@ def load_venue_quotes(
         grvt_q = grvt_quotes
     elif cfg.enable_grvt and lighter_quotes is None:
         try:
-            grvt_q = cds.fetch_grvt_quotes(client, hl_coins=hl_q.keys())
+            held = [
+                c
+                for c, p in (state.get("positions") or {}).items()
+                if isinstance(p, dict) and str(p.get("other_dex") or "").lower() == "grvt"
+            ]
+            by_volume = sorted(hl_q, key=lambda c: -float(hl_q[c].day_vol_usd or 0.0))
+            # GRVT quotes a bounded number of tickers in this order: a held pair must never drop out.
+            order = dict.fromkeys([*held, *_hl_priority_coins(hl_q), *by_volume])
+            grvt_q = cds.fetch_grvt_quotes(client, hl_coins=[c for c in order if c in hl_q])
         except Exception:
             grvt_q = {}
     else:

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from pathlib import Path
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -459,19 +461,39 @@ def _fit_hl_live_preds(
     return out, len(hl_cols)
 
 
+def _is_auto_queued_submission(sub: Mapping[str, Any]) -> bool:
+    """Return True if a submission record is an unrefreshed auto-queued rollover."""
+    status = str(sub.get("status") or "").strip().lower()
+    if status == "queued":
+        return True
+    pred_file = str(sub.get("prediction_file") or "").strip()
+    if not pred_file:
+        return False
+    basename = Path(urlparse(pred_file).path).name.lower()
+    return basename.startswith("queued_")
+
+
 def _submitted_slots_for_current_period(client: CrowdCentClient, cache_dir: Path) -> set[int]:
     """Slots that already hold a submission made from the current period's data.
 
     Every submission is also queued for the next period, so on the next day all slots look taken by copies of
-    yesterday's predictions. Such a copy does not count: the receipt of our own last submission in that slot
-    names an older period. A slot without a receipt was filled elsewhere and is left alone.
+    yesterday's predictions. Such a copy does not count when either the CrowdCent record itself is queued
+    (``status == "queued"`` or ``prediction_file`` basename ``queued_*``) or the receipt of our own last
+    submission in that slot names an older period. A non-queued slot without a receipt was filled elsewhere
+    and is left alone.
     """
     try:
         subs = client.list_submissions(period="current")
     except Exception as exc:
         note_degraded(__name__, "list_current_submissions", exc)
         return set()
-    taken = {int(s["slot"]): s for s in subs if isinstance(s, dict) and s.get("slot") is not None}
+    taken: dict[int, dict[str, Any]] = {}
+    for sub in subs:
+        if not isinstance(sub, dict) or sub.get("slot") is None:
+            continue
+        if _is_auto_queued_submission(sub):
+            continue
+        taken[int(sub["slot"])] = sub
     if not taken:
         return set()
     try:

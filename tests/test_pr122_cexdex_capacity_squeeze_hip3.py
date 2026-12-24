@@ -364,7 +364,7 @@ def test_hip3_stores_ewma_24h_apr_at_entry_and_seeds_ewma_spread(tmp_path: Path)
         entry_apr_pct=20.0,
         ewma_alpha=0.50,
         min_clean_streak=2,
-        min_streak_spacing_hours=0.2,
+        min_streak_spacing_hours=1.0,
         block_off_hours_entries=False,
         require_growth_mode=True,
         use_passive_alo=False,
@@ -396,11 +396,11 @@ def test_hip3_stores_ewma_24h_apr_at_entry_and_seeds_ewma_spread(tmp_path: Path)
         markets=_mkts(24.0),
         book_fetcher=lambda _s: _deep_book(100.0),
     )
-    # Tick 2 (+30m): spread = 60% -> ewma = 0.5*60 + 0.5*24 = 42%, streak = 2 -> OPENS!
+    # Tick 2 (+4h, the interval ewma_alpha is set for): ewma = 0.5*60 + 0.5*24 = 42%, streak = 2 -> OPENS!
     r2 = h3p.run_hip3_paper_tick(
         state_dir=h3_dir,
         cfg=cfg,
-        now_ms=t0 + 1_800_000,
+        now_ms=t0 + 4 * 3_600_000,
         markets=_mkts(60.0),
         book_fetcher=lambda _s: _deep_book(100.0),
     )

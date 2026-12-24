@@ -15,8 +15,8 @@ Only books whose positions carry a quantity and the mark they were last valued a
 the cross-sectional books (``xsec`` engine, valued as ``qty * (mark - last_mark)``, exactly what the
 next tick books) and the Crisis-CTA sleeve. Carry, pairs and hedged event books keep their tick
 values (``pnl_basis = "tick"``). Every fund portfolio (the Autopilot and each virtual ``pf_*``
-portfolio of ``config/portfolios``) gets an estimate scaled from its own sleeve allocations plus the
-live move of the Crisis-CTA legs it holds itself.
+portfolio of ``config/portfolios``) gets an estimate scaled from its own sleeve allocations, measured
+from the sleeve equity it accepted on its last tick, plus the live move of the Crisis-CTA legs it holds.
 A price that is not live is never used: the row keeps its tick values and is flagged.
 """
 
@@ -24,15 +24,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-import re
 import time
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
 from hl_quant.portfolio.compare_equity import marked_return
-from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
+from hl_quant.domain.positions import PositionSnapshot, snapshot_rows
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.telemetry.live_fund_nav import (
+    BookNow,
+    book_now,
+    fund_books,
+    fund_delta,
+    fund_state_paths,
+    is_perp_coin,
+    perp_coins,
+    position_delta,
+)
 
 LIVE_MARKS_DIRNAME = "hl_live_marks"
 BUS_DIRNAME = "hl_market_data_bus"
@@ -50,16 +59,6 @@ LIVE_PNL_ENGINES = frozenset({"xsec"})
 LIVE_PNL_EXTRA_IDS = frozenset({"crisis_cta"})
 # Engines whose positions name tradable perp coins worth subscribing to.
 _POSITION_COIN_ENGINES = frozenset({"xsec", "carry", "pairs", "event", "listing", "cta"})
-# Main-dex perp ("BTC", "kPEPE") or builder-dex perp ("xyz:NVDA"); spot ("@107", "PURR/USDC") and
-# synthetic keys ("BTC:settlement_00") are not daemon subscriptions, nor are legs on other venues ("lighter:189").
-_COIN_RE = re.compile(r"^(?!(?:lighter|variational|extended|paradex|dydx):)(?:[a-z0-9]{1,10}:)?[A-Za-z0-9]{1,20}$")
-
-
-def is_perp_coin(value: object) -> bool:
-    """True for a Hyperliquid perp coin name the public WS accepts as a subscription."""
-    return isinstance(value, str) and bool(_COIN_RE.match(value))
-
-
 def snapshot_candidates(data_root: Path) -> list[Path]:
     """Snapshot files to read, in order: the isolated live-marks store, then the shared bus store."""
     root = Path(data_root)
@@ -67,11 +66,6 @@ def snapshot_candidates(data_root: Path) -> list[Path]:
 
 
 # --------------------------------------------------------------------------- coins held by the books
-
-
-def _perp_coins(snap: PositionSnapshot) -> list[str]:
-    """The position's instruments the daemon can subscribe to (spot and synthetic keys dropped)."""
-    return [coin for coin in snap.coins if is_perp_coin(coin)]
 
 
 def open_position_coins(data_root: Path, *, max_coins: int = MAX_POSITION_COINS) -> list[str]:
@@ -98,7 +92,7 @@ def open_position_coins(data_root: Path, *, max_coins: int = MAX_POSITION_COINS)
             notional = snap.notional_usd or 0.0
             if notional <= 0.0 and abs(snap.qty or 0.0) <= 0.0:
                 continue
-            for coin in _perp_coins(snap):
+            for coin in perp_coins(snap):
                 totals[coin] = totals.get(coin, 0.0) + notional
     ranked = sorted(totals, key=lambda c: (-totals[c], c))
     return ranked[: max(0, int(max_coins))]
@@ -219,19 +213,6 @@ def _live_pnl_book(pid: str) -> bool:
     return spec is not None and spec.engine in LIVE_PNL_ENGINES
 
 
-def _position_delta(snap: PositionSnapshot, marks: LiveMarks) -> tuple[str | None, float | None, bool, float]:
-    """``(coin, live_px, is_live, pnl_delta_usd)``: the move from the book's last mark to the live price."""
-    coin = next(iter(_perp_coins(snap)), None)
-    qty = snap.qty
-    ref = snap.mark_px
-    if coin is None or qty is None or abs(qty) <= 1e-12 or ref is None or ref <= 0.0:
-        return coin, None, False, 0.0
-    px, live = marks.price(coin)
-    if not live or px is None:
-        return coin, None, False, 0.0
-    return coin, px, True, qty * (px - ref)
-
-
 def _book_overlay(base: dict[str, Any], snapshots: list[PositionSnapshot], marks: LiveMarks) -> dict[str, Any]:
     from hl_quant.hl_portfolio_compare import compact_position
 
@@ -240,7 +221,7 @@ def _book_overlay(base: dict[str, Any], snapshots: list[PositionSnapshot], marks
     live_n = stale_n = 0
     for snap in snapshots:
         compact = compact_position(snap)
-        _coin, px, live, d = _position_delta(snap, marks)
+        _coin, px, live, d = position_delta(snap, marks)
         if compact.get("notional_usd") is not None and abs(compact["notional_usd"] or 0.0) < 0.01:
             continue
         if live:
@@ -292,56 +273,6 @@ def _apply_delta(
     }
 
 
-def _fund_delta(
-    fund_state: dict[str, Any] | None,
-    book_deltas: dict[str, float],
-    book_equity: dict[str, float],
-    marks: LiveMarks,
-) -> tuple[float, int]:
-    """One fund's delta: each sleeve's allocation times its book's live move, plus its own CTA legs.
-
-    The book deltas are shared by every fund that holds the book. The Crisis-CTA legs are the fund's
-    own quantities (``cta_state`` in its ``state.json``), so they are revalued unscaled per fund.
-    """
-    allocs = dict_or_empty((fund_state or {}).get("sleeve_allocations_usd"))
-    total = 0.0
-    used = 0
-    for sleeve, raw_alloc in allocs.items():
-        alloc = opt_finite_float(raw_alloc)
-        if alloc is None or alloc <= 0.0:
-            continue
-        spec = STRATEGY_REGISTRY.resolve(str(sleeve))
-        pid = spec.analytics_id if spec is not None and spec.analytics_id else str(sleeve)
-        if pid == "crisis_cta":
-            continue  # its positions are the fund's own quantities, added unscaled below
-        if pid not in book_deltas:
-            continue
-        equity = book_equity.get(pid)
-        if equity is None or equity <= 0.0:
-            continue
-        total += alloc * book_deltas[pid] / equity
-        used += 1
-    cta_live = False
-    for snap in read_positions("crisis_cta", fund_state):
-        _coin, _px, live, d = _position_delta(snap, marks)
-        if live:
-            total += d
-            cta_live = True
-    return total, used + int(cta_live)
-
-
-def _fund_state_paths(data_root: Path, rows_by_id: dict[str, dict[str, Any]]) -> dict[str, Path]:
-    """``state.json`` of every fund portfolio on the page: the Autopilot and each ``pf_*`` portfolio."""
-    from hl_quant.common.portfolio_store import store_for_row_id
-
-    out: dict[str, Path] = {}
-    for pid in rows_by_id:
-        store = store_for_row_id(data_root, pid)
-        if store is not None:
-            out[pid] = store.state
-    return out
-
-
 def build_live_overlay(
     data_root: Path, base_payload: dict[str, Any], *, marks: LiveMarks | None = None, now_ms: int | None = None
 ) -> dict[str, Any]:
@@ -350,30 +281,27 @@ def build_live_overlay(
 
     marks = marks if marks is not None else load_live_marks(data_root, now_ms=now_ms)
     overlays: dict[str, dict[str, Any]] = {}
-    book_deltas: dict[str, float] = {}
-    book_equity: dict[str, float] = {}
+    live_books: dict[str, BookNow] = {}
     rows_by_id = {
         str(p.get("id")): p for p in (base_payload.get("portfolios") or []) if isinstance(p, dict) and p.get("id")
     }
-    funds = _fund_state_paths(Path(data_root), rows_by_id)
+    funds = fund_state_paths(Path(data_root), rows_by_id)
     for pid, base in rows_by_id.items():
         if pid in funds or not _live_pnl_book(pid):
             continue
         try:
-            raw_rows, _state, _ladder = read_strategy_positions(Path(data_root), pid)
+            raw_rows, state, _ladder = read_strategy_positions(Path(data_root), pid)
             snapshots = snapshot_rows(pid, raw_rows)
         except Exception:  # noqa: BLE001 - an unreadable book keeps its tick values
             continue
-        overlay = _book_overlay(base, snapshots, marks)
-        overlays[pid] = overlay
-        if overlay["pnl_basis"] != "tick":
-            book_deltas[pid] = float(overlay["delta_usd"] or 0.0)
-        equity = opt_finite_float(base.get("equity_usd"))
-        if equity is not None:
-            book_equity[pid] = equity
+        overlays[pid] = _book_overlay(base, snapshots, marks)
+        book = book_now(state, snapshots, marks)
+        if book is not None and pid not in LIVE_PNL_EXTRA_IDS:
+            live_books[pid] = book
+    books = fund_books(Path(data_root), live_books, marks, live_engines=LIVE_PNL_ENGINES) if funds and marks.available else {}
     for pid, state_path in funds.items():
         fund_state = read_json_safe(state_path)
-        delta, used = _fund_delta(fund_state if isinstance(fund_state, dict) else None, book_deltas, book_equity, marks)
+        delta, used = fund_delta(fund_state if isinstance(fund_state, dict) else None, books, marks)
         overlays[pid] = _apply_delta(
             rows_by_id[pid], delta, basis="estimate" if used else "tick", live_n=used, stale_n=0, positions=[]
         )

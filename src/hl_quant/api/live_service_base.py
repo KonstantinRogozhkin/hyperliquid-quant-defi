@@ -181,8 +181,14 @@ def _parse_spot_px_map(payload: Any) -> dict[str, float]:
         for t in tokens
         if isinstance(t, dict) and t.get("index") is not None
     }
-    for pair_u, s_ctx in zip(u_pairs, s_ctxs, strict=False):
-        if not (isinstance(pair_u, dict) and isinstance(s_ctx, dict)):
+    # ``ctxs`` also carries delisted pairs, so the two lists are not index-aligned: join on the pair name.
+    ctx_by_coin = {str(c.get("coin") or "").strip(): c for c in s_ctxs if isinstance(c, dict)}
+    for pair_u in u_pairs:
+        if not isinstance(pair_u, dict):
+            continue
+        pair_name = str(pair_u.get("name") or "").strip()
+        s_ctx = ctx_by_coin.get(pair_name) if pair_name else None
+        if s_ctx is None:
             continue
         p_toks = pair_u.get("tokens") or []
         if len(p_toks) == 2 and int(p_toks[1]) == 0:
@@ -225,7 +231,7 @@ class LiveDeskServiceBase:
         # Per-key singleflight: concurrent cache misses for one key share a single upstream computation.
         self._singleflight_lock = threading.Lock()
         self._singleflight_inflight: dict[str, Future[Any]] = {}
-        # Separate executors so account fan-out (8 calls per address) cannot starve arb venue fetchers, and the
+        # Separate executors so account fan-out (8+ calls per address) cannot starve arb venue fetchers, and the
         # SWR background refresh never blocks inside the pool whose tasks it waits on.
         total_workers = max(4, int(pool_workers))
         acct_n = int(account_workers) if account_workers is not None else min(8, max(2, total_workers // 3))
@@ -312,7 +318,7 @@ class LiveDeskServiceBase:
             return False, None, age
 
     def _cache_put(self, key: str, value: Any, now_mono: float) -> None:
-        protected = ("arb_spreads:", "perp_meta:", "spot_meta:")
+        protected = ("arb_spreads:", "perp_meta:", "perp_dexs:", "spot_meta:")
         with self._cache_lock:
             if len(self._cache) >= 128 and key not in self._cache:
                 evictable = [k for k in self._cache if not k.startswith(protected)]
@@ -342,12 +348,14 @@ class LiveDeskServiceBase:
         resp.raise_for_status()
         return resp.json()
 
-    def _get_perp_meta(self, network: str, info_url: str, ttl_s: float, now_mono: float) -> dict[str, dict[str, float]]:
-        cache_key = f"perp_meta:{network}"
+    def _get_perp_meta(
+        self, network: str, info_url: str, ttl_s: float, now_mono: float, dex: str = ""
+    ) -> dict[str, dict[str, float]]:
+        cache_key = f"perp_meta:{network}:{dex}" if dex else f"perp_meta:{network}"
         ok, cached, _ = self._cache_get(cache_key, ttl_s, now_mono)
         if ok and isinstance(cached, dict):
             return cached
-        raw = self._post_hl_info(info_url, {"type": "metaAndAssetCtxs"})
+        raw = self._post_hl_info(info_url, {"type": "metaAndAssetCtxs", **({"dex": dex} if dex else {})})
         parsed = _parse_perp_meta_ctxs(raw)
         self._cache_put(cache_key, parsed, time.monotonic())
         return parsed

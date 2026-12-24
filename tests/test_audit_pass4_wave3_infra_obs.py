@@ -221,6 +221,9 @@ def test_n1_audit_tail_reverse_block_seek_and_app_fingerprint_cache(tmp_path: Pa
     monkeypatch.setattr(api_app, "collect_dashboard_payload", counting_collect)
     monkeypatch.setattr(api_app, "build_desk_analytics_payload", counting_analytics)
     monkeypatch.setattr(api_app.time, "monotonic", lambda: 100.1)
+    # The overview key also holds a 5-minute wall-clock bucket: a run that crossed it built the payload twice.
+    now_s = api_app.time.time()
+    monkeypatch.setattr(api_app.time, "time", lambda: now_s)
 
     client = TestClient(api_app.create_app(data_root=tmp_path, build_sha="cachetest"))
     assert client.get("/api/v1/overview").status_code == 200

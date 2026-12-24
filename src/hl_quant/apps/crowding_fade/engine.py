@@ -14,6 +14,7 @@ import httpx
 import pandas as pd
 
 from hl_quant.apps.crowding_fade.config import HL_INFO_URL, CrowdingFadeConfig
+from hl_quant.common.deadband import legs_held_by_deadband
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
@@ -296,6 +297,7 @@ def run_crowding_fade_paper_tick(
     state = read_json_safe(state_path)
     if not isinstance(state, dict) or not state.get("starting_capital_usd"):
         state = _init_state(eff_cfg, ts_ms)
+        prev_ms = ts_ms
         dt_hours = 0.0
         is_cold_start = True
     else:
@@ -343,8 +345,11 @@ def run_crowding_fade_paper_tick(
         ctx = eff_univ.get(coin)
         mark_px = as_float(ctx.get("mark_px"), prev_px) if ctx else prev_px
         fund_h = as_float(ctx.get("funding_h")) if ctx else 0.0
+        # Without a quote the funding hours stay due and accrue on the next tick that has one.
+        funded_ms = as_float(pos.get("last_funding_ms"), float(prev_ms))
+        fund_hours = max(0.0, (ts_ms - funded_ms) / 3_600_000.0) if ctx else 0.0
         price_pnl = qty * (mark_px - prev_px) if prev_px > 0.0 else 0.0
-        funding_pnl = -qty * mark_px * fund_h * dt_hours if dt_hours > 0.0 else 0.0
+        funding_pnl = -qty * mark_px * fund_h * fund_hours
         equity += price_pnl + funding_pnl
         cum_price_pnl += price_pnl
         cum_funding += funding_pnl
@@ -357,6 +362,7 @@ def run_crowding_fade_paper_tick(
             "notional_usd": round(abs(signed_ntl), 4),
             "signed_notional_usd": round(signed_ntl, 4),
             "net_pnl_usd": round(as_float(pos.get("net_pnl_usd")) + price_pnl + funding_pnl, 4),
+            "last_funding_ms": ts_ms if ctx else int(funded_ms),
         }
         kept_positions.append(updated)
         pos_by_coin[coin] = updated
@@ -386,15 +392,20 @@ def run_crowding_fade_paper_tick(
     )
     if rebal_due and (targets or pos_by_coin):
         next_positions: list[dict[str, Any]] = []
+        held_coins = legs_held_by_deadband(
+            {c: as_float(p.get("signed_notional_usd")) / max(equity, 1.0) for c, p in pos_by_coin.items()},
+            targets,
+            deadband=eff_cfg.rebalance_deadband_weight,
+            max_net=eff_cfg.max_book_net_weight,
+        )
         for coin in sorted(set(pos_by_coin) | set(targets)):
             cur_pos = pos_by_coin.get(coin)
             cur_ntl = as_float(cur_pos.get("signed_notional_usd")) if cur_pos else 0.0
-            cur_w = cur_ntl / max(equity, 1.0)
             tgt_w = as_float(targets.get(coin))
             mark_px = as_float((eff_univ.get(coin) or {}).get("mark_px"), as_float((cur_pos or {}).get("mark_px")))
             if mark_px <= 0.0:
                 continue
-            if abs(tgt_w) >= 1e-6 and abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight and cur_pos is not None:
+            if coin in held_coins and cur_pos is not None:
                 next_positions.append(cur_pos)
                 continue
             tgt_ntl = tgt_w * equity
@@ -416,12 +427,19 @@ def run_crowding_fade_paper_tick(
                     "signed_notional_usd": round(tgt_ntl, 4),
                     "crowding_score": scores.get(coin, 0.0),
                     "net_pnl_usd": round(-fee, 4) if cur_pos is None else round(as_float(cur_pos.get("net_pnl_usd")) - fee, 4),
+                    "last_funding_ms": int(as_float((cur_pos or {}).get("last_funding_ms"), float(ts_ms))),
                 }
             )
         kept_positions = next_positions
         rebal_cnt += 1
         last_rebal_ms = ts_ms
 
+    # ``net_weight`` above describes the targets; the book itself also holds the legs the deadband left alone.
+    snap_meta = {
+        **snap_meta,
+        "book_net_weight": round(sum(as_float(p.get("signed_notional_usd")) for p in kept_positions) / max(equity, 1.0), 6),
+        "book_gross_weight": round(sum(as_float(p.get("notional_usd")) for p in kept_positions) / max(equity, 1.0), 4),
+    }
     start_eq = as_float(state.get("starting_capital_usd"), eff_cfg.starting_capital_usd)
     ret_pct = round((equity / max(start_eq, 1.0) - 1.0) * 100.0, 4)
     hwm = max(hwm, equity)

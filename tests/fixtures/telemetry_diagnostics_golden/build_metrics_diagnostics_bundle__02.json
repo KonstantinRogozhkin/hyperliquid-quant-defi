@@ -91,18 +91,19 @@
  "venue_margin_headroom_pct": {},
  "hyperevm_rpc_latency_p95_ms": 142.3,
  "doctor_summary": {
-  "total_checks": 10,
+  "total_checks": 11,
   "ok": 10,
-  "warn": 0,
+  "warn": 1,
   "crit": 0
  },
  "invariants_summary": {
   "total": 12,
-  "pass": 12,
+  "pass": 3,
   "warn": 0,
   "fail": 0,
   "critical": 0,
-  "warning": 0
+  "warning": 9,
+  "unknown": 9
  },
  "position_excess_roe_vs_tier0": [],
  "sleeve_idle_uninvested_cash_usd": {},
@@ -115,6 +116,22 @@
  "autopilot_target_jump_turnover_24h_pct": null,
  "autopilot_unattributed_pnl_abs_usd": 0.0,
  "live_unhedged_residual_delta_pct": {},
+ "reconciliation_bridge": {
+  "window": "itd",
+  "window_applied": false,
+  "total_tracking_diff_bps": 0.0,
+  "data_completeness": {
+   "has_attribution": false,
+   "has_paper_comparison": false,
+   "comparable_sources": false,
+   "has_window_fills": false,
+   "has_testnet_risk": false,
+   "windowed_paper_components_available": false,
+   "adverse_markout_measured": false,
+   "fees_and_funding_measured": false,
+   "partial_alo_measured": false
+  }
+ },
  "gate_pass_rate_24h_pct": {},
  "exec_orders_total": {},
  "fill_latencies_ms": {},

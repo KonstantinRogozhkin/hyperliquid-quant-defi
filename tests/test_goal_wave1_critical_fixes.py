@@ -141,8 +141,8 @@ def test_c02_attribution_excludes_fresh_resting_and_orphan_unwinds_and_counts_re
     res = pta.compute_post_trade_attribution(snap, audit_log_path=audit)
     # oid=1 filled ($100/$100 = 1.0), ETH rejected ALO (+1 in denom), oid=2 orphan_unwind_only excluded, oid=3 fresh resting excluded -> 1 / 2 = 50.0%
     assert res.real_alo_fill_rate_pct == pytest.approx(50.0)
-    # Fee includes builderFee: 0.015 + 0.005 = 0.02 -> -0.02
-    assert res.fees_usd == pytest.approx(-0.02)
+    # The API's ``fee`` is the total, builderFee (0.005) included.
+    assert res.fees_usd == pytest.approx(-0.015)
 
 
 def test_c03_h11_micro_execution_unindexed_fill_unwind_and_one_time_confirmation(

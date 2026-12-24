@@ -75,11 +75,11 @@ CEX_DEX_EXIT = CarryExitProfile(
     negative_apr_skips_min_hold=False,
     hysteresis_requires_payback=True,
     hysteresis_ewma_needs_cost_or_decay=False,
-    soft_min_hold_includes_payback=True,
+    soft_min_hold_includes_payback=False,
     underwater_basis="min_ewma_live_after_hold",
     tier0_mode="reserve_first",
     paid_back_waives_underwater_cost=True,
-    underwater_requires_paid_back=True,
+    underwater_requires_paid_back=False,
     underwater_horizon_days=14.0,
 )
 CROSS_DEX_EXIT = CarryExitProfile(
@@ -244,6 +244,16 @@ def hysteresis_step_hours(
     return 1.0
 
 
+def held_hours(*, stored_hours: float, opened_ms: int, now_ms: int, step_hours: float) -> float:
+    """Hours in position: wall clock since ``opened_ms``; only a position without it adds the tick step.
+
+    Adding steps counted a missing-quote stretch twice: once while it lasted, once on the first quoted tick.
+    """
+    if opened_ms > 0:
+        return round(max(stored_hours, (now_ms - opened_ms) / MS_PER_HOUR), 2)
+    return round(stored_hours + step_hours, 2)
+
+
 def ewma_alpha(step_hours: float, half_life_hours: float) -> float:
     """Blend weight of a new sample after ``step_hours`` with an e-folding time of ``half_life_hours`` (>= 1h)."""
     return 1.0 - math.exp(-step_hours / max(half_life_hours, 1.0)) if step_hours > 0.0 else 0.0
@@ -329,6 +339,12 @@ def soft_exit_economics_for(
         exit_cost_bleed_ratio=cfg.exit_cost_bleed_ratio,
         payback_bleed_exit_cost_ratio=cfg.payback_bleed_exit_cost_ratio,
     )
+
+
+def leg_maintenance_margin_rate(max_leverage: float | None) -> float:
+    """Maintenance margin of a leg as a share of its notional: half the initial margin at the coin's maximum
+    leverage (Hyperliquid's rule), a flat 2.5% when the venue does not report that leverage."""
+    return 0.5 / max(1.0, float(max_leverage)) if max_leverage else 0.025
 
 
 def estimate_payback_hours(*, round_trip_cost_usd: float, notional_usd: float, carry_apr_pct: float) -> float | None:
@@ -880,9 +896,11 @@ __all__ = [
     "ewma_alpha",
     "ewma_update",
     "funding_hysteresis_hit",
+    "held_hours",
     "hysteresis_inputs",
     "hysteresis_step_hours",
     "is_emergency_flip",
+    "leg_maintenance_margin_rate",
     "locked_roe_apr_pct",
     "low_apr_required_ticks",
     "payback_min_hold_hours",

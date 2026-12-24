@@ -200,6 +200,8 @@ def parse_siwe_message(message: str) -> dict[str, str]:
         raise AuthError(400, "Missing SIWE nonce")
     if not fields.get("issued at"):
         raise AuthError(400, "Missing SIWE Issued At")
+    if not re.fullmatch(r"[0-9]{1,20}", fields.get("chain id", "")):
+        raise AuthError(400, "Missing or invalid SIWE Chain ID")
     return fields
 
 
@@ -230,8 +232,8 @@ class SiweAuthManager:
             )
         return self._ephemeral_secret
 
-    def _sign_stateless_nonce(self, rand_hex: str, exp_hex: str, clean_domain: str) -> str:
-        msg = f"siwe-nonce:v1:{rand_hex}:{exp_hex}:{clean_domain}".encode("utf-8")
+    def _sign_stateless_nonce(self, rand_hex: str, exp_hex: str, clean_domain: str, chain_id: int) -> str:
+        msg = f"siwe-nonce:v2:{rand_hex}:{exp_hex}:{int(chain_id)}:{clean_domain}".encode("utf-8")
         return hmac.new(self._signing_key(), msg, hashlib.sha256).hexdigest()[:24]
 
     def issue_nonce(
@@ -247,7 +249,7 @@ class SiweAuthManager:
         exp = int(now + NONCE_TTL_S)
         rand_hex = secrets.token_hex(8)  # 16 hex chars
         exp_hex = f"{exp:010x}"  # 10 hex chars
-        mac_hex = self._sign_stateless_nonce(rand_hex, exp_hex, clean_domain)  # 24 hex chars
+        mac_hex = self._sign_stateless_nonce(rand_hex, exp_hex, clean_domain, chain_id)  # 24 hex chars
         # Pure alphanumeric 50-char hex nonce: stateless so unauthenticated GET floods never evict pending logins!
         nonce = f"{rand_hex}{exp_hex}{mac_hex}"
 
@@ -319,7 +321,7 @@ class SiweAuthManager:
         nonce_domain_for_check = clean_expected or msg_domain
         if len(nonce) == 50 and all(c in "0123456789abcdef" for c in nonce):
             rand_h, exp_h, mac_h = nonce[:16], nonce[16:26], nonce[26:50]
-            expected_mac = self._sign_stateless_nonce(rand_h, exp_h, nonce_domain_for_check)
+            expected_mac = self._sign_stateless_nonce(rand_h, exp_h, nonce_domain_for_check, int(parsed["chain id"]))
             if not hmac.compare_digest(mac_h.encode("ascii"), expected_mac.encode("ascii")):
                 raise AuthError(401, "Invalid or forged SIWE nonce")
             nonce_exp_s = float(int(exp_h, 16))

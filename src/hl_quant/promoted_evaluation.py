@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from hl_quant import strategy_sandbox as ss
+from hl_quant.alpha.history_window import anchored_start
 
 if TYPE_CHECKING:
     from hl_quant.alpha_families import WideMarket
@@ -39,6 +40,8 @@ def evaluate_signals(
             yield SignalResult(deferred="market")
         return
 
+    if start := anchored_start(market.hours):
+        market = ss.slice_market(market, len(market.hours), start_idx=start)
     valid = np.array([prices.get(c, 0.0) > 0.0 for c in market.coins], dtype=bool)
     deadline = time.monotonic() + budget
 
@@ -59,11 +62,8 @@ def evaluate_signals(
             gross = float(np.sum(np.abs(values)))
             if gross <= 1e-6:
                 return SignalResult()
-            return SignalResult({
-                str(coin): float(weight)
-                for coin, weight in zip(market.coins, values / gross, strict=True)
-                if abs(weight) > 1e-6
-            })
+            weights = zip(market.coins, values / gross, strict=True)
+            return SignalResult({str(coin): float(w) for coin, w in weights if abs(w) > 1e-6})
         except (ss.StrategySandboxError, ValueError, KeyError, IndexError) as exc:
             if remaining < timeout and str(exc) == f"strategy execution timed out after {remaining:.1f}s":
                 return SignalResult(deferred="budget")

@@ -52,6 +52,8 @@ logger = logging.getLogger("hl_quant.hl_uw_feed")
 UW_BASE_URL = "https://api.unusualwhales.com/api"
 UW_FEED_SCHEMA = "hl_uw_feed_v1"
 UW_FEED_DIR_NAME = "hl_uw_feed"
+# Covers a long weekend plus a missed daily sync.
+MAX_BORROW_QUOTE_AGE_DAYS = 7
 
 CRYPTO_PROXY_TICKERS: tuple[str, ...] = (
     "COIN",
@@ -776,6 +778,13 @@ def run_uw_feed_sync(
         equity_tickers=equity_tickers,
         vintage_audit=vintage_audit,
     )
+    if status == "error":
+        # Nothing was fetched: keep the time of the last good sync, or the 96h age limit of
+        # ``load_uw_snapshot`` would accept the same old borrow rates and earnings dates for ever.
+        previous = read_json_safe(feed_dir / "snapshot.json") or {}
+        snapshot["updated_at_ms"] = int(as_float(previous.get("updated_at_ms"), 0.0))
+        snapshot["updated_at_utc"] = previous.get("updated_at_utc")
+        snapshot["last_attempt_at_utc"] = fetched_at_utc
     write_json_atomic(feed_dir / "snapshot.json", snapshot)
     return snapshot
 
@@ -849,6 +858,12 @@ def get_borrow_fee_pct(
     entry = by_ticker.get(str(base_symbol or "").strip().upper())
     if not isinstance(entry, dict):
         return None
+    # A sync can succeed for other tickers while this one keeps its old quote.
+    borrow_day, synced_day = _norm_date(entry.get("borrow_date")), _norm_date(snapshot.get("updated_at_utc"))
+    if borrow_day and synced_day:
+        age = datetime.fromisoformat(synced_day) - datetime.fromisoformat(borrow_day)
+        if age > timedelta(days=MAX_BORROW_QUOTE_AGE_DAYS):
+            return None
     val = _opt_float(entry.get("fee_rate_pct"))
     if val is None:
         val = _opt_float(entry.get("fee_rate_last"))

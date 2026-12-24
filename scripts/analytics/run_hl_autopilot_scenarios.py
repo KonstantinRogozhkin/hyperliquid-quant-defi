@@ -76,8 +76,8 @@ def main(
         [], "--candidate", help="AutopilotConfig override field=value for a paired candidate run (repeatable)"
     ),
     profile: str = typer.Option(
-        "B",
-        help="Policy the live fund runs under: a forward-trial arm (A, B, C, ...), a portfolio id of config/portfolios or 'none'",
+        "autopilot",
+        help="Risk policy: a portfolio id of config/portfolios (default: the live fund), a forward-trial arm (A, B, C, ...) or 'none'",
     ),
 ) -> None:
     cfg = production_config()

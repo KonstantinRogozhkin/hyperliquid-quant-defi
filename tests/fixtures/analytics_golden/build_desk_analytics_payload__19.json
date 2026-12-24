@@ -260,8 +260,8 @@
     "pnl_bridge": {
      "cost_to_gross_alpha_ratio": null,
      "entry_exit_fees_usd": -24.42,
-     "gross_basis_or_pair_mtm_usd": 0.0,
-     "gross_funding_usd": -45.3,
+     "gross_basis_or_pair_mtm_usd": -1.2,
+     "gross_funding_usd": -44.1,
      "idle_reserve_yield_usd": 0.0,
      "mgmt_fee_usd": -9.72,
      "net_total_pnl_usd": -70.28,
@@ -1075,15 +1075,15 @@
     },
     "observations": 1,
     "pnl_bridge": {
-     "cost_to_gross_alpha_ratio": 1.0,
+     "cost_to_gross_alpha_ratio": null,
      "entry_exit_fees_usd": -1.2,
-     "gross_basis_or_pair_mtm_usd": 1.2,
+     "gross_basis_or_pair_mtm_usd": 0.0,
      "gross_funding_usd": 0.0,
      "idle_reserve_yield_usd": 0.0,
-     "net_total_pnl_usd": 0.0,
+     "net_total_pnl_usd": -1.2,
      "slippage_impact_usd": 0.0,
      "total_execution_costs_usd": -1.2,
-     "total_gross_income_usd": 1.2
+     "total_gross_income_usd": 0.0
     },
     "positive_days_net_pct": null,
     "positive_days_pct": null,

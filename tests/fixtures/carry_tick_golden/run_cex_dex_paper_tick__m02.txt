@@ -46,9 +46,7 @@
     "cum_idle_yield_usd": 0.5947,
     "cum_tier0_lending_yield_usd": 0.5947,
     "equity_usd": 67990.6542,
-    "ewma_apr_by_key": {
-     "ETH@binance:short_hl": 6.51
-    },
+    "ewma_apr_by_key": {},
     "free_cash_usd": 0.0,
     "fx_peg_deviation_bps": 0.0,
     "gate_rejections": {},
@@ -87,14 +85,7 @@
      }
     },
     "share_price": 0.679907,
-    "spread_history_by_key": {
-     "ETH@binance:short_hl": [
-      [
-       1796155200000.0,
-       6.51
-      ]
-     ]
-    },
+    "spread_history_by_key": {},
     "spread_streaks": {},
     "starting_capital_usd": 100000.0,
     "swept_to_treasury_usd": 67990.6542,
@@ -261,9 +252,7 @@
    "cum_idle_yield_usd": 0.5947,
    "cum_tier0_lending_yield_usd": 0.5947,
    "equity_usd": 67990.6542,
-   "ewma_apr_by_key": {
-    "ETH@binance:short_hl": 6.51
-   },
+   "ewma_apr_by_key": {},
    "free_cash_usd": 0.0,
    "fx_peg_deviation_bps": 0.0,
    "gate_rejections": {},
@@ -302,14 +291,7 @@
     }
    },
    "share_price": 0.679907,
-   "spread_history_by_key": {
-    "ETH@binance:short_hl": [
-     [
-      1796155200000.0,
-      6.51
-     ]
-    ]
-   },
+   "spread_history_by_key": {},
    "spread_streaks": {},
    "starting_capital_usd": 100000.0,
    "swept_to_treasury_usd": 67990.6542,

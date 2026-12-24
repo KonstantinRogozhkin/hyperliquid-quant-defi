@@ -523,7 +523,7 @@ def test_analytics_live03_streaks_preserved_and_sandbox_zero_alloc(tmp_path: Pat
 
 def test_strategy_updates_aliases_mandates_and_all_13_trade_sources(tmp_path: Path) -> None:
     assert su.STRATEGY_ID_ALIASES["mm_as"] == "mm_paper_queue"
-    assert "Crisis CTA <=10%" in su.STRATEGY_MANDATES["autopilot"]["venue_caps"]
+    assert "Crisis CTA <=2%" in su.STRATEGY_MANDATES["autopilot"]["venue_caps"]
     for req_sid in ("boros_paper", "micro_alpha_paper", "crisis_cta"):
         assert req_sid in su.STRATEGY_MANDATES
         assert su.STRATEGY_MANDATES[req_sid]["fee_structure"]

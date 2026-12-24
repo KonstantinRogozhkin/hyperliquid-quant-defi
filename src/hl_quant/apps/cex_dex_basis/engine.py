@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 import math
 import os
@@ -9,7 +10,7 @@ from pathlib import Path
 import statistics
 import threading
 import time
-from typing import Any, Callable
+from typing import Any
 
 import httpx
 import pandas as pd
@@ -23,7 +24,7 @@ from hl_quant.portfolio.accounting import cost_from_bps
 
 HOURS_PER_YEAR = 8760.0
 
-_VENUE_FETCHERS: dict[str, Callable[[httpx.Client], dict[str, Any]]] = {
+_VENUE_FETCHERS: dict[str, Callable[..., dict[str, Any]]] = {
     "binance": cpp.fetch_binance_live_quotes,
     "bybit": cpp.fetch_bybit_live_quotes,
     "okx": cpp.fetch_okx_live_quotes,
@@ -78,15 +79,26 @@ def fetch_hl_perp_quotes(
 def fetch_cex_quotes_map(
     client: httpx.Client,
     venues: tuple[str, ...],
+    *,
+    hl_coins: Iterable[str] = (),
+    held_mexc_coins: Iterable[str] = (),
+    mexc_cache_path: Path | None = None,
 ) -> dict[str, dict[str, dict[str, float]]]:
-    """Fetch public live quotes from each configured CEX venue, isolating per-venue errors."""
+    """Fetch public live quotes from each configured CEX venue, isolating per-venue errors.
+
+    MEXC serves the funding interval one symbol at a time, so it needs to know which coins matter.
+    """
     out: dict[str, dict[str, dict[str, float]]] = {}
     for venue in venues:
         fetcher = _VENUE_FETCHERS.get(venue)
         if fetcher is None:
             continue
         try:
-            raw = fetcher(client)
+            raw = (
+                fetcher(client, hl_coins=hl_coins or None, held_coins=held_mexc_coins, cache_path=mexc_cache_path)
+                if venue == "mexc"
+                else fetcher(client)
+            )
         except Exception as exc:
             note_degraded(__name__, f"fetch_{venue}", exc)
             continue
@@ -100,6 +112,8 @@ def fetch_cex_quotes_map(
                 "funding_apr_pct": as_float(getattr(q, "funding_apr_pct", 0.0)),
                 "day_vol_usd": as_float(getattr(q, "day_vol_usd", 0.0)),
                 "oi_usd": as_float(getattr(q, "oi_usd", 0.0)),
+                # Without the venue's funding interval the APR above assumes 8h: the mark is still good.
+                "interval_verified": bool(getattr(q, "interval_verified", True)),
             }
         if vmap:
             out[venue] = vmap
@@ -188,7 +202,21 @@ def run_cex_dex_basis_paper_tick(
     eff_cex = (
         cex_quotes
         if cex_quotes is not None
-        else (fetch_cex_quotes_map(client, eff_cfg.enabled_venues) if client is not None else {})
+        else (
+            fetch_cex_quotes_map(
+                client,
+                eff_cfg.enabled_venues,
+                hl_coins=eff_hl.keys(),
+                held_mexc_coins=[
+                    str(p.get("coin") or "").upper()
+                    for p in (state.get("positions") or [])
+                    if str(p.get("cex_venue") or "") == "mexc"
+                ],
+                mexc_cache_path=state_dir.parent / "mexc_funding_cycle_cache.json",
+            )
+            if client is not None
+            else {}
+        )
     )
 
     equity = as_float(state.get("equity_usd"), eff_cfg.starting_capital_usd)
@@ -245,7 +273,7 @@ def run_cex_dex_basis_paper_tick(
             live_basis = (hq["mark_px"] - cq["mark_px"]) / cq["mark_px"] * 1e4
             live_basis_fx = live_basis - fx_bias
             hl_apr = hq["funding_apr_pct"]
-            cex_apr = cq["funding_apr_pct"]
+            cex_apr = cq["funding_apr_pct"] if cq.get("interval_verified", True) else as_float(pos.get("cex_apr_pct"))
         else:
             live_basis = prev_basis
             live_basis_fx = as_float(pos.get("live_basis_fx_bps"), live_basis - fx_bias)
@@ -359,7 +387,11 @@ def run_cex_dex_basis_paper_tick(
             direction = "short_hl_long_cex" if basis_bps > 0.0 else "long_hl_short_cex"
             consensus_basis_bps: float | None = None
             consensus_venues = 1
-            if eff_cfg.require_multi_venue_consensus and coin in median_cex_by_coin:
+            if eff_cfg.require_multi_venue_consensus:
+                if coin not in median_cex_by_coin:
+                    # One venue is no consensus: its price may simply be wrong (or the other feeds are down).
+                    consensus_rejected += 1
+                    continue
                 median_px, n_venues = median_cex_by_coin[coin]
                 consensus_venues = n_venues
                 adj_cex_px = cq["mark_px"] * fx_scale
@@ -380,6 +412,9 @@ def run_cex_dex_basis_paper_tick(
                 streak = 1
             new_pending[pkey] = {"direction": direction, "streak": streak}
             if abs(basis_bps) < eff_cfg.entry_basis_bps:
+                continue
+            if not cq.get("interval_verified", True):
+                funding_rejected += 1
                 continue
             sign = 1.0 if direction == "short_hl_long_cex" else -1.0
             aligned_funding_apr = sign * (hq["funding_apr_pct"] - cq["funding_apr_pct"])

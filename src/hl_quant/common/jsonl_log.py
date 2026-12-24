@@ -57,6 +57,7 @@ __all__ = [
     "append_jsonl",
     "env_mb_bytes",
     "iter_jsonl_reverse",
+    "has_torn_tail",
     "jsonl_generations",
     "jsonl_lock",
     "read_jsonl_tail",
@@ -208,6 +209,19 @@ def _rotate(path: Path, keep: int) -> None:
             os.replace(src, path.with_name(f"{path.name}.{gen}"))
 
 
+def has_torn_tail(path: str | os.PathLike[str]) -> bool:
+    """Whether the log's last write was cut short (disk full): its last byte is not a newline.
+
+    The next writer must start a new line first, or its record is glued to the fragment and lost too.
+    """
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(-1, os.SEEK_END)
+            return fh.read(1) != b"\n"
+    except OSError:  # missing or empty
+        return False
+
+
 def append_jsonl(
     path: str | os.PathLike[str],
     records: Iterable[Mapping[str, Any] | str],
@@ -237,6 +251,8 @@ def append_jsonl(
                 cur = 0
             if cur > 0 and cur + len(data) > max_bytes:
                 _rotate(target, int(keep))
+        if has_torn_tail(target):
+            data = b"\n" + data
         fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
             view = memoryview(data)

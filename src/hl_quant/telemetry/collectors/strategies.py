@@ -4,8 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from hl_quant.telemetry.collectors.leaderboard import _cross_dex_pair_gross, _hip3_pair_gross, leaderboard_lookups
-from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder
+from hl_quant.telemetry.collectors.leaderboard import (
+    _cex_dex_live_apr,
+    _cross_dex_pair_gross,
+    _hip3_pair_gross,
+    leaderboard_lookups,
+)
+from hl_quant.telemetry.core import MetricsContext, _nav_guard_active, _num, _PromBuilder
 
 
 def _emit_strategy_row(
@@ -79,7 +84,7 @@ def collect_spot_perp_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
             strategy="spot_perp_hlp",
             category="Market Neutral",
             mode="paper",
-            status_ok=not (bool(sp.get("nav_guard_triggered")) or bool(sp_rt.get("nav_guard_triggered"))),
+            status_ok=not _nav_guard_active(sp),
             equity_usd=eq,
             starting_capital_usd=sc,
             return_pct=ret,
@@ -132,7 +137,7 @@ def collect_cross_dex_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
             strategy="cross_dex_v2",
             category="Market Neutral",
             mode="paper",
-            status_ok=not bool(cdp.get("nav_guard_triggered")),
+            status_ok=not _nav_guard_active(cdp),
             equity_usd=eq,
             starting_capital_usd=sc,
             return_pct=ret,
@@ -181,7 +186,7 @@ def collect_hip3_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             strategy="hip3_split_margin",
             category="Market Neutral",
             mode="paper",
-            status_ok=(max_ora_div <= 30.0) and (not bool(hp.get("nav_guard_triggered"))),
+            status_ok=(max_ora_div <= 30.0) and not _nav_guard_active(hp),
             equity_usd=eq,
             starting_capital_usd=sc,
             return_pct=ret,
@@ -226,16 +231,6 @@ def collect_cex_dex_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             if isinstance(cxd_pos, dict)
             else 0.0
         )
-        weighted_apr = (
-            sum(
-                (_num(p.get("leg_notional_usd")) or 0.0) * (_num(p.get("live_spread_apr_pct")) or 0.0)
-                for p in cxd_pos.values()
-                if isinstance(p, dict)
-            )
-            / max(eq, 1.0)
-            if isinstance(cxd_pos, dict)
-            else 0.0
-        )
         total_paper_eq += eq
         total_open_pos += pos_cnt
         _emit_strategy_row(
@@ -243,7 +238,7 @@ def collect_cex_dex_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             strategy="cex_dex_paper",
             category="Market Neutral",
             mode="paper",
-            status_ok=not bool(cxd.get("nav_guard_triggered")),
+            status_ok=not _nav_guard_active(cxd),
             equity_usd=eq,
             starting_capital_usd=sc,
             return_pct=ret,
@@ -251,7 +246,7 @@ def collect_cex_dex_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             net_pnl_usd=_lb_net_pnl_usd("cex_dex_paper", sc, eq),
             funding_pnl_usd=_num(cxd.get("cum_funding_usd")) or 0.0,
             costs_usd=abs(_num(cxd.get("cum_costs_usd")) or 0.0),
-            live_apr_pct=round(weighted_apr, 2),
+            live_apr_pct=_cex_dex_live_apr(cxd),
             open_positions=pos_cnt,
             leverage=round(gross_ntl / max(eq, 1.0), 3),
             max_dd_pct=max_dd,
@@ -294,7 +289,7 @@ def collect_stat_arb_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             strategy="stat_arb_paper",
             category="Market Neutral",
             mode="paper",
-            status_ok=not bool(sa.get("nav_guard_triggered")),
+            status_ok=not _nav_guard_active(sa),
             equity_usd=eq,
             starting_capital_usd=sc,
             return_pct=ret,
@@ -353,7 +348,7 @@ def collect_extra_strategy_rows(b: _PromBuilder, ctx: MetricsContext) -> None:
                 strategy=extra_key,
                 category=extra_cat,
                 mode="paper",
-                status_ok=True,
+                status_ok=not _nav_guard_active(extra_st),
                 equity_usd=es_eq,
                 starting_capital_usd=es_sc,
                 return_pct=es_ret,

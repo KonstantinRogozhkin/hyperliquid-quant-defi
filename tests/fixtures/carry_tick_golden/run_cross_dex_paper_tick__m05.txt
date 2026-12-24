@@ -16,8 +16,8 @@
     "equity_usd": 49998.4872,
     "est_exit_costs_usd": 3.415,
     "ewma_apr_by_key": {
-     "ETH@extended:Long HL / Short extended": 13.0,
-     "ETH@extended:Short HL / Long extended": 26.0,
+     "ETH@extended:Long HL / Short extended": -3.2382,
+     "ETH@extended:Short HL / Long extended": 3.2382,
      "NEAR@extended:Long HL / Short extended": 20.0
     },
     "free_cash_usd": 4999.8487,
@@ -224,9 +224,17 @@
       [
        1795900000000.0,
        13.0
+      ],
+      [
+       1795918000000.0,
+       -26.0
       ]
      ],
      "ETH@extended:Short HL / Long extended": [
+      [
+       1795900000000.0,
+       -13.0
+      ],
       [
        1795918000000.0,
        26.0
@@ -420,8 +428,8 @@
    "equity_usd": 49998.4872,
    "est_exit_costs_usd": 3.415,
    "ewma_apr_by_key": {
-    "ETH@extended:Long HL / Short extended": 13.0,
-    "ETH@extended:Short HL / Long extended": 26.0,
+    "ETH@extended:Long HL / Short extended": -3.2382,
+    "ETH@extended:Short HL / Long extended": 3.2382,
     "NEAR@extended:Long HL / Short extended": 20.0
    },
    "free_cash_usd": 4999.8487,
@@ -628,9 +636,17 @@
      [
       1795900000000.0,
       13.0
+     ],
+     [
+      1795918000000.0,
+      -26.0
      ]
     ],
     "ETH@extended:Short HL / Long extended": [
+     [
+      1795900000000.0,
+      -13.0
+     ],
      [
       1795918000000.0,
       26.0

@@ -108,8 +108,8 @@
     "equity_usd": 99995.7479,
     "ewma_apr_by_key": {
      "BADCOIN@gate:short_hl": 80.0,
-     "ETH@gate:long_hl": 48.0,
-     "ETH@gate:short_hl": 48.0,
+     "ETH@gate:long_hl": -14.4,
+     "ETH@gate:short_hl": 14.4,
      "FARTCOIN@gate:short_hl": 76.5,
      "WLFI@mexc:short_hl": 215.0
     },
@@ -396,6 +396,10 @@
      ],
      "ETH@gate:long_hl": [
       [
+       1796600000000.0,
+       -48.0
+      ],
+      [
        1796614400000.0,
        48.0
       ]
@@ -404,6 +408,10 @@
       [
        1796600000000.0,
        48.0
+      ],
+      [
+       1796614400000.0,
+       -48.0
       ]
      ],
      "FARTCOIN@gate:short_hl": [
@@ -596,8 +604,8 @@
    "equity_usd": 99995.7479,
    "ewma_apr_by_key": {
     "BADCOIN@gate:short_hl": 80.0,
-    "ETH@gate:long_hl": 48.0,
-    "ETH@gate:short_hl": 48.0,
+    "ETH@gate:long_hl": -14.4,
+    "ETH@gate:short_hl": 14.4,
     "FARTCOIN@gate:short_hl": 76.5,
     "WLFI@mexc:short_hl": 215.0
    },
@@ -884,6 +892,10 @@
     ],
     "ETH@gate:long_hl": [
      [
+      1796600000000.0,
+      -48.0
+     ],
+     [
       1796614400000.0,
       48.0
      ]
@@ -892,6 +904,10 @@
      [
       1796600000000.0,
       48.0
+     ],
+     [
+      1796614400000.0,
+      -48.0
      ]
     ],
     "FARTCOIN@gate:short_hl": [

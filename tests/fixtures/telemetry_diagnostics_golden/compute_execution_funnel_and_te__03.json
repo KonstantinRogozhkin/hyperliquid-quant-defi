@@ -1,7 +1,7 @@
 {
  "exec_orders_total": {
   "hl_testnet": {
-   "submitted": 8,
+   "submitted": 9,
    "alo_rejected_cross": 1,
    "canceled_stale": 2,
    "filled_full": 3,

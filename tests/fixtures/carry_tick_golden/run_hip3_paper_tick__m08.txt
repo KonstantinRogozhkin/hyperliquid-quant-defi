@@ -3,10 +3,24 @@
   "ex_SKHX/state.json": {
    "json": {
     "apr_history_by_key": {
+     "SKHX:io:SKHX->xyz:SKHX": [
+      [
+       1700000100000.0,
+       -45.0
+      ],
+      [
+       1700014500000.0,
+       18.5
+      ]
+     ],
      "SKHX:xyz:SKHX->io:SKHX": [
       [
        1700000100000.0,
        45.0
+      ],
+      [
+       1700014500000.0,
+       -18.5
       ]
      ]
     },
@@ -24,7 +38,8 @@
     "equity_usd": 50001.511,
     "est_exit_costs_usd": 0,
     "ewma_apr_by_key": {
-     "SKHX:xyz:SKHX->io:SKHX": 45.0
+     "SKHX:io:SKHX->xyz:SKHX": -22.775,
+     "SKHX:xyz:SKHX->io:SKHX": 22.775
     },
     "free_cash_usd": 0.0,
     "gate_hourly_buckets": {
@@ -49,6 +64,7 @@
     "margin_locked_usd": 0,
     "margin_utilization_pct": 0.0,
     "median_oracle_div_bps_by_key": {
+     "SKHX:io:SKHX->xyz:SKHX": 8.49,
      "SKHX:xyz:SKHX->io:SKHX": 8.5
     },
     "nav_guard_pending_ms": null,
@@ -60,6 +76,9 @@
     "ny_session": "US_OVERNIGHT",
     "observed_at_utc": "2023-11-15 02:15 UTC",
     "oracle_div_history_by_key": {
+     "SKHX:io:SKHX->xyz:SKHX": [
+      8.49
+     ],
      "SKHX:xyz:SKHX->io:SKHX": [
       8.5
      ]
@@ -176,7 +195,7 @@
   "ex_SKHX/trade_timelines.json": {
    "json": {
     "trades": {
-     "hip3_paper:SKHX:1700012700": {
+     "hip3_paper:SKHX:1700000100": {
       "pair": "SKHX",
       "saved_at_ms": 1700014500000,
       "snapshots": [
@@ -205,13 +224,13 @@
         "px_long": 120.0,
         "px_short": 120.0,
         "spot_1h_apr": -18.5,
-        "t_plus_h": 0.5,
+        "t_plus_h": 4.0,
         "ts_ms": 1700014500000
        }
       ],
       "status": "closed",
       "strategy_id": "hip3_paper",
-      "trade_id": "hip3_paper:SKHX:1700012700"
+      "trade_id": "hip3_paper:SKHX:1700000100"
      }
     }
    }
@@ -314,7 +333,7 @@
      8.5,
      0.0,
      0.15,
-     4.5,
+     4.0,
      -0.5112,
      "dev",
      "c167e18aff7f",
@@ -355,10 +374,24 @@
   "opps_evaluated": 0,
   "state": {
    "apr_history_by_key": {
+    "SKHX:io:SKHX->xyz:SKHX": [
+     [
+      1700000100000.0,
+      -45.0
+     ],
+     [
+      1700014500000.0,
+      18.5
+     ]
+    ],
     "SKHX:xyz:SKHX->io:SKHX": [
      [
       1700000100000.0,
       45.0
+     ],
+     [
+      1700014500000.0,
+      -18.5
      ]
     ]
    },
@@ -376,7 +409,8 @@
    "equity_usd": 50001.511,
    "est_exit_costs_usd": 0,
    "ewma_apr_by_key": {
-    "SKHX:xyz:SKHX->io:SKHX": 45.0
+    "SKHX:io:SKHX->xyz:SKHX": -22.775,
+    "SKHX:xyz:SKHX->io:SKHX": 22.775
    },
    "free_cash_usd": 0.0,
    "gate_hourly_buckets": {
@@ -401,6 +435,7 @@
    "margin_locked_usd": 0,
    "margin_utilization_pct": 0.0,
    "median_oracle_div_bps_by_key": {
+    "SKHX:io:SKHX->xyz:SKHX": 8.49,
     "SKHX:xyz:SKHX->io:SKHX": 8.5
    },
    "nav_guard_pending_ms": null,
@@ -412,6 +447,9 @@
    "ny_session": "US_OVERNIGHT",
    "observed_at_utc": "2023-11-15 02:15 UTC",
    "oracle_div_history_by_key": {
+    "SKHX:io:SKHX->xyz:SKHX": [
+     8.49
+    ],
     "SKHX:xyz:SKHX->io:SKHX": [
      8.5
     ]
@@ -486,7 +524,7 @@
     "exit_short_limit_px": 119.97244238408153,
     "final_net_pnl_usd": -0.5112,
     "funding_pnl_usd": -0.2112,
-    "hours_held": 4.5,
+    "hours_held": 4.0,
     "l2_slip_bps": 0.0,
     "leg_notional_usd": 2500.0,
     "limit_px": 119.97244238408153,

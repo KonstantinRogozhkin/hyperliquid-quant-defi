@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from hl_quant import persistence_clock as pc
+from hl_quant.alpha.carry.lifecycle import held_hours, leg_maintenance_margin_rate
 from hl_quant.apps.cross_dex.config import NAV_GUARD_CONFIRM_MS
 from hl_quant.apps.cross_dex.context import CrossDexTick
 from hl_quant.apps.cross_dex.pricing import _estimate_exit_cost_usd
@@ -29,11 +30,12 @@ def mark_positions(tick: CrossDexTick, settled_hl: dict[Any, float]) -> None:
         oth = (venue_quotes.get(other_dex) or {}).get(coin)
         if not (h and oth):
             if prev_ms > 0:
-                opened_ms_raw = int(pos.get("opened_ms") or 0)
-                if opened_ms_raw > 0:
-                    pos["hours_held"] = round(max(float(pos.get("hours_held", 0.0)), max(0.0, (ts_ms - opened_ms_raw) / 3_600_000.0)), 2)
-                else:
-                    pos["hours_held"] = round(float(pos.get("hours_held", 0.0)) + dt_hours, 2)
+                pos["hours_held"] = held_hours(
+                    stored_hours=as_float(pos.get("hours_held"), 0.0),
+                    opened_ms=as_int(pos.get("opened_ms"), 0),
+                    now_ms=ts_ms,
+                    step_hours=dt_hours,
+                )
             continue
         hl_sgn = as_float(pos.get("hl_sign"), -1.0)  # -1.0 = Short HL / Long Other; +1.0 = Long HL / Short Other
         oth_sgn = -hl_sgn
@@ -62,6 +64,8 @@ def mark_positions(tick: CrossDexTick, settled_hl: dict[Any, float]) -> None:
         pos_settled_hours = pc.settled_hours_between(pos_prev_ms, ts_ms, cap_hours=dt_cap_h) if prev_ms > 0 else 0.0
         pos_dt_hours = max(0.0, min(dt_cap_h, (ts_ms - pos_prev_ms) / 3_600_000.0)) if pos_prev_ms > 0 else dt_hours
         pos["last_accrual_ms"] = ts_ms
+        if h.max_leverage:
+            pos["hl_max_leverage"] = int(h.max_leverage)
         pos["raw_hl_symbol"] = str(pos.get("raw_hl_symbol") or h.raw_symbol or coin)
         raw_hl_sym = pos["raw_hl_symbol"]
         raw_other_sym = str(getattr(oth, "raw_symbol", "") or pos.get("raw_other_symbol") or "").strip()
@@ -131,7 +135,12 @@ def mark_positions(tick: CrossDexTick, settled_hl: dict[Any, float]) -> None:
         else:
             pos.pop("last_lt_px", None)
             pos.pop("entry_lt_px", None)
-        pos["hours_held"] = round(as_float(pos.get("hours_held"), 0.0) + pos_dt_hours, 2)
+        pos["hours_held"] = held_hours(
+            stored_hours=as_float(pos.get("hours_held"), 0.0),
+            opened_ms=as_int(pos.get("opened_ms"), 0),
+            now_ms=ts_ms,
+            step_hours=pos_dt_hours,
+        )
         pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd"), 0.0) + fund_pnl, 4)
         pos["cum_basis_mtm_usd"] = round(as_float(pos.get("cum_basis_mtm_usd"), 0.0) + basis_pnl, 4)
         prev_live_dir_apr = as_float(pos.get("live_spread_apr_pct"), 0.0)
@@ -179,7 +188,6 @@ def compute_venue_relief(tick: CrossDexTick) -> None:
     # missing quotes valued at their last valid marks, and using actual remaining realized equity).
     venue_relief_by_coin: dict[str, float] = {}
     if positions:
-        leg_mmr = 0.025
         post_mtm_eq_all = float(state.get("equity_usd", cfg.starting_capital_usd)) + tick_funding_usd + tick_basis_mtm_usd
         open_net_pnl_sum = 0.0
         hl_pnl_sum = 0.0
@@ -217,7 +225,7 @@ def compute_venue_relief(tick: CrossDexTick) -> None:
             )
             open_net_pnl_sum += hl_leg_net + oth_leg_net
             hl_pnl_sum += hl_leg_net
-            hl_maint_sum += hl_ntl_v * leg_mmr
+            hl_maint_sum += hl_ntl_v * leg_maintenance_margin_rate(as_float(p_v.get("hl_max_leverage"), 0.0))
             if hl_leg_net < 0.0:
                 hl_losses[c_k] = -hl_leg_net
             v_name = str(p_v.get("other_dex") or "lighter")
@@ -248,7 +256,7 @@ def compute_venue_relief(tick: CrossDexTick) -> None:
             v_share = (v_entry_sum / oth_total_entry) if oth_total_entry > 0.0 else 0.0
             v_pool_base = oth_capital_budget * v_share
             v_pnl_sum = sum(oth_leg_net for _, _, oth_leg_net, _ in pairs_v)
-            v_maint_sum = sum(oth_ntl_v * leg_mmr for _, _, _, oth_ntl_v in pairs_v)
+            v_maint_sum = sum(oth_ntl_v * leg_maintenance_margin_rate(None) for _, _, _, oth_ntl_v in pairs_v)
             v_pool_eq = v_pool_base + v_pnl_sum
             if v_maint_sum > 0.0 and v_pool_eq <= v_maint_sum:
                 v_losses = {

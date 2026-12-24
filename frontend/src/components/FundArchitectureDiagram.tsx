@@ -9,6 +9,7 @@ import {
 import { liveScenario } from "../fundWikiModel";
 import { fmtUsd, workerLiveness } from "../helpers";
 import { useLang } from "../i18n";
+import { freshRiskWatch } from "../riskWatch";
 import type { OverviewPayload, WorkspaceId } from "../types";
 
 interface Props {
@@ -26,7 +27,8 @@ function liveChips(data: OverviewPayload | null): Record<string, Chip> {
   if (typeof nav === "number" && nav > 0) {
     chips.primary_policy = { text: { en: fmtUsd(nav), ru: fmtUsd(nav) }, tone: "ok" };
   }
-  const mode = data?.autopilot_watch?.budget?.mode;
+  const watch = freshRiskWatch(data);
+  const mode = watch?.budget?.mode;
   if (mode === "normal") chips.risk_budget = { text: { en: "normal", ru: "обычный" }, tone: "ok" };
   if (mode === "freeze") chips.risk_budget = { text: { en: "freeze", ru: "заморозка" }, tone: "warn" };
   if (mode === "defensive") chips.risk_budget = { text: { en: "defensive", ru: "защитный" }, tone: "danger" };
@@ -36,7 +38,7 @@ function liveChips(data: OverviewPayload | null): Record<string, Chip> {
         ? { text: { en: "tripped", ru: "сработал" }, tone: "danger" }
         : { text: { en: "not tripped", ru: "не сработал" }, tone: "ok" };
   }
-  const reserve = data?.autopilot_watch?.reserve_guard;
+  const reserve = watch?.reserve_guard;
   if (reserve) {
     chips.reserve_peg_watch = reserve.blocked
       ? { text: { en: "blocked", ru: "заблокирован" }, tone: "danger" }

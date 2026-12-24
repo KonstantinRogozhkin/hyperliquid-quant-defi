@@ -10,14 +10,12 @@ Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared 
 from __future__ import annotations
 
 import math
-import os
-import threading
-import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.api.fanout_limits import FanoutRateLimiter
 from hl_quant.api.live_service_base import MarketNotFoundError
 from hl_quant.api.siwe_auth import SessionClaims
 
@@ -28,36 +26,7 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
     live_desk = ctx.live_desk
     siwe_auth = ctx.siwe_auth
 
-    fanout_rl_lock = threading.Lock()
-    fanout_rl_hits: dict[str, list[float]] = {}
-
-    def _enforce_live_fanout_rate_limit(request: Request) -> None:
-        raw_lim = os.environ.get("HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN", "").strip()
-        try:
-            limit_per_min = max(1, int(raw_lim)) if raw_lim else 30
-        except ValueError:
-            limit_per_min = 30
-        client_ip = (request.client.host if request.client and request.client.host else "unknown")[:64]
-        now_m = time.monotonic()
-        cutoff_m = now_m - 60.0
-        with fanout_rl_lock:
-            if len(fanout_rl_hits) >= 4096 and client_ip not in fanout_rl_hits:
-                stale_ips = [ip for ip, ts_list in fanout_rl_hits.items() if not ts_list or ts_list[-1] < cutoff_m]
-                for ip in stale_ips:
-                    fanout_rl_hits.pop(ip, None)
-                if len(fanout_rl_hits) >= 4096:
-                    oldest_ip = min(fanout_rl_hits, key=lambda ip: fanout_rl_hits[ip][-1] if fanout_rl_hits[ip] else 0.0)
-                    fanout_rl_hits.pop(oldest_ip, None)
-            recent = [t for t in fanout_rl_hits.get(client_ip, []) if t >= cutoff_m]
-            if len(recent) >= limit_per_min:
-                fanout_rl_hits[client_ip] = recent
-                raise HTTPException(
-                    status_code=429,
-                    detail="Rate limit exceeded for live market fan-out",
-                    headers={"Retry-After": "60"},
-                )
-            recent.append(now_m)
-            fanout_rl_hits[client_ip] = recent
+    _enforce_live_fanout_rate_limit = FanoutRateLimiter().enforce
 
     def _resolve_read_auth_claims(request: Request) -> SessionClaims | None:
         cookie_tok = request.cookies.get(api.SESSION_COOKIE_NAME)

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MarketRadarWorkspace } from "../components/MarketRadarWorkspace";
-import { ScannerPairModal, rollingMean } from "../components/ScannerPairModal";
+import { FundingChart, ScannerPairModal, rollingMean } from "../components/ScannerPairModal";
 import { LangProvider } from "../i18n";
 import { decodeReason, splitReasons } from "../scannerReasons";
 import type { Hip3PersistenceRow, OverviewPayload, ScannerPairPayload, SpotPerpOpportunity } from "../types";
@@ -101,7 +101,7 @@ describe("scanner reason decoder", () => {
     const ru = codes.map((c) => decodeReason(c, "ru"));
     expect(ru.map((r) => r.label)).toEqual([
       "Сигнал короче окупаемости (<2.5×)",
-      "Проскальзывание перпа > 4.0 б.п.",
+      "Проскальзывание двух ног > 4.0 б.п.",
       "Невыгодный базис < -12 б.п.",
       "Окупаемость > 168 ч",
       "Объём спота < $200 тыс.",
@@ -179,7 +179,7 @@ describe("Market Radar scanner rows", () => {
 
     const spotCard = screen.getByTestId("spot-perp-scanner-card");
     const chips = spotCard.querySelectorAll(".reason-chip");
-    expect(Array.from(chips).map((c) => c.textContent)).toEqual(["Signal too short (<2.5× payback)", "Perp slippage > 4.0 bps", "+2"]);
+    expect(Array.from(chips).map((c) => c.textContent)).toEqual(["Signal too short (<2.5× payback)", "Slippage on both legs > 4.0 bps", "+2"]);
 
     const persistRows = document.querySelectorAll("tr.deal-row");
     expect(persistRows.length).toBe(3); // 2 HIP-3 + 1 spot
@@ -297,4 +297,36 @@ describe("ScannerPairModal live APR", () => {
     expect(within(dialog).getByText(/▲ Long -25%|▲ Long -20%/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/▼ Short/)).toBeNull();
   });
+});
+
+it("averages funding over a real 24 hours even when only the last 24 hours are visible", () => {
+  const hour = 3_600_000;
+  const now = Date.UTC(2026, 11, 24, 12);
+  const history = Array.from({ length: 168 }, (_, i) => ({
+    ts_ms: now - (167 - i) * hour,
+    net_apr_pct: i === 144 ? 500 : 10,
+    short_apr_pct: null,
+    long_apr_pct: null,
+  })) as unknown as Parameters<typeof FundingChart>[0]["funding"];
+  const visible = history.filter((p) => p.ts_ms >= now - 24 * hour);
+  const { container } = render(<FundingChart funding={visible} history={history} scanner={[]} />);
+  const svg = container.querySelector("svg")!;
+  svg.getBoundingClientRect = () => ({ left: 0, width: 760, top: 0, height: 170 }) as DOMRect;
+  const spike = visible.findIndex((p) => p.net_apr_pct === 500);
+  fireEvent.mouseMove(svg, { clientX: 64 + (682 * spike) / (visible.length - 1), clientY: 10 });
+  const tip = container.querySelector(".dm-tooltip")!;
+  // (500 + 23 * 10) / 24, not the mean of the two visible hours
+  expect(tip).toHaveTextContent("+30%");
+  expect(tip).not.toHaveTextContent("+255%");
+  expect(tip).toHaveTextContent("23.12 13:00 UTC");
+});
+
+it("explains the maker-cost and borrow reject codes instead of printing them", () => {
+  const codes = ["alo_cost>8.0bps", "live_borrow_blocked:borrow_utilization_high:86.0%>=85.0%", "unverified_live_borrow:stale"];
+  for (const code of codes) {
+    expect(decodeReason(code, "ru").label).not.toBe(code);
+    expect(decodeReason(code, "en").tip).not.toBe("Internal scanner filter code.");
+  }
+  expect(decodeReason(codes[0], "en").label).toBe("Maker entry cost > 8.0 bps");
+  expect(decodeReason(codes[1], "en").tip).toContain("borrow_utilization_high:86.0%>=85.0%");
 });

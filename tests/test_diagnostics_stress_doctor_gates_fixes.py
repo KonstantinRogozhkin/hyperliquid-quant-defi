@@ -693,7 +693,8 @@ def test_m6_h11_doctor_artifact_keys_and_cron_expr_priority() -> None:
             "state": "ok",
             "cron_expr": "40 * * * *",
             "last_started_at_utc": "2026-12-08T13:40:10Z",  # odd hour 13 -> would be 3610s lag under 4h spec!
-        }
+        },
+        now_utc=datetime(2026, 12, 8, 13, 45, tzinfo=timezone.utc),
     )
     assert res_hourly["phase_lag_sec"] == pytest.approx(10.0, abs=0.1)
     assert res_hourly["domain_sla_status"] == "ok"
@@ -706,7 +707,8 @@ def test_m6_h11_doctor_artifact_keys_and_cron_expr_priority() -> None:
             "state": "ok",
             "cron_expr": "5-35/15 2-6/2,13 * * *",
             "last_started_at_utc": "2026-12-08T13:20:05Z",
-        }
+        },
+        now_utc=datetime(2026, 12, 8, 13, 25, tzinfo=timezone.utc),
     )
     assert res_complex["phase_lag_sec"] == pytest.approx(5.0, abs=0.1)
     assert res_complex["domain_sla_status"] == "ok"
@@ -950,7 +952,7 @@ def test_m2_mm_diagnostics_retired_exclusion_negative_ic_and_live_spreads(tmp_pa
 
 
 def test_m5_inv02_and_allocator_churn_since_deploy_and_overlay_cost(tmp_path: Path) -> None:
-    now_ms = int(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)  # the Doctor trusts only current states
     deploy_ms = now_ms - 2 * 3_600_000
     ensure_deploy_epoch_file(tmp_path, build_sha="sha_m5", now_ms=deploy_ms)
 
@@ -1031,7 +1033,7 @@ def test_m5_l2_non_carry_open_trades_and_limit_zero(tmp_path: Path) -> None:
 
 
 def test_l2_inv08_leg_signs_unified_checks_and_paper_only_alo_drift(tmp_path: Path) -> None:
-    now_ms = int(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)  # the Doctor trusts only current states
     deploy_ms = now_ms - 3_600_000
     ensure_deploy_epoch_file(tmp_path, build_sha="sha_l2", now_ms=deploy_ms)
 

@@ -11,7 +11,7 @@ import {
   type RiskLevel,
 } from "../strategyCatalog";
 import type { ModalTab } from "./StrategyDetailModal";
-import { aprLabel, AprMeta, RiskBadge, Trend30 } from "./StrategyShowcaseParts";
+import { aprLabel, AprMeta, MasterAprMeta, RiskBadge, Trend30 } from "./StrategyShowcaseParts";
 
 export { strategyRisk, trailing30d, type RiskLevel };
 
@@ -171,11 +171,7 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
               <div>
                 <b className={`sc2-apr ${signCls(master.displayAprPct, 1)}`}>{aprLabel(master, yearly)}</b>
                 <span>{t("Return", "Доходность")}</span>
-                {master.displayAprKind === "realized" && master.forecastAprPct !== null && (
-                  <small className="sc2-apr-meta">
-                    {t("Est. pace", "Прогноз темпа")}: {fmtPct(master.forecastAprPct, 1)}
-                  </small>
-                )}
+                <MasterAprMeta item={master} />
               </div>
               <div>
                 <RiskBadge level={strategyRisk(master)} leveragedReserve={master.hasLeveragedReserve} />

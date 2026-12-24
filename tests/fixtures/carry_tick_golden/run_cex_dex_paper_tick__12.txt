@@ -67,8 +67,8 @@
     "cum_tier0_lending_yield_usd": 1.1895,
     "equity_usd": 99991.1895,
     "ewma_apr_by_key": {
-     "ETH@binance:short_hl": 76.75,
-     "MEME@binance:short_hl": 41.5
+     "ETH@binance:short_hl": 75.5105,
+     "MEME@binance:short_hl": 19.1889
     },
     "free_cash_usd": 9999.119,
     "fx_peg_deviation_bps": 0.0,
@@ -141,8 +141,8 @@
       "entry_one_way_fee_bps": 10.5,
       "entry_signed_spread_bps": -3.3344,
       "entry_spread_apr_pct": 80.0,
-      "ewma_24h_apr_at_entry": 76.75,
-      "ewma_spread_apr_pct": 76.75,
+      "ewma_24h_apr_at_entry": 75.5105,
+      "ewma_spread_apr_pct": 75.5105,
       "execution_tif": "Ioc",
       "hl_margin_usd": 4000.0,
       "hl_notional_usd": 8000.0,
@@ -172,7 +172,7 @@
         "cum_fees_usd": -10.0,
         "cum_funding_usd": 0.0,
         "event": "open",
-        "ewma_24h_apr": 76.75,
+        "ewma_24h_apr": 75.51,
         "fixed_yu_apr": null,
         "net_pnl_usd": -10.0,
         "observed_at_utc": "2026-12-01T10:00:00Z",
@@ -196,7 +196,7 @@
     "recent_gate_rejections": [
      {
       "apr_pct": 100.0,
-      "detail": "ewma_spot_ratio=0.41<0.70",
+      "detail": "ewma=19.2%<22.0%",
       "direction": "short_hl",
       "failed_gates": [
        "ewma_gate"
@@ -354,7 +354,7 @@
      null,
      false,
      8000.0,
-     76.75,
+     75.5105,
      "ewma_24h_funding",
      10.0,
      -10.0,
@@ -380,8 +380,8 @@
    "cum_tier0_lending_yield_usd": 1.1895,
    "equity_usd": 99991.1895,
    "ewma_apr_by_key": {
-    "ETH@binance:short_hl": 76.75,
-    "MEME@binance:short_hl": 41.5
+    "ETH@binance:short_hl": 75.5105,
+    "MEME@binance:short_hl": 19.1889
    },
    "free_cash_usd": 9999.119,
    "fx_peg_deviation_bps": 0.0,
@@ -454,8 +454,8 @@
      "entry_one_way_fee_bps": 10.5,
      "entry_signed_spread_bps": -3.3344,
      "entry_spread_apr_pct": 80.0,
-     "ewma_24h_apr_at_entry": 76.75,
-     "ewma_spread_apr_pct": 76.75,
+     "ewma_24h_apr_at_entry": 75.5105,
+     "ewma_spread_apr_pct": 75.5105,
      "execution_tif": "Ioc",
      "hl_margin_usd": 4000.0,
      "hl_notional_usd": 8000.0,
@@ -485,7 +485,7 @@
        "cum_fees_usd": -10.0,
        "cum_funding_usd": 0.0,
        "event": "open",
-       "ewma_24h_apr": 76.75,
+       "ewma_24h_apr": 75.51,
        "fixed_yu_apr": null,
        "net_pnl_usd": -10.0,
        "observed_at_utc": "2026-12-01T10:00:00Z",
@@ -509,7 +509,7 @@
    "recent_gate_rejections": [
     {
      "apr_pct": 100.0,
-     "detail": "ewma_spot_ratio=0.41<0.70",
+     "detail": "ewma=19.2%<22.0%",
      "direction": "short_hl",
      "failed_gates": [
       "ewma_gate"
@@ -590,7 +590,7 @@
     "entry_cex_limit_px": null,
     "entry_hl_limit_px": null,
     "entry_mode": "standard",
-    "ewma_24h_apr_at_entry": 76.75,
+    "ewma_24h_apr_at_entry": 75.5105,
     "execution_tif": "Ioc",
     "final_net_pnl_usd": -10.0,
     "limit_px": null,

@@ -136,3 +136,25 @@ def anchor_virtual_curve(
     if len(dates) < 2:
         return anchor_fn(dates, gross, net)
     return dates, gross, net
+
+
+def _share_on_or_before(shares: dict[str, float], days: list[str], day: str) -> float | None:
+    best: float | None = None
+    for d in days:
+        if d > day:
+            break
+        best = shares[d]
+    return best
+
+
+def tier0_return_between(shares: dict[str, float], start: str, end: str) -> float | None:
+    if not shares:
+        return None
+    days = sorted(shares)
+    s0 = _share_on_or_before(shares, days, start)
+    if s0 is None:
+        s0 = 1.0 if start <= days[0] else None
+    s1 = _share_on_or_before(shares, days, end)
+    if s0 is None or s1 is None or s0 <= 0.0:
+        return None
+    return (s1 / s0 - 1.0) * 100.0

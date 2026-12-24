@@ -24,6 +24,7 @@ from typing import Any
 
 from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.io import write_json_atomic
+from hl_quant.common.jsonl_log import has_torn_tail
 from hl_quant.data.market_data_bus import default_market_snapshot_path, load_fresh_bus_snapshot
 
 __all__ = [
@@ -349,8 +350,9 @@ class InProcessLoopRunner:
             lock_fd = _acquire_file_lock(self.runs_log_lock_path)
             try:
                 self.runs_log_path.parent.mkdir(parents=True, exist_ok=True)
+                prefix = "\n" if has_torn_tail(self.runs_log_path) else ""
                 with self.runs_log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(line + "\n")
+                    fh.write(prefix + line + "\n")
                 if self.runs_log_path.stat().st_size > self.RUNS_LOG_MAX_BYTES:
                     lines = self.runs_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
                     keep = [ln for ln in lines if ln.strip()][-self.RUNS_LOG_KEEP_LINES :]

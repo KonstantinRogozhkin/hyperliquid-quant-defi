@@ -14,8 +14,10 @@ import pandas as pd
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
-from hl_quant.domain.sleeve_pnl import IO_READ_ENGINES, read_sleeve_pnl, sleeve_cost_magnitude_usd
+from hl_quant.domain.sleeve_pnl import IO_READ_ENGINES, read_cta_pnl, read_sleeve_pnl, sleeve_cost_magnitude_usd
 from hl_quant.domain.strategy_registry import (
+    DIRECTIONAL_OR_RV_ENGINES,
+    EVENT_ALPHA_ENGINES,
     PAPER_SLEEVE_ENGINES,
     analytics_artifact_dirs,
     engine_of,
@@ -179,12 +181,12 @@ def _compute_row_pnl_bridge(
         cta_pnl = (
             _f(cta_sleeve_pnl)
             if (cta_sleeve_pnl is not None and abs(_f(cta_sleeve_pnl)) > 1e-9)
-            else (_f((st.get("cta_state") or {}).get("cum_pnl_usd")) if isinstance(st.get("cta_state"), dict) else 0.0)
+            else read_cta_pnl(dict_or_empty(st.get("cta_state"))).net_usd
         )
         non_funding_mtm = cta_pnl
         for sl_k, sl_v in sleeve_cum_pnl.items():
-            sl_name = str(sl_k or "")
-            if sl_name == "stat_arb_paper" or sl_name.startswith("xsec_") or sl_name.startswith("xs_"):
+            # Books that earn on price: their result must not land in the funding remainder below.
+            if engine_of(str(sl_k or "")) in DIRECTIONAL_OR_RV_ENGINES | EVENT_ALPHA_ENGINES:
                 non_funding_mtm += _f(sl_v)
         gross_basis_mtm = non_funding_mtm
         raw_gross_gain = (gross_eq - sc) + rebal_cost
@@ -192,10 +194,12 @@ def _compute_row_pnl_bridge(
         net_total_pnl = net_eq - sc
     elif rid == "crisis_cta":
         ap_st = _read_json(portfolio_store(data_root).state) or {}
-        cta_st = dict_or_empty(ap_st.get("cta_state"))
-        fees_abs = abs(_f(cta_st.get("cum_cost_usd")))
-        net_total_pnl = _f(cta_st.get("cum_pnl_usd"))
-        gross_basis_mtm = net_total_pnl + fees_abs
+        cta_ledger = read_cta_pnl(dict_or_empty(ap_st.get("cta_state")))
+        gross_basis_mtm = cta_ledger.price_usd
+        gross_funding = cta_ledger.funding_usd
+        idle_reserve_yield = cta_ledger.collateral_yield_usd
+        fees_abs = cta_ledger.fees_usd
+        net_total_pnl = cta_ledger.net_usd
     elif rid == "testnet_alo_live":
         attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
         gross_funding = _f(attr.get("funding_pnl_usd"))

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 from typing import Any
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.apps.cross_dex.context import CrossDexTick, EntrySignal, SpreadBook
+from hl_quant.apps.cross_dex.market import fetch_aster_open_interest_usd
 from hl_quant.apps.carry_entry import resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct
 from hl_quant.common.num import strict_float
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
@@ -173,6 +175,32 @@ def screen_candidate(
                 short_hl=short_hl,
             )
             return None
+
+    # Aster serves open interest one symbol at a time, so a quote may come without it: an unknown OI
+    # must not pass the floor and the OI share cap as if it were large.
+    if oth.oi_missing and (cfg.min_other_oi_usd > 0.0 or cfg.max_leg_oi_share > 0.0):
+        oi_usd = (
+            fetch_aster_open_interest_usd(tick.client, oth)
+            if tick.client is not None and other_dex == "aster"
+            else 0.0
+        )
+        if oi_usd <= 0.0 or oi_usd < cfg.min_other_oi_usd:
+            gated_stats["skipped_oi"] += 1
+            record_gate_rejection(
+                state,
+                ts_ms=ts_ms,
+                symbol=coin,
+                venue=other_dex,
+                apr_pct=spread_apr,
+                reason="min_other_oi_usd",
+                detail=(
+                    f"min_other_oi_usd:{oi_usd:.0f}<{cfg.min_other_oi_usd:.0f}" if oi_usd > 0.0 else "other_oi_unknown"
+                ),
+                direction=direction,
+                short_hl=short_hl,
+            )
+            return None
+        oth = replace(oth, oi_usd=oi_usd, oi_missing=False)
 
     return EntrySignal(
         r=r,

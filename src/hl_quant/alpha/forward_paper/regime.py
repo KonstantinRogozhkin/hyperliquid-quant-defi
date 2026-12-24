@@ -154,7 +154,9 @@ def build_live_regime_panel(
         df["btc_trend_60d"] = (btc / btc.rolling(60, min_periods=20).mean() - 1.0).shift(1)
         cc_aligned = crypto_close.reindex(idx).ffill(limit=2)
         ret20 = cc_aligned.pct_change(20, fill_method=None)
-        df["crypto_breadth_20d"] = (ret20 > 0.0).mean(axis=1).shift(1)
+        # Share of coins that have a 20d return: dropped coins stay in the cache as NaN and are not "falling".
+        with_ret = ret20.notna().sum(axis=1).replace(0, np.nan)
+        df["crypto_breadth_20d"] = ((ret20 > 0.0).sum(axis=1) / with_ret).shift(1)
     else:
         for col in ("btc_rv21", "dvol", "dvol_vrp", "btc_trend_60d", "crypto_breadth_20d"):
             df[col] = np.nan

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { correlationGrid, dailyPnl, endAtLaunch, liveHistory, portfolioBeforeLaunch, rowHoldings } from "../portfolioHistory";
+import { correlationGrid, dailyPnl, endAtLaunch, liveHistory, portfolioBeforeLaunch, rowHoldings, rowReturnPct } from "../portfolioHistory";
 import type { AnalyticsPayload } from "../types";
 
 const curve = (dates: string[], net_shares: number[]) => ({ dates, net_shares });
@@ -25,6 +25,28 @@ describe("live history", () => {
       ["2026-12-20", 0.45],
     ]);
     expect(liveHistory(null)).toEqual([]);
+  });
+
+  it("opens today's point before the first tick instead of rewriting yesterday's close", () => {
+    const curve = { dates: ["2026-12-22", "2026-12-23"], return_pct: [0.1, 0.2] };
+    const early = Date.UTC(2026, 11, 24, 0, 20);
+    const pts = liveHistory(curve, 0.12, early);
+    expect(pts.map((p) => [p.date, p.pct])).toEqual([["2026-12-21", 0], ["2026-12-22", 0.1], ["2026-12-23", 0.2], ["2026-12-24", 0.12]]);
+    const days = dailyPnl(pts, 250_000);
+    expect(days.map((d) => d.date)).toEqual(["2026-12-22", "2026-12-23", "2026-12-24"]);
+    expect(days[1].usd).toBeCloseTo(250, 6);
+    expect(days[2].usd).toBeCloseTo(-200, 6);
+    // The API rounds the live figure to 0.01%: that difference alone does not open a day
+    expect(liveHistory(curve, 0.2049, early)).toHaveLength(3);
+    // Once today has a tick, the live figure replaces that mark
+    expect(liveHistory({ dates: [...curve.dates, "2026-12-24"], return_pct: [0.1, 0.2, 0.15] }, 0.12, early)).toHaveLength(4);
+  });
+
+  it("takes the return of a row from its net equity, without the 0.01% rounding", () => {
+    expect(rowReturnPct({ return_pct: 0.35, net_equity_usd: 250_862.75, starting_capital_usd: 250_000 })).toBeCloseTo(0.3451, 6);
+    // Different measures (gross equity) and missing equity keep the published figure
+    expect(rowReturnPct({ return_pct: 0.35, net_equity_usd: 251_500, starting_capital_usd: 250_000 })).toBe(0.35);
+    expect(rowReturnPct({ return_pct: 0.35, net_equity_usd: null, starting_capital_usd: 250_000 })).toBe(0.35);
   });
 
   it("spreads several marks of one day in time but counts one P&L per day", () => {

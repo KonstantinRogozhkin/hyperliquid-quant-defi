@@ -14,12 +14,14 @@ import httpx
 import pandas as pd
 
 from hl_quant.apps.hip3_equity_rv.config import DEFAULT_CLUSTERS, HL_INFO_URL, Hip3EquityRvConfig
+from hl_quant.common.deadband import legs_held_by_deadband
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.data.uw_feed import check_earnings_blackout, load_uw_snapshot
 
 HOURS_PER_YEAR = 8760.0
+MIN_CLOSES = 25  # a 24h return needs 25 hourly closes
 
 
 def _base_symbol(sym: str) -> str:
@@ -149,7 +151,7 @@ def compute_sector_neutral_targets(
             mark = as_float(ctx.get("mark_px"))
             if mark <= 0.0 or as_float(ctx.get("day_vol_usd")) < cfg.min_day_vol_usd:
                 continue
-            if len(closes) < 25 or closes[-1] <= 0.0 or closes[-25] <= 0.0:
+            if len(closes) < MIN_CLOSES or closes[-1] <= 0.0 or closes[-25] <= 0.0:
                 continue
             r24 = (closes[-1] / closes[-25]) - 1.0
             h_rets = [
@@ -198,23 +200,21 @@ def compute_sector_neutral_targets(
         }
 
     n_clusters = len(raw_by_cluster)
+    scale = cfg.target_gross_leverage / n_clusters
     combined: dict[str, float] = {}
-    for cweights in raw_by_cluster.values():
-        scale = cfg.target_gross_leverage / n_clusters
-        for sym, w in cweights.items():
-            combined[sym] = max(-cfg.max_single_weight, min(cfg.max_single_weight, w * scale))
-
-    # Re-demean per cluster to keep strict intra-sector dollar neutrality after clipping
     for cname, cweights in raw_by_cluster.items():
-        keys = list(cweights.keys())
-        cmean = sum(combined[k] for k in keys) / len(keys)
-        for k in keys:
-            combined[k] = max(-cfg.max_single_weight, min(cfg.max_single_weight, combined[k] - cmean))
-        cluster_meta[cname]["net_weight"] = round(sum(combined[k] for k in keys), 6)
+        legs = {s: max(-cfg.max_single_weight, min(cfg.max_single_weight, w * scale)) for s, w in cweights.items()}
+        # Clipping breaks the cluster's dollar neutrality: shrink its heavier side to the lighter one.
+        longs = sum(v for v in legs.values() if v > 0.0)
+        shorts = -sum(v for v in legs.values() if v < 0.0)
+        side = min(longs, shorts)
+        legs = {s: v * side / (longs if v > 0.0 else shorts) if v != 0.0 else 0.0 for s, v in legs.items()}
+        cluster_meta[cname]["net_weight"] = round(sum(legs.values()), 6)
+        # A symbol may sit in two clusters (XYZ100): its weights add up, one must not replace the other.
+        for sym, w in legs.items():
+            combined[sym] = combined.get(sym, 0.0) + w
 
-    # Final exact global dollar neutrality and gross scaling
-    gmean = sum(combined.values()) / len(combined)
-    combined = {k: v - gmean for k, v in combined.items()}
+    # Neutral clusters sum to a neutral book; one common factor sets the gross and keeps both.
     gross = sum(abs(v) for v in combined.values())
     if gross > 1e-12:
         factor = min(cfg.target_gross_leverage / gross, cfg.max_single_weight / max(abs(v) for v in combined.values()))
@@ -303,6 +303,7 @@ def run_hip3_equity_rv_paper_tick(
     state = read_json_safe(state_path)
     if not isinstance(state, dict) or not state.get("starting_capital_usd"):
         state = _init_state(eff_cfg, ts_ms)
+        prev_ms = ts_ms
         dt_hours = 0.0
         is_cold_start = True
     else:
@@ -363,11 +364,14 @@ def run_hip3_equity_rv_paper_tick(
         ctx = eff_ctx.get(coin)
         mark_px = as_float(ctx.get("mark_px"), prev_px) if ctx else prev_px
         fund_h = as_float(ctx.get("funding_h")) if ctx else 0.0
+        # Without a quote the funding hours stay due and accrue on the next tick that has one.
+        funded_ms = as_float(pos.get("last_funding_ms"), float(prev_ms))
+        fund_hours = max(0.0, (ts_ms - funded_ms) / 3_600_000.0) if ctx else 0.0
         fund_apr = as_float(ctx.get("funding_apr_pct")) if ctx else 0.0
 
         price_pnl = qty * (mark_px - prev_px) if prev_px > 0.0 else 0.0
         # Long pays positive funding; short receives positive funding
-        funding_pnl = -qty * mark_px * fund_h * dt_hours if dt_hours > 0.0 else 0.0
+        funding_pnl = -qty * mark_px * fund_h * fund_hours
         equity += price_pnl + funding_pnl
         cum_price_pnl += price_pnl
         cum_funding += funding_pnl
@@ -382,6 +386,7 @@ def run_hip3_equity_rv_paper_tick(
             "signed_notional_usd": round(signed_ntl, 4),
             "net_pnl_usd": round(as_float(pos.get("net_pnl_usd")) + price_pnl + funding_pnl, 4),
             "funding_apr_pct": round(fund_apr, 2),
+            "last_funding_ms": ts_ms if ctx else int(funded_ms),
         }
         kept_positions.append(updated)
         pos_by_coin[coin] = updated
@@ -428,10 +433,10 @@ def run_hip3_equity_rv_paper_tick(
         blackout_symbols=blackout_syms,
     )
     open_blackout_coins = sorted(c for c in pos_by_coin if c in blackout_syms)
-    # A feed outage returns empty data, which must not read as "no targets, sell everything".
+    # A feed outage returns empty or cut-off data, which must not read as "no targets, sell everything".
     # The rebalance waits for the next tick with data; its clock does not move.
     liquid = {s for s in all_syms if s in eff_ctx and as_float(eff_ctx[s].get("day_vol_usd")) >= eff_cfg.min_day_vol_usd}
-    no_closes = {s for s in liquid if not eff_closes.get(s)}
+    no_closes = {s for s in liquid if len(eff_closes.get(s) or []) < MIN_CLOSES}
     feed_gap = not eff_ctx or (bool(liquid) and no_closes == liquid) or bool(no_closes & (set(pos_by_coin) - blackout_syms))
     if feed_gap:
         sig_meta = {**sig_meta, "feed_gap": True}
@@ -444,20 +449,20 @@ def run_hip3_equity_rv_paper_tick(
         sym_cluster = sig_meta.get("symbol_cluster") or {}
         next_positions: list[dict[str, Any]] = []
         all_coins = sorted(set(pos_by_coin) | set(targets))
+        held_coins = legs_held_by_deadband(
+            {c: as_float(p.get("signed_notional_usd")) / max(equity, 1.0) for c, p in pos_by_coin.items()},
+            targets,
+            deadband=eff_cfg.rebalance_deadband_weight,
+            max_net=eff_cfg.max_book_net_weight,
+        ) - blackout_syms
         for coin in all_coins:
             cur_pos = pos_by_coin.get(coin)
             cur_ntl = as_float(cur_pos.get("signed_notional_usd")) if cur_pos else 0.0
-            cur_w = cur_ntl / max(equity, 1.0)
             tgt_w = as_float(targets.get(coin))
             mark_px = as_float((eff_ctx.get(coin) or {}).get("mark_px"), as_float((cur_pos or {}).get("mark_px")))
             if mark_px <= 0.0:
                 continue
-            if (
-                coin not in blackout_syms
-                and abs(tgt_w) >= 1e-6
-                and abs(tgt_w - cur_w) < eff_cfg.rebalance_deadband_weight
-                and cur_pos is not None
-            ):
+            if coin in held_coins and cur_pos is not None:
                 next_positions.append(cur_pos)
                 continue
             tgt_ntl = tgt_w * equity
@@ -482,6 +487,7 @@ def run_hip3_equity_rv_paper_tick(
                     "weight": round(tgt_w, 6),
                     "net_pnl_usd": round(-fee, 4) if cur_pos is None else round(as_float(cur_pos.get("net_pnl_usd")) - fee, 4),
                     "funding_apr_pct": round(fund_apr, 2),
+                    "last_funding_ms": int(as_float((cur_pos or {}).get("last_funding_ms"), float(ts_ms))),
                 }
             )
         kept_positions = next_positions
@@ -499,6 +505,12 @@ def run_hip3_equity_rv_paper_tick(
             remaining.append(pos)
         kept_positions = remaining
 
+    # ``net_weight`` above describes the targets; the book itself also holds the legs the deadband left alone.
+    sig_meta = {
+        **sig_meta,
+        "book_net_weight": round(sum(as_float(p.get("signed_notional_usd")) for p in kept_positions) / max(equity, 1.0), 6),
+        "book_gross_weight": round(sum(as_float(p.get("notional_usd")) for p in kept_positions) / max(equity, 1.0), 4),
+    }
     start_eq = as_float(state.get("starting_capital_usd"), eff_cfg.starting_capital_usd)
     ret_pct = round((equity / max(start_eq, 1.0) - 1.0) * 100.0, 4)
     hwm = max(hwm, equity)

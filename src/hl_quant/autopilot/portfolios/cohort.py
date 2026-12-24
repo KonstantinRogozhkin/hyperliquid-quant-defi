@@ -153,6 +153,7 @@ def _arm_row(
     rotation_baseline_usd: float = 0.0,
     rebaseline_capital: bool = False,
     accrued_perf_fee_baseline_usd: float | None = None,
+    unpriced_ticks_baseline: int = 0,
 ) -> tuple[dict[str, Any], dict[int, dict[str, Any]], dict[str, float]] | None:
     if rebaseline_capital and not ticks.empty and "net_equity_usd" in ticks.columns:
         ordered = ticks.sort_values("tick_ms", kind="stable")
@@ -176,7 +177,10 @@ def _arm_row(
     # The ledger books fees as they crystallize; the performance fee accrued since is a cost of the arm too.
     accrued_perf_fee = abs(as_float(state.get("accrued_perf_fee_usd")))
     if accrued_perf_fee_baseline_usd is not None:
-        accrued_perf_fee = max(0.0, accrued_perf_fee - max(0.0, accrued_perf_fee_baseline_usd))
+        # At a quarter's end the accrual, the part from before the reset included, moves into the ledger. Take the
+        # baseline off both, or that part would come back as a cost of this period.
+        paid = float(clean_ledger(ticks)["fund_crystallized_fee_usd"].iloc[1:].sum()) if rebaseline_capital else 0.0
+        accrued_perf_fee = max(0.0, paid + accrued_perf_fee - max(0.0, accrued_perf_fee_baseline_usd)) - paid
     fund_costs = totals["fund_costs_usd"] + accrued_perf_fee
     stressed = totals["excess_usd"] - fund_costs - rotation
     row = {
@@ -187,7 +191,7 @@ def _arm_row(
         "max_drawdown_pct": totals["max_drawdown_pct"],
         "fund_costs_usd": round(fund_costs, 4),
         "rotation_usd": rotation,
-        "unpriced_cost_ticks": as_int(stress.get("unpriced_ticks")),
+        "unpriced_cost_ticks": max(0, as_int(stress.get("unpriced_ticks")) - max(0, unpriced_ticks_baseline)),
         "double_cost_excess_usd": round(stressed, 4),
         "daily_excess_usd": daily,
         "daily_intervals": [[days[d]["open_ms"], days[d]["close_ms"]] for d in covered],
@@ -253,8 +257,12 @@ def trial_summary(
         if (active_reset_ms is not None and previous and previous.get("cohort_reset_ms") == active_reset_ms)
         else {}
     )
+    same_period = bool(active_reset_ms is not None and (previous or {}).get("cohort_reset_ms") == active_reset_ms)
+    prev_unpriced_baselines = dict((previous or {}).get("reset_unpriced_tick_baselines") or {}) if same_period else {}
+    prev_arms = set((previous or {}).get("profiles") or {}) if same_period else set()
     baselines: dict[str, float] = {}
     perf_baselines: dict[str, float] = {}
+    unpriced_baselines: dict[str, int] = {}
     rows: dict[str, dict[str, Any]] = {}
     days: dict[str, dict[int, dict[str, Any]]] = {}
     tracks: dict[str, pd.DataFrame] = {}
@@ -278,10 +286,14 @@ def trial_summary(
             if arm in prev_perf_baselines:
                 baseline_perf = as_float(prev_perf_baselines.get(arm))
                 perf_baselines[arm] = round(baseline_perf, 4)
-            elif (previous or {}).get("cohort_reset_ms") != active_reset_ms:
-                # First summary after a reset: what has accrued so far was earned before it.
+            elif arm not in prev_arms:
+                # First summary of this arm after a reset: what has accrued so far was earned before it.
                 baseline_perf = abs(as_float(state.get("accrued_perf_fee_usd")))
                 perf_baselines[arm] = round(baseline_perf, 4)
+            if arm in prev_unpriced_baselines:
+                unpriced_baselines[arm] = as_int(prev_unpriced_baselines.get(arm))
+            elif arm not in prev_arms:
+                unpriced_baselines[arm] = as_int(stress_dict.get("unpriced_ticks"))
         scored = _arm_row(
             spec,
             state,
@@ -290,6 +302,7 @@ def trial_summary(
             rotation_baseline_usd=baseline_rot,
             rebaseline_capital=active_reset_ms is not None,
             accrued_perf_fee_baseline_usd=baseline_perf,
+            unpriced_ticks_baseline=unpriced_baselines.get(arm, 0),
         )
         if scored is None:
             continue
@@ -357,6 +370,7 @@ def trial_summary(
                 "cohort_reset_ms": active_reset_ms,
                 "reset_stress_baselines": baselines,
                 **({"reset_accrued_perf_fee_baselines": perf_baselines} if perf_baselines else {}),
+                **({"reset_unpriced_tick_baselines": unpriced_baselines} if any(unpriced_baselines.values()) else {}),
             }
             if active_reset_ms is not None
             else {}
