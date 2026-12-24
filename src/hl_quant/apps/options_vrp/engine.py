@@ -40,6 +40,18 @@ def _option_fee_usd(cfg: OptionsVrpConfig, qty: float, spot: float, option_px: f
     return abs(qty) * per_unit
 
 
+def _exit_fill_px(pos: dict[str, Any], q: OptionQuote | None) -> float:
+    """Price of closing a leg now: a long is sold at the bid, a short bought back at the ask.
+
+    Without a quote, or without that side of it, the last mark is all there is.
+    """
+    mark = as_float(pos.get("mark_price_usd"), 0.0)
+    if q is None:
+        return mark
+    side_px = q.bid_price_usd if as_float(pos.get("qty"), 0.0) > 0.0 else q.ask_price_usd
+    return side_px or q.mark_price_usd or mark
+
+
 def _is_tradable(q: OptionQuote, cfg: OptionsVrpConfig) -> bool:
     """Two-sided quote with a spread within ``max_bid_ask_spread_ratio`` of mark; only such legs are opened."""
     bid, ask = q.bid_price_usd or 0.0, q.ask_price_usd or 0.0
@@ -576,7 +588,7 @@ def run_options_vrp_paper_tick(
                 name = str(pos.get("instrument_name") or "")
                 q = quote_by_name.get(name)
                 spot = _resolve_pos_spot(pos, q, spot_by_coin, hedges)
-                exit_px = (q.bid_price_usd or q.mark_price_usd) if q is not None else as_float(pos.get("mark_price_usd"), 0.0)
+                exit_px = _exit_fill_px(pos, q)
                 fee = _option_fee_usd(eff_cfg, qty, spot, exit_px)
                 cash += qty * exit_px - fee
                 cum_costs += fee
@@ -633,8 +645,9 @@ def run_options_vrp_paper_tick(
                 sid = str(pos.get("structure_id") or f"{und}:{regime}")
                 qty = as_float(pos.get("qty"), 0.0)
                 if und in close_coins:
-                    px = as_float(pos.get("mark_price_usd"), 0.0)
-                    spot = _resolve_pos_spot(pos, quote_by_name.get(str(pos.get("instrument_name") or "")), spot_by_coin, hedges)
+                    q = quote_by_name.get(str(pos.get("instrument_name") or ""))
+                    px = _exit_fill_px(pos, q)
+                    spot = _resolve_pos_spot(pos, q, spot_by_coin, hedges)
                     fee = _option_fee_usd(eff_cfg, qty, spot, px)
                     cash += qty * px - fee
                     cum_costs += fee
@@ -657,8 +670,9 @@ def run_options_vrp_paper_tick(
     if halted and (kept_positions or hedges):
         for pos in kept_positions:
             qty = as_float(pos.get("qty"), 0.0)
-            px = as_float(pos.get("mark_price_usd"), 0.0)
-            spot = _resolve_pos_spot(pos, quote_by_name.get(str(pos.get("instrument_name") or "")), spot_by_coin, hedges)
+            q = quote_by_name.get(str(pos.get("instrument_name") or ""))
+            px = _exit_fill_px(pos, q)
+            spot = _resolve_pos_spot(pos, q, spot_by_coin, hedges)
             fee = _option_fee_usd(eff_cfg, qty, spot, px)
             cash += qty * px - fee
             cum_costs += fee

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from hl_quant.domain.instruments import is_hip3_growth_market
+
 STRATEGY_ID = "hip3_equity_rv_paper"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 
@@ -59,7 +61,8 @@ class Hip3EquityRvConfig:
     rebalance_interval_hours: float = 6.0
     rebalance_deadband_weight: float = 0.04
     max_book_net_weight: float = 0.01  # net the deadband may leave in the dollar-neutral book
-    maker_fee_bps: float = 0.30
+    maker_fee_bps: float = 0.30  # Growth Mode
+    standard_maker_fee_bps: float = 3.0  # xyz:GOLD, xyz:MSTR and the other markets without Growth Mode
     slippage_bps: float = 2.5
     max_dd_stop_pct: float = 6.0
     earnings_max_1h_ret_pct: float = 8.0
@@ -70,3 +73,8 @@ class Hip3EquityRvConfig:
     tier0_idle_apr_pct: float = 4.5
     min_tick_interval_ms: int = 300_000
     strategy_id: str = STRATEGY_ID
+
+    def cost_rate(self, coin: str) -> float:
+        """Fee plus slippage of trading ``coin``, as a fraction of the traded notional."""
+        fee = self.maker_fee_bps if is_hip3_growth_market(coin) else self.standard_maker_fee_bps
+        return (fee + self.slippage_bps) / 1e4
