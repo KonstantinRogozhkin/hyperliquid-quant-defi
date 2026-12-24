@@ -341,3 +341,43 @@ def test_combiner_charges_a_stop_as_taker() -> None:
         assert naive == pytest.approx(external) == pytest.approx(costs[urgency], abs=1e-3)
     assert costs["immediate"] == pytest.approx(_taker_cost(CFGS[sid], 5_000.0, 4.0))
     assert costs["batch_hourly"] < costs["immediate"]
+
+
+# ------------------------------------------------------------------------ netting with sleeves outside the fund
+
+
+def test_live_sleeve_gets_no_discount_from_a_sleeve_the_fund_does_not_hold(tmp_path: Path) -> None:
+    from hl_quant import hl_portfolio_netting as pn
+    from hl_quant.portfolio.xs_netting import ACTIVE_V5_CORE_XS_SLEEVES
+
+    assert {"xs_funding_shock_paper", "xs_funding_vr_paper"} <= ACTIVE_V5_CORE_XS_SLEEVES
+    assert not {"xsec_alpha_paper", "xs_session_vol_paper"} & ACTIVE_V5_CORE_XS_SLEEVES
+
+    def costs(deltas: dict[str, float]) -> tuple[dict[str, float], dict[str, Any], float]:
+        intents = [pn.SleeveOrderIntent("i", sid, "hypercore", "ETH", d, 0.0, d) for sid, d in deltas.items()]
+        batch, overrides, _naive, external = xmc._execute_netted_batches(
+            intents,
+            mid_prices={"ETH": 2_000.0},
+            batch_id="xs_meta:1",
+            ctxs={"ETH": {"impact_spread_bps": 4.0}},
+            cfgs=CFGS,
+        )
+        return {sid: o["ETH"]["cost_usd"] for sid, o in overrides.items()}, batch, external
+
+    alone, _, _ = costs({"xs_funding_shock_paper": -3_000.0})
+    crossed, batch, external = costs({"xs_funding_shock_paper": -3_000.0, "xs_session_vol_paper": 3_000.0})
+    assert alone["xs_funding_shock_paper"] > 0.5
+    assert crossed["xs_funding_shock_paper"] == pytest.approx(alone["xs_funding_shock_paper"])
+    assert external == pytest.approx(sum(crossed.values()), abs=1e-3)
+    assert batch["internal_matched_one_way_usd"] == 0.0
+    # Two real orders on one coin: both reach the order ledger.
+    assert xmc._record_netted_batch_to_order_ledger(
+        tmp_path, ts_ms=1, batch_id="xs_meta:1", allocations=batch["allocations"], mid_prices={"ETH": 2_000.0}
+    ) == 2
+    ids = {a["batch_id"] for a in batch["allocations"]}
+    assert len(ids) == 2
+
+    # Sleeves of the fund still cross each other at mid.
+    inside, batch, _ = costs({"xs_funding_shock_paper": -3_000.0, "xs_funding_vr_paper": 3_000.0})
+    assert set(inside.values()) == {0.0}
+    assert batch["netting_efficiency_pct"] == 100.0
