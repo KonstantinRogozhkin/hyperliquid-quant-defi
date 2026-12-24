@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
+from hl_quant import cex_perp_public as cpp
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_cex_dex_paper as cdx
 from hl_quant import hl_cross_dex_paper as xdp
@@ -19,7 +20,10 @@ from hl_quant import hl_hip3_paper as hp
 from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.apps.carry_entry import record_signed_spread
+from hl_quant.apps.cex_dex_basis import CexDexBasisConfig, run_cex_dex_basis_paper_tick
+from hl_quant.apps.cex_dex_basis import engine as basis_engine
 from hl_quant.apps.cross_dex.market import load_venue_quotes
+from hl_quant.data import phemex_public
 from hl_quant.hl_position_spread import _hip3_leg_source
 
 H = 3_600_000
@@ -369,6 +373,209 @@ def test_grvt_quotes_the_requested_coins_first_not_the_alphabet(tmp_path: Path, 
     assert len(grvt_q) == 60 and {"ZEC", "A000", "A058"} <= set(grvt_q) and "A059" not in grvt_q
 
 
+# --------------------------------------------------------------------------- CEX funding intervals
+
+
+def _binance(funding_info: httpx.Response) -> dict[str, cds.DexMarketQuote]:
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path.endswith("premiumIndex"):
+            return httpx.Response(200, json=[{"symbol": "SOLUSDT", "markPrice": "100", "lastFundingRate": "-0.01"}])
+        if path.endswith("fundingInfo"):
+            return funding_info
+        if path.endswith("24hr"):
+            return httpx.Response(200, json=[{"symbol": "SOLUSDT", "quoteVolume": "50000000"}])
+        if path.endswith("openInterest"):
+            return httpx.Response(200, json={"openInterest": "1000000"})
+        return httpx.Response(200, json=[])
+
+    cpp._BINANCE_FUNDING_INFO_CACHE.clear()
+    cpp._BINANCE_OI_CACHE.clear()
+    return cpp.fetch_binance_live_quotes(httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_binance_without_funding_info_is_not_a_verified_8h(tmp_path: Path) -> None:
+    known = _binance(httpx.Response(200, json=[{"symbol": "SOLUSDT", "fundingIntervalHours": 4}]))["SOL"]
+    assert (known.funding_interval_h, known.interval_verified, known.oi_missing) == (4.0, True, False)
+    # A symbol the endpoint does not list settles every 8h: that is an answer, not a guess.
+    default = _binance(httpx.Response(200, json=[]))["SOL"]
+    assert (default.funding_interval_h, default.interval_verified) == (8.0, True)
+    failed = _binance(httpx.Response(429))["SOL"]
+    assert (failed.funding_interval_h, failed.interval_verified) == (8.0, False)
+
+    # A held 4h pair keeps its interval through the failure: same coupon, same APR, no emergency exit.
+    def run(state_dir: Path, second: cds.DexMarketQuote) -> dict[str, Any]:
+        day = WED // (24 * H) * (24 * H)
+        t0 = day + 3 * H + 49 * M
+        ntl = 12_000.0
+        state_dir.mkdir()
+        pos = {
+            "coin": "SOL", "cex_venue": "binance", "cex_raw_symbol": "SOLUSDT", "short_hl": True, "hl_sign": -1.0,
+            "cex_px_currency": "usdc", "leg_notional_usd": ntl, "hl_notional_usd": ntl, "cex_notional_usd": ntl,
+            "hl_margin_usd": ntl / 3, "cex_margin_usd": ntl / 3, "margin_locked_usd": 2 * ntl / 3, "last_hl_px": 100.0,
+            "last_cex_px": 100.0, "live_spread_apr_pct": 100.0, "opened_ms": t0 - 30 * H, "last_accrual_ms": t0 - 30 * M,
+            "hours_held": 30.0, "cum_cost_usd": 4.0, "discrete_settlement_accrual": True,
+        }
+        doc = {"starting_capital_usd": 1e5, "equity_usd": 1e5, "last_tick_ms": t0 - 30 * M, "positions": {"SOL": pos}}
+        (state_dir / "state.json").write_text(json.dumps(doc), encoding="utf-8")
+        cfg = cdx.CexDexPaperConfig(
+            min_tick_interval_ms=1_200_000, idle_cash_lending_apr_pct=0.0, use_discrete_settlement_accrual=True
+        )
+        state: dict[str, Any] = {}
+        for i, quote in enumerate((known, second)):
+            state = cdx.run_cex_dex_paper_tick(
+                state_dir=state_dir, cfg=cfg, now_ms=t0 + i * 30 * M, hl_quotes={"SOL": _q("hyperliquid", -1500.0)},
+                cex_quotes_by_venue={"binance": {"SOL": replace(quote, next_funding_ms=day + (4 + 4 * i) * H)}},
+                book_fetcher=lambda *_: _deep(), exit_only=False,
+            )["state"]
+        return state
+
+    good, bad = run(tmp_path / "good", known), run(tmp_path / "bad", failed)
+    assert good["positions"]["SOL"]["live_spread_apr_pct"] == pytest.approx(690.0)
+    assert bad["cum_funding_usd"] == pytest.approx(good["cum_funding_usd"])
+    for field in ("live_spread_apr_pct", "cex_funding_interval_hours"):
+        assert bad["positions"]["SOL"][field] == good["positions"]["SOL"][field]
+
+
+def test_bitget_and_phemex_flag_an_unknown_interval() -> None:
+    def quotes(ok: bool) -> tuple[bool, bool]:
+        def handler(req: httpx.Request) -> httpx.Response:
+            path = req.url.path
+            if path.endswith("/current-fund-rate"):
+                row = {"symbol": "SOLUSDT", "fundingRate": "0.0002", "fundingRateInterval": "4"}
+                return httpx.Response(200, json={"data": [row]}) if ok else httpx.Response(500)
+            if path.endswith("/tickers"):
+                row = {"symbol": "SOLUSDT", "markPrice": "100", "fundingRate": "0.0002", "usdtVolume": "1"}
+                return httpx.Response(200, json={"data": [row]})
+            if path.endswith("/public/products"):
+                products = {"data": {"perpProductsV2": [{"symbol": "SOLUSDT", "fundingInterval": 14400}]}}
+                return httpx.Response(200, json=products) if ok else httpx.Response(500)
+            return httpx.Response(200, json={"result": [{"symbol": "SOLUSDT", "markRp": "100", "fundingRateRr": "0.0002"}]})
+
+        client = httpx.Client(transport=httpx.MockTransport(handler))
+        phemex_public._CACHE.clear()
+        return (
+            cpp.fetch_bitget_live_quotes(client)["SOL"].interval_verified,
+            cpp.fetch_phemex_live_quotes(client)["SOL"].interval_verified,
+        )
+
+    assert quotes(True) == (True, True)
+    assert quotes(False) == (False, False)
+
+
+class _LiveMexc:
+    """Answers like ``httpx.Client`` on a real transport: only then is the on-disk cycle cache used."""
+
+    def __init__(self, cycle_h: int, symbols: dict[str, float], *, up: bool = True) -> None:
+        self._transport = httpx.HTTPTransport()
+        self.cycle_h, self.symbols, self.up = cycle_h, symbols, up
+        self.asked: list[str] = []
+
+    def get(self, url: str, **_kw: Any) -> httpx.Response:
+        req = httpx.Request("GET", url)
+        sym = url.rsplit("/", 1)[-1]
+        if url.endswith("/detail"):
+            return httpx.Response(200, json={"data": []}, request=req)
+        if url.endswith("/ticker"):
+            rows = [{"symbol": s, "fairPrice": 1.0, "fundingRate": r, "amount24": 2e7} for s, r in self.symbols.items()]
+            return httpx.Response(200, json={"data": rows}, request=req)
+        self.asked.append(sym)
+        if not self.up:
+            return httpx.Response(503, request=req)
+        data = {"symbol": sym, "collectCycle": self.cycle_h, "nextSettleTime": 4_000_000_000_000, "fundingRate": 0.0002}
+        return httpx.Response(200, json={"data": data}, request=req)
+
+
+def test_mexc_interval_is_read_again_after_its_settlement(tmp_path: Path) -> None:
+    cache = tmp_path / "cycles.json"
+    now_s = datetime.now(timezone.utc).timestamp()
+
+    def quote(client: _LiveMexc, next_settle_s: float) -> cds.DexMarketQuote:
+        entry = {"collect_cycle_h": 8.0, "next_settle_ms": int(next_settle_s * 1000), "saved_at_s": now_s - 3600}
+        cache.write_text(json.dumps({"SOL_USDT": entry}), encoding="utf-8")
+        cpp._MEXC_FUNDING_META_CACHE.clear()
+        return cpp.fetch_mexc_live_quotes(client, cache_path=cache, require_verified_interval=True)["SOL"]  # type: ignore[arg-type]
+
+    try:
+        before = _LiveMexc(4, {"SOL_USDT": 0.0002})
+        assert quote(before, now_s + 600).funding_interval_h == 8.0 and before.asked == []
+        after = _LiveMexc(4, {"SOL_USDT": 0.0002})
+        assert quote(after, now_s - 600).funding_interval_h == 4.0 and after.asked == ["SOL_USDT"]
+        down = quote(_LiveMexc(4, {"SOL_USDT": 0.0002}, up=False), now_s - 600)
+        assert (down.funding_interval_h, down.interval_verified) == (8.0, True)
+    finally:
+        cpp._MEXC_FUNDING_META_CACHE.clear()
+
+
+# --------------------------------------------------------------------------- cex_dex_basis
+
+
+def _bq(px: float, apr: float, **kw: Any) -> dict[str, Any]:
+    return {"mark_px": px, "funding_apr_pct": apr, "day_vol_usd": 2e7, "oi_usd": 2e7, **kw}
+
+
+def _basis(state_dir: Path, cex: dict[str, dict[str, Any]], *, ticks: int = 3, start: int = WED) -> dict[str, Any]:
+    state: dict[str, Any] = {}
+    for i in range(ticks):
+        state = run_cex_dex_basis_paper_tick(
+            None, state_dir=state_dir, now_ms=start + i * H, hl_quotes={"SOL": _bq(100.30, 40.0)}, cex_quotes=cex
+        )["state"]
+    return state
+
+
+def test_basis_consensus_blocks_a_lone_venue(tmp_path: Path) -> None:
+    wrong = {"mexc": {"SOL": _bq(100.0, 5.0)}}
+    agree = {v: {"SOL": _bq(100.30, 5.0)} for v in ("bybit", "okx")}
+    assert _basis(tmp_path / "all", wrong | agree)["positions"] == []
+    alone = _basis(tmp_path / "alone", wrong)  # the other feeds are down: the wrong price used to open a pair
+    assert alone["positions"] == [] and alone["basis_snapshot"]["consensus_rejected"] == 1
+    two = _basis(tmp_path / "two", {v: {"SOL": _bq(100.0, 5.0)} for v in ("bybit", "okx")})
+    assert [p["consensus_venues"] for p in two["positions"]] == [2]
+
+
+def test_basis_does_not_trade_an_unverified_funding_interval(tmp_path: Path) -> None:
+    guess = {"mexc": {"SOL": _bq(100.0, 5.0, interval_verified=False)}}
+    sure = {"okx": {"SOL": _bq(100.0, 5.0)}}
+    state = _basis(tmp_path / "entry", guess | sure)
+    assert [p["cex_venue"] for p in state["positions"]] == ["okx"]  # mexc still counts for the price consensus
+    assert state["positions"][0]["consensus_venues"] == 2
+
+    # A held pair keeps the last verified APR while the interval is unknown, the mark stays live.
+    d = tmp_path / "held"
+    _basis(d, {"mexc": {"SOL": _bq(100.0, 5.0)}, "okx": {"SOL": _bq(100.0, 60.0)}})
+    later = _basis(d, {"mexc": {"SOL": _bq(100.05, 2.5, interval_verified=False)}}, ticks=1, start=WED + 3 * H)
+    held = later["positions"][0]
+    assert (held["cex_venue"], held["cex_apr_pct"], held["quote_stale"]) == ("mexc", 5.0, False)
+    assert held["live_basis_bps"] == pytest.approx(25.0, abs=0.1)
+
+
+def test_basis_asks_mexc_for_the_intervals_it_needs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    symbols = {f"X{i}_USDT": 0.001 for i in range(60)} | {"SOL_USDT": 0.0002}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path.endswith("/detail"):
+            return httpx.Response(200, json={"data": []})
+        if path.endswith("/ticker"):
+            rows = [{"symbol": s, "fairPrice": 100.0, "fundingRate": r, "amount24": 2e7} for s, r in symbols.items()]
+            return httpx.Response(200, json={"data": rows})
+        sym = path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={"data": {"symbol": sym, "collectCycle": 4, "fundingRate": symbols[sym]}})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    rows = basis_engine.fetch_cex_quotes_map(client, ("mexc",), hl_coins=["SOL"], held_mexc_coins=["X59"])["mexc"]
+    assert rows["SOL"]["interval_verified"] and rows["SOL"]["funding_apr_pct"] == pytest.approx(43.8)
+    assert rows["X59"]["interval_verified"]
+    assert [r["interval_verified"] for r in rows.values()].count(False) == 21  # 61 symbols, 40 requests a tick
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setitem(basis_engine._VENUE_FETCHERS, "mexc", lambda _client, **kw: seen.update(kw) or {})
+    cfg = CexDexBasisConfig(enabled_venues=("mexc",))
+    run_cex_dex_basis_paper_tick(client, state_dir=tmp_path / "b", cfg=cfg, now_ms=WED, hl_quotes={"SOL": _bq(100.0, 1.0)})
+    assert list(seen["hl_coins"]) == ["SOL"]
+    assert seen["cache_path"] == tmp_path / "mexc_funding_cycle_cache.json"  # the file cex_dex keeps
+
+
 # --------------------------------------------------------------------------- maintenance margin, exit profile
 
 
@@ -384,6 +591,20 @@ def _held_pair(state_dir: Path, **pos_kw: Any) -> None:
     state_dir.mkdir(parents=True)
     doc = {"starting_capital_usd": 1e5, "equity_usd": 1e5, "last_tick_ms": WED - 30 * M, "positions": {"SOL": {**pos, **pos_kw}}}
     (state_dir / "state.json").write_text(json.dumps(doc), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("max_leverage", "liquidated"), [(3, True), (5, False), (10, False), (None, False)])
+def test_cex_dex_hl_leg_is_liquidated_at_half_the_initial_margin(tmp_path: Path, max_leverage: int | None, liquidated: bool) -> None:
+    """+15% on a 3x short leaves 15.9% of margin: gone at maxLeverage 3 (16.7%), alive at 5 (10%)."""
+    _held_pair(tmp_path / "p")
+    res = cdx.run_cex_dex_paper_tick(
+        state_dir=tmp_path / "p", now_ms=WED, exit_only=True, book_fetcher=lambda *_: _deep(115.0),
+        cfg=cdx.CexDexPaperConfig(idle_cash_lending_apr_pct=0.0, min_tick_interval_ms=1_200_000, max_single_cex_venue_share=0.9),
+        hl_quotes={"SOL": _q("hyperliquid", 60.0, px=115.0, max_leverage=max_leverage)},
+        cex_quotes_by_venue={"bybit": {"SOL": _q("bybit", 0.0, raw="SOLUSDT", px=115.0, funding_interval_h=8.0)}},
+    )
+    reasons = [t["reason"] for t in res["trades_this_tick"]]
+    assert reasons == (["split_margin_leg_liquidation"] if liquidated else [])
 
 
 def test_cross_dex_hl_pool_uses_the_maintenance_margin_of_its_coins(tmp_path: Path) -> None:
