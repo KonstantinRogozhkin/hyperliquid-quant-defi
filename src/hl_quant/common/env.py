@@ -153,6 +153,7 @@ REGISTRY: tuple[EnvVar, ...] = (
     EnvVar("HL_MM_UNIFIED_UNIVERSE", "bool", "false", "Low-latency MM uses the unified MM universe."),
     EnvVar("HL_MM_FAST_SCRATCH_SEC", "float", "0", "MM fast-scratch inventory age in seconds (0 = off)."),
     EnvVar("HL_MM_MIN_BOOK_SPREAD_BPS", "float", "", "MM minimum book spread in bps; unset -> caller default."),
+    EnvVar("HL_MM_TESTNET_SESSION_SEC", "int", "600", "Quoting time of one live Testnet MM session in seconds."),
     EnvVar("HL_ORDER_LEDGER_MAX_MB", "float", "", "Order-ledger rotation size in MB (wins over the next one)."),
     EnvVar("HL_LEDGER_MAX_DB_MB", "float", "", "Fallback order-ledger rotation size in MB."),
     EnvVar("UW_API_KEY", "str", "", "Unusual Whales REST API token for daily uw_feed_daily sync."),
@@ -269,6 +270,11 @@ def mm_fast_scratch_sec() -> float:
 def mm_min_book_spread_bps() -> float | None:
     """``HL_MM_MIN_BOOK_SPREAD_BPS`` as a finite float, or ``None``; callers apply sign/default rules."""
     return _env_finite_float_or_none("HL_MM_MIN_BOOK_SPREAD_BPS")
+
+
+def mm_testnet_session_sec() -> int:
+    """``HL_MM_TESTNET_SESSION_SEC``: the session's ``--duration-sec``; its job timeout follows it."""
+    return int(env_float("HL_MM_TESTNET_SESSION_SEC", 600.0, min=1.0))
 
 
 def order_ledger_max_db_mb(default: float) -> float:

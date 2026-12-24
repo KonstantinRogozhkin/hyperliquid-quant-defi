@@ -30,7 +30,7 @@ from hl_quant.diagnostics.doctor import evaluate_system_invariants
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 from hl_quant.data.ticker_order import ticker_order
 from hl_quant.live_desk import LiveDeskService
-from hl_quant.scheduler import WorkerScheduler
+from hl_quant.scheduler import WorkerScheduler, build_job_specs
 from hl_quant.telegram_ai_explainer import _describe_h6_row
 from hl_quant.telemetry.collectors.autopilot import collect_crisis_cta_row
 from hl_quant.telemetry.core import _PromBuilder
@@ -459,3 +459,19 @@ def test_h6_report_row_has_a_unit_at_both_numbers(tmp_path: Path) -> None:
     assert cell and cell[1].endswith("б.п. · ") and cell[2].endswith("б.п.")
     _coin, line = _describe_h6_row("BTC (BOOK_STRESS)", re.sub(r"<[^>]+>", "", cell[0]))
     assert "**+2%**" in line
+
+
+# ------------------------------------------------------------------------------- live MM session timeout
+
+
+@pytest.mark.parametrize(("raw", "session_sec"), [(None, 600), ("", 600), ("1200", 1200)])
+def test_mm_session_timeout_follows_the_session_length(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, session_sec: int
+) -> None:
+    monkeypatch.delenv("HL_MM_TESTNET_SESSION_SEC", raising=False)
+    if raw is not None:
+        monkeypatch.setenv("HL_MM_TESTNET_SESSION_SEC", raw)
+    job = next(j for j in build_job_specs() if j.name == "mm_testnet_live")
+    cmd = job.build_command(ROOT, Path("/d"), False)
+    assert cmd[cmd.index("--duration-sec") + 1] == str(session_sec)
+    assert job.timeout_s == session_sec + 180
