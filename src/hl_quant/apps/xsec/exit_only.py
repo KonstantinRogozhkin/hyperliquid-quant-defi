@@ -27,7 +27,7 @@ def run_sleeve_exit_only(
 
     The book keeps the exact config the combiner gives it: a tick under any other config would open a
     new config epoch, which forces a rebalance and clears the stop cooldowns. The telemetry of the last
-    full batch is left as it is. The promoted pool is refused: its exit-only closes every leg.
+    full batch is left as it is. The promoted pool is refused: any tick of it evaluates every model.
     """
     specs = {spec[0]: spec for spec in XS_SLEEVE_SPECS}
     if sleeve_id not in specs:

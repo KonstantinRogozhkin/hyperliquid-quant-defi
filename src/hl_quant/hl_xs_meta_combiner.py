@@ -4,7 +4,8 @@ Runs a single shared HyperCore market fetch (`fetch_xsec_live_inputs`), plans ta
 across all 5 orthogonal XS sleeves (`xsec_alpha_paper`, `xs_funding_shock_paper`,
 `xs_session_vol_paper`, `xs_clv_pressure_paper`, `xs_funding_vr_paper`) at the exact same
 timestamp, crosses opposite-side deltas internally at 0 bps mid-price via
-:func:`hl_quant.hl_portfolio_netting.execute_pretrade_netted_batch`, allocates external ALO
+:func:`hl_quant.hl_portfolio_netting.execute_pretrade_netted_batch` (the sleeves the fund holds
+cross only with each other, see :mod:`hl_quant.apps.xsec.netting`), allocates external ALO
 fees/slippage pro-rata strictly to the net external delta, commits all 5 per-sleeve ledgers,
 and persists combined batch netting telemetry to ``data/paper/hl_xs_meta_combiner/state.json``.
 """
@@ -25,6 +26,7 @@ import httpx
 from hl_quant.common.http import make_client
 
 from hl_quant.apps.xsec.market import StopFunding, funding_fetch_requirements
+from hl_quant.apps.xsec.netting import execute_netted_batches
 from hl_quant.apps.xsec.rebalance_shadows import rebalance_shadow_configs, rebalance_shadow_dir
 from hl_quant.storage.paper_ledger import paper_ledger_lock, read_paper_state
 from hl_quant import hl_portfolio_netting as pn
@@ -39,7 +41,6 @@ from hl_quant.instrument_registry import FactorStore
 from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
 from hl_quant.portfolio.xs_netting import build_xs_combiner_target_vectors, compute_v5_core_pre_rounding_netting
 from hl_quant.common.io import write_json_atomic
-from hl_quant.common.num import opt_finite_float
 
 STRATEGY_ID = "xs_meta_combiner"
 
@@ -198,80 +199,8 @@ def _compute_shared_fetch_cfg(cfgs: dict[str, xsec.XSecAlphaConfig]) -> tuple[xs
         if c.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(c.nfrc_lookback_hours) + 48)
         if c.use_rl_alpha_ensemble or c.use_promoted_alpha_pool:
-            req_lookback_h = max(req_lookback_h, int(c.rl_ensemble_lookback_hours) + 24)
+            req_lookback_h = max(req_lookback_h, int(c.rl_ensemble_lookback_hours) + 24 + 168)  # as in hl_xsec_alpha_paper
     return union_cfg, req_lookback_h
-
-
-def _allocate_netted_costs(
-    intents: list[pn.SleeveOrderIntent],
-    batch_res: dict[str, Any],
-    *,
-    ctxs: dict[str, dict[str, Any]],
-    cfgs: dict[str, xsec.XSecAlphaConfig],
-) -> tuple[dict[str, dict[str, dict[str, float]]], float, float]:
-    """Compute pro-rata external ALO fee & slippage overrides per ``(sleeve_id, coin)``."""
-    # Map (sleeve_id, coin) -> signed delta
-    intent_deltas: dict[tuple[str, str], float] = {}
-    for it in intents:
-        key = (str(it.sleeve_id), str(it.coin))
-        intent_deltas[key] = intent_deltas.get(key, 0.0) + _f(it.delta_usd)
-
-    naive_cost_usd = 0.0
-    for (sid, coin), d_usd in intent_deltas.items():
-        cfg_s = cfgs[sid]
-        c_ctx = ctxs.get(coin) or {}
-        imp_opt = opt_finite_float(c_ctx.get("impact_spread_bps"))
-        imp_bps = imp_opt if (imp_opt is not None and imp_opt >= 0.0) else cfg_s.max_impact_spread_bps
-        _, _, one_way_bps = xsec._compute_one_way_cost_bps(cfg_s, imp_bps)
-        naive_cost_usd += abs(d_usd) * (one_way_bps * 1e-4)
-
-    fee_overrides: dict[str, dict[str, dict[str, float]]] = {}
-    actual_ext_cost_usd = 0.0
-    default_cfg = cfgs["xsec_alpha_paper"]
-
-    for alloc in batch_res.get("allocations") or []:
-        coin = str(alloc.get("coin") or "")
-        ext_net = _f(alloc.get("external_net_delta_usd"), 0.0)
-        ext_abs = abs(ext_net)
-        gross_buy = _f(alloc.get("gross_buy_usd"), 0.0)
-        gross_sell = _f(alloc.get("gross_sell_usd"), 0.0)
-        dom_total = gross_buy if ext_net > 0.0 else gross_sell
-        per_sleeve = alloc.get("per_sleeve_fills") or {}
-
-        c_ctx = ctxs.get(coin) or {}
-        imp_opt = opt_finite_float(c_ctx.get("impact_spread_bps"))
-        ref_cfg = default_cfg
-        for sid in per_sleeve:
-            if sid in cfgs:
-                ref_cfg = cfgs[sid]
-                break
-        imp_bps = imp_opt if (imp_opt is not None and imp_opt >= 0.0) else ref_cfg.max_impact_spread_bps
-
-        for sid, fill_info in per_sleeve.items():
-            d_usd = _f(fill_info.get("filled_usd"), 0.0)
-            cfg_s = cfgs.get(sid, ref_cfg)
-            imp_bps_s = imp_opt if (imp_opt is not None and imp_opt >= 0.0) else cfg_s.max_impact_spread_bps
-            fee_bps_s, slip_bps_s, _ = xsec._compute_one_way_cost_bps(cfg_s, imp_bps_s)
-            is_dominant = (ext_net > 0.0 and d_usd > 0.0) or (ext_net < 0.0 and d_usd < 0.0)
-            if is_dominant and ext_abs > 1e-9 and dom_total > 1e-9:
-                share = abs(d_usd) / dom_total
-                alloc_fee = ext_abs * (fee_bps_s * 1e-4) * share
-                alloc_slip = ext_abs * (slip_bps_s * 1e-4) * share
-                eff_slip_bps = slip_bps_s * (ext_abs / dom_total)
-            else:
-                alloc_fee = 0.0
-                alloc_slip = 0.0
-                eff_slip_bps = 0.0
-            alloc_cost = alloc_fee + alloc_slip
-            actual_ext_cost_usd += alloc_cost
-            fee_overrides.setdefault(sid, {})[coin] = {
-                "fee_usd": round(alloc_fee, 6),
-                "slippage_usd": round(alloc_slip, 6),
-                "cost_usd": round(alloc_cost, 6),
-                "slippage_bps": round(eff_slip_bps, 4),
-            }
-
-    return fee_overrides, round(naive_cost_usd, 4), round(actual_ext_cost_usd, 4)
 
 
 def _record_netted_batch_to_order_ledger(
@@ -291,6 +220,7 @@ def _record_netted_batch_to_order_ledger(
         with OrderLedger(ledger_path) as ledger:
             for idx, alloc in enumerate(allocations):
                 coin = str(alloc.get("coin") or "").strip()
+                order_batch_id = str(alloc.get("batch_id") or batch_id)
                 ext_net = _f(alloc.get("external_net_delta_usd"), 0.0)
                 px = _f(mid_prices.get(coin), 0.0)
                 if not coin or abs(ext_net) <= 1e-6 or px <= 0.0:
@@ -305,7 +235,7 @@ def _record_netted_batch_to_order_ledger(
                     strategy_id=STRATEGY_ID,
                     coin=coin,
                     side=side,
-                    cycle_id=batch_id,
+                    cycle_id=order_batch_id,
                     leg_index=idx,
                 )
                 ledger.append_event(
@@ -318,8 +248,8 @@ def _record_netted_batch_to_order_ledger(
                     tif="Alo",
                     limit_px=px,
                     order_sz=sz,
-                    dedup_key=f"xs_meta_sub:{batch_id}:{coin}",
-                    payload={"batch_id": batch_id, "external_net_delta_usd": round(ext_net, 4)},
+                    dedup_key=f"xs_meta_sub:{order_batch_id}:{coin}",
+                    payload={"batch_id": order_batch_id, "external_net_delta_usd": round(ext_net, 4)},
                     ts_ms=ts_ms,
                 )
                 ledger.record_fill(
@@ -331,7 +261,7 @@ def _record_netted_batch_to_order_ledger(
                     fill_sz=sz,
                     fill_px=px,
                     fee_usd=fee_usd,
-                    tid=f"xs_meta:{batch_id}:{coin}",
+                    tid=f"xs_meta:{order_batch_id}:{coin}",
                     is_complete=True,
                     ts_ms=ts_ms,
                 )
@@ -466,21 +396,10 @@ def run_xs_meta_combiner_tick(
             for coin, ctx in ctxs.items()
             if isinstance(ctx, dict) and _f(ctx.get("mark_px"), 0.0) > 0.0
         }
-        avg_ext_fee_bps = (
-            sum(float(cfgs[it.sleeve_id].base_fee_bps) * abs(_f(it.delta_usd)) for it in all_intents if it.sleeve_id in cfgs)
-            / max(sum(abs(_f(it.delta_usd)) for it in all_intents), 1e-9)
-            if all_intents
-            else float(cfgs["xsec_alpha_paper"].base_fee_bps)
-        )
-        batch_res = pn.execute_pretrade_netted_batch(
+        batch_res, fee_overrides, naive_cost_usd, external_cost_usd = execute_netted_batches(
             all_intents,
             mid_prices=mid_prices,
-            external_fee_bps=avg_ext_fee_bps,
             batch_id=f"xs_meta:{ts_ms}",
-        )
-        fee_overrides, naive_cost_usd, external_cost_usd = _allocate_netted_costs(
-            all_intents,
-            batch_res,
             ctxs=ctxs,
             cfgs=cfgs,
         )

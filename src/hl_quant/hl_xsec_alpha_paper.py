@@ -146,7 +146,7 @@ def plan_xsec_alpha_tick_intents(
         if cfg.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(cfg.nfrc_lookback_hours) + 48)
         if cfg.use_rl_alpha_ensemble or cfg.use_promoted_alpha_pool:
-            req_lookback_h = max(req_lookback_h, int(cfg.rl_ensemble_lookback_hours) + 24)
+            req_lookback_h = max(req_lookback_h, int(cfg.rl_ensemble_lookback_hours) + 24 + 168)  # + a week: the pool history starts on a UTC week boundary
         f_cache_dir = state_dir.parent / "xsec_funding_cache"
         c_cache_dir = state_dir.parent / "xsec_candle_cache"
         f_ctxs, f_candles, f_fund = fetch_xsec_live_inputs(
@@ -229,7 +229,7 @@ def plan_xsec_alpha_tick_intents(
     )
     trim_after_stops(ctxs=ctxs, exit_only=exit_only, cfg=cfg, valuation=valuation, stops=stops, rebalance=rebalance)
     recenter_drift(ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance)
-    intents = build_intents(ts_ms=ts_ms, ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance, stopped=set(stops.stopped_coins))
+    intents = build_intents(ts_ms=ts_ms, ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance, stopped=stops.stopped_coins, soft_trimmed=stops.soft_trimmed_coins)
 
     return {
         "skipped": False,

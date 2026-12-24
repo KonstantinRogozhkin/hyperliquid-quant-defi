@@ -53,6 +53,7 @@ __all__ = [
 
 MS_PER_HOUR = 3_600_000
 _EPS = 1e-12
+FUNDING_STALE_HOURS = 3  # an unknown rate repeats the last one this long, then stays NaN: zero would look cheapest
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,7 +482,7 @@ def compute_rl_alpha_ensemble_weights(
     """
     cfg = config or RLAlphaEnsembleConfig()
     c = close.astype(float)
-    r = rate.reindex(index=c.index, columns=c.columns).astype(float).fillna(0.0)
+    r = rate.reindex(index=c.index, columns=c.columns).astype(float).ffill(limit=FUNDING_STALE_HOURS)
     ntl = notional.reindex(index=c.index, columns=c.columns).astype(float).fillna(0.0)
     zeros = pd.DataFrame(0.0, index=c.index, columns=c.columns)
 
@@ -667,11 +668,9 @@ def _build_live_wide_frames(
             hr_ms = ((t_f + 300_000) // MS_PER_HOUR) * MS_PER_HOUR
             f_pts[hr_ms] = fr
         if f_pts:
-            max_c_hr = max(c_pts.keys())
-            if max(f_pts) > max_c_hr:
+            if max(f_pts) > max(c_pts):
                 f_pts = {h - MS_PER_HOUR: v for h, v in f_pts.items()}
-            f_hrs = sorted(f_pts.keys())
-            rate_cols[coin] = pd.Series([f_pts[h] for h in f_hrs], index=f_hrs, dtype=float)
+            rate_cols[coin] = pd.Series(f_pts, dtype=float)
 
     if not close_cols:
         empty = pd.DataFrame()
@@ -679,8 +678,9 @@ def _build_live_wide_frames(
 
     close_df = pd.DataFrame(close_cols).sort_index()
     notional_df = pd.DataFrame(notional_cols).reindex(index=close_df.index, columns=close_df.columns).fillna(0.0)
-    rate_df = pd.DataFrame(rate_cols).reindex(index=close_df.index, columns=close_df.columns).fillna(0.0)
-    return close_df, rate_df, notional_df
+    rate_df = pd.DataFrame(rate_cols).reindex(index=close_df.index, columns=close_df.columns)
+    known = rate_df.tail(FUNDING_STALE_HOURS).notna().any() | (rate_df.columns == "BTC")  # BTC is the beta benchmark
+    return close_df.loc[:, known], rate_df.loc[:, known], notional_df.loc[:, known]
 
 
 def compute_rl_alpha_ensemble_snapshot(

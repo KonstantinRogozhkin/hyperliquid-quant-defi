@@ -11,7 +11,7 @@ from hl_quant.alpha.xsec.risk import (
     _suppress_dust_resizes,
 )
 from hl_quant.apps.xsec.rebalance import RebalancePlan
-from hl_quant.apps.xsec.stops import StopDecisions
+from hl_quant.apps.xsec.stops import StopDecisions, soft_trim_limits_usd
 from hl_quant.apps.xsec.valuation import Valuation
 from hl_quant.common.num import as_float, opt_finite_float
 
@@ -81,6 +81,7 @@ def trim_after_stops(
                 )
             )
             if sl_needs_recenter:
+                sl_trim_limits = soft_trim_limits_usd(valuation.positions, ctxs, stops.soft_trimmed_coins)
                 sl_coin_caps: dict[str, float] = {}
                 for c in sl_planned:
                     if c in stops.stopped_coins:
@@ -99,6 +100,7 @@ def trim_after_stops(
                         )
                         * valuation.mid_equity
                     )
+                    cap_sl = min(cap_sl, sl_trim_limits.get(c, cap_sl))
                     imp_bps_sl = opt_finite_float(c_ctx_sl.get("impact_spread_bps"))
                     if exit_only or imp_bps_sl is None or imp_bps_sl < 0.0 or imp_bps_sl > cfg.max_impact_spread_bps:
                         cap_sl = min(cap_sl, abs(sl_planned[c]))
@@ -184,6 +186,7 @@ def recenter_drift(
             rc_planned[coin] = cur_signed_ntl
             rc_betas[coin] = cur_beta
         if rc_planned:
+            rc_trim_limits = soft_trim_limits_usd(valuation.positions, ctxs, {})
             rc_coin_caps: dict[str, float] = {}
             for c in rc_planned:
                 c_ctx_rc = ctxs.get(c) or {}
@@ -196,6 +199,7 @@ def recenter_drift(
                     )
                     * valuation.mid_equity
                 )
+                cap_rc = min(cap_rc, rc_trim_limits.get(c, cap_rc))
                 imp_bps_rc = opt_finite_float(c_ctx_rc.get("impact_spread_bps"))
                 if imp_bps_rc is None or imp_bps_rc < 0.0 or imp_bps_rc > cfg.max_impact_spread_bps:
                     # Exit-only spread band: never expand a wide-spread leg during drift recentering.

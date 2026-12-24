@@ -12,7 +12,7 @@ stays in one place and nothing is written by the watch itself.
 Guards keep the regular cadence intact: the watch never starts a book within the books' 10-minute
 idempotency guard of its last tick, nor within :data:`SLOT_MARGIN_MS` of its next scheduled tick
 (an exit-only tick there would make the scheduled tick skip), and at most once per
-:data:`TRIGGER_COOLDOWN_MS` per book. Paper books only; nothing here reaches testnet or real orders.
+:data:`TRIGGER_COOLDOWN_MS` per book (sooner if that tick failed). Paper books only; nothing here reaches testnet or real orders.
 """
 
 from __future__ import annotations
@@ -29,14 +29,14 @@ from hl_quant.common.num import as_float
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.hl_live_marks import LiveMarks
 
-# The promoted pool's ``--exit-only`` closes every leg instead of "stops and soft trims only".
-_FLATTEN_ON_EXIT_ONLY = frozenset({"promoted_alpha_pool_paper"})
+# Any tick of the promoted pool evaluates all its models, so its stops run on its scheduled ticks only.
+_STOPS_ON_SCHEDULED_TICKS = frozenset({"promoted_alpha_pool_paper"})
 # Job name -> state directory under the paper data root: the registry's xsec-engine paper books
 # (their job is named after the strategy id), minus the books above.
 LIVE_STOP_BOOKS: dict[str, str] = {
     spec.id: spec.artifact_dir
     for spec in STRATEGY_REGISTRY
-    if spec.engine == "xsec" and spec.artifact_dir and spec.id not in _FLATTEN_ON_EXIT_ONLY
+    if spec.engine == "xsec" and spec.artifact_dir and spec.id not in _STOPS_ON_SCHEDULED_TICKS
 }
 POLL_SECONDS = 15.0
 # Leave the next scheduled tick alone: it must land outside the 10-minute guard of an exit-only tick.
