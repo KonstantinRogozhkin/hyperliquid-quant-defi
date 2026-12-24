@@ -848,6 +848,23 @@
     "sleeve_pnl_backfill_v1": true,
     "sleeve_pnl_backfill_v2": true,
     "sleeve_pnl_backfill_v3": true,
+    "sleeve_trade_ms": {
+     "crisis_cta": {
+      "sell": 1700007300000
+     },
+     "cross_dex_paper": {
+      "sell": 1700007300000
+     },
+     "hlp_savings_reserve": {
+      "sell": 1700007300000
+     },
+     "spot_perp_paper": {
+      "sell": 1700007300000
+     },
+     "uninvested_cash": {
+      "buy": 1700007300000
+     }
+    },
     "sleeves": [
      {
       "actual_weight_pct": 0.0,
@@ -2746,6 +2763,23 @@
    "sleeve_pnl_backfill_v1": true,
    "sleeve_pnl_backfill_v2": true,
    "sleeve_pnl_backfill_v3": true,
+   "sleeve_trade_ms": {
+    "crisis_cta": {
+     "sell": 1700007300000
+    },
+    "cross_dex_paper": {
+     "sell": 1700007300000
+    },
+    "hlp_savings_reserve": {
+     "sell": 1700007300000
+    },
+    "spot_perp_paper": {
+     "sell": 1700007300000
+    },
+    "uninvested_cash": {
+     "buy": 1700007300000
+    }
+   },
    "sleeves": [
     {
      "actual_weight_pct": 0.0,

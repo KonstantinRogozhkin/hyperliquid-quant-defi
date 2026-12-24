@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
 from hl_quant.autopilot.allocation_targets import ModelTargets
@@ -12,6 +13,7 @@ from hl_quant.autopilot.config import (
 )
 from hl_quant.autopilot.fund_valuation import FundHoldings
 from hl_quant.autopilot.tick_inputs import _ALPHA_SLEEVES, TickContext
+from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
 from hl_quant.portfolio.projection import (
     SLEEVE_RISK_CLUSTERS,
@@ -21,6 +23,47 @@ from hl_quant.portfolio.projection import (
 
 # Sleeves `_apply_symmetric_step_clamp` never clamps: Tier-0 absorbs the clamped residual instead.
 _STEP_CLAMP_EXEMPT_SLEEVES = frozenset({"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "uninvested_cash"})
+
+_CASH_RESERVES = frozenset({"tier0_lending_reserve", "uninvested_cash"})
+# A sleeve is not traded back within this many hours of the trade it would undo.
+REVERSAL_GUARD_HOURS = 6.0
+# Weight change (share of NAV) that counts as a trade of the sleeve.
+MIN_SLEEVE_TRADE_WEIGHT = 0.005
+
+
+def recent_sleeve_trades(state: dict[str, Any], *, last_rebal_ms: int) -> dict[str, dict[str, int]]:
+    """When each sleeve was last bought, sold by a planned rebalance and cut by a risk limit (``buy`` / ``sell`` / ``trim``).
+
+    Times are kept per sleeve: a risk cut does not move the portfolio's cooldown clock, so the last deltas and that
+    clock can describe two different trades. A checkpoint from before the times were kept has only those two.
+    """
+    known = state.get("sleeve_trade_ms")
+    if isinstance(known, dict):
+        return {str(k): {side: as_int(ms) for side, ms in v.items()} for k, v in known.items() if isinstance(v, dict)}
+    return book_sleeve_trades({}, dict_or_empty(state.get("last_rebalance_deltas")), ts_ms=last_rebal_ms, trim=False)
+
+
+def book_sleeve_trades(
+    known: dict[str, dict[str, int]], deltas: dict[str, Any], *, ts_ms: int, trim: bool
+) -> dict[str, dict[str, int]]:
+    """``known`` trade times with one more rebalance; ``trim`` when a risk limit made the sales, not the plan.
+
+    The cash a risk cut frees is not a purchase of Tier-0: recorded as one, it would keep the next plan from
+    using that cash.
+    """
+    out = {k: dict(v) for k, v in known.items()}
+    for k, raw in deltas.items():
+        delta = as_float(raw)
+        if abs(delta) < MIN_SLEEVE_TRADE_WEIGHT or ts_ms <= 0 or (trim and k in _CASH_RESERVES):
+            continue
+        side = "buy" if delta > 0.0 else ("trim" if trim and k not in _STEP_CLAMP_EXEMPT_SLEEVES else "sell")
+        out.setdefault(k, {})[side] = ts_ms
+    return out
+
+
+def traded_within(traded: dict[str, int], side: str, now_ms: int, hours: float) -> bool:
+    at = as_int(traded.get(side))
+    return at > 0 and (now_ms - at) < hours * 3_600_000.0
 
 
 def _rebalance_step_limit_reason(
@@ -243,27 +286,30 @@ def _apply_symmetric_step_clamp(
     if not any_step_clamped:
         return clamped
     if abs(step_delta_sum) > 1e-9:
-        t0_new = clamped.get("tier0_lending_reserve", 0.0) + step_delta_sum
-        if t0_new >= 0.0:
-            clamped["tier0_lending_reserve"] = t0_new
-        else:
-            clamped["tier0_lending_reserve"] = 0.0
-            rem_def = -t0_new
-            ys_avail_st = clamped.get("hyperevm_yield_stack", 0.0)
-            take_ys_st = min(rem_def, ys_avail_st)
-            clamped["hyperevm_yield_stack"] = max(0.0, ys_avail_st - take_ys_st)
-            rem_def -= take_ys_st
-            if rem_def > 1e-9:
-                inc_st = {
-                    k_i: max(0.0, clamped[k_i] - as_float(actual_weights.get(k_i), 0.0))
-                    for k_i in clamped
-                    if k_i not in _STEP_CLAMP_EXEMPT_SLEEVES
-                }
-                inc_st_tot = sum(inc_st.values())
-                if inc_st_tot > 1e-9:
-                    sc_i = min(1.0, rem_def / inc_st_tot)
-                    for k_i, d_i in inc_st.items():
-                        clamped[k_i] = max(0.0, clamped[k_i] - d_i * sc_i)
+        t0_target = max(0.0, clamped.get("tier0_lending_reserve", 0.0))
+        t0_new = t0_target + step_delta_sum
+        # A clamped sale frees less money than the plan spends. Cut the purchases it was to pay for: first the
+        # sleeves', then what goes into the vaults. Tier-0 keeps its floor and the stack what it already holds.
+        rem_def = min(t0_target, max(0.0, float(eff_cfg.min_tier0_reserve_weight))) - t0_new
+        for buys in (
+            [k_i for k_i in clamped if k_i not in _STEP_CLAMP_EXEMPT_SLEEVES],
+            ["hyperevm_yield_stack", "hlp_savings_reserve"],
+        ):
+            inc_st = {
+                k_i: max(0.0, clamped.get(k_i, 0.0) - max(0.0, as_float(actual_weights.get(k_i), 0.0))) for k_i in buys
+            }
+            inc_st_tot = sum(inc_st.values())
+            if rem_def <= 1e-9 or inc_st_tot <= 1e-9:
+                continue
+            sc_i = min(1.0, rem_def / inc_st_tot)
+            for k_i, d_i in inc_st.items():
+                if d_i > 0.0:
+                    clamped[k_i] -= d_i * sc_i
+            t0_new += inc_st_tot * sc_i
+            rem_def -= inc_st_tot * sc_i
+        if t0_new < 0.0:
+            clamped["hyperevm_yield_stack"] = max(0.0, clamped.get("hyperevm_yield_stack", 0.0) + t0_new)
+        clamped["tier0_lending_reserve"] = max(0.0, t0_new)
     s_cl = sum(clamped.values()) or 1.0
     out_cl = {k_c: round(v_c / s_cl, 4) for k_c, v_c in clamped.items()}
     diff_cl = round(1.0 - sum(out_cl.values()), 4)
@@ -293,6 +339,8 @@ class PlannedTransfers:
     eff_dust_unwind_threshold: float
     planned_exec_weights: dict[str, float]
     planned_dust_unwinds: list[str]
+    # Sleeves a risk limit cut within ``REVERSAL_GUARD_HOURS``: kept at their weight, the rest of the plan stands.
+    held_after_trim: tuple[str, ...] = ()
 
 
 def _plan_transfers(
@@ -380,8 +428,22 @@ def _plan_transfers(
                 exempt_decrease_keys=cap_exempt_keys,
                 skip_keys=set(planned_dust_unwinds),
             )
+    held_after_trim: list[str] = []
+    if not allocation.book.is_initial and not breaches.risk_emergency_breach:
+        # Buying back what a loss limit or a coin cap sold an hour ago pays two commissions for nothing. Only that
+        # sleeve waits: coin-cap trims come every few hours, and blocking the plan would starve it.
+        for sk, traded in recent_sleeve_trades(ctx.state, last_rebal_ms=bands.last_rebal_ms).items():
+            act_sk = max(0.0, as_float(actual_weights.get(sk), 0.0))
+            back = planned_exec_weights.get(sk, 0.0) - act_sk
+            if back > 1e-9 and traded_within(traded, "trim", ctx.ts_ms, REVERSAL_GUARD_HOURS):
+                planned_exec_weights[sk] = act_sk
+                planned_exec_weights["tier0_lending_reserve"] = round(
+                    planned_exec_weights.get("tier0_lending_reserve", 0.0) + back, 4
+                )
+                held_after_trim.append(sk)
     return PlannedTransfers(
         eff_dust_unwind_threshold=eff_dust_unwind_threshold,
         planned_exec_weights=planned_exec_weights,
         planned_dust_unwinds=planned_dust_unwinds,
+        held_after_trim=tuple(sorted(held_after_trim)),
     )

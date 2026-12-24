@@ -14,9 +14,11 @@ import numpy as np
 import pytest
 
 from hl_quant import hl_hyperevm_yield_stack as ys
-from hl_quant.autopilot import tick as tick_mod
+from hl_quant.autopilot import rebalance_decision, tick as tick_mod
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.portfolios.spec import primary_policy
+from hl_quant.autopilot.rebalance_decision import rotation_shift_pct
+from hl_quant.autopilot.rebalance_plan import book_sleeve_trades, recent_sleeve_trades, traded_within
 from hl_quant.autopilot.reserve_guard import ReserveGuard
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.common.io import write_json_atomic
@@ -364,3 +366,94 @@ def test_dated_row_names_keep_one_identity_so_the_mark_can_recover() -> None:
     hedged = parse_instrument_quote({"name": "Pendle PT-kHYPE (45d) + Short HYPE Perp", "rate_type": "Fixed (Pendle PT)"}, "kinetiq")
     assert hedged.instrument_id == "Pendle PT-kHYPE + Short HYPE Perp"
 
+
+# --------------------------------------------------------------------------- rebalance: risk cuts and the step limit
+
+
+W_NORMAL = {"cex_dex_paper": 0.30, "micro_alpha_paper": 0.12, **dict.fromkeys(XS_BOOKS, 0.0433), STACK: 0.40, RESERVE: 0.0501}
+
+
+def _normal_sleeves(equity: float) -> dict[str, dict[str, Any]]:
+    out = {RESERVE: _reserve(), "cex_dex_paper": _sleeve(14, 4, 1, apr_pct=14.0), "micro_alpha_paper": _sleeve(8, 4, 2)}
+    return out | {name: _sleeve(30, 10, 5 + i, equity_usd=equity) for i, name in enumerate(XS_BOOKS)}
+
+
+def _xs(state: dict[str, Any]) -> float:
+    return sum(state["actual_weights"].get(k, 0.0) for k in XS_BOOKS)
+
+
+def test_sleeves_cut_by_the_loss_limit_are_not_bought_back_for_six_hours(tmp_path: Path, healthy_reserve: None) -> None:
+    fund = Fund(tmp_path, W_NORMAL)
+    t = 14.0  # 22:00 UTC; the last planned rebalance is long past, so the portfolio cooldown is no obstacle
+    assert _xs(fund.tick(t, _normal_sleeves(100_000.0))) > 0.12
+    fund.write_books(92_000.0, T0 + int((t + 1) * HOUR_MS))
+    cut = fund.tick(t + 1, _normal_sleeves(92_000.0))
+    assert cut["risk_telemetry"]["loss_budget"]["mode"] == "defensive" and _xs(cut) == 0.0
+    assert cut["risk_telemetry"]["rebalance_reason"] == "paper_risk_budget"
+    # The new UTC day resets the mode. The plan wants the baskets back at once.
+    for hour in range(2, 7):
+        st = fund.tick(t + hour, _normal_sleeves(92_000.0))
+        assert st["risk_telemetry"]["loss_budget"]["mode"] == "normal" and sum(st["target_weights"][k] for k in XS_BOOKS) > 0.05
+        assert _xs(st) == 0.0 and st["risk_telemetry"]["rebalanced_this_tick"] is False, hour
+    back = fund.tick(t + 7.05, _normal_sleeves(92_000.0))
+    assert back["risk_telemetry"]["rebalanced_this_tick"] is True and _xs(back) > 0.05
+
+
+def test_a_small_risk_cut_neither_forgets_a_paid_stack_purchase_nor_freezes_the_plan() -> None:
+    bought = book_sleeve_trades({}, {STACK: 0.10, RESERVE: -0.10}, ts_ms=T0, trim=False)
+    cut_ms = T0 + HOUR_MS
+    both = book_sleeve_trades(bought, {XS_BOOKS[0]: -0.007, STACK: 0.0, RESERVE: 0.007}, ts_ms=cut_ms, trim=True)
+    assert both[STACK] == {"buy": T0} and both[XS_BOOKS[0]] == {"trim": cut_ms}
+    # The freed cash is not a purchase of Tier-0: spending it within 6 hours undoes nothing.
+    assert both[RESERVE] == {"sell": T0}
+    assert traded_within(both[STACK], "buy", T0 + 23 * HOUR_MS, 24.0) and not traded_within(both[STACK], "buy", T0 + 24 * HOUR_MS, 24.0)
+    # A checkpoint from before the per-sleeve times has the last deltas and the planned rebalance's clock.
+    legacy = {"last_rebalance_deltas": {STACK: 0.40, XS_BOOKS[0]: -0.001}}
+    assert recent_sleeve_trades(legacy, last_rebal_ms=T0) == {STACK: {"buy": T0}}
+
+
+def test_step_limit_cuts_the_purchases_instead_of_draining_the_reserve(tmp_path: Path, healthy_reserve: None) -> None:
+    fund = Fund(tmp_path, {"cex_dex_paper": 0.30, "micro_alpha_paper": 0.19, **dict.fromkeys(XS_BOOKS, 0.02), STACK: 0.40, RESERVE: 0.05})
+    sleeves = {RESERVE: _reserve(), "cex_dex_paper": _sleeve(3, 8, 1, apr_pct=3.0), "micro_alpha_paper": _sleeve(35, 8, 2)}
+    sleeves |= {name: _sleeve(7, 8, 5 + i) for i, name in enumerate(XS_BOOKS)}
+    st = fund.tick(0, sleeves)
+    w, target = st["actual_weights"], st["target_weights"]
+    assert st["risk_telemetry"]["rebalanced_this_tick"] is True and target["cex_dex_paper"] < 0.18
+    assert w["cex_dex_paper"] == pytest.approx(0.18, abs=2e-3)  # 30% less one 12-point step
+    assert w[RESERVE] >= 0.0495 and w[STACK] >= 0.3995
+    grown = {k: (w[k] - was) / (target[k] - was) for k, was in (("micro_alpha_paper", 0.19), *((b, 0.02) for b in XS_BOOKS))}
+    assert 0.2 < min(grown.values()) and max(grown.values()) < 0.8  # every purchase gives up the same share
+    assert max(grown.values()) - min(grown.values()) < 0.03
+    assert sum(w.values()) == pytest.approx(1.0, abs=1e-3)
+
+
+def test_regime_shift_is_measured_from_the_last_rebalance_like_the_journal() -> None:
+    state = {"last_target_weights": {"a": 0.30, "b": 0.25, RESERVE: 0.45}, "last_post_rebal_weights": {"a": 0.30, "b": 0.25, RESERVE: 0.45}}
+    before, after = {"a": 0.30, "b": 0.26, RESERVE: 0.44}, {"a": 0.20, "b": 0.35, RESERVE: 0.45}
+    # The target has already settled at its new value, so the change over the last tick is zero.
+    assert rotation_shift_pct(state, before, after, target_jump_pct=0.0, nav_drift_pct=0.0) == (10.0, 1.0)
+    assert rotation_shift_pct({}, before, after, target_jump_pct=0.4, nav_drift_pct=None) == (0.4, None)
+
+
+def test_expensive_rotation_waits_a_day_after_the_last_regime_shift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, healthy_reserve: None
+) -> None:
+    seen: list[str] = []
+    gate = rebalance_decision.evaluate_non_protective_regime_shift_gate
+
+    def spy(**kw: Any) -> Any:
+        seen.append(kw["trigger_reason"])
+        return gate(**kw)
+
+    monkeypatch.setattr(rebalance_decision, "evaluate_non_protective_regime_shift_gate", spy)
+    fund = Fund(tmp_path, {"cex_dex_paper": 0.30, "micro_alpha_paper": 0.25, STACK: 0.40, RESERVE: 0.05}, last_rebalance_h=0.0)
+
+    def sleeves(cex: float, micro: float) -> dict[str, dict[str, Any]]:
+        return {RESERVE: _reserve(), "cex_dex_paper": _sleeve(cex, 8, 1, apr_pct=cex), "micro_alpha_paper": _sleeve(micro, 8, 2)}
+
+    for hour in range(3):
+        fund.tick(hour, sleeves(40.0, 2.0))
+    for hour in range(3, 13):  # the target moves while the 12h cooldown runs and is flat when it ends
+        st = fund.tick(hour, sleeves(2.0, 40.0))
+    assert seen and set(seen) == {"regime_shift"}
+    assert st["last_regime_shift_ms"] > 0

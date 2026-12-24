@@ -773,6 +773,11 @@
     "sleeve_pnl_backfill_v1": true,
     "sleeve_pnl_backfill_v2": true,
     "sleeve_pnl_backfill_v3": true,
+    "sleeve_trade_ms": {
+     "promoted_alpha_pool_paper": {
+      "trim": 1796658800000
+     }
+    },
     "sleeves": [
      {
       "actual_weight_pct": 40.0,
@@ -3313,6 +3318,11 @@
    "sleeve_pnl_backfill_v1": true,
    "sleeve_pnl_backfill_v2": true,
    "sleeve_pnl_backfill_v3": true,
+   "sleeve_trade_ms": {
+    "promoted_alpha_pool_paper": {
+     "trim": 1796658800000
+    }
+   },
    "sleeves": [
     {
      "actual_weight_pct": 40.0,

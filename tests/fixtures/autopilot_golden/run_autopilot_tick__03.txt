@@ -728,6 +728,11 @@
     "sleeve_pnl_backfill_v1": true,
     "sleeve_pnl_backfill_v2": true,
     "sleeve_pnl_backfill_v3": true,
+    "sleeve_trade_ms": {
+     "xsec_alpha_paper": {
+      "trim": 1796950000000
+     }
+    },
     "sleeves": [
      {
       "actual_weight_pct": 0.0,
@@ -1646,6 +1651,11 @@
    "sleeve_pnl_backfill_v1": true,
    "sleeve_pnl_backfill_v2": true,
    "sleeve_pnl_backfill_v3": true,
+   "sleeve_trade_ms": {
+    "xsec_alpha_paper": {
+     "trim": 1796950000000
+    }
+   },
    "sleeves": [
     {
      "actual_weight_pct": 0.0,
