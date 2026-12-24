@@ -248,6 +248,15 @@ describe("fund page: open positions", () => {
     expect(bodyRows().map((r) => r.querySelector("strong")!.textContent)).toEqual(["ZEC"]);
   });
 
+  it("marks a Yield Stack lot whose stablecoin lost its peg", () => {
+    const lot = (over: Partial<FundPositionRow>) =>
+      fundRow({ ...FUND_ROWS[0], payback_pct: null, status_code: "flat", status_en: "Stablecoin at $0.930", ...over });
+    fundPage(fundOverview([lot({ asset_px: 0.93 }), lot({ symbol: "Weak", asset_px: 0.98 }), lot({ symbol: "Par", status_en: "Yield Stack lot" })]));
+    const badges = bodyRows().map((r) => r.querySelector(".badge")!);
+    expect(badges.map((b) => b.textContent)).toEqual(["Stablecoin at $0.93", "Stablecoin at $0.98", "Yield Stack lot"]);
+    expect(badges.map((b) => b.className)).toEqual(["badge badge-danger", "badge badge-warn", "badge"]);
+  });
+
   it("opens a fund pair under the account id the history endpoint knows", () => {
     expect(modalDeal(fundRow({ strategy_id: "spot_perp" }))).toMatchObject({ strategy_id: "spot_perp_paper", notional_usd: 10_000 });
     expect(modalDeal(fundRow({ strategy_id: "crisis_cta", category: "cta", side: "long", symbol: "BTC (CTA)" }))).toMatchObject({

@@ -236,7 +236,7 @@ def yield_stack_rows(
         row = _row(name, alloc_usd * fraction, apr, lot.get("maturity_ms"), policy.leg_cost_bps(lot))
         if lot.get("asset_px"):
             price = as_float(lot["asset_px"])
-            row |= {"status_en": f"Stablecoin at ${price:.3f}", "status_ru": f"Стейблкоин по ${price:.3f}"}
+            row |= {"asset_px": price, "status_en": f"Stablecoin at ${price:.3f}", "status_ru": f"Стейблкоин по ${price:.3f}"}
         rows.append(row)
     rest_usd = alloc_usd * max(0.0, 1.0 - sum(held.values()))
     if rest_usd >= 1.0:

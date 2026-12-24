@@ -56,7 +56,10 @@
     "stop_poll_seconds": 15,
     "stop_cooldown_minutes": 15,
     "breaker_cooldown_minutes": 60,
-    "breaker_oracle_dev_pct": 5.0
+    "breaker_oracle_dev_pct": 5.0,
+    "issuer_reading_minutes": 10,
+    "issuer_no_buy_below": 0.99,
+    "issuer_stop_below": 0.97
   },
   "promotion": {
     "min_days": 30,

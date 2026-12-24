@@ -6,6 +6,7 @@ import { useLang } from "../i18n";
 import { sleeveDisplayName } from "../strategyGuides";
 import type { OverviewPayload } from "../types";
 import { LegChip, parseLegs, PositionSpreadModal } from "./PositionSpreadModal";
+import { StablecoinPriceBadge } from "./ReserveNotices";
 import { GlossarySortTh } from "./SortTh";
 import { SectionTitle, Tip } from "./Tooltip";
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
@@ -54,6 +55,7 @@ function DealStatusBadge({ deal }: { deal: DealRow }) {
   const { lang } = useLang();
   const label = lang === "ru" ? deal.status_ru : deal.status_en;
   const payback = num(deal.payback_pct);
+  if (isFundRow(deal) && deal.asset_px) return <StablecoinPriceBadge price={deal.asset_px} />;
   // Basket and CTA legs have no fee payback: the badge only names their state.
   if (payback === null) return <span className="badge">{label}</span>;
   return (

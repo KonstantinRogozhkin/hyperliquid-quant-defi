@@ -502,8 +502,8 @@ export function AnalyticsRiskTab({
 
       {!simple && overview?.autopilot && (
         <FundRiskWatch
-          fund={overview.autopilot}
-          watch={overview.autopilot_watch}
+          fund={overview.autopilot} watch={overview.autopilot_watch}
+          alerts={overview.system_health_flags?.active_alerts}
           ticks={overview.autopilot_equity_curve}
           sleeveName={(name) => humanSleeveName(name, lang)}
         />

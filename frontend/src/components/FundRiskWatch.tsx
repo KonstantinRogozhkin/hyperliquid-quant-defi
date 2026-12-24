@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { isRiskWatchUsable, riskWatchExpiryMs, type RiskWatchedFund } from "../riskWatch";
-import type { AutopilotTickPoint, PaperRiskWatch } from "../types";
+import type { AutopilotTickPoint, PaperRiskWatch, SystemHealthFlags } from "../types";
 import { MiniSpark, TrendDelta, tickSeries } from "./HomeVisuals";
+import { IssuerPegNotice, ReserveGuardNotice } from "./ReserveNotices";
 
 const DAY = 86_400_000;
 
@@ -29,8 +30,9 @@ export function lossBudgetLeft(watch: PaperRiskWatch): number | null {
 /** Share of the loss allowance below which the fund is flagged as near its next risk limit. */
 export const NEAR_LIMIT_SHARE = 0.25;
 
-export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
+export function FundRiskWatch({ fund, watch, sleeveName, ticks, alerts }: {
   ticks?: AutopilotTickPoint[] | null;
+  alerts?: SystemHealthFlags["active_alerts"] | null;
   fund: WatchedFund;
   watch?: PaperRiskWatch | null;
   sleeveName: (key: string) => string;
@@ -49,6 +51,7 @@ export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
     return (
       <div className="card fund-watch warn" role="status">
         {t("Demo fund · Waiting for a fresh risk check", "Демофонд · Ждём свежую оценку риска")}
+        <IssuerPegNotice alerts={alerts} />
       </div>
     );
   }
@@ -160,16 +163,8 @@ export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
           </div>
         </div>
       </div>
-      {watch.reserve_guard?.blocked && (
-        <div className="warn" role="status">
-          {t("New reserve deposits and yield accrual paused.", "Новые вложения в резервы и начисление процентов приостановлены.")}{" "}
-          {watch.reserve_guard.reason === "peg_deviation"
-            ? t("USDT0/USDC outside tolerance.", "Курс USDT0/USDC вышел за пределы допуска.")
-            : watch.reserve_guard.reason === "protocol_alert"
-              ? t("Protocol risk alert.", "Сработала защита по риску протокола.")
-              : t("Waiting for fresh confirmation.", "Ожидаем подтверждения по свежим данным.")}
-        </div>
-      )}
+      <ReserveGuardNotice guard={watch.reserve_guard} />
+      <IssuerPegNotice alerts={alerts} />
       {!complete && (
         <div className="warn" role="status">
           {t("Incomplete data. Estimates may use previous prices or balances.",

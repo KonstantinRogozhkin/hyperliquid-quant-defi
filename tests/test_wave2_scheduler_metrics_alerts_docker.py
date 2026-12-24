@@ -523,10 +523,10 @@ def test_h12_m7_prometheus_and_grafana_alerts_strict_parity() -> None:
     graf = yaml.safe_load((REPO_ROOT / "docs/grafana/grafana_alert_rules.yml").read_text(encoding="utf-8"))
 
     # Rule counts preserved
-    assert len(prom["groups"][0]["rules"]) == 15
-    assert len(prom["groups"][1]["rules"]) == 29
-    assert len(graf["groups"][0]["rules"]) == 15
-    assert len(graf["groups"][1]["rules"]) == 29
+    assert len(prom["groups"][0]["rules"]) == 16
+    assert len(prom["groups"][1]["rules"]) == 31
+    assert len(graf["groups"][0]["rules"]) == 16
+    assert len(graf["groups"][1]["rules"]) == 31
 
     prom_by_name = {r["alert"]: r for g in prom["groups"] for r in g["rules"]}
     graf_by_uid = {r["uid"]: r for g in graf["groups"] for r in g["rules"]}
