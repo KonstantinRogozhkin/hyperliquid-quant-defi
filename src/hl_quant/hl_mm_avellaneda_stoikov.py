@@ -157,6 +157,7 @@ from hl_quant.apps.mm_as.arrival import (
 from hl_quant.apps.mm_as.passive_quote import (
     PassiveLegExecutionQuote as PassiveLegExecutionQuote,
     _infer_passive_sz_decimals as _infer_passive_sz_decimals,
+    _paper_sz_decimals as _paper_sz_decimals,
     _is_valid_l2_snapshot as _is_valid_l2_snapshot,
     _parse_book_num as _parse_book_num,
     _safe_pos_finite_float as _safe_pos_finite_float,
@@ -2935,7 +2936,7 @@ async def run_mm_paper_ws_loop(
 
         dec = compute_as_quotes(
             book,
-            AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
+            AssetSpec(coin=coin, sz_decimals=_paper_sz_decimals(mid), max_leverage=25, growth_mode=coin_hip3_growth),
             inventory_sz=prev_inv_usd / mid,
             sigma_tau_bps=sig_tau,
             params=coin_params,
@@ -3276,7 +3277,7 @@ async def run_mm_paper_ws_loop(
             # max-inventory side disablement reflect the fill before installing replacement quotes.
             dec = compute_as_quotes(
                 book,
-                AssetSpec(coin=coin, sz_decimals=4, max_leverage=25, growth_mode=coin_hip3_growth),
+                AssetSpec(coin=coin, sz_decimals=_paper_sz_decimals(mid), max_leverage=25, growth_mode=coin_hip3_growth),
                 inventory_sz=new_inv_usd / mid,
                 sigma_tau_bps=sig_tau,
                 params=coin_params,

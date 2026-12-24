@@ -7,6 +7,7 @@ import math
 from hl_quant.alpha.mm.quoting import compute_as_quotes
 from hl_quant.alpha.mm.toxicity import evaluate_toxic_coin_eviction
 from hl_quant.apps.mm_as.paper_state import PRICE_DISCONTINUITY_REBASE_REASON
+from hl_quant.apps.mm_as.passive_quote import _paper_sz_decimals
 from hl_quant.apps.mm_as.queue.context import CoinQuote, Flow, QueueTick
 from hl_quant.hl_testnet_executor import AssetSpec
 from hl_quant.persistence_clock import settled_hours_between
@@ -19,7 +20,7 @@ def quote_coin(tk: QueueTick, cand: CoinQuote) -> Flow:
     tick_session_bucket = tk.tick_session_bucket
     cand.dec = compute_as_quotes(
         cand.l2_snap,
-        AssetSpec(coin=cand.coin, sz_decimals=4, max_leverage=25, growth_mode=cand.coin_hip3_growth),
+        AssetSpec(coin=cand.coin, sz_decimals=_paper_sz_decimals(cand.mid), max_leverage=25, growth_mode=cand.coin_hip3_growth),
         inventory_sz=cand.prev_inv_usd / cand.mid,
         sigma_tau_bps=cand.coin_sigma_tau,
         params=cand.coin_params,

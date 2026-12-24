@@ -15,12 +15,16 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+from typer.testing import CliRunner
 
+from hl_quant import hl_liquidation_and_funding_alpha as lfa
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import mm_testnet_ledger as mtl
+from hl_quant.apps.mm_paper.universe import load_liq_cascade_biases
 from hl_quant.execution import mm_session
 from hl_quant.hl_lob_tkan import TemporalKANSplineForecaster
+from scripts.analytics import run_hl_liquidation_and_funding_alpha as liq_cli
 
 ADDR = "0x" + "a" * 40
 SRC = Path(mm.__file__).resolve().parents[1]
@@ -337,3 +341,72 @@ def test_fill_at_an_unchanged_mid_is_booked_on_the_side_that_unloads(tmp_path: P
     assert sold > 0.0 and (out["bid_fills_count"], out["ask_fills_count"]) == (0, 1)
     assert out["pending_60s_markouts"][0]["side"] == "ask"
     assert out["cum_spread_capture_usd"] / sold * 1e4 == pytest.approx(ask_dist_bps, abs=0.05)
+
+
+@pytest.mark.parametrize("px", [60.237, 5.2341, 2.0825, 0.0064321])
+def test_cheap_coins_are_quoted_at_their_real_price_step(tmp_path: Path, px: float) -> None:
+    """Four size decimals leave two price decimals: a $5 coin was quoted up to 23 bps away, a sub-cent one not at all."""
+    _seed(tmp_path, {"last_mid_px": px}, coin="xyz:KORU")
+    out = _tick(tmp_path, px, T0, coin="xyz:KORU")
+    assert out["last_bid_px"] is not None
+    assert (1.0 - out["last_bid_px"] / px) * 1e4 < 6.0 and (out["last_ask_px"] / px - 1.0) * 1e4 < 6.0
+
+
+# --------------------------------------------------------------------------- liquidation walls
+
+
+@pytest.mark.parametrize(
+    ("walls", "age_h", "bias"),
+    [
+        ([("long", -1.0)], 0.0, -0.875),
+        ([("short", 4.0)], 0.0, 0.5),
+        ([("long", -9.5)], 0.0, None),  # used to be the maximal -1.0, which switches the bid off
+        ([("long", -1.0)], 2.0, None),  # the job runs every 4 hours; a stopped one would bias forever
+    ],
+)
+def test_liquidation_bias_needs_a_fresh_and_near_wall(
+    tmp_path: Path, walls: list[tuple[str, float]], age_h: float, bias: float | None
+) -> None:
+    positions = [
+        lfa.WhaleLiqPosition(f"w{side}", "SOL", side, 1e6, 100.0, 100.0, 100.0 * (1 + dist / 100), dist, "cross:10")
+        for side, dist in walls
+    ]
+    now_ms = int(time.time() * 1000)
+    clusters = lfa.aggregate_liquidation_clusters(positions, {"SOL": 100.0})
+    snap = lfa.LiquidationAndFundingAlphaSnapshot(now_ms - int(age_h * 3.6e6), 1, 1, 1, clusters, [])
+    (tmp_path / "hl_liq_funding_alpha").mkdir()
+    (tmp_path / "hl_liq_funding_alpha" / "snapshot.json").write_text(json.dumps(snap.to_dict()))
+    assert load_liq_cascade_biases(tmp_path) == ({} if bias is None else {"SOL": pytest.approx(bias)})
+
+
+@pytest.mark.parametrize(("failing", "published"), [(1, True), (3, False)])
+def test_incomplete_whale_scan_keeps_the_previous_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int, published: bool
+) -> None:
+    """429 on the whale states used to be published as a healthy "no walls" snapshot."""
+    wallets = [f"0x{i}" for i in range(6)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if body["type"] == "metaAndAssetCtxs":
+            ctx = {"markPx": "100", "openInterest": "1e6", "funding": "0"}
+            return httpx.Response(200, json=[{"universe": [{"name": "BTC"}]}, [ctx]])
+        return httpx.Response(429) if body["user"] in wallets[:failing] else httpx.Response(200, json={"assetPositions": []})
+
+    async def no_wait(_sec: float) -> None:
+        return None
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(lfa.httpx, "AsyncClient", lambda **_k: real_client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(lfa.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(liq_cli, "_load_dotenv", lambda _p: None)
+    (tmp_path / "whales_cache.json").write_text(json.dumps({"cached_at_ms": int(time.time() * 1000), "wallets": wallets}))
+    snapshot = tmp_path / "out" / "snapshot.json"
+    snapshot.parent.mkdir()
+    snapshot.write_text("previous")
+    res = CliRunner().invoke(liq_cli.app, ["--top-whales", "6", "--output-dir", str(tmp_path / "out")])
+    assert (res.exit_code == 0) is published
+    if published:
+        assert json.loads(snapshot.read_text())["whales_failed"] == failing
+    else:
+        assert snapshot.read_text() == "previous"
