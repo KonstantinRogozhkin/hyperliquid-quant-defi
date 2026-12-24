@@ -15,8 +15,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from enum import Enum
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -312,6 +313,73 @@ def compute_hip3_builder_fees_bps(*, is_growth: bool, fee_scale: float) -> tuple
 # --------------------------------------------------------------------------- Trading Session Calendar
 
 
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+
+
+def _easter_sunday(year: int) -> date:
+    """Gregorian Easter (anonymous algorithm); Good Friday is the only movable NYSE holiday tied to it."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e, f = b // 4, b % 4, (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    m = (32 + 2 * e + 2 * i - h - k) % 7
+    n = (a + 11 * h + 22 * m) // 451
+    month, day = divmod(h + m - 7 * n + 114, 31)
+    return date(year, month, day + 1)
+
+
+@lru_cache(maxsize=64)
+def nyse_holidays(year: int) -> frozenset[date]:
+    """Full-day NYSE closures of ``year``, as observed (NYSE rule 7.2)."""
+
+    def observed(day: date) -> date:
+        return day - timedelta(days=1) if day.weekday() == 5 else day + timedelta(days=1) if day.weekday() == 6 else day
+
+    last_may_monday = date(year, 5, 31) - timedelta(days=date(year, 5, 31).weekday())
+    days = {
+        _nth_weekday(year, 1, 0, 3),  # Martin Luther King Jr. Day
+        _nth_weekday(year, 2, 0, 3),  # Washington's Birthday
+        _easter_sunday(year) - timedelta(days=2),  # Good Friday
+        last_may_monday,  # Memorial Day
+        observed(date(year, 6, 19)),  # Juneteenth
+        observed(date(year, 7, 4)),  # Independence Day
+        _nth_weekday(year, 9, 0, 1),  # Labor Day
+        _nth_weekday(year, 11, 3, 4),  # Thanksgiving
+        observed(date(year, 12, 25)),  # Christmas
+    }
+    # New Year's Day on a Saturday is not observed: the Friday before it closes the accounting year.
+    if date(year, 1, 1).weekday() != 5:
+        days.add(observed(date(year, 1, 1)))
+    return frozenset(days)
+
+
+@lru_cache(maxsize=64)
+def nyse_early_closes(year: int) -> frozenset[date]:
+    """Days the NYSE closes at 13:00 ET (late trading ends at 17:00 ET)."""
+    days = {_nth_weekday(year, 11, 3, 4) + timedelta(days=1)}  # the day after Thanksgiving
+    for eve in (date(year, 7, 3), date(year, 12, 24)):
+        if eve.weekday() <= 3:  # Mon-Thu: the holiday itself falls on a weekday
+            days.add(eve)
+    return frozenset(days)
+
+
+# Weekday closures of the Korea Exchange. Seollal, Chuseok and substitute holidays follow the lunar calendar and
+# yearly KRX notices, so they are listed, not computed: add each year's dates when KRX publishes them.
+KRX_HOLIDAYS: frozenset[date] = frozenset(
+    {
+        date(2026, 12, 25),
+        date(2026, 12, 31),  # year-end closing
+        date(2027, 1, 1),
+        date(2027, 3, 1),
+        date(2027, 5, 5),
+        date(2027, 12, 31),  # year-end closing
+    }
+)
+
+
 class TradingSessionCalendar:
     """Canonical TradFi market-session calendar (US 23x5 + legacy ET schedule & KRX local hours)."""
 
@@ -325,10 +393,20 @@ class TradingSessionCalendar:
 
         Supports both the legacy pre-Dec 6, 2026 schedule and the US 23x5 schedule
         starting 2026-12-06 21:00 ET (Sun 21:00 ET – Fri 20:00 ET, with a daily
-        Mon–Thu 20:00–21:00 ET ``US_MAINTENANCE`` pause).
+        Mon–Thu 20:00–21:00 ET ``US_MAINTENANCE`` pause). NYSE holidays read as ``US_WEEKEND``; an early
+        close ends the regular session at 13:00 ET and late trading at 17:00 ET.
         """
         dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=TradingSessionCalendar.NY_TZ)
         hm = dt.hour * 60 + dt.minute
+        # The overnight session that opens in the evening belongs to the next trading day.
+        trade_day = dt.date() + timedelta(days=1) if hm >= 20 * 60 else dt.date()
+        if trade_day in nyse_holidays(trade_day.year):
+            return "US_WEEKEND"
+        # Before the holiday-day session reopens (21:00 ET) the market is still shut.
+        if hm >= 20 * 60 and hm < 21 * 60 and dt.date() in nyse_holidays(dt.year):
+            return "US_WEEKEND"
+        if dt.date() in nyse_early_closes(dt.year) and hm >= 13 * 60:
+            return "US_AFTERHOURS" if hm < 17 * 60 else "US_WEEKEND"
         if dt < TradingSessionCalendar.US_23X5_START_ET:
             if dt.weekday() >= 5:
                 return "US_WEEKEND"
@@ -372,7 +450,7 @@ class TradingSessionCalendar:
             return False
         if sym in KRX_EQUITY_BASES:
             dt_kr = datetime.fromtimestamp(ts_ms / 1000.0, tz=TradingSessionCalendar.SEOUL_TZ)
-            if dt_kr.weekday() >= 5:
+            if dt_kr.weekday() >= 5 or dt_kr.date() in KRX_HOLIDAYS:
                 return True
             hm_kr = dt_kr.hour * 60 + dt_kr.minute
             return not (9 * 60 <= hm_kr < 15 * 60 + 30)

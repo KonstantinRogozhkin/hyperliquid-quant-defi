@@ -209,6 +209,15 @@ class SleeveSelection:
         return None
 
 
+def _own_sleeve_caps(names: Sequence[str], cap: float) -> tuple[tuple[str, float], ...]:
+    """``fixed_sleeve_caps`` that let a portfolio's own allocator size its sleeves up to ``cap``.
+
+    Without them the shared tick also applies the caps of the live fund's model (CLV 0%, unproven Micro-Alpha 3%,
+    the promoted pool by stage), which neither the allocator nor the AI packet knows about.
+    """
+    return tuple((name, float(cap)) for name in sorted(set(names)) if name not in PASSIVE and name not in QUARANTINE)
+
+
 @dataclass(frozen=True)
 class EvidencePortfolioPolicy(EvidencePolicy):
     """The evidence engine (profile D) restricted to the portfolio's sleeves."""
@@ -218,23 +227,29 @@ class EvidencePortfolioPolicy(EvidencePolicy):
     max_rebalance_payback_days: float | None = None
     min_rebalance_gain_to_cost_ratio: float | None = None
     target_weight_ewma_alpha: float | None = None
+    # The allocator's own ``max_sleeve_weight`` is the only cap on its sleeves (see ``_own_sleeve_caps``).
+    own_sleeve_caps: bool = False
 
     def epoch_fields(self) -> dict[str, Any]:
         out = super().epoch_fields()
         for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
             if getattr(self, key) is None:
                 out.pop(key, None)
+        if not self.own_sleeve_caps:
+            out.pop("own_sleeve_caps", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
-        updates: dict[str, float] = {}
+        updates: dict[str, Any] = {}
         if self.max_rebalance_payback_days is not None:
             updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
         if self.min_rebalance_gain_to_cost_ratio is not None:
             updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
         if self.target_weight_ewma_alpha is not None:
             updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        if self.own_sleeve_caps:
+            updates["fixed_sleeve_caps"] = _own_sleeve_caps(self.selection.allowed, self.max_sleeve_weight)
         return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
@@ -274,28 +289,36 @@ class StatisticalPolicy(PaperRiskPolicy):
     min_history_days: int = 7
     lookback_days: int = 60
     incubation_weight: float = 0.01
-    # Mean returns shrink toward 0 by n / (n + mean_shrink_days): noisy short tracks earn little weight.
+    # Mean returns shrink toward 0 by n / (n + mean_shrink_days). Every sleeve shares the same n, so the factor
+    # cancels when the scores are normalized: it moves the payback gate's estimate, never the weights.
+    # Weights that depend on the evidence need VolTargetSharpePolicy.evidence_full_t.
     mean_shrink_days: float = 30.0
     max_rebalance_payback_days: float | None = None
     min_rebalance_gain_to_cost_ratio: float | None = None
     target_weight_ewma_alpha: float | None = None
+    # The allocator's own ``max_sleeve_weight`` is the only cap on its sleeves (see ``_own_sleeve_caps``).
+    own_sleeve_caps: bool = False
 
     def epoch_fields(self) -> dict[str, Any]:
         out = super().epoch_fields()
         for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
             if getattr(self, key) is None:
                 out.pop(key, None)
+        if not self.own_sleeve_caps:
+            out.pop("own_sleeve_caps", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
-        updates: dict[str, float] = {}
+        updates: dict[str, Any] = {}
         if self.max_rebalance_payback_days is not None:
             updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
         if self.min_rebalance_gain_to_cost_ratio is not None:
             updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
         if self.target_weight_ewma_alpha is not None:
             updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        if self.own_sleeve_caps:
+            updates["fixed_sleeve_caps"] = _own_sleeve_caps(self.selection.allowed, self.max_sleeve_weight)
         return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
@@ -403,6 +426,24 @@ def _long_only_tangency(mu: np.ndarray, cov: np.ndarray) -> list[float]:
     return [float(x) for x in weights]
 
 
+# Annual volatility under which a track is treated as flat: a sleeve that only earns interest on idle cash
+# differs from Tier-0 by rounding, and dividing that by its own near-zero error would read as proof.
+_EVIDENCE_VOL_FLOOR_PCT = 1.0
+
+
+def _excess_t_stats(names: list[str], excess: np.ndarray) -> dict[str, float]:
+    """t-statistic of each sleeve's mean daily excess return (rows are days, columns are sleeves)."""
+    n = int(excess.shape[0])
+    floor = _EVIDENCE_VOL_FLOOR_PCT / 100.0 / math.sqrt(DAYS_PER_YEAR)
+    error = np.maximum(np.std(excess, axis=0, ddof=1), floor) / math.sqrt(n)
+    return {k: float(t) for k, t in zip(names, np.mean(excess, axis=0) / error, strict=True)}
+
+
+def evidence_share(t_stat: float, full_t: float) -> float:
+    """Share of its weight a sleeve has earned: none at t <= 0, all of it from ``full_t`` on."""
+    return max(0.0, min(1.0, t_stat / full_t))
+
+
 def _water_fill(scores: dict[str, float], budget: float, cap: float) -> dict[str, float]:
     """Share ``budget`` in proportion to the scores, never above ``cap`` per sleeve."""
     out = {k: 0.0 for k in scores}
@@ -448,16 +489,22 @@ class AiDecisionPolicy(PaperRiskPolicy):
             max_rebalance_payback_days=0.0,
             min_rebalance_gain_to_cost_ratio=0.0,
         )
-        if not self.base_weights or self.bounded_tilt_max is None:
-            return cfg
         from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT
 
+        if not self.base_weights or self.bounded_tilt_max is None:
+            # The model may size every sleeve it is shown up to the ceiling its packet states.
+            names = self.selection.allowed or tuple(key for key, _ in self.base_weights)
+            return replace(cfg, fixed_sleeve_caps=_own_sleeve_caps(names, MAX_ACTIVE_SLEEVE_WEIGHT))
         base_map = {key: float(weight) for key, weight in self.base_weights}
         tilt = max(0.0, float(self.bounded_tilt_max))
         fixed_caps = tuple(
             (key, round(min(MAX_ACTIVE_SLEEVE_WEIGHT, max(0.0, weight + tilt)), 6))
             for key, weight in self.base_weights
             if key not in PASSIVE
+        )
+        # A sleeve outside the anchor starts from 0, so the tilt alone bounds it.
+        fixed_caps += _own_sleeve_caps(
+            [name for name in self.selection.allowed if name not in base_map], min(MAX_ACTIVE_SLEEVE_WEIGHT, tilt)
         )
         ys_base = base_map.get("hyperevm_yield_stack", 0.0)
         ys_cap = (
@@ -598,7 +645,7 @@ class AiDecisionPolicy(PaperRiskPolicy):
 
 @dataclass(frozen=True)
 class VolTargetSharpePolicy(StatisticalPolicy):
-    """Dynamic vol-targeted shrunk-Sharpe + inverse-vol allocator for shadow V4 portfolios."""
+    """Dynamic vol-targeted Sharpe + inverse-vol allocator of the live fund and its shadow variants."""
 
     method: str = "vol_target_sharpe"
     target_ann_vol_pct: float = 6.0
@@ -622,6 +669,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     # Opt-in: hold the volatility target on the coins the XS baskets own now, not only on their past returns.
     # Baskets with unrelated histories can end up in the same trade; their returns show it only afterwards.
     limit_holdings_vol: bool = False
+    # Opt-in, 0 = off: the t-statistic of the mean excess over Tier-0 at which a sleeve earns its whole weight.
+    # Below it the weight falls in proportion, at t <= 0 it is zero, and what is taken away stays in Tier-0.
+    evidence_full_t: float = 0.0
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
@@ -639,6 +689,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
                 out.pop(flag, None)
         if self.target_weight_ewma_alpha is None:
             out.pop("target_weight_ewma_alpha", None)
+        if self.evidence_full_t <= 0.0:
+            out.pop("evidence_full_t", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
@@ -747,6 +799,7 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         est_port_vol_pct = 0.0
         raw_scores: dict[str, float] = {}
         observed_vol_pct: dict[str, float] = {}
+        evidence_t: dict[str, float] = {}
         if estimated and mature_budget > 1e-12:
             dated = {n: _dated_daily_returns(sleeves.get(n) or {}) for n in estimated}
             matrix, n = _aligned_return_matrix(
@@ -772,6 +825,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             combined = blend * tang_n + (1.0 - blend) * inv_vol_n
             raw_scores = {k: float(s) for k, s in zip(estimated, combined, strict=True)}
             w_mat = _water_fill(raw_scores, mature_budget, self.max_sleeve_weight)
+            if self.evidence_full_t > 0.0:
+                evidence_t = _excess_t_stats(estimated, excess)
+                w_mat = {k: w * evidence_share(evidence_t[k], self.evidence_full_t) for k, w in w_mat.items()}
             if self.limit_holdings_vol:
                 # Measure the baskets at the size the XS limit lets through, or carry pays for risk nobody takes.
                 self._cap_xs(w_mat)
@@ -829,6 +885,12 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             record["dvol_vrp_filter"] = vrp_diag
         if holdings_diag is not None:
             record["holdings_vol"] = holdings_diag
+        if self.evidence_full_t > 0.0:
+            record["evidence"] = {
+                "full_t": float(self.evidence_full_t),
+                "excess_t": {k: round(t, 3) for k, t in sorted(evidence_t.items())},
+                "share": {k: round(evidence_share(t, self.evidence_full_t), 4) for k, t in sorted(evidence_t.items())},
+            }
         return out, record
 
     def _cap_xs(self, weights: dict[str, float]) -> None:

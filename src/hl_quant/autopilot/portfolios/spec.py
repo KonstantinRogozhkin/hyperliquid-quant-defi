@@ -76,7 +76,11 @@ _PASSIVE = frozenset({RESERVE, "hyperevm_yield_stack"})
 _REBALANCE_OVERRIDE_PARAMS = frozenset(
     {"max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"}
 )
-_EVIDENCE_PARAMS = (frozenset(f.name for f in fields(EvidencePolicy)) - _LIMIT_FIELDS - {"allocator"}) | _REBALANCE_OVERRIDE_PARAMS
+_EVIDENCE_PARAMS = (
+    (frozenset(f.name for f in fields(EvidencePolicy)) - _LIMIT_FIELDS - {"allocator"})
+    | _REBALANCE_OVERRIDE_PARAMS
+    | {"own_sleeve_caps"}
+)
 _STAT_PARAMS = (
     frozenset(
         {
@@ -87,6 +91,7 @@ _STAT_PARAMS = (
             "lookback_days",
             "incubation_weight",
             "mean_shrink_days",
+            "own_sleeve_caps",
         }
     )
     | _REBALANCE_OVERRIDE_PARAMS
@@ -316,6 +321,7 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             if key != "target_weight_ewma_alpha" and float(raw_v) < 0.0:
                 raise PortfolioConfigError(f"{where}: allocator.params.{key} must be >= 0")
             ev_params[key] = float(raw_v)
+        _check_own_sleeve_caps(ev_params, selection, where)
         return kind, EvidencePortfolioPolicy(**limits, **ev_params, name=name, selection=selection)
     if kind == "ai_decision":
         unknown = set(params) - _AI_PARAMS
@@ -367,7 +373,7 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         allow_shadow = bool(params.get("allow_shadow_sleeves", False))
         if primary and allow_shadow:
             raise PortfolioConfigError(f"{where}: primary portfolio cannot enable allow_shadow_sleeves")
-        vts_params = _STAT_PARAMS | {
+        vts_params = (_STAT_PARAMS - {"own_sleeve_caps"}) | {  # it always sizes its sleeves by its own cap
             "target_ann_vol_pct",
             "vol_floor_pct",
             "min_vol_scale",
@@ -384,6 +390,7 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "enable_xs_payback_alignment",
             "freeze_allows_carry_swaps",
             "limit_holdings_vol",
+            "evidence_full_t",
         }
         unknown = set(params) - vts_params
         if unknown:
@@ -392,6 +399,11 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         for flag in ("enable_dvol_vrp_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
             if flag in vts and not isinstance(vts[flag], bool):
                 raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
+        if "evidence_full_t" in vts:
+            raw_t = vts["evidence_full_t"]
+            if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)) or not 0.0 <= float(raw_t) <= 10.0:
+                raise PortfolioConfigError(f"{where}: allocator.params.evidence_full_t must be within [0, 10]")
+            vts["evidence_full_t"] = float(raw_t)
         if "dvol_vrp_threshold_pct" in vts:
             raw_thr = vts["dvol_vrp_threshold_pct"]
             if isinstance(raw_thr, bool) or not isinstance(raw_thr, (int, float)) or not math.isfinite(raw_thr):
@@ -419,7 +431,16 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
     stat = dict(params)
     _validate_stat_params(stat, where)
+    _check_own_sleeve_caps(stat, selection, where)
     return kind, StatisticalPolicy(**limits, **stat, name=name, method=kind, selection=selection)
+
+
+def _check_own_sleeve_caps(params: dict[str, Any], selection: SleeveSelection, where: str) -> None:
+    flag = params.get("own_sleeve_caps", False)
+    if not isinstance(flag, bool):
+        raise PortfolioConfigError(f"{where}: allocator.params.own_sleeve_caps must be true or false")
+    if flag and not selection.allowed:
+        raise PortfolioConfigError(f"{where}: own_sleeve_caps needs selection.allowed (the sleeves it caps)")
 
 
 def _validate_stat_params(stat: dict[str, Any], where: str, *, allow_shadow: bool = False) -> None:
