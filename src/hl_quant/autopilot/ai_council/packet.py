@@ -38,6 +38,7 @@ from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
+from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
 
 # 1.1: coin exposures are shares of the portfolio's own NAV (1.0: USD of the live fund's last orders).
 PACKET_VERSION = "1.1"
@@ -442,7 +443,9 @@ def build_fund_state_packet(
         gross_alpha = abs(as_float(info.get("gross_pnl_usd"), abs(cum_funding) + abs(cum_basis)))
         fee_drag = (cum_costs / max(gross_alpha, 1.0)) if cum_costs > 0.0 else 0.0
         reb_bps = (
-            float(cfg.yield_stack_rebalance_cost_bps)
+            stack_leg_cost_bps(
+                cfg, state.get("yield_stack_held_mix") or {}, state.get("yield_stack_held_lots") or {}
+            )
             if name == "hyperevm_yield_stack"
             else 0.0
             if name == RESERVE
