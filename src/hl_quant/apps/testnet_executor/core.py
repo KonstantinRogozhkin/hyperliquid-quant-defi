@@ -19,6 +19,7 @@ from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.domain.instruments import EligibilityPolicy, InstrumentRegistry
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.storage.ledger_baseline import ledger_is_unused, record_position_baseline
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 
 _logger = logging.getLogger(__name__)
@@ -274,6 +275,37 @@ def _prepare_v2_venue_adapter(
     return adapter  # type: ignore[return-value]
 
 
+def ensure_position_baseline(
+    ledger: OrderLedger,
+    *,
+    account: ex.AccountSnapshot,
+    venue: str,
+    foreign_coins: set[str] | None,
+    mark_prices: dict[str, float] | None = None,
+    now_ms: int | None = None,
+) -> list[dict[str, Any]]:
+    """Record positions opened before a new or quarantined ledger existed, once, as its opening balance.
+
+    Without it the first own fill makes the ledger "tracked" and the next boot reads the older position as
+    drift, which halts entries for good. A ledger that already has history is never touched here: its
+    difference with the exchange needs ``scripts/analytics/run_hl_testnet_ack_drift.py``.
+    """
+    if not ledger_is_unused(ledger, venue=venue):
+        return []
+    rows = record_position_baseline(
+        ledger,
+        account.positions_sz,
+        venue=venue,
+        reason="unused_ledger",
+        foreign_coins=foreign_coins,
+        mark_prices=mark_prices,
+        now_ms=now_ms,
+    )
+    if rows:
+        _logger.warning("order_ledger_position_baseline: %s", rows)
+    return rows
+
+
 @contextlib.contextmanager
 def ledger_tracked_adapter(
     adapter: ex.ExchangeAdapter, *, data_root: Path, strategy_id: str
@@ -347,8 +379,9 @@ def run_executor_with_v2_core(
     Opens the worker-side SQLite WAL ``OrderLedger`` at ``default_order_ledger_path(data_root)``,
     builds an ``InstrumentRegistry`` from already-fetched Testnet ``asset_ctxs``/``meta``/``bbo``
     (zero extra network calls), wraps live adapters in ``TestnetExecutorVenueAdapter``, runs
-    fail-closed ``reconcile_on_boot()`` on live tracked state (with cold-start migration grace on
-    a brand-new empty ledger), executes via ``core.execute_rebalance(...)``, and atomically exports
+    fail-closed ``reconcile_on_boot()`` on live tracked state (a ledger that never tracked this venue
+    first takes the exchange positions as its opening balance), executes via
+    ``core.execute_rebalance(...)``, and atomically exports
     ``data_root / "hl_order_ledger" / "summary.json"`` for ``:ro`` backend consumers.
     """
     ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
@@ -388,12 +421,15 @@ def run_executor_with_v2_core(
         )
 
         boot_report = None
+        position_baseline: list[dict[str, Any]] = []
         if execute_testnet:
             foreign_c = {str(c) for c in (foreign_coins or set()) if c}
             foreign_oids = {int(o) for o in (foreign_order_oids or set())}
-            has_tracked_state = bool(
-                ledger.get_open_orders(venue=venue_adapter.mode)
-                or ledger.get_net_positions(venue=venue_adapter.mode)
+            mark_prices = _build_mark_prices(
+                account=account,
+                asset_ctxs=asset_ctxs,
+                bbo=bbo,
+                reference_px=reference_px,
             )
             has_non_foreign_exchange_state = any(
                 c not in foreign_c and abs(float(sz or 0.0)) > 1e-12
@@ -404,16 +440,19 @@ def run_executor_with_v2_core(
                 and ex.safe_int(oo.get("oid")) not in foreign_oids
                 for oo in account.open_orders
             )
-            # Strictly fail closed whenever the ledger already tracks open orders or net positions,
-            # or when a fresh ledger boots against a flat exchange. On brand-new empty ledger cold-start
-            # with pre-existing exchange positions/orders, skip spurious migration halt.
-            if has_tracked_state or not has_non_foreign_exchange_state:
-                mark_prices = _build_mark_prices(
+            # Strictly fail closed whenever the ledger has any history, or when a fresh ledger boots against a
+            # flat exchange. Only a ledger that never tracked this venue (new or quarantined file) takes the
+            # pre-existing exchange positions as its opening balance instead of a spurious migration halt.
+            if has_non_foreign_exchange_state and ledger_is_unused(ledger, venue=venue_adapter.mode):
+                position_baseline = ensure_position_baseline(
+                    ledger,
                     account=account,
-                    asset_ctxs=asset_ctxs,
-                    bbo=bbo,
-                    reference_px=reference_px,
+                    venue=venue_adapter.mode,
+                    foreign_coins=foreign_c,
+                    mark_prices=mark_prices,
+                    now_ms=ts_now,
                 )
+            else:
                 eff_recent_fills = _resolve_boot_recent_fills(
                     recent_fills=recent_fills,
                     adapter=adapter,
@@ -469,6 +508,7 @@ def run_executor_with_v2_core(
         core_meta = result.get("execution_core")
         if isinstance(core_meta, dict):
             core_meta["boot_reconciliation"] = boot_report.to_dict() if boot_report is not None else None
+            core_meta["position_baseline"] = position_baseline
             core_meta["ledger_summary_path"] = str(summary_json_path)
             core_meta["registry_enabled"] = registry is not None
         return result

@@ -29,6 +29,18 @@ import httpx
 
 from hl_quant.common.num import strict_float
 from hl_quant.common.io import dict_or_empty
+from hl_quant.execution.order_replies import (
+    _accepted_notional_usd as _accepted_notional_usd,
+    _extract_batch_statuses as _extract_batch_statuses,
+    _extract_ioc_filled_sz as _extract_ioc_filled_sz,
+    _is_post_only_cross_rejection as _is_post_only_cross_rejection,
+    _order_record_succeeded as _order_record_succeeded,
+    _resting_orders_from_replies as _resting_orders_from_replies,
+    _unknown_status_record as _unknown_status_record,
+    cancel_failed_coins as cancel_failed_coins,
+    cancelled_orders_count as cancelled_orders_count,
+    extract_hl_order_statuses as extract_hl_order_statuses,
+)
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.portfolio.neutrality import Neutrality
 from hl_quant.risk.xs_neutrality import check_account
@@ -2565,28 +2577,6 @@ class DryRunAdapter:
         return rec
 
 
-def extract_hl_order_statuses(resp: Any) -> tuple[list[Any], str | None]:
-    """Safely extract ``response.data.statuses`` from any Hyperliquid order/modify response.
-
-    Hyperliquid returns ``{"status": "err", "response": "<error message>"}`` on rate-limits
-    or wallet/action errors where ``response`` is a string rather than a dict.
-    """
-    if not isinstance(resp, dict):
-        return [], f"invalid_response:{type(resp).__name__}"
-    status = str(resp.get("status") or "")
-    inner = resp.get("response")
-    if status == "err" or isinstance(inner, str):
-        err_msg = inner if isinstance(inner, str) else str(inner or "unknown_error")
-        return [], err_msg
-    if not isinstance(inner, dict):
-        return [], None
-    data = inner.get("data")
-    if not isinstance(data, dict):
-        return [], None
-    statuses = data.get("statuses")
-    return (statuses if isinstance(statuses, list) else []), None
-
-
 class HyperliquidTestnetSDKAdapter:
     """Live Hyperliquid Testnet adapter via ``hyperliquid-python-sdk`` (hard-pinned to Testnet)."""
 
@@ -2745,7 +2735,7 @@ class HyperliquidTestnetSDKAdapter:
                 req["cloid"] = cloid_obj
             reqs.append(req)
         resp = self._exchange.bulk_orders(reqs)
-        statuses, err_msg = extract_hl_order_statuses(resp)
+        statuses, err_msg = _extract_batch_statuses(resp, len(orders))
         out: list[dict[str, Any]] = []
         for idx, o in enumerate(orders):
             if err_msg is not None:
@@ -2768,7 +2758,7 @@ class HyperliquidTestnetSDKAdapter:
                 ord_spec["cloid"] = cloid_obj
             reqs.append({"oid": int(oid), "order": ord_spec})  # type: ignore[arg-type]
         resp = self._exchange.bulk_modify_orders_new(reqs)
-        statuses, err_msg = extract_hl_order_statuses(resp)
+        statuses, err_msg = _extract_batch_statuses(resp, len(modifications))
         out: list[dict[str, Any]] = []
         for idx, (oid, o) in enumerate(modifications):
             if err_msg is not None:
@@ -3128,73 +3118,6 @@ def reanchor_hwm_after_flatten(
     return new_hwm, True
 
 
-_CANCEL_GONE_MARKERS = ("already canceled", "already cancelled", "filled", "never placed")
-
-
-def cancelled_orders_count(records: list[dict[str, Any]]) -> int:
-    """Count individual open orders whose cancellation verifiably succeeded (or were already gone)."""
-    total = 0
-    for rec in records:
-        if not isinstance(rec, dict) or rec.get("error"):
-            continue
-        reqs = rec["requests"] if isinstance(rec.get("requests"), list) else None
-        if rec.get("mode") == "dry_run":
-            total += len(reqs) if reqs is not None else 1
-            continue
-        statuses, err_msg = extract_hl_order_statuses(rec.get("response"))
-        if err_msg is not None:
-            continue
-        n_expected = len(reqs) if reqs is not None else 1
-        for idx in range(n_expected):
-            st = statuses[idx] if idx < len(statuses) else None
-            if st == "success":
-                total += 1
-            elif isinstance(st, dict) and st.get("error"):
-                if any(m in str(st.get("error")).lower() for m in _CANCEL_GONE_MARKERS):
-                    total += 1
-    return total
-
-
-def cancel_failed_coins(records: list[dict[str, Any]], requested: list[dict[str, Any]]) -> set[str]:
-    """Coins whose cancel request did not verifiably succeed.
-
-    Parses Hyperliquid ``cancel`` / ``bulkCancel`` responses (``response.data.statuses`` aligned
-    with the request order). An error saying the order is already gone (filled / cancelled) counts
-    as success; any other error, a missing status, or a transport error counts as failure so the
-    caller does not stack new exposure on top of an order that may still rest.
-    """
-    failed: set[str] = set()
-    covered: set[str] = set()
-    for rec in records:
-        if not isinstance(rec, dict):
-            continue
-        if rec.get("mode") == "dry_run":
-            covered.add(str(rec.get("coin") or ""))
-            continue
-        reqs = rec["requests"] if isinstance(rec.get("requests"), list) else [{"coin": rec.get("coin"), "oid": rec.get("oid")}]
-        coins = [str((r or {}).get("coin") or "") for r in reqs]
-        covered.update(coins)
-        if rec.get("error"):
-            failed.update(coins)
-            continue
-        statuses, err_msg = extract_hl_order_statuses(rec.get("response"))
-        if err_msg is not None:
-            failed.update(coins)
-            continue
-        for idx, coin in enumerate(coins):
-            st = statuses[idx] if idx < len(statuses) else None
-            if st == "success":
-                continue
-            if isinstance(st, dict) and st.get("error"):
-                if any(m in str(st.get("error")).lower() for m in _CANCEL_GONE_MARKERS):
-                    continue
-            failed.add(coin)
-    # Requested coins without any record (e.g. adapter returned nothing) are unverified too.
-    failed.update(str(o.get("coin") or "") for o in requested if str(o.get("coin") or "") not in covered)
-    failed.discard("")
-    return failed
-
-
 def _load_coin_sl_cooldowns(path: Path | None, now_ms: int) -> dict[str, int]:
     if path is None or not path.is_file():
         return {}
@@ -3220,69 +3143,6 @@ def _save_coin_sl_cooldowns(path: Path, cooldowns: dict[str, int]) -> None:
     _atomic_write_json(path, {str(k): int(v) for k, v in sorted(cooldowns.items())})
 
 
-def _accepted_notional_usd(orders: list[PlannedOrder], records: list[dict[str, Any]]) -> float:
-    return round(sum(o.notional_usd for o, r in zip(orders, records, strict=False) if _order_record_succeeded(r)), 2)
-
-
-def _order_record_succeeded(rec: Any) -> bool:
-    """Return True when an adapter order record was accepted (resting or filled, not rejected/errored)."""
-    if not isinstance(rec, dict):
-        return False
-    if rec.get("status") == "err" or rec.get("error"):
-        return False
-    resp = rec.get("response")
-    if resp is None:
-        return True
-    statuses, err_msg = extract_hl_order_statuses(resp)
-    if err_msg is not None:
-        return False
-    if isinstance(resp, dict) and "response" in resp and not statuses:
-        return False
-    if any(isinstance(st, dict) and st.get("error") for st in statuses):
-        return False
-    return True
-
-
-def _extract_ioc_filled_sz(resp: object) -> tuple[float, bool]:
-    """Extract confirmed filled base-asset size from raw SDK or adapter-wrapped IOC responses.
-
-    Returns ``(filled_sz, has_exchange_statuses)`` where ``has_exchange_statuses`` is ``True``
-    when the response carries a Hyperliquid ``response.data.statuses`` payload (distinguishing
-    real exchange 0-fill IOC expiries from simplified dry-run/mock records).
-    """
-    if not isinstance(resp, dict):
-        return 0.0, False
-    candidate: Any = resp
-    inner = resp.get("response")
-    if isinstance(inner, dict) and isinstance(inner.get("response"), dict):
-        candidate = inner
-    statuses, err_msg = extract_hl_order_statuses(candidate)
-    if err_msg is not None:
-        return 0.0, True
-    if not statuses:
-        has_container = isinstance(candidate, dict) and isinstance(candidate.get("response"), dict) and isinstance(
-            candidate["response"].get("data"), dict
-        )
-        return 0.0, has_container
-    tot = 0.0
-    for st in statuses:
-        if isinstance(st, dict) and isinstance(st.get("filled"), dict):
-            tot += max(0.0, _safe_finite_float((st["filled"] or {}).get("totalSz"), 0.0))
-    return tot, True
-
-
-def _is_post_only_cross_rejection(resp: dict[str, Any]) -> bool:
-    """Return True when a Hyperliquid ALO response indicates a post-only BBO cross rejection."""
-    blob = json.dumps(resp, default=str).lower()
-    return (
-        "post only" in blob
-        or "post-only" in blob
-        or "immediately matched" in blob
-        or "alo_would_cross" in blob
-        or "would have immediately matched" in blob
-    )
-
-
 def _submit_alo_orders(
     adapter: Any,
     orders: list[PlannedOrder],
@@ -3302,17 +3162,13 @@ def _submit_alo_orders(
                     return resps
             except Exception as exc:
                 err_str = f"{type(exc).__name__}: {exc}"
-                return [
-                    {"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}}
-                    for o in batch
-                ]
+                return [_unknown_status_record(o, err_str) for o in batch]
         out_single: list[dict[str, Any]] = []
         for o in batch:
             try:
                 out_single.append(adapter.place_alo_order(o))
             except Exception as exc:
-                err_str = f"{type(exc).__name__}: {exc}"
-                out_single.append({"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}})
+                out_single.append(_unknown_status_record(o, f"{type(exc).__name__}: {exc}"))
         return out_single
 
     resps = _submit_once(orders)
@@ -3375,6 +3231,11 @@ def _execute_two_leg_sequential(
     5. If ``leg_a`` had zero fill, skip ``leg_b`` completely (zero residual delta). Otherwise refresh
        & revalidate market data, scale ``leg_b`` proportionally to ``leg_a``'s confirmed filled
        notional, and submit ``leg_b`` pure-ALO.
+
+    A first leg whose submission raised has an unknown status, not a rejection: it is polled and cancelled
+    like a resting one. When a unit fails midway (account or market reads down), its first leg is cancelled
+    by the order ids from the replies and the remaining units are skipped, so the cycle still reaches its
+    audit record and the leg reconciliation.
     """
     foreign = set(foreign_coins or ())
     f_oids = set(foreign_oids or ())
@@ -3580,11 +3441,32 @@ def _execute_two_leg_sequential(
         placed.extend(rem_resps)
 
     ro_coins = {o.coin for o in ro_orders}
-    cur_acct = fetch_account_fn() if ro_orders else account
     timeout_s = max(0.0, float(limits.two_leg_first_leg_timeout_s))
     poll_s = max(0.05, float(poll_interval_s))
+    cur_acct = account
+    acct_is_stale = bool(ro_orders)
+    # First-leg orders of the current unit that may still rest, and whether the status of any is unknown.
+    open_leg_a: list[dict[str, Any]] = []
+    leg_a_outstanding = False
 
-    for unit_idx, (leg_a, leg_b, unit_label) in enumerate(units):
+    def _read_account() -> AccountSnapshot:
+        """``fetch_account_fn`` with spaced retries: a 429 burst outlives the reader's own 0.15 s of retries."""
+        first_try = monotonic_fn()
+        for attempt in range(3):
+            try:
+                return fetch_account_fn()
+            except Exception:
+                # Intentional broad catch: any failed read is retried briefly, then handled by the unit guard below.
+                if attempt == 2 or monotonic_fn() - first_try > 10.0:
+                    raise
+                sleep_fn(poll_s * (attempt + 1))
+        raise RuntimeError("unreachable")
+
+    def _run_unit(unit_idx: int, leg_a: list[PlannedOrder], leg_b: list[PlannedOrder], unit_label: str) -> None:
+        nonlocal cur_acct, acct_is_stale, leg_a_outstanding
+        if acct_is_stale:
+            cur_acct = _read_account()
+            acct_is_stale = False
         leg_a_coins = sorted({o.coin for o in leg_a})
         leg_b_coins = sorted({o.coin for o in leg_b})
         unit_coins = sorted(set(leg_a_coins) | set(leg_b_coins))
@@ -3593,7 +3475,7 @@ def _execute_two_leg_sequential(
         # before starting any subsequent entry unit (or whenever time has elapsed since cycle start).
         unit_elapsed_s = max(0.0, monotonic_fn() - cycle_start_mono)
         if unit_idx > 0 or unit_elapsed_s > 0.0:
-            cur_acct = fetch_account_fn()
+            cur_acct = _read_account()
             eval_now_ms = _current_now_ms()
             if eff_data_root is not None:
                 from hl_quant.hl_circuit_breaker import is_entries_halted
@@ -3610,7 +3492,7 @@ def _execute_two_leg_sequential(
                             "fill_ratio": 0.0,
                         }
                     )
-                    continue
+                    return
 
             repriced_a, val_reasons_a = _refresh_and_validate_orders(leg_a, refresh_market=True)
             repriced_b, val_reasons_b = (
@@ -3630,7 +3512,7 @@ def _execute_two_leg_sequential(
                         "fill_ratio": 0.0,
                     }
                 )
-                continue
+                return
 
             unit_check_bbo = {c: cur_bbo[c] for c in unit_coins if c in cur_bbo}
             unit_check_targets = {
@@ -3658,7 +3540,7 @@ def _execute_two_leg_sequential(
                         "fill_ratio": 0.0,
                     }
                 )
-                continue
+                return
             leg_a = repriced_a
             leg_b = repriced_b
 
@@ -3684,7 +3566,10 @@ def _execute_two_leg_sequential(
         submitted.extend(leg_a)
         placed.extend(resps_a)
         ok_a = sum(1 for r in resps_a if _order_record_succeeded(r))
-        if ok_a == 0 or planned_a_ntl <= 1e-9:
+        unknown_a = any(isinstance(r, dict) and r.get("status_unknown") for r in resps_a)
+        open_leg_a.extend(_resting_orders_from_replies(leg_a, resps_a))
+        leg_a_outstanding = bool(open_leg_a) or unknown_a
+        if (ok_a == 0 and not unknown_a) or planned_a_ntl <= 1e-9:
             events.append(
                 {
                     "unit": unit_label,
@@ -3694,7 +3579,7 @@ def _execute_two_leg_sequential(
                     "fill_ratio": 0.0,
                 }
             )
-            continue
+            return
 
         def _leg_a_fill_ratio(snap: AccountSnapshot) -> float:
             filled_ntl = 0.0
@@ -3720,18 +3605,21 @@ def _execute_two_leg_sequential(
             ]
 
         start_t = monotonic_fn()
-        cur_acct = fetch_account_fn()
+        cur_acct = _read_account()
         fill_ratio = _leg_a_fill_ratio(cur_acct)
+        seen_resting = False
         while fill_ratio < 0.99:
             elapsed = monotonic_fn() - start_t
             resting_a = _resting_entry_orders(cur_acct)
+            seen_resting = seen_resting or bool(resting_a)
             if elapsed >= timeout_s or not resting_a:
                 break
             sleep_fn(min(poll_s, max(0.0, timeout_s - elapsed)))
-            cur_acct = fetch_account_fn()
+            cur_acct = _read_account()
             fill_ratio = _leg_a_fill_ratio(cur_acct)
 
-        cancel_unconfirmed = False
+        # An order with a lost reply that the account never showed may still arrive: leave it to reconciliation.
+        cancel_unconfirmed = unknown_a and not seen_resting and fill_ratio < 0.99
         if fill_ratio < 0.99:
             resting_a = _resting_entry_orders(cur_acct)
             if resting_a:
@@ -3739,10 +3627,14 @@ def _execute_two_leg_sequential(
                     adapter.cancel_all_open_orders(resting_a, fast=True)
                 except Exception:
                     cancel_unconfirmed = True
-                cur_acct = fetch_account_fn()
+                cur_acct = _read_account()
                 fill_ratio = _leg_a_fill_ratio(cur_acct)
                 if _resting_entry_orders(cur_acct):
                     cancel_unconfirmed = True
+
+        # From here on the first leg is filled, cancelled or reported through ``cancel_unconfirmed``.
+        open_leg_a.clear()
+        leg_a_outstanding = False
 
         if fill_ratio <= 1e-6:
             events.append(
@@ -3755,7 +3647,7 @@ def _execute_two_leg_sequential(
                     "first_leg_cancel_unconfirmed": cancel_unconfirmed,
                 }
             )
-            continue
+            return
 
         # Never finalize a partial second-leg hedge while an unfilled remainder of the first leg is
         # still resting uncancelled on the book (otherwise a later fill on the remainder creates
@@ -3772,7 +3664,7 @@ def _execute_two_leg_sequential(
                     "first_leg_cancel_unconfirmed": True,
                 }
             )
-            continue
+            return
 
         # Refresh & revalidate market data before submitting the delayed second leg.
         waited_s = max(0.0, monotonic_fn() - start_t)
@@ -3790,7 +3682,7 @@ def _execute_two_leg_sequential(
                         "first_leg_cancel_unconfirmed": cancel_unconfirmed,
                     }
                 )
-                continue
+                return
             leg_b = validated_b
             planned_b_ntl = sum(_order_ntl(o) for o in leg_b)
 
@@ -3916,7 +3808,7 @@ def _execute_two_leg_sequential(
             if scaled_b:
                 second_timeout_s = max(0.0, float(limits.two_leg_second_leg_timeout_s))
                 mid_shift_bps_cap = max(0.0, float(limits.leg_chase_mid_shift_bps))
-                cur_acct = fetch_account_fn()
+                cur_acct = _read_account()
                 resting_b = [
                     o
                     for o in cur_acct.open_orders
@@ -3959,7 +3851,7 @@ def _execute_two_leg_sequential(
                                 break
                         step_b = min(poll_s if poll_s > 0.0 else 0.1, max(0.01, second_timeout_s - elapsed_b))
                         sleep_fn(step_b)
-                        cur_acct = fetch_account_fn()
+                        cur_acct = _read_account()
                         resting_b = [
                             o
                             for o in cur_acct.open_orders
@@ -3969,7 +3861,7 @@ def _execute_two_leg_sequential(
                         ]
                 elif resting_b and poll_s > 0.0:
                     sleep_fn(min(poll_s, max(0.05, timeout_s * 0.25)))
-                    cur_acct = fetch_account_fn()
+                    cur_acct = _read_account()
 
             def _ioc_passes_stp(ord_cand: PlannedOrder) -> bool:
                 if not sibling_open_orders_by_subaccount:
@@ -4015,7 +3907,7 @@ def _execute_two_leg_sequential(
                             len(resting_b),
                             safe_exc_summary(exc),
                         )
-                    cur_acct = fetch_account_fn()
+                    cur_acct = _read_account()
                     unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
                     still_resting_b = [
                         o
@@ -4132,7 +4024,7 @@ def _execute_two_leg_sequential(
                                     }
                                 )
                     if ioc_submitted:
-                        cur_acct = fetch_account_fn()
+                        cur_acct = _read_account()
                         unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
                     # Otherwise (or if completion IOC was rejected/partial), submit canonical reduce_only IOC unwind
                     if abs(unhedged_delta_usd) > 0.015 * slot_notional:
@@ -4200,6 +4092,30 @@ def _execute_two_leg_sequential(
                                         "unhedged_pct_of_slot": round((abs(unhedged_delta_usd) / slot_notional) * 100.0, 4),
                                     }
                                 )
+
+    for unit_idx, (leg_a, leg_b, unit_label) in enumerate(units):
+        try:
+            _run_unit(unit_idx, leg_a, leg_b, unit_label)
+        except Exception as exc:
+            # Intentional broad catch: whatever failed, the first leg must not stay in the book unattended.
+            _logger.warning("two_leg_unit_aborted unit=%s: %s", unit_label, safe_exc_summary(exc))
+            if open_leg_a:
+                try:
+                    adapter.cancel_all_open_orders(list(open_leg_a), fast=True)
+                except Exception as cancel_exc:
+                    _logger.warning("two_leg_abort_cancel_failed: %s", safe_exc_summary(cancel_exc))
+            events.append(
+                {
+                    "unit": unit_label,
+                    "phase": "aborted",
+                    "first_leg_coins": sorted({o.coin for o in leg_a}),
+                    "second_leg_coins": sorted({o.coin for o in leg_b}),
+                    "error": type(exc).__name__,
+                    "skipped_units": len(units) - unit_idx - 1,
+                    "first_leg_cancel_unconfirmed": leg_a_outstanding,
+                }
+            )
+            break
 
     return submitted, placed, {"enabled": True, "units": len(units), "events": events}
 
@@ -5207,6 +5123,7 @@ def execute_rebalance_cycle(
             "leverage_updates": leverage_updates,
             "blocked_isolated_coins": sorted(blocked_isolated_coins),
             "blocked_leverage_coins": sorted(blocked_leverage_coins),
+            "entry_blocked_coins": sorted(blocked),
             "skipped_unquoted_coins": skipped_unquoted,
             "orphan_positions": orphan_positions,
             "foreign_coins": sorted(foreign),
@@ -5894,6 +5811,7 @@ def reconcile_unhedged_leg_imbalance(
     initial_bbo: dict[str, tuple[float, float, int]] | None = None,
     pair_groups: Sequence[dict[str, float]] | None = None,
     cancel_unconfirmed_coins: set[str] | None = None,
+    blocked_entry_coins: set[str] | None = None,
     sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
     own_subaccount: str | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -5901,12 +5819,16 @@ def reconcile_unhedged_leg_imbalance(
 ) -> dict[str, Any]:
     """Wait up to ``leg_chase_timeout_s`` for paired ALO legs to balance; chase or unwind if unhedged.
 
+    ``blocked_entry_coins`` are the coins the rebalance cycle refused to open (H6 stress, toxic funding,
+    liquidity): neither the leg chase nor the beta fallback may buy them; reduce-only unwinds stay allowed.
+
     Never mixes IOC orders into ``place_bulk_alo_orders``: any leg-chase, tight-spread
     reduce-only unwind, or residual beta fallback hedge uses a separate ``adapter.place_ioc_order(...)``
     call, while wide-spread unwinds fall back to passive oracle-collared ``adapter.place_alo_order(...)``.
     """
     eff_limits = limits or RiskLimits()
     foreign = set(foreign_coins or ())
+    entry_blocked_upper = {str(c).strip().upper() for c in (blocked_entry_coins or ()) if str(c).strip()}
 
     def _reconcile_ioc_passes_stp(ord_cand: PlannedOrder) -> bool:
         if not sibling_open_orders_by_subaccount:
@@ -6123,13 +6045,19 @@ def reconcile_unhedged_leg_imbalance(
             "actions": actions,
         }
 
-    # 1) Try chasing the missing opposing leg with a separate IOC order if spread & oracle dev pass gates.
-    for c, w in sorted(target_weights.items()):
+    # 1) Try chasing the missing opposing leg with separate IOC orders if spread & oracle dev pass gates.
+    # A coin gets a further child only while its size is cut by ``max_child_usd`` and the last fill is visible.
+    chase_done: set[str] = set()
+    for c, w in (cw for cw in sorted(target_weights.items()) for _ in range(max(1, int(max_fallback_children)))):
         if not allow_entry_orders:
             break
+        if c in chase_done:
+            continue
         if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
         if c in foreign or c in preserved_pair_coins or c in pending_cancel_coins or c not in meta or c not in bbo_snap:
+            continue
+        if c.upper() in entry_blocked_upper:
             continue
         bid, ask, _ = bbo_snap[c]
         mid = 0.5 * (bid + ask)
@@ -6142,6 +6070,9 @@ def reconcile_unhedged_leg_imbalance(
         if delta_usd * imbalance_usd >= 0.0:
             continue
         chase_usd = min(abs(delta_usd), abs(imbalance_usd))
+        is_sliced = 0.0 < float(eff_limits.max_child_usd) < chase_usd
+        if is_sliced:
+            chase_usd = float(eff_limits.max_child_usd)
         if chase_usd < eff_limits.min_order_usd:
             continue
         spread_bps = (ask - bid) / mid * 10_000.0
@@ -6192,6 +6123,7 @@ def reconcile_unhedged_leg_imbalance(
             continue
         resp = adapter.place_ioc_order(ord_ioc)
         actions.append({"action": "chase_ioc", "order": ord_ioc.to_dict(), "response": resp})
+        chase_done.add(c)
         if _order_record_succeeded(resp):
             acct_after = fetch_account_fn()
             refreshed_imb, refreshed_eq = _compute_imbalance(acct_after, bbo_snap)
@@ -6199,6 +6131,8 @@ def reconcile_unhedged_leg_imbalance(
                 acct = acct_after
                 imbalance_usd = refreshed_imb
                 perp_eq = refreshed_eq
+                if is_sliced:
+                    chase_done.discard(c)
             else:
                 confirmed_sz, has_statuses = _extract_ioc_filled_sz(resp)
                 if has_statuses:
@@ -6367,7 +6301,7 @@ def reconcile_unhedged_leg_imbalance(
     }
     blocked_entry_upper = {
         str(x).strip().upper() for x in (eff_limits.blocked_coins or ()) if str(x).strip()
-    }
+    } | entry_blocked_upper
 
     def _next_fallback_order(cur_imbalance: float) -> PlannedOrder | None:
         for fb_coin in residual_hedge_fallback_coins:

@@ -503,6 +503,8 @@ class MarketDataBus:
         self._trades.pop(coin, None)
         self._funding.pop(coin, None)
         self._mids.pop(coin, None)
+        # No activeAssetCtx follows an unsubscribe: a kept oracle would shadow the live allMids price for good.
+        self._oracle.pop(coin, None)
         if self._subscribed_coins is not None:
             self._subscribed_coins.discard(coin)
 

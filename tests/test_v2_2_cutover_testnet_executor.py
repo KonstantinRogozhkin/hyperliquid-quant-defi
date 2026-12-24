@@ -570,7 +570,7 @@ def test_instrument_registry_blocks_ineligible_coins_and_falls_back_when_ctxs_em
     assert "WLFI" not in placed_coins_a
     assert "THIN" not in placed_coins_a
 
-    # Case B: Already-held ineligible WLFI gets cleanly unwound (reduce-only sell -> target 0.0)
+    # Case B: Already-held WLFI below the OI / volume entry floors is kept: neither increased nor closed
     adapter_b = ex.DryRunAdapter()
     res_b = runner.run_executor_with_v2_core(
         account=_sample_account(positions_sz={"WLFI": 500.0}, position_notional_usd={"WLFI": 100.0}),
@@ -586,7 +586,24 @@ def test_instrument_registry_blocks_ineligible_coins_and_falls_back_when_ctxs_em
         now_ms=NOW_MS,
     )
     assert "WLFI" in res_b["execution_core"]["registry_rejected"]
-    wlfi_orders = [o for o in adapter_b.placed if o["coin"] == "WLFI"]
+    assert [o for o in adapter_b.placed if o["coin"] == "WLFI"] == []
+
+    # Case B2: the same WLFI on the denylist is unwound (reduce-only sell -> target 0.0)
+    adapter_b2 = ex.DryRunAdapter()
+    runner.run_executor_with_v2_core(
+        account=_sample_account(positions_sz={"WLFI": 500.0}, position_notional_usd={"WLFI": 100.0}),
+        target_weights={"BTC": 0.10, "ETH": -0.10, "WLFI": 0.05},
+        meta=_sample_meta(),
+        bbo=_sample_bbo(),
+        adapter=adapter_b2,
+        limits=replace(limits, blocked_coins=("WLFI",)),
+        data_root=tmp_path / "reg_denylist",
+        execute_testnet=False,
+        asset_ctxs=ctxs_with_impact,
+        book_depth_usd=_sample_depth(),
+        now_ms=NOW_MS,
+    )
+    wlfi_orders = [o for o in adapter_b2.placed if o["coin"] == "WLFI"]
     assert len(wlfi_orders) == 1
     assert wlfi_orders[0]["reduce_only"] is True
     assert wlfi_orders[0]["side"] == "sell"

@@ -133,6 +133,7 @@ def _sync_paper_adapter_from_snapshot(
                 only_isolated=bool(spec.only_isolated),
                 growth_mode=bool(spec.growth_mode),
             )
+            adapter.maker_fee_bps_by_coin[coin] = float(spec.maker_fee_bps)
     if books:
         adapter.update_books(books)
     if snap.seq > 0:

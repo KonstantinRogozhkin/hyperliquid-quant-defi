@@ -110,6 +110,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 8.0,
       "model_challengers": {
@@ -221,6 +222,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 5.0,
       "model_challengers": {
@@ -259,16 +261,7 @@
       "non_adverse_fills_count": 1,
       "observed_at_ms": 1797000000000,
       "paused": false,
-      "pending_60s_markouts": [
-       {
-        "count": 1,
-        "fee_bps": 0.3,
-        "fill_px": 5997.4,
-        "notional_usd": 30.0,
-        "side": "bid",
-        "ts_ms": 1797000000000
-       }
-      ],
+      "pending_60s_markouts": [],
       "quote_lifetime_p50_ms": 350.0,
       "quote_lifetimes_ms": [],
       "quote_placed_ms": 1797000000000,
@@ -341,6 +334,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "median_book_spread_bps": 8.57,
       "model_challengers": {
@@ -452,6 +446,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "median_book_spread_bps": 5.0,
       "model_challengers": {
@@ -663,6 +658,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 8.0,
     "model_challengers": {
@@ -774,6 +770,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 5.0,
     "model_challengers": {
@@ -812,16 +809,7 @@
     "non_adverse_fills_count": 1,
     "observed_at_ms": 1797000000000,
     "paused": false,
-    "pending_60s_markouts": [
-     {
-      "count": 1,
-      "fee_bps": 0.3,
-      "fill_px": 5997.4,
-      "notional_usd": 30.0,
-      "side": "bid",
-      "ts_ms": 1797000000000
-     }
-    ],
+    "pending_60s_markouts": [],
     "quote_lifetime_p50_ms": 350.0,
     "quote_lifetimes_ms": [],
     "quote_placed_ms": 1797000000000,
@@ -894,6 +882,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "median_book_spread_bps": 8.57,
     "model_challengers": {
@@ -1005,6 +994,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "median_book_spread_bps": 5.0,
     "model_challengers": {

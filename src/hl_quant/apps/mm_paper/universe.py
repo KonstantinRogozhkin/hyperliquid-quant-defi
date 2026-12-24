@@ -15,13 +15,28 @@ import time
 from typing import Any
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
+from hl_quant.common.num import as_float, opt_finite_float
 
 # Repository root (four levels above this file), the same directory the CLI script resolves as ``ROOT``.
 ROOT = Path(__file__).resolve().parents[4]
 
+# 50 non-overlapping 5-second windows (``CalibrationToxicityConfig.min_windows_ok``) plus the start-up.
+MIN_CALIBRATION_SEC = 270.0
 
-def load_liq_cascade_biases(data_root: Path) -> dict[str, float]:
-    """Read H2 liquidation cluster walls from ``hl_liq_funding/latest.json`` (or ``hl_liq_funding_alpha/snapshot.json``)."""
+
+def load_liq_cascade_biases(
+    data_root: Path,
+    *,
+    max_age_ms: int = 60 * 60_000,
+    max_wall_pct: float = 8.0,
+    now_ms: int | None = None,
+) -> dict[str, float]:
+    """Read H2 liquidation cluster walls from ``hl_liq_funding/latest.json`` (or ``hl_liq_funding_alpha/snapshot.json``).
+
+    Whale positions move within minutes and the job runs every 4 hours, so a snapshot older than ``max_age_ms`` (or
+    without a time) gives no bias. The strength falls with the distance to the nearest wall on the cascade side,
+    on the same scale as ``load_h2_liq_wall_biases``: a wall 9% away must not switch a quote off.
+    """
     candidates = [
         data_root / "hl_liq_funding" / "latest.json",
         data_root / "hl_liq_funding_alpha" / "snapshot.json",
@@ -37,6 +52,9 @@ def load_liq_cascade_biases(data_root: Path) -> dict[str, float]:
             except Exception:
                 continue
     if not doc:
+        return {}
+    ref_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    if ref_ms - as_float(doc.get("observed_at_ms")) > max_age_ms:
         return {}
     clusters = doc.get("clusters") or []
     out: dict[str, float] = {}
@@ -54,16 +72,11 @@ def load_liq_cascade_biases(data_root: Path) -> dict[str, float]:
                     continue
             except (TypeError, ValueError):
                 pass
-        bias_str = str(c.get("cascade_bias") or "balanced")
-        long_0_2 = float(c.get("long_liq_0_2_usd") or 0.0)
-        short_0_2 = float(c.get("short_liq_0_2_usd") or 0.0)
-        tot_0_2 = long_0_2 + short_0_2
-        if bias_str == "downside_cascade":
-            strength = (long_0_2 / tot_0_2) if tot_0_2 > 0.0 else 1.0
-            out[coin] = -max(0.25, min(1.0, strength))
-        elif bias_str == "upside_squeeze":
-            strength = (short_0_2 / tot_0_2) if tot_0_2 > 0.0 else 1.0
-            out[coin] = max(0.25, min(1.0, strength))
+        side = {"downside_cascade": ("long", -1.0), "upside_squeeze": ("short", 1.0)}.get(str(c.get("cascade_bias")))
+        wall_pct = opt_finite_float(c.get(f"nearest_{side[0]}_dist_pct")) if side is not None else None
+        if side is None or wall_pct is None or not 0.0 <= wall_pct < max_wall_pct:
+            continue
+        out[coin] = round(side[1] * max(0.25, 1.0 - wall_pct / max_wall_pct), 4)
     return out
 
 
@@ -184,8 +197,18 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
     hip3_growth_mode: bool,
     now_ms: int | None = None,
 ) -> list[str]:
-    """Run on-demand bootstrap WS calibration for newly rotated or stale active_universe coins."""
-    if not coins:
+    """Run on-demand bootstrap WS calibration for newly rotated or stale active_universe coins.
+
+    Off unless ``HL_MM_BOOTSTRAP_CALIBRATION_SEC`` allows a recording that can pass: a shorter one always ends in
+    ``insufficient_windows`` and only replaces the coin's row with a rejected one. The recording runs inside the
+    tick, so the job timeout (180 s) must be raised with it. The scheduled calibration (every 2 h, 300 s) covers
+    new coins.
+    """
+    try:
+        dur_sec = float(os.environ.get("HL_MM_BOOTSTRAP_CALIBRATION_SEC", "").strip() or 0.0)
+    except ValueError:
+        dur_sec = 0.0
+    if not coins or dur_sec < MIN_CALIBRATION_SEC:
         return []
     cal_path = data_root / "hl_mm_calibration" / "calibration.json"
     cal_doc: dict[str, Any] = {}
@@ -214,7 +237,6 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
     cal_script = ROOT / "scripts" / "analytics" / "run_hl_mm_calibration.py"
     if not cal_script.is_file():
         return []
-    dur_sec = os.environ.get("HL_MM_BOOTSTRAP_CALIBRATION_SEC", "75").strip() or "75"
     adv_sec = os.environ.get("HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC", "30.0").strip() or "30.0"
     cmd = [
         sys.executable,
@@ -222,7 +244,7 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
         "--coins",
         ",".join(need_bootstrap[:4]),
         "--duration-sec",
-        dur_sec,
+        str(dur_sec),
         "--horizon-sec",
         "5.0",
         "--adverse-horizon-sec",
@@ -237,7 +259,7 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
         "--no-sync-paper-universe",
     ]
     try:
-        subprocess.run(cmd, timeout=110, check=False, capture_output=True, text=True)
+        subprocess.run(cmd, timeout=dur_sec + 35.0, check=False, capture_output=True, text=True)
     except Exception:
         return []
     return need_bootstrap[:4]

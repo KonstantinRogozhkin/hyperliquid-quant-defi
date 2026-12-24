@@ -21,7 +21,11 @@ from hl_quant import hl_testnet_executor as ex
 from hl_quant import hl_testnet_risk as risk
 from hl_quant import paper_tracker as pt
 from hl_quant.apps.testnet_executor.config import _redact_transfer_error
-from hl_quant.apps.testnet_executor.core import ledger_tracked_adapter, run_executor_with_v2_core
+from hl_quant.apps.testnet_executor.core import (
+    ensure_position_baseline,
+    ledger_tracked_adapter,
+    run_executor_with_v2_core,
+)
 from hl_quant.apps.testnet_executor.plan import ExecutorPlan
 from hl_quant.common.jsonl_log import append_jsonl
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
@@ -361,6 +365,11 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                 if eff_use_execution_core:
                     wd_ledger_path = default_order_ledger_path(ledger_data_root)
                     with OrderLedger(wd_ledger_path) as wd_ledger:
+                        if execute_testnet:
+                            ensure_position_baseline(
+                                wd_ledger, account=account, venue="testnet_live", foreign_coins=foreign_coin_set,
+                                mark_prices=reference_px,
+                            )
                         wd_ledger.export_summary_json(
                             wd_ledger_path.parent / "summary.json",
                             now_ms=int(time.time() * 1000),
@@ -502,6 +511,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     initial_bbo=bbo,
                     pair_groups=sa_final_pairs if uses_stat_arb else None,
                     cancel_unconfirmed_coins=unconfirmed_first_leg_coins or None,
+                    blocked_entry_coins=set(result.get("entry_blocked_coins") or ()) or None,
                 )
             if watchdog_only and eff_audit_log is not None and leg_reconciliation and leg_reconciliation.get("actions"):
                 wd_log_path = eff_audit_log.with_name("hl_testnet_watchdog.jsonl")

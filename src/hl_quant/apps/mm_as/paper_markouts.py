@@ -187,6 +187,36 @@ def _build_historical_60s_price_lookup(
     return lookup
 
 
+# Rows without this mark priced fills at the quote of the previous run, up to 15 minutes old.
+MARKOUT_60S_BASIS = "live_quote_v2"
+
+
+def _restart_incomparable_60s_markouts(summaries: Mapping[str, Any], *, now_ms: int) -> None:
+    """Start the realized 60s markout over for rows measured on another basis (telemetry only, no P&L).
+
+    The old aggregate cannot be corrected (the individual fills are gone) nor mixed with the new one. It is kept
+    in ``realized_60s_superseded``; until new fills mature the row shows the synthetic estimate.
+    """
+    for row in summaries.values():
+        if not isinstance(row, dict) or row.get("markout_60s_basis") == MARKOUT_60S_BASIS:
+            continue
+        if int(row.get("realized_60s_fills_count") or 0) > 0:
+            row["realized_60s_superseded"] = {
+                "reason": "fills priced at the quote of the previous run",
+                "vw_markout_60s_bps": row.get("realized_vw_markout_60s_bps"),
+                "fills_count": row.get("realized_60s_fills_count"),
+                "fill_notional_usd": row.get("realized_60s_fill_notional_usd"),
+                "superseded_at_ms": int(now_ms),
+            }
+            row["vw_markout_60s_bps"] = row.get("synthetic_vw_markout_60s_bps")
+            row["markout_60s_source"] = "synthetic_sqrt_fallback"
+            row["realized_vw_markout_60s_bps"] = None
+            row["realized_60s_fills_count"] = 0
+            row["realized_60s_fill_notional_usd"] = 0.0
+        row["pending_60s_markouts"] = []
+        row["markout_60s_basis"] = MARKOUT_60S_BASIS
+
+
 def _resolve_and_record_pending_60s_markouts(
     prev_s: dict[str, Any],
     *,
@@ -323,7 +353,9 @@ def _resolve_and_record_pending_60s_markouts(
         "realized_60s_fills_count": real_cnt,
         "realized_60s_fill_notional_usd": round(real_vol, 4),
         "markout_60s_source": source,
+        "markout_60s_basis": MARKOUT_60S_BASIS,
         "pending_60s_markouts": still_pending,
+        **({"realized_60s_superseded": old} if (old := prev_s.get("realized_60s_superseded")) else {}),
     }
 
 

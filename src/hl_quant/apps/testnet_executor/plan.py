@@ -29,7 +29,23 @@ from hl_quant.apps.testnet_executor.config import (
     _load_h6_stressed_coins,
     _load_targets,
 )
+from hl_quant.common.env import env_bool
 from hl_quant.risk.xs_neutrality import Neutrality, load_constraints
+
+
+def resolve_foreign_scope(
+    account: ex.AccountSnapshot, mm_coins: str, mm_audit_log: Path | None
+) -> tuple[set[str], set[int]]:
+    """Coins and order ids on this account that belong to the market maker, not to the rebalance executor."""
+    mm_order_oids = ex.load_logged_order_oids(mm_audit_log)
+    mm_recent_min_ts = int(account.observed_at_ms or time.time() * 1000) - 6 * 3_600_000
+    foreign_coins = (
+        {c.strip() for c in mm_coins.split(",") if c.strip()}
+        | ex.load_logged_order_coins(mm_audit_log, min_ts_ms=mm_recent_min_ts)
+        | {str(o.get("coin") or "") for o in account.open_orders if ex.safe_int(o.get("oid")) in mm_order_oids}
+    )
+    foreign_coins.discard("")
+    return foreign_coins, mm_order_oids
 
 
 @dataclass
@@ -416,7 +432,8 @@ def build_executor_plan(
     eff_use_execution_core = bool(use_execution_core)
     raw_use_core = os.getenv("HL_USE_EXECUTION_CORE")
     if eff_use_execution_core and raw_use_core is not None and raw_use_core.strip():
-        eff_use_execution_core = _env_flag("HL_USE_EXECUTION_CORE", True)
+        # Off only on an explicit 0/false/no/off: here "off" is the less safe side (no OrderLedger, no drift gate).
+        eff_use_execution_core = env_bool("HL_USE_EXECUTION_CORE", True)
     default_hwm = repo_root / "data/paper/hl_testnet_hwm.json"
     if eff_audit_log is not None:
         ledger_data_root = eff_audit_log.parent
@@ -489,15 +506,8 @@ def build_executor_plan(
             if max_residual_delta_pct_nav is not None
             else max(0.0, _env_float("HL_TESTNET_MAX_RESIDUAL_DELTA_PCT_NAV", 2.5))
         )
-        mm_order_oids = ex.load_logged_order_oids(mm_audit_log)
-        mm_recent_min_ts = int(account.observed_at_ms or time.time() * 1000) - 6 * 3_600_000
         raw_mm_coins = mm_coins if mm_coins is not None else os.getenv("HL_MM_COINS", "")
-        foreign_coin_set = (
-            {c.strip() for c in raw_mm_coins.split(",") if c.strip()}
-            | ex.load_logged_order_coins(mm_audit_log, min_ts_ms=mm_recent_min_ts)
-            | {str(o.get("coin") or "") for o in account.open_orders if ex.safe_int(o.get("oid")) in mm_order_oids}
-        )
-        foreign_coin_set.discard("")
+        foreign_coin_set, mm_order_oids = resolve_foreign_scope(account, raw_mm_coins, mm_audit_log)
         if foreign_coin_set:
             valid_targets = {c: w for c, w in valid_targets.items() if c not in foreign_coin_set}
             if is_composite_sp_sa:
@@ -930,7 +940,10 @@ def build_executor_plan(
                 sa_final_pairs = _scale_sa_pairs_to_final(sa_valid_pairs, sa_component_weights, valid_targets)
 
     dropped_active_coins: list[str] = []
-    if limits.max_active_coins > 0:
+    # Without Mainnet volumes the top-N ranking is Testnet noise and would close held coins; entries are
+    # already blocked for every coin in this case, so the cap has nothing to limit.
+    ranking_unavailable = targets is None and asset_ctxs_fetch_failed and liquidity_floors_on
+    if limits.max_active_coins > 0 and not ranking_unavailable:
         valid_targets, dropped_active_coins = ex.cap_targets_to_top_liquid_coins(
             valid_targets,
             max_active_coins=limits.max_active_coins,

@@ -117,11 +117,13 @@ class LiquidationAndFundingAlphaSnapshot:
     liq_positions_count: int
     clusters: list[CoinLiquidationCluster]
     funding_micro: list[HourlyFundingMicroRow]
+    whales_failed: int = 0  # wallets whose state could not be read; without them "no walls" is not a finding
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "observed_at_ms": self.observed_at_ms,
             "whales_scanned": self.whales_scanned,
+            "whales_failed": self.whales_failed,
             "whales_with_positions": self.whales_with_positions,
             "liq_positions_count": self.liq_positions_count,
             "clusters": [asdict(c) for c in self.clusters],
@@ -566,7 +568,7 @@ async def run_liquidation_and_funding_alpha_scan(
         # 2. Fetch whale clearinghouseStates concurrently with rate-friendly semaphore + 429 retry
         sem = asyncio.Semaphore(6)
 
-        async def _fetch_wallet(w: str) -> tuple[str, dict[str, Any]]:
+        async def _fetch_wallet(w: str) -> tuple[str, dict[str, Any] | None]:
             async with sem:
                 try:
                     r = await _req_with_retry("POST", info_url, json_body={"type": "clearinghouseState", "user": w})
@@ -574,16 +576,12 @@ async def run_liquidation_and_funding_alpha_scan(
                         return w, r.json() or {}
                 except Exception:
                     pass
-                return w, {}
+                return w, None
 
-        whale_states = await asyncio.gather(*[_fetch_wallet(w) for w in wallets])
-
-        all_liq_pos: list[WhaleLiqPosition] = []
-        whales_with_pos = 0
-        for w, st in whale_states:
-            if st.get("assetPositions"):
-                whales_with_pos += 1
-            all_liq_pos.extend(extract_whale_liquidation_positions(w, st, mark_prices))
+        states = await asyncio.gather(*[_fetch_wallet(w) for w in wallets])
+        whale_states = [(w, st) for w, st in states if st is not None]
+        whales_with_pos = sum(1 for _, st in whale_states if st.get("assetPositions"))
+        all_liq_pos = [p for w, st in whale_states for p in extract_whale_liquidation_positions(w, st, mark_prices)]
         clusters = aggregate_liquidation_clusters(all_liq_pos, mark_prices)
 
         # 3. Fetch 1m candles over last `lookback_hours` for top extreme-funding markets
@@ -641,6 +639,7 @@ async def run_liquidation_and_funding_alpha_scan(
     return LiquidationAndFundingAlphaSnapshot(
         observed_at_ms=now_ms,
         whales_scanned=len(wallets),
+        whales_failed=len(states) - len(whale_states),
         whales_with_positions=whales_with_pos,
         liq_positions_count=len(all_liq_pos),
         clusters=clusters,

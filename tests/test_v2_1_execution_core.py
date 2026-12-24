@@ -635,8 +635,10 @@ def test_execution_core_registry_parity_blocks_wlfi_across_paper_and_testnet(tmp
     # Both paper and testnet rejected WLFI identically and placed identical eligible coins
     assert "WLFI" in res_paper["execution_core"]["registry_rejected"]
     assert res_paper["execution_core"]["registry_rejected"] == res_testnet["execution_core"]["registry_rejected"]
-    assert set(res_paper["target_weights"].keys()) == {"BTC", "ETH"}
-    assert set(res_testnet["target_weights"].keys()) == {"BTC", "ETH"}
+    # WLFI fails an entry threshold (OI): its target stays visible to EXEC-10, but no order is planned for it.
+    for res in (res_paper, res_testnet):
+        assert "WLFI" in res["entry_blocked_coins"]
+        assert {o["order"]["coin"] for o in res["orders"]} == {"BTC", "ETH"}
     assert "surveillance_meta" in res_paper and "surveillance_meta" in res_testnet
 
     # Deterministic cloids match 1:1 between paper and testnet for the same cycle_id!
@@ -649,10 +651,13 @@ def test_execution_core_registry_parity_blocks_wlfi_across_paper_and_testnet(tmp
     summary_doc = json.loads(paper_summary_path.read_text(encoding="utf-8"))
     assert summary_doc["open_orders_count"] == len(paper_cloids)
 
-    # If WLFI is already held, filter_targets_by_registry sets its weight to 0.0 for clean unwind
+    # An entry threshold never zeroes a held coin; only a blacklisted / delisted one is unwound
     filtered_open, rej_open = paper_core.filter_targets_by_registry(targets, open_position_coins={"WLFI"}, ts_ms=ts0)
-    assert filtered_open["WLFI"] == 0.0
+    assert filtered_open["WLFI"] == targets["WLFI"]
     assert "WLFI" in rej_open
+    paper_core.eligibility_policy = EligibilityPolicy(blacklist=frozenset({"WLFI"}))
+    filtered_bl, rej_bl = paper_core.filter_targets_by_registry(targets, open_position_coins={"WLFI"}, ts_ms=ts0)
+    assert filtered_bl["WLFI"] == 0.0 and rej_bl["WLFI"] == "blacklisted"
 
     paper_ledger.close()
     tn_ledger.close()

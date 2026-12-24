@@ -24,6 +24,7 @@ import httpx
 
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.common.num import strict_float
+from hl_quant.execution.info_reads import post_info_with_retries
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,10 +91,9 @@ def fetch_testnet_asset_ctxs(client: httpx.Client) -> dict[str, AssetCtx]:
 MAINNET_INFO_URL = "https://api.hyperliquid.xyz/info"
 
 
-def fetch_mainnet_asset_ctxs(client: httpx.Client) -> dict[str, AssetCtx]:
+def fetch_mainnet_asset_ctxs(client: httpx.Client, *, retry_delay_s: float = 0.5) -> dict[str, AssetCtx]:
     """Read Mainnet ``metaAndAssetCtxs``: the real 24h volume / open interest of each perp."""
-    resp = client.post(MAINNET_INFO_URL, json={"type": "metaAndAssetCtxs"})
-    resp.raise_for_status()
+    resp = post_info_with_retries(client, MAINNET_INFO_URL, {"type": "metaAndAssetCtxs"}, retry_delay_s=retry_delay_s)
     return parse_asset_ctxs(resp.json())
 
 

@@ -38,6 +38,10 @@
     "spot_usdc_usd": 0.0
    },
    "drawdown_pct": 0.0,
+   "entry_blocked_coins": [
+    "ISO",
+    "NOPE"
+   ],
    "equity_usd": 20000.0,
    "execution_core": {
     "boot_halted": false,
@@ -49,6 +53,7 @@
     "ledger_open_orders_count": 0,
     "ledger_summary_path": "<ROOT>/hl_order_ledger/summary.json",
     "mode": "dry_run",
+    "position_baseline": [],
     "registry_enabled": true,
     "registry_rejected": {},
     "strategy_id": "targets_override"

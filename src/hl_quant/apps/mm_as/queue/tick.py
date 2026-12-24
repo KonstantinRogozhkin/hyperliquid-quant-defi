@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from hl_quant.alpha.mm.quoting import ASParams
+from hl_quant.apps.mm_as.paper_markouts import _restart_incomparable_60s_markouts
 from hl_quant.apps.mm_as.paper_state import _classify_mm_session_bucket, _reset_legacy_quote_lifetimes_on_build_change
 from hl_quant.apps.mm_as.queue.accounting import (
     track_quote_lifetime,
@@ -142,6 +143,7 @@ def run_mm_paper_queue_tick(
         cur_build_sha=cur_build_sha,
         had_prev_doc=bool(prev_doc),
     )
+    _restart_incomparable_60s_markouts(summaries, now_ms=ts_ms)
     prev_obs_ms = int(prev_doc.get("observed_at_ms") or 0)
     horizon_s = max(3.0, float(params.horizon_sec))
     own_client = client is None and snapshots is None
