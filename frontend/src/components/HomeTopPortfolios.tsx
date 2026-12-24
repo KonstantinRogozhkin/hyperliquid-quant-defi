@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { apiJson } from "../apiClient";
 import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { isFundPortfolioId, PORTFOLIO_SUB_PREFIX, routeToPath } from "../routes";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { PortfolioComparePayload, PortfolioCompareRow, PortfolioLivePayload, WorkspaceId } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
 import { HomePortfolioPreview } from "./HomePortfolioPreview";
 import { MiniSpark } from "./HomeVisuals";
+import { GlossarySortTh } from "./SortTh";
 
 export const HOME_TOP_PORTFOLIOS = 20;
 export const HOME_TOP_REFRESH_MS = 60_000;
@@ -109,7 +111,7 @@ export function HomeTopPortfolios({
   /** Opens the details dialog of any row: a strategy book or a fund portfolio. */
   onOpenPortfolio?: (id: string) => void;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const { snapshot, failed } = useTopPortfolios();
   const [kind, setKind] = useState<TopKind>("portfolios");
   const [pointedId, setPointedId] = useState<string | null>(null);
@@ -152,6 +154,21 @@ export function HomeTopPortfolios({
       </button>
     );
 
+  const topSpec = useMemo<Record<string, ColumnAccessor<PortfolioCompareRow>>>(
+    () => ({
+      name: { value: (r) => r.name, defaultDir: "asc" },
+      days: (r) => num(r.days_tracked),
+      trend: (r) => {
+        const pts = launchTrend(r);
+        return pts.length >= 3 ? pts[pts.length - 1] : null;
+      },
+      week: (r) => num(r.return_7d_pct),
+      since_launch: (r) => num(r.return_pct),
+    }),
+    [],
+  );
+  const topSort = useColumnSort(rows, topSpec, { lang });
+
   const emptyText = snapshot
     ? t("Nothing running with results yet.", "Пока нет работающих с результатом.")
     : failed
@@ -193,15 +210,15 @@ export function HomeTopPortfolios({
             <thead>
               <tr>
                 <th className="num">#</th>
-                <th>{kind === "portfolios" ? t("Portfolio", "Портфель") : t("Strategy", "Стратегия")}</th>
-                <th className="num">{t("Days", "Дней")}</th>
-                <th>{t("Trend", "Динамика")}</th>
-                {showWeek && <th className="num home-top-week">{t("7 days", "7 дней")}</th>}
-                <th className="num">{t("Since launch", "С запуска")}</th>
+                <GlossarySortTh label={kind === "portfolios" ? t("Portfolio", "Портфель") : t("Strategy", "Стратегия")} {...topSort.thProps("name")} />
+                <GlossarySortTh label={t("Days", "Дней")} {...topSort.thProps("days", true)} />
+                <GlossarySortTh label={t("Trend", "Динамика")} {...topSort.thProps("trend", true)} />
+                {showWeek && <GlossarySortTh label={t("7 days", "7 дней")} className="home-top-week" {...topSort.thProps("week", true)} />}
+                <GlossarySortTh label={t("Since launch", "С запуска")} {...topSort.thProps("since_launch", true)} />
               </tr>
             </thead>
             <tbody>
-              {rows.map((r, i) => {
+              {topSort.sorted.map((r, i) => {
                 const trend = launchTrend(r);
                 return (
                   <tr

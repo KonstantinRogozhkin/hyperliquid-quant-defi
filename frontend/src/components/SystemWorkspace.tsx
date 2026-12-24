@@ -1,7 +1,11 @@
+import { useMemo } from "react";
 import { fx, num, shortSha, workerLiveness } from "../helpers";
 import { useLang } from "../i18n";
+import { useColumnSort } from "../tableSort";
+import { ARTIFACT_SORT_SPEC, JOB_SORT_SPEC } from "../tableSorts/opsSorts";
 import type { BuildInfo, OverviewPayload } from "../types";
-import { KpiLabel, SectionTitle, Th } from "./Tooltip";
+import { GlossarySortTh } from "./SortTh";
+import { KpiLabel, SectionTitle } from "./Tooltip";
 
 export function SystemWorkspace({
   data,
@@ -17,6 +21,10 @@ export function SystemWorkspace({
   onManualRefresh: () => void;
 }) {
   const { lang, t } = useLang();
+  const jobs = useMemo(() => data?.worker_status?.jobs ?? [], [data]);
+  const artifacts = useMemo(() => Object.entries(data?.artifact_freshness ?? {}), [data]);
+  const jobSort = useColumnSort(jobs, JOB_SORT_SPEC, { lang });
+  const artSort = useColumnSort(artifacts, ARTIFACT_SORT_SPEC, { lang });
   const beSha = data?.build_info?.sha ?? "dev";
   const feSha = feBuild?.sha ?? "dev";
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
@@ -114,17 +122,17 @@ export function SystemWorkspace({
           <table>
             <thead>
               <tr>
-                <Th k="colJob" />
-                <Th k="colCron" />
-                <Th k="colState" />
-                <Th k="colLastFinished" />
-                <Th k="colDuration" num />
-                <Th k="colOkFail" num />
-                <Th k="colNextRun" />
+                <GlossarySortTh k="colJob" {...jobSort.thProps("name")} />
+                <GlossarySortTh k="colCron" {...jobSort.thProps("cron")} />
+                <GlossarySortTh k="colState" {...jobSort.thProps("state")} />
+                <GlossarySortTh k="colLastFinished" {...jobSort.thProps("last_finished", true)} />
+                <GlossarySortTh k="colDuration" {...jobSort.thProps("duration", true)} />
+                <GlossarySortTh k="colOkFail" {...jobSort.thProps("ok_fail", true)} />
+                <GlossarySortTh k="colNextRun" {...jobSort.thProps("next_run")} />
               </tr>
             </thead>
             <tbody>
-              {(data?.worker_status?.jobs ?? []).map((j) => (
+              {jobSort.sorted.map((j) => (
                 <tr key={j.name}>
                   <td>
                     <strong>{j.name}</strong>
@@ -132,26 +140,9 @@ export function SystemWorkspace({
                   </td>
                   <td className="mono">{j.cron_expr}</td>
                   <td>
-                    <span
-                      className={`badge ${
-                        j.state === "ok"
-                          ? "badge-ok"
-                          : j.state === "failed"
-                            ? "badge-danger"
-                            : j.state === "running"
-                              ? "badge-cyan"
-                              : "badge-warn"
-                      }`}
-                    >
+                    <span className={`badge ${j.state === "ok" ? "badge-ok" : j.state === "failed" ? "badge-danger" : j.state === "running" ? "badge-cyan" : "badge-warn"}`}>
                       {lang === "ru"
-                        ? ({
-                            ok: "ок",
-                            failed: "сбой",
-                            running: "выполняется",
-                            interrupted: "прервана",
-                            disabled: "выкл.",
-                            idle: "ожидание",
-                          }[j.state] ?? j.state)
+                        ? ({ ok: "ок", failed: "сбой", running: "выполняется", interrupted: "прервана", disabled: "выкл.", idle: "ожидание" }[j.state] ?? j.state)
                         : j.state}
                     </span>
                     {!j.enabled && <div className="section-sub">{j.status_reason}</div>}
@@ -195,15 +186,15 @@ export function SystemWorkspace({
           <table>
             <thead>
               <tr>
-                <Th k="colArtifact" />
-                <Th k="colPath" />
-                <Th k="colFileStatus" />
-                <Th k="colUpdated" />
-                <Th k="colAgeMin" num />
+                <GlossarySortTh k="colArtifact" {...artSort.thProps("key")} />
+                <GlossarySortTh k="colPath" {...artSort.thProps("path")} />
+                <GlossarySortTh k="colFileStatus" {...artSort.thProps("status", true)} />
+                <GlossarySortTh k="colUpdated" {...artSort.thProps("updated", true)} />
+                <GlossarySortTh k="colAgeMin" {...artSort.thProps("age", true)} />
               </tr>
             </thead>
             <tbody>
-              {Object.entries(data?.artifact_freshness ?? {}).map(([key, info]) => {
+              {artSort.sorted.map(([key, info]) => {
                 const ageM = num(info.age_minutes);
                 const slaM = num(info.expected_sla_minutes);
                 const isFast = key === "onchain_events" || key === "testnet_risk" || key === "worker_status";

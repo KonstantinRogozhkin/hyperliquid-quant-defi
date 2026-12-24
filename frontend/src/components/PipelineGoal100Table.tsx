@@ -4,6 +4,8 @@ import { fmtInt, fmtPct, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { ForwardPaperCandidate } from "../types";
 import { PipelineOosRowDetail } from "./PipelineOosRowDetail";
+import { GlossarySortTh } from "./SortTh";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 
 type SortKey = "rank" | "net" | "sharpe" | "research" | "dd" | "cycles" | "hours";
 
@@ -127,7 +129,24 @@ export function PipelineGoal100Table({
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
-  const visible = showAll ? filtered : filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+  const colSpec = useMemo<Record<string, ColumnAccessor<ForwardPaperCandidate>>>(
+    () => ({
+      rank: { value: (c) => c.rank ?? null, defaultDir: "asc" },
+      strategy: { value: (c) => (lang === "ru" ? (c.label_ru || c.candidate_id) : (c.label_en || c.candidate_id)), defaultDir: "asc" },
+      division: { value: (c) => c.division ?? null, defaultDir: "asc" },
+      phase: { value: (c) => c.target_phase ?? null, defaultDir: "asc" },
+      status: { value: (c) => goal100DisplayState(c, currentPhase), tie: (c) => c.rebalance_cycles ?? 0, defaultDir: "asc" },
+      net: (c) => c.net_return_pct ?? null,
+      maker: (c) => c.maker_return_pct ?? null,
+      dd: (c) => c.max_dd_pct ?? null,
+      sharpe: { value: (c) => c.ann_sharpe ?? null, tie: (c) => c.research_sharpe ?? null },
+      rpap: (c) => c.corr_with_pap ?? null,
+      gross: { value: (c) => c.gross_exposure_pct ?? null, tie: (c) => c.active_positions ?? 0 },
+    }),
+    [lang, currentPhase],
+  );
+  const colSort = useColumnSort(filtered, colSpec, { lang });
+  const visible = showAll ? colSort.sorted : colSort.sorted.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
   const rangeStart = filtered.length === 0 ? 0 : (showAll ? 1 : safePage * PAGE_SIZE + 1);
   const rangeEnd = showAll ? filtered.length : Math.min(filtered.length, (safePage + 1) * PAGE_SIZE);
 
@@ -289,17 +308,17 @@ export function PipelineGoal100Table({
         <table style={{ width: "100%", minWidth: 0, borderCollapse: "collapse", fontSize: 12 }}>
           <thead>
             <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
-              <th style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>#</th>
-              <th style={{ padding: "7px 8px" }}>{t("Strategy", "Стратегия")}</th>
-              <th style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{t("Division", "Дивизион")}</th>
-              <th style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{t("Phase", "Фаза")}</th>
-              <th style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{t("Status / Cycles", "Статус / циклы")}</th>
-              <th style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>{t("Net 5 bps", "Net 5 б.п.")}</th>
-              <th style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>{t("Maker", "Maker")}</th>
-              <th style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>MaxDD</th>
-              <th style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>OOS / Res Sh</th>
-              <th style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>r PAP</th>
-              <th style={{ padding: "7px 8px", textAlign: "right", whiteSpace: "nowrap" }}>{t("Gross / Pos", "Экспоз. / поз.")}</th>
+              <GlossarySortTh label="#" style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("rank")} />
+              <GlossarySortTh label={t("Strategy", "Стратегия")} style={{ padding: "7px 8px" }} {...colSort.thProps("strategy")} />
+              <GlossarySortTh label={t("Division", "Дивизион")} style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("division")} />
+              <GlossarySortTh label={t("Phase", "Фаза")} style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("phase")} />
+              <GlossarySortTh label={t("Status / Cycles", "Статус / циклы")} style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("status")} />
+              <GlossarySortTh label={t("Net 5 bps", "Net 5 б.п.")} style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("net", true)} />
+              <GlossarySortTh label={t("Maker", "Maker")} style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("maker", true)} />
+              <GlossarySortTh label="MaxDD" style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("dd", true)} />
+              <GlossarySortTh label="OOS / Res Sh" style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("sharpe", true)} />
+              <GlossarySortTh label="r PAP" style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("rpap", true)} />
+              <GlossarySortTh label={t("Gross / Pos", "Экспоз. / поз.")} style={{ padding: "7px 8px", whiteSpace: "nowrap" }} {...colSort.thProps("gross", true)} />
             </tr>
           </thead>
           <tbody>

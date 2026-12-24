@@ -13,6 +13,7 @@ from typing import Any, Callable, Sequence
 
 from hl_quant.common.env import (
     ai_council_enabled,
+    backup_dir,
     crowdcent_daily_enabled,
     env_bool_strict,
     env_str,
@@ -234,6 +235,12 @@ def _uw_feed_enabled() -> tuple[bool, str]:
     ok, reason = _uw_feed_creds()
     if not ok:
         return False, reason
+    return True, "active"
+
+
+def _data_backup_enabled() -> tuple[bool, str]:
+    if not backup_dir():
+        return False, "disabled (set HL_BACKUP_DIR to a directory outside the data volume)"
     return True, "active"
 
 
@@ -902,6 +909,23 @@ def build_job_specs() -> list[JobSpec]:
             is_enabled=_uw_feed_enabled,
             has_required_credentials=_uw_feed_creds,
             plane="batch",
+        ),
+        # 10:58 runs into the only hour block without 2h, 3h, 4h or daily jobs, and even a run that times out
+        # ends well before the fund tick at :40.
+        JobSpec(
+            name="data_backup",
+            description="Daily verified copy of the paper ledgers to a separate volume of this server (10:58 UTC)",
+            cron_expr="58 10 * * *",
+            minutes=(58,),
+            hours=(10,),
+            timeout_s=900,
+            readonly=True,
+            bootstrap_eligible=True,
+            build_command=cmds._data_backup_cmd,
+            is_enabled=_data_backup_enabled,
+            has_required_credentials=_data_backup_enabled,
+            # A second attempt would compare itself with the incomplete copy of the first one and pass.
+            retries=0,
         ),
     ]
 

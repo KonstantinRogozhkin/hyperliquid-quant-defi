@@ -14,6 +14,7 @@ import { PnlBoardFooter } from "./PnlBoardFooter";
 
 export type PnlWindow = "24h" | "7d" | "since_deploy" | "itd";
 type PnlSortKey =
+  | "name"
   | "weight"
   | "itdPnl"
   | "closedCount"
@@ -235,7 +236,7 @@ export function LivePnlBoard({
         setSortDir((d) => (d === "desc" ? "asc" : "desc"));
         return prev;
       }
-      setSortDir("desc");
+      setSortDir(nextKey === "name" ? "asc" : "desc");
       return nextKey;
     });
   }, []);
@@ -421,6 +422,8 @@ export function LivePnlBoard({
     const dir = sortDir === "desc" ? -1 : 1;
     const metricOf = (r: BoardRow): number => {
       switch (sortKey) {
+        case "name":
+          return 0;
         case "weight":
           return r.actualWeightPct * 1000 + r.targetWeightPct;
         case "itdPnl":
@@ -440,6 +443,7 @@ export function LivePnlBoard({
       }
     };
     visible.sort((a, b) => {
+      if (sortKey === "name") return a.name.localeCompare(b.name, lang === "ru" ? "ru" : "en") * -dir;
       const diff = (metricOf(a) - metricOf(b)) * dir;
       if (Math.abs(diff) > 1e-9) return diff;
       return b.actualWeightPct - a.actualWeightPct || a.name.localeCompare(b.name);
@@ -776,54 +780,33 @@ export function LivePnlBoard({
         <table className="pnl-table" data-testid="live-pnl-table">
           <thead>
             <tr>
-              <th>{t("Strategy / Sleeve", "Стратегия / Слив")}</th>
-              <th className="num">
-                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("weight")}>
-                  {t("Weight (Act → Tgt)", "Вес (Факт → Цель)")}
-                  {sortMark("weight")}
-                </button>
+              <th aria-sort={sortKey === "name" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("name")}>{t("Strategy / Sleeve", "Стратегия / Слив")}{sortMark("name")}</button>
               </th>
-              <th className="num">
-                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("itdPnl")}>
-                  {t("Fund ITD P&L", "Вклад ITD ($250k)")}
-                  {sortMark("itdPnl")}
-                </button>
+              <th className="num" aria-sort={sortKey === "weight" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("weight")}>{t("Weight (Act → Tgt)", "Вес (Факт → Цель)")}{sortMark("weight")}</button>
               </th>
-              <th className="num">
-                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("closedCount")}>
-                  {t(`Closed (${winLabel})`, `Сделок (${winLabel})`)}
-                  {sortMark("closedCount")}
-                </button>
+              <th className="num" aria-sort={sortKey === "itdPnl" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("itdPnl")}>{t("Fund ITD P&L", "Вклад ITD ($250k)")}{sortMark("itdPnl")}</button>
               </th>
-              <th className="num">
-                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("winRate")}>
-                  Winrate{sortMark("winRate")}
-                </button>
+              <th className="num" aria-sort={sortKey === "closedCount" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("closedCount")}>{t(`Closed (${winLabel})`, `Сделок (${winLabel})`)}{sortMark("closedCount")}</button>
               </th>
-              <th className="num">
-                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("realizedPnl")}>
-                  {t(`Net P&L (${winLabel})`, `Net P&L (${winLabel})`)}
-                  {sortMark("realizedPnl")}
-                </button>
+              <th className="num" aria-sort={sortKey === "winRate" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("winRate")}>Winrate{sortMark("winRate")}</button>
               </th>
-              <th className="num">
-                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("fees")}>
-                  {t("Funding / Fees", "Фандинг / Ком.")}
-                  {sortMark("fees")}
-                </button>
+              <th className="num" aria-sort={sortKey === "realizedPnl" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("realizedPnl")}>{t(`Net P&L (${winLabel})`, `Net P&L (${winLabel})`)}{sortMark("realizedPnl")}</button>
               </th>
-              <th className="num">
-                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("openPnl")}>
-                  {t("Open (MTM)", "Открыто (MTM)")}
-                  {sortMark("openPnl")}
-                </button>
+              <th className="num" aria-sort={sortKey === "fees" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("fees")}>{t("Funding / Fees", "Фандинг / Ком.")}{sortMark("fees")}</button>
+              </th>
+              <th className="num" aria-sort={sortKey === "openPnl" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("openPnl")}>{t("Open (MTM)", "Открыто (MTM)")}{sortMark("openPnl")}</button>
               </th>
               {proMode && (
-                <th className="num">
-                  <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("avgHold")}>
-                    {t("Avg Hold", "Ср. удерж.")}
-                    {sortMark("avgHold")}
-                  </button>
+                <th className="num" aria-sort={sortKey === "avgHold" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}>
+                  <button type="button" className="pnl-sort-btn" onClick={() => toggleSort("avgHold")}>{t("Avg Hold", "Ср. удерж.")}{sortMark("avgHold")}</button>
                 </th>
               )}
             </tr>

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { GlossaryKey } from "../glossary";
 import { useLang } from "../i18n";
 import { Tip } from "./Tooltip";
@@ -51,6 +51,8 @@ export function GlossarySortTh({
   onSort,
   num = false,
   title,
+  className,
+  style,
 }: {
   k?: GlossaryKey;
   label?: ReactNode;
@@ -60,6 +62,8 @@ export function GlossarySortTh({
   onSort: () => void;
   num?: boolean;
   title?: string;
+  className?: string;
+  style?: CSSProperties;
 }) {
   const { g } = useLang();
   const entry = k ? g(k) : null;
@@ -67,8 +71,9 @@ export function GlossarySortTh({
     <th
       scope="col"
       aria-sort={active ? (dir === "asc" ? "ascending" : "descending") : "none"}
-      className={`${num ? "num " : ""}sortable-th${active ? " is-sorted" : ""}`}
+      className={`${num ? "num " : ""}sortable-th${active ? " is-sorted" : ""}${className ? ` ${className}` : ""}`}
       title={title}
+      style={style}
       onClick={onSort}
     >
       <button

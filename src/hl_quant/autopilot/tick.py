@@ -45,7 +45,9 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.portfolio.issuer_peg import with_issuer_pegs
+from hl_quant.portfolio.pt_series import with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
+from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
 from hl_quant.storage.fund_ledger import fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -150,6 +152,7 @@ def _run_autopilot_tick_locked(
     reserve_info = sleeves.get(RESERVE)
     if cfg.hold_yield_stack_mix and isinstance(reserve_info, dict):
         quoted = carry_unquoted_held_lots(state, reserve_info, now_ms=ts_ms)
+        quoted = with_pt_series(quoted, now_ms=ts_ms)
         quoted = with_issuer_pegs(state, quoted, now_ms=ts_ms)
         if quoted is not reserve_info:  # a snapshot shared by several portfolios stays as it was
             sleeves = {**sleeves, RESERVE: quoted}
@@ -232,7 +235,9 @@ def _run_autopilot_tick_locked(
     )
     bands = _rebalance_bands(ctx, allocation)
     plan = _plan_transfers(ctx, allocation, bands)
-    costs = RebalanceCosts(cfg, sleeves, holdings.gross_before_rebal)
+    stack = book.ys_mix
+    stack_bps = stack_leg_cost_bps(cfg, stack.fractions, stack.lots) if stack else None
+    costs = RebalanceCosts(cfg, sleeves, holdings.gross_before_rebal, stack_bps)
     quote = _price_rotation(ctx, allocation, bands, plan, costs)
     decision = _decide_rebalance(ctx, allocation, bands, plan, quote)
     rotation = RebalanceProposal(bands=bands, plan=plan, costs=costs, quote=quote, decision=decision)

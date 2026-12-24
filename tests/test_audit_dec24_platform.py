@@ -713,7 +713,8 @@ def test_ci_deploy_without_a_public_url_stops_before_touching_dokploy(monkeypatc
 def test_backup_keeps_rotated_ledgers_and_skips_only_the_unreadable_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    backup = _ops_module("backup_hl_data")
+    from hl_quant.storage import data_backup as backup
+
     data = tmp_path / "data"
     data.mkdir()
     kept = ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2", "ledger.db.archive.1798000000", "book.csv", "w.npz"]
@@ -728,20 +729,21 @@ def test_backup_keeps_rotated_ledgers_and_skips_only_the_unreadable_file(
 
     monkeypatch.setattr(backup.shutil, "copy2", copy)
     monkeypatch.setattr(backup.time, "sleep", lambda _s: None)
-    res = backup.create_data_backup(data, backup_dir=tmp_path / "out")
-    assert res["status"] == "partial" and res["skipped"] == ["broken.json"]
-    with tarfile.open(res["archive_path"], "r:gz") as tf:
+    res = backup.create_data_backup(data, tmp_path / "out", max_total_bytes=10**9, min_free_bytes=0)
+    assert res["status"] == "partial" and "not copied: broken.json" in res["problems"]
+    with tarfile.open(tmp_path / "out" / res["archive"], "r:gz") as tf:
         assert sorted(tf.getnames()) == sorted(kept)
 
 
 def test_backup_survives_a_corrupt_sqlite_file(tmp_path: Path) -> None:
-    backup = _ops_module("backup_hl_data")
+    from hl_quant.storage import data_backup as backup
+
     data = tmp_path / "data"
     data.mkdir()
     (data / "bad.db").write_bytes(b"not a database, just bytes" * 100)
-    (data / "state.json").write_text("{}", encoding="utf-8")
-    res = backup.create_data_backup(data, backup_dir=tmp_path / "out")
-    assert res["status"] == "partial" and res["skipped"] == ["bad.db"] and res["files_count"] == 1
+    (data / "state.json").write_text('{"tick": 1}', encoding="utf-8")
+    res = backup.create_data_backup(data, tmp_path / "out", max_total_bytes=10**9, min_free_bytes=0)
+    assert res["status"] == "partial" and res["problems"] == ["not copied: bad.db"] and res["files_count"] == 1
 
 
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not available in minimal environment")

@@ -33,7 +33,7 @@ flowchart LR
     end
 
     subgraph Worker["Zone 4: Privileged Worker"]
-        Sched["worker container\n(46-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
+        Sched["worker container\n(47-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
     end
 
     subgraph External["Zone 5: External APIs & Exchanges"]
@@ -106,7 +106,7 @@ flowchart LR
 | `/api/docs`, `/api/openapi.json` | `GET` | Public (opt-in only) | Query/headers | Disabled by default (`HL_ENABLE_API_DOCS=false`). |
 
 ### B. Background Worker, CLI & Ops Entrypoints
-- `src/hl_quant/scheduler.py`: Runs 46 UTC jobs, most of them as child subprocesses, with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
+- `src/hl_quant/scheduler.py`: Runs 47 UTC jobs, most of them as child subprocesses, with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
 - `src/hl_quant/ops_lock.py` & `scripts/ops/*.sh`: Kernel `flock` wrapper for local cron execution.
 - `scripts/analytics/run_hl_testnet_executor.py`, `scripts/analytics/run_hl_mm_testnet.py`, `src/hl_quant/cross_usdc_micro_execution.py`: Explicit CLI order-execution entrypoints (the Testnet executor CLI delegates to `src/hl_quant/apps/testnet_executor/`).
 - `scripts/ops/deploy_dokploy.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`, `scripts/ops/backup_hl_data.py`, `scripts/ops/publish_wiki.sh`: Infrastructure deployment, cron migration, backup, and wiki sync tooling.
@@ -171,8 +171,8 @@ flowchart LR
 - **Reviewer focus:** Flag unescaped LLM output or external coin/protocol strings injected directly into Telegram HTML (`parse_mode=HTML`), or external data allowed to trigger automated trading/ops actions from AI text.
 
 ### T7 — Subprocess Injection, Lock Races & Backup/Artifact Tampering
-- **Affected paths:** `src/hl_quant/scheduler.py`, `src/hl_quant/ops_lock.py`, `scripts/ops/backup_hl_data.py`, `scripts/ops/*.sh`.
-- **Existing controls:** Explicit argv `subprocess.Popen` (no `shell=True`), kernel `flock` single-instance locking, atomic temp-file + `replace()` writes.
+- **Affected paths:** `src/hl_quant/scheduler.py`, `src/hl_quant/ops_lock.py`, `src/hl_quant/storage/data_backup.py`, `scripts/ops/backup_hl_data.py`, `scripts/ops/*.sh`.
+- **Existing controls:** Explicit argv `subprocess.Popen` (no `shell=True`), kernel `flock` single-instance locking, atomic temp-file + `replace()` writes. Daily data copies go to a volume mounted only in `worker` (`hl-backups`), leave out key files and any file with a secret of the worker, and are unpacked with `filter="data"`. The volume is on the same server and writable by every process of `worker`: it covers accidents, not a compromised worker or a lost disk.
 - **Reviewer focus:** Flag `shell=True`, unquoted shell variable expansion in `scripts/ops/*.sh`, non-atomic writes to risk/circuit-breaker JSON files, or unsafe archive extraction.
 
 ### T8 — CI/CD, Container & Agent Instruction Supply-Chain Compromise
@@ -200,4 +200,4 @@ Automated and manual reviews should treat the following as **deployment facts** 
 | T1 (Execution hard-pin, risk limits, circuit breaker, mainnet opt-in, dual-executor guard) | `tests/test_hl_testnet_executor.py`, `tests/test_testnet_execution_high_fixes.py`, `tests/test_testnet_capital_floor_and_true_max_dd.py`, `tests/test_pr5_netting_circuit_breaker_and_agent_wallet.py`, `tests/test_circuit_breaker_h6_systemic.py`, `tests/test_cross_usdc_micro_execution.py`, `tests/test_cutover_local_crons.py` |
 | T2 & T4 (API sanitization, metrics bearer auth, redaction, bounded caches, header sanitization) | `tests/test_api_app.py`, `tests/test_comprehensive_audit_hardening.py`, `tests/test_deploy_dokploy.py`, `tests/test_scheduler.py` |
 | T3 & T5 (SIWE crypto verification, nonce replay, same-origin CSRF, IDOR, frontend wallet flow) | `tests/test_live_desk_siwe.py`, `frontend/src/__tests__/LiveAccountTab.test.tsx`, `frontend/src/__tests__/App.test.tsx` |
-| T6 & T7 (Telegram AI redaction/escaping, worker locks, atomic backup) | `tests/test_telegram_ai_explainer.py`, `tests/test_scheduler.py`, `tests/test_goal_wave8_golive_backtest_grafana_backup_and_chaos.py` |
+| T6 & T7 (Telegram AI redaction/escaping, worker locks, atomic backup) | `tests/test_telegram_ai_explainer.py`, `tests/test_scheduler.py`, `tests/test_data_backup.py` |

@@ -168,6 +168,9 @@ REGISTRY: tuple[EnvVar, ...] = (
         strict=True,
     ),
     EnvVar("HL_AI_COUNCIL_ENABLED", "bool", "false", "Enable async AI Council LLM decision worker job."),
+    EnvVar("HL_BACKUP_DIR", "str", "", "Directory of the daily data_backup copies, outside the data volume; unset = off."),
+    EnvVar("HL_BACKUP_MAX_TOTAL_GB", "float", "10", "Disk space all data_backup copies may take, in GB."),
+    EnvVar("HL_BACKUP_MIN_FREE_GB", "float", "5", "Free disk space data_backup must leave, in GB."),
 )
 
 
@@ -325,3 +328,18 @@ def crowdcent_daily_enabled(default: bool = False) -> bool:
 def crowdcent_slot(default: int = 1) -> int:
     """``HL_CROWDCENT_SLOT``: target CrowdCent submission slot clamped to ``[1, 5]``."""
     return env_int("HL_CROWDCENT_SLOT", default, min=1, max=5)
+
+
+def backup_dir() -> str:
+    """``HL_BACKUP_DIR``: where ``data_backup`` keeps its copies (blank = the job is off)."""
+    return env_str("HL_BACKUP_DIR")
+
+
+def backup_max_total_gb() -> float:
+    """``HL_BACKUP_MAX_TOTAL_GB``: disk space all copies may take together."""
+    return env_float("HL_BACKUP_MAX_TOTAL_GB", 10.0, min=0.1)
+
+
+def backup_min_free_gb() -> float:
+    """``HL_BACKUP_MIN_FREE_GB``: free space a backup must leave on the disk."""
+    return env_float("HL_BACKUP_MIN_FREE_GB", 5.0, min=0.5)

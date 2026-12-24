@@ -19,7 +19,7 @@ A standalone full-stack Hyperliquid suite for quantitative DeFi research, market
 - **Python package `hl_quant`** (`src/hl_quant/`): strategies, microstructure, market making, the fund allocator, risk controls and diagnostics.
 - **43-route FastAPI backend**: read-only telemetry (`/api/v1/overview`, `/analytics`, `/portfolios`, `/trades`, `/payback`, `/diagnostics/doctor` with invariants `INV-01..INV-12`), OpenMetrics at `/metrics`, MetaMask **SIWE** sessions and revocable read-only `hlro_...` tokens.
 - **React + TypeScript Live Desk**: EN/RU, a full **PRO** menu (the short **Simple** mode is switched off for now, see `frontend/src/uiMode.ts`), funding spreads across 17 venues, strategy catalog, portfolio comparison and AI Arena.
-- **46-job Docker `worker`** (`hl_quant.scheduler`): paper books, scanners, the fund tick, virtual portfolios, Testnet probes and Telegram alerts. A separate `market-data` daemon streams live prices.
+- **47-job Docker `worker`** (`hl_quant.scheduler`): paper books, scanners, the fund tick, virtual portfolios, Testnet probes and Telegram alerts. A separate `market-data` daemon streams live prices.
 - **CI/CD**: protected `main`, required checks `tests` and `frontend`, immutable `:sha-<commit>` images in GHCR, deployment through Dokploy.
 
 ### The live paper fund
@@ -70,7 +70,7 @@ flowchart LR
         EVM["HyperEVM Chain 999<br/>L1Read · V3 Pools · Boros · HLP"]
     end
 
-    subgraph Worker["Docker Worker (46 UTC Jobs · hl_quant.scheduler)"]
+    subgraph Worker["Docker Worker (47 UTC Jobs · hl_quant.scheduler)"]
         MM["A-S MM v3.1 + T-KAN LOB<br/>Non-Adv κ · asym α_tox · <8µs"]
         EXEC["Testnet ALO Executor<br/>STP · IOC Hedge · Concave Slicing"]
         CARRY["Spot+Perp · 5-DEX · CEXxDEX<br/>Stat-Arb · HIP-3 · 5 XS Sleeves"]
@@ -126,7 +126,7 @@ For production Dokploy setup with GHCR immutable `:sha-<commit>` images, Grafana
 
 ## Automated Operations & Workspace Agent Skills
 
-Copy `.env.example` to `.env` for optional Testnet/Telegram keys. Production runs all **46 UTC jobs** inside the single `worker` container (`hl_quant.scheduler`); for local macOS cron setups, 7 lock-aware wrappers (`hl_quant.ops_lock`) can be installed via `zsh scripts/ops/install_all_hl_crons.sh` and cleanly cut over to Dokploy via `scripts/ops/cutover_local_crons_to_dokploy.py`.
+Copy `.env.example` to `.env` for optional Testnet/Telegram keys. Production runs all **47 UTC jobs** inside the single `worker` container (`hl_quant.scheduler`); for local macOS cron setups, 7 lock-aware wrappers (`hl_quant.ops_lock`) can be installed via `zsh scripts/ops/install_all_hl_crons.sh` and cleanly cut over to Dokploy via `scripts/ops/cutover_local_crons_to_dokploy.py`.
 
 Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discover **5 specialized project skills** in **[`.agents/skills/`](.agents/skills/)**:
 

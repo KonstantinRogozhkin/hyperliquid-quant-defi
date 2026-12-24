@@ -242,65 +242,8 @@ export function PnlWaterfall({ b }: { b: PnlBridge }) {
   );
 }
 
-const POSITION_COLUMNS: Array<{ keys: string[]; en: string; ru: string; kind?: "usd" | "pct" | "num" }> = [
-  { keys: ["base_symbol", "coin", "pair", "symbol", "name", "sleeve"], en: "Asset", ru: "Актив" },
-  { keys: ["direction", "side"], en: "Structure", ru: "Структура" },
-  { keys: ["leg_notional_usd", "notional_usd", "allocation_usd", "perp_notional_usd", "notional_a_usd"], en: "Notional", ru: "Объём", kind: "usd" },
-  { keys: ["live_spread_apr_pct", "live_funding_apr_pct", "apr_pct", "entry_spread_apr_pct"], en: "APR", ru: "APR", kind: "pct" },
-  { keys: ["hours_held"], en: "Held, h", ru: "В сделке, ч", kind: "num" },
-  { keys: ["net_pnl_usd", "unrealized_pnl_usd", "pnl_usd"], en: "Net PnL", ru: "Чистый PnL", kind: "usd" },
-];
-
-function pick(rec: Record<string, unknown>, keys: string[]): unknown {
-  for (const k of keys) if (rec[k] !== undefined && rec[k] !== null && rec[k] !== "") return rec[k];
-  return undefined;
-}
-
-export function PositionsTable({ rows }: { rows: Array<Record<string, unknown>> }) {
-  const { lang, t } = useLang();
-  const cols = POSITION_COLUMNS.filter((c) => rows.some((r) => pick(r, c.keys) !== undefined));
-  if (rows.length === 0) {
-    return <div className="dm-note">{t("No open positions right now.", "Сейчас открытых позиций нет.")}</div>;
-  }
-  return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            {cols.map((c) => (
-              <th key={c.en} className={c.kind ? "num" : undefined}>
-                {lang === "ru" ? c.ru : c.en}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.slice(0, 50).map((r, i) => (
-            <tr key={i}>
-              {cols.map((c) => {
-                const v = pick(r, c.keys);
-                const n = num(v);
-                return (
-                  <td key={c.en} className={c.kind ? `num ${c.kind !== "num" ? signCls(c.kind === "usd" && c.en !== "Notional" ? n : null) : ""}` : "mono"}>
-                    {v === undefined
-                      ? "—"
-                      : c.kind === "usd"
-                        ? fmtUsd(n, c.en === "Notional" ? 0 : 2)
-                        : c.kind === "pct"
-                          ? fmtPct(n, 1)
-                          : c.kind === "num"
-                            ? fx(n, 1)
-                            : String(v)}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+import { ModalPositionsTable as PositionsTable } from "./OpsTables";
+export { PositionsTable };
 
 export function tierLabel(tier: string, t: (en: string, ru: string) => string): string {
   return tier === "Curated Core" ? t("Curated Core", "Ядро") : tier === "Sandbox" ? t("Sandbox", "Песочница") : t("Observation", "Наблюдение");

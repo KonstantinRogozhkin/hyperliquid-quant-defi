@@ -1,8 +1,22 @@
 import { useMemo } from "react";
 import { fmtInt, fmtPct } from "../helpers";
 import { useLang } from "../i18n";
-import { buildPipelineDailyStats } from "../pipelineDailyStats";
+import { buildPipelineDailyStats, type PipelineDailyCohortRow } from "../pipelineDailyStats";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { PromotedAlphaPoolModel } from "../types";
+import { GlossarySortTh } from "./SortTh";
+
+const DAILY_SORT_SPEC: Record<string, ColumnAccessor<PipelineDailyCohortRow>> = {
+  date: { value: (r) => r.date, defaultDir: "desc" },
+  created: (r) => r.created,
+  oosPassed: (r) => r.oosPassed,
+  inCheckShadow: (r) => r.inCheckShadow,
+  graduated: { value: (r) => r.graduatedTotal, tie: (r) => r.graduatedCore },
+  inWorkActive: (r) => r.inWorkActive,
+  blocked: (r) => r.quarantined + r.waiting,
+  retired: (r) => r.retired,
+  retentionPct: (r) => r.retentionPct,
+};
 
 export function PipelineDailyStatsTable({
   models,
@@ -13,8 +27,9 @@ export function PipelineDailyStatsTable({
   selectedDate: string | null;
   onSelectDate: (date: string | null) => void;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const stats = useMemo(() => buildPipelineDailyStats(models), [models]);
+  const sort = useColumnSort(stats.rows, DAILY_SORT_SPEC, { lang });
 
   if (stats.rows.length === 0) return null;
 
@@ -68,19 +83,19 @@ export function PipelineDailyStatsTable({
         <table className="table pipe-daily-table" aria-label={t("Daily pipeline statistics", "Статистика конвейера по дням")}>
           <thead>
             <tr>
-              <th>{t("Date (UTC)", "Дата (UTC)")}</th>
-              <th className="num">{t("Created", "Создано")}</th>
-              <th className="num">{t("Forward 1d+", "Форвард 1д+")}</th>
-              <th className="num">{t("In Check (Shadow)", "На проверке (Shadow)")}</th>
-              <th className="num">{t("Graduated (SB / Core)", "Прошли (SB / Core)")}</th>
-              <th className="num">{t("Active in Pool", "В работе")}</th>
-              <th className="num">{t("Quarantine / Queue", "Карантин / Очередь")}</th>
-              <th className="num">{t("Retired", "Сняты")}</th>
-              <th className="num">{t("Active %", "В работе %")}</th>
+              <GlossarySortTh label={t("Date (UTC)", "Дата (UTC)")} {...sort.thProps("date")} />
+              <GlossarySortTh label={t("Created", "Создано")} {...sort.thProps("created", true)} />
+              <GlossarySortTh label={t("Forward 1d+", "Форвард 1д+")} {...sort.thProps("oosPassed", true)} />
+              <GlossarySortTh label={t("In Check (Shadow)", "На проверке (Shadow)")} {...sort.thProps("inCheckShadow", true)} />
+              <GlossarySortTh label={t("Graduated (SB / Core)", "Прошли (SB / Core)")} {...sort.thProps("graduated", true)} />
+              <GlossarySortTh label={t("Active in Pool", "В работе")} {...sort.thProps("inWorkActive", true)} />
+              <GlossarySortTh label={t("Quarantine / Queue", "Карантин / Очередь")} {...sort.thProps("blocked", true)} />
+              <GlossarySortTh label={t("Retired", "Сняты")} {...sort.thProps("retired", true)} />
+              <GlossarySortTh label={t("Active %", "В работе %")} {...sort.thProps("retentionPct", true)} />
             </tr>
           </thead>
           <tbody>
-            {stats.rows.map((row) => {
+            {sort.sorted.map((row) => {
               const isSelected = selectedDate === row.date;
               const blocked = row.quarantined + row.waiting;
               return (

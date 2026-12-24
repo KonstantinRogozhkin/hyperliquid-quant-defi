@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.common.degradation import note_degraded
+from hl_quant.common.kernel_jail import confine_process
 
 ALLOWED_IMPORTS: frozenset[str] = frozenset(
     {
@@ -267,6 +268,12 @@ def restricted_import(
     return _py_builtins.__import__(name, globals_dict, locals_dict, fromlist, level)
 
 
+# What strategy code may use on top of the loaded libraries: the 67 live models take under 0.15 GiB, even on 180 days
+# of 60 coins.
+SANDBOX_CPU_SECONDS = 60
+SANDBOX_MEMORY_BYTES = 1024**3
+SANDBOX_FILE_BYTES = 256 * 1024**2
+
 _DENIED_AUDIT_PREFIXES: tuple[str, ...] = (
     "ctypes.",
     "fcntl.",
@@ -307,12 +314,14 @@ def _library_roots() -> tuple[str, ...]:
     return tuple(sorted({os.path.realpath(r) + os.sep for r in roots if r}))
 
 
-def install_runtime_guard(*, warm_sklearn: bool = False) -> None:
+def install_runtime_guard(*, warm_sklearn: bool = False) -> tuple[str, ...]:
     """Take file, process, network and native-library access away from this process for good.
 
     Runs in the sandbox child right before the strategy code. ``sys.addaudithook`` hooks cannot be removed and see
     the call itself, so this also stops what the AST check cannot follow (``df.apply("to_csv")``, helpers called
-    from inside a library). Lazy imports keep working: installed packages stay readable.
+    from inside a library). Lazy imports keep working: installed packages stay readable. Native code that opens
+    files on its own passes the hook unseen, so on Linux the kernel enforces the same rules; the returned names
+    are the :data:`hl_quant.common.kernel_jail.LAYERS` in force.
     """
     if warm_sklearn:
         # threadpoolctl looks the BLAS libraries up through libc once per process: do it before that is denied.
@@ -323,6 +332,9 @@ def install_runtime_guard(*, warm_sklearn: bool = False) -> None:
         except (ImportError, AttributeError, OSError) as exc:
             note_degraded(__name__, "warm_sklearn", exc)
     roots = _library_roots()
+    layers = confine_process(
+        roots, cpu_seconds=SANDBOX_CPU_SECONDS, extra_memory_bytes=SANDBOX_MEMORY_BYTES, file_bytes=SANDBOX_FILE_BYTES
+    )
     realpath, fsdecode = os.path.realpath, os.fsdecode
     write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
@@ -346,3 +358,4 @@ def install_runtime_guard(*, warm_sklearn: bool = False) -> None:
         raise PermissionError(f"strategy sandbox denies {event}")
 
     sys.addaudithook(_guard)
+    return layers

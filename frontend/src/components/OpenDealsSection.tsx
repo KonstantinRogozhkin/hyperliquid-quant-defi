@@ -6,8 +6,14 @@ import { useLang } from "../i18n";
 import { sleeveDisplayName } from "../strategyGuides";
 import type { OverviewPayload } from "../types";
 import { LegChip, parseLegs, PositionSpreadModal } from "./PositionSpreadModal";
+<<<<<<< HEAD
 import { StablecoinPriceBadge } from "./ReserveNotices";
 import { SectionTitle, Th, Tip } from "./Tooltip";
+=======
+import { GlossarySortTh } from "./SortTh";
+import { SectionTitle, Tip } from "./Tooltip";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
+>>>>>>> origin/main
 
 type DealSortKey = "default" | "notional_desc" | "carry_desc" | "apr_desc" | "pnl_desc" | "pnl_asc" | "payback_desc";
 
@@ -100,6 +106,17 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
 function ExperimentalDeals({ rows }: { rows: DealRow[] }) {
   const { lang, t } = useLang();
   const [open, setOpen] = useState(false);
+  const expSpec = useMemo<Record<string, ColumnAccessor<DealRow>>>(
+    () => ({
+      asset: { value: (d) => d.symbol, defaultDir: "asc" },
+      sleeve: { value: (d) => (lang === "ru" ? d.strategy_label_ru : d.strategy_label_en), defaultDir: "asc" },
+      direction: { value: (d) => d.direction, defaultDir: "asc" },
+      notional: (d) => num(d.notional_usd),
+      pnl: (d) => num(d.net_pnl_usd),
+    }),
+    [lang],
+  );
+  const expSort = useColumnSort(rows, expSpec, { lang });
   if (rows.length === 0) return null;
   return (
     <div
@@ -125,15 +142,15 @@ function ExperimentalDeals({ rows }: { rows: DealRow[] }) {
           <table>
             <thead>
               <tr>
-                <th>{t("Asset", "Актив")}</th>
-                <th>{t("Sandbox Sleeve", "Рукав песочницы")}</th>
-                <th>{t("Position Structure", "Структура сделки")}</th>
-                <th className="num">{t("Notional", "Объём")}</th>
-                <th className="num">{t("Net PnL", "Чистый PnL")}</th>
+                <GlossarySortTh label={t("Asset", "Актив")} {...expSort.thProps("asset")} />
+                <GlossarySortTh label={t("Sandbox Sleeve", "Рукав песочницы")} {...expSort.thProps("sleeve")} />
+                <GlossarySortTh label={t("Position Structure", "Структура сделки")} {...expSort.thProps("direction")} />
+                <GlossarySortTh label={t("Notional", "Объём")} {...expSort.thProps("notional", true)} />
+                <GlossarySortTh label={t("Net PnL", "Чистый PnL")} {...expSort.thProps("pnl", true)} />
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, 20).map((d, idx) => (
+              {expSort.sorted.slice(0, 20).map((d, idx) => (
                 <tr key={`exp-${dealKey(d)}-${idx}`}>
                   <td className="mono">
                     <strong>{d.symbol}</strong>
@@ -232,7 +249,21 @@ export function OpenDealsSection({
     return sortDeals(list, sort);
   }, [openDeals, catFilter, stratFilter, query, sort]);
 
-  const visibleDeals = showAll ? filteredDeals : filteredDeals.slice(0, 20);
+  const dealColSpec = useMemo<Record<string, ColumnAccessor<DealRow>>>(
+    () => ({
+      asset: { value: (d) => d.symbol, defaultDir: "asc" },
+      strategy: { value: (d) => (lang === "ru" ? d.strategy_label_ru : d.strategy_label_en), defaultDir: "asc" },
+      structure: { value: (d) => d.direction, defaultDir: "asc" },
+      notional: (d) => num(d.notional_usd),
+      carry: (d) => num(d.carry_per_day_usd),
+      apr: (d) => num(d.live_apr_pct),
+      pnl: (d) => num(d.net_pnl_usd),
+      payback: (d) => num(d.payback_pct),
+    }),
+    [lang],
+  );
+  const colSort = useColumnSort(filteredDeals, dealColSpec, { lang });
+  const visibleDeals = showAll ? colSort.sorted : colSort.sorted.slice(0, 20);
   const steppable = visibleDeals.filter((d) => modalDeal(d) !== null);
   const hasActiveFilters = catFilter !== "all" || stratFilter !== "all" || query.trim() !== "" || sort !== "default";
 
@@ -388,14 +419,14 @@ export function OpenDealsSection({
               <table className={simpleFund ? "fund-deals" : undefined}>
                 <thead>
                   <tr>
-                    <Th k="colDealAsset" />
-                    <Th k="colDealStrategy" />
-                    <Th k="colDealStructure" />
-                    <Th k="colDealNotional" num />
-                    <Th k="colDealCarryDay" num />
-                    <Th k="colDealLiveApr" num />
-                    {simpleFund ? <th className="num">{t("Result", "Итог")}</th> : <Th k="colDealNetPnl" num />}
-                    <Th k="colDealPayback" />
+                    <GlossarySortTh k="colDealAsset" {...colSort.thProps("asset")} />
+                    <GlossarySortTh k="colDealStrategy" {...colSort.thProps("strategy")} />
+                    <GlossarySortTh k="colDealStructure" {...colSort.thProps("structure")} />
+                    <GlossarySortTh k="colDealNotional" {...colSort.thProps("notional", true)} />
+                    <GlossarySortTh k="colDealCarryDay" {...colSort.thProps("carry", true)} />
+                    <GlossarySortTh k="colDealLiveApr" {...colSort.thProps("apr", true)} />
+                    {simpleFund ? <GlossarySortTh label={t("Result", "Итог")} {...colSort.thProps("pnl", true)} /> : <GlossarySortTh k="colDealNetPnl" {...colSort.thProps("pnl", true)} />}
+                    <GlossarySortTh k="colDealPayback" {...colSort.thProps("payback", true)} />
                     <th aria-hidden="true" />
                   </tr>
                 </thead>

@@ -1056,6 +1056,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 21:45 UTC"
+    },
+    {
+     "name": "data_backup",
+     "description": "Daily verified copy of the paper ledgers to a separate volume of this server (10:58 UTC)",
+     "cron_expr": "58 10 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (set HL_BACKUP_DIR to a directory outside the data volume)",
+     "state": "disabled",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 3,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-02 10:58 UTC"
     }
    ]
   },
@@ -1893,7 +1914,8 @@
    "crowding_fade_paper": 0,
    "hlp_flow_liq_paper": 0,
    "forward_paper_tracker": 0,
-   "uw_feed_daily": 0
+   "uw_feed_daily": 0,
+   "data_backup": 0
   },
   "busy_upstream_outcomes": {
    "autopilot_allocator": {
@@ -2037,7 +2059,8 @@
    "crowding_fade_paper",
    "hlp_flow_liq_paper",
    "forward_paper_tracker",
-   "uw_feed_daily"
+   "uw_feed_daily",
+   "data_backup"
   ],
   "merged_status": {
    "service": "hl-worker",
@@ -3014,6 +3037,27 @@
      "alerted_failed": false,
      "last_failure_alert_utc": null,
      "next_run_utc": "2026-12-01 21:45 UTC"
+    },
+    {
+     "name": "data_backup",
+     "description": "Daily verified copy of the paper ledgers to a separate volume of this server (10:58 UTC)",
+     "cron_expr": "58 10 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (set HL_BACKUP_DIR to a directory outside the data volume)",
+     "state": "disabled",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-02 10:58 UTC"
     }
    ],
    "planes": {
@@ -3027,7 +3071,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 37,
+     "jobs_count": 38,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3821,6 +3865,27 @@
      "next_run_utc": "2026-12-01 21:45 UTC"
     },
     {
+     "name": "data_backup",
+     "description": "Daily verified copy of the paper ledgers to a separate volume of this server (10:58 UTC)",
+     "cron_expr": "58 10 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": false,
+     "status_reason": "disabled (set HL_BACKUP_DIR to a directory outside the data volume)",
+     "state": "disabled",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-02 10:58 UTC"
+    },
+    {
      "name": "testnet_executor",
      "description": "Hyperliquid Testnet ALO Rebalance Executor (4h :10, opt-in)",
      "cron_expr": "10 */4 * * *",
@@ -4021,7 +4086,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 37,
+     "jobs_count": 38,
      "build_sha": "golden",
      "flock_skips_total": 0
     }

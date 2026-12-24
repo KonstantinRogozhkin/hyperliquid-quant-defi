@@ -134,6 +134,31 @@ def test_options_vrp_fee_is_capped_by_the_option_price() -> None:
     assert vrp._option_fee_usd(cfg, 2.0, 90_000.0, 0.0) == 0.0
 
 
+def test_options_vrp_pays_the_delivery_fee_on_friday_expiries_only(tmp_path: Path) -> None:
+    cfg = OptionsVrpConfig(underlyings=("BTC",), tier0_idle_apr_pct=0.0, max_dd_stop_pct=100.0)
+    spot, strike = 90_000.0, 89_000.0
+    # 1.5 bps of spot for the call; the put expires worthless and pays nothing.
+    for expiry, fee in ((_ms(2026, 12, 18, 8), 2.0 * 13.5), (_ms(2026, 12, 19, 8), 0.0)):
+        legs = [
+            {"underlying": "BTC", "coin": "BTC", "regime": "long_gamma", "structure_id": "s", "instrument_name": f"X-{kind}", "qty": 2.0,
+             "expiry_ms": expiry, "strike": strike, "option_type": kind, "entry_price_usd": 500.0, "mark_price_usd": 500.0}
+            for kind in "CP"
+        ]  # fmt: skip
+        path = tmp_path / str(expiry)
+        path.mkdir()
+        state = vrp._init_state(cfg, expiry - H) | {"positions": legs, "cash_usd": 48_000.0}
+        (path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        out = run_options_vrp_paper_tick(
+            None, state_dir=path, cfg=cfg, now_ms=expiry + H, chains_by_coin={"BTC": []},
+            closes_by_coin={"BTC": [spot] * 78}, funding_rates_by_coin={},
+        )["state"]  # fmt: skip
+        assert out["positions"] == []
+        assert out["cum_costs_usd"] == pytest.approx(fee)
+        assert out["cash_usd"] == pytest.approx(48_000.0 + 2.0 * (spot - strike) - fee)
+    # A call one dollar in the money pays 12.5% of that dollar.
+    assert vrp._delivery_fee_usd(cfg, -3.0, spot, 1.0, _ms(2026, 12, 18, 8)) == pytest.approx(3 * 0.125)
+
+
 def test_options_vrp_opens_only_two_sided_tight_quotes(tmp_path: Path) -> None:
     now = _ms(2026, 12, 18, 12)
     cfg = OptionsVrpConfig(underlyings=("BTC",))

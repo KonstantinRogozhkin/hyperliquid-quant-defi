@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant import alpha_families as af
+from hl_quant.common.kernel_jail import warn_missing_layers
 from hl_quant.common.strategy_guard import (
     SAFE_BUILTIN_NAMES,
     StrategySandboxError,
@@ -43,12 +44,6 @@ import sys
 from pathlib import Path
 import numpy as np
 import pandas as pd
-
-try:
-    import resource
-    resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
-except Exception:
-    pass
 
 sys.dont_write_bytecode = True
 src_root, in_npz, in_meta, src_py, out_npz, out_meta = sys.argv[1:7]
@@ -76,17 +71,17 @@ source = Path(src_py).read_text(encoding="utf-8")
 # The outputs are opened first: from here on the process can neither open files nor start anything.
 weights_fh = open(out_npz, "wb")
 meta_fh = open(out_meta, "w", encoding="utf-8")
-ss.install_runtime_guard(warm_sklearn="sklearn" in source)
+layers = ss.install_runtime_guard(warm_sklearn="sklearn" in source)
 fn, mode = ss.load_strategy_callable(source)
 weights = fn(view, config)
 if not isinstance(weights, pd.DataFrame):
-    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": False}))
+    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": False, "layers": layers}))
 else:
     idx_list = [int(x) if isinstance(x, (int, np.integer)) else str(x) for x in weights.index.tolist()]
     col_list = [str(c) for c in weights.columns.tolist()]
     arr = np.asarray(weights.to_numpy(dtype=np.float64, copy=False), dtype=np.float64)
     np.savez(weights_fh, weights=arr)
-    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": True, "index": idx_list, "columns": col_list}))
+    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": True, "index": idx_list, "columns": col_list, "layers": layers}))
 weights_fh.close()
 meta_fh.close()
 """
@@ -536,6 +531,7 @@ def _run_strategy_subprocess(
                     "OMP_NUM_THREADS": "1",
                     "MKL_NUM_THREADS": "1",
                     "NUMEXPR_NUM_THREADS": "1",
+                    "ARROW_DEFAULT_MEMORY_POOL": "system",  # mimalloc books 1 GiB up front, all of the memory limit
                 },
                 cwd=tmp_dir,
                 capture_output=True,
@@ -553,6 +549,7 @@ def _run_strategy_subprocess(
         if not out_meta.is_file():
             raise StrategySandboxError("strategy subprocess produced no output metadata")
         meta = json.loads(out_meta.read_text(encoding="utf-8"))
+        warn_missing_layers(meta.get("layers") or ())
         mode = str(meta.get("mode", "hl_single_venue"))
         if not meta.get("is_dataframe", False):
             return None, mode
