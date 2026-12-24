@@ -6,14 +6,10 @@ import { useLang } from "../i18n";
 import { sleeveDisplayName } from "../strategyGuides";
 import type { OverviewPayload } from "../types";
 import { LegChip, parseLegs, PositionSpreadModal } from "./PositionSpreadModal";
-<<<<<<< HEAD
 import { StablecoinPriceBadge } from "./ReserveNotices";
-import { SectionTitle, Th, Tip } from "./Tooltip";
-=======
 import { GlossarySortTh } from "./SortTh";
 import { SectionTitle, Tip } from "./Tooltip";
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
->>>>>>> origin/main
 
 type DealSortKey = "default" | "notional_desc" | "carry_desc" | "apr_desc" | "pnl_desc" | "pnl_asc" | "payback_desc";
 
