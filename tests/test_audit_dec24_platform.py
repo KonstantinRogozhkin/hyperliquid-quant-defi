@@ -756,6 +756,7 @@ def test_manual_autopilot_tick_uses_the_worker_parameters(tmp_path: Path) -> Non
     env.update(
         PYTHON_BIN=str(fake), HL_OPS_LOCK_HELD="1", BACKTESTER_LOG_DIR=str(tmp_path / "logs"),
         HL_DATA_ROOT=str(tmp_path / "paper"), HL_AUTOPILOT_TELEGRAM="0",
+        PYTHONPATH=str(ROOT / "src"),  # CI runs from the checkout, the package is not installed there
     )
     wrapper = tmp_path / "scripts/ops/run_hl_autopilot_tick.sh"  # no .venv next to it, so PYTHON_BIN is honoured
     wrapper.parent.mkdir(parents=True)
