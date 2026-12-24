@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "../apiClient";
+import { curveSince, resetLabel } from "../arenaPeriod";
 import { FETCH_TIMEOUT_MS, fmtCostUsd, fmtDuration, fmtInt, fmtPct, fmtSignedUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AiArenaParticipant, PortfolioComparePayload } from "../types";
@@ -148,6 +149,7 @@ export function AiArenaWorkspace({
     [participants],
   );
 
+  const resetMs = arena?.cohort_reset_ms;
   const chartData = useMemo<{ series: SeriesLine[]; dates: string[] }>(() => {
     const byId = new Map((payload?.portfolios ?? []).map((r) => [r.id, r]));
     const dateSet = new Set<string>();
@@ -155,12 +157,13 @@ export function AiArenaWorkspace({
     filtered.forEach((p) => {
       const curve = byId.get(p.row_id)?.curve;
       if (!curve || curve.dates.length < 2 || curve.return_pct.length < 2) return;
-      const pts: Array<{ d: string; v: number }> = [];
+      const raw: Array<{ d: string; v: number }> = [];
       const len = Math.min(curve.dates.length, curve.return_pct.length);
       for (let i = 0; i < len; i += 1) {
         const v = Number(curve.return_pct[i]);
-        if (Number.isFinite(v)) pts.push({ d: curve.dates[i], v });
+        if (Number.isFinite(v)) raw.push({ d: curve.dates[i], v });
       }
+      const pts = curveSince(raw, resetMs);
       if (pts.length < 2) return;
       pts.forEach((pt) => dateSet.add(pt.d));
       series.push({
@@ -172,7 +175,7 @@ export function AiArenaWorkspace({
       });
     });
     return { series, dates: [...dateSet].sort() };
-  }, [filtered, payload, colorById]);
+  }, [filtered, payload, colorById, resetMs]);
 
   const days = arena?.days ?? 0;
   const review = Math.max(1, arena?.review_days ?? 30);
@@ -314,6 +317,11 @@ export function AiArenaWorkspace({
               <h3 className="section-title" style={{ margin: 0 }}>
                 {t("Leaderboard — Models & Baselines", "Лидерборд — модели и бейзлайны")}
               </h3>
+              {resetMs && (
+                <small className="muted" data-testid="ai-arena-period">
+                  {t(`All results since ${resetLabel(resetMs, "en")}, when the arms got equal rules.`, `Все результаты с ${resetLabel(resetMs, "ru")}, когда правила участников уравняли.`)}
+                </small>
+              )}
               <small className="muted">{t("Click any row to inspect its latest decision, tools, and history.", "Нажмите на строку, чтобы открыть подробный разбор решения, инструментов и истории.")}</small>
             </div>
             <div className="table-wrap">

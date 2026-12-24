@@ -23,6 +23,7 @@ from hl_quant.autopilot.config import (
 )
 from hl_quant.autopilot.evidence_allocation import _complete_daily_returns
 from hl_quant.autopilot.expected_returns import _select_payback_return_series, estimate_sleeve_expected_apr_pct
+from hl_quant.autopilot.portfolios.allocators import _aligned_return_matrix, _dated_daily_returns
 from hl_quant.autopilot.risk_budget import (
     MAX_ACTIVE_SLEEVE_WEIGHT,
     QUARANTINE,
@@ -30,6 +31,7 @@ from hl_quant.autopilot.risk_budget import (
     SAFETY_CEILINGS,
     XS,
     PaperRiskPolicy,
+    coin_weights,
 )
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr
 from hl_quant.common.io import write_json_atomic
@@ -37,7 +39,8 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
 
-PACKET_VERSION = "1.0"
+# 1.1: coin exposures are shares of the portfolio's own NAV (1.0: USD of the live fund's last orders).
+PACKET_VERSION = "1.1"
 DAYS_PER_YEAR = 365.0
 RISK_MODE = Literal["normal", "freeze", "defensive"]
 ASSET_CLASS = Literal[
@@ -270,7 +273,10 @@ def _window_metrics(series: np.ndarray, *, tier0_apr_pct: float) -> SleeveMetric
     )
 
 
-def _corr_matrix(tracks: Mapping[str, np.ndarray], window_days: int) -> tuple[dict[str, dict[str, float]], float]:
+def _corr_matrix(
+    tracks: Mapping[str, np.ndarray], window_days: int, dated: Mapping[str, dict[str, float]] | None = None
+) -> tuple[dict[str, dict[str, float]], float]:
+    """Correlations over the same calendar days when the tracks are dated, else over their last days."""
     eligible = sorted(k for k, arr in tracks.items() if arr.size >= max(3, min(window_days, 7)))
     if len(eligible) < 2:
         n_eff = float(len(eligible)) if eligible else 1.0
@@ -278,7 +284,9 @@ def _corr_matrix(tracks: Mapping[str, np.ndarray], window_days: int) -> tuple[di
     n = min(window_days, *(int(tracks[k].size) for k in eligible))
     if n < 3:
         return {k: {k: 1.0} for k in eligible}, float(len(eligible))
-    mat = np.column_stack([tracks[k][-n:] for k in eligible])
+    mat, n = _aligned_return_matrix(
+        eligible, {k: tracks[k][-n:] for k in eligible}, dict(dated or {}), lookback_days=n, min_days=min(n, 7)
+    )
     p = mat.shape[1]
     stds = np.std(mat, axis=0, ddof=1)
     valid = stds > 1e-12
@@ -342,6 +350,24 @@ def _coin_exposures_from_netting(netting_snapshot: Mapping[str, Any] | None) -> 
     return top_net, top_gross
 
 
+def _own_coin_exposures(
+    exposures: Mapping[str, Mapping[str, float]], state: Mapping[str, Any], nav: float
+) -> tuple[dict[str, float], dict[str, float]]:
+    """``(net, gross)`` of the ten largest coins this portfolio holds, as shares of its NAV (the caps' unit)."""
+    weights = {str(k): max(0.0, as_float(v)) for k, v in (state.get("actual_weights") or {}).items()}
+    for name, usd in (state.get("portable_alpha_overlay_usd") or {}).items():
+        weights[str(name)] = weights.get(str(name), 0.0) + max(0.0, as_float(usd)) / nav
+    held = {name: dict(legs) for name, legs in exposures.items() if weights.get(name, 0.0) > 0.0}
+    net = coin_weights(weights, held)
+    gross = coin_weights(weights, {name: {c: abs(v) for c, v in legs.items()} for name, legs in held.items()})
+
+    def top(values: dict[str, float]) -> dict[str, float]:
+        ranked = sorted(values.items(), key=lambda kv: (-abs(kv[1]), kv[0]))[:10]
+        return {coin: round(v, 6) for coin, v in ranked if abs(v) >= 1e-6}
+
+    return top(net), top(gross)
+
+
 def build_fund_state_packet(
     *,
     sleeves: Mapping[str, Mapping[str, Any]],
@@ -352,11 +378,16 @@ def build_fund_state_packet(
     step_index: int = 0,
     relative_hour: float = 0.0,
     netting_snapshot: Mapping[str, Any] | None = None,
+    sleeve_exposures: Mapping[str, Mapping[str, float]] | None = None,
     allowed_sleeves: Sequence[str] | None = None,
     btc_dvol: float | None = None,
     daily_closes: Mapping[str, Sequence[float]] | None = None,
 ) -> FundStatePacket:
-    """Build a deterministic, offline ``FundStatePacket`` from frozen tick inputs."""
+    """Build a deterministic, offline ``FundStatePacket`` from frozen tick inputs.
+
+    ``sleeve_exposures`` is the signed coin exposure per $1 of each sleeve, the reading the executor's own coin
+    and net delta caps use. With it the packet shows this portfolio's coins, and the validator can check the caps.
+    """
     tier0_info = sleeves.get(RESERVE) or {}
     tier0_apr = max(0.0, as_float(tier0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct))
     nav = max(1.0, as_float(state.get("net_equity_usd"), cfg.starting_capital_usd))
@@ -449,12 +480,13 @@ def build_fund_state_packet(
         lockup_h = max(0.0, as_float(info.get("lockup_hours_remaining")))
         if name == "hlp_savings_reserve" and lockup_h <= 0.0:
             lockup_h = max(0.0, as_float(state.get("hlp_lockup_hours_remaining")))
-        coin_exp = info.get("coin_exposures")
+        coin_exp = (sleeve_exposures or {}).get(name) or info.get("coin_exposures")
         parsed_coin_exp = (
             {str(c): round(as_float(v), 6) for c, v in coin_exp.items()}
             if isinstance(coin_exp, Mapping)
             else {}
         )
+        net_frac = sum(parsed_coin_exp.values()) if sleeve_exposures is not None else as_float(info.get("net_delta_frac"))
         issuer_exp = info.get("issuer_exposures")
         parsed_issuer_exp = (
             {str(c): round(as_float(v), 6) for c, v in issuer_exp.items()}
@@ -489,14 +521,19 @@ def build_fund_state_packet(
                 rebalance_cost_bps_oneway=round(max(0.0, reb_bps), 3),
                 daily_returns_30d=[round(float(x), 8) for x in track[-30:].tolist()],
                 coin_exposures=parsed_coin_exp,
-                net_delta_frac=round(as_float(info.get("net_delta_frac")), 6),
+                net_delta_frac=round(net_frac, 6),
                 issuer_exposures=parsed_issuer_exp,
             )
         )
 
-    corr_14d, _ = _corr_matrix(tracks, 14)
-    corr_30d, n_eff = _corr_matrix(tracks, 30)
-    top_net, top_gross = _coin_exposures_from_netting(netting_snapshot)
+    dated = {name: _dated_daily_returns(sleeves_dict.get(name) or {}) for name in sleeve_names}
+    corr_14d, _ = _corr_matrix(tracks, 14, dated)
+    corr_30d, n_eff = _corr_matrix(tracks, 30, dated)
+    top_net, top_gross = (
+        _coin_exposures_from_netting(netting_snapshot)
+        if sleeve_exposures is None
+        else _own_coin_exposures(sleeve_exposures, state, nav)
+    )
 
     ys_info = sleeves.get("hyperevm_yield_stack") or {}
     ys_rates_raw = ys_info.get("yield_stack_protocol_aprs") or tier0_info.get("yield_stack_protocol_aprs") or {}

@@ -35,10 +35,11 @@ from hl_quant.autopilot.portfolios.spec import PortfolioSpec, load_portfolio_spe
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.common.config_loader import default_config_root
 from hl_quant.common.env import env_bool
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.jsonl_log import append_jsonl
 from hl_quant.common.num import as_int
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd
 
 COUNCIL_DIR = "hl_ai_council"
 DECISIONS_SUBDIR = "decisions"
@@ -276,7 +277,6 @@ def run_ai_council_tick(
         if (allow_primary or not s.is_primary) and s.enabled and isinstance(s.policy, AiDecisionPolicy)
     ]
     primary_state = portfolio_store(data_root).read_state() or {}
-    netting_snap = read_json_safe(portfolio_store(data_root).netting_snapshot)
 
     with frozen_inputs(data_root, dict(market)) as frozen:
         sleeves = _read_tick_sleeves(frozen, cfg)
@@ -290,6 +290,10 @@ def run_ai_council_tick(
             spec_cfg = policy.configure(cfg)
             spec_state = _spec_state(data_root, spec, primary_state)
             allowed = policy.selection.allowed or None
+            # Each arm is shown the coins of its own book, never those of the live fund.
+            exposures, _ = extract_sleeve_exposures_per_usd(
+                frozen, cta_state=dict_or_empty(spec_state.get("cta_state")), include_hedges=True
+            )
             spec_packets[spec.id] = build_fund_state_packet(
                 sleeves=sleeves,
                 state=spec_state,
@@ -297,7 +301,7 @@ def run_ai_council_tick(
                 policy=policy,
                 ts_ms=snap_ts_ms,
                 allowed_sleeves=allowed,
-                netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+                sleeve_exposures=exposures,
                 btc_dvol=btc_dvol_val,
                 daily_closes=closes_map_val,
             )
@@ -308,6 +312,9 @@ def run_ai_council_tick(
         if canonical_spec is not None:
             episode_packet = spec_packets[canonical_spec.id]
         else:
+            exposures, _ = extract_sleeve_exposures_per_usd(
+                frozen, cta_state=dict_or_empty(primary_state.get("cta_state")), include_hedges=True
+            )
             episode_packet = build_fund_state_packet(
                 sleeves=sleeves,
                 state=primary_state,
@@ -315,7 +322,7 @@ def run_ai_council_tick(
                 policy=None,
                 ts_ms=snap_ts_ms,
                 allowed_sleeves=None,
-                netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+                sleeve_exposures=exposures,
                 btc_dvol=btc_dvol_val,
                 daily_closes=closes_map_val,
             )

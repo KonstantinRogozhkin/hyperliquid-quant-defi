@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import json
+from itertools import islice
+from math import sqrt
 from pathlib import Path
+from statistics import fmean, stdev
 from typing import Any
 
 from hl_quant.autopilot.ai_council.providers import (
@@ -12,9 +14,9 @@ from hl_quant.autopilot.ai_council.providers import (
     parse_model_spec_with_effort,
 )
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec
-from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.jsonl_log import iter_jsonl_reverse, jsonl_generations
 from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path
 
@@ -24,6 +26,7 @@ REVIEW_DAYS = 30
 _MAX_RECENT_DECISIONS = 12
 _MAX_TOOL_CALLS_PER_STAGE = 12
 _DAY_MS = 86_400_000
+_MIN_RATE_DAYS = 7
 PROVIDER_ERROR_PREFIX = "provider_error"
 
 _FORMULA_LABELS: dict[str, str] = {
@@ -133,7 +136,7 @@ def _decision_cost_usd(doc: dict[str, Any]) -> float:
 
 def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | None = None) -> dict[str, Any]:
     path = Path(data_root) / "hl_ai_council" / "decisions" / portfolio_id / "audit.jsonl"
-    if not path.is_file():
+    if not jsonl_generations(path):
         return {
             "decisions": 0,
             "holds": 0,
@@ -154,17 +157,8 @@ def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | No
     violations = 0
     cost = 0.0
     parsed_docs: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines()[-500:]:
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            doc = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            note_degraded(__name__, "read_audit_line", exc)
-            continue
-        if not isinstance(doc, dict):
-            continue
+    # The rotated file counts too, or a rotation would reset the counters.
+    for doc in reversed(list(islice(iter_jsonl_reverse(path), 500))):
         if min_ts_ms is not None:
             doc_ts = int(opt_finite_float(doc.get("generated_at_ms")) or 0)
             if doc_ts < min_ts_ms:
@@ -338,6 +332,29 @@ def _daily_excess_by_day(prof: dict[str, Any]) -> dict[int, float] | None:
     return out
 
 
+def _period_stats(prof: dict[str, Any], row: dict[str, Any]) -> dict[str, float | None]:
+    """Return, excess, APY and Sharpe of an arm over the cohort's own period.
+
+    The page row covers the portfolio's whole life. After a cohort reset the dollar columns start at the reset, so
+    percentages from the row would describe another period, and could even have the opposite sign. APY and Sharpe
+    (of the daily excess over Tier-0) need a week of data.
+    """
+    capital = opt_finite_float(prof.get("capital_usd"))
+    pnl, excess = opt_finite_float(prof.get("net_pnl_usd")), opt_finite_float(prof.get("excess_usd"))
+    if not capital or capital <= 0.0 or pnl is None or excess is None:
+        return {k: opt_finite_float(row.get(k)) for k in ("return_pct", "excess_vs_tier0_pct", "apy_pct", "sharpe")}
+    days = ((opt_finite_float(prof.get("last_ms")) or 0.0) - (opt_finite_float(prof.get("first_ms")) or 0.0)) / _DAY_MS
+    daily = [v for v in (opt_finite_float(x) for x in prof.get("daily_excess_usd") or []) if v is not None]
+    spread = stdev(daily) if len(daily) >= _MIN_RATE_DAYS else 0.0
+    growth = 1.0 + pnl / capital
+    return {
+        "return_pct": round(pnl / capital * 100.0, 4),
+        "excess_vs_tier0_pct": round(excess / capital * 100.0, 4),
+        "apy_pct": round((growth ** (365.0 / days) - 1.0) * 100.0, 2) if days >= _MIN_RATE_DAYS and growth > 0 else None,
+        "sharpe": round(fmean(daily) / spread * sqrt(365.0), 2) if spread > 1e-9 else None,
+    }
+
+
 def _pick_leader(
     candidates: list[tuple[str, float | None, dict[int, float] | None]],
 ) -> tuple[str | None, float | None, int]:
@@ -449,13 +466,10 @@ def build_ai_arena_payload(
                 "cadence_hours": opt_finite_float(getattr(spec.policy, "cadence_hours", None)),
                 "is_baseline": arm == BASELINE_ARM,
                 "status": str(row.get("status") or ("enabled" if spec.enabled else "paused")),
-                "apy_pct": opt_finite_float(row.get("apy_pct")),
-                "return_pct": opt_finite_float(row.get("return_pct")),
-                "excess_vs_tier0_pct": opt_finite_float(row.get("excess_vs_tier0_pct")),
+                **_period_stats(prof, row),
                 "excess_usd": round(excess_usd, 2) if excess_usd is not None else None,
                 "delta_vs_baseline_usd": delta_vs_base,
                 "delta_ci95_usd": [round(float(v), 2) for v in ci] if isinstance(ci, list) and len(ci) == 2 else None,
-                "sharpe": opt_finite_float(row.get("sharpe")),
                 "max_drawdown_pct": opt_finite_float(prof.get("max_drawdown_pct"))
                 if prof.get("max_drawdown_pct") is not None
                 else opt_finite_float(row.get("max_drawdown_pct")),

@@ -10,7 +10,7 @@ anti-whiplash hysteresis, switch cooldown, and multi-tick confirmation before ro
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
+from itertools import islice
 import math
 from pathlib import Path
 from typing import Any
@@ -19,9 +19,9 @@ from hl_quant.autopilot.ai_council.providers import DEFAULT_MODELS, parse_model_
 from hl_quant.autopilot.portfolios.allocators import AiDecisionPolicy
 from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec
-from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
+from hl_quant.common.jsonl_log import iter_jsonl_reverse
 from hl_quant.common.num import as_int, opt_finite_float
 from hl_quant.common.portfolio_store import cohort_summary_path
 
@@ -117,20 +117,10 @@ def _is_soft_only_safety_violation(fallback_reason: Any) -> bool:
 
 
 def _count_safety_violations(data_root: Path, portfolio_id: str) -> int:
-    path = _audit_path(data_root, portfolio_id)
-    if not path.is_file():
-        return 0
     violations = 0
-    for line in path.read_text(encoding="utf-8").splitlines()[-500:]:
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            doc = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            note_degraded(__name__, "read_champion_audit_line", exc)
-            continue
-        if isinstance(doc, dict) and not bool(doc.get("safety_passed", True)):
+    # The rotated file counts too, or a rotation would clear an arm's violations.
+    for doc in islice(iter_jsonl_reverse(_audit_path(data_root, portfolio_id)), 500):
+        if not bool(doc.get("safety_passed", True)):
             if _is_soft_only_safety_violation(doc.get("fallback_reason")):
                 continue
             violations += 1

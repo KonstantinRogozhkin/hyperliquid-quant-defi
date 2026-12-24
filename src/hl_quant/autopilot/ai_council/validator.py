@@ -11,6 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from hl_quant.autopilot.ai_council.packet import FundStatePacket, SleeveStateRow
 
 
+# Models round the weights they repeat: a holding within 1% of the current one has not grown.
+_ROUNDING = 1.01
+
+
 class DecisionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -90,7 +94,9 @@ def validate_allocation(
     max_step = 0.0
     quarantined = set(c.quarantined_sleeves)
     coin_net: dict[str, float] = {}
+    coin_held: dict[str, float] = {}
     net_delta = 0.0
+    net_held = 0.0
 
     for sid, row in by_id.items():
         w = clean.get(sid, 0.0)
@@ -116,8 +122,10 @@ def validate_allocation(
             violations.append(f"defensive_mode_risk_increase:{sid}:{w:.4f}>{cur_w:.4f}")
 
         net_delta += w * row.net_delta_frac
+        net_held += cur_w * row.net_delta_frac
         for coin, frac in row.coin_exposures.items():
             coin_net[coin] = coin_net.get(coin, 0.0) + w * frac
+            coin_held[coin] = coin_held.get(coin, 0.0) + cur_w * frac
 
     tier0_w = _find_reserve_weight(clean, by_id)
     ys_w = _find_fixed_weight(clean, by_id)
@@ -131,9 +139,11 @@ def validate_allocation(
         violations.append(f"max_yield_stack_exceeded:{ys_w:.4f}>{c.max_yield_stack_weight:.4f}")
 
     max_coin_exp = max((abs(v) for v in coin_net.values()), default=0.0)
-    if coin_net and max_coin_exp > c.coin_cap + 1e-6:
-        violations.append(f"coin_cap_exceeded:{max_coin_exp:.4f}>{c.coin_cap:.4f}")
-    if abs(net_delta) > c.net_delta_cap + 1e-6:
+    # A drifted book may already sit over a cap. Holding or cutting it is no violation: the executor trims it.
+    grown = [abs(v) for coin, v in coin_net.items() if abs(v) > abs(coin_held.get(coin, 0.0)) * _ROUNDING + 1e-6]
+    if max(grown, default=0.0) > c.coin_cap + 1e-6:
+        violations.append(f"coin_cap_exceeded:{max(grown):.4f}>{c.coin_cap:.4f}")
+    if abs(net_delta) > c.net_delta_cap + 1e-6 and abs(net_delta) > abs(net_held) * _ROUNDING + 1e-6:
         violations.append(f"net_delta_cap_exceeded:{abs(net_delta):.4f}>{c.net_delta_cap:.4f}")
 
     return ValidationResult(
