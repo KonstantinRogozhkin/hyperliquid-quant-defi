@@ -40,7 +40,6 @@ from hl_quant.autopilot.state import (
     _load_or_init_autopilot_state,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, _backfill_tick_history, _load_tick_market, _read_tick_sleeves
-from hl_quant.autopilot.yield_stack import yield_stack_rebalance_bps
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.state_io import read_state
@@ -48,6 +47,7 @@ from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.portfolio.issuer_peg import with_issuer_pegs
 from hl_quant.portfolio.pt_series import with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
+from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
 from hl_quant.storage.fund_ledger import fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -236,7 +236,7 @@ def _run_autopilot_tick_locked(
     bands = _rebalance_bands(ctx, allocation)
     plan = _plan_transfers(ctx, allocation, bands)
     stack = book.ys_mix
-    stack_bps = yield_stack_rebalance_bps(cfg, stack.fractions, stack.lots) if stack else None
+    stack_bps = stack_leg_cost_bps(cfg, stack.fractions, stack.lots) if stack else None
     costs = RebalanceCosts(cfg, sleeves, holdings.gross_before_rebal, stack_bps)
     quote = _price_rotation(ctx, allocation, bands, plan, costs)
     decision = _decide_rebalance(ctx, allocation, bands, plan, quote)

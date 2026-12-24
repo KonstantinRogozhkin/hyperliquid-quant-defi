@@ -151,19 +151,19 @@ def test_worker_reads_the_quotes_after_the_prices(tmp_path: Path, monkeypatch: p
 
 
 def test_measured_costs_price_the_stack_in_decisions_and_on_the_page() -> None:
-    from hl_quant.autopilot.yield_stack import yield_stack_rebalance_bps
+    from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
 
     cfg = AutopilotConfig()
     lots = {"axis": _lot(SUSDX, 13.0, 90), "liminal": {**_lot(LIMUSD, 10.0, None), "chain": "HyperEVM"}}
     fractions = {"axis": 0.5, "liminal": 0.3}
-    assert yield_stack_rebalance_bps(cfg, fractions, lots) == 15.0  # nothing measured yet
+    assert stack_leg_cost_bps(cfg, fractions, lots) == 15.0  # nothing measured yet
     marks = [PtMark(SUSDX, 13.0, T0 + 90 * DAY_MS, swap_bps=37.0)]
     quotes = [_quote(SUSDX, "axis", 13.0, 90), _quote(LIMUSD, "liminal", 10.0, None, "HyperEVM")]
     mix = _mix(fractions, lots, {"axis": 13.0, "liminal": 10.0}, quotes, marks=marks)
     assert mix.lots["axis"]["swap_bps"] == 37.0 and "swap_bps" not in mix.lots["liminal"]
-    bps = yield_stack_rebalance_bps(cfg, fractions, mix.lots)
+    bps = stack_leg_cost_bps(cfg, fractions, mix.lots)
     assert bps == pytest.approx(0.5 * 37.0 + 0.3 * 5.0)
-    assert yield_stack_rebalance_bps(AutopilotConfig(yield_stack_rebalance_cost_bps=0.0), fractions, mix.lots) == 0.0
+    assert stack_leg_cost_bps(AutopilotConfig(yield_stack_rebalance_cost_bps=0.0), fractions, mix.lots) == 0.0
     assert RebalanceCosts(cfg, {}, 1e5, bps).yield_stack_leg_cost_usd(10_000.0) == pytest.approx(bps)
 
     state = {"yield_stack_held_mix": fractions, "yield_stack_held_lots": mix.lots}
@@ -186,6 +186,15 @@ def test_a_dear_lot_is_not_swapped_on_a_payback_its_real_cost_does_not_give() ->
     assert _mix(held, lots, aprs, quotes, marks=marks, **kw).reason == "switch_payback"
     marks = [PtMark(SUSDX, 6.0, T0 + 90 * DAY_MS, swap_bps=40.0)]
     assert _mix(held, lots, aprs, quotes, marks=marks, **kw).reason == "held"
+
+
+def test_a_broken_route_closes_a_series_but_does_not_price_the_sale_of_a_held_lot() -> None:
+    kw: dict[str, Any] = {"target_fractions": {"axis": 0.6}, "target_apr_pct": 10.0, "tier0_apr_pct": 6.1}
+    quotes, marks = [_quote(SUSDX, "axis", 12.0, 90)], [PtMark(SUSDX, 12.0, T0 + 90 * DAY_MS, swap_bps=4_448.0)]
+    held = _mix({"axis": 0.4}, {"axis": _lot(SUSDX, 12.0, 90, swap_bps=30.0)}, {"axis": 12.0}, quotes, marks=marks, **kw)
+    assert held.reason == "held" and held.lots["axis"]["swap_bps"] == 30.0  # not topped up through that pool
+    trimmed = _mix(held.fractions, held.lots, {"axis": 12.0}, quotes, marks=marks, **kw | {"protocol_cap": lambda _p: 0.08})
+    assert trimmed.reason == "forced_cap(axis)" and trimmed.switch_cost_usd == pytest.approx(100_000 * 0.2 * 30 / 1e4, rel=0.01)
 
 
 # --------------------------------------------------------------------------- cash left by a redeemed PT

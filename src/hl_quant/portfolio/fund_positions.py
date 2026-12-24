@@ -16,7 +16,7 @@ from typing import Any
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.domain.positions import PositionSnapshot, position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY, engine_of
-from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, stack_leg_cost_bps
+from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, any_cost_measured
 
 __all__ = [
     "SleeveBook",
@@ -208,7 +208,7 @@ def yield_stack_rows(
     lots = fund_state.get("yield_stack_held_lots") or {}
 
     policy = YieldStackSwitchPolicy()
-    measured = stack_leg_cost_bps(held, lots, policy) is not None
+    measured = any_cost_measured(held, lots)
 
     def _row(symbol: str, usd: float, apr_pct: float, maturity_ms: Any = None, cost_bps: float = 0.0) -> dict[str, Any]:
         bps = cost_bps if measured else exit_cost_bps

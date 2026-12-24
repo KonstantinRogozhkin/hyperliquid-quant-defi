@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+import math
 import re
 from typing import Any
 
@@ -42,6 +43,9 @@ _PT_LOOP_RE = re.compile(r"\s+Loop\s+(\d+(?:\.\d+)?)x")
 _ANY_LOOP_RE = re.compile(r"\bloop\s+(\d+(?:\.\d+)?)x", re.IGNORECASE)
 # A lot's maturity comes from whole days in the row name; two series of one PT are at least a week apart.
 _PT_SERIES_TOLERANCE_MS = 3 * MS_PER_DAY
+# A dearer quote is an empty pool or a broken route (PT-sUSDe on Monad: 44% on $10k in a $15M pool). It closes a
+# series to new money, but nobody would sell a held lot at it.
+MAX_EXIT_SWAP_BPS = 1_000.0
 
 
 def instrument_leverage(instrument: object) -> float:
@@ -184,6 +188,18 @@ class YieldStackSwitchPolicy:
     # Drifting weights call for a tiny trade at every tick, and one swap cheap enough to pay back would make them all.
     min_trade_fraction: float = 0.02
 
+    @classmethod
+    def from_config(cls, cfg: Any) -> YieldStackSwitchPolicy:
+        """The policy of an ``AutopilotConfig``."""
+        return cls(
+            cost_bps=cfg.yield_stack_switch_cost_bps,
+            payback_days=cfg.yield_stack_switch_payback_days,
+            cap_tolerance=cfg.yield_stack_cap_tolerance,
+            floating_cost_bps=cfg.yield_stack_floating_cost_bps,
+            cross_chain_cost_bps=cfg.yield_stack_cross_chain_cost_bps,
+            pt_cost_bps=cfg.yield_stack_pt_cost_bps,
+        )
+
     def leg_cost_bps(self, lot: Mapping[str, Any] | None) -> float:
         if not lot or not str(lot.get("instrument") or ""):
             return max(0.0, self.cost_bps)
@@ -207,15 +223,20 @@ class YieldStackSwitchPolicy:
         return premium_bps_per_day > 0.0 and premium_bps_per_day * max(0.0, days) >= self.leg_cost_bps(lot)
 
 
-def stack_leg_cost_bps(
-    fractions: Mapping[str, Any], lots: Mapping[str, Any], policy: YieldStackSwitchPolicy
-) -> float | None:
+def any_cost_measured(fractions: Mapping[str, Any], lots: Mapping[str, Any]) -> bool:
+    return any((lots.get(p) or {}).get("swap_bps") is not None for p in fractions)
+
+
+def stack_leg_cost_bps(cfg: Any, fractions: Mapping[str, Any], lots: Mapping[str, Any]) -> float:
     """One-way cost of moving a slice of the whole stack: every lot at its own cost, its cash for free.
 
-    ``None`` until a lot's cost was measured: the flat ``yield_stack_rebalance_cost_bps`` applies.
+    Until a lot's cost was measured it is the flat ``yield_stack_rebalance_cost_bps`` of ``cfg``; 0 there makes the
+    stack free to move, as it once was.
     """
-    if not any((lots.get(p) or {}).get("swap_bps") is not None for p in fractions):
-        return None
+    flat = max(0.0, float(cfg.yield_stack_rebalance_cost_bps))
+    if not flat or not any_cost_measured(fractions, lots):
+        return flat
+    policy = YieldStackSwitchPolicy.from_config(cfg)
     return sum(float(f or 0.0) * policy.leg_cost_bps(lots.get(p)) for p, f in fractions.items())
 
 
@@ -265,9 +286,9 @@ def pt_price(yield_pct: float, years: float) -> float:
     return (1.0 + max(-0.99, yield_pct / 100.0)) ** (-years)
 
 
-def _with_swap_cost(lot: dict[str, Any], own: PtMark | None) -> None:
+def _with_swap_cost(lot: dict[str, Any], own: PtMark | None, limit_bps: float = math.inf) -> None:
     """Put the measured swap cost of the lot's series on the lot; the last one stays when there is no newer."""
-    if own is not None and own.swap_bps is not None:
+    if own is not None and own.swap_bps is not None and own.swap_bps <= limit_bps:
         lot["swap_bps"] = round(own.swap_bps * instrument_leverage(lot.get("instrument")), 2)
 
 
@@ -537,7 +558,7 @@ def resolve_held_mix(
         base_inst, loop_lev = split_pt_loop(inst)
         # The lot's own series is marked at its live quote even when it may no longer be bought (depeg, thin pool).
         own = series_mark(marks, lot)
-        _with_swap_cost(lot, own)
+        _with_swap_cost(lot, own, MAX_EXIT_SWAP_BPS)
         lot_quotes = q_map
         if own is not None:
             base_quote = q_map.get(base_inst) or InstrumentQuote(
@@ -560,7 +581,7 @@ def resolve_held_mix(
                 "entry_apr_pct": round(plain_apr, 4),
                 "mark_apr_pct": round(plain_apr, 4),
             }
-            _with_swap_cost(lot, own)
+            _with_swap_cost(lot, own, MAX_EXIT_SWAP_BPS)
             rets[p] = plain_apr / 100.0 / HOURS_PER_YEAR * hours
             lots[p] = lot
             delevered_unverified.append(p)
@@ -757,7 +778,7 @@ def resolve_held_mix(
                 continue
             cap = protocol_cap(p) / alloc_weight if alloc_weight > 0.0 else 0.0
             share = min(cash, min(target_fractions[p], cap) - drifted.get(p, 0.0))
-            if share >= policy.min_trade_fraction and policy.entry_pays(lot or new, tier0_apr_pct, now_ms):
+            if share >= policy.min_trade_fraction and policy.entry_pays(new, tier0_apr_pct, now_ms):
                 out[p] = share
                 cash -= share
         return out

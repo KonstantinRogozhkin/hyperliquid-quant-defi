@@ -27,7 +27,7 @@ class RebalanceCosts:
     cfg: AutopilotConfig
     sleeves: dict[str, dict[str, Any]]
     gross_before_rebal: float
-    # One-way cost of the lots the stack holds now (``yield_stack_rebalance_bps``); None when it holds none.
+    # One-way cost of the lots the stack holds now (``stack_leg_cost_bps``); None when it holds none.
     stack_bps: float | None = None
 
     def bps(self, k_name: str) -> float:

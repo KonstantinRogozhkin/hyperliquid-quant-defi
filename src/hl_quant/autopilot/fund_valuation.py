@@ -21,7 +21,7 @@ from hl_quant.autopilot.risk_budget import (
     loss_budget,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
-from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap, yield_stack_switch_policy
+from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers
@@ -30,6 +30,7 @@ from hl_quant.portfolio.yield_stack_feed import held_pt_marks
 from hl_quant.portfolio.yield_stack_mix import (
     InstrumentQuote,
     YieldStackMix,
+    YieldStackSwitchPolicy,
     resolve_held_mix,
     target_mix,
 )
@@ -273,7 +274,7 @@ def _mark_portfolio(
                             str(p): max(0.0, as_float(f))
                             for p, f in dict_or_empty(state.get("yield_stack_held_mix")).items()
                         },
-                        policy=yield_stack_switch_policy(ys_cfg),
+                        policy=YieldStackSwitchPolicy.from_config(ys_cfg),
                         quotes={
                             str(k): InstrumentQuote(**q)
                             for k, q in dict_or_empty(ys_t0.get("yield_stack_instrument_quotes")).items()
