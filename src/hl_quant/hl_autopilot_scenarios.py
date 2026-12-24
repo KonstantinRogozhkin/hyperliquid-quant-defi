@@ -46,7 +46,7 @@ from hl_quant.autopilot.risk_budget import XS, PaperRiskPolicy
 from hl_quant.autopilot.sleeve_metrics import _read_sleeve_tick_track, sleeve_ticks_paths
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _cta_universe_coins, _read_tick_sleeves
-from hl_quant.autopilot.trial_inputs import _inventory, freeze_inputs
+from hl_quant.autopilot.trial_inputs import ISSUER_PRICE_FILE, _inventory, freeze_inputs
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.common.num import as_float, as_int
@@ -672,7 +672,7 @@ def _link_tree(src: Path, dst: Path) -> None:
 
 
 _RESERVE_QUOTES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (QUOTE_FILE, ("observed_ms",)),
+    (QUOTE_FILE, ("observed_ms",)), (ISSUER_PRICE_FILE, ("observed_ms",)),
     ("hl_hyperevm_defi/snapshot.json", ("observed_at_ms",)),
     ("hl_hyperevm_yield_stack/snapshot.json", ("inputs", "observed_at_ms")),
 )

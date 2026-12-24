@@ -24,6 +24,7 @@ from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
+from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers
 from hl_quant.portfolio.projection import _apply_hlp_lockup_constraint
 from hl_quant.portfolio.yield_stack_feed import held_pt_marks
 from hl_quant.portfolio.yield_stack_mix import (
@@ -163,6 +164,9 @@ def _mark_portfolio(
         prior_sleeves_for_collat[s_k] = {**s_info, "deployed_frac": prior_dep}
     prev_rt_net = dict_or_empty(state.get("risk_telemetry"))
     pause_reserve_accrual = ctx.pause_reserve_accrual
+    pegs = (sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_pegs") or IssuerPegs()
+    # A wide stablecoin panic can close the reserve and break an issuer at once: its lot is still sold, unaccrued.
+    depeg_stop_due = bool(pegs.due_stops(held_issuers(state)))
     prev_freed_margin_causal = (
         max(0.0, as_float(prev_rt_net.get("standing_freed_margin_usd"), 0.0))
         if cfg.enable_standing_margin_netting_recycle
@@ -229,7 +233,9 @@ def _mark_portfolio(
             r = 0.0
             r_idle_sleeve = 0.0
             ov_eligible_step = False
-            if pause_reserve_accrual and name in ("tier0_lending_reserve", "hyperevm_yield_stack"):
+            if pause_reserve_accrual and (
+                name == "tier0_lending_reserve" or (name == "hyperevm_yield_stack" and not depeg_stop_due)
+            ):
                 # Keep existing principal on the ledger. Do not invent a withdrawal or an unobserved yield.
                 r = 0.0
             elif name == "tier0_lending_reserve":
@@ -243,6 +249,7 @@ def _mark_portfolio(
                 r = (hlp_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
             elif name == "hyperevm_yield_stack":
                 ys_alloc_w = cur_alloc / max(prev_gross, 1.0)
+                ys_hours = 0.0 if pause_reserve_accrual else accrual_hours
                 ys_cfg = model.eff_cfg
                 ys_t0 = sleeves.get("tier0_lending_reserve") or {}
                 ys_apr, ys_w = _compute_yield_stack_blended_apr(ys_cfg, ys_t0, ys_alloc_w)
@@ -285,13 +292,14 @@ def _mark_portfolio(
                         held_lots=dict_or_empty(state.get("yield_stack_held_lots")),
                         now_ms=ts_ms,
                         prev_ms=(
-                            ts_ms - int(round(accrual_hours * 3_600_000.0))
-                            if accrual_hours > 0.0
+                            ts_ms - int(round(ys_hours * 3_600_000.0))
+                            if ys_hours > 0.0 or pause_reserve_accrual
                             else ctx.prev_ms
                         ),
-                        accrual_hours=accrual_hours,
+                        accrual_hours=ys_hours,
                         marks=held_pt_marks(ys_t0),
                         unquoted=ys_t0.get("yield_stack_unquoted") or (),
+                        pegs=pegs,
                     )
                 else:
                     staged_ys_mix = target_mix(ys_apr, ys_frac, "disabled", accrual_hours=accrual_hours)
@@ -443,7 +451,11 @@ def _mark_portfolio(
         pending_ret_raw = state.get("nav_guard_pending_ret_pct")
         pending_ret_f = as_float(pending_ret_raw, float("nan")) if pending_ret_raw is not None else float("nan")
         nav_guard_pending_ret: float | None = pending_ret_f if math.isfinite(pending_ret_f) else None
-        raw_ret_pct = (raw_pnl_total / prev_gross * 100.0) if prev_gross > 0 else 0.0
+        # A depeg read twice and backed by a sale quote had its second look already: the guard judges the rest.
+        settled_pnl = (
+            as_float(alloc_usd.get("hyperevm_yield_stack")) * staged_ys_mix.settled_return if staged_ys_mix else 0.0
+        )
+        raw_ret_pct = ((raw_pnl_total - settled_pnl) / prev_gross * 100.0) if prev_gross > 0 else 0.0
         jump_exceeded = prev_gross > 0 and (
             (not math.isfinite(raw_ret_pct))
             or (cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct)

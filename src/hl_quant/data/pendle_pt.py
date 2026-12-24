@@ -105,6 +105,8 @@ def _live_pendle_pt_series(raw_markets: list[dict[str, Any]], *, ref_ms: int) ->
                 "tvl_usd": tvl_usd,
                 "ttm_days": ttm_days,
                 "is_hype_lst": is_hype_lst,
+                "pt": str(m.get("pt") or ""),
+                "asset": str(m.get("accountingAsset") or ""),
             }
         )
     return out
@@ -125,6 +127,9 @@ def parse_pendle_v2_pt_marks(raw_markets: list[dict[str, Any]], *, now_ms: int |
             "net_apr_pct": round(s["implied_pct"] - s["drag_pct"], 2),
             "liquidity_usd": round(s["liq_usd"], 2),
             "maturity_ms": int(ref_ms + s["ttm_days"] * 86_400_000.0),
+            # ``chain id-address`` of the PT and of the stablecoin it redeems to (``apps.issuer_watch``).
+            "pt": s["pt"],
+            "asset": s["asset"],
         }
         for s in _live_pendle_pt_series(raw_markets, ref_ms=ref_ms)
         if not s["is_hype_lst"] and s["liq_usd"] > 0.0

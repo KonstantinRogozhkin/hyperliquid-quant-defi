@@ -11,6 +11,7 @@ from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.data_gaps import describe_data_gaps, find_data_gaps
+from hl_quant.diagnostics.issuer_peg import issuer_peg_checks
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import (
     _f,
@@ -652,6 +653,7 @@ def build_doctor_diagnostics_payload(
         )
     )
 
+    checks.extend(issuer_peg_checks(data_root, now_ms=now_ms))  # 7b. YIELD_STACK_ISSUER_PEG
     # 8. ALO_ASYMMETRIC_LEG_DRIFT
     tn_risk = ov["testnet_risk"] if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
     raw_delta = extract_testnet_net_delta_pct(tn_risk)

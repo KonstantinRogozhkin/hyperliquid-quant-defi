@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder, _read_optional_json
 
 
@@ -157,6 +158,12 @@ def collect_hlp_hedge_and_yield_stack(b: _PromBuilder, ctx: MetricsContext) -> N
                     help_text="HyperEVM yield stack net deposit APR % by protocol/pool",
                     labels={"strategy": str(ys_row["name"]), "rate_type": str(ys_row.get("rate_type") or "Floating")},
                 )
+    issuer_doc = dict_or_empty(_read_optional_json(Path(ctx.data_root) / ISSUER_PRICE_FILE)) if ctx.data_root else {}
+    if issuer_doc.get("observed_ms"):
+        b.emit("hl_yield_stack_issuer_prices_observed_ms", issuer_doc["observed_ms"], help_text="Time of the last reading of the Yield Stack issuers' stablecoins")
+    for issuer, row in sorted(dict_or_empty(issuer_doc.get("issuers")).items()):
+        if isinstance(row, dict) and row.get("price") is not None:
+            b.emit("hl_yield_stack_issuer_price_usd", row["price"], help_text="Confirmed dollar price of a Yield Stack issuer's stablecoin", labels={"issuer": str(issuer)})
 
 
 def collect_doctor_and_capital_efficiency(b: _PromBuilder, ctx: MetricsContext) -> None:
