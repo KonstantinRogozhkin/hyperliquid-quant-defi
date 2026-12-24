@@ -1641,7 +1641,8 @@ describe("App", () => {
     // Analytics sub-view: 7D window omits stale_strat (2 polylines, not 3) and rebases BTC even if Rebase checkbox is unchecked
     await openAnalytics(user);
     await user.click(screen.getByRole("button", { name: "Detailed analysis" }));
-    await user.click(screen.getByRole("button", { name: "7D" }));
+    const chartSection = screen.getByLabelText("Rebase to window").closest("section")!;
+    await user.click(within(chartSection).getByRole("button", { name: "7D" }));
     await user.click(screen.getByLabelText("Rebase to window"));
     const chartSvg = screen.getByRole("img", { name: /Multi-strategy cumulative performance chart/i });
     expect(chartSvg.querySelectorAll("polyline")).toHaveLength(2);
