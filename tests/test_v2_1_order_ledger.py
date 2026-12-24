@@ -6,7 +6,6 @@ import math
 import os
 from pathlib import Path
 import sqlite3
-import sys
 import tarfile
 
 import pytest
@@ -21,12 +20,7 @@ from hl_quant.order_ledger import (
     fill_dedup_key,
     generate_cloid,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "scripts" / "ops") not in sys.path:
-    sys.path.insert(0, str(ROOT / "scripts" / "ops"))
-
-import backup_hl_data  # noqa: E402
+from hl_quant.storage.data_backup import create_data_backup
 
 
 def test_generate_cloid_and_fill_dedup_key():
@@ -541,7 +535,7 @@ def test_reconciliation_integrates_order_ledger_known_coins_and_fails_soft(tmp_p
     assert rep["ok"] is True
 
 
-def test_backup_hl_data_hot_backups_active_wal_sqlite_without_sidecars(tmp_path: Path):
+def test_backup_hl_data_hot_backups_active_wal_sqlite_without_sidecars(tmp_path: Path, tmp_path_factory):
     # Create normal json + excluded temp/backup files + active WAL OrderLedger
     (tmp_path / "hl_autopilot").mkdir(parents=True)
     (tmp_path / "hl_autopilot" / "state.json").write_text('{"equity_usd": 250000}', encoding="utf-8")
@@ -578,34 +572,18 @@ def test_backup_hl_data_hot_backups_active_wal_sqlite_without_sidecars(tmp_path:
             ts_ms=1_796_000_001_000,
         )
 
-        # Verify _should_include excludes raw sqlite & WAL sidecars
-        rel_db = db_path.relative_to(tmp_path)
-        assert backup_hl_data._should_include(rel_db) is False
-        assert backup_hl_data._should_include(Path("hl_order_ledger/order_ledger.sqlite3-wal")) is False
-        assert backup_hl_data._should_include(Path("hl_order_ledger/order_ledger.sqlite3-shm")) is False
-        assert backup_hl_data._should_include(Path("hl_order_ledger/order_ledger.sqlite3-journal")) is False
-
-        discovered = backup_hl_data._discover_sqlite_files(tmp_path)
-        assert discovered == [db_path]
-
-        bdir = tmp_path / "backups"
-        now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
-
-        # Dry run includes SQLite DB in files_count
-        dry = backup_hl_data.create_data_backup(tmp_path, backup_dir=bdir, keep=3, now_utc=now, dry_run=True)
-        assert dry["status"] == "dry_run"
-        assert dry["files_count"] == 2  # state.json + order_ledger.sqlite3
-
         # Live backup snapshots WAL DB online
-        res = backup_hl_data.create_data_backup(tmp_path, backup_dir=bdir, keep=3, now_utc=now)
+        bdir = tmp_path_factory.mktemp("backups")
+        now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+        res = create_data_backup(tmp_path, bdir, now_utc=now, max_total_bytes=10**9, min_free_bytes=0)
         assert res["status"] == "ok"
-        assert res["files_count"] == 2
+        assert res["files_count"] == 2  # state.json + order_ledger.sqlite3
         assert int(res["bytes"]) > 0
-        assert res["retained_count"] == 1
+        assert res["copies_kept"] == 1
         assert res["pruned"] == []
 
     # Extract archive and verify SQLite snapshot is intact with zero -wal/-shm sidecars
-    archive = Path(str(res["archive_path"]))
+    archive = bdir / res["archive"]
     extract_dir = tmp_path / "extracted"
     with tarfile.open(archive, "r:gz") as tf:
         names = tf.getnames()
