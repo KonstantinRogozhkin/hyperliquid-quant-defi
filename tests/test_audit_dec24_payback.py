@@ -7,9 +7,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import pytest
 
-from hl_quant.hl_payback import build_payback_payload, format_payback_telegram_digest
+from hl_quant.hl_counterfactual import evaluate_counterfactuals
+from hl_quant.hl_payback import accrue_idle_cash_reserve_yield, build_payback_payload, format_payback_telegram_digest
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
 H = 3_600_000
@@ -182,3 +184,80 @@ def test_fund_open_pnl_is_the_open_positions_not_the_last_tick(tmp_path: Path) -
     # -$60 of open book P&L, half of it the fund's: not the +$8.50 of the last hour.
     assert row["open_pnl_usd"] == -30.0
     assert {p["label"]: p["pnl_usd"] for p in row["positions"]} == {"xs_clv_pressure_paper": -30.0, "tier0_lending_reserve": None}
+
+
+def _reserve_inputs(root: Path, *, observed_ms: int, peg_bps: float, peg_ms: int = NOW_MS) -> None:
+    inputs = {"observed_at_ms": observed_ms, "morpho_feusd_apy_pct": 5.91, "morpho_feusd_tvl_usd": 13e6}
+    _write(root / "hl_hyperevm_yield_stack" / "snapshot.json", {"inputs": inputs, "strategies": []})
+    _write(root / "hl_hyperevm_defi" / "snapshot.json", {"observed_at_ms": observed_ms, "peg_healthy": True})
+    _write(root / "hl_autopilot" / "reserve_peg.json", {"observed_ms": peg_ms, "deviation_bps": peg_bps})
+
+
+@pytest.mark.parametrize(
+    ("observed_ms", "peg_bps", "expected_apr"),
+    [
+        (NOW_MS - H, 3.0, 5.91),
+        (NOW_MS - 72 * H, 3.0, 0.0),  # protocol snapshot three days old
+        (NOW_MS - H, -120.0, 0.0),  # USDT0 off peg
+    ],
+)
+def test_books_stop_accruing_idle_cash_while_the_reserve_is_blocked(
+    tmp_path: Path, observed_ms: int, peg_bps: float, expected_apr: float
+) -> None:
+    _reserve_inputs(tmp_path, observed_ms=observed_ms, peg_bps=peg_bps)
+    accrued = accrue_idle_cash_reserve_yield(
+        {"last_idle_accrual_ms": NOW_MS - H, "swept_treasury_usd": 40_000.0},
+        now_ms=NOW_MS, locked_capital_usd=8_000.0, equity_usd=50_000.0, data_root=tmp_path, has_open_positions=True,
+    )
+    assert accrued["reserve_apr_pct"] == expected_apr
+    assert (accrued["tick_reserve_yield_usd"] > 0.0) is (expected_apr > 0.0)
+
+
+def _run_hip3_counterfactual(root: Path, spreads: list[float]) -> dict[str, Any]:
+    """Half-hourly HIP-3 scans after a rejection and a close; the scan lists a pair only from 10% APR."""
+    rejection = {"ts_ms": NOW_MS, "symbol": "NVDA", "short_symbol": "xyz:NVDA", "long_symbol": "flx:NVDA",
+                 "apr_pct": 14.0, "reason": "min_apr", "reason_raw": "min_apr"}
+    _write(root / "hl_hip3_paper" / "state.json", {"equity_usd": 50_000.0, "recent_gate_rejections": [rejection]})
+    leg = {"base_symbol": "TSLA", "short_symbol": "xyz:TSLA", "long_symbol": "flx:TSLA", "notional_usd": 10_000.0, "cost_usd": 5.0}
+    pd.DataFrame(
+        [
+            {"ts_ms": NOW_MS - 30 * H, "action": "OPEN", **leg},
+            {"ts_ms": NOW_MS, "action": "CLOSE", **leg, "round_trip_cost_usd": 10.0, "hours_held": 30.0,
+             "final_net_pnl_usd": 2.0, "exit_reason": "apr_decay"},
+        ]
+    ).to_parquet(root / "hl_hip3_paper" / "trades.parquet")
+    result: dict[str, Any] = {}
+    for i, spread in enumerate(spreads, start=1):
+        ts = NOW_MS + i * H // 2
+        opps = [
+            {"base_symbol": b, "short_symbol": f"xyz:{b}", "long_symbol": f"flx:{b}", "spread_apr_pct": spread}
+            for b in ("NVDA", "TSLA")
+            if spread >= 10.0
+        ]
+        _write(root / "hl_hip3_arb" / "snapshot.json", {"observed_at_ms": ts, "cross_builder_opps": opps})
+        result = evaluate_counterfactuals(root, now_ms=ts + 60_000)
+    return result
+
+
+def test_counterfactual_counts_the_scans_a_pair_dropped_out_of(tmp_path: Path) -> None:
+    # 60% APR for 2 of 24 hours, below the scan's 10% cut-off otherwise.
+    result = _run_hip3_counterfactual(tmp_path, [60.0 if i in (10, 11, 30, 31) else 3.0 for i in range(1, 50)])
+    gate = next(iter(result["rejected_gates"].values()))
+    # At most (4 x 60 + 44 x 10) / 48 = 14.2%, not the 60% of the four listed scans.
+    assert gate["avg_apr_24h_pct"] == pytest.approx(14.17, abs=0.01)
+    assert gate["verdict"] == "saved_from_funding_mirage" and gate["coverage_quality"] == "sparse"
+    trade = next(iter(result["post_exit_trades"].values()))
+    assert trade["would_have_earned_24h_usd"] == pytest.approx(3.88, abs=0.01)
+    assert trade["coverage_pct_24h"] == pytest.approx(8.3, abs=0.1)
+
+
+def test_counterfactual_gives_no_verdict_when_only_the_cutoff_bound_pays(tmp_path: Path) -> None:
+    # Half of the scans listed at 90%: the bound (50%) pays, the unseen half could have gone either way.
+    result = _run_hip3_counterfactual(tmp_path, [90.0 if i % 2 else 3.0 for i in range(1, 50)])
+    assert result["rejected_gates"] == {} and result["pending_gates"] == {}
+
+
+def test_counterfactual_keeps_the_verdict_of_a_pair_that_stayed_listed(tmp_path: Path) -> None:
+    result = _run_hip3_counterfactual(tmp_path, [90.0] * 49)
+    gate = next(iter(result["rejected_gates"].values()))
+    assert gate["verdict"] == "true_missed_alpha" and gate["coverage_quality"] == "full" and gate["avg_apr_24h_pct"] == 90.0
