@@ -1,7 +1,7 @@
 """Container-native UTC job scheduler replacing local macOS crons for Docker / Dokploy.
 
 Runs the Hyperliquid research/paper/testnet jobs and read-only dashboard/analytics
-scanners (45 UTC jobs by default, see ``build_job_specs``) in isolated subprocesses with:
+scanners (46 UTC jobs by default, see ``build_job_specs``) in isolated subprocesses with:
 - Catch-up slot evaluation + per-job non-overlapping worker threads (so a slow job at :05 never
   skips another job scheduled at :10)
 - Atomic ``hl_worker_status.json`` telemetry

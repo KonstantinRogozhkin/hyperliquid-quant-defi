@@ -1,0 +1,18 @@
+# Dry-run canary of cex_dex_paper on Hyperliquid + Bybit ($250 on each venue). It plans and journals orders and
+# has no code to send them. Ceilings live in src/hl_quant/apps/cex_dex_canary/contract.py; a value above one is rejected.
+mode: dry_run
+capital_per_venue_usd: 250
+leg_notional_usd: 150
+max_pairs: 3
+max_leverage: 2.0
+max_drawdown_pct: 15.0
+# How long both post-only orders rest, and how long a lone filled leg waits before the other one crosses the book.
+maker_ttl_s: 120
+hedge_after_s: 10
+poll_s: 4
+max_cross_slip_bps: 15
+# A pair the paper sleeve opened longer ago than this is not chased.
+max_signal_age_min: 45
+# Coins liquid on both venues whose lot fits a $150 leg. INIT is left out: one dislocation made 40% of the paper profit.
+allowed_coins: [BTC, ETH, SOL, HYPE, XRP, ZEC, DOGE, BNB, LINK, AAVE, UNI, LTC, XMR, NEAR, TAO, ENA, ONDO, WLD, STRK, XPL,
+  VVV, VIRTUAL, ZRO, AERO, ALGO, kPEPE, SUI, AVAX, ADA, ARB]

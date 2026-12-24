@@ -1028,6 +1028,14 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             str(data_dir / "paper/hl_cex_dex_basis_paper"),
         ]
 
+    def _cex_dex_canary_dry_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/analytics/run_hl_cex_dex_canary_dry_tick.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _crowding_fade_paper_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,

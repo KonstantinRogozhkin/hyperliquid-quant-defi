@@ -33,7 +33,7 @@ flowchart LR
     end
 
     subgraph Worker["Zone 4: Privileged Worker"]
-        Sched["worker container\n(45-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
+        Sched["worker container\n(46-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
     end
 
     subgraph External["Zone 5: External APIs & Exchanges"]
@@ -106,7 +106,7 @@ flowchart LR
 | `/api/docs`, `/api/openapi.json` | `GET` | Public (opt-in only) | Query/headers | Disabled by default (`HL_ENABLE_API_DOCS=false`). |
 
 ### B. Background Worker, CLI & Ops Entrypoints
-- `src/hl_quant/scheduler.py`: Runs 45 UTC jobs, most of them as child subprocesses, with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
+- `src/hl_quant/scheduler.py`: Runs 46 UTC jobs, most of them as child subprocesses, with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
 - `src/hl_quant/ops_lock.py` & `scripts/ops/*.sh`: Kernel `flock` wrapper for local cron execution.
 - `scripts/analytics/run_hl_testnet_executor.py`, `scripts/analytics/run_hl_mm_testnet.py`, `src/hl_quant/cross_usdc_micro_execution.py`: Explicit CLI order-execution entrypoints (the Testnet executor CLI delegates to `src/hl_quant/apps/testnet_executor/`).
 - `scripts/ops/deploy_dokploy.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`, `scripts/ops/backup_hl_data.py`, `scripts/ops/publish_wiki.sh`: Infrastructure deployment, cron migration, backup, and wiki sync tooling.

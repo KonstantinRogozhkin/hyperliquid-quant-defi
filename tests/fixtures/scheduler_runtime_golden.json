@@ -33,6 +33,7 @@
   "restored_deferred_for": null,
   "tick_ran": [
    "options_vrp_paper",
+   "cex_dex_canary_dry",
    "cross_dex_paper",
    "testnet_attribution",
    "boros_paper",
@@ -61,6 +62,7 @@
    "boros_paper",
    "boros_paper",
    "cex_dex_basis_paper",
+   "cex_dex_canary_dry",
    "cross_dex_paper",
    "cross_dex_scan",
    "fund_portfolios",
@@ -951,6 +953,27 @@
      "next_run_utc": "2026-12-01 13:36 UTC"
     },
     {
+     "name": "cex_dex_canary_dry",
+     "description": "Dry-run canary of cex_dex_paper on Hyperliquid + Bybit: journals orders, sends none (30m :21,:51)",
+     "cron_expr": "21,51 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 4,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:51 UTC"
+    },
+    {
      "name": "crowding_fade_paper",
      "description": "Hourly Hyperliquid positioning crowding-fade dollar-neutral sleeve (:43)",
      "cron_expr": "43 * * * *",
@@ -1061,6 +1084,16 @@
     "ts_ms": "<NUM>",
     "finished_at_utc": "<UTC>",
     "job": "cex_dex_basis_paper",
+    "state": "ok",
+    "exit_code": 0,
+    "duration_s": "<NUM>",
+    "attempts": 1,
+    "last_error": null
+   },
+   {
+    "ts_ms": "<NUM>",
+    "finished_at_utc": "<UTC>",
+    "job": "cex_dex_canary_dry",
     "state": "ok",
     "exit_code": 0,
     "duration_s": "<NUM>",
@@ -1238,6 +1271,7 @@
    "autopilot_allocator.lock",
    "boros_paper.lock",
    "cex_dex_basis_paper.lock",
+   "cex_dex_canary_dry.lock",
    "counterfactual_eval.lock",
    "cross_dex_paper.lock",
    "cross_dex_scan.lock",
@@ -1267,6 +1301,10 @@
   "startup_catchup": [
    [
     "options_vrp_paper",
+    "2026-12-01 12:21"
+   ],
+   [
+    "cex_dex_canary_dry",
     "2026-12-01 12:21"
    ],
    [
@@ -1409,6 +1447,10 @@
     "2026-12-01 12:50"
    ],
    [
+    "cex_dex_canary_dry",
+    "2026-12-01 12:51"
+   ],
+   [
     "testnet_orphan_watchdog",
     "2026-12-01 12:52"
    ],
@@ -1545,6 +1587,10 @@
    [
     "frontier_persistence",
     "2026-12-01 14:50"
+   ],
+   [
+    "cex_dex_canary_dry",
+    "2026-12-01 14:51"
    ],
    [
     "testnet_orphan_watchdog",
@@ -1843,6 +1889,7 @@
    "hip3_tradfi_mm_paper": 0,
    "hip3_equity_rv_paper": 0,
    "cex_dex_basis_paper": 0,
+   "cex_dex_canary_dry": 0,
    "crowding_fade_paper": 0,
    "hlp_flow_liq_paper": 0,
    "forward_paper_tracker": 0,
@@ -1986,6 +2033,7 @@
    "hip3_tradfi_mm_paper",
    "hip3_equity_rv_paper",
    "cex_dex_basis_paper",
+   "cex_dex_canary_dry",
    "crowding_fade_paper",
    "hlp_flow_liq_paper",
    "forward_paper_tracker",
@@ -2863,6 +2911,27 @@
      "next_run_utc": "2026-12-01 13:36 UTC"
     },
     {
+     "name": "cex_dex_canary_dry",
+     "description": "Dry-run canary of cex_dex_paper on Hyperliquid + Bybit: journals orders, sends none (30m :21,:51)",
+     "cron_expr": "21,51 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:51 UTC"
+    },
+    {
      "name": "crowding_fade_paper",
      "description": "Hourly Hyperliquid positioning crowding-fade dollar-neutral sleeve (:43)",
      "cron_expr": "43 * * * *",
@@ -2958,7 +3027,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 36,
+     "jobs_count": 37,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3647,6 +3716,27 @@
      "next_run_utc": "2026-12-01 13:36 UTC"
     },
     {
+     "name": "cex_dex_canary_dry",
+     "description": "Dry-run canary of cex_dex_paper on Hyperliquid + Bybit: journals orders, sends none (30m :21,:51)",
+     "cron_expr": "21,51 * * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 12:51 UTC"
+    },
+    {
      "name": "crowding_fade_paper",
      "description": "Hourly Hyperliquid positioning crowding-fade dollar-neutral sleeve (:43)",
      "cron_expr": "43 * * * *",
@@ -3931,7 +4021,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 36,
+     "jobs_count": 37,
      "build_sha": "golden",
      "flock_skips_total": 0
     }

@@ -13,7 +13,7 @@
   4. Always inspect all PR reviews, issue comments, and inline review comments (`gh pr view <PR> --json reviews,comments` and `gh api repos/:owner/:repo/pulls/<PR>/comments`) before `gh pr merge`. Never merge with unresolved findings — fix valid findings on the PR branch, push, wait for CI + updated review, and only then merge via squash (`gh pr merge --squash --delete-branch`). GitHub automatically deletes merged head branches.
 
 ## Layout & Workspace Skills
-- `src/hl_quant/`: reusable strategy, microstructure (`hl_lob_tkan.py`), MM, scanner, payback, telemetry, FastAPI (`api/`), and 45-job `scheduler.py` modules.
+- `src/hl_quant/`: reusable strategy, microstructure (`hl_lob_tkan.py`), MM, scanner, payback, telemetry, FastAPI (`api/`), and 46-job `scheduler.py` modules.
 - `frontend/`: React + Vite + TypeScript Live Desk SPA (`Simple/PRO` menus, EN/RU, MetaMask `SIWE`, `/wiki` fund guide).
 - `scripts/analytics/` & `scripts/ops/`: thin CLI entrypoints, lock-aware cron wrappers, Grafana builder (`build_grafana_dashboard.py`), and Dokploy deployer (`deploy_dokploy.py`).
 - `docs/wiki/`: 11-page mirror of the GitHub Wiki (sync via `zsh scripts/ops/publish_wiki.sh`).
