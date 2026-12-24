@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.domain.mm_universe import quoted_mm_universe
 from hl_quant.hl_boros_fixed_funding import DEFAULT_PERP_ROUND_TRIP_COST_BPS, compute_boros_ttm_lock_hurdle_apr
 from hl_quant.hl_diagnostics_doctor import (
     canonical_strategy_id,
@@ -330,12 +331,7 @@ def build_gates_diagnostics_payload(
     mm_synth: dict[str, Any] | None = None
     if mm_doc:
         summaries = dict_or_empty(mm_doc.get("summaries"))
-        raw_mm_univ = mm_doc.get("active_universe")
-        mm_active_univ: set[str] | None = (
-            {str(c).strip() for c in raw_mm_univ if str(c).strip()}
-            if isinstance(raw_mm_univ, list) and raw_mm_univ
-            else None
-        )
+        mm_active_univ = quoted_mm_universe(mm_doc)
         mm_rej: dict[str, int] = {}
         active_mm = 0
         for coin_k, csum in summaries.items():

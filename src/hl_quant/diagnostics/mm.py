@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.domain.mm_universe import quoted_mm_universe
 from hl_quant.diagnostics.standards import _f, _opt_f, _read_json
 
 
@@ -24,12 +25,7 @@ def build_mm_diagnostics_payload(data_root: Path) -> dict[str, Any]:
     else:
         cal_coins = {k: v for k, v in cal.items() if isinstance(v, dict)}
 
-    raw_active_univ = sess.get("active_universe")
-    active_univ_set: set[str] | None = (
-        {str(c).strip() for c in raw_active_univ if str(c).strip()}
-        if isinstance(raw_active_univ, list) and raw_active_univ
-        else None
-    )
+    active_univ_set = quoted_mm_universe(sess)
 
     # 1. T-KAN Health (scoped strictly to active universe + open-inventory coins so retired coins never distort IC/tilt)
     tilts: list[float] = []

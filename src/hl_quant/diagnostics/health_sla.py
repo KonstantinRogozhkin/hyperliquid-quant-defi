@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.domain.mm_universe import quoted_mm_universe
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
     STRATEGY_REGISTRY,
@@ -159,12 +160,7 @@ def build_mm_feature_health(
     if calibration_mtime_ms and calibration_mtime_ms > 0:
         cal_file_age_min = max(0.0, (eff_now_ms - calibration_mtime_ms) / 60_000.0)
 
-    raw_active_univ = sess.get("active_universe")
-    active_univ_set: set[str] | None = (
-        {str(c).strip() for c in raw_active_univ if str(c).strip()}
-        if isinstance(raw_active_univ, list) and raw_active_univ
-        else None
-    )
+    active_univ_set = quoted_mm_universe(sess)
 
     tkan_nonzero = 0
     lead_lag_active = 0

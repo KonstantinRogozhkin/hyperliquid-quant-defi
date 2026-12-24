@@ -17,6 +17,7 @@ from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _o
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
+from hl_quant.domain.mm_universe import last_mm_universe
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.tick_spacing import spaced_ticks
@@ -617,12 +618,9 @@ def collect_desk_sleeve_metrics(
     mm_as_rets, mm_as_rets_dt = _read_sleeve_tick_returns_with_dt(mm_as_dir / "ticks.parquet")
     if isinstance(mm_as_doc, dict) and isinstance(mm_as_doc.get("summaries"), dict):
         summaries = mm_as_doc["summaries"]
-        raw_active_univ = mm_as_doc.get("active_universe")
-        active_univ_set = (
-            {str(c).strip() for c in raw_active_univ if str(c).strip()}
-            if isinstance(raw_active_univ, list) and raw_active_univ
-            else None
-        )
+        # The last quoted universe, also while the maker is idle: a pause between two quoting ticks must not
+        # wipe the track record the allocator weighs.
+        active_univ_set = last_mm_universe(mm_as_doc)
         scoped_summaries = {
             k: v
             for k, v in summaries.items()
