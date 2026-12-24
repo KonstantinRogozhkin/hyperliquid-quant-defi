@@ -199,7 +199,7 @@ def _compute_shared_fetch_cfg(cfgs: dict[str, xsec.XSecAlphaConfig]) -> tuple[xs
         if c.nfrc_weight > 0.0:
             req_lookback_h = max(req_lookback_h, int(c.nfrc_lookback_hours) + 48)
         if c.use_rl_alpha_ensemble or c.use_promoted_alpha_pool:
-            req_lookback_h = max(req_lookback_h, int(c.rl_ensemble_lookback_hours) + 24)
+            req_lookback_h = max(req_lookback_h, int(c.rl_ensemble_lookback_hours) + 24 + 168)  # as in hl_xsec_alpha_paper
     return union_cfg, req_lookback_h
 
 

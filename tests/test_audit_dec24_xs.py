@@ -674,3 +674,63 @@ def test_exit_only_of_the_pool_keeps_legs_and_says_so(tmp_path: Path, monkeypatc
     assert set(tick(T0 + HOUR_MS, exit_only=True)) == {"ETH", "SOL"}
     help_text = inspect.signature(cli.main).parameters["exit_only"].default.help
     assert "close all" not in help_text and "keeps open positions" in help_text
+
+
+# ----------------------------------------------------------------------- history window of the promoted pool
+
+POOL_WINDOW_HOURS = 672 + 24 + 168  # the longest model lookback, a day of slack, a week for the UTC anchor
+
+
+@pytest.mark.parametrize("through_combiner", [False, True])
+def test_pool_history_leaves_a_week_for_the_anchor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, through_combiner: bool
+) -> None:
+    from hl_quant import hl_promoted_alpha_pool_paper as pap
+
+    asked: list[int] = []
+
+    def fetch(*_args: Any, lookback_hours: int, **_kwargs: Any) -> Market:
+        asked.append(lookback_hours)
+        return {}, {}, {}
+
+    monkeypatch.setattr(xsec, "fetch_xsec_live_inputs", fetch)
+    if through_combiner:
+        xmc.run_xs_meta_combiner_tick(
+            data_root=tmp_path, now_ms=T0, include_promoted_pool=True, btc_dvol_snap={"ok": False}
+        )
+    else:
+        cfg = pap.default_promoted_alpha_pool_config()
+        xsec.run_xsec_alpha_paper_tick(state_dir=tmp_path / "pool", cfg=cfg, now_ms=T0, btc_dvol_snap={"ok": False})
+    assert asked == [POOL_WINDOW_HOURS]
+
+
+def test_shared_cache_covers_the_longest_history_window(tmp_path: Path) -> None:
+    from hl_quant.apps.xsec.market import _fetch_paginated_funding_history, fetch_hypercore_candles_cached
+
+    class Client:
+        def __init__(self) -> None:
+            self.hours_asked: list[float] = []
+
+        def post(self, _url: str, json: dict[str, Any], **_kwargs: Any) -> Any:
+            req = json.get("req", json)
+            self.hours_asked.append((req["endTime"] - req["startTime"]) / HOUR_MS)
+            hours = range(-(-req["startTime"] // HOUR_MS), req["endTime"] // HOUR_MS + 1)
+            if json["type"] == "fundingHistory":
+                rows: list[dict[str, Any]] = [{"time": h * HOUR_MS + 36, "fundingRate": "0"} for h in hours][:500]
+            else:
+                rows = [{"t": h * HOUR_MS, "c": "1"} for h in hours][:5000]
+            return SimpleNamespace(status_code=200, json=lambda: rows)
+
+    window_ms = POOL_WINDOW_HOURS * HOUR_MS
+    for name, fetch in (("candles", fetch_hypercore_candles_cached), ("funding", _fetch_paginated_funding_history)):
+        client: Any = Client()
+        cache_dir = tmp_path / name
+        fetch(client, "ETH", T0 + SLOT_MS - window_ms, T0 + SLOT_MS, cache_dir=cache_dir)
+        # A book with a short window writes the same file and must not cut the history of the pool.
+        later = T0 + SLOT_MS + HOUR_MS
+        fetch(client, "ETH", later - 192 * HOUR_MS, later, cache_dir=cache_dir)
+        client.hours_asked.clear()
+        later += HOUR_MS
+        rows = fetch(client, "ETH", later - window_ms, later, cache_dir=cache_dir)
+        assert len(rows) >= POOL_WINDOW_HOURS, name
+        assert client.hours_asked and max(client.hours_asked) < 6, (name, client.hours_asked)

@@ -22,6 +22,10 @@ from hl_quant.alpha.xsec.config import (
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
 
+# Every caller of the shared cache trims it to this. It must exceed the longest request (the promoted pool, 864 h):
+# a cache that starts later than the request is never used, and each tick reloads the whole history of each coin.
+HISTORY_CACHE_HOURS = 40 * 24
+
 
 def _safe_cache_coin_name(coin: str) -> str:
     return "".join(ch for ch in coin if ch.isalnum() or ch in ("_", "-")) or "coin"
@@ -109,10 +113,10 @@ def _fetch_paginated_funding_history(
     fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
     retry_from_ms: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch HyperCore hourly fundingHistory across arbitrary windows with incremental 35d disk cache."""
+    """Fetch HyperCore hourly fundingHistory across arbitrary windows with incremental 40d disk cache."""
     start_i = int(start_ms)
     end_i = int(end_ms)
-    keep_min_ms = max(0, end_i - 35 * 24 * MS_PER_HOUR)
+    keep_min_ms = max(0, end_i - HISTORY_CACHE_HOURS * MS_PER_HOUR)
     if retry_from_ms is not None:
         start_i = min(start_i, max(keep_min_ms, retry_from_ms))
         fresh_ttl_ms = 0
@@ -209,10 +213,10 @@ def fetch_hypercore_candles_cached(
     info_url: str = HL_INFO_URL,
     fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
 ) -> list[dict[str, Any]]:
-    """Fetch HyperCore 1h candleSnapshot with shared incremental 35d disk cache and freshness TTL."""
+    """Fetch HyperCore 1h candleSnapshot with shared incremental 40d disk cache and freshness TTL."""
     start_i = int(start_ms)
     end_i = int(end_ms)
-    keep_min_ms = max(0, end_i - 35 * 24 * MS_PER_HOUR)
+    keep_min_ms = max(0, end_i - HISTORY_CACHE_HOURS * MS_PER_HOUR)
     cache_path: Path | None = None
     by_ts: dict[int, dict[str, Any]] = {}
     prev_start_ms = 0
