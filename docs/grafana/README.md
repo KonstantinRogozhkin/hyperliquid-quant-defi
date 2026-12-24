@@ -41,7 +41,7 @@ The v2 dashboard (`uid: hl-quant-defi-overview`, 8 rows) includes:
 
 ## 3. Critical & Warning Alert Rules (24 Rules — Exact Parity)
 
-Two equivalent alert rule formats are provided (15 critical + 28 warning = 43 rules each):
+Two equivalent alert rule formats are provided (15 critical + 29 warning = 44 rules each):
 - **Prometheus native rules:** `docs/grafana/prometheus_alerts.yml` (include in `/etc/prometheus/alerts.yml` on `Prometheus 85`).
 - **Grafana Unified Alerting provisioning:** `docs/grafana/grafana_alert_rules.yml` (or configured directly in Grafana Alerting UI under folder **Hyperliquid Quant DeFi**).
 

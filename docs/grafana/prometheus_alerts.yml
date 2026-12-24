@@ -469,3 +469,15 @@ groups:
         annotations:
           summary: "ALO post-only reject/cancel ratio exceeded 35% ({{ $value | humanizePercentage }})"
           description: "hl_quant_alo_reject_cancel_ratio stayed above 0.35 for 15m. Inspect BBO crossing rate, stale quote timeouts, and ALO repricing cadence."
+
+      - alert: HLMarketDataFeedDown
+        expr: >-
+          hl_v2_market_data_ws_connected == 0
+          or time() - hl_v2_market_data_snapshot_timestamp_seconds > 120
+        for: 10m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Live price WebSocket is down for 10m"
+          description: "The market-data daemon has no exchange connection or stopped writing hl_live_marks/snapshot.json. Live XS stops do not see prices until the hourly tick. Check the market-data container logs."

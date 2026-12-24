@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from hl_quant.telemetry.core import MetricsContext, _PromBuilder
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+from hl_quant.telemetry.core import MetricsContext, _int_opt, _nav_guard_active, _PromBuilder
 
 
 def collect_nav_guards(b: _PromBuilder, ctx: MetricsContext) -> None:
@@ -23,18 +24,17 @@ def collect_nav_guards(b: _PromBuilder, ctx: MetricsContext) -> None:
     cdp_nav_guards = int((cdp.get("nav_guard_triggers") or 0)) if isinstance(cdp, dict) else 0
     hp_nav_guards = int((hp.get("nav_guard_triggers") or 0)) if isinstance(hp, dict) else 0
     mm_nav_guards = int((paper.get("nav_guard_triggers") or 0)) if isinstance(paper, dict) else 0
+    # Every other paper book of the fund (CEX x DEX, Stat-Arb, Boros, Micro-Alpha, the XS books).
+    counted = {"spot_perp_paper", "cross_dex_paper", "hip3_paper"}
+    other_books = [
+        book for sid in telemetry_sleeve_folders() if sid not in counted and isinstance(book := ctx.overview.get(sid), dict)
+    ]
     total_nav_guards = max(
-        sp_nav_guards + ap_nav_guards + cdp_nav_guards + hp_nav_guards + mm_nav_guards,
+        sp_nav_guards + ap_nav_guards + cdp_nav_guards + hp_nav_guards + mm_nav_guards
+        + sum(_int_opt(book.get("nav_guard_triggers")) or 0 for book in other_books),
         analytics_nav_guards,
     )
-    nav_guard_active = any(
-        isinstance(ledger, dict)
-        and (
-            bool(ledger.get("nav_guard_triggered"))
-            or bool((ledger.get("risk_telemetry") or {}).get("nav_guard_triggered"))
-        )
-        for ledger in (sp, ap_st, cdp, hp, paper)
-    )
+    nav_guard_active = any(_nav_guard_active(ledger) for ledger in (sp, ap_st, cdp, hp, paper, *other_books))
     ctx.total_nav_guards = total_nav_guards
     ctx.nav_guard_active = nav_guard_active
 

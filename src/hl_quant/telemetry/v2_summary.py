@@ -16,6 +16,13 @@ V2_ARCHITECTURE_ARTIFACT_PATHS: dict[str, str] = {
     "market_data_bus": "hl_market_data_bus/snapshot.json",
     "low_latency_runner": "hl_low_latency_runner/state.json",
 }
+# Production runs the market-data daemon with --snapshot-dir hl_live_marks; the shared bus path stays empty there.
+LIVE_MARKS_SNAPSHOT_PATH = "hl_live_marks/snapshot.json"
+
+
+def _snapshot_ts_ms(doc: dict[str, Any]) -> int | None:
+    ts_ms = _int_opt(doc.get("ts_ms"))
+    return ts_ms if ts_ms is not None else _int_opt(doc.get("observed_at_ms"))
 
 
 def read_v2_architecture_summary(
@@ -76,8 +83,10 @@ def read_v2_architecture_summary(
             "last_reconciliation_breaches_count": 0,
         }
 
-    # 2. MarketDataBus snapshot (compact summary only; never dump raw trade arrays or books)
-    md_doc = reader(root / V2_ARCHITECTURE_ARTIFACT_PATHS["market_data_bus"])
+    # 2. MarketDataBus snapshot (compact summary only; never dump raw trade arrays or books): the freshest
+    # of the daemon's two possible stores.
+    md_docs = [reader(root / rel) for rel in (LIVE_MARKS_SNAPSHOT_PATH, V2_ARCHITECTURE_ARTIFACT_PATHS["market_data_bus"])]
+    md_doc = max((d for d in md_docs if isinstance(d, dict)), key=lambda d: _snapshot_ts_ms(d) or 0, default=None)
     if isinstance(md_doc, dict):
         coins_cnt = _int_opt(md_doc.get("coins_count"))
         if coins_cnt is None:
@@ -92,13 +101,10 @@ def read_v2_architecture_summary(
         stale_cnt = _int_opt(md_doc.get("stale_coins_count"))
         if stale_cnt is None:
             stale_cnt = len(stale_list)
-        ts_ms_val = _int_opt(md_doc.get("ts_ms"))
-        if ts_ms_val is None:
-            ts_ms_val = _int_opt(md_doc.get("observed_at_ms"))
         market_data_summary: dict[str, Any] = {
             "present": True,
             "seq": _int_opt(md_doc.get("seq")) or 0,
-            "ts_ms": ts_ms_val,
+            "ts_ms": _snapshot_ts_ms(md_doc),
             "ws_connected": bool(md_doc.get("ws_connected", False)),
             "reconnect_count": _int_opt(md_doc.get("reconnect_count")) or 0,
             "dropped_messages": _int_opt(md_doc.get("dropped_messages")) or 0,

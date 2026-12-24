@@ -288,6 +288,19 @@ class _PromBuilder:
         return ("\n".join(lines) + "\n") if lines else ""
 
 
+def _nav_guard_active(book: Any) -> bool:
+    """True while a book's Bounded NAV Sanity Guard holds its last tick.
+
+    Carry books keep ``nav_guard_triggered`` in ``state.json``, Spot+Perp and the Autopilot in
+    ``risk_telemetry``; the XS and Stat-Arb books keep only ``nav_guard_pending_ms`` (dropped once the
+    jump is confirmed or gone).
+    """
+    if not isinstance(book, dict):
+        return False
+    docs = (book, book.get("risk_telemetry"))
+    return any(isinstance(d, dict) and bool(d.get("nav_guard_triggered") or d.get("nav_guard_pending_ms")) for d in docs)
+
+
 @dataclass
 class MetricsContext:
     """Mutable state of one ``render_prometheus_metrics`` call shared by the ordered collector pipeline.

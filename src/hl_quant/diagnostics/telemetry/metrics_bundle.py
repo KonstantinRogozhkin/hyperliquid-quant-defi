@@ -15,6 +15,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
+    build_live_reconciliation_bridge_payload,
     build_mm_diagnostics_payload,
     canonical_strategy_id,
     compute_capital_efficiency,
@@ -590,6 +591,7 @@ def build_metrics_diagnostics_bundle(
         include_deploy_epochs=False,
     )
 
+    bridge = build_live_reconciliation_bridge_payload(data_root, window="7d")
     return {
         "gate_rejections": gate_rejections,
         "trade_exits": trade_exits,
@@ -618,6 +620,10 @@ def build_metrics_diagnostics_bundle(
         "autopilot_target_jump_turnover_24h_pct": ap_attr.get("target_jump_turnover_24h_pct"),
         "autopilot_unattributed_pnl_abs_usd": round(abs(_f(ap_attr.get("unattributed_pnl_usd"))), 2),
         "live_unhedged_residual_delta_pct": live_residual_delta_pct,
+        # Windowed paper-vs-live gap for hl_quant_paper_vs_live_shortfall_bps.
+        "reconciliation_bridge": {
+            k: bridge.get(k) for k in ("window", "window_applied", "total_tracking_diff_bps", "data_completeness")
+        },
         "gate_pass_rate_24h_pct": gate_pass_rate_24h,
         **exec_te,
     }

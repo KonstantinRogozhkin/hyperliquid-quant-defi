@@ -888,3 +888,23 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0.35] } }], refId: C }
+
+      - uid: hl-warn-market-data-feed-down
+        title: "WARNING: Live Price WebSocket Down"
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "The market-data daemon has no exchange connection or stopped writing snapshots; live XS stops wait for the hourly tick"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "(hl_v2_market_data_ws_connected == bool 0) + (time() - (hl_v2_market_data_snapshot_timestamp_seconds or hl_v2_market_data_ws_connected * 0) > bool 120)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
