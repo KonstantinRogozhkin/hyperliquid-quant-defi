@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 import time
 from typing import Any
@@ -59,8 +59,10 @@ from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 __all__ = [
+    "build_daily_slot_specs",
     "run_daily_multi_slot",
     "run_v3_ablation",
+    "train_and_predict_slot_specs",
 ]
 
 _NEUT_SWEEP: tuple[float, ...] = (0.0, 0.15, 0.30)
@@ -513,6 +515,255 @@ def _submitted_slots_for_current_period(client: CrowdCentClient, cache_dir: Path
     return fresh
 
 
+def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool = True) -> list[dict[str, Any]]:
+    """Build ordered slot specifications for daily multi-slot CrowdCent training."""
+    primary_slot = max(1, int(cfg.slot))
+    slot_specs: list[dict[str, Any]] = [
+        {
+            "slot": primary_slot,
+            "is_experimental": False,
+            "preset": "v4_champion",
+            "neutralization": 0.0,
+            "cross_horizon": 0.15,
+            "hl_weight": 0.0,
+            "notes": (
+                "hl_quant v4 CHAMPION: 50% TrackA(LGB-Rank+Reg+HGB+v2) "
+                "+ 35% CBOE/DVOL-Macro + 15% MetaResid-HGB, ch=0.15"
+            ),
+        }
+    ]
+    if include_experimental:
+        exp_specs = [
+            {
+                "slot": 2,
+                "is_experimental": True,
+                "preset": "v3_grandmaster",
+                "neutralization": 0.35,
+                "cross_horizon": cfg.cross_horizon_blend,
+                "hl_weight": 0.30,
+                "notes": "hl_quant v3-exp high-unique (neut=0.35, w_hl=0.30, 18 HL)",
+            },
+            {
+                "slot": 3,
+                "is_experimental": True,
+                "preset": "neural_linear",
+                "neutralization": 0.15,
+                "cross_horizon": 0.15,
+                "hl_weight": 0.20,
+                "notes": "hl_quant v3-exp neural_linear (Ridge+MLP, no GBDT, w_hl=0.20, 18 HL)",
+            },
+            {
+                "slot": 4,
+                "is_experimental": True,
+                "preset": "v2",
+                "neutralization": 0.0,
+                "cross_horizon": 0.0,
+                "hl_weight": 0.10,
+                "notes": "hl_quant v2 control baseline (Ridge+HGB 180f, w_hl=0.10, 18 HL)",
+            },
+            {
+                "slot": 5,
+                "is_experimental": True,
+                "preset": "v4_high_unique",
+                "neutralization": 0.0,
+                "cross_horizon": 0.15,
+                "hl_weight": 0.0,
+                "notes": (
+                    "hl_quant v4-exp HIGH-UNIQUE: 30% LGB-LambdaRank "
+                    "+ 30% CBOE/DVOL-Macro + 40% MetaResid-HGB, ch=0.15"
+                ),
+            },
+        ]
+        slot_specs.extend(sp for sp in exp_specs if int(sp["slot"]) != primary_slot)
+    return slot_specs
+
+
+def train_and_predict_slot_specs(
+    cfg: CrowdCentConfig,
+    pending_specs: list[dict[str, Any]],
+    *,
+    train_path: Path,
+    meta_path: Path | None,
+    inf_path: Path,
+    hl_client: httpx.Client | None = None,
+    n_jobs: int = 4,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Fit shared models once and write validated ``submission_slot{N}.parquet`` files."""
+
+    def _emit(msg: str) -> None:
+        if progress is not None:
+            progress(msg)
+
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    primary_slot = max(1, int(cfg.slot))
+    train_df = _ensure_date_col(pd.read_parquet(train_path), "date")
+    inf_df = _ensure_date_col(pd.read_parquet(inf_path), "date")
+    base_cols = _get_feature_cols(train_df)
+    expected_ids = inf_df["id"].astype(str).tolist()
+    inf_date = pd.Timestamp(inf_df["date"].max()).tz_localize(None).normalize()
+    inf_feat_mat = np.nan_to_num(inf_df[base_cols].to_numpy(dtype=np.float64), nan=0.5)
+
+    need_v4 = any(sp["preset"] in ("v4_champion", "v4_high_unique") for sp in pending_specs)
+    need_v2 = any(sp["preset"] == "v2" for sp in pending_specs)
+    need_v3 = any(sp["preset"] in ("v3_grandmaster", "neural_linear") for sp in pending_specs)
+
+    aug_tr: pd.DataFrame | None = None
+    aug_inf: pd.DataFrame | None = None
+    aug_cols: list[str] = []
+    if need_v3:
+        _emit("Building v3 lag-dynamics features")
+        aug_tr, aug_cols = augment_v3_lag_features(train_df)
+        aug_inf, _ = augment_v3_lag_features(inf_df)
+
+    v2_preds: dict[str, np.ndarray] = {}
+    gm_heads: dict[str, dict[str, np.ndarray]] = {}
+    track_a_v4: dict[str, Any] = {}
+    macro_v4: dict[str, np.ndarray] = {}
+    resid_v4: dict[str, np.ndarray] = {}
+    macro_refresh_status: dict[str, bool] = {}
+
+    if need_v4:
+        _emit("Refreshing macro caches")
+        macro_refresh_status = refresh_macro_caches()
+        _emit(f"Fitting Track A v4 (n_jobs={n_jobs})")
+        track_a_v4 = fit_predict_track_a_v4(train_df, inf_df, base_cols, cfg, n_jobs=n_jobs)
+        _emit("Fitting Macro blend")
+        macro_v4, _n_macro = fit_predict_macro_blend(train_df, inf_df, base_cols, cfg)
+        if meta_path is not None and meta_path.is_file():
+            meta_df = _load_meta_model(meta_path)
+            ov_df = train_df.merge(
+                meta_df[["id", "date", "meta_10d", "meta_30d"]], on=["id", "date"], how="inner"
+            )
+            if len(ov_df) >= 200:
+                _emit("Fitting Meta-Residual HGB")
+                resid_v4 = fit_predict_meta_residual_hgb(ov_df, inf_df, base_cols, random_seed=cfg.random_seed)
+        if not resid_v4:
+            resid_v4 = {"10d": track_a_v4["pred_10d"], "30d": track_a_v4["pred_30d"]}
+        if need_v2:
+            v2_preds = {"10d": track_a_v4["v2_10d"], "30d": track_a_v4["v2_30d"]}
+
+    for target_col in TARGETS:
+        tag = "10d" if target_col == "target_10d" else "30d"
+        y_tr = train_df[target_col].to_numpy(dtype=np.float64)
+        if need_v2 and tag not in v2_preds:
+            _emit(f"Fitting v2 baseline ({tag})")
+            v2_m = RankerEnsemble(
+                ridge_alpha=cfg.ridge_alpha,
+                hgb_max_iter=cfg.hgb_max_iter,
+                hgb_max_depth=cfg.hgb_max_depth,
+                hgb_learning_rate=cfg.hgb_learning_rate,
+                hgb_min_samples_leaf=cfg.hgb_min_samples_leaf,
+                ridge_weight=cfg.ridge_weight,
+                random_seed=cfg.random_seed,
+            )
+            v2_m.fit(train_df[base_cols], y_tr)
+            v2_preds[tag] = rank_normalize_01(v2_m.predict(inf_df[base_cols]))
+        if need_v3 and aug_tr is not None and aug_inf is not None:
+            _emit(f"Fitting v3 Grandmaster ({tag})")
+            gm = GrandmasterEnsemble(
+                recency_half_life_days=cfg.recency_half_life_days,
+                ndcg_tail_power=cfg.ndcg_tail_power,
+                random_seed=cfg.random_seed,
+                hgb_max_iter=200,
+                mlp_max_iter=20,
+                include_mlp=True,
+            )
+            gm.fit(aug_tr[aug_cols], y_tr, dates=train_df["date"])
+            gm_heads[tag] = gm.predict_heads(aug_inf[aug_cols])
+
+    need_hl = any(float(sp["hl_weight"]) > 0.0 for sp in pending_specs)
+    if need_hl:
+        _emit("Fetching/fitting HyperCore 18 features")
+    hl_preds, n_hl_feats = (
+        _fit_hl_live_preds(cfg, expected_ids, inf_date, hl_client=hl_client) if need_hl else (None, 0)
+    )
+
+    slot_outputs: list[dict[str, Any]] = []
+    for sp in pending_specs:
+        slot_num = int(sp["slot"])
+        preset = str(sp["preset"])
+        neut = float(sp["neutralization"])
+        ch_w = float(sp["cross_horizon"])
+        w_hl = float(sp["hl_weight"])
+
+        if preset == "v4_champion":
+            p10, p30 = compute_v4_champion_blend(
+                track_a_v4["pred_10d"],
+                track_a_v4["pred_30d"],
+                macro_v4["10d"],
+                macro_v4["30d"],
+                resid_v4["10d"],
+                resid_v4["30d"],
+                cross_horizon=ch_w,
+            )
+        elif preset == "v4_high_unique":
+            p10, p30 = compute_v4_high_unique_blend(
+                track_a_v4["lgb_rank_10d"],
+                track_a_v4["lgb_rank_30d"],
+                macro_v4["10d"],
+                macro_v4["30d"],
+                resid_v4["10d"],
+                resid_v4["30d"],
+                cross_horizon=ch_w,
+            )
+        elif preset == "v2":
+            p10 = v2_preds["10d"].copy()
+            p30 = v2_preds["30d"].copy()
+        else:
+            w_map = NEURAL_LINEAR_HEAD_WEIGHTS if preset == "neural_linear" else CHAMPION_HEAD_WEIGHTS
+            d_inf = pd.Series([inf_date] * len(expected_ids))
+            p10 = _blend_heads(gm_heads["10d"], w_map, d_inf)
+            p30 = _blend_heads(gm_heads["30d"], w_map, d_inf)
+
+        if preset not in ("v4_champion", "v4_high_unique") and ch_w > 0.0:
+            p10_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p10) + ch_w * rank_normalize_01(p30))
+            p30_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p30) + ch_w * rank_normalize_01(p10))
+            p10, p30 = p10_mix, p30_mix
+
+        if neut > 0.0:
+            p10 = rank_normalize_01(
+                neutralize_predictions(p10, inf_feat_mat, proportion=neut, n_components=cfg.neutralization_components)
+            )
+            p30 = rank_normalize_01(
+                neutralize_predictions(p30, inf_feat_mat, proportion=neut, n_components=cfg.neutralization_components)
+            )
+
+        if hl_preds is not None and w_hl > 0.0:
+            p10 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p10) + w_hl * hl_preds["10d"])
+            p30 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p30) + w_hl * hl_preds["30d"])
+
+        sub_df = pd.DataFrame({"id": expected_ids, "pred_10d": p10, "pred_30d": p30})
+        validate_submission_df(sub_df, expected_ids)
+        slot_path = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
+        sub_df.to_parquet(slot_path, index=False)
+        if slot_num == primary_slot:
+            sub_df.to_parquet(cfg.cache_dir / "submission_latest.parquet", index=False)
+
+        slot_outputs.append(
+            {
+                "slot": slot_num,
+                "preset": preset,
+                "is_experimental": bool(sp["is_experimental"]),
+                "neutralization": neut,
+                "cross_horizon": ch_w,
+                "hl_weight": w_hl if hl_preds is not None else 0.0,
+                "n_hl_features": n_hl_feats if hl_preds is not None else 0,
+                "notes": str(sp["notes"]),
+                "submission_path": str(slot_path),
+            }
+        )
+
+    return {
+        "inference_date": str(inf_date.date()),
+        "n_rows": len(expected_ids),
+        "expected_ids": expected_ids,
+        "used_lightgbm": bool(track_a_v4.get("used_lightgbm", False)),
+        "macro_refresh_status": macro_refresh_status,
+        "slots": slot_outputs,
+    }
+
+
 def run_daily_multi_slot(
     cfg: CrowdCentConfig,
     *,
@@ -527,64 +778,7 @@ def run_daily_multi_slot(
     try:
         already = _submitted_slots_for_current_period(client, cfg.cache_dir) if not force else set()
         primary_slot = max(1, int(cfg.slot))
-
-        slot_specs: list[dict[str, Any]] = [
-            {
-                "slot": primary_slot,
-                "is_experimental": False,
-                "preset": "v4_champion",
-                "neutralization": 0.0,
-                "cross_horizon": 0.15,
-                "hl_weight": 0.0,
-                "notes": (
-                    "hl_quant v4 CHAMPION: 50% TrackA(LGB-Rank+Reg+HGB+v2) "
-                    "+ 35% CBOE/DVOL-Macro + 15% MetaResid-HGB, ch=0.15"
-                ),
-            }
-        ]
-        if include_experimental:
-            exp_specs = [
-                {
-                    "slot": 2,
-                    "is_experimental": True,
-                    "preset": "v3_grandmaster",
-                    "neutralization": 0.35,
-                    "cross_horizon": cfg.cross_horizon_blend,
-                    "hl_weight": 0.30,
-                    "notes": "hl_quant v3-exp high-unique (neut=0.35, w_hl=0.30, 18 HL)",
-                },
-                {
-                    "slot": 3,
-                    "is_experimental": True,
-                    "preset": "neural_linear",
-                    "neutralization": 0.15,
-                    "cross_horizon": 0.15,
-                    "hl_weight": 0.20,
-                    "notes": "hl_quant v3-exp neural_linear (Ridge+MLP, no GBDT, w_hl=0.20, 18 HL)",
-                },
-                {
-                    "slot": 4,
-                    "is_experimental": True,
-                    "preset": "v2",
-                    "neutralization": 0.0,
-                    "cross_horizon": 0.0,
-                    "hl_weight": 0.10,
-                    "notes": "hl_quant v2 control baseline (Ridge+HGB 180f, w_hl=0.10, 18 HL)",
-                },
-                {
-                    "slot": 5,
-                    "is_experimental": True,
-                    "preset": "v4_high_unique",
-                    "neutralization": 0.0,
-                    "cross_horizon": 0.15,
-                    "hl_weight": 0.0,
-                    "notes": (
-                        "hl_quant v4-exp HIGH-UNIQUE: 30% LGB-LambdaRank "
-                        "+ 30% CBOE/DVOL-Macro + 40% MetaResid-HGB, ch=0.15"
-                    ),
-                },
-            ]
-            slot_specs.extend(sp for sp in exp_specs if int(sp["slot"]) != primary_slot)
+        slot_specs = build_daily_slot_specs(cfg, include_experimental=include_experimental)
 
         pending_specs = [sp for sp in slot_specs if sp["slot"] not in already]
         if not pending_specs:
@@ -614,155 +808,28 @@ def run_daily_multi_slot(
             inf_source = "latest"
             client.download_inference_data("latest", inf_path)
 
-        train_df = _ensure_date_col(pd.read_parquet(train_path), "date")
-        inf_df = _ensure_date_col(pd.read_parquet(inf_path), "date")
-        base_cols = _get_feature_cols(train_df)
-        expected_ids = inf_df["id"].astype(str).tolist()
-        inf_date = pd.Timestamp(inf_df["date"].max()).tz_localize(None).normalize()
-        inf_feat_mat = np.nan_to_num(inf_df[base_cols].to_numpy(dtype=np.float64), nan=0.5)
-
-        aug_tr, aug_cols = augment_v3_lag_features(train_df)
-        aug_inf, _ = augment_v3_lag_features(inf_df)
-
-        # Fit shared models once for all requested slots
-        need_v4 = any(sp["preset"] in ("v4_champion", "v4_high_unique") for sp in pending_specs)
-        need_v2 = any(sp["preset"] == "v2" for sp in pending_specs)
-        need_v3 = any(sp["preset"] in ("v3_grandmaster", "neural_linear") for sp in pending_specs)
-
-        v2_preds: dict[str, np.ndarray] = {}
-        gm_heads: dict[str, dict[str, np.ndarray]] = {}
-        track_a_v4: dict[str, Any] = {}
-        macro_v4: dict[str, np.ndarray] = {}
-        resid_v4: dict[str, np.ndarray] = {}
-        macro_refresh_status: dict[str, bool] = {}
-
-        if need_v4:
-            macro_refresh_status = refresh_macro_caches()
-            track_a_v4 = fit_predict_track_a_v4(train_df, inf_df, base_cols, cfg)
-            macro_v4, _n_macro = fit_predict_macro_blend(train_df, inf_df, base_cols, cfg)
-            if meta_path.is_file():
-                meta_df = _load_meta_model(meta_path)
-                ov_df = train_df.merge(
-                    meta_df[["id", "date", "meta_10d", "meta_30d"]], on=["id", "date"], how="inner"
-                )
-                if len(ov_df) >= 200:
-                    resid_v4 = fit_predict_meta_residual_hgb(ov_df, inf_df, base_cols, random_seed=cfg.random_seed)
-            if not resid_v4:
-                resid_v4 = {"10d": track_a_v4["pred_10d"], "30d": track_a_v4["pred_30d"]}
-            if need_v2:
-                v2_preds = {"10d": track_a_v4["v2_10d"], "30d": track_a_v4["v2_30d"]}
-
-        for target_col in TARGETS:
-            tag = "10d" if target_col == "target_10d" else "30d"
-            y_tr = train_df[target_col].to_numpy(dtype=np.float64)
-            if need_v2 and tag not in v2_preds:
-                v2_m = RankerEnsemble(
-                    ridge_alpha=cfg.ridge_alpha,
-                    hgb_max_iter=cfg.hgb_max_iter,
-                    hgb_max_depth=cfg.hgb_max_depth,
-                    hgb_learning_rate=cfg.hgb_learning_rate,
-                    hgb_min_samples_leaf=cfg.hgb_min_samples_leaf,
-                    ridge_weight=cfg.ridge_weight,
-                    random_seed=cfg.random_seed,
-                )
-                v2_m.fit(train_df[base_cols], y_tr)
-                v2_preds[tag] = rank_normalize_01(v2_m.predict(inf_df[base_cols]))
-            if need_v3:
-                gm = GrandmasterEnsemble(
-                    recency_half_life_days=cfg.recency_half_life_days,
-                    ndcg_tail_power=cfg.ndcg_tail_power,
-                    random_seed=cfg.random_seed,
-                    hgb_max_iter=200,
-                    mlp_max_iter=20,
-                    include_mlp=True,
-                )
-                gm.fit(aug_tr[aug_cols], y_tr, dates=train_df["date"])
-                gm_heads[tag] = gm.predict_heads(aug_inf[aug_cols])
-
-        need_hl = any(float(sp["hl_weight"]) > 0.0 for sp in pending_specs)
-        hl_preds, n_hl_feats = (
-            _fit_hl_live_preds(cfg, expected_ids, inf_date, hl_client=hl_client) if need_hl else (None, 0)
+        trained = train_and_predict_slot_specs(
+            cfg,
+            pending_specs,
+            train_path=train_path,
+            meta_path=meta_path if meta_path.is_file() else None,
+            inf_path=inf_path,
+            hl_client=hl_client,
         )
 
         slot_results: list[dict[str, Any]] = []
-        for sp in pending_specs:
-            slot_num = int(sp["slot"])
-            preset = str(sp["preset"])
-            neut = float(sp["neutralization"])
-            ch_w = float(sp["cross_horizon"])
-            w_hl = float(sp["hl_weight"])
-
-            if preset == "v4_champion":
-                p10, p30 = compute_v4_champion_blend(
-                    track_a_v4["pred_10d"],
-                    track_a_v4["pred_30d"],
-                    macro_v4["10d"],
-                    macro_v4["30d"],
-                    resid_v4["10d"],
-                    resid_v4["30d"],
-                    cross_horizon=ch_w,
-                )
-            elif preset == "v4_high_unique":
-                p10, p30 = compute_v4_high_unique_blend(
-                    track_a_v4["lgb_rank_10d"],
-                    track_a_v4["lgb_rank_30d"],
-                    macro_v4["10d"],
-                    macro_v4["30d"],
-                    resid_v4["10d"],
-                    resid_v4["30d"],
-                    cross_horizon=ch_w,
-                )
-            elif preset == "v2":
-                p10 = v2_preds["10d"].copy()
-                p30 = v2_preds["30d"].copy()
-            else:
-                w_map = NEURAL_LINEAR_HEAD_WEIGHTS if preset == "neural_linear" else CHAMPION_HEAD_WEIGHTS
-                d_inf = pd.Series([inf_date] * len(expected_ids))
-                p10 = _blend_heads(gm_heads["10d"], w_map, d_inf)
-                p30 = _blend_heads(gm_heads["30d"], w_map, d_inf)
-
-            if preset not in ("v4_champion", "v4_high_unique") and ch_w > 0.0:
-                p10_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p10) + ch_w * rank_normalize_01(p30))
-                p30_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p30) + ch_w * rank_normalize_01(p10))
-                p10, p30 = p10_mix, p30_mix
-
-            if neut > 0.0:
-                p10 = rank_normalize_01(
-                    neutralize_predictions(p10, inf_feat_mat, proportion=neut, n_components=cfg.neutralization_components)
-                )
-                p30 = rank_normalize_01(
-                    neutralize_predictions(p30, inf_feat_mat, proportion=neut, n_components=cfg.neutralization_components)
-                )
-
-            if hl_preds is not None and w_hl > 0.0:
-                p10 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p10) + w_hl * hl_preds["10d"])
-                p30 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p30) + w_hl * hl_preds["30d"])
-
-            sub_df = pd.DataFrame({"id": expected_ids, "pred_10d": p10, "pred_30d": p30})
-            validate_submission_df(sub_df, expected_ids)
-            slot_path = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
-            sub_df.to_parquet(slot_path, index=False)
-            if slot_num == primary_slot:
-                sub_df.to_parquet(cfg.cache_dir / "submission_latest.parquet", index=False)
-
+        for out in trained["slots"]:
+            slot_num = int(out["slot"])
+            slot_path = Path(str(out["submission_path"]))
             receipt = client.submit_predictions(
                 slot_path,
                 slot=slot_num,
                 queue_next=cfg.queue_next,
-                is_experimental=bool(sp["is_experimental"]),
-                notes=str(sp["notes"]),
+                is_experimental=bool(out["is_experimental"]),
+                notes=str(out["notes"]),
             )
-            entry = {
-                "slot": slot_num,
-                "preset": preset,
-                "is_experimental": bool(sp["is_experimental"]),
-                "neutralization": neut,
-                "cross_horizon": ch_w,
-                "hl_weight": w_hl if hl_preds is not None else 0.0,
-                "n_hl_features": n_hl_feats if hl_preds is not None else 0,
-                "submission_path": str(slot_path),
-                "receipt": receipt,
-            }
+            entry = {k: v for k, v in out.items() if k != "notes"}
+            entry["receipt"] = receipt
             write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
             if slot_num == primary_slot:
                 write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
@@ -771,10 +838,10 @@ def run_daily_multi_slot(
         return {
             "skipped": False,
             "inference_source": inf_source,
-            "inference_date": str(inf_date.date()),
-            "n_rows": len(expected_ids),
-            "used_lightgbm": bool(track_a_v4.get("used_lightgbm", False)),
-            "macro_refresh_status": macro_refresh_status,
+            "inference_date": trained["inference_date"],
+            "n_rows": trained["n_rows"],
+            "used_lightgbm": trained["used_lightgbm"],
+            "macro_refresh_status": trained["macro_refresh_status"],
             "already_submitted_slots": sorted(already),
             "submitted_slots": slot_results,
         }

@@ -12,12 +12,14 @@ import pytest
 
 from hl_quant.apps.crowdcent import (
     HYPERCORE_FEATURE_COLS,
+    ColabRuntimeConfig,
     CrowdCentAuthError,
     CrowdCentClient,
     CrowdCentConfig,
     GrandmasterEnsemble,
     RankerEnsemble,
     augment_v3_lag_features,
+    build_daily_slot_specs,
     build_macro_regime_panel,
     build_meta_residual_targets,
     compute_coin_daily_features,
@@ -32,9 +34,11 @@ from hl_quant.apps.crowdcent import (
     ndcg_at_k,
     neutralize_predictions,
     orthogonalize_against_meta,
+    partition_slots_for_colab_vms,
     rank_normalize_01,
     rank_normalize_feature_panel,
     refresh_macro_caches,
+    run_daily_multi_slot_colab,
     simulate_rebalanced_ls_portfolio,
     spearman_rank_corr,
     top_bottom_spread,
@@ -592,3 +596,209 @@ def test_submitted_slots_for_current_period_ignores_auto_queued_rollovers(tmp_pa
 
     # Empty cache_dir proves auto-queued rollovers are ignored even without local receipt files.
     assert _submitted_slots_for_current_period(DummyClient(), tmp_path) == {2, 3}  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Colab multi-VM offload tests
+# ---------------------------------------------------------------------------
+
+
+def test_client_resolve_download_urls_returns_presigned_without_leaking_key() -> None:
+    secret = "super-secret-cc-key"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/training_data/3.0/download/"):
+            return httpx.Response(302, headers={"Location": "https://s3.example.com/train.parquet?sig=t"})
+        if path.endswith("/meta_model/download/"):
+            return httpx.Response(302, headers={"Location": "https://s3.example.com/meta.parquet?sig=m"})
+        if path.endswith("/inference_data/current/download/"):
+            return httpx.Response(404, json={"detail": "window closed"})
+        if path.endswith("/inference_data/"):
+            return httpx.Response(200, json=[{"release_date": "2026-12-24T14:00:54Z"}])
+        if path.endswith("/inference_data/2026-12-24/"):
+            return httpx.Response(200, json={"release_date": "2026-12-24T14:00:54Z"})
+        if path.endswith("/inference_data/2026-12-24/download/"):
+            return httpx.Response(302, headers={"Location": "https://s3.example.com/inf_20261224.parquet?sig=i"})
+        return httpx.Response(404)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    with CrowdCentClient(api_key=secret, http_client=http, retry_delay=0.0) as client:
+        assert client.resolve_training_download_url("3.0") == "https://s3.example.com/train.parquet?sig=t"
+        assert client.resolve_meta_model_download_url() == "https://s3.example.com/meta.parquet?sig=m"
+        inf_url, inf_source = client.resolve_inference_download_url("current")
+        assert inf_source == "latest"
+        assert inf_url == "https://s3.example.com/inf_20261224.parquet?sig=i"
+        assert secret not in inf_url
+
+
+def test_partition_slots_for_colab_vms_groups_by_model_family() -> None:
+    specs = build_daily_slot_specs(CrowdCentConfig(), include_experimental=True)
+    two_vm = partition_slots_for_colab_vms(specs, parallel_vms=2)
+    assert [[int(s["slot"]) for s in g] for g in two_vm] == [[1, 4, 5], [2, 3]]
+    one_vm = partition_slots_for_colab_vms(specs, parallel_vms=1)
+    assert [[int(s["slot"]) for s in g] for g in one_vm] == [[1, 2, 3, 4, 5]]
+
+
+def test_run_daily_multi_slot_colab_skips_without_renting_vm_when_fresh(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hl_quant.apps.crowdcent import colab_runner
+
+    def _forbid_subprocess(*_a: object, **_kw: object) -> None:
+        raise AssertionError("subprocess.run must not be called when all slots are fresh")
+
+    class _FreshClient:
+        def list_submissions(self, *, period: str = "current") -> list[dict[str, object]]:
+            return [
+                {"slot": s, "status": "pending", "prediction_file": f"https://s3.example.com/submission_slot{s}.parquet"}
+                for s in (1, 2, 3, 4, 5)
+            ]
+
+        def get_inference_data(self, release_date: str) -> dict[str, str]:
+            return {"release_date": "2026-12-24T14:00:54Z"}
+
+    monkeypatch.setattr(colab_runner.subprocess, "run", _forbid_subprocess)
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cc", hypercore_cache_dir=tmp_path / "cc" / "hc")
+    res = run_daily_multi_slot_colab(cfg, cc_client=_FreshClient())  # type: ignore[arg-type]
+    assert res["skipped"] is True
+    assert res["compute_backend"] == "colab"
+    assert res["already_submitted_slots"] == [1, 2, 3, 4, 5]
+
+
+def test_run_daily_multi_slot_colab_offloads_never_leaks_key_and_always_stops_vm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    import subprocess
+    from hl_quant.apps.crowdcent import colab_runner
+
+    secret = "SUPER_SECRET_KEY_MUST_NEVER_LEAVE_MAC"
+    repo_root = tmp_path / "repo"
+    (repo_root / "src" / "hl_quant").mkdir(parents=True)
+    (repo_root / "src" / "hl_quant" / "__init__.py").write_text("", encoding="utf-8")
+
+    commands: list[list[str]] = []
+    submitted: list[int] = []
+    expected_ids = ["BTC", "ETH", "SOL"]
+
+    def fake_run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        assert all(secret not in part for part in cmd)
+        if "upload" in cmd and cmd[-1] == "/content/job_spec.json":
+            spec_text = Path(cmd[-2]).read_text(encoding="utf-8")
+            assert secret not in spec_text
+            spec = json.loads(spec_text)
+            assert spec["urls"]["training"].startswith("https://s3.example.com/")
+        if "download" in cmd and cmd[-2] == "/content/work/worker_result.json":
+            idx = cmd.index("download")
+            sess = cmd[idx + 2]
+            batch_slots = [1, 4, 5] if "-1-" in sess else [2, 3]
+            payload = {
+                "inference_date": "2026-12-24",
+                "n_rows": 3,
+                "expected_ids": expected_ids,
+                "used_lightgbm": True,
+                "hardware": {"gpu": "NVIDIA A100-SXM4-40GB", "cpu_count": 12, "ram_gb": 83.5},
+                "wall_seconds": 12.3,
+                "slots": [
+                    {
+                        "slot": s,
+                        "preset": "v4_champion" if s == 1 else "v2",
+                        "is_experimental": s != 1,
+                        "neutralization": 0.0,
+                        "cross_horizon": 0.15,
+                        "hl_weight": 0.0,
+                        "n_hl_features": 18,
+                        "notes": f"slot {s}",
+                        "submission_path": f"/content/work/cache/submission_slot{s}.parquet",
+                    }
+                    for s in batch_slots
+                ],
+            }
+            Path(cmd[-1]).write_text(json.dumps(payload), encoding="utf-8")
+        if "download" in cmd and cmd[-2].endswith(".parquet"):
+            df = pd.DataFrame({"id": expected_ids, "pred_10d": [0.2, 0.5, 0.8], "pred_30d": [0.3, 0.5, 0.7]})
+            df.to_parquet(Path(cmd[-1]), index=False)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    class _MockClient:
+        def list_submissions(self, *, period: str = "current") -> list[dict[str, object]]:
+            return []
+
+        def resolve_training_download_url(self, version: str) -> str:
+            return "https://s3.example.com/train.parquet?sig=t"
+
+        def resolve_inference_download_url(self, release_date: str = "current") -> tuple[str, str]:
+            return "https://s3.example.com/inf.parquet?sig=i", "current"
+
+        def resolve_meta_model_download_url(self) -> str:
+            return "https://s3.example.com/meta.parquet?sig=m"
+
+        def submit_predictions(self, _path: Path, *, slot: int, **_kw: object) -> dict[str, object]:
+            submitted.append(slot)
+            return {"status": "pending", "slot": slot, "http_status": 201}
+
+    monkeypatch.setattr(colab_runner.subprocess, "run", fake_run)
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cc", hypercore_cache_dir=tmp_path / "cc" / "hc")
+    res = run_daily_multi_slot_colab(
+        cfg,
+        force=True,
+        include_experimental=True,
+        runtime=ColabRuntimeConfig(gpu="A100", high_mem=True, parallel_vms=2, colab_bin="colab"),
+        cc_client=_MockClient(),  # type: ignore[arg-type]
+        repo_root=repo_root,
+    )
+    assert res["skipped"] is False
+    assert res["used_lightgbm"] is True
+    assert submitted == [1, 2, 3, 4, 5]
+    assert len(res["vm_runs"]) == 2
+    stop_cmds = [c for c in commands if "stop" in c]
+    assert len(stop_cmds) == 2
+
+    # Ensure `colab stop` still fires even when `colab exec` fails
+    commands.clear()
+
+    def fake_run_fail_exec(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        if "exec" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(colab_runner.subprocess, "run", fake_run_fail_exec)
+    with pytest.raises(RuntimeError, match="Colab exec failed"):
+        run_daily_multi_slot_colab(
+            cfg,
+            force=True,
+            include_experimental=False,
+            runtime=ColabRuntimeConfig(gpu="L4", high_mem=True, parallel_vms=1, colab_bin="colab"),
+            cc_client=_MockClient(),  # type: ignore[arg-type]
+            repo_root=repo_root,
+        )
+    assert any("stop" in c for c in commands)
+
+
+def test_merge_macro_features_handles_mixed_datetime_resolutions() -> None:
+    macro_panel = pd.DataFrame(
+        {
+            "date": pd.date_range("2026-01-01", periods=5, freq="D").astype("datetime64[ns]"),
+            "vix_level": np.linspace(15.0, 19.0, 5),
+            "vix_term_slope": np.zeros(5),
+            "vix_z60": np.zeros(5),
+            "vvix_ratio": np.full(5, 5.0),
+            "skew_z60": np.zeros(5),
+            "btc_dvol_z60": np.zeros(5),
+            "eth_btc_dvol_spread": np.full(5, 6.0),
+            "dvol_chg_14d": np.zeros(5),
+        }
+    )
+    df = pd.DataFrame(
+        {
+            "id": ["BTC", "ETH"],
+            "date": pd.Series(["2026-01-03", "2026-01-04"], dtype="object").pipe(pd.to_datetime).astype("datetime64[us]"),
+            "feature_43_lag0": [0.2, 0.8],
+        }
+    )
+    merged, added = merge_macro_features(df, macro_panel)
+    assert len(added) >= 8
+    assert merged["vix_level"].tolist() == [17.0, 18.0]

@@ -16,10 +16,12 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from hl_quant.apps.crowdcent import (  # noqa: E402
+    ColabRuntimeConfig,
     CrowdCentClient,
     CrowdCentConfig,
     run_benchmark,
     run_daily_multi_slot,
+    run_daily_multi_slot_colab,
     run_meta_model_fund_study,
     run_predict_or_submit,
     run_v3_ablation,
@@ -118,6 +120,33 @@ def submit_daily(
     """Train shared full-history models once and idempotently submit up to 4 CrowdCent slots."""
     cfg = _bootstrap_env(cache_dir)
     result = run_daily_multi_slot(cfg, force=force, include_experimental=include_experimental)
+    typer.echo(json.dumps(result, indent=2))
+
+
+@app.command("submit-daily-colab")
+def submit_daily_colab(
+    force: Annotated[bool, typer.Option("--force", help="Re-submit even if current period already has submissions.")] = False,
+    include_experimental: Annotated[
+        bool, typer.Option("--include-experimental/--primary-only", help="Also train experimental Slots 2-5.")
+    ] = True,
+    predict_only: Annotated[
+        bool, typer.Option("--predict-only", help="Train on Colab and validate parquets without POSTing to CrowdCent.")
+    ] = False,
+    gpu: Annotated[str, typer.Option("--gpu", help="Preferred Colab GPU tier (T4, L4, A100, H100, CPU).")] = "T4",
+    high_mem: Annotated[bool, typer.Option("--high-mem/--no-high-mem", help="Request high-RAM Colab shape.")] = True,
+    parallel_vms: Annotated[int, typer.Option("--parallel-vms", help="Number of parallel Colab VMs (1 or 2).")] = 2,
+    cache_dir: _CACHE_DIR_OPT = None,
+) -> None:
+    """Offload daily multi-slot training to parallel Google Colab VMs (zero Mac CPU load)."""
+    cfg = _bootstrap_env(cache_dir)
+    runtime = ColabRuntimeConfig(gpu=gpu, high_mem=high_mem, parallel_vms=max(1, parallel_vms))
+    result = run_daily_multi_slot_colab(
+        cfg,
+        force=force,
+        include_experimental=include_experimental,
+        predict_only=predict_only,
+        runtime=runtime,
+    )
     typer.echo(json.dumps(result, indent=2))
 
 
