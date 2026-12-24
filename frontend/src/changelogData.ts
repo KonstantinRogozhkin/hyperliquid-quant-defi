@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 5292, // 4,991 backend + 301 frontend
+  automatedTests: 5480, // 5,154 backend + 326 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–22, 2026", ru: "18–22 дек 2026" },
+    range: { en: "Dec 18–23, 2026", ru: "18–23 дек 2026" },
     label: {
-      en: "V5 Live Fund, Tighter Coin-Level Risk & Top-20 Home Leaderboard",
-      ru: "Боевой фонд V5, точечный контроль риска и рейтинг Топ-20 на главной",
+      en: "V5 Live Fund, 123-Strategy Zero-Risk Lab & Live Risk Shields",
+      ru: "Боевой фонд V5, полигон на 123 стратегии и щиты риска",
     },
     subtitle: {
-      en: "20% directional cap, 0.15% coin risk limit, honest fee & reserve math, start-date-stable baskets & Top-20 Portfolios home view",
-      ru: "Лимит 20% на направленные корзины, порог 0,15% на монету, честная база комиссий и рейтинг Топ-20 портфелей на главной",
+      en: "20% directional cap, 123 isolated forward-test candidates, 5-slot macro ranking, 18d risk & Top-20 hover previews",
+      ru: "Лимит 20% на корзины, 123 стратегии на проверке без риска, макро-рейтинг, риск за 18 дней и превью Топ-20",
     },
     accent: "violet",
   },
@@ -539,16 +539,228 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Лимит 20% на корзины (-47% колебаний), честный учёт комиссий и резерва, Топ-20 на главной и живой гид V5",
     },
   },
+  {
+    date: "2026-12-23",
+    shortLabel: "23 Dec",
+    prs: 13,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "123 zero-risk strategies, 5-slot macro ranking (+10.8%), 18d risk window, 0-drop prices & hover previews",
+      ru: "123 стратегии без риска, макро-рейтинг (+10,8%), риск за 18 дней, цены без обрывов и превью по наведению",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-23",
+    era: "ai-arena-v3",
+    date: "2026-12-23",
+    versionTag: "2026-12-23 · 13 PRs",
+    categories: ["yield", "safety", "ui", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "123-strategy zero-risk testing pool, 5-slot macro ranking, urgent live risk shields & executive previews",
+      ru: "Полигон на 123 стратегии без риска, 5-слотовый макро-прогноз, щиты боевого капитала и наглядные превью",
+    },
+    summary: {
+      en: "Launched an isolated zero-risk proving ground of 123 live forward-testing strategies (100 uncorrelated Goal-100 models, 14 Super-Alpha 2.0 leaders, and 9 research champions at 0% live capital) alongside a 5-slot daily ranking engine that blends equity and crypto volatility gauges for a +10.8% accuracy lift across 178 coins. Four urgent live-fund fixes stopped unnecessary full Yield Reserve rebuilds ($89 swap cost → $0 by holding maturing fixed-term lots to redemption), restored the allocator's 18-day risk horizon (up from 4 days), cut live price-feed drops from 5 to 0, and enforced 100% hard stop-loss exits—paired with deep accounting/security hardening, hover-to-preview Top-20 cards, historical-to-live curves, and a streamlined Strategy Pipeline workspace.",
+      ru: "Запущен изолированный полигон из 123 стратегий на проверке в реальном времени без риска для денег фонда (100 некоррелированных моделей Goal-100, 14 лидеров Super-Alpha 2.0 и 9 базовых чемпионов при 0% боевого капитала), а ежедневный 5-слотовый рейтинг по 178 монетам с учётом индексов рыночной волатильности прибавил +10,8% точности. Срочный пакет исправлений защитил боевой фонд: созревающие лоты доходного резерва теперь держатся до погашения вместо полной пересборки ($0 вместо лишних $89), горизонт оценки риска восстановлен с 4 до 18 полных дней, поток живых цен очищен от обрывов (5 → 0), а жёсткие стопы закрывают позицию на 100%. Одновременно усилены точность учёта и контуры безопасности, на главной заработало превью портфелей по наведению, а экран конвейера стратегий стал проще и прозрачнее.",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "Expanded the zero-risk forward-testing lab from 9 to 123 strategies at 0% live capital: added 100 low-correlation Goal-100 strategies (average correlation 0.036 across four market phases) plus 14 Super-Alpha 2.0 flagship models selected from 4\u202F206 tested hypotheses (27.3%–34.3% conservative historical net APR with 5.8%–8.4% median drawdown), powered by parallel multi-venue data collection in 87 seconds.",
+        ru: "Полигон реальной проверки без вложения живых денег (0% капитала) расширен с 9 до 123 стратегий: добавлены 100 слабосвязанных стратегий Goal-100 (средняя связь 0,036 по четырём фазам рынка) и 14 флагманов Super-Alpha 2.0 из 4\u202F206 проверенных гипотез (консервативно 27,3%–34,3% годовых чистыми при медианной просадке 5,8%–8,4%), а сбор данных с мировых бирж укладывается в 87 секунд.",
+      },
+      {
+        category: "yield",
+        en: "Launched a 5-slot daily coin-ranking pipeline covering 178 coins with automatic daily updates from traditional and crypto volatility gauges: combined multi-model consensus lifted out-of-sample composite score by +19.4% with real-time exchange signals and +10.8% from macro-regime awareness (+21% uniqueness on 10-day horizons), with 5 of 5 automated slots submitting on schedule.",
+        ru: "Запущен ежедневный 5-слотовый контур прогноза по 178 монетам с автообновлением индикаторов рыночной волатильности: добавление 13 биржевых сигналов дало +19,4% к качеству рейтинга, а учёт макро-режима и независимых моделей усилил точность ещё на +10,8% (+21% уникальности на 10-дневном горизонте), при этом все 5 из 5 боевых и контрольных слотов работают по расписанию.",
+      },
+      {
+        category: "safety",
+        en: "Shipped four urgent live-fund protections and a broad execution/security audit: maturing base fixed-term reserve lots (< 14 days) now hold cleanly to par redemption instead of rebuilding the entire Yield Reserve ($89 unnecessary cost → $0), live risk sizing uses 18 full days instead of 4, live price-feed disconnects dropped from 5 in 40 seconds to 0, hard stop-losses close 100% of breached coins instead of leaving partial exposure ($1\u202F757 residual → $0), and market-making execution stops automatically on unpriced drift or global emergency-stop triggers.",
+        ru: "Выпущены четыре срочных щита для живого фонда и комплексный аудит безопасности: базовые бумаги доходного резерва у погашения (< 14 дней) больше не вызывают пересборку всего стека ($0 вместо $89 потерь), оценка риска вернулась к 18 полным дням вместо 4, поток цен работает без обрывов (5 → 0 за 40 секунд), жёсткие стопы закрываются на 100% без остатка ($1\u202F757 → $0), а маркетмейкер автоматически останавливается при несогласованных остатках и срабатывании общего стоп-крана.",
+      },
+      {
+        category: "architecture",
+        en: "Resolved a platform-wide quantitative math, payback, and market-data audit: prevented look-ahead bias across five test signals, extended funding history from 7 to 60 days, fixed double-counted collateral and overlay costs in fund payback and portfolio totals, added priority data routing and accurate lending-market identifiers across DeFi venues, and grew automated verification to 5\u202F480 checks.",
+        ru: "Закрыт аудит расчётной математики, окупаемости и рыночных данных: исключены утечки будущего в пяти тестовых сигналах, история ставок расширена с 7 до 60 дней, убран двойной учёт залоговой доходности и комиссий в сводке окупаемости, настроен приоритетный канал данных по DeFi-рынкам с точными идентификаторами площадок, а число автопроверок выросло до 5\u202F480.",
+      },
+      {
+        category: "ui",
+        en: "Upgraded executive dashboards for instant clarity: hovering over any Top-20 leaderboard row previews that portfolio or strategy immediately, detail windows add asset weights, strategy correlations, daily profit/loss bars, and continuous backtest-to-live capital curves, the Strategy Pipeline workspace adds top quick-tabs, 1-click presets, complete names (fixing 54 truncated English titles), and plain-language quarantine reasons, while live boards retain prior values with a clear 'Stale' indicator during brief refresh hiccups.",
+        ru: "Обновлён управленческий интерфейс: наведение на любую строку Топ-20 сразу показывает превью портфеля или стратегии, в окнах деталей появились веса активов, таблица корреляций, дневная прибыль и кривая от бэктеста до живого теста, на экране конвейера — быстрые вкладки, 1-клик фильтры, полные названия (исправлены 54 обрезанных заголовка) и понятные причины карантина без смешивания статусов, а таблицы прибыли сохраняют прошлые данные с пометкой при сбое связи.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Zero-risk test pool", ru: "Пул без риска" }, value: "9 → 123", tone: "violet" },
+      { label: { en: "Price-feed drops", ru: "Обрывы цен" }, value: "5 → 0", tone: "ok" },
+      { label: { en: "Risk history window", ru: "Горизонт риска" }, value: { en: "4d → 18d", ru: "4д → 18д" }, tone: "info" },
+      { label: { en: "Hard stop residual", ru: "Остаток по стопу" }, value: "$1\u202F757 → $0", tone: "ok" },
+      { label: { en: "Automated checks", ru: "Автопроверки" }, value: "5\u202F292 → 5\u202F480", tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Broader zero-risk testing, macro ranking lift, 18-day risk & zero-drop live prices",
+          ru: "Масштаб полигона без риска, точность прогноза, 18 дней риска и цены без обрывов",
+        },
+        subtitle: {
+          en: "Measured gains from expanding the isolated testing pool, upgrading the 5-slot ranking ensemble, and fixing urgent live-fund safeguards.",
+          ru: "Подтверждённые показатели после запуска 123 изолированных стратегий, 5-слотового макро-рейтинга и срочного усиления защиты капитала.",
+        },
+        rows: [
+          {
+            label: { en: "Zero-risk forward-tested strategies (0% capital)", ru: "Стратегии на проверке без риска (0% капитала)" },
+            beforeLabel: "9",
+            afterLabel: "123",
+            beforePct: 7,
+            afterPct: 100,
+            deltaLabel: { en: "+114 strategies (13.7×)", ru: "+114 стратегий (13,7×)" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Live price-feed disconnects in 40s check", ru: "Обрывы потока живых цен за 40 секунд" },
+            beforeLabel: "5",
+            afterLabel: "0",
+            beforePct: 100,
+            afterPct: 0,
+            deltaLabel: { en: "Zero drops", ru: "0 обрывов" },
+            tone: "ok",
+          },
+          {
+            label: { en: "History window for live risk allocation", ru: "Горизонт истории для расчёта риска фонда" },
+            beforeLabel: { en: "4 days", ru: "4 дн." },
+            afterLabel: { en: "18 days", ru: "18 дн." },
+            beforePct: 22,
+            afterPct: 100,
+            deltaLabel: { en: "4.5× wider", ru: "В 4,5× шире" },
+            tone: "info",
+          },
+          {
+            label: { en: "Residual position left on hard stop-loss", ru: "Остаток позиции после жёсткого стоп-лосса" },
+            beforeLabel: "$1\u202F757",
+            afterLabel: "$0",
+            beforePct: 100,
+            afterPct: 0,
+            deltaLabel: { en: "100% exit", ru: "100% закрытие" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Automated verification coverage", ru: "Автоматические проверки надёжности" },
+            beforeLabel: "5\u202F292",
+            afterLabel: "5\u202F480",
+            beforePct: 97,
+            afterPct: 100,
+            deltaLabel: { en: "+188 checks", ru: "+188 проверок" },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "Four upgrades connecting strategy discovery, live risk protection, and executive clarity",
+          ru: "Четыре контура: от отбора 123 стратегий без риска до защиты боевого капитала",
+        },
+        subtitle: {
+          en: "New strategies prove themselves at zero capital cost while live shields, macro rankings, and instant previews protect and clarify every decision.",
+          ru: "Новые стратегии проходят проверку без вложения денег, а щиты риска, макро-прогноз и быстрые окна защищают и проясняют решения.",
+        },
+        steps: [
+          {
+            label: { en: "Zero-risk testing lab", ru: "Полигон 123 стратегий" },
+            value: { en: "123 strategies · 0% risk", ru: "123 стратегии · 0% риска" },
+            detail: { en: "Tracks 100 uncorrelated Goal-100 + 14 Super-Alpha 2.0 + 9 champions across 4 market phases", ru: "Проверяет 100 моделей Goal-100, 14 лидеров Super-Alpha 2.0 и 9 чемпионов в 4 фазах рынка" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Macro-aware 5-slot ranking", ru: "Макро-прогноз 5 слотов" },
+            value: { en: "+10.8% · 178 coins", ru: "+10,8% · 178 монет" },
+            detail: { en: "Combines daily market volatility gauges and 5 models across 178 coins on schedule", ru: "Соединяет индексы волатильности и 5 моделей прогноза по 178 монетам по расписанию" },
+            tone: "info",
+          },
+          {
+            label: { en: "Live fund shields", ru: "Щиты боевого капитала" },
+            value: { en: "18d risk · 100% stops", ru: "18д риск · 100% стопы" },
+            detail: { en: "Holds maturing reserve lots ($0 swap), restores 18d risk, 0-drop prices & full stops", ru: "Держит резерв до погашения ($0), считает риск за 18д и полностью закрывает стопы" },
+            tone: "warn",
+          },
+          {
+            label: { en: "Executive clarity", ru: "Прозрачный кабинет" },
+            value: { en: "Hover preview · Quick tabs", ru: "Превью · Быстрые вкладки" },
+            detail: { en: "Hover-to-preview Top-20 cards, correlation grids, equity curves & clear status labels", ru: "Превью по наведению, корреляции, единые кривые капитала и ясные статусы на любом экране" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "13 updates by business focus", ru: "13 обновлений по направлениям" },
+        totalLabel: { en: "13 PRs merged", ru: "13 PR влито" },
+        diffSummary: { en: "246 files updated", ru: "246 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 6,
+            detail: {
+              en: "123 isolated forward-test strategies, 5-slot macro ranking ensemble & full math/payback audit",
+              ru: "123 стратегии на проверке без риска, 5-слотовый макро-прогноз и аудит математики окупаемости",
+            },
+          },
+          {
+            category: "ui",
+            count: 4,
+            detail: {
+              en: "Top-20 hover previews, backtest-to-live curves, quick-nav Strategy Pipeline & mobile/status polish",
+              ru: "Превью по наведению в Топ-20, кривые от бэктеста, быстрые вкладки конвейера и мобильный вид",
+            },
+          },
+          {
+            category: "safety",
+            count: 2,
+            detail: {
+              en: "Urgent live-fund fixes (par hold, 18d risk, 0-drop prices, 100% stops) & security/execution hardening",
+              ru: "Срочные щиты живого фонда (удержание до погашения, 18д риск, 100% стопы) и аудит безопасности",
+            },
+          },
+          {
+            category: "architecture",
+            count: 1,
+            detail: {
+              en: "Priority DeFi market-data routing and accurate lending-market identifiers",
+              ru: "Приоритетный канал рыночных данных и точные идентификаторы DeFi-площадок",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 446, title: "fix(pipeline,forward-paper,uw-feed,ui): исправить статусы фаз, аудит /strategies/pipeline и мобильный хедер", date: "2026-12-23" },
+      { number: 444, title: "fix(autopilot,yield-stack,market-data,xs): срочные исправления аудита 23 декабря", date: "2026-12-23" },
+      { number: 443, title: "feat(crowdcent): ежедневный 5-слотовый v4 пайплайн и авто-обновление CBOE/DVOL", date: "2026-12-23" },
+      { number: 442, title: "feat(crowdcent): v4 макро-режим CBOE/DVOL и Meta-Residual супер-ансамбль", date: "2026-12-23" },
+      { number: 441, title: "fix(quant,autopilot,accounting): исправления SA2, движков, автопилота, payback и живой аналитики", date: "2026-12-23" },
+      { number: 440, title: "fix(security,infra,scheduler,mm): аудит безопасности API, Compose/CI, шедулера, CrowdCent и MM/OrderLedger", date: "2026-12-23" },
+      { number: 439, title: "fix(frontend): исправления аудита /strategies/pipeline, портфелей, гонок polling и Zero-Noise UI", date: "2026-12-23" },
+      { number: 438, title: "feat(crowdcent): пайплайн hyperliquid-ranking (13 фичей HyperCore, fund-study, opt-in джоба)", date: "2026-12-23" },
+      { number: 437, title: "fix(data): поддержка DefiLlama Pro API и исправление слагов HyperEVM в borrow_rates_public", date: "2026-12-23" },
+      { number: 436, title: "feat(frontend): интуитивный редизайн /strategies/pipeline (быстрые вкладки, фокус на SA2/OOS, паспорт строки)", date: "2026-12-23" },
+      { number: 435, title: "feat(forward-paper): 14 изолированных чисто-NumPy стратегий Super-Alpha 2.0 (109→123)", date: "2026-12-23" },
+      { number: 433, title: "feat(frontend): превью портфеля по наведению, корреляции, PnL по дням и эквити с бэктестом", date: "2026-12-23" },
+      { number: 431, title: "feat(forward-paper): 109 изолированных OOS-стратегий (9 чемпионов Colab + 100 Goal-100) на /strategies/pipeline", date: "2026-12-23" },
+    ],
+  },
   {
     id: "daily-2026-12-22",
     era: "ai-arena-v3",
     date: "2026-12-22",
     versionTag: "2026-12-22 · 13 PRs",
     categories: ["yield", "safety", "ui"],
-    isFeatured: true,
     title: {
       en: "Tighter 20% directional risk cap, honest fee & yield accounting, and Top-20 Home leaderboard",
       ru: "Жёсткий лимит 20% на направленные корзины, честный учёт комиссий и рейтинг Топ-20 на главной",
