@@ -12,9 +12,17 @@ from typing import Any
 
 import pandas as pd
 import pytest
+import yaml
 
+from hl_quant.analytics.exposure import build_consolidated_risk_exposure
+from hl_quant.analytics.performance import compute_series_performance
+from hl_quant.analytics.readiness import _venue_capped_total
+from hl_quant.analytics.sleeve_rows import _compute_row_pnl_bridge
 from hl_quant.autopilot.expected_returns import _bucket_returns_by_day
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
+from hl_quant.domain.share_history import calculate_share_history
+from hl_quant.domain.sleeve_pnl import read_cta_pnl
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.hl_autopilot_scenarios import _roll_coin_closes
 from hl_quant.hl_counterfactual import evaluate_counterfactuals
 from hl_quant.hl_payback import (
@@ -353,3 +361,122 @@ def test_coin_cap_sees_shadow_and_xs_legs_of_one_underlying(tmp_path: Path) -> N
     # Order netting still needs the exact contract.
     orders, _ = extract_sleeve_exposures_per_usd(tmp_path)
     assert orders["hip3_equity_rv_paper"] == {"xyz:NVDA": 0.1}
+
+
+def _iso(ts_ms: int) -> str:
+    return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _hourly_ledger(start_ms: int, hours: int, day_loss: str) -> pd.DataFrame:
+    """Hourly equity that loses 2% over the UTC day ``day_loss`` and earns a little otherwise."""
+    equity, rows = 250_000.0, []
+    for i in range(hours + 1):
+        ts = start_ms + i * H
+        equity *= 1.0 + (-0.02 / 24 if _iso(ts)[:10] == day_loss else 0.00005)
+        rows.append({"tick_ms": ts, "equity_usd": equity, "net_equity_usd": equity})
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("hours_since_midnight", [1, 12])
+def test_seven_days_are_full_for_sleeves_and_virtual_portfolios(hours_since_midnight: int) -> None:
+    midnight = int(datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp() * 1000)
+    end = midnight + hours_since_midnight * H + 40 * 60_000
+    ledger = _hourly_ledger(end - 600 * H, 600, "2026-12-17")
+    history = calculate_share_history(
+        ledger, {"starting_capital_usd": 250_000.0, "perf_fee_migrated_v2": True}, net_col="net_equity_usd",
+        mgmt_fee_pct=1.0, perf_fee_pct=10.0, is_autopilot=True, today_utc="2026-12-24",
+    )
+    assert history is not None and history.fund is not None
+    row = compute_series_performance(
+        strategy_id="xs", name="xs", category="XS", dates=history.dates, gross_shares=history.gross, net_shares=history.net,
+        inception_share=1.0, intraday_dates=history.tick_dates, intraday_gross_shares=history.tick_gross,
+        intraday_net_shares=history.tick_net,
+    )
+    # The fund's own row is computed from FundLedger.bounds; 10 minutes after the last tick.
+    bounds = history.fund.bounds(end + 600_000 - 7 * DAY, require_full=True)
+    assert bounds is not None
+    assert row["net_returns"]["7d"] == pytest.approx((bounds[1] / bounds[0] - 1.0) * 100.0, abs=0.006)
+    assert row["net_returns"]["7d"] < 0.0  # the daily labels used to skip Dec 17 and show a gain
+
+
+def test_sharpe_ignores_the_open_utc_day() -> None:
+    midnight = int(datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp() * 1000)
+    moves = [0.002, -0.001, 0.0015, 0.003, -0.002] * 5
+
+    def sharpe(open_hours: int, open_return: float) -> float:
+        ticks, share = [(midnight - 25 * DAY + H, 1.0)], 1.0
+        for day, move in enumerate(moves):
+            share *= 1.0 + move
+            ticks.append((midnight - (25 - day) * DAY + 23 * H, share))
+        ticks.append((midnight + open_hours * H, share * (1.0 + open_return)))
+        by_day = {_iso(ts)[:10]: value for ts, value in ticks}
+        row = compute_series_performance(
+            strategy_id="xs", name="xs", category="XS", dates=list(by_day), gross_shares=list(by_day.values()),
+            net_shares=list(by_day.values()), inception_share=1.0, intraday_dates=[_iso(ts) for ts, _ in ticks],
+            intraday_gross_shares=[v for _, v in ticks], intraday_net_shares=[v for _, v in ticks],
+        )
+        return row["sharpe_net"]
+
+    assert sharpe(1, 0.0) == sharpe(9, -0.01) == sharpe(22, 0.02)
+
+
+def test_crisis_cta_pnl_is_net_of_costs_and_credits_funding(tmp_path: Path) -> None:
+    cta = {"cum_pnl_usd": 146.0, "cum_cost_usd": 43.0, "cum_collateral_yield_usd": 0.25}
+    _write(tmp_path / "hl_autopilot" / "state.json", _fund([_sleeve("crisis_cta", 0.0)], cta_state=cta))
+    bridge = _compute_row_pnl_bridge(tmp_path, "crisis_cta", {}, tier0_apr=5.0)
+    assert bridge["net_total_pnl_usd"] == 103.25  # what the fund booked: 146 - 43 + 0.25
+    assert bridge["gross_basis_or_pair_mtm_usd"] == 146.0 and bridge["total_execution_costs_usd"] == -43.0
+    assert bridge["idle_reserve_yield_usd"] == 0.25
+    analytics = {"leaderboard": [{"id": "crisis_cta", "name": "CTA", "equity_usd": 0.0}]}
+    page = build_portfolio_compare_payload(tmp_path, analytics=analytics, now_ms=NOW_MS, portfolio_specs=[])
+    assert page["portfolios"][0]["pnl_usd"] == 103.25
+
+    # $50 of turnover fees and $70 of funding received: the net cost is -$20, which is income.
+    split = read_cta_pnl({"cum_pnl_usd": 10.0, "cum_cost_usd": -20.0, "cum_turnover_cost_usd": 50.0, "legacy_net_cost_usd": 0.0})
+    assert (split.fees_usd, split.funding_usd, split.net_usd) == (50.0, 70.0, 30.0)
+
+
+@pytest.mark.parametrize("sleeve", ["micro_alpha_paper", "promoted_alpha_pool_paper", "xs_clv_pressure_paper"])
+def test_price_losses_are_not_shown_as_collected_funding(tmp_path: Path, sleeve: str) -> None:
+    fund = _fund(
+        [_sleeve(sleeve, 25_000.0)], sleeve_cum_pnl_usd={sleeve: -500.0},
+        gross_equity_usd=249_500.0, net_equity_usd=249_500.0, cum_tier0_lending_yield_usd=0.0,
+    )
+    _write(tmp_path / "hl_autopilot" / "state.json", fund)
+    bridge = _compute_row_pnl_bridge(tmp_path, "autopilot", {}, tier0_apr=5.0)
+    assert bridge["gross_basis_or_pair_mtm_usd"] == -500.0 and bridge["gross_funding_usd"] == 0.0
+
+
+def test_promoted_pool_is_looked_through_like_any_xs_book(tmp_path: Path) -> None:
+    book = {"equity_usd": 50_000.0, "margin_locked_usd": 25_000.0, "swept_treasury_usd": 22_500.0,
+            "free_cash_usd": 2_500.0, "reserve_sweep_enabled": True, "positions": {}}
+    shares: dict[str, list[float]] = {}
+    for sleeve in ("xs_clv_pressure_paper", "promoted_alpha_pool_paper"):
+        root = tmp_path / sleeve
+        _write(root / f"hl_{sleeve}" / "state.json", book)
+        _write(root / "hl_autopilot" / "state.json", _fund([_sleeve(sleeve, 60_000.0)]))
+        risk = build_consolidated_risk_exposure(root)
+        shares[sleeve] = [row["usd"] for row in risk["venue_concentration"]]
+        assert sleeve not in {row["label"] for row in risk["venue_concentration"] + risk["asset_tier_concentration"]}
+    assert shares["promoted_alpha_pool_paper"] == shares["xs_clv_pressure_paper"] == [30_000.0, 27_000.0, 3_000.0]
+
+
+def test_a_small_extra_venue_does_not_shrink_cex_dex_capacity() -> None:
+    assert _venue_capped_total([100.0, 100.0, 100.0, 100.0]) == pytest.approx(400.0)
+    # The deepest venue is held at a quarter of the book; the others are filled to their depth.
+    assert _venue_capped_total([1_000.0, 100.0, 100.0, 100.0]) == pytest.approx(400.0)
+    assert _venue_capped_total([1_000.0, 100.0, 100.0, 100.0, 20.0]) == pytest.approx(320.0 / 0.75)
+    # Fewer than four venues cannot meet a 25% share at all: their depth is the capacity.
+    assert _venue_capped_total([1_000_000.0, 75_000.0, 25_000.0]) == 1_100_000.0
+
+
+def test_fund_mandate_card_matches_the_policy_file() -> None:
+    root = Path(__file__).resolve().parents[1]
+    doc = yaml.safe_load((root / "config" / "portfolios" / "autopilot.yaml").read_text(encoding="utf-8"))
+    limits, params = doc["limits"], doc["allocator"]["params"]
+    mandate = STRATEGY_REGISTRY.get("autopilot").mandate
+    assert mandate is not None and mandate.venue_caps == (
+        f"Yield Stack {params['core']['hyperevm_yield_stack']:.0%} · Tier-0 floor {params['reserve_floor']:.0%}"
+        f" · XS total <={limits['xs_cap']:.0%} · Crisis CTA <={limits['cta_cap']:.0%}"
+        f" · Single Sleeve <={params['max_sleeve_weight']:.0%}"
+    )

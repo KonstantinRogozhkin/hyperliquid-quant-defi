@@ -1558,13 +1558,13 @@
      "pnl_bridge": {
       "cost_to_gross_alpha_ratio": null,
       "entry_exit_fees_usd": -6.25,
-      "gross_basis_or_pair_mtm_usd": -143.75,
+      "gross_basis_or_pair_mtm_usd": -150.0,
       "gross_funding_usd": 0.0,
       "idle_reserve_yield_usd": 0.0,
-      "net_total_pnl_usd": -150.0,
+      "net_total_pnl_usd": -156.25,
       "slippage_impact_usd": 0.0,
       "total_execution_costs_usd": -6.25,
-      "total_gross_income_usd": -143.75
+      "total_gross_income_usd": -150.0
      },
      "positive_days_net_pct": null,
      "positive_days_pct": null,

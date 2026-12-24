@@ -27,6 +27,7 @@ from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path, portfolio_store
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
+from hl_quant.domain.sleeve_pnl import read_cta_pnl
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.funding_study import STUDIES, public_study
 from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field, virtual_excess_pct
@@ -270,7 +271,7 @@ def _load_specs(config_root: Path) -> list[PortfolioSpec]:
         return []
 
 
-PERFORMANCE_VERSION = 2
+PERFORMANCE_VERSION = 3
 
 
 def virtual_performance(spec: PortfolioSpec, state: dict[str, Any], ticks: pd.DataFrame | None, today: str) -> dict[str, Any] | None:
@@ -453,8 +454,9 @@ def build_portfolio_compare_payload(
         equity = net_equity if (net_equity is not None and (pid == "autopilot" or own is not None)) else gross_equity
         pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
         if pid == "crisis_cta":
-            cta_pnl = opt_finite_float(dict_or_empty((ap_state or {}).get("cta_state")).get("cum_pnl_usd"))
-            pnl = cta_pnl if cta_pnl is not None else pnl
+            cta_state = dict_or_empty((ap_state or {}).get("cta_state"))
+            if opt_finite_float(cta_state.get("cum_pnl_usd")) is not None:
+                pnl = read_cta_pnl(cta_state).net_usd
         extra_cash = cash_fields(state if pid != "crisis_cta" else None, equity=equity, gross_equity=gross_equity, is_fund=(pid == "autopilot" or own is not None), open_count=len(open_rows))
         curve = _curve(curves.get(pid))
         excess = virtual_excess_pct(own, start_cap)

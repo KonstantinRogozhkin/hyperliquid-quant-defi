@@ -115,11 +115,7 @@ def _estimate_strategy_capacity(
                 if pairs >= 8:
                     break
             if by_venue:
-                raw_sum = sum(by_venue.values())
-                # Enforce <=25% single-CEX concentration across the sleeve's capacity
-                max_venue = max(by_venue.values())
-                eff_total = min(raw_sum, 4.0 * min(v for v in by_venue.values()) if len(by_venue) >= 2 else max_venue)
-                cap_usd = round(max(25_000.0, eff_total), 2)
+                cap_usd = round(max(25_000.0, _venue_capped_total(list(by_venue.values()))), 2)
                 note = "HL x OKX/Bybit/Binance L2 (<=25%/CEX)"
         if cap_usd is None:
             cap_usd = 250_000.0
@@ -174,6 +170,22 @@ def _estimate_strategy_capacity(
         "deployed_utilization_pct": dep_util_pct,
         "bottleneck_note": note,
     }
+
+
+def _venue_capped_total(by_venue: list[float], max_share: float = 0.25) -> float:
+    """Largest book that keeps every venue within both its own depth and ``max_share`` of the book.
+
+    With fewer venues than ``1 / max_share`` no split meets the share, so depth alone is the limit.
+    """
+    depths = sorted(by_venue, reverse=True)
+    if len(depths) * max_share < 1.0:
+        return sum(depths)
+    # The k deepest venues sit at the share cap, the rest are filled to their depth.
+    for k in range(len(depths)):
+        total = sum(depths[k:]) / (1.0 - k * max_share)
+        if depths[k] <= max_share * total * (1.0 + 1e-12):
+            return total
+    return sum(depths)
 
 
 def compute_strategy_readiness_and_capacity(

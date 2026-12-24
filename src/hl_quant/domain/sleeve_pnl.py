@@ -21,6 +21,7 @@ import math
 from typing import Any
 
 __all__ = [
+    "CtaPnl",
     "SleevePnl",
     "IO_READ_ENGINES",
     "LEGACY_POSITION_COST_KEYS",
@@ -28,6 +29,7 @@ __all__ = [
     "PNL_READER_ENGINES",
     "POSITION_COST_KEY",
     "SLEEVE_COSTS_KEY",
+    "read_cta_pnl",
     "read_sleeve_pnl",
     "sleeve_cost_magnitude_usd",
 ]
@@ -55,6 +57,41 @@ def _num(value: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
+
+
+@dataclass(frozen=True, slots=True)
+class CtaPnl:
+    """Crisis-CTA ledger in USD: ``price + funding + collateral_yield - fees == net``."""
+
+    price_usd: float
+    funding_usd: float
+    collateral_yield_usd: float
+    fees_usd: float
+
+    @property
+    def net_usd(self) -> float:
+        return self.price_usd + self.funding_usd + self.collateral_yield_usd - self.fees_usd
+
+
+def read_cta_pnl(cta_state: Mapping[str, Any] | None) -> CtaPnl:
+    """Read ``cta_state`` of a fund's ``state.json``.
+
+    ``cum_pnl_usd`` there is the price P&L alone; ``cum_cost_usd`` is the turnover cost net of signed
+    funding (negative when the shorts earned more than they paid). Turnover fees have their own key since
+    the split; before it only their net with funding is known.
+    """
+    st = cta_state if isinstance(cta_state, Mapping) else {}
+    net_cost = _num(st.get("cum_cost_usd"))
+    if "cum_turnover_cost_usd" in st:
+        fees = max(0.0, _num(st.get("legacy_net_cost_usd"))) + max(0.0, _num(st.get("cum_turnover_cost_usd")))
+    else:
+        fees = max(0.0, net_cost)
+    return CtaPnl(
+        price_usd=_num(st.get("cum_pnl_usd")),
+        funding_usd=fees - net_cost,
+        collateral_yield_usd=_num(st.get("cum_collateral_yield_usd")),
+        fees_usd=fees,
+    )
 
 
 def _summary(state: Mapping[str, Any]) -> Mapping[str, Any]:
