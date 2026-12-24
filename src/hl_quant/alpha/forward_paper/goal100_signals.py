@@ -716,6 +716,8 @@ def _kernel_cs_crypto_1d_factor(
         hc = hc[hc["hour_utc"].notna() & (hc["hour_utc"] < cutoff_day)]
         if hc.empty:
             return None
+        if "fund_win" in p:
+            hc = hc[hc["hour_utc"] >= cutoff_day - pd.Timedelta(days=int(p["fund_win"]))]
         f_mean = hc.groupby("coin")["funding_rate"].mean() * 24.0
         rv = log_r.tail(int(p.get("vol_win", 21))).std(ddof=1).replace(0.0, np.nan)
         sig = (-f_mean.reindex(cols)) / rv
@@ -728,6 +730,11 @@ def _kernel_cs_crypto_1d_factor(
         svc = svc[svc["day"].notna() & (svc["day"] < cutoff_day)]
         if svc.empty:
             return None
+        # Upbit reports turnover in KRW: value its base volume at the HL close, so every venue is in USD.
+        if {"venue", "volume"}.issubset(svc.columns):
+            px = close.rename_axis(index="day", columns="coin").reset_index().melt(id_vars="day", value_name="px")
+            svc = svc.merge(px, on=["day", "coin"], how="left")
+            svc["quote_vol"] = svc["quote_vol"].where(svc["venue"] != "upbit", svc["volume"] * svc["px"])
         cex_q = svc.groupby(["day", "coin"])["quote_vol"].sum().unstack("coin").reindex(columns=cols).sort_index()
         hl_q = qvol[cols].reindex(index=cex_q.index).fillna(0.0)
         share = hl_q / (hl_q + cex_q).replace(0.0, np.nan)
@@ -813,16 +820,17 @@ def _kernel_cs_crypto_4h_factor(
         us_mask = (hrs >= 16) & (hrs < 24)
         if us_mask.sum() < 6:
             return None
+        n_bars = 2 * int(p.get("lookback_days", 21))  # two 4h bars per session
         r_us = r.loc[us_mask].fillna(0.0)
         q_us = qvol.loc[us_mask].fillna(0.0)
-        signed_v = pd.DataFrame(np.sign(r_us.to_numpy(dtype=float)) * q_us.to_numpy(dtype=float), index=r_us.index, columns=r_us.columns).tail(42)
-        tot_v = qvol.loc[us_mask].tail(42).sum().replace(0.0, np.nan)
+        signed_v = pd.DataFrame(np.sign(r_us.to_numpy(dtype=float)) * q_us.to_numpy(dtype=float), index=r_us.index, columns=r_us.columns).tail(n_bars)
+        tot_v = qvol.loc[us_mask].tail(n_bars).sum().replace(0.0, np.nan)
         sig = signed_v.sum() / tot_v
     elif mode == "asia_session_rev":
         as_mask = (hrs >= 0) & (hrs < 8)
         if as_mask.sum() < 6:
             return None
-        sig = -r.loc[as_mask].tail(30).sum()
+        sig = -r.loc[as_mask].tail(2 * int(p.get("lookback_days", 15))).sum()  # two 4h bars per session
     elif mode == "us_minus_eu_lps":
         us_mask = (hrs >= 16) & (hrs < 24)
         eu_mask = (hrs >= 8) & (hrs < 16)
