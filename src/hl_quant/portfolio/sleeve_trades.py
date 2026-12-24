@@ -25,6 +25,16 @@ _RESERVES = _CASH_RESERVES | {"hlp_savings_reserve", "hyperevm_yield_stack"}
 REVERSAL_GUARD_HOURS = 6.0
 # Weight change (share of NAV) that counts as a trade of the sleeve.
 MIN_SLEEVE_TRADE_WEIGHT = 0.005
+# ``trigger_reason`` of a leftover sold between rebalances. It is a row of ``rebalances.parquet`` because the holdings
+# change there, but not a rebalance: it moves neither the cooldown clock nor the rebalance counters.
+TAIL_SWEEP_TRIGGER = "tail_sweep"
+
+
+def without_tail_sweeps(journal: pd.DataFrame) -> pd.DataFrame:
+    """Rows of ``rebalances.parquet`` that are rebalances."""
+    if "trigger_reason" not in journal.columns:
+        return journal
+    return journal[journal["trigger_reason"] != TAIL_SWEEP_TRIGGER]
 
 
 def recent_sleeve_trades(
@@ -43,7 +53,7 @@ def recent_sleeve_trades(
     recent = last_rebal_ms > 0 and now_ms - last_rebal_ms < 12 * 3_600_000
     if not deltas and recent and journal is not None and journal.is_file():
         try:
-            last = pd.read_parquet(journal).iloc[-1]
+            last = without_tail_sweeps(pd.read_parquet(journal)).iloc[-1]
             before = json.loads(str(last.get("before_weights_json") or "{}"))
             after = json.loads(str(last.get("after_weights_json") or "{}"))
             deltas = {k: as_float(after.get(k)) - as_float(before.get(k)) for k in set(before) | set(after)}

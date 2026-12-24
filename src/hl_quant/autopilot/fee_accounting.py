@@ -22,6 +22,7 @@ from hl_quant.autopilot.state import _fee_period_key
 from hl_quant.autopilot.tick_inputs import TickContext
 from hl_quant.common.num import as_float
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.portfolio.sleeve_trades import without_tail_sweeps
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +269,8 @@ def _reconcile_costs(
     hist_rebal_sum = 0.0
     if ctx.rebal_path.is_file():
         try:
-            _rdf = pd.read_parquet(ctx.rebal_path)
+            # A tail sweep's cost is taken from the ticks below (``hist_tail_sweep_cost``).
+            _rdf = without_tail_sweeps(pd.read_parquet(ctx.rebal_path))
             if not _rdf.empty and "cost_usd" in _rdf.columns:
                 hist_rebal_sum = float(_numeric_column(_rdf, "cost_usd").fillna(0.0).abs().sum())
         except Exception:

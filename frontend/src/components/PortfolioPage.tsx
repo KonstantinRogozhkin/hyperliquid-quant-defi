@@ -86,6 +86,7 @@ const REASON_LABELS: Record<string, { en: string; ru: string }> = {
   cap_breach: { en: "Cap breach", ru: "Превышен лимит доли" },
   full_target: { en: "Full move to target", ru: "Полный переход к цели" },
   zero_target_tail_sweep: { en: "Closing leftover sleeves", ru: "Закрытие остатков в рукавах" },
+  tail_sweep: { en: "Zero target", ru: "Нулевая цель" },
   drift_band_breach: { en: "Drift band breach", ru: "Выход за полосу отклонения" },
   regime_shift: { en: "Regime shift", ru: "Смена режима" },
 };

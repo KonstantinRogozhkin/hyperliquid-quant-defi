@@ -6,15 +6,24 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+from typing import Any
 
+import pandas as pd
 import pytest
 import yaml
 
+from hl_quant import hl_autopilot as ap
+from hl_quant import hl_funding_settlement_study as settlement
+from hl_quant.apps.xsec.market import HISTORY_CACHE_HOURS
 from hl_quant.autopilot.portfolios.worker import tick_urgent_portfolios
+from hl_quant.diagnostics.doctor import evaluate_system_invariants
+from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 from hl_quant.scheduler import WorkerScheduler
+from tests.test_audit_0ded5a8_autopilot_statarb import _flat_closes, _seed_reserves
 from tests.test_live_stop_watch import _write_breach
 
 ROOT = Path(__file__).resolve().parents[1]
+HOUR_MS = 3_600_000
 
 # ------------------------------------------------------------------------------------------- CI filter
 
@@ -143,3 +152,109 @@ def test_urgent_portfolio_tick_keeps_the_state_of_the_portfolio_job(tmp_path: Pa
     entry = worker._state["fund_portfolios"]
     assert (entry["state"], entry["runs_ok"], entry["last_trigger"]) == ("failed", 0, "cron")
     assert entry["partial_runs"]["urgent portfolio"]["last_trigger"] == "risk_watch"
+
+
+# ------------------------------------------------------------------------------ shared funding cache
+
+
+def test_settlement_study_keeps_the_funding_history_the_combiner_needs(tmp_path: Path) -> None:
+    now_ms = int(T0.timestamp() * 1000)
+    start = now_ms - 45 * 24 * HOUR_MS
+    rows = {start + h * HOUR_MS: {"time": start + h * HOUR_MS, "fundingRate": "0.00001"} for h in range(45 * 24)}
+    settlement._save_shared_funding_cache(
+        tmp_path, "SOL", by_ts=rows, fetched_start_ms=start, fetched_end_ms=now_ms, now_ms=now_ms
+    )
+    cached = json.loads((tmp_path / "SOL.json").read_text(encoding="utf-8"))
+    assert now_ms - cached["fetched_start_ms"] == HISTORY_CACHE_HOURS * HOUR_MS
+    assert cached["fetched_start_ms"] <= now_ms - 864 * HOUR_MS  # the longest request (promoted pool)
+
+
+# ---------------------------------------------------------------------- tail sweep in the rebalance log
+
+
+def _swept_fund(root: Path) -> tuple[list[dict[str, Any]], int]:
+    """Six hourly ticks of a fund whose 0.4% XS leftover is swept off-cycle; the book loses 2% an hour from hour 2."""
+    sid, folder, weight, nav = "xs_session_vol_paper", "hl_xs_session_vol_paper", 0.004, 250_000.0
+    t0 = int(T0.timestamp() * 1000)
+    fund_dir = root / "hl_autopilot"
+    fund_dir.mkdir(parents=True)
+    _seed_reserves(root, tier0_apr=5.0, hlp_apr=1.0, ys_apr=1.0)
+    book = [(t0 - h * HOUR_MS, 49_500.0) for h in range(30, -1, -1)]
+
+    def write_book() -> None:
+        rows = [{"tick_ms": t, "ts_ms": t, "equity_usd": eq} for t, eq in book]
+        (root / folder).mkdir(exist_ok=True)
+        pd.DataFrame(rows).to_parquet(root / folder / "ticks.parquet", index=False)
+        legs = {
+            coin: {"coin": coin, "qty": qty, "entry_px": px, "last_mark_px": px, "signed_notional_usd": qty * px}
+            for coin, qty, px in (("SOL", -100.0, 150.0), ("ETH", 5.0, 3_000.0))
+        }
+        doc = {"starting_capital_usd": 50_000.0, "equity_usd": book[-1][1], "last_tick_ms": book[-1][0], "positions": legs}
+        doc |= {"gross_notional_usd": 30_000.0, "gross_leverage": 0.6}
+        (root / folder / "state.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    write_book()
+    held = {sid: weight, "tier0_lending_reserve": 1.0 - weight}
+    seed = {"tick_ms": t0, "reason": "seed", "gross_equity_usd": nav, "turnover_usd": 0.0, "cost_usd": 0.0}
+    weights_json = {"before_weights_json": json.dumps(held), "after_weights_json": json.dumps(held)}
+    pd.DataFrame([{**seed, **weights_json}]).to_parquet(fund_dir / "rebalances.parquet", index=False)
+    pd.DataFrame(
+        [{"tick_ms": t0, "equity_usd": nav, "net_equity_usd": nav, "tier0_lending_apr_pct": 5.0, "rebalance_cost_usd": 0.0}]
+    ).to_parquet(fund_dir / "ticks.parquet", index=False)
+    state = {
+        "starting_capital_usd": nav, "gross_equity_usd": nav, "net_equity_usd": nav, "pre_perf_net_equity_usd": nav,
+        "hwm_net_share_price": 1.0, "perf_fee_migrated_v2": True, "last_tick_ms": t0, "last_rebalance_ms": t0,
+        "rebalances_count": 1, "actual_weights": held, "target_weights": {"tier0_lending_reserve": 1.0, sid: 0.0},
+        "sleeve_allocations_usd": {name: nav * w for name, w in held.items()}, "last_sleeve_equities": {sid: 49_500.0},
+        "sleeve_cum_pnl_usd": {}, "sleeve_pnl_backfill_v1": True, "sleeve_pnl_backfill_v2": True,
+        "sleeve_pnl_backfill_v3": True, "cta_state": {},
+    }
+    (fund_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    cfg = ap.AutopilotConfig(
+        starting_capital_usd=nav, max_yield_stack_weight=0.0, target_hlp_reserve_weight=0.0, max_hlp_reserve_weight=0.0,
+        rebalance_deadband_pct=15.0, rebalance_l1_deadband_pct=15.0, min_rebalance_interval_hours=24.0,
+        dust_unwind_full_threshold_weight=0.05, target_weight_ewma_alpha=1.0,
+    )
+    states = []
+    for hour in range(1, 7):
+        book.append((t0 + hour * HOUR_MS, 49_500.0 * (1.0 - 0.02 * max(0, hour - 1))))
+        write_book()
+        res = ap.run_autopilot_tick(
+            data_root=root, state_dir=fund_dir, cfg=cfg, now_ms=book[-1][0], daily_closes=_flat_closes()
+        )
+        states.append(res["state"])
+    return states, t0
+
+
+def test_tail_sweep_is_journaled_without_counting_as_a_rebalance(tmp_path: Path) -> None:
+    root = tmp_path / "paper"
+    states, t0 = _swept_fund(root)
+    swept = next(i for i, st in enumerate(states) if st["risk_telemetry"]["tail_sweep_usd"] > 0.0)
+    cost = states[swept]["cum_rebalance_cost_usd"]
+    assert cost > 0.0
+
+    log = pd.read_parquet(root / "hl_autopilot" / "rebalances.parquet")
+    assert len(log) == 2
+    row = log.iloc[-1]
+    assert (row["tick_ms"], row["reason"], row["trigger_reason"]) == (
+        t0 + (swept + 1) * HOUR_MS, "zero_target_tail_sweep", "tail_sweep",
+    )
+    assert row["cost_usd"] == pytest.approx(cost)
+    assert json.loads(row["before_weights_json"])["xs_session_vol_paper"] > 0.0
+    assert json.loads(row["after_weights_json"])["xs_session_vol_paper"] == 0.0
+    assert row["gross_equity_usd"] == pytest.approx(sum(states[swept]["sleeve_allocations_usd"].values()), abs=0.02)
+
+    # Neither the cooldown clock nor the counters move, and the cost is reconciled once.
+    for st in states:
+        assert (st["last_rebalance_ms"], st["rebalances_count"]) == (t0, 1)
+        assert st["rebalance_cost_reconciliation_adj_usd"] == pytest.approx(0.0, abs=1e-6)
+
+    # The swept book keeps losing money, the fund no longer does.
+    payload = build_autopilot_attribution_payload(root, window="24h", now_ms=t0 + 6 * HOUR_MS)
+    window = {s["sleeve"]: s.get("pnl_window_usd") for s in payload["sleeves"]}
+    itd = states[-1]["sleeve_cum_pnl_usd"].get("xs_session_vol_paper", 0.0)
+    assert window["xs_session_vol_paper"] == pytest.approx(itd, abs=0.5)
+    assert payload["rebalance_reasons"] == {"other": 1}  # the seeded rebalance only
+    churn = next(i for i in evaluate_system_invariants(root, now_ms=t0 + 6 * HOUR_MS)[0] if i["id"] == "INV-02")
+    assert churn["evidence"]["rebalances_24h_count"] == 1
+    assert churn["evidence"]["rebalance_cost_24h_usd"] == pytest.approx(cost, abs=0.01)
