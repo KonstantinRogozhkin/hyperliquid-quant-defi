@@ -220,6 +220,7 @@ _SAFETY_GATE_RAW_TOKENS: tuple[str, ...] = (
 
 _SAFETY_GATE_CANONICAL: frozenset[str] = frozenset(
     {
+        "circuit_breaker",
         "book_mark_div",
         "cooldown",
         "timing_gate",

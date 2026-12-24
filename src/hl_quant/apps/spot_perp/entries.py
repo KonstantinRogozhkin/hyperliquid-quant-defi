@@ -31,7 +31,7 @@ def allocate_entries(
     book: SpotBook,
     budget: EntryBudget,
 ) -> None:
-    if not book.nav_guard_triggered:
+    if not book.nav_guard_triggered and not tick.entries_halted:
         base_target_hlp = budget.cur_equity * min(tick.cfg.hlp_reserve_share, tick.cfg.max_hlp_reserve_share)
         if not tick.cfg.enable_idle_hlp_sweep:
             # Standard fixed-share HLP reserve (10% target with 2% deadband)

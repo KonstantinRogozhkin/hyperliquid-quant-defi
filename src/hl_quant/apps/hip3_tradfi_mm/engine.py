@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pandas as pd
 
+from hl_quant.apps.entry_halt import halt_note
 from hl_quant.apps.hip3_tradfi_mm.config import HL_INFO_URL, Hip3TradfiMmConfig
 from hl_quant.apps.hip3_tradfi_mm.quotes import fetch_traded_range, make_quote, match_quote
 from hl_quant.common.degradation import note_degraded
@@ -20,6 +21,7 @@ from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.data.uw_feed import check_earnings_blackout, load_uw_snapshot
 from hl_quant.domain.instruments import classify_ny_tradfi_session
+from hl_quant.execution.fund_halt import fund_entry_halt
 
 _NY_TZ = ZoneInfo("America/New_York")
 HOURS_PER_YEAR = 8_760.0
@@ -374,6 +376,7 @@ def run_hip3_tradfi_mm_paper_tick(
     # The quote rests until the next tick, which fills or cancels it. Every open quote counts as if it were filled.
     new_quotes: dict[str, dict[str, Any]] = {}
     quoted_gross_usd = gross_usd
+    entry_halt = fund_entry_halt(state_dir.parent, ts_ms)
     if not halted and not weekend_flat:
         for snap in snaps:
             sym = str(snap["symbol"])
@@ -402,6 +405,9 @@ def run_hip3_tradfi_mm_paper_tick(
                 desired_delta_ntl = max(-1_000.0, min(1_000.0, imb * 500.0))
             if abs(desired_delta_ntl) < 10.0 or abs(cur_ntl + desired_delta_ntl) > max_sym_usd:
                 continue
+            left_ntl = cur_ntl + desired_delta_ntl
+            if entry_halt and (left_ntl * cur_ntl < 0.0 or abs(left_ntl) >= abs(cur_ntl)):
+                continue  # under the breaker a quote may only unload inventory
             next_gross_usd = quoted_gross_usd - abs(cur_ntl) + abs(cur_ntl + desired_delta_ntl)
             if next_gross_usd > max_gross_usd:
                 continue
@@ -441,6 +447,7 @@ def run_hip3_tradfi_mm_paper_tick(
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
         "uw_earnings_blackouts": sorted(blackout_syms),
+        **halt_note(state, entry_halt, ts_ms),
     }
     write_json_atomic(state_path, new_state)
     _append_tick(
