@@ -31,14 +31,33 @@ export const RESERVES: ReadonlySet<string> = new Set(["tier0_lending_reserve", "
 /** Below this share of capital with known results a pre-launch line would mostly be a guess. */
 export const MIN_PRE_LAUNCH_COVERAGE_PCT = 60;
 
+/** The API rounds `return_pct` to 0.01%, i.e. $25 on $250k. */
+const RETURN_ROUNDING_PCT = 0.005;
+
+/** Net return of a compare row without the 0.01% rounding of `return_pct`, taken from its net equity. */
+export function rowReturnPct(row: Pick<PortfolioCompareRow, "return_pct" | "net_equity_usd" | "starting_capital_usd">): number | null {
+  const rounded = num(row.return_pct);
+  const equity = num(row.net_equity_usd);
+  const start = num(row.starting_capital_usd);
+  if (rounded === null || equity === null || start === null || start <= 0) return rounded;
+  const exact = (equity / start - 1) * 100;
+  // A larger gap means the two figures are not the same measure (e.g. gross equity).
+  return Math.abs(exact - rounded) <= RETURN_ROUNDING_PCT + 1e-6 ? exact : rounded;
+}
+
 const dayStart = (date: string) => Date.parse(`${date.slice(0, 10)}T00:00:00Z`);
 const isoDay = (ts: number) => new Date(ts).toISOString().slice(0, 10);
 
 /**
  * Live track record from launch (0%). Several marks of one day are spread inside that day. `liveReturnPct`
- * replaces the last mark, so the line ends at the figure shown next to it.
+ * replaces the last mark, so the line ends at the figure shown next to it. Before the first tick of a UTC
+ * day the last mark is yesterday's close: the live move then opens today's point instead of rewriting it.
  */
-export function liveHistory(curve: CurveLike | null | undefined, liveReturnPct?: number | null): HistoryPoint[] {
+export function liveHistory(
+  curve: CurveLike | null | undefined,
+  liveReturnPct?: number | null,
+  nowMs: number = Date.now(),
+): HistoryPoint[] {
   const marks = (curve?.dates ?? [])
     .map((date, i) => ({ date: date.slice(0, 10), pct: num(curve?.return_pct[i]) }))
     .filter((m): m is { date: string; pct: number } => m.pct !== null && Number.isFinite(dayStart(m.date)));
@@ -52,7 +71,15 @@ export function liveHistory(curve: CurveLike | null | undefined, liveReturnPct?:
     return { ...m, ts: dayStart(m.date) + (DAY_MS * k) / (perDay.get(m.date) ?? 1) };
   });
   const last = num(liveReturnPct);
-  if (last !== null && points.length >= 1) points[points.length - 1].pct = last;
+  const close = points[points.length - 1];
+  if (last !== null) {
+    if (close.date === isoDay(nowMs - DAY_MS) && Math.abs(last - close.pct) >= RETURN_ROUNDING_PCT) {
+      const date = isoDay(nowMs);
+      points.push({ ts: dayStart(date) + DAY_MS, date, pct: last });
+    } else {
+      close.pct = last;
+    }
+  }
   if (points[0].pct === 0) return points;
   // The curve starts at the first day's close: launch itself, a moment before it, is 0%.
   const ts = dayStart(points[0].date);

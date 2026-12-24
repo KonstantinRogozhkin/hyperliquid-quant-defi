@@ -47,11 +47,11 @@ export function LegChip({ side, label }: { side: "long" | "short"; label: string
   );
 }
 
+/** Chart time in UTC, like every other time on the desk. */
 export function fmtTs(ms: number, withDate = true): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
-  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return withDate ? `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${hm}` : hm;
+  return `${withDate ? `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)} ` : ""}${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
 function fmtHeld(hours: number | null, lang: string): string {
@@ -454,7 +454,7 @@ export function SpreadChart({
             transform: tipLeftPct > 60 ? "translateX(calc(-100% - 12px))" : "translateX(12px)",
           }}
         >
-          <div className="muted">{fmtTs(hp.ts_ms)}</div>
+          <div className="muted">{fmtTs(hp.ts_ms)} UTC</div>
           {model.topLong[hover as number] !== null && (
             <div>
               <span style={{ color: C_LONG }}>▲ Long</span> {fmtTop(model.topLong[hover as number] as number)}

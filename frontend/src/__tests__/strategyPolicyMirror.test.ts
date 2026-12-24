@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import analyticsTabSource from "../components/AnalyticsRiskTab.tsx?raw";
 import { GLOSSARY_TIPS_EN as TIPS_EN } from "../glossaryTipsEn";
 import { GLOSSARY_TIPS_RU as TIPS_RU } from "../glossaryTipsRu";
+import { LIMIT_LABELS, LIMIT_META_KEYS, limitRows } from "../portfolioLimitLabels";
 import { getStrategyGuide, type StrategyGuide } from "../strategyGuides";
 
 const REPO = new URL("../../../", import.meta.url);
@@ -193,5 +194,31 @@ describe("tooltips quote the running limits", () => {
     expect(TIPS_RU.kpiAutopilotLev).toContain(`потолок ${cta}%`);
     expect(TIPS_RU.colDriftPct).toContain(`±${deadband}%`);
     expect(analyticsTabSource).toContain(`(≤${cta}%)`);
+  });
+});
+
+describe("portfolio page limits", () => {
+  it("has a name and a unit for every scalar field of the risk policies", async () => {
+    const sources = await Promise.all(
+      ["src/hl_quant/autopilot/portfolios/allocators.py", "src/hl_quant/autopilot/risk_budget.py"].map(repoFile),
+    );
+    const fields = new Set<string>();
+    for (const cls of sources.join("\n").split(/^class /m).filter((c) => /^\w*Policy\b/.test(c))) {
+      const body = cls.split(/^ {4}(?:def |@)/m)[0];
+      for (const m of body.matchAll(/^ {4}(\w+): (?:float|int|bool|str)(?: \| None)? =/gm)) fields.add(m[1]);
+    }
+    expect(fields.size).toBeGreaterThan(30);
+    const unnamed = [...fields].filter((f) => !(f in LIMIT_LABELS) && !LIMIT_META_KEYS.has(f));
+    expect(unnamed, "add them to portfolioLimitLabels.ts").toEqual([]);
+  });
+
+  it("shows shares of capital in percent", () => {
+    const t = (_en: string, ru: string) => ru;
+    const rows = limitRows({ reserve_floor: 0.05, target_ann_vol_pct: 4, max_rebalance_payback_days: 14 }, "ru", t);
+    expect(rows.map((r) => `${r.label}: ${r.value}`)).toEqual([
+      "Минимум в резерве: 5%",
+      "Цель по годовой волатильности: 4%",
+      "Ребаланс должен окупиться за: 14 дн",
+    ]);
   });
 });

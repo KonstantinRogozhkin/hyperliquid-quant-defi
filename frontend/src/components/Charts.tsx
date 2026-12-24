@@ -17,7 +17,7 @@ export interface SeriesLine {
   dates?: string[];
 }
 
-function parseDateMs(raw: string): number | null {
+export function parseDateMs(raw: string): number | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? `${trimmed}T00:00:00Z` : trimmed.replace(/ UTC$/, "Z");

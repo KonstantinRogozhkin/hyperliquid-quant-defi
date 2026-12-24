@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MarketRadarWorkspace } from "../components/MarketRadarWorkspace";
-import { ScannerPairModal, rollingMean } from "../components/ScannerPairModal";
+import { FundingChart, ScannerPairModal, rollingMean } from "../components/ScannerPairModal";
 import { LangProvider } from "../i18n";
 import { decodeReason, splitReasons } from "../scannerReasons";
 import type { Hip3PersistenceRow, OverviewPayload, ScannerPairPayload, SpotPerpOpportunity } from "../types";
@@ -297,4 +297,26 @@ describe("ScannerPairModal live APR", () => {
     expect(within(dialog).getByText(/▲ Long -25%|▲ Long -20%/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/▼ Short/)).toBeNull();
   });
+});
+
+it("averages funding over a real 24 hours even when only the last 24 hours are visible", () => {
+  const hour = 3_600_000;
+  const now = Date.UTC(2026, 11, 24, 12);
+  const history = Array.from({ length: 168 }, (_, i) => ({
+    ts_ms: now - (167 - i) * hour,
+    net_apr_pct: i === 144 ? 500 : 10,
+    short_apr_pct: null,
+    long_apr_pct: null,
+  })) as unknown as Parameters<typeof FundingChart>[0]["funding"];
+  const visible = history.filter((p) => p.ts_ms >= now - 24 * hour);
+  const { container } = render(<FundingChart funding={visible} history={history} scanner={[]} />);
+  const svg = container.querySelector("svg")!;
+  svg.getBoundingClientRect = () => ({ left: 0, width: 760, top: 0, height: 170 }) as DOMRect;
+  const spike = visible.findIndex((p) => p.net_apr_pct === 500);
+  fireEvent.mouseMove(svg, { clientX: 64 + (682 * spike) / (visible.length - 1), clientY: 10 });
+  const tip = container.querySelector(".dm-tooltip")!;
+  // (500 + 23 * 10) / 24, not the mean of the two visible hours
+  expect(tip).toHaveTextContent("+30%");
+  expect(tip).not.toHaveTextContent("+255%");
+  expect(tip).toHaveTextContent("23.12 13:00 UTC");
 });
