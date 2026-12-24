@@ -27,8 +27,11 @@ from hl_quant.apps.crowdcent import (
     compute_recency_weights,
     compute_v4_champion_blend,
     compute_v4_high_unique_blend,
+    compute_v5_champion_blend,
+    compute_v5_xgb_ndcg_blend,
     evaluate_predictions,
     fit_predict_track_a_v4,
+    fit_predict_xgb_ndcg,
     make_purged_walkforward_folds,
     merge_macro_features,
     ndcg_at_k,
@@ -802,3 +805,106 @@ def test_merge_macro_features_handles_mixed_datetime_resolutions() -> None:
     merged, added = merge_macro_features(df, macro_panel)
     assert len(added) >= 8
     assert merged["vix_level"].tolist() == [17.0, 18.0]
+
+
+def test_v5_champion_and_xgb_blends_valid_range() -> None:
+    rng = np.random.default_rng(123)
+    n = 50
+    a10, a30 = rng.uniform(size=n), rng.uniform(size=n)
+    c10, c30 = rng.uniform(size=n), rng.uniform(size=n)
+    x10, x30 = rng.uniform(size=n), rng.uniform(size=n)
+    ch10, ch30 = compute_v5_champion_blend(a10, a30, c10, c30)
+    xg10, xg30 = compute_v5_xgb_ndcg_blend(a10, a30, c10, c30, x10, x30)
+    for arr in (ch10, ch30, xg10, xg30):
+        assert len(arr) == n
+        assert np.all((arr > 0.0) & (arr < 1.0))
+
+
+def test_fit_predict_xgb_ndcg_graceful_fallback_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.apps.crowdcent import v5_gpu_models
+
+    monkeypatch.setattr(v5_gpu_models, "has_xgboost", lambda: False)
+    df = pd.DataFrame({"id": ["BTC", "ETH"], "date": [pd.Timestamp("2026-01-01")] * 2, "f0": [0.2, 0.8], "target_10d": [0.2, 0.8], "target_30d": [0.3, 0.7]})
+    res = fit_predict_xgb_ndcg(df, df, ["f0"], CrowdCentConfig())
+    assert res["used_xgboost"] is False
+    assert res["device"] == "none"
+
+
+def test_colab_smart_gpu_allocation_only_requests_gpu_for_gpu_batch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    import subprocess
+    from hl_quant.apps.crowdcent import colab_runner
+
+    repo_root = tmp_path / "repo"
+    (repo_root / "src" / "hl_quant").mkdir(parents=True)
+    (repo_root / "src" / "hl_quant" / "__init__.py").write_text("", encoding="utf-8")
+    new_cmds: dict[str, list[str]] = {}
+    expected_ids = ["BTC", "ETH", "SOL"]
+
+    def fake_run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        if "new" in cmd:
+            sess = cmd[cmd.index("-s") + 1]
+            new_cmds[sess] = list(cmd)
+        if "download" in cmd and cmd[-2] == "/content/work/worker_result.json":
+            sess = cmd[cmd.index("-s") + 1]
+            batch_slots = [1, 4, 5] if "-1-" in sess else [2, 3]
+            payload = {
+                "inference_date": "2026-12-24",
+                "n_rows": 3,
+                "expected_ids": expected_ids,
+                "used_lightgbm": "-1-" in sess,
+                "used_xgboost": "-1-" in sess,
+                "xgb_device": "cuda" if "-1-" in sess else "none",
+                "hardware": {"gpu": "Tesla T4" if "-1-" in sess else None},
+                "wall_seconds": 10.0,
+                "slots": [
+                    {
+                        "slot": s,
+                        "preset": "v5_champion" if s == 1 else ("v5_xgb_ndcg" if s == 5 else "v4_champion"),
+                        "is_experimental": s != 1,
+                        "neutralization": 0.0,
+                        "cross_horizon": 0.15,
+                        "hl_weight": 0.0,
+                        "n_hl_features": 18,
+                        "notes": f"s{s}",
+                        "submission_path": f"/content/work/cache/submission_slot{s}.parquet",
+                    }
+                    for s in batch_slots
+                ],
+            }
+            Path(cmd[-1]).write_text(json.dumps(payload), encoding="utf-8")
+        if "download" in cmd and cmd[-2].endswith(".parquet"):
+            pd.DataFrame({"id": expected_ids, "pred_10d": [0.2, 0.5, 0.8], "pred_30d": [0.3, 0.5, 0.7]}).to_parquet(
+                Path(cmd[-1]), index=False
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    class _MockClient:
+        def resolve_training_download_url(self, version: str) -> str:
+            return "https://s3.example.com/train.parquet"
+
+        def resolve_inference_download_url(self, release_date: str = "current") -> tuple[str, str]:
+            return "https://s3.example.com/inf.parquet", "current"
+
+        def resolve_meta_model_download_url(self) -> str:
+            return "https://s3.example.com/meta.parquet"
+
+    monkeypatch.setattr(colab_runner.subprocess, "run", fake_run)
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cc", hypercore_cache_dir=tmp_path / "cc" / "hc")
+    res = run_daily_multi_slot_colab(
+        cfg,
+        force=True,
+        include_experimental=True,
+        predict_only=True,
+        runtime=ColabRuntimeConfig(gpu="T4", high_mem=True, parallel_vms=2, colab_bin="colab"),
+        cc_client=_MockClient(),  # type: ignore[arg-type]
+        repo_root=repo_root,
+    )
+    assert res["used_xgboost"] is True
+    assert res["xgb_device"] == "cuda"
+    vm1_cmd = next(c for s, c in new_cmds.items() if "-1-" in s)
+    vm2_cmd = next(c for s, c in new_cmds.items() if "-2-" in s)
+    assert "--gpu" in vm1_cmd and "T4" in vm1_cmd
+    assert "--gpu" not in vm2_cmd

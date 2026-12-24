@@ -32,6 +32,11 @@ from hl_quant.apps.crowdcent.v4_ensemble import (
     fit_predict_meta_residual_hgb,
     fit_predict_track_a_v4,
 )
+from hl_quant.apps.crowdcent.v5_gpu_models import (
+    compute_v5_champion_blend,
+    compute_v5_xgb_ndcg_blend,
+    fit_predict_xgb_ndcg,
+)
 from hl_quant.apps.crowdcent.models import (
     CHAMPION_HEAD_WEIGHTS,
     NEURAL_LINEAR_HEAD_WEIGHTS,
@@ -522,13 +527,13 @@ def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool =
         {
             "slot": primary_slot,
             "is_experimental": False,
-            "preset": "v4_champion",
+            "preset": "v5_champion",
             "neutralization": 0.0,
             "cross_horizon": 0.15,
             "hl_weight": 0.0,
             "notes": (
-                "hl_quant v4 CHAMPION: 50% TrackA(LGB-Rank+Reg+HGB+v2) "
-                "+ 35% CBOE/DVOL-Macro + 15% MetaResid-HGB, ch=0.15"
+                "hl_quant v5 CHAMPION: 85% TrackA(LGB-Rank+Reg+HGB+v2) "
+                "+ 15% CBOE/DVOL-Macro, ch=0.15 (OOS 0.11084 vs v4 0.10788)"
             ),
         }
     ]
@@ -555,22 +560,22 @@ def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool =
             {
                 "slot": 4,
                 "is_experimental": True,
-                "preset": "v2",
+                "preset": "v4_champion",
                 "neutralization": 0.0,
-                "cross_horizon": 0.0,
-                "hl_weight": 0.10,
-                "notes": "hl_quant v2 control baseline (Ridge+HGB 180f, w_hl=0.10, 18 HL)",
+                "cross_horizon": 0.15,
+                "hl_weight": 0.0,
+                "notes": "hl_quant v4 control: 50% TrackA + 35% Macro + 15% MetaResid, ch=0.15",
             },
             {
                 "slot": 5,
                 "is_experimental": True,
-                "preset": "v4_high_unique",
+                "preset": "v5_xgb_ndcg",
                 "neutralization": 0.0,
                 "cross_horizon": 0.15,
                 "hl_weight": 0.0,
                 "notes": (
-                    "hl_quant v4-exp HIGH-UNIQUE: 30% LGB-LambdaRank "
-                    "+ 30% CBOE/DVOL-Macro + 40% MetaResid-HGB, ch=0.15"
+                    "hl_quant v5-exp XGB-CUDA: 65% TrackA + 20% CBOE/DVOL-Macro "
+                    "+ 15% XGBRanker(rank:ndcg), ch=0.15 (OOS 0.11057)"
                 ),
             },
         ]
@@ -604,7 +609,11 @@ def train_and_predict_slot_specs(
     inf_date = pd.Timestamp(inf_df["date"].max()).tz_localize(None).normalize()
     inf_feat_mat = np.nan_to_num(inf_df[base_cols].to_numpy(dtype=np.float64), nan=0.5)
 
-    need_v4 = any(sp["preset"] in ("v4_champion", "v4_high_unique") for sp in pending_specs)
+    need_v4 = any(
+        sp["preset"] in ("v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique") for sp in pending_specs
+    )
+    need_resid = any(sp["preset"] in ("v4_champion", "v4_high_unique") for sp in pending_specs)
+    need_xgb = any(sp["preset"] == "v5_xgb_ndcg" for sp in pending_specs)
     need_v2 = any(sp["preset"] == "v2" for sp in pending_specs)
     need_v3 = any(sp["preset"] in ("v3_grandmaster", "neural_linear") for sp in pending_specs)
 
@@ -621,6 +630,7 @@ def train_and_predict_slot_specs(
     track_a_v4: dict[str, Any] = {}
     macro_v4: dict[str, np.ndarray] = {}
     resid_v4: dict[str, np.ndarray] = {}
+    xgb_out: dict[str, Any] = {"used_xgboost": False, "device": "none"}
     macro_refresh_status: dict[str, bool] = {}
 
     if need_v4:
@@ -630,7 +640,7 @@ def train_and_predict_slot_specs(
         track_a_v4 = fit_predict_track_a_v4(train_df, inf_df, base_cols, cfg, n_jobs=n_jobs)
         _emit("Fitting Macro blend")
         macro_v4, _n_macro = fit_predict_macro_blend(train_df, inf_df, base_cols, cfg)
-        if meta_path is not None and meta_path.is_file():
+        if need_resid and meta_path is not None and meta_path.is_file():
             meta_df = _load_meta_model(meta_path)
             ov_df = train_df.merge(
                 meta_df[["id", "date", "meta_10d", "meta_30d"]], on=["id", "date"], how="inner"
@@ -638,10 +648,14 @@ def train_and_predict_slot_specs(
             if len(ov_df) >= 200:
                 _emit("Fitting Meta-Residual HGB")
                 resid_v4 = fit_predict_meta_residual_hgb(ov_df, inf_df, base_cols, random_seed=cfg.random_seed)
-        if not resid_v4:
+        if need_resid and not resid_v4:
             resid_v4 = {"10d": track_a_v4["pred_10d"], "30d": track_a_v4["pred_30d"]}
         if need_v2:
             v2_preds = {"10d": track_a_v4["v2_10d"], "30d": track_a_v4["v2_30d"]}
+
+    if need_xgb:
+        _emit("Fitting XGBRanker (rank:ndcg)")
+        xgb_out = fit_predict_xgb_ndcg(train_df, inf_df, base_cols, cfg, n_jobs=n_jobs)
 
     for target_col in TARGETS:
         tag = "10d" if target_col == "target_10d" else "30d"
@@ -687,7 +701,34 @@ def train_and_predict_slot_specs(
         ch_w = float(sp["cross_horizon"])
         w_hl = float(sp["hl_weight"])
 
-        if preset == "v4_champion":
+        if preset == "v5_champion":
+            p10, p30 = compute_v5_champion_blend(
+                track_a_v4["pred_10d"],
+                track_a_v4["pred_30d"],
+                macro_v4["10d"],
+                macro_v4["30d"],
+                cross_horizon=ch_w,
+            )
+        elif preset == "v5_xgb_ndcg":
+            if bool(xgb_out.get("used_xgboost", False)):
+                p10, p30 = compute_v5_xgb_ndcg_blend(
+                    track_a_v4["pred_10d"],
+                    track_a_v4["pred_30d"],
+                    macro_v4["10d"],
+                    macro_v4["30d"],
+                    xgb_out["10d"],
+                    xgb_out["30d"],
+                    cross_horizon=ch_w,
+                )
+            else:
+                p10, p30 = compute_v5_champion_blend(
+                    track_a_v4["pred_10d"],
+                    track_a_v4["pred_30d"],
+                    macro_v4["10d"],
+                    macro_v4["30d"],
+                    cross_horizon=ch_w,
+                )
+        elif preset == "v4_champion":
             p10, p30 = compute_v4_champion_blend(
                 track_a_v4["pred_10d"],
                 track_a_v4["pred_30d"],
@@ -716,7 +757,7 @@ def train_and_predict_slot_specs(
             p10 = _blend_heads(gm_heads["10d"], w_map, d_inf)
             p30 = _blend_heads(gm_heads["30d"], w_map, d_inf)
 
-        if preset not in ("v4_champion", "v4_high_unique") and ch_w > 0.0:
+        if preset not in ("v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique") and ch_w > 0.0:
             p10_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p10) + ch_w * rank_normalize_01(p30))
             p30_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p30) + ch_w * rank_normalize_01(p10))
             p10, p30 = p10_mix, p30_mix
@@ -759,6 +800,8 @@ def train_and_predict_slot_specs(
         "n_rows": len(expected_ids),
         "expected_ids": expected_ids,
         "used_lightgbm": bool(track_a_v4.get("used_lightgbm", False)),
+        "used_xgboost": bool(xgb_out.get("used_xgboost", False)),
+        "xgb_device": str(xgb_out.get("device", "none")),
         "macro_refresh_status": macro_refresh_status,
         "slots": slot_outputs,
     }

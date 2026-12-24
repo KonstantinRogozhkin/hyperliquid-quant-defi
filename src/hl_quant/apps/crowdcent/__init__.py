@@ -61,6 +61,12 @@ from hl_quant.apps.crowdcent.v4_ensemble import (
     fit_predict_track_a_v4,
     has_lightgbm,
 )
+from hl_quant.apps.crowdcent.v5_gpu_models import (
+    compute_v5_champion_blend,
+    compute_v5_xgb_ndcg_blend,
+    fit_predict_xgb_ndcg,
+    has_xgboost,
+)
 from hl_quant.apps.crowdcent.metrics import (
     composite_raw_unique_score,
     evaluate_predictions,
@@ -108,6 +114,8 @@ __all__ = [
     "compute_recency_weights",
     "compute_v4_champion_blend",
     "compute_v4_high_unique_blend",
+    "compute_v5_champion_blend",
+    "compute_v5_xgb_ndcg_blend",
     "evaluate_predictions",
     "fetch_hypercore_candles_1h",
     "fetch_hypercore_funding_1h",
@@ -115,7 +123,9 @@ __all__ = [
     "fit_predict_macro_blend",
     "fit_predict_meta_residual_hgb",
     "fit_predict_track_a_v4",
+    "fit_predict_xgb_ndcg",
     "has_lightgbm",
+    "has_xgboost",
     "make_purged_walkforward_folds",
     "merge_macro_features",
     "ndcg_at_k",

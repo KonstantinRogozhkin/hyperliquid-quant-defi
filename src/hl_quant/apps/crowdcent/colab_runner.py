@@ -42,7 +42,8 @@ __all__ = [
 ]
 
 DEFAULT_COLAB_BIN = "/Users/konstantin/.local/bin/colab"
-_V4_PRESETS = frozenset({"v4_champion", "v4_high_unique", "v2"})
+_V4_PRESETS = frozenset({"v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique", "v2"})
+_GPU_PRESETS = frozenset({"v5_xgb_ndcg"})
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 _REMOTE_WORKER_SOURCE = '''\
@@ -94,7 +95,7 @@ def _probe_hardware() -> dict[str, object]:
     return info
 
 
-def _ensure_deps() -> list[str]:
+def _ensure_deps(extra_pkgs: list[tuple[str, str]] | None = None) -> list[str]:
     required = [
         ("httpx", "httpx"),
         ("lightgbm", "lightgbm"),
@@ -102,6 +103,7 @@ def _ensure_deps() -> list[str]:
         ("sklearn", "scikit-learn"),
         ("pandas", "pandas"),
         ("numpy", "numpy"),
+        *(extra_pkgs or []),
     ]
     missing = [pkg for mod, pkg in required if importlib.util.find_spec(mod) is None]
     if missing:
@@ -138,7 +140,9 @@ def main() -> None:
     t0 = time.monotonic()
     hw = _probe_hardware()
     _log(f"Hardware: {hw}")
-    installed = _ensure_deps()
+    spec = json.loads((CONTENT_DIR / "job_spec.json").read_text(encoding="utf-8"))
+    extra = [("xgboost", "xgboost")] if any(sp.get("preset") == "v5_xgb_ndcg" for sp in spec.get("slots", [])) else []
+    installed = _ensure_deps(extra)
 
     if REPO_DIR.exists():
         shutil.rmtree(REPO_DIR)
@@ -151,7 +155,6 @@ def main() -> None:
     if src_path not in sys.path:
         sys.path.insert(0, src_path)
 
-    spec = json.loads((CONTENT_DIR / "job_spec.json").read_text(encoding="utf-8"))
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     urls = spec["urls"]
     train_path = _download(urls["training"], CACHE_DIR / f"training_data_{spec['training_version']}.parquet", "training")
@@ -362,14 +365,17 @@ def _run_single_vm_batch(
 
     started = time.monotonic()
     allocated_tier: str | None = None
+    needs_gpu = any(str(sp.get("preset")) in _GPU_PRESETS for sp in slots)
+    pref_gpu = runtime.gpu if needs_gpu else "CPU"
+    fallbacks = runtime.gpu_fallbacks if needs_gpu else ("CPU",)
     try:
         allocated_tier = _provision_colab_vm(
             colab_bin,
             config_path,
             session_name,
-            preferred_gpu=runtime.gpu,
+            preferred_gpu=pref_gpu,
             high_mem=runtime.high_mem,
-            fallbacks=runtime.gpu_fallbacks,
+            fallbacks=fallbacks,
             timeout_s=runtime.provision_timeout_s,
         )
 
@@ -432,6 +438,8 @@ def _run_single_vm_batch(
             "n_rows": int(worker_out["n_rows"]),
             "expected_ids": list(worker_out["expected_ids"]),
             "used_lightgbm": bool(worker_out.get("used_lightgbm", False)),
+            "used_xgboost": bool(worker_out.get("used_xgboost", False)),
+            "xgb_device": str(worker_out.get("xgb_device", "none")),
             "slots": local_slots,
         }
     finally:
@@ -556,6 +564,8 @@ def run_daily_multi_slot_colab(
             slot_results.append(entry)
 
         used_lgb = any(bool(vr.get("used_lightgbm", False)) for vr in vm_runs)
+        used_xgb = any(bool(vr.get("used_xgboost", False)) for vr in vm_runs)
+        xgb_devices = [str(vr.get("xgb_device", "none")) for vr in vm_runs if vr.get("used_xgboost")]
         return {
             "skipped": False,
             "compute_backend": "colab",
@@ -564,6 +574,8 @@ def run_daily_multi_slot_colab(
             "inference_date": vm_runs[0]["inference_date"],
             "n_rows": int(vm_runs[0]["n_rows"]),
             "used_lightgbm": used_lgb,
+            "used_xgboost": used_xgb,
+            "xgb_device": xgb_devices[0] if xgb_devices else "none",
             "total_wall_seconds": round(time.monotonic() - t0, 2),
             "vm_runs": [
                 {
@@ -573,6 +585,8 @@ def run_daily_multi_slot_colab(
                     "remote_wall_seconds": vr["remote_wall_seconds"],
                     "total_wall_seconds": vr["total_wall_seconds"],
                     "used_lightgbm": vr["used_lightgbm"],
+                    "used_xgboost": vr.get("used_xgboost", False),
+                    "xgb_device": vr.get("xgb_device", "none"),
                     "slots": [int(s["slot"]) for s in vr["slots"]],
                 }
                 for vr in vm_runs
