@@ -237,7 +237,7 @@ function SimpleShowcase({ data, analytics, onOpenModal, onOpenGuide, onNavigateF
                   <AprMeta item={item} />
                 </span>
                 <span role="cell" data-label={t("Risk", "Риск")}><RiskBadge level={strategyRisk(item)} leveragedReserve={item.hasLeveragedReserve} /></span>
-                <span role="cell" data-label={t("30-day trend", "Динамика за 30д")}><Trend30 item={item} /></span>
+                <span role="cell" data-label={t("30 days", "30 дней")}><Trend30 item={item} /></span>
                 <span role="cell" data-label={t("Share of fund", "Доля в фонде")}>
                   {(item.actualWeightPct ?? 0) >= 0.5 ? fx(item.actualWeightPct, 0, "%") : t("Not allocated", "Не в фонде")}
                 </span>
@@ -336,7 +336,7 @@ function ProShowcase({ data, analytics, onOpenModal, onOpenGuide, onOpenStrategy
                       <b>{lang === "ru" ? item.nameRu : item.nameEn}</b>
                       <small>{label(item.group)}</small>
                     </span>
-                    <span role="cell" className="mono" data-label={t("Autopilot weight", "Вес в Автопилоте")}>
+                    <span role="cell" className="mono" data-label={t("Weight", "Вес")}>
                       {item.isMaster
                         ? t("Whole fund", "Весь фонд")
                         : item.isExperimental
@@ -345,12 +345,12 @@ function ProShowcase({ data, analytics, onOpenModal, onOpenGuide, onOpenStrategy
                             ? fx(item.actualWeightPct, 1, "%")
                             : "—"}
                     </span>
-                    <span role="cell" data-label={t("Net APR", "Доходность APR")} className="sc2-apr-cell">
+                    <span role="cell" data-label={t("Net APR", "APR")} className="sc2-apr-cell">
                       <span className={`sc2-apr ${signCls(item.displayAprPct, 1)}`}>{aprLabel(item, "")}</span>
                       <AprMeta item={item} proMode />
                     </span>
-                    <span role="cell" data-label={t("Performance (30d)", "Динамика (30д)")}><Trend30 item={item} /></span>
-                    <span role="cell" className="sc2-cap" data-label={t("Capital / capacity", "Капитал / загрузка")}>
+                    <span role="cell" data-label={t("30 days", "30 дней")}><Trend30 item={item} /></span>
+                    <span role="cell" className="sc2-cap" data-label={t("Capital", "Капитал")}>
                       <b className="mono">{fmtUsd(capital)}</b>
                       {cap !== null && (
                         <span className="sc2-cap-bar" title={t("Capacity used", "Загрузка ёмкости")}>
@@ -363,7 +363,7 @@ function ProShowcase({ data, analytics, onOpenModal, onOpenGuide, onOpenStrategy
                         </small>
                       )}
                     </span>
-                    <span role="cell" className="mono" data-label={t("Max drawdown", "Макс. просадка")}>{item.maxDdPct === null ? "—" : fmtPct(-Math.abs(item.maxDdPct), 1)}</span>
+                    <span role="cell" className="mono" data-label={t("Drawdown", "Просадка")}>{item.maxDdPct === null ? "—" : fmtPct(-Math.abs(item.maxDdPct), 1)}</span>
                     <span role="cell" className="mono" data-label={t("Positions", "Позиции")}>{num(item.openPositionsCount) ?? "—"}</span>
                     <span role="cell" className="sc2-action"><DetailButton item={item} onOpenModal={onOpenModal} onOpenGuide={onOpenGuide} onOpenStrategy={onOpenStrategy} /></span>
                   </div>
