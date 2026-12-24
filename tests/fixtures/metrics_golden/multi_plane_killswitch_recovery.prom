@@ -513,6 +513,9 @@ hl_autopilot_liquidity_t4d_pct 0
 # HELP hl_settlement_study_degraded 1 if latest settlement study run collected <80% of requested coins
 # TYPE hl_settlement_study_degraded gauge
 hl_settlement_study_degraded 1
+# HELP hl_autopilot_live_apr_uncovered_weight_pct Fund weight % in sleeves without an observable carry rate (counted as 0% in its live APR)
+# TYPE hl_autopilot_live_apr_uncovered_weight_pct gauge
+hl_autopilot_live_apr_uncovered_weight_pct 1
 # HELP hl_strategy_status_ok 1 if strategy is healthy, 0 on kill-switch/guard
 # TYPE hl_strategy_status_ok gauge
 hl_strategy_status_ok{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 1

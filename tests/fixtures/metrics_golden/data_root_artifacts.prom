@@ -94,7 +94,7 @@ hl_micro_alpha_avg_net_capture_bps{horizon="1m"} 1.5
 hl_micro_alpha_avg_net_capture_bps{horizon="5m"} 2.5
 # HELP hl_exec_orders_total Execution order funnel counts by venue and status
 # TYPE hl_exec_orders_total counter
-hl_exec_orders_total{venue="hl_testnet",status="submitted"} 8
+hl_exec_orders_total{venue="hl_testnet",status="submitted"} 9
 hl_exec_orders_total{venue="hl_testnet",status="alo_rejected_cross"} 1
 hl_exec_orders_total{venue="hl_testnet",status="canceled_stale"} 2
 hl_exec_orders_total{venue="hl_testnet",status="filled_full"} 3
@@ -124,6 +124,9 @@ hl_v2_order_ledger_last_recon_ok 0
 # HELP hl_v2_market_data_ws_connected 1 if Architecture v2.2 MarketDataBus WebSocket feed is connected else 0
 # TYPE hl_v2_market_data_ws_connected gauge
 hl_v2_market_data_ws_connected 1
+# HELP hl_v2_market_data_snapshot_timestamp_seconds Unix time of the latest live price snapshot written by the market-data daemon
+# TYPE hl_v2_market_data_snapshot_timestamp_seconds gauge
+hl_v2_market_data_snapshot_timestamp_seconds 1795806000
 # HELP hl_v2_market_data_stale_coins Architecture v2.2 MarketDataBus stale coins count exceeding freshness threshold
 # TYPE hl_v2_market_data_stale_coins gauge
 hl_v2_market_data_stale_coins 1

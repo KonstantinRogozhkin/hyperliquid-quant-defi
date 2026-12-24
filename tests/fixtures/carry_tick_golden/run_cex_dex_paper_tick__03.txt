@@ -46,9 +46,7 @@
     "cum_idle_yield_usd": 1.0705,
     "cum_tier0_lending_yield_usd": 1.0705,
     "equity_usd": 107994.9905,
-    "ewma_apr_by_key": {
-     "FARTCOIN@bybit:short_hl": 78.84
-    },
+    "ewma_apr_by_key": {},
     "free_cash_usd": 0.0,
     "fx_peg_deviation_bps": 0.0,
     "gate_rejections": {},
@@ -86,14 +84,7 @@
      }
     },
     "share_price": 1.07995,
-    "spread_history_by_key": {
-     "FARTCOIN@bybit:short_hl": [
-      [
-       1796660000000.0,
-       78.84
-      ]
-     ]
-    },
+    "spread_history_by_key": {},
     "spread_streaks": {
      "FARTCOIN@bybit:short_hl": {
       "first_ms": 1796660000000,
@@ -266,9 +257,7 @@
    "cum_idle_yield_usd": 1.0705,
    "cum_tier0_lending_yield_usd": 1.0705,
    "equity_usd": 107994.9905,
-   "ewma_apr_by_key": {
-    "FARTCOIN@bybit:short_hl": 78.84
-   },
+   "ewma_apr_by_key": {},
    "free_cash_usd": 0.0,
    "fx_peg_deviation_bps": 0.0,
    "gate_rejections": {},
@@ -306,14 +295,7 @@
     }
    },
    "share_price": 1.07995,
-   "spread_history_by_key": {
-    "FARTCOIN@bybit:short_hl": [
-     [
-      1796660000000.0,
-      78.84
-     ]
-    ]
-   },
+   "spread_history_by_key": {},
    "spread_streaks": {
     "FARTCOIN@bybit:short_hl": {
      "first_ms": 1796660000000,

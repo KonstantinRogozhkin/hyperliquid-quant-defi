@@ -814,7 +814,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 21.1,
+       "raw_value": 20.75,
        "score": 100.0
       },
       "track_record": {
@@ -832,10 +832,10 @@
     },
     "share_price_gross": 1.0223,
     "share_price_net": 1.019,
-    "sharpe_gross": 22.9,
-    "sharpe_net": 21.1,
-    "sortino_gross": 162.46,
-    "sortino_net": 137.88,
+    "sharpe_gross": 22.53,
+    "sharpe_net": 20.75,
+    "sortino_gross": 159.78,
+    "sortino_net": 135.52,
     "strategy_id": "autopilot",
     "tier0_benchmark": {
      "autopilot_net_equity_usd": 255606.59,
@@ -1025,7 +1025,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 30.35,
+       "raw_value": 29.88,
        "score": 100.0
       },
       "track_record": {
@@ -1043,10 +1043,10 @@
     },
     "share_price_gross": 1.0172,
     "share_price_net": 1.0128,
-    "sharpe_gross": 34.08,
-    "sharpe_net": 30.35,
-    "sortino_gross": 439.62,
-    "sortino_net": 306.17,
+    "sharpe_gross": 33.57,
+    "sharpe_net": 29.88,
+    "sortino_gross": 430.77,
+    "sortino_net": 299.74,
     "strategy_id": "spot_perp_paper"
    },
    {
@@ -1220,7 +1220,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 11.44,
+       "raw_value": 12.17,
        "score": 100.0
       },
       "track_record": {
@@ -1238,10 +1238,10 @@
     },
     "share_price_gross": 1.0155,
     "share_price_net": 1.0114,
-    "sharpe_gross": 12.7,
-    "sharpe_net": 11.44,
-    "sortino_gross": 39.8,
-    "sortino_net": 33.15,
+    "sharpe_gross": 13.47,
+    "sharpe_net": 12.17,
+    "sortino_gross": 43.93,
+    "sortino_net": 36.64,
     "strategy_id": "cross_dex_paper"
    },
    {
@@ -2149,7 +2149,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 21.1,
+      "raw_value": 20.75,
       "score": 100.0
      },
      "track_record": {
@@ -2222,7 +2222,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 30.35,
+      "raw_value": 29.88,
       "score": 100.0
      },
      "track_record": {
@@ -2295,7 +2295,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 11.44,
+      "raw_value": 12.17,
       "score": 100.0
      },
      "track_record": {

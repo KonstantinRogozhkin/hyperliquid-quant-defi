@@ -49,7 +49,8 @@ def classify_ny_session(ts_ms: int) -> str:
 def _is_friday_pre_weekend_flatten(ts_ms: int) -> bool:
     dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=_NY_TZ)
     mins = dt.hour * 60 + dt.minute
-    return dt.weekday() == 4 and 1170 <= mins < 1195  # 19:30 - 19:55 ET Friday
+    # 19:00 - 20:00 ET Friday. The job ticks once an hour (:28), so a window shorter than an hour is never hit.
+    return dt.weekday() == 4 and 1140 <= mins < 1200
 
 
 def compute_microprice_skew(book: dict[str, Any]) -> tuple[float, float, float]:
@@ -195,6 +196,7 @@ def run_hip3_tradfi_mm_paper_tick(
     state = read_json_safe(state_path)
     if not isinstance(state, dict) or not state.get("starting_capital_usd"):
         state = _init_state(eff_cfg, ts_ms)
+        prev_ms = ts_ms
         dt_hours = 0.0
     else:
         prev_ms = int(as_float(state.get("last_tick_ms"), float(ts_ms)))
@@ -230,16 +232,19 @@ def run_hip3_tradfi_mm_paper_tick(
     snap_by_sym = {str(s["symbol"]): s for s in snaps if s.get("symbol")}
     for sym, pos in list(positions.items()):
         snap = snap_by_sym.get(sym)
-        if snap is None:
-            continue
-        mark_px = as_float(snap.get("mark_px"), 0.0)
-        if mark_px <= 0.0:
+        mark_px = as_float(snap.get("mark_px"), 0.0) if snap is not None else 0.0
+        # Without a quote the funding hours stay due and accrue on the next tick that has one.
+        funded_ms = as_float(pos.get("last_funding_ms"), float(prev_ms))
+        if snap is None or mark_px <= 0.0:
+            pos["last_funding_ms"] = int(funded_ms)
             continue
         qty = as_float(pos.get("qty"), 0.0)
         prev_px = as_float(pos.get("mark_px"), mark_px)
         pnl = qty * (mark_px - prev_px)
         fund_apr = as_float(snap.get("funding_apr_pct"), 0.0)
-        fund_pnl = -qty * mark_px * (fund_apr / 100.0) * (dt_hours / HOURS_PER_YEAR) if dt_hours > 0.0 else 0.0
+        fund_hours = max(0.0, (ts_ms - funded_ms) / 3_600_000.0)
+        fund_pnl = -qty * mark_px * (fund_apr / 100.0) * (fund_hours / HOURS_PER_YEAR)
+        pos["last_funding_ms"] = ts_ms
         cash += pnl + fund_pnl
         cum_inv += pnl + fund_pnl
         pos["mark_px"] = round(mark_px, 6)
@@ -258,7 +263,8 @@ def run_hip3_tradfi_mm_paper_tick(
                 blackout_syms.add(sym)
 
     # Reduce-only flatten US equity inventory ahead of Friday weekend freeze
-    if positions and (_is_friday_pre_weekend_flatten(ts_ms) or session == "WEEKEND"):
+    weekend_flat = _is_friday_pre_weekend_flatten(ts_ms) or session == "WEEKEND"
+    if positions and weekend_flat:
         for pos in positions.values():
             qty = as_float(pos.get("qty"), 0.0)
             px = as_float(pos.get("mark_px"), 0.0)
@@ -302,7 +308,7 @@ def run_hip3_tradfi_mm_paper_tick(
     max_sym_usd = equity * eff_cfg.max_single_symbol_weight
     gross_usd = sum(abs(as_float(p.get("qty"), 0.0) * as_float(p.get("mark_px"), 0.0)) for p in positions.values())
 
-    if not halted and session != "WEEKEND":
+    if not halted and not weekend_flat:
         for snap in snaps:
             sym = str(snap["symbol"])
             mark_px = as_float(snap.get("mark_px"), 0.0)
@@ -359,6 +365,7 @@ def run_hip3_tradfi_mm_paper_tick(
                     "mark_px": round(ref_px, 6),
                     "imbalance": imb,
                     "net_pnl_usd": 0.0,
+                    "last_funding_ms": int(as_float((cur_pos or {}).get("last_funding_ms"), float(ts_ms))),
                 }
 
     equity = round(cash, 4)

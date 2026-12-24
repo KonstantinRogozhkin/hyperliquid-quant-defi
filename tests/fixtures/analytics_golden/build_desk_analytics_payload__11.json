@@ -261,7 +261,7 @@
     "positive_days_net_pct": 100.0,
     "positive_days_pct": 100.0,
     "psr_gross_pct": 100.0,
-    "psr_net_pct": 96.82,
+    "psr_net_pct": 96.74,
     "readiness": {
      "axes": {
       "drawdown": 100.0,
@@ -308,7 +308,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 68.2,
+       "raw_value": 65.55,
        "score": 100.0
       },
       "track_record": {
@@ -326,10 +326,10 @@
     },
     "share_price_gross": 1.007,
     "share_price_net": 1.006,
-    "sharpe_gross": 31758.07,
-    "sharpe_net": 68.2,
+    "sharpe_gross": 31608.95,
+    "sharpe_net": 65.55,
     "sortino_gross": null,
-    "sortino_net": 5871.36,
+    "sortino_net": 5642.86,
     "strategy_id": "autopilot",
     "tier0_benchmark": {
      "autopilot_net_equity_usd": 251755.7,
@@ -596,7 +596,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 68.2,
+      "raw_value": 65.55,
       "score": 100.0
      },
      "track_record": {

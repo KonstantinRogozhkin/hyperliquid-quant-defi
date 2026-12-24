@@ -1,9 +1,10 @@
 import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, apiJson, ensureOk } from "../apiClient";
-import { FETCH_TIMEOUT_MS, fmtGrouped, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import { LIMIT_LABELS, LIMIT_META_KEYS, type LimitKind } from "../portfolioLimitLabels";
+import { rowReturnPct } from "../portfolioHistory";
+import { limitRows } from "../portfolioLimitLabels";
 import { sleeveDisplayName } from "../strategyGuides";
 import type {
   PaperRiskWatch,
@@ -20,6 +21,8 @@ import { PortfolioDailyAndCorrelation, PortfolioEquity } from "./PerformanceHist
 import { ago, applyLive, basisBadge, liveStatus, PortfolioPositionsTable, statusBadge, type T } from "./PortfoliosWorkspace";
 import { RebalanceSummary } from "./RebalanceSummary";
 
+export { limitRows };
+
 const REFRESH_MS = 60_000;
 const LIVE_REFRESH_MS = 5_000;
 const REBALANCES_SHOWN = 10;
@@ -28,33 +31,6 @@ const MIN_WEIGHT_PCT = 0.005;
 
 type LoadState = "loading" | "ready" | "not_found" | "error";
 type ChartView = "daily" | "ticks";
-
-/* ---------------------------------------------------------------- limits */
-
-function limitValue(value: number | boolean | string, kind: LimitKind | null, t: T): string {
-  if (typeof value === "boolean") return value ? t("yes", "да") : t("no", "нет");
-  if (typeof value === "string") return value;
-  if (kind === "frac") return fmtPct(value * 100, 2, false);
-  if (kind === "days") return fmtInt(value, t(" d", " дн"));
-  if (kind === "mult") return `×${fx(value, 2)}`;
-  return fmtGrouped(value);
-}
-
-export function limitRows(limits: Record<string, number | boolean | string> | null | undefined, lang: "en" | "ru", t: T) {
-  if (!limits) return [];
-  return Object.entries(limits)
-    .filter(([key]) => !LIMIT_META_KEYS.has(key))
-    .map(([key, value]) => {
-      const meta = LIMIT_LABELS[key];
-      return {
-        key,
-        label: meta ? (lang === "ru" ? meta.ru : meta.en) : key.replace(/_/g, " "),
-        value: limitValue(value, meta?.kind ?? null, t),
-        known: Boolean(meta),
-      };
-    })
-    .sort((a, b) => Number(b.known) - Number(a.known));
-}
 
 /* --------------------------------------------------------------- weights */
 
@@ -301,7 +277,7 @@ function RiskWatchCard({ watch, state, nowMs }: { watch: PaperRiskWatch | null; 
           <div className="mono">{fmtUsd(watch.estimated_net_usd)}</div>
         </div>
         <div>
-          <div className="kpi-label">{t("Drawdown from today's peak", "Просадка от пика дня")}</div>
+          <div className="kpi-label">{t("Drawdown from peak", "Просадка от пика")}</div>
           <div className="mono">{fmtPct(watch.budget.drawdown_pct, 2, false)}</div>
         </div>
         <div>
@@ -562,7 +538,7 @@ export function PortfolioPage({
             <div className="section-sub">
               {chartView === "daily"
                 ? t("Net return from the start, by UTC day.", "Чистая доходность с начала работы, по дням UTC.")
-                : t("Net equity at each of the last hourly ticks.", "Чистый капитал на последних часовых тиках.")}
+                : t("Net equity at each of the last hourly ticks; the change is over these ticks only.", "Чистый капитал на последних часовых тиках; изменение только за эти тики.")}
             </div>
           </div>
           <div className="segmented" role="group" aria-label={t("Chart view", "Вид графика")}>
@@ -575,9 +551,9 @@ export function PortfolioPage({
           </div>
         </div>
         {chartView === "daily" ? (
-          <PortfolioEquity curve={curve} returnPct={row.return_pct} weights={holdings} />
+          <PortfolioEquity curve={curve} returnPct={rowReturnPct(row)} weights={holdings} />
         ) : (
-          <EquityCurveChart values={tickEquity} initialValue={num(row.starting_capital_usd)} totalTicks={tickEquity.length} height={200} />
+          <EquityCurveChart values={tickEquity} height={200} />
         )}
       </section>
 
@@ -627,7 +603,7 @@ export function PortfolioPage({
               <div className="muted">{t("No sleeve weights yet: the portfolio has not ticked.", "Весов пока нет: портфель ещё не делал тик.")}</div>
             )}
           </section>
-          <PortfolioDailyAndCorrelation curve={curve} returnPct={row.return_pct} capitalUsd={row.starting_capital_usd} weights={holdings} />
+          <PortfolioDailyAndCorrelation curve={curve} returnPct={rowReturnPct(row)} capitalUsd={row.starting_capital_usd} weights={holdings} />
         </div>
 
         <section className="card" data-testid="portfolio-limits">

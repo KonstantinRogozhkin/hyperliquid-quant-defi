@@ -405,8 +405,8 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
     title: { en: "Circuit breaker", ru: "Стоп-кран" },
     subtitle: { en: "Shared by the whole platform", ru: "Общий для всей платформы" },
     summary: {
-      en: "One switch that every worker reads before adding risk. New entries stop, exits keep working.",
-      ru: "Общий рубильник, который каждый процесс читает перед увеличением риска. Новые входы останавливаются, выходы продолжают работать.",
+      en: "One switch that the fund and the order executors read before adding risk. New entries stop, exits keep working. The demo books of the strategies do not read it and keep trading.",
+      ru: "Общий рубильник: фонд и контуры исполнения ордеров читают его перед увеличением риска. Новые входы останавливаются, выходы продолжают работать. Демо-книги стратегий его не читают и торгуют дальше.",
     },
     rules: [
       {
@@ -497,7 +497,6 @@ export const BLUEPRINT_EDGES: BlueprintEdge[] = [
   { from: "paper_risk_watch", to: "precheck", label: { en: "urgent decision", ru: "срочное решение" } },
   { from: "reserve_peg_watch", to: "precheck", label: { en: "reserve state", ru: "состояние резерва" } },
   { from: "circuit_breaker", to: "precheck", label: { en: "ban on new risk", ru: "запрет нового риска" } },
-  { from: "circuit_breaker", to: "child_books", label: { en: "ban on new entries", ru: "запрет новых входов" } },
   { from: "booking", to: "shadow_arena", label: { en: "same snapshot", ru: "тот же снимок" } },
   { from: "shadow_arena", to: "promotion_gate", label: { en: "result by day", ru: "результат по дням" } },
   { from: "promotion_gate", to: "primary_policy", label: { en: "manual PR", ru: "ручной PR" } },
@@ -605,12 +604,12 @@ export const RISK_SCENARIOS: RiskScenario[] = [
       ru: `Сам через ${guards.breaker_cooldown_minutes} мин паузы или вручную после полной остановки`,
     },
     summary: {
-      en: "New entries stop across the platform. Regular rebalancing pauses, while exits and protective cuts keep working.",
-      ru: "Новые входы останавливаются на всей платформе. Обычный ребаланс на паузе, а выходы и защитные сокращения работают.",
+      en: "The fund and the order executors stop adding risk. Regular rebalancing pauses, while exits and protective cuts keep working. The demo books keep trading inside the shares the fund already holds.",
+      ru: "Фонд и контуры исполнения ордеров не наращивают риск. Обычный ребаланс на паузе, а выходы и защитные сокращения работают. Демо-книги продолжают торговать внутри долей, которые фонд уже держит.",
     },
-    riskOn: { tone: "hold", text: { en: "Exits only", ru: "Только выходы" } },
+    riskOn: { tone: "hold", text: { en: "No buying", ru: "Без покупок" } },
     yieldStack: { tone: "hold", text: { en: "No new deposits", ru: "Без новых вложений" } },
-    other: { tone: "hold", text: { en: "Exits only", ru: "Только выходы" } },
+    other: { tone: "hold", text: { en: "No buying", ru: "Без покупок" } },
     reserve: RECEIVES,
   },
   {

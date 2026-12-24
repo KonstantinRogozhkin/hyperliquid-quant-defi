@@ -96,7 +96,7 @@ services:
         - CMD
         - python
         - -c
-        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_market_data_bus/snapshot.json')); sys.exit(0 if (time.time()*1000 - int(s.get('ts_ms', 0))) < 60000 else 1)"
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_market_data_bus/snapshot.json')); now=time.time()*1000; book=max([int(b.get('ts_ms') or 0) for b in (s.get('books_by_coin') or {}).values()] or [0]); sys.exit(0 if now - int(s.get('ts_ms', 0)) < 60000 and (s.get('ws_connected', True) or now - book < 300000) else 1)"
       interval: 15s
       timeout: 5s
       retries: 4

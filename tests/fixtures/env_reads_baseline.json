@@ -2,7 +2,6 @@
  "api/app.py": 2,
  "api/context.py": 2,
  "api/live_service_base.py": 1,
- "api/routers/live.py": 1,
  "api/routers/metrics.py": 2,
  "api/siwe_auth.py": 5,
  "apps/low_latency_daemon/daemon.py": 2,

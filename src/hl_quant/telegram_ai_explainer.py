@@ -32,10 +32,9 @@ _TH_RE = re.compile(r"<th[^>]*>(.*?)</th>", re.IGNORECASE | re.DOTALL)
 _TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.IGNORECASE | re.DOTALL)
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
-_BPS_RE = re.compile(r"([+-−]?\d+(?:[.,]\d+)?)\s*(?:б\.п\.|bps\b)", re.IGNORECASE)
-_WEIRD_USD_RE = re.compile(
-    r"(?:\$([+-−])\s*(\d[\d,]*(?:\.\d+)?[kKmMbB]?))|(?:([+-−]?\d[\d,]*(?:\.\d+)?)\$)"
-)
+# "0.5–2 bps": the unit belongs to both ends of the range.
+_BPS_RE = re.compile(r"(?:([+\-−]?\d+(?:[.,]\d+)?)(\s*[–/]\s*))?([+\-−]?\d+(?:[.,]\d+)?)\s*(?:б\.п\.|bps\b)", re.IGNORECASE)
+_WEIRD_USD_RE = re.compile(r"(?:\$([+\-−])\s*(\d[\d,]*(?:\.\d+)?[kKmMbB]?))|(?:([+\-−]?\d[\d,]*(?:\.\d+)?)\$)")
 _TIME_SUFFIX_RE = re.compile(
     r"\s*·\s*(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}(?:\.\d{4})?|\d{1,2}:\d{2})[^·]*$",
     re.IGNORECASE,
@@ -251,7 +250,7 @@ def _human_usd_str(raw: str, *, signed: bool | None = None, compact_thousands: b
 
 def convert_bps_in_text(text: str) -> str:
     """Replace ``X б.п.`` / ``X bps`` with human-readable percentages and fix ``$+28.62`` / ``+14.2$`` USD forms."""
-    out = _BPS_RE.sub(lambda m: _bps_to_pct_str(m.group(1)), text)
+    out = _BPS_RE.sub(lambda m: (f"{_bps_to_pct_str(m[1])}{m[2]}" if m[1] else "") + _bps_to_pct_str(m[3]), text)
 
     def _fix_usd(m: re.Match[str]) -> str:
         if m.group(1) and m.group(2):
@@ -630,7 +629,7 @@ def _summarize_h4_group(rows: list[tuple[str, str]]) -> str:
     items: list[tuple[str, str]] = []
     for obj_cell, metric_cell in rows:
         clean_metric = convert_bps_in_text(metric_cell)
-        m_net = re.search(r"Net\s*([+-−]?\d+(?:\.\d+)?%)", clean_metric, re.IGNORECASE)
+        m_net = re.search(r"Net\s*([+\-−]?\d+(?:\.\d+)?%)", clean_metric, re.IGNORECASE)
         net_txt = m_net.group(1) if m_net else clean_metric
         pool_short = obj_cell.replace(" 30bp", "").replace(" 5bp", "").strip()
         items.append((pool_short, net_txt))
@@ -659,9 +658,10 @@ def _summarize_h5_group(rows: list[tuple[str, str]]) -> tuple[list[str], str]:
 
 def _describe_h6_row(obj_cell: str, metric_cell: str) -> tuple[str, str]:
     coin = obj_cell.split("(", 1)[0].strip() or obj_cell
-    clean_m = convert_bps_in_text(metric_cell)
-    m_orc = re.search(r"Mark[–-]Orc\s*([+-−]?\d+(?:\.\d+)?%)", clean_m)
-    m_mid = re.search(r"Mid[–-]Mark\s*([+-−]?\d+(?:\.\d+)?%)", clean_m)
+    # The report prints one unit for both numbers: "Mid–Mark +45.0 · Mark–Orc -12.3 б.п.".
+    clean_m = convert_bps_in_text(re.sub(r"(Mid[–-]Mark\s*[+\-−]?\d+(?:\.\d+)?)(?=\s*·)", r"\1 б.п.", metric_cell))
+    m_orc = re.search(r"Mark[–-]Orc\s*([+\-−]?\d+(?:\.\d+)?%)", clean_m)
+    m_mid = re.search(r"Mid[–-]Mark\s*([+\-−]?\d+(?:\.\d+)?%)", clean_m)
     orc_txt = m_orc.group(1) if m_orc else clean_m
     mid_txt = m_mid.group(1) if m_mid else clean_m
     if "BOOK_STRESS" in obj_cell:
@@ -774,8 +774,8 @@ def _explain_onchain_event_alpha(parsed: ParsedRichReport) -> ExplainedReport:
 def _explain_paper_tracker(parsed: ParsedRichReport) -> ExplainedReport:
     body = " ".join(parsed.paragraphs)
     eq_m = re.search(r"Бумажный счёт:\s*(\$[\d,]+(?:\.\d+)?)\s*\(([+-]?\d+(?:\.\d+)?%)\)", body)
-    day_m = re.search(r"24ч:\s*([+-−]?[\d,.]+\$)", body)
-    step_m = re.search(r"За шаг:\s*([+-−]?[\d,.]+\$)", body)
+    day_m = re.search(r"24ч:\s*([+\-−]?[\d,.]+\$)", body)
+    step_m = re.search(r"За шаг:\s*([+\-−]?[\d,.]+\$)", body)
     coins_m = re.search(r"В работе:\s*(\d+)\s*монет\s*на\s*(\$[\d,]+)", body)
 
     if eq_m:
@@ -856,7 +856,7 @@ def _explain_spot_perp(parsed: ParsedRichReport) -> ExplainedReport:
     eq_m = re.search(r"Equity:\s*(\$[\d,]+(?:\.\d+)?)\s*\(([+-]?\d+(?:\.\d+)?%)\)", body)
     apr_m = re.search(r"Blended APR:\s*([+-]?\d+(?:\.\d+)?%)", body)
     slots_m = re.search(r"Slots:\s*(\d+)", body)
-    fund_m = re.search(r"Funding\s*(\$[+-−]?[\d,.]+|[+-−]?\$?[\d,.]+)", body)
+    fund_m = re.search(r"Funding\s*(\$[+\-−]?[\d,.]+|[+\-−]?\$?[\d,.]+)", body)
 
     if eq_m:
         eq_txt = _human_usd_str(eq_m.group(1))
@@ -898,9 +898,9 @@ def _explain_spot_perp(parsed: ParsedRichReport) -> ExplainedReport:
 def _explain_payback_digest(parsed: ParsedRichReport) -> ExplainedReport:
     body = " ".join(parsed.paragraphs)
     ap_m = re.search(r"Автопилот\s*\([^)]+\):\s*(\$[\d,]+(?:\.\d+)?)", body)
-    plus_m = re.search(r"плюс\s*([+-−]?\$[\d,]+(?:\.\d+)?)", body)
-    gap_m = re.search(r"до нуля\s*([+-−]?\$[\d,]+(?:\.\d+)?)", body)
-    pace_m = re.search(r"Чистая скорость:\s*([+-−]?\$[\d,]+(?:\.\d+)?)/день", body)
+    plus_m = re.search(r"плюс\s*([+\-−]?\$[\d,]+(?:\.\d+)?)", body)
+    gap_m = re.search(r"до нуля\s*([+\-−]?\$[\d,]+(?:\.\d+)?)", body)
+    pace_m = re.search(r"Чистая скорость:\s*([+\-−]?\$[\d,]+(?:\.\d+)?)/день", body)
     hit_m = re.search(r"Окупаемость закрытых пар:\s*(\d+)/(\d+)\s*\((\d+%)\)", body)
 
     if ap_m:
@@ -991,8 +991,8 @@ def _explain_sleeve_paper(parsed: ParsedRichReport, title: str, yield_word: str)
     body = " ".join(parsed.paragraphs)
     eq_m = re.search(r"Equity:\s*(\$[\d,]+(?:\.\d+)?)\s*\(([+-]?\d+(?:\.\d+)?%)\)", body)
     pos_m = re.search(r"Positions:\s*(\d+)", body)
-    earn_m = re.search(r"(?:Funding|Settlement)\s*([+-−]?[\d,.]+\$)", body)
-    cost_m = re.search(r"Costs\s*([+-−]?[\d,.]+\$)", body)
+    earn_m = re.search(r"(?:Funding|Settlement)\s*([+\-−]?[\d,.]+\$)", body)
+    cost_m = re.search(r"Costs\s*([+\-−]?[\d,.]+\$)", body)
 
     if eq_m:
         lead = f"На счёте **{_human_usd_str(eq_m.group(1))}** (**{_human_pct_str(eq_m.group(2))}** со старта)"
@@ -1080,7 +1080,7 @@ def _explain_testnet_executor(parsed: ParsedRichReport) -> ExplainedReport:
 
 def _explain_testnet_attribution(parsed: ParsedRichReport) -> ExplainedReport:
     body = "\n".join(parsed.paragraphs)
-    pnl_m = re.search(r"Итого PnL:\s*([+-−]?[\d,.]+\$)\s*\(([^)]+)\)", body)
+    pnl_m = re.search(r"Итого PnL:\s*([+\-−]?[\d,.]+\$)\s*\(([^)]+)\)", body)
     maker_m = re.search(r"Maker\s*(\d+%)", body)
 
     if pnl_m:

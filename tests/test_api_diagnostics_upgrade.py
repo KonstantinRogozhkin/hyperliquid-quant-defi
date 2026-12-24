@@ -398,7 +398,7 @@ def test_diagnostics_upgrade_end_to_end(tmp_path: Path) -> None:
     # 7. Doctor: all 10 invariant checks fire on the audit fixture
     doctor = client.get("/api/v1/diagnostics/doctor").json()
     checks = {c["check_id"]: c for c in doctor["checks"]}
-    assert len(checks) == 10
+    assert len(checks.keys() - {"DATA_FRESHNESS"}) == 10  # + the hour-rounded risk snapshot over 45 min
     for cid in (
         "CARRY_NEGATIVE_EXCESS_ROE",
         "PREMATURE_EXIT_CHURN",

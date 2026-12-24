@@ -258,7 +258,7 @@ function LiveTicksChart({ ticks }: { ticks: LiveArbLiveTick[] }) {
           className="dm-tooltip"
           style={{ left: `${tipLeftPct}%`, transform: tipLeftPct > 60 ? "translateX(calc(-100% - 12px))" : "translateX(12px)" }}
         >
-          <div className="muted">{fmtTs(hp.ts_ms)}</div>
+          <div className="muted">{fmtTs(hp.ts_ms)} UTC</div>
           <div className={hp.spread_apr_pct >= 0 ? "pos" : "neg"}>
             {t("Spread APR", "Спред APR")} {fmtPct(hp.spread_apr_pct, 1)}
           </div>
@@ -755,7 +755,7 @@ export function LiveArbSpreadModal({
             </div>
             <FundingChart
               key={`funding-${row.coin}-${row.venue}-${row.short_hl ? "s" : "l"}`}
-              funding={fundingInRange}
+              funding={fundingInRange} history={history?.funding}
               scanner={[]}
             />
           </>

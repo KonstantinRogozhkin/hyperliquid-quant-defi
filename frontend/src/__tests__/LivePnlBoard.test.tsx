@@ -108,6 +108,7 @@ function makeMockFetch() {
           rebalances: [
             { date: "2026-12-09 04:40 UTC", turnover_usd: 84_844, cost_usd: 0.99 },
           ],
+          rebalance_reasons: { deadband_drift: 90, regime_shift: 37 },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
@@ -222,6 +223,8 @@ describe("LivePnlBoard", () => {
     expect(insights.textContent).toContain("ONDO");
     expect(insights.textContent).toContain("rebalance: 1");
     expect(insights.textContent).toContain("signal flip: 1");
+    // The API lists only the latest 100 rebalances; the count covers all of them
+    expect(insights.textContent).toContain("127 · Turnover");
 
     // Sorting by Net P&L puts xs_funding_vr_paper first
     await user.click(within(table).getByRole("button", { name: /Net P&L/i }));

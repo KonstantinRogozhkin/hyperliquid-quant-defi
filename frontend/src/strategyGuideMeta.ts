@@ -53,7 +53,7 @@ export const STRATEGY_GUIDE_META = [
     hasDetailModal: true,
     title: {
       en: "CEX × DEX Multi-Venue Funding Carry",
-      ru: "Арбитраж фандинга CEX × DEX (Hyperliquid × 7 бирж)",
+      ru: "Арбитраж фандинга CEX × DEX (Hyperliquid × 9 бирж)",
     },
   },
   {

@@ -41,6 +41,8 @@ CMD=(
 if [[ "${HL_AUTOPILOT_TELEGRAM}" == "1" || "${HL_AUTOPILOT_TELEGRAM:l}" == "true" ]]; then
   CMD+=(--telegram)
 fi
-CMD+=("$@")
+# The worker's parameters (config/strategies/autopilot.yaml + env overrides), not the script's CLI defaults.
+CONFIG_ARGS="$("${PYTHON_BIN}" -c 'from hl_quant.common.config_loader import build_autopilot_cli_args_from_config as b; print("\n".join(b()))')"
+CMD+=("${(@f)CONFIG_ARGS}" "$@")
 
 "${CMD[@]}" | tee -a "${LOG_DIR}/run_hl_autopilot_tick.log"

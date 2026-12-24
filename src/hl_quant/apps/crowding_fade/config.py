@@ -26,6 +26,7 @@ class CrowdingFadeConfig:
     entry_z_threshold: float = 0.75
     rebalance_interval_hours: float = 4.0
     rebalance_deadband_weight: float = 0.025
+    max_book_net_weight: float = 0.01  # net the deadband may leave in the dollar-neutral book
     maker_fee_bps: float = 1.5
     slippage_bps: float = 2.0
     max_dd_stop_pct: float = 6.0

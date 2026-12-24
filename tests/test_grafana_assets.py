@@ -278,11 +278,17 @@ def _sample_full_metrics_names() -> set[str]:
         "autopilot_unattributed_pnl_abs_usd": 0.5,
         "live_unhedged_residual_delta_pct": {"testnet": 0.8},
         "gate_pass_rate_24h_pct": {"cex_dex_paper": 5.0},
+        "reconciliation_bridge": {
+            "total_tracking_diff_bps": -4.0,
+            "window_applied": True,
+            "data_completeness": {"has_attribution": True, "comparable_sources": True},
+        },
     }
     text = render_prometheus_metrics(
         overview,
         analytics=analytics,
         diagnostics=diagnostics,
+        v2_architecture={"market_data_bus": {"present": True, "ts_ms": 1_795_806_000_000, "ws_connected": True}},
         now_utc=datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc),
     )
     names = set()
@@ -336,7 +342,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
     assert len(crit_rules) == 15
-    assert len(warn_rules) == 28
+    assert len(warn_rules) == 29
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -345,7 +351,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
     assert len(graf["groups"][0]["rules"]) == 15
-    assert len(graf["groups"][1]["rules"]) == 28
+    assert len(graf["groups"][1]["rules"]) == 29
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"

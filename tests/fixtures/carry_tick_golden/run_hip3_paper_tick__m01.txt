@@ -27,9 +27,17 @@
       [
        1796227200000.0,
        28.4
+      ],
+      [
+       1796256000000.0,
+       -28.4
       ]
      ],
      "CBRS:xyz:CBRS->io:CBRS": [
+      [
+       1796227200000.0,
+       -28.4
+      ],
       [
        1796256000000.0,
        28.4
@@ -39,9 +47,17 @@
       [
        1796227200000.0,
        29.5
+      ],
+      [
+       1796256000000.0,
+       -74.0
       ]
      ],
      "TOOTHIN:xyz:TOOTHIN->io:TOOTHIN": [
+      [
+       1796227200000.0,
+       -29.5
+      ],
       [
        1796256000000.0,
        74.0
@@ -95,9 +111,9 @@
     "ewma_apr_by_key": {
      "AAPL:io:AAPL->xyz:AAPL": 24.5,
      "BADORA:io:BADORA->xyz:BADORA": 55.0,
-     "CBRS:io:CBRS->xyz:CBRS": 28.4,
+     "CBRS:io:CBRS->xyz:CBRS": -28.4,
      "CBRS:xyz:CBRS->io:CBRS": 28.4,
-     "TOOTHIN:io:TOOTHIN->xyz:TOOTHIN": 29.5,
+     "TOOTHIN:io:TOOTHIN->xyz:TOOTHIN": -74.0,
      "TOOTHIN:xyz:TOOTHIN->io:TOOTHIN": 74.0,
      "UNITREE:io:UNITREE->xyz:UNITREE": 29.5
     },
@@ -806,7 +822,7 @@
      13.7,
      0.0,
      0.105,
-     88.0,
+     80.0,
      0.4037,
      "dev",
      "c1e4557c39e3",
@@ -871,9 +887,17 @@
      [
       1796227200000.0,
       28.4
+     ],
+     [
+      1796256000000.0,
+      -28.4
      ]
     ],
     "CBRS:xyz:CBRS->io:CBRS": [
+     [
+      1796227200000.0,
+      -28.4
+     ],
      [
       1796256000000.0,
       28.4
@@ -883,9 +907,17 @@
      [
       1796227200000.0,
       29.5
+     ],
+     [
+      1796256000000.0,
+      -74.0
      ]
     ],
     "TOOTHIN:xyz:TOOTHIN->io:TOOTHIN": [
+     [
+      1796227200000.0,
+      -29.5
+     ],
      [
       1796256000000.0,
       74.0
@@ -939,9 +971,9 @@
    "ewma_apr_by_key": {
     "AAPL:io:AAPL->xyz:AAPL": 24.5,
     "BADORA:io:BADORA->xyz:BADORA": 55.0,
-    "CBRS:io:CBRS->xyz:CBRS": 28.4,
+    "CBRS:io:CBRS->xyz:CBRS": -28.4,
     "CBRS:xyz:CBRS->io:CBRS": 28.4,
-    "TOOTHIN:io:TOOTHIN->xyz:TOOTHIN": 29.5,
+    "TOOTHIN:io:TOOTHIN->xyz:TOOTHIN": -74.0,
     "TOOTHIN:xyz:TOOTHIN->io:TOOTHIN": 74.0,
     "UNITREE:io:UNITREE->xyz:UNITREE": 29.5
    },
@@ -1396,7 +1428,7 @@
     "exit_short_limit_px": 99.97703412057437,
     "final_net_pnl_usd": 0.4037,
     "funding_pnl_usd": 0.6137,
-    "hours_held": 88.0,
+    "hours_held": 80.0,
     "l2_slip_bps": 0.0,
     "leg_notional_usd": 1750.0,
     "limit_px": 99.97703412057437,

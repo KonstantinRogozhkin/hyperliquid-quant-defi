@@ -1220,16 +1220,16 @@ def compute_post_trade_attribution(
     usd_fee_tokens = {"", "USDC", "USD", "USDT", "USDT0", "USDH", "USDE"}
 
     def _normalize_fill_fee_usd(fl_row: dict[str, Any], fl_coin: str, fl_px: float) -> float:
+        # ``fee`` is the total of the fill: it already includes ``builderFee`` (Hyperliquid info endpoint docs).
         raw_fee_v = _f(fl_row.get("fee"))
-        builder_fee_v = _f(fl_row.get("builderFee"))
         fee_tok_v = str(fl_row.get("feeToken") or "USDC").strip().upper()
         if fee_tok_v in usd_fee_tokens:
-            return raw_fee_v + builder_fee_v
+            return raw_fee_v
         if fee_tok_v == fl_coin.upper() and fl_px > 0:
-            return raw_fee_v * fl_px + builder_fee_v
+            return raw_fee_v * fl_px
         if mids.get(fee_tok_v, 0.0) > 0:
-            return raw_fee_v * mids[fee_tok_v] + builder_fee_v
-        return builder_fee_v
+            return raw_fee_v * mids[fee_tok_v]
+        return 0.0
 
     for fl in fills:
         coin = str(fl.get("coin") or "").strip()

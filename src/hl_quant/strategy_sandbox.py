@@ -5,7 +5,6 @@ Research only; no orders placed and zero external monorepo dependencies.
 
 from __future__ import annotations
 
-import ast
 import builtins as _py_builtins
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,99 +24,18 @@ import numpy as np
 import pandas as pd
 
 from hl_quant import alpha_families as af
+from hl_quant.common.strategy_guard import (
+    SAFE_BUILTIN_NAMES,
+    StrategySandboxError,
+    install_runtime_guard as install_runtime_guard,
+    restricted_import,
+    validate_strategy_source,
+)
 
 SUPPORTED_MODES: tuple[str, ...] = ("hl_single_venue", "cross_venue")
 
-ALLOWED_IMPORTS: frozenset[str] = frozenset(
-    {
-        "math",
-        "statistics",
-        "typing",
-        "dataclasses",
-        "functools",
-        "itertools",
-        "collections",
-        "numpy",
-        "pandas",
-        "scipy",
-        "sklearn",
-        "lightgbm",
-    }
-)
-
-FORBIDDEN_BUILTINS: frozenset[str] = frozenset(
-    {
-        "open",
-        "exec",
-        "eval",
-        "__import__",
-        "compile",
-        "globals",
-        "locals",
-        "breakpoint",
-        "input",
-        "getattr",
-        "setattr",
-        "delattr",
-    }
-)
-
-FORBIDDEN_DUNDERS: frozenset[str] = frozenset(
-    {
-        "__subclasses__",
-        "__globals__",
-        "__builtins__",
-        "__code__",
-        "__import__",
-    }
-)
-
-SAFE_BUILTIN_NAMES: tuple[str, ...] = (
-    "abs",
-    "all",
-    "any",
-    "bool",
-    "callable",
-    "dict",
-    "divmod",
-    "enumerate",
-    "filter",
-    "float",
-    "frozenset",
-    "hash",
-    "int",
-    "isinstance",
-    "issubclass",
-    "iter",
-    "len",
-    "list",
-    "map",
-    "max",
-    "min",
-    "next",
-    "pow",
-    "print",
-    "range",
-    "repr",
-    "reversed",
-    "round",
-    "set",
-    "slice",
-    "sorted",
-    "str",
-    "sum",
-    "tuple",
-    "zip",
-    "Exception",
-    "ValueError",
-    "TypeError",
-    "KeyError",
-    "IndexError",
-    "RuntimeError",
-    "ZeroDivisionError",
-)
-
 DEFAULT_EXECUTION_TIMEOUT_SEC = 60.0
+LIVE_WINDOW_HOURS = 696  # history the promoted pool replays on every live tick
 
 _SUBPROCESS_BOOTSTRAP = """
 import json
@@ -132,11 +50,11 @@ try:
 except Exception:
     pass
 
+sys.dont_write_bytecode = True
 src_root, in_npz, in_meta, src_py, out_npz, out_meta = sys.argv[1:7]
 if src_root not in sys.path:
     sys.path.insert(0, src_root)
 
-from hl_quant import alpha_families as af
 from hl_quant import strategy_sandbox as ss
 
 meta = json.loads(Path(in_meta).read_text(encoding="utf-8"))
@@ -145,57 +63,33 @@ config = dict(meta["config"])
 
 with np.load(in_npz, allow_pickle=False) as data:
     hours = np.asarray(data["hours"], dtype=np.int64)
-    def _df(name: str) -> pd.DataFrame:
-        return pd.DataFrame(np.asarray(data[name], dtype=np.float64), index=hours, columns=coins)
-    market = af.WideMarket(
-        hours=hours,
-        coins=coins,
-        hl_close=_df("hl_close"),
-        hl_open=_df("hl_open"),
-        hl_high=_df("hl_high"),
-        hl_low=_df("hl_low"),
-        hl_ret_next=_df("hl_ret_next"),
-        hl_fund_next=_df("hl_fund_next"),
-        hl_rate_h=_df("hl_rate_h"),
-        hl_notional=_df("hl_notional"),
-        hl_trades=_df("hl_trades"),
-        hl_premium=_df("hl_premium"),
-        bybit_close=_df("bybit_close"),
-        bybit_ret_next=_df("bybit_ret_next"),
-        bybit_fund_next=_df("bybit_fund_next"),
-        bybit_rate_h=_df("bybit_rate_h"),
-        bybit_notional=_df("bybit_notional"),
-        binance_close=_df("binance_close"),
-        binance_ret_next=_df("binance_ret_next"),
-        binance_fund_next=_df("binance_fund_next"),
-        binance_rate_h=_df("binance_rate_h"),
-        binance_notional=_df("binance_notional"),
-        okx_close=_df("okx_close"),
-        okx_ret_next=_df("okx_ret_next"),
-        okx_fund_next=_df("okx_fund_next"),
-        okx_rate_h=_df("okx_rate_h"),
-        okx_notional=_df("okx_notional"),
+    view = ss.WideMarketView.from_shifted(
+        hours,
+        coins,
+        {
+            name: pd.DataFrame(np.asarray(data[name], dtype=np.float64), index=hours, columns=coins)
+            for name in ss.VIEW_FIELDS
+        },
     )
 
 source = Path(src_py).read_text(encoding="utf-8")
+# The outputs are opened first: from here on the process can neither open files nor start anything.
+weights_fh = open(out_npz, "wb")
+meta_fh = open(out_meta, "w", encoding="utf-8")
+ss.install_runtime_guard(warm_sklearn="sklearn" in source)
 fn, mode = ss.load_strategy_callable(source)
-weights = fn(ss.WideMarketView(market), config)
+weights = fn(view, config)
 if not isinstance(weights, pd.DataFrame):
-    Path(out_meta).write_text(json.dumps({"mode": mode, "is_dataframe": False}), encoding="utf-8")
+    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": False}))
 else:
     idx_list = [int(x) if isinstance(x, (int, np.integer)) else str(x) for x in weights.index.tolist()]
     col_list = [str(c) for c in weights.columns.tolist()]
     arr = np.asarray(weights.to_numpy(dtype=np.float64, copy=False), dtype=np.float64)
-    np.savez(out_npz, weights=arr)
-    Path(out_meta).write_text(
-        json.dumps({"mode": mode, "is_dataframe": True, "index": idx_list, "columns": col_list}),
-        encoding="utf-8",
-    )
+    np.savez(weights_fh, weights=arr)
+    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": True, "index": idx_list, "columns": col_list}))
+weights_fh.close()
+meta_fh.close()
 """
-
-
-class StrategySandboxError(ValueError):
-    """Raised when strategy source violates sandbox security or interface contracts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +191,28 @@ class ForwardVerdict:
         return asdict(self)
 
 
+# Observables a strategy may see, in the order they are written to the sandbox input.
+VIEW_FIELDS: tuple[str, ...] = (
+    "hl_close",
+    "hl_open",
+    "hl_high",
+    "hl_low",
+    "hl_rate_h",
+    "hl_notional",
+    "hl_trades",
+    "hl_premium",
+    "bybit_close",
+    "bybit_rate_h",
+    "bybit_notional",
+    "binance_close",
+    "binance_rate_h",
+    "binance_notional",
+    "okx_close",
+    "okx_rate_h",
+    "okx_notional",
+)
+
+
 class WideMarketView:
     """Read-only strictly causal view of ``WideMarket`` (all observables shifted by 1 bar).
 
@@ -326,6 +242,21 @@ class WideMarketView:
         self._okx_close = market.okx_close.shift(1)
         self._okx_rate_h = market.okx_rate_h.shift(1)
         self._okx_notional = market.okx_notional.shift(1)
+
+    @classmethod
+    def from_shifted(cls, hours: np.ndarray, coins: list[str], frames: dict[str, pd.DataFrame]) -> WideMarketView:
+        """Rebuild the view in the sandbox child from ``VIEW_FIELDS`` frames that were shifted by the parent."""
+        view = cls.__new__(cls)
+        view._hours = np.array(hours, copy=True)
+        view._hours.setflags(write=False)
+        view._coins = tuple(coins)
+        for name in VIEW_FIELDS:
+            setattr(view, f"_{name}", frames[name])
+        return view
+
+    def shifted_frame(self, name: str) -> pd.DataFrame:
+        """The causal (shifted) matrix of one ``VIEW_FIELDS`` observable."""
+        return getattr(self, f"_{name}")
 
     @property
     def hours(self) -> np.ndarray:
@@ -404,11 +335,13 @@ class WideMarketView:
         return self._okx_notional.copy()
 
 
-def slice_market(market: af.WideMarket, end_idx: int) -> af.WideMarket:
-    """Return a prefix slice ``[:end_idx]`` of ``WideMarket`` for anti-leakage truncation tests."""
+def slice_market(market: af.WideMarket, end_idx: int, *, start_idx: int = 0) -> af.WideMarket:
+    """Return ``[start_idx:end_idx]`` of ``WideMarket`` for truncation tests and fixed history windows."""
     if end_idx <= 0 or end_idx > len(market.hours):
         raise ValueError(f"end_idx={end_idx} out of range for market with {len(market.hours)} hours")
-    sl = slice(0, end_idx)
+    if not 0 <= start_idx < end_idx:
+        raise ValueError(f"start_idx={start_idx} out of range for end_idx={end_idx}")
+    sl = slice(start_idx, end_idx)
     return af.WideMarket(
         hours=market.hours[sl].copy(),
         coins=list(market.coins),
@@ -440,66 +373,11 @@ def slice_market(market: af.WideMarket, end_idx: int) -> af.WideMarket:
     )
 
 
-def validate_strategy_source(source: str) -> None:
-    """Validate strategy Python AST against allowlisted imports, builtins, and entrypoints."""
-    if not isinstance(source, str) or not source.strip():
-        raise StrategySandboxError("strategy source must be a non-empty string")
-    try:
-        tree = ast.parse(source)
-    except SyntaxError as exc:
-        raise StrategySandboxError(f"syntax error in strategy source: {exc}") from exc
-
-    has_generate_weights = False
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == "generate_weights":
-            has_generate_weights = True
-            break
-    if not has_generate_weights:
-        raise StrategySandboxError("strategy must define a top-level `generate_weights(market, config)` function")
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                top_mod = alias.name.split(".")[0]
-                if top_mod not in ALLOWED_IMPORTS:
-                    raise StrategySandboxError(f"forbidden import: {alias.name}")
-        elif isinstance(node, ast.ImportFrom):
-            if node.level != 0 or not node.module:
-                raise StrategySandboxError("relative imports are not allowed in strategy source")
-            top_mod = node.module.split(".")[0]
-            if top_mod not in ALLOWED_IMPORTS:
-                raise StrategySandboxError(f"forbidden import: {node.module}")
-        elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_BUILTINS:
-                raise StrategySandboxError(f"forbidden builtin call: {node.func.id}")
-        elif isinstance(node, ast.Name):
-            if node.id in FORBIDDEN_BUILTINS:
-                raise StrategySandboxError(f"forbidden builtin reference: {node.id}")
-        elif isinstance(node, ast.Attribute):
-            if node.attr in FORBIDDEN_DUNDERS:
-                raise StrategySandboxError(f"forbidden attribute access: {node.attr}")
-
-
-def _restricted_import(
-    name: str,
-    globals_dict: dict[str, Any] | None = None,
-    locals_dict: dict[str, Any] | None = None,
-    fromlist: tuple[str, ...] = (),
-    level: int = 0,
-) -> Any:
-    if level != 0:
-        raise StrategySandboxError("relative imports are not allowed")
-    top_mod = name.split(".")[0]
-    if top_mod not in ALLOWED_IMPORTS:
-        raise StrategySandboxError(f"forbidden import: {name}")
-    return _py_builtins.__import__(name, globals_dict, locals_dict, fromlist, level)
-
-
 def load_strategy_callable(source: str) -> tuple[Callable[[WideMarketView, dict[str, Any]], object], str]:
     """Validate and compile ``source`` in a restricted namespace, returning ``(generate_weights, mode)``."""
     validate_strategy_source(source)
     safe_builtins: dict[str, Any] = {name: getattr(_py_builtins, name) for name in SAFE_BUILTIN_NAMES}
-    safe_builtins["__import__"] = _restricted_import
+    safe_builtins["__import__"] = restricted_import
     namespace: dict[str, Any] = {"__builtins__": safe_builtins}
 
     compiled = compile(source, "<strategy_candidate>", "exec")
@@ -520,43 +398,14 @@ _SHARED_MARKET_NPZ: dict[int, tuple[af.WideMarket, Path, tempfile.TemporaryDirec
 
 
 def _write_wide_market_npz(target_npz: Path, market: af.WideMarket) -> None:
-    """Serialize all 26 ``WideMarket`` matrices to ``target_npz`` once (pickle-free)."""
-    zeros = pd.DataFrame(0.0, index=market.hl_close.index, columns=market.hl_close.columns, dtype=float)
-    hl_open = market.hl_open if market.hl_open is not None else market.hl_close
-    hl_high = market.hl_high if market.hl_high is not None else market.hl_close
-    hl_low = market.hl_low if market.hl_low is not None else market.hl_close
-    hl_trades = market.hl_trades if market.hl_trades is not None else zeros
-    hl_premium = market.hl_premium if market.hl_premium is not None else zeros
+    """Serialize what a strategy may see to ``target_npz`` once (pickle-free).
 
-    np.savez(
-        target_npz,
-        hours=np.asarray(market.hours, dtype=np.int64),
-        hl_close=market.hl_close.to_numpy(dtype=np.float64, copy=False),
-        hl_open=hl_open.to_numpy(dtype=np.float64, copy=False),
-        hl_high=hl_high.to_numpy(dtype=np.float64, copy=False),
-        hl_low=hl_low.to_numpy(dtype=np.float64, copy=False),
-        hl_ret_next=market.hl_ret_next.to_numpy(dtype=np.float64, copy=False),
-        hl_fund_next=market.hl_fund_next.to_numpy(dtype=np.float64, copy=False),
-        hl_rate_h=market.hl_rate_h.to_numpy(dtype=np.float64, copy=False),
-        hl_notional=market.hl_notional.to_numpy(dtype=np.float64, copy=False),
-        hl_trades=hl_trades.to_numpy(dtype=np.float64, copy=False),
-        hl_premium=hl_premium.to_numpy(dtype=np.float64, copy=False),
-        bybit_close=market.bybit_close.to_numpy(dtype=np.float64, copy=False),
-        bybit_ret_next=market.bybit_ret_next.to_numpy(dtype=np.float64, copy=False),
-        bybit_fund_next=market.bybit_fund_next.to_numpy(dtype=np.float64, copy=False),
-        bybit_rate_h=market.bybit_rate_h.to_numpy(dtype=np.float64, copy=False),
-        bybit_notional=market.bybit_notional.to_numpy(dtype=np.float64, copy=False),
-        binance_close=market.binance_close.to_numpy(dtype=np.float64, copy=False),
-        binance_ret_next=market.binance_ret_next.to_numpy(dtype=np.float64, copy=False),
-        binance_fund_next=market.binance_fund_next.to_numpy(dtype=np.float64, copy=False),
-        binance_rate_h=market.binance_rate_h.to_numpy(dtype=np.float64, copy=False),
-        binance_notional=market.binance_notional.to_numpy(dtype=np.float64, copy=False),
-        okx_close=market.okx_close.to_numpy(dtype=np.float64, copy=False),
-        okx_ret_next=market.okx_ret_next.to_numpy(dtype=np.float64, copy=False),
-        okx_fund_next=market.okx_fund_next.to_numpy(dtype=np.float64, copy=False),
-        okx_rate_h=market.okx_rate_h.to_numpy(dtype=np.float64, copy=False),
-        okx_notional=market.okx_notional.to_numpy(dtype=np.float64, copy=False),
-    )
+    Only the shifted ``WideMarketView`` matrices go in: the file sits next to the strategy process, so it must not
+    hold ``*_ret_next``/``*_fund_next`` or the unshifted closes they can be computed from.
+    """
+    view = WideMarketView(market)
+    arrays: dict[str, Any] = {name: view.shifted_frame(name).to_numpy(dtype=np.float64) for name in VIEW_FIELDS}
+    np.savez(target_npz, hours=np.asarray(market.hours, dtype=np.int64), **arrays)
 
 
 @contextmanager
@@ -565,7 +414,7 @@ def shared_wide_market_npz(market: af.WideMarket) -> Iterator[Path]:
 
     Each child ``python -I`` subprocess still executes in its own isolated temporary directory for
     ``cwd``, source, config, and output artifacts, while reusing the read-only (``0o444``) input
-    tensor archive instead of rewriting 26 matrices per model.
+    tensor archive instead of rewriting every matrix per model.
     """
     key = id(market)
     created_tmp: tempfile.TemporaryDirectory[str] | None = None
@@ -1012,6 +861,22 @@ def evaluate_strategy_full(
                 anti_leakage_ok = False
                 break
 
+    # The mirror check: the live pool replays a short window, so a model whose book depends on where the history
+    # starts trades something else than the research run. Reported only (0 = same book, 2 = nothing in common).
+    live_window_l1_gap: float | None = None
+    if deep_gates is not None and total_hours >= LIVE_WINDOW_HOURS + 24:
+        live_market = slice_market(market, total_hours, start_idx=total_hours - LIVE_WINDOW_HOURS)
+        raw_live, _ = _run_strategy_subprocess(source, live_market, cfg, timeout_seconds=timeout_seconds)
+        w_live = _normalize_weights(
+            raw_live,
+            live_market,
+            active_mode=active_mode,
+            enforce_liquid_mask=enforce_liquid_mask,
+        )
+        books = [w.iloc[-1].to_numpy(dtype=float) for w in (weights, w_live)]
+        unit = [b / max(float(np.abs(b).sum()), 1e-9) for b in books]
+        live_window_l1_gap = round(float(np.abs(unit[0] - unit[1]).sum()), 4)
+
     neutrality_ok, neutrality_violations = check_neutrality_invariants(weights, mode=active_mode, limits=limits)
 
     base_bps = costs.hl_base_bps if active_mode == "hl_single_venue" else costs.cross_venue_base_bps
@@ -1099,6 +964,7 @@ def evaluate_strategy_full(
             "positive_months": int(sum(1 for m in m_srs if m > 0.0)),
             "min_month_sharpe": round(float(min(m_srs)), 4),
             "ex_top1_return": round(float(ex_top1_stressed_metrics["total_return"]), 4),
+            "live_window_l1_gap": live_window_l1_gap,
             "loco_min_sharpe": loco_min_sr,
             "loco_worst_coin": loco_worst,
         }

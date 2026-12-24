@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.frames import string_records
+from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.share_history import fund_ledger
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
@@ -564,15 +565,25 @@ def build_autopilot_attribution_payload(
     # Pairwise sleeve return correlation matrix (Ledoit-Wolf shrunk for short windows) & max 24h sleeve NAV move (intraday, Day-1 ready)
     series_map: dict[str, pd.Series] = {}
     max_nav_move_24h_pct = 0.0
+    # Only a sleeve the fund holds can explain a move of the fund's weights.
+    ap_doc = dict_or_empty(ap)
+    held = {
+        name
+        for key in ("sleeve_allocations_usd", "portable_alpha_overlay_usd")
+        for name, usd in dict_or_empty(ap_doc.get(key)).items()
+        if _f(usd) > 1.0
+    } | {
+        str(s.get("name")) for s in (ap_doc.get("sleeves") or []) if isinstance(s, dict) and _f(s.get("allocation_usd")) > 1.0
+    }
     for sname, folder in _STRATEGY_FOLDERS.items():
         ticks_f = data_root / folder / "ticks.parquet"
-        intraday_move = _sleeve_intraday_nav_move_24h_pct(ticks_f)
+        intraday_move = _sleeve_intraday_nav_move_24h_pct(ticks_f) if sname in held else 0.0
         if intraday_move > max_nav_move_24h_pct:
             max_nav_move_24h_pct = intraday_move
         ser = _sleeve_daily_returns(ticks_f)
         if ser is not None:
             series_map[sname] = ser
-            if len(ser) >= 1:
+            if len(ser) >= 1 and sname in held:
                 max_nav_move_24h_pct = max(max_nav_move_24h_pct, abs(float(ser.iloc[-1])) * 100.0)
     corr_matrix: dict[str, dict[str, float]] = {}
     corr_shrinkage_delta: float | None = None

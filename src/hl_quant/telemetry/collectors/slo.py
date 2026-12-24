@@ -16,7 +16,21 @@ from hl_quant.telemetry.core import (
 )
 
 
+def _bridge_comparable(bridge: dict[str, Any]) -> bool:
+    """The bridge compares one paper book with its own live copy over one shared window."""
+    completeness = bridge.get("data_completeness")
+    if not isinstance(completeness, dict):
+        return True
+    return bool(completeness.get("comparable_sources")) and bridge.get("window_applied") is not False
+
+
 def _extract_shortfall_from_attribution(attr: dict[str, Any] | None) -> float | None:
+    """Measured shortfall of the attribution report.
+
+    ``paper_return_pct`` and ``testnet_return_pct`` are not differenced here: they are lifetime returns
+    counted from different start dates, so their gap is not an execution shortfall. The windowed
+    reconciliation bridge does that comparison.
+    """
     if not isinstance(attr, dict) or not attr:
         return None
     pc = dict_or_empty(attr.get("paper_comparison"))
@@ -24,10 +38,6 @@ def _extract_shortfall_from_attribution(attr: dict[str, Any] | None) -> float | 
         val = _num(pc.get(key))
         if val is not None:
             return val
-    live_ret = _num(pc.get("testnet_return_pct"))
-    paper_ret = _num(pc.get("paper_return_pct"))
-    if live_ret is not None and paper_ret is not None:
-        return round((live_ret - paper_ret) * 100.0, 4)
     for key in ("implementation_shortfall_bps", "shortfall_bps", "tracking_error_bps", "total_tracking_diff_bps"):
         val = _num(attr.get(key))
         if val is not None:
@@ -164,17 +174,13 @@ def _emit_silent_degradation_slo_metrics(
         mm_q_doc = overview["mm_paper_queue"]
 
     # 1. hl_quant_paper_vs_live_shortfall_bps
-    shortfall_bps: float | None = _num(diagnostics.get("paper_vs_live_shortfall_bps"))
-    if shortfall_bps is None:
-        rb = diagnostics.get("reconciliation_bridge")
-        if isinstance(rb, dict):
-            shortfall_bps = _num(rb.get("total_tracking_diff_bps"))
-    if shortfall_bps is None:
-        shortfall_bps = _num(overview.get("paper_vs_live_shortfall_bps"))
-    if shortfall_bps is None:
-        ov_rb = overview.get("reconciliation_bridge")
-        if isinstance(ov_rb, dict):
-            shortfall_bps = _num(ov_rb.get("total_tracking_diff_bps"))
+    shortfall_bps: float | None = None
+    for doc in (diagnostics, overview):
+        if shortfall_bps is None:
+            shortfall_bps = _num(doc.get("paper_vs_live_shortfall_bps"))
+        bridge = doc.get("reconciliation_bridge")
+        if shortfall_bps is None and isinstance(bridge, dict) and _bridge_comparable(bridge):
+            shortfall_bps = _num(bridge.get("total_tracking_diff_bps"))
     if shortfall_bps is None and root is not None:
         for rel in (
             "hl_live_reconciliation/bridge.json",
@@ -190,18 +196,17 @@ def _emit_silent_degradation_slo_metrics(
                         break
             if shortfall_bps is not None:
                 break
-    if shortfall_bps is None and root is not None:
-        shortfall_bps = _extract_shortfall_from_attribution(
-            _read_optional_json(root / "hl_testnet_attribution" / "attribution.json")
+    attr_docs = [
+        doc
+        for doc in (
+            _read_optional_json(root / "hl_testnet_attribution" / "attribution.json") if root is not None else None,
+            overview.get("attribution"),
+            overview.get("testnet_attribution"),
         )
+        if isinstance(doc, dict) and doc
+    ]
     if shortfall_bps is None:
-        shortfall_bps = _extract_shortfall_from_attribution(
-            overview["attribution"] if isinstance(overview.get("attribution"), dict) else None
-        )
-    if shortfall_bps is None:
-        shortfall_bps = _extract_shortfall_from_attribution(
-            overview["testnet_attribution"] if isinstance(overview.get("testnet_attribution"), dict) else None
-        )
+        shortfall_bps = next((v for v in map(_extract_shortfall_from_attribution, attr_docs) if v is not None), None)
     if shortfall_bps is None:
         diag_te = diagnostics.get("tracking_error_components_bps")
         if isinstance(diag_te, dict):
@@ -209,11 +214,13 @@ def _emit_silent_degradation_slo_metrics(
             if vals:
                 shortfall_bps = round(sum(vals), 4)
 
-    b.emit(
-        "hl_quant_paper_vs_live_shortfall_bps",
-        shortfall_bps if shortfall_bps is not None else 0.0,
-        help_text="Paper-vs-Live implementation shortfall gap in bps (signed; alert on abs > 15 bps)",
-    )
+    if shortfall_bps is not None or not attr_docs:
+        # A Testnet report without a matching paper book has no shortfall to show: 0 would read as "no gap".
+        b.emit(
+            "hl_quant_paper_vs_live_shortfall_bps",
+            shortfall_bps if shortfall_bps is not None else 0.0,
+            help_text="Paper-vs-Live implementation shortfall gap in bps (signed; alert on abs > 15 bps)",
+        )
 
     # 2. hl_quant_execution_signal_to_ack_ms{stat="p50"|"p95"|"latest"}
     lat_samples: list[float] = []

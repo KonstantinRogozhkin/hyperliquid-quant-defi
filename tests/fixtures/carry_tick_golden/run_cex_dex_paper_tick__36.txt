@@ -66,10 +66,7 @@
     "cum_idle_yield_usd": 0.0,
     "cum_tier0_lending_yield_usd": 0.0,
     "equity_usd": 99963.105,
-    "ewma_apr_by_key": {
-     "ADA@binance:short_hl": 25.0,
-     "SOL@binance:short_hl": 60.0
-    },
+    "ewma_apr_by_key": {},
     "free_cash_usd": 9996.3105,
     "fx_peg_deviation_bps": 0.0,
     "gate_rejections": {},
@@ -174,20 +171,7 @@
      }
     },
     "share_price": 0.999631,
-    "spread_history_by_key": {
-     "ADA@binance:short_hl": [
-      [
-       1700003600000.0,
-       25.0
-      ]
-     ],
-     "SOL@binance:short_hl": [
-      [
-       1700003600000.0,
-       60.0
-      ]
-     ]
-    },
+    "spread_history_by_key": {},
     "spread_streaks": {
      "ADA@binance:short_hl": {
       "first_ms": 1700003600000,
@@ -371,10 +355,7 @@
    "cum_idle_yield_usd": 0.0,
    "cum_tier0_lending_yield_usd": 0.0,
    "equity_usd": 99963.105,
-   "ewma_apr_by_key": {
-    "ADA@binance:short_hl": 25.0,
-    "SOL@binance:short_hl": 60.0
-   },
+   "ewma_apr_by_key": {},
    "free_cash_usd": 9996.3105,
    "fx_peg_deviation_bps": 0.0,
    "gate_rejections": {},
@@ -479,20 +460,7 @@
     }
    },
    "share_price": 0.999631,
-   "spread_history_by_key": {
-    "ADA@binance:short_hl": [
-     [
-      1700003600000.0,
-      25.0
-     ]
-    ],
-    "SOL@binance:short_hl": [
-     [
-      1700003600000.0,
-      60.0
-     ]
-    ]
-   },
+   "spread_history_by_key": {},
    "spread_streaks": {
     "ADA@binance:short_hl": {
      "first_ms": 1700003600000,

@@ -13,6 +13,7 @@ import pandas as pd
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
+from hl_quant.portfolio.capacity_shortfall import venue_capped_total
 from hl_quant.domain.strategy_registry import (
     analytics_artifact_dirs,
     engine_of,
@@ -115,11 +116,7 @@ def _estimate_strategy_capacity(
                 if pairs >= 8:
                     break
             if by_venue:
-                raw_sum = sum(by_venue.values())
-                # Enforce <=25% single-CEX concentration across the sleeve's capacity
-                max_venue = max(by_venue.values())
-                eff_total = min(raw_sum, 4.0 * min(v for v in by_venue.values()) if len(by_venue) >= 2 else max_venue)
-                cap_usd = round(max(25_000.0, eff_total), 2)
+                cap_usd = round(max(25_000.0, venue_capped_total(list(by_venue.values()))), 2)
                 note = "HL x OKX/Bybit/Binance L2 (<=25%/CEX)"
         if cap_usd is None:
             cap_usd = 250_000.0

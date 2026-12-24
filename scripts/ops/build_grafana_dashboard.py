@@ -342,7 +342,7 @@ PANEL_RU_DESCRIPTIONS: dict[str, str] = {
     "NAV Guard Active": "Сработал ли защитный ограничитель скачков капитала (NAV Sanity Guard), который блокирует аномальные переоценки и новые входы.",
     "Open Positions (Core)": "Общее число открытых позиций/пар по основным капитальным стратегиям портфеля (без учёта песочницы).",
     "HLP Vault TVL": "Текущий объём средств (TVL) в основном пуле ликвидности Hyperliquid HLP.",
-    "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard": "Сводная таблица всех основных стратегий: капитал, доходность, чистый PnL, текущая годовая ставка (Live APR), число позиций, плечо и просадка.",
+    "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard": "Сводная таблица всех основных стратегий: капитал, доходность, чистый PnL, текущая годовая ставка (Live APR), число позиций, плечо и просадка. Live APR фонда складывается из рукавов с наблюдаемой ставкой; вес остальных (XS, Micro-Alpha и др.) показывает hl_autopilot_live_apr_uncovered_weight_pct.",
     "Core Portfolio — Normalized NAV Share Price ($1.00 = Inception)": "Динамика цены пая каждой основной стратегии от старта $1.00. Позволяет напрямую сравнивать доходность стратегий с разным капиталом.",
     "Cumulative Return % — Core Strategies vs Crypto & Gold Benchmarks (1Y)": "Накопленная доходность основных стратегий в процентах в сравнении с простым удержанием BTC, ETH, HYPE и золота (PAXG).",
     "Autopilot Gross Equity": "Полный капитал мастер-портфеля Capital Autopilot до вычета комиссий за управление и успех.",
@@ -417,12 +417,12 @@ PANEL_RU_DESCRIPTIONS: dict[str, str] = {
     "A-S MM v3 — Кривая маркаута (1s–60s, bps)": "Поведение цены после исполнения котировок на горизонтах от 1 до 60 секунд. Отличает быстрый шум стакана от реального токсичного потока.",
     "MM Calibration Non-Zero Max Depth (bps)": "Максимальная глубина стакана (bps), где калибровка нашла реальные сделки. Значение 0 означает сбой калибровки (как на HYPE).",
     "HyperEVM Yield Stack — Net APR по пулам (%)": "Чистая доходность по каждому конкретному пулу и протоколу HyperEVM (с учётом типа ставки — фиксированная Boros или плавающая).",
-    "Воронка исполнения ордеров (Execution Funnel)": "Путь каждого ордера на бирже: отправлено, отклонено ALO (пересечение), отменено по таймауту, исполнено полностью.",
+    "Воронка исполнения ордеров (Execution Funnel)": "Путь ордеров на бирже за последние 7 дней: отправлено, отклонено ALO (пересечение), отменено по таймауту, исполнено полностью.",
     "Запас маржи по биржам (%)": "Сколько свободного запаса маржи (%) осталось на каждой подключённой бирже (HL, Binance, Bybit, OKX, Lighter, Extended).",
     "Micro-Alpha Net Capture 5m (bps)": "Средний чистый захват движения через 5 минут после часового расчёта (:00 settlement) в базисных пунктах.",
     "HLP Residual Delta ($)": "Неперекрытый остаток направленного риска HLP в долларах после учёта дельта-хеджа.",
     "HyperEVM RPC Latency p95 (ms)": "95-й перцентиль времени отклика RPC-узла HyperEVM в миллисекундах. Выше 150 мс — риск проскальзывания и устаревания данных.",
-    "Tracking Error — Missed Fills (bps)": "Потери живого исполнения на Testnet относительно бумажной модели из-за пропущенных заливок (missed fills) в bps.",
+    "Tracking Error — Missed Fills (bps)": "Потери живого исполнения на Testnet относительно бумажной модели из-за пропущенных заливок (missed fills) в bps. Нет данных, пока отчёт Testnet не содержит tracking_error_components_bps.",
 }
 
 
@@ -549,7 +549,7 @@ def build_dashboard() -> dict[str, Any]:
             next_id(),
             "Core Portfolio — Live Results, Capital-Weighted Live Carry APR %, Leverage & Risk Leaderboard",
             "Core capital-allocated sleeves across Capital Autopilot, HyperCore Spot+Perp (+10% HLP), Stat-Arb, CEX-DEX, Cross-DEX v2, HIP-3 Split-Margin, Boros, Micro-Alpha, Crisis-CTA, and HLP Benchmark.",
-            "Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA|Benchmark",
+            "Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA|Benchmark",
             0,
             6,
             24,
@@ -562,7 +562,7 @@ def build_dashboard() -> dict[str, Any]:
             next_id(),
             "Core Portfolio — Normalized NAV Share Price ($1.00 = Inception)",
             [
-                _target("A", 'hl_strategy_share_price{category=~"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA"}', legend="{{strategy}} ({{category}})"),
+                _target("A", 'hl_strategy_share_price{category=~"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA"}', legend="{{strategy}} ({{category}})"),
             ],
             0,
             15,
@@ -577,7 +577,7 @@ def build_dashboard() -> dict[str, Any]:
             next_id(),
             "Cumulative Return % — Core Strategies vs Crypto & Gold Benchmarks (1Y)",
             [
-                _target("A", 'hl_strategy_return_pct{category=~"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Directional CTA"}', legend="{{strategy}}"),
+                _target("A", 'hl_strategy_return_pct{category=~"Master Vault|Market Neutral|Stat-Arb|Rates|MicroAlpha|Event Driven|Directional CTA"}', legend="{{strategy}}"),
                 _target("B", "hl_benchmark_return_pct", legend="Benchmark {{asset}} (1Y)"),
             ],
             12,
@@ -1894,7 +1894,7 @@ def build_dashboard() -> dict[str, Any]:
             198,
             6,
             decimals=2,
-            description="Отставание живого исполнения от бумажной модели (Implementation Shortfall, bps). Алерт при |shortfall| > 15 bps.",
+            description="Отставание живого исполнения от бумажной модели (Implementation Shortfall, bps) за 7 дней. Нет данных, если Testnet и бумажная книга торгуют разные сигналы. Алерт при |shortfall| > 15 bps.",
             thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 10.0}, {"color": "red", "value": 15.0}],
         )
     )

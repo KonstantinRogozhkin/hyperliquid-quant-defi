@@ -45,18 +45,47 @@ PAPER_DIR_NAME = "hl_forward_paper"
 STATE_FILE_NAME = "state.json"
 TICKS_FILE_NAME = "ticks.parquet"
 VENUE_CACHE_NAME = "venue_cache.parquet"
+# Static description of a candidate: always taken from its spec, never from an older ``state.json``.
+_SPEC_FIELDS: tuple[str, ...] = (
+    "candidate_id",
+    "label_en",
+    "label_ru",
+    "venues",
+    "rebalance_hours",
+    "group",
+    "rank",
+    "tier",
+    "division",
+    "pipeline_route",
+    "target_phase",
+    "family",
+    "research_sharpe",
+    "initial_capital_usd",
+    "target_cycles",
+)
 
 
 def _iso_utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _with_spec_fields(prev: dict[str, Any], pending: dict[str, Any]) -> dict[str, Any]:
+    """Merge a persisted candidate over its pending template: running state from ``prev``, description from the spec."""
+    return {**pending, **prev, **{k: pending[k] for k in _SPEC_FIELDS}}
+
+
 def _compute_metrics_from_ticks(ticks: pd.DataFrame, candidate_id: str, pap_ticks_path: Path) -> dict[str, Any]:
     if ticks.empty:
-        return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None}
+        return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None, "traded_cycles": 0}
     sub = ticks[ticks["candidate_id"] == candidate_id].sort_values("ts_ms")
     if sub.empty:
-        return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None}
+        return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None, "traded_cycles": 0}
+    # Rebalances into "flat" outside the target phase are no evidence: the gate counts cycles with a book or a trade,
+    # and the statistics start one tick before the first trade.
+    traded = (sub["turnover_usd"].astype(float) > 0.0) | (sub["active_positions"].astype(float) > 0.0)
+    traded_cycles = int((traded & sub["rebalanced"].astype(bool)).sum())
+    if traded.any():
+        sub = sub.iloc[max(0, int(np.argmax(traded.to_numpy())) - 1) :]
     nav = sub["nav_usd"].astype(float).to_numpy()
     peak = np.maximum.accumulate(nav)
     dd = np.where(peak > 0.0, (peak - nav) / peak * 100.0, 0.0)
@@ -87,7 +116,7 @@ def _compute_metrics_from_ticks(ticks: pd.DataFrame, candidate_id: str, pap_tick
                         corr_pap = round(float(aligned["c"].corr(aligned["p"])), 4)
         except Exception as exc:
             logger.debug("PAP correlation skipped for %s: %s", candidate_id, exc)
-    return {"ann_sharpe": sharpe, "max_dd_pct": max_dd, "corr_with_pap": corr_pap}
+    return {"ann_sharpe": sharpe, "max_dd_pct": max_dd, "corr_with_pap": corr_pap, "traded_cycles": traded_cycles}
 
 
 def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
@@ -183,7 +212,7 @@ def _pending_goal100_doc(spec: Goal100Spec) -> dict[str, Any]:
 
 
 def _evaluate_gate(doc: dict[str, Any]) -> bool:
-    cycles = int(doc.get("rebalance_cycles") or 0)
+    cycles = int(doc.get("traded_cycles") or 0)
     target = int(doc.get("target_cycles") or 15)
     sharpe = doc.get("ann_sharpe")
     corr = doc.get("corr_with_pap")
@@ -206,7 +235,7 @@ def _step_candidate(
     uw_greek_df: pd.DataFrame | None = None,
     uw_tables: dict[str, pd.DataFrame] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    doc = {**_pending_candidate_doc(spec), **prev}
+    doc = _with_spec_fields(prev, _pending_candidate_doc(spec))
     positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
     last_marks: dict[str, float] = {str(k): float(v) for k, v in (doc.get("last_marks") or {}).items()}
     nav = float(doc.get("nav_usd") or spec.initial_capital_usd)
@@ -408,6 +437,52 @@ def _step_candidate(
     return doc, tick_row
 
 
+def _apply_corporate_actions(
+    positions: dict[str, float],
+    last_marks: dict[str, float],
+    prev_refs: dict[str, Any],
+    bars: pd.DataFrame,
+) -> None:
+    """Re-base held ``yf:`` stocks when Yahoo re-adjusted their history (split or dividend), in place.
+
+    ``prev_refs`` keeps ``[day, adjusted close]`` of a completed bar seen on the previous tick. The same bar now
+    reads lower by the split ratio or by the dividend, so the ratio of the two closes is the adjustment: a split
+    multiplies the share count, a dividend is reinvested (paid by shorts), and the price move stays the real one.
+    """
+    for sym, ref in prev_refs.items():
+        if sym not in positions or not isinstance(ref, (list, tuple)) or len(ref) != 2:
+            continue
+        hit = bars[(bars["ticker"] == sym[3:]) & (bars["day"] == pd.Timestamp(str(ref[0]), tz="UTC"))]
+        ref_now = float(hit["close"].iloc[-1]) if not hit.empty else 0.0
+        if ref_now <= 0.0 or float(ref[1]) <= 0.0:
+            continue
+        factor = float(ref[1]) / ref_now
+        if abs(factor - 1.0) <= 1e-5:
+            continue
+        positions[sym] = round(positions[sym] * factor, 8)
+        if sym in last_marks:
+            last_marks[sym] = last_marks[sym] / factor
+
+
+def _held_stock_bars(positions: dict[str, float], yf_daily: pd.DataFrame) -> pd.DataFrame:
+    """Recent Yahoo bars of the held stocks and ETFs (FX, futures and indices have no corporate actions)."""
+    held = [s[3:] for s in positions if s.startswith("yf:") and not s.startswith("yf:^") and not s.endswith(("=X", "=F"))]
+    if not held or yf_daily.empty or not {"day", "ticker", "close"}.issubset(yf_daily.columns):
+        return pd.DataFrame(columns=["day", "ticker", "close"])
+    bars = yf_daily.loc[yf_daily["ticker"].isin(held), ["day", "ticker", "close"]].dropna()
+    return bars.assign(day=pd.to_datetime(bars["day"], utc=True).dt.floor("D")).sort_values("day")
+
+
+def _completed_bar_refs(positions: dict[str, float], yf_daily: pd.DataFrame) -> dict[str, list[Any]]:
+    """``[day, adjusted close]`` of the last completed bar per held stock; the newest bar may still be trading."""
+    refs: dict[str, list[Any]] = {}
+    for ticker, grp in _held_stock_bars(positions, yf_daily).groupby("ticker"):
+        if len(grp) >= 2:
+            row = grp.iloc[-2]
+            refs[f"yf:{ticker}"] = [pd.Timestamp(row["day"]).strftime("%Y-%m-%d"), float(row["close"])]
+    return refs
+
+
 def _step_goal100_candidate(
     spec: Goal100Spec,
     prev: dict[str, Any],
@@ -419,7 +494,7 @@ def _step_goal100_candidate(
     now_ms: int,
     signal_fn: Callable[..., dict[str, float] | None] = compute_goal100_target_weights,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    doc = {**_pending_goal100_doc(spec), **prev}
+    doc = _with_spec_fields(prev, _pending_goal100_doc(spec))
     positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
     last_marks: dict[str, float] = {str(k): float(v) for k, v in (doc.get("last_marks") or {}).items()}
     nav = float(doc.get("nav_usd") or spec.initial_capital_usd)
@@ -445,6 +520,9 @@ def _step_goal100_candidate(
         },
     }
     all_funding = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
+
+    if doc.get("yf_refs"):
+        _apply_corporate_actions(positions, last_marks, doc["yf_refs"], _held_stock_bars(positions, snapshot.yf_daily))
 
     price_pnl = 0.0
     funding_pnl = 0.0
@@ -531,6 +609,7 @@ def _step_goal100_candidate(
         {
             "positions": positions,
             "last_marks": compact_marks,
+            "yf_refs": _completed_bar_refs(positions, snapshot.yf_daily),
             "nav_usd": round(nav, 4),
             "maker_nav_usd": round(maker_nav, 4),
             "net_return_pct": round((nav / init_cap - 1.0) * 100.0, 4),
@@ -736,7 +815,13 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
             "venue_health": {},
             "candidates": default_rows,
         }
-    rows = [_public_candidate_row(c) for c in raw["candidates"] if isinstance(c, dict)]
+    pending = {s.candidate_id: _pending_candidate_doc(s) for s in CANDIDATE_SPECS}
+    pending.update({s.candidate_id: _pending_goal100_doc(s) for s in (*sa2_specs, *goal100_specs)})
+    rows = [
+        _public_candidate_row(_with_spec_fields(c, pending[cid]) if (cid := str(c.get("candidate_id"))) in pending else c)
+        for c in raw["candidates"]
+        if isinstance(c, dict)
+    ]
     seen_ids = {str(r.get("candidate_id")) for r in rows if r.get("candidate_id")}
     for s in CANDIDATE_SPECS:
         if s.candidate_id not in seen_ids:

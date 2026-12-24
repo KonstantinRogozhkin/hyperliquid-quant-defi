@@ -95,10 +95,15 @@ export function AiArenaInspector({
 
       {!ld ? (
         <div className="muted" data-testid="ai-arena-inspector-empty">
-          {t(
-            "This participant is a deterministic formula baseline — it does not call an LLM or generate debate traces.",
-            "Этот участник — детерминированный формульный бейзлайн: он не вызывает LLM и не формирует трассы дебатов.",
-          )}
+          {participant.allocator === "ai_decision"
+            ? t(
+                "This AI participant has no recorded decision yet: it keeps its current weights until the first one.",
+                "У этого ИИ-участника пока нет записанного решения: до первого решения он не меняет веса.",
+              )
+            : t(
+                "This participant is a deterministic formula baseline — it does not call an LLM or generate debate traces.",
+                "Этот участник — детерминированный формульный бейзлайн: он не вызывает LLM и не формирует трассы дебатов.",
+              )}
         </div>
       ) : (
         <>

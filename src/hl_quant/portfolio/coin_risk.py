@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import math
 from pathlib import Path
 from typing import Any
@@ -75,7 +75,7 @@ def _last_day(rows: Any) -> str:
     return str(last.get("date") or "") if isinstance(last, dict) else ""
 
 
-def _stored_closes(root: Path) -> dict[str, Any]:
+def stored_closes(root: Path) -> dict[str, Any]:
     """Coin closes plus the benchmark ones; for a coin in both files the fresher history wins."""
     out = dict(dict_or_empty(dict_or_empty(read_json_safe(root / BENCHMARK_CLOSES)).get("benchmarks")))
     for symbol, rows in dict_or_empty(dict_or_empty(read_json_safe(root / COIN_CLOSES)).get("closes")).items():
@@ -86,7 +86,7 @@ def _stored_closes(root: Path) -> dict[str, Any]:
 
 def load_coin_risk(root: Path, now_ms: int) -> CoinRisk:
     """Read the stored closes. A coin with a short, broken or stale history is left out (so it counts as unknown)."""
-    stored = _stored_closes(root)
+    stored = stored_closes(root)
     today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
     size = max(WINDOWS_DAYS)
     out: dict[str, np.ndarray] = {}
@@ -137,7 +137,7 @@ def refresh_coin_closes(
     own = dict_or_empty(doc.get("closes"))
     tried = {str(s): as_float(ms) for s, ms in dict_or_empty(doc.get("tried_ms")).items()}
     today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
-    stored = _stored_closes(root)
+    stored = stored_closes(root)
     stale = [s for s in dict.fromkeys(symbols) if _last_day(stored.get(s)) < str(today - timedelta(days=1))]
     if not stale:
         return
@@ -154,3 +154,25 @@ def refresh_coin_closes(
             "tried_ms": {s: now_ms if s in batch else tried.get(s, 0.0) for s in stale},
         },
     )
+
+
+def roll_coin_closes(
+    source_root: Path, target_root: Path, day_closes: Mapping[str, list[float]], start_ms: int, days: int
+) -> None:
+    """Extend a simulation's own copy of the closes by the ``days`` UTC days it has completed since ``start_ms``.
+
+    Without them every coin turns stale a week into the simulation and is sized as an unknown, 8%-a-day coin.
+    A simulated coin gets its simulated closes (``day_closes``, the start's day first); for any other the
+    history moves forward and keeps its volatility.
+    """
+    start = datetime.fromtimestamp(start_ms / 1000.0, tz=timezone.utc).date()
+    rolled: dict[str, list[dict[str, Any]]] = {}
+    for coin, raw in stored_closes(source_root).items():
+        rows = [r for r in raw if isinstance(r, dict) and r.get("date")] if isinstance(raw, list) else []
+        if coin in day_closes:
+            past = [r for r in rows if str(r["date"]) < str(start)]
+            done = enumerate(day_closes[coin][:days])
+            rolled[coin] = past + [{"date": str(start + timedelta(days=i)), "close": px} for i, px in done]
+        else:
+            rolled[coin] = [{**r, "date": str(date.fromisoformat(str(r["date"])[:10]) + timedelta(days=days))} for r in rows]
+    write_json_atomic(target_root / COIN_CLOSES, {"closes": rolled})

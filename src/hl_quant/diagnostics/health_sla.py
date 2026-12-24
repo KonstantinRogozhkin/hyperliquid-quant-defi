@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -659,6 +660,51 @@ def _parse_cron_expr_minutes_hours(cron_expr: str) -> tuple[tuple[int, ...] | No
     return mins, hrs
 
 
+# A run is overdue once its slot is this old: one more interval of the job, between 30 and 60 minutes (a job may
+# wait for a dependency or lose one slot to a lock), plus the time the worker needs to publish the next start.
+_MISSED_RUN_GRACE_S = (1_800.0, 3_600.0)
+_MISSED_RUN_PUBLISH_S = 300.0
+
+
+def _slots_between(
+    start: datetime,
+    end: datetime,
+    minutes: list[int],
+    hours: tuple[int, ...] | None,
+    second_of: Callable[[int], int],
+    *,
+    max_hours: int = 24 * 14,
+) -> list[datetime]:
+    """Scheduled slots in ``(start, end]``, oldest first (at most ``max_hours`` after ``start``)."""
+    out: list[datetime] = []
+    hour = start.replace(minute=0, second=0, microsecond=0)
+    for _ in range(max_hours + 1):
+        if hour > end:
+            break
+        if hours is None or hour.hour in hours:
+            slots = (hour.replace(minute=m, second=second_of(m)) for m in minutes)
+            out.extend(slot for slot in slots if start < slot <= end)
+        hour += timedelta(hours=1)
+    return sorted(out)
+
+
+def _missed_run_overdue_sec(
+    last_run: datetime, now: datetime, minutes: list[int], hours: tuple[int, ...] | None, second_of: Callable[[int], int]
+) -> float | None:
+    """Seconds since the first slot the job did not start at, or ``None`` while it is still on time."""
+    after = last_run + timedelta(seconds=180.0)
+    if not minutes or now <= after:
+        return None
+    first = next(iter(_slots_between(after, min(now, after + timedelta(hours=48)), minutes, hours, second_of)), None)
+    if first is None:
+        return None
+    following = next(iter(_slots_between(first, first + timedelta(hours=25), minutes, hours, second_of)), None)
+    interval = (following - first).total_seconds() if following is not None else _MISSED_RUN_GRACE_S[1]
+    grace = min(_MISSED_RUN_GRACE_S[1], max(_MISSED_RUN_GRACE_S[0], interval)) + _MISSED_RUN_PUBLISH_S
+    overdue = (now - first).total_seconds()
+    return round(overdue, 1) if overdue > grace else None
+
+
 def compute_job_phase_sla(
     job: dict[str, Any],
     *,
@@ -676,13 +722,33 @@ def compute_job_phase_sla(
     last_finished_dt = _parse_utc_dt(job.get("last_finished_at_utc"))
     ref_dt = last_started_dt or last_finished_dt
     last_run_iso = ref_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if ref_dt is not None else None
-    noop_runs = max(0, int(_f(job.get("noop_consecutive_runs"), 0.0)))
     raw_trigger = job.get("last_trigger")
     last_trigger = raw_trigger.strip().lower() if isinstance(raw_trigger, str) and raw_trigger.strip() else None
     # A run the worker started on purpose outside its slot (risk watch, deferred retry, bootstrap,
     # operator ``--run-once``) keeps its lag for information but is not a phase violation.
     # Status files without ``last_trigger`` predate the field and stay held to the window.
     phase_exempt = last_trigger is not None and last_trigger != _CRON_TRIGGER
+
+    raw_job_cron = str(job.get("cron_expr") or "").strip()
+    cron_expr = raw_job_cron or (str(spec.cron_expr).strip() if spec is not None else "")
+    parsed_mins, parsed_hours = _parse_cron_expr_minutes_hours(raw_job_cron) if raw_job_cron else (None, None)
+    if parsed_mins is not None:
+        eff_mins = list(parsed_mins)
+        eff_hours = parsed_hours
+        use_spec_sec = spec is not None and (not spec.cron_expr or raw_job_cron == str(spec.cron_expr).strip())
+    elif spec is not None and spec.minutes:
+        eff_mins = list(spec.minutes)
+        eff_hours = tuple(spec.hours) if spec.hours is not None else None
+        use_spec_sec = True
+    else:
+        eff_mins = []
+        eff_hours = None
+        use_spec_sec = False
+
+    def _slot_second(minute_val: int) -> int:
+        if use_spec_sec and spec is not None:
+            return int(spec.second_for_minute(minute_val))
+        return 0
 
     # Expected window formatting & phase lag calculation
     phase_lag_sec: float | None = None
@@ -717,27 +783,6 @@ def compute_job_phase_sla(
                 phase_lag_sec = round(min(dist_close, dist_entry), 1)
                 domain_violated = True
     else:
-        raw_job_cron = str(job.get("cron_expr") or "").strip()
-        cron_expr = raw_job_cron or (str(spec.cron_expr).strip() if spec is not None else "")
-        parsed_mins, parsed_hours = _parse_cron_expr_minutes_hours(raw_job_cron) if raw_job_cron else (None, None)
-        if parsed_mins is not None:
-            eff_mins = list(parsed_mins)
-            eff_hours = parsed_hours
-            use_spec_sec = spec is not None and (not spec.cron_expr or raw_job_cron == str(spec.cron_expr).strip())
-        elif spec is not None and spec.minutes:
-            eff_mins = list(spec.minutes)
-            eff_hours = tuple(spec.hours) if spec.hours is not None else None
-            use_spec_sec = True
-        else:
-            eff_mins = []
-            eff_hours = None
-            use_spec_sec = False
-
-        def _slot_second(minute_val: int) -> int:
-            if use_spec_sec and spec is not None:
-                return int(spec.second_for_minute(minute_val))
-            return 0
-
         if eff_mins:
             if len(eff_mins) <= 4:
                 win_parts = [f"HH:{m:02d}:{_slot_second(m):02d}..HH:{(m + 2) % 60:02d}:00 UTC" for m in eff_mins]
@@ -768,13 +813,29 @@ def compute_job_phase_sla(
     if phase_exempt:
         domain_violated = False
 
+    # The phase check only sees the last run, so a job that stopped starting looks on time for ever.
+    now = now_utc or datetime.now(tz=timezone.utc)
+    overdue_sec: float | None = None
+    if enabled and ref_dt is not None and process_status != "running":
+        overdue_sec = _missed_run_overdue_sec(ref_dt, now, eff_mins, eff_hours, _slot_second)
+    if overdue_sec is not None:
+        phase_lag_sec = overdue_sec
+        phase_exempt = False
+        domain_violated = True
+
     art_key = _JOB_ARTIFACT_KEY.get(jname)
-    art_stale = bool(
-        isinstance(freshness, dict)
-        and art_key
-        and isinstance(freshness.get(art_key), dict)
-        and freshness[art_key].get("is_stale") is True
-    )
+    raw_art = freshness.get(art_key) if isinstance(freshness, dict) and art_key else None
+    art_info = dict_or_empty(raw_art)
+    art_stale = art_info.get("is_stale") is True
+
+    # Runs that ended "ok" but left the artifact untouched (``duplicate_tick_skipped``): the scheduler sees only
+    # the exit code, so count the slots between the last write and the last run.
+    noop_runs = max(0, int(_f(job.get("noop_consecutive_runs"), 0.0)))
+    art_age_min = _opt_f(art_info.get("age_minutes"))
+    if noop_runs == 0 and process_status == "ok" and ref_dt is not None and art_age_min is not None:
+        written = now - timedelta(minutes=art_age_min) + timedelta(seconds=60.0)
+        if written < ref_dt:
+            noop_runs = len(_slots_between(written, ref_dt + timedelta(seconds=1.0), eff_mins, eff_hours, _slot_second))
 
     if not enabled:
         domain_sla = "disabled"
@@ -795,4 +856,5 @@ def compute_job_phase_sla(
         "phase_check_exempt": phase_exempt,
         "last_trigger": last_trigger,
         "noop_consecutive_runs": noop_runs,
+        "missed_run_overdue_sec": overdue_sec,
     }
