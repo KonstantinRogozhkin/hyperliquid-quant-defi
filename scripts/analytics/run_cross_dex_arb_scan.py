@@ -70,6 +70,9 @@ def main(
         else:
             top_df = combined.head(top_n)
 
+    if not hl or not any(counts[name] for name, _fn in dex_fetchers):
+        typer.echo("error: no venue returned quotes; keeping the previous scan", err=True)
+        raise typer.Exit(1)
     ts = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
         f"# Кросс-DEX арбитраж v2 с L2-глубиной: Hyperliquid × Lighter × Extended × dYdX v4 × Paradex ({ts})",
@@ -98,13 +101,10 @@ def main(
             )
 
     md = "\n".join(lines) + "\n"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    if not top_df.empty:
-        pq_path = output_dir / "opportunities.parquet"
-        tmp_pq = output_dir / "opportunities.tmp.parquet"
-        top_df.to_parquet(tmp_pq, index=False)
-        tmp_pq.replace(pq_path)
     _write_text_atomic(output_dir / "report.md", md)
+    tmp_pq = output_dir / "opportunities.tmp.parquet"
+    top_df.to_parquet(tmp_pq, index=False)  # a scan without pairs replaces the previous one too
+    tmp_pq.replace(output_dir / "opportunities.parquet")
     if report_path is not None:
         _write_text_atomic(report_path, md)
     typer.echo(md)
