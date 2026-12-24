@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
 import { startVisiblePolling } from "../visibilityPolling";
 import { fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtUsd, fx, signCls } from "../helpers";
+import { DepthClipsTable } from "./OpsTables";
 import { useLang } from "../i18n";
 import type {
   LiveArbDepthPayload,
@@ -831,44 +832,7 @@ export function LiveArbSpreadModal({
             <div className="muted">{t("Fetching live L2 orderbooks…", "Загрузка живых стаканов L2…")}</div>
           )}
 
-          {isHlAnchored && depthData && (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th className="num">{t("Clip Size", "Размер")}</th>
-                    <th className="num">{t("Exec Basis", "Базис исп.")}</th>
-                    <th className="num">{t("L2 Slippage", "Проскальзывание L2")}</th>
-                    <th>{t("Fill Status", "Статус")}</th>
-                    <th className="num">{t("Maker Payback", "Окуп. Maker")}</th>
-                    <th className="num">{t("Taker Payback", "Окуп. Taker")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {depthData.clips.map((c) => (
-                    <tr key={c.clip_usd} className={c.clip_usd === depthClipUsd ? "tr-selected" : ""}>
-                      <td className="num mono">
-                        <strong>${fmtInt(c.clip_usd / 1000)}k</strong>
-                      </td>
-                      <td className={`num ${signCls(c.exec_basis_bps, 1)}`}>{fmtBps(c.exec_basis_bps, 1, true)}</td>
-                      <td className="num muted">{fmtBps(c.l2_slip_bps, 1, true)}</td>
-                      <td>
-                        <span className={`badge ${c.full_fill_ok ? "badge-ok" : "badge-danger"}`}>
-                          {c.full_fill_ok ? t("Full Fill", "Полный филл") : t("Thin Book", "Тонкий стакан")}
-                        </span>
-                      </td>
-                      <td className="num">
-                        {c.net_payback_maker_h !== null ? `~${fx(c.net_payback_maker_h, 1, t("h", "ч"))}` : "—"}
-                      </td>
-                      <td className="num">
-                        {c.net_payback_taker_h !== null ? `~${fx(c.net_payback_taker_h, 1, t("h", "ч"))}` : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          {isHlAnchored && depthData && <DepthClipsTable clips={depthData.clips} activeClipUsd={depthClipUsd} />}
         </div>
 
         {/* Footer: data sources & warnings */}

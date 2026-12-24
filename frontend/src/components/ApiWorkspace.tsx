@@ -8,6 +8,7 @@ import type {
   ApiTokenVerifyResponse,
   AuthSessionPayload,
 } from "../types";
+import { ApiEndpointsTable } from "./OpsTables";
 import { useWalletSession } from "../walletSession";
 
 interface EndpointDoc {
@@ -773,46 +774,7 @@ export function ApiWorkspace({
           </div>
         </div>
 
-        <div className="table-wrap" style={{ marginTop: 14 }}>
-          <table>
-            <thead>
-              <tr>
-                <th>{t("Method", "Метод")}</th>
-                <th>{t("Endpoint", "Эндпоинт")}</th>
-                <th>{t("Auth", "Доступ")}</th>
-                <th>{t("Query Params", "Параметры")}</th>
-                <th>{t("Description", "Описание")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {API_ENDPOINTS.map((ep) => (
-                <tr key={ep.path}>
-                  <td>
-                    <code>{ep.method}</code>
-                  </td>
-                  <td>
-                    <code>{ep.path}</code>
-                  </td>
-                  <td>
-                    {ep.auth === "bearer"
-                      ? "Bearer"
-                      : ep.auth === "bearer_or_siwe"
-                        ? "Bearer / SIWE"
-                        : ep.auth === "siwe_cookie"
-                          ? "SIWE"
-                          : ep.auth === "optional_bearer"
-                            ? t("Public / Opt. Bearer", "Публичный / опц. Bearer")
-                            : t("Public", "Публичный")}
-                  </td>
-                  <td className="muted" style={{ fontSize: "0.82rem" }}>
-                    {ep.params ?? "—"}
-                  </td>
-                  <td>{lang === "ru" ? ep.summaryRu : ep.summaryEn}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ApiEndpointsTable endpoints={API_ENDPOINTS} />
 
         <div style={{ marginTop: 14 }}>
           <div style={{ fontSize: "0.85rem", fontWeight: 600, marginBottom: 6 }}>

@@ -12,6 +12,8 @@ import {
   leaderBlockLabel,
 } from "./AiArenaInspector";
 import { MultiSeriesChart, type SeriesLine } from "./Charts";
+import { GlossarySortTh } from "./SortTh";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 
 const REFRESH_MS = 60_000;
 const PALETTE = [
@@ -66,7 +68,7 @@ export function AiArenaWorkspace({
   onOpenPortfolio?: (id: string) => void;
   onOpenCompare?: () => void;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [payload, setPayload] = useState<PortfolioComparePayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -112,6 +114,26 @@ export function AiArenaWorkspace({
     if (filter === "baselines") return participants.filter((p) => p.allocator !== "ai_decision");
     return participants;
   }, [participants, filter]);
+
+  const arenaSortSpec = useMemo<Record<string, ColumnAccessor<AiArenaParticipant>>>(
+    () => ({
+      participant: { value: (p) => `${p.arm} ${p.name}`, defaultDir: "asc" },
+      model: { value: (p) => resolveModelLabel(p), defaultDir: "asc" },
+      type: { value: (p) => strategyKindLabel(p.strategy_kind, t), tie: (p) => p.cadence_hours ?? null, defaultDir: "asc" },
+      action: { value: (p) => p.latest_decision?.action ?? null, tie: (p) => p.latest_decision?.fallback_reason ?? p.last_fallback_reason ?? null, defaultDir: "asc" },
+      apy: (p) => p.apy_pct,
+      return: (p) => p.return_pct,
+      excess: (p) => p.excess_usd,
+      vs_v2: (p) => p.delta_vs_baseline_usd,
+      cost_2x: (p) => p.double_cost_excess_usd,
+      sharpe: (p) => p.sharpe,
+      dd: (p) => p.max_drawdown_pct,
+      hold: (p) => p.hold_rate_pct,
+      api_cost: (p) => p.api_cost_usd,
+    }),
+    [t],
+  );
+  const arenaSort = useColumnSort(filtered, arenaSortSpec, { lang });
 
   const selected = useMemo<AiArenaParticipant | null>(() => {
     if (!participants.length) return null;
@@ -329,23 +351,23 @@ export function AiArenaWorkspace({
               <table className="trial-board-table arena-leaderboard-table">
                 <thead>
                   <tr>
-                    <th>{t("Participant", "Участник")}</th>
-                    <th>{t("Model / Stack", "Модель / стек")}</th>
-                    <th>{t("Type", "Тип")}</th>
-                    <th>{t("Last action", "Посл. решение")}</th>
-                    <th className="num">{t("Net APY", "APY")}</th>
-                    <th className="num">{t("Return", "Доходн.")}</th>
-                    <th className="num">{t("Excess", "Сверх T0")}</th>
-                    <th className="num">{t("vs V2", "к V2")}</th>
-                    <th className="num">{t("2x Cost", "2x")}</th>
-                    <th className="num">{t("Sharpe", "Sharpe")}</th>
-                    <th className="num">{t("DD", "DD")}</th>
-                    <th className="num">{t("HOLD", "HOLD")}</th>
-                    <th className="num">{t("API $", "API $")}</th>
+                    <GlossarySortTh label={t("Participant", "Участник")} {...arenaSort.thProps("participant")} />
+                    <GlossarySortTh label={t("Model / Stack", "Модель / стек")} {...arenaSort.thProps("model")} />
+                    <GlossarySortTh label={t("Type", "Тип")} {...arenaSort.thProps("type")} />
+                    <GlossarySortTh label={t("Last action", "Посл. решение")} {...arenaSort.thProps("action")} />
+                    <GlossarySortTh label={t("Net APY", "APY")} {...arenaSort.thProps("apy", true)} />
+                    <GlossarySortTh label={t("Return", "Доходн.")} {...arenaSort.thProps("return", true)} />
+                    <GlossarySortTh label={t("Excess", "Сверх T0")} {...arenaSort.thProps("excess", true)} />
+                    <GlossarySortTh label={t("vs V2", "к V2")} {...arenaSort.thProps("vs_v2", true)} />
+                    <GlossarySortTh label={t("2x Cost", "2x")} {...arenaSort.thProps("cost_2x", true)} />
+                    <GlossarySortTh label={t("Sharpe", "Sharpe")} {...arenaSort.thProps("sharpe", true)} />
+                    <GlossarySortTh label={t("DD", "DD")} {...arenaSort.thProps("dd", true)} />
+                    <GlossarySortTh label={t("HOLD", "HOLD")} {...arenaSort.thProps("hold", true)} />
+                    <GlossarySortTh label={t("API $", "API $")} {...arenaSort.thProps("api_cost", true)} />
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((p) => {
+                  {arenaSort.sorted.map((p) => {
                     const isSelected = selected?.id === p.id;
                     const modelLabel = resolveModelLabel(p);
                     const ld = p.latest_decision;

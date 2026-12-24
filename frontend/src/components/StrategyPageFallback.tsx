@@ -1,9 +1,12 @@
 import { ArrowLeftIcon } from "@phosphor-icons/react/dist/csr/ArrowLeft";
+import { useMemo } from "react";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { strategyRisk, type CatalogStrategyItem } from "../strategyCatalog";
 import { STRATEGY_GUIDE_GROUPS, type StrategyGuide } from "../strategyGuides";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { MonthlyReturnRow, OverviewPayload } from "../types";
+import { GlossarySortTh } from "./SortTh";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
 import { RiskBadge } from "./StrategyShowcaseParts";
 
@@ -113,6 +116,18 @@ export function ReserveStrategyPage({
       ? Object.entries(data.autopilot.yield_stack_held_lots)
       : [];
 
+  const lotSpec = useMemo<Record<string, ColumnAccessor<(typeof heldLots)[number]>>>(
+    () => ({
+      instrument: { value: ([k, l]) => l.instrument ?? k, defaultDir: "asc" },
+      chain: { value: ([, l]) => l.chain ?? null, defaultDir: "asc" },
+      entry: ([, l]) => num(l.entry_apr_pct),
+      mark: ([, l]) => num(l.mark_apr_pct),
+      borrow: ([, l]) => num(l.borrow_apr_pct),
+    }),
+    [],
+  );
+  const lotSort = useColumnSort(heldLots, lotSpec, { lang });
+
   return (
     <div className="sp" data-testid="strategy-page">
       <div className="sp-main">
@@ -178,15 +193,15 @@ export function ReserveStrategyPage({
               <table className="sp-monthly">
                 <thead>
                   <tr>
-                    <th>{t("Instrument", "Инструмент")}</th>
-                    <th>{t("Chain", "Сеть")}</th>
-                    <th className="num">{t("Entry APR", "Вход APR")}</th>
-                    <th className="num">{t("Mark APR", "Текущий APR")}</th>
-                    <th className="num">{t("Borrow APR", "Ставка займа")}</th>
+                    <GlossarySortTh label={t("Instrument", "Инструмент")} {...lotSort.thProps("instrument")} />
+                    <GlossarySortTh label={t("Chain", "Сеть")} {...lotSort.thProps("chain")} />
+                    <GlossarySortTh label={t("Entry APR", "Вход APR")} {...lotSort.thProps("entry", true)} />
+                    <GlossarySortTh label={t("Mark APR", "Текущий APR")} {...lotSort.thProps("mark", true)} />
+                    <GlossarySortTh label={t("Borrow APR", "Ставка займа")} {...lotSort.thProps("borrow", true)} />
                   </tr>
                 </thead>
                 <tbody>
-                  {heldLots.map(([key, lot]) => (
+                  {lotSort.sorted.map(([key, lot]) => (
                     <tr key={key}>
                       <td>{lot.instrument ?? key}</td>
                       <td className="muted">{lot.chain ?? "—"}</td>

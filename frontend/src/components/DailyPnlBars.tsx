@@ -1,16 +1,27 @@
+import { useMemo } from "react";
 import { fmtPct, fmtSignedUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { DailyPnl } from "../portfolioHistory";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import { shortDay } from "./EquityHistoryChart";
+import { GlossarySortTh } from "./SortTh";
 
 const DAYS_SHOWN = 60;
 const MAX_BAR_PX = 56;
 
+const DAY_SORT_SPEC: Record<string, ColumnAccessor<DailyPnl>> = {
+  day: { value: (d) => d.date, defaultDir: "desc" },
+  pnl: (d) => d.usd,
+  return: (d) => d.pct,
+};
+
 /** Net P&L of each UTC day as bars around zero, with the same figures in a table for reading and copying. */
 export function DailyPnlBars({ days }: { days: DailyPnl[] }) {
   const { t, lang } = useLang();
+  const shown = useMemo(() => days.slice(-DAYS_SHOWN), [days]);
+  const reversed = useMemo(() => [...shown].reverse(), [shown]);
+  const sort = useColumnSort(reversed, DAY_SORT_SPEC, { lang });
   if (days.length === 0) return <div className="muted">{t("No full days yet.", "Полных дней пока нет.")}</div>;
-  const shown = days.slice(-DAYS_SHOWN);
   const peak = Math.max(...shown.map((d) => Math.abs(d.usd)), 1e-9);
   const best = shown.reduce((a, b) => (b.usd > a.usd ? b : a));
   const worst = shown.reduce((a, b) => (b.usd < a.usd ? b : a));
@@ -43,13 +54,13 @@ export function DailyPnlBars({ days }: { days: DailyPnl[] }) {
         <table className="pf-table">
           <thead>
             <tr>
-              <th>{t("Day, UTC", "День, UTC")}</th>
-              <th className="num">PnL</th>
-              <th className="num">{t("Return", "Доходность")}</th>
+              <GlossarySortTh label={t("Day, UTC", "День, UTC")} {...sort.thProps("day")} />
+              <GlossarySortTh label="PnL" {...sort.thProps("pnl", true)} />
+              <GlossarySortTh label={t("Return", "Доходность")} {...sort.thProps("return", true)} />
             </tr>
           </thead>
           <tbody>
-            {[...shown].reverse().map((d) => (
+            {sort.sorted.map((d) => (
               <tr key={d.date}>
                 <td>{day(d.date)}</td>
                 <td className={`num ${signCls(d.usd)}`}>{fmtSignedUsd(d.usd)}</td>

@@ -4,7 +4,6 @@ import {
   fmtBps,
   fmtInt,
   fmtPct,
-  fmtPriceUsd,
   fmtUsd,
   fx,
   normalizeSplitLabel,
@@ -22,7 +21,14 @@ import { buildCatalogRows, StrategyCatalogTable } from "./StrategyCatalogTable";
 import { StrategyDetailModal, type ModalTab } from "./StrategyDetailModal";
 import { StrategyGuideSection } from "./StrategyGuidePanel";
 import { StrategyShowcase } from "./StrategyShowcase";
-import { KpiLabel, SectionTitle, Th } from "./Tooltip";
+import {
+  MetaPaperPositionsTable,
+  PromotedPoolMiniTable,
+  SettlementStudyTable,
+  TestnetAuditTable,
+  TestnetPerCoinTable,
+} from "./StrategiesResearchTables";
+import { KpiLabel, SectionTitle } from "./Tooltip";
 
 export type StrategiesSubView = "showcase" | "table" | "guide" | "analytics" | "execution" | "lab";
 
@@ -543,65 +549,7 @@ export function StrategiesWorkspace({
                 )}
               </span>
             </div>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <Th k="colCoin" />
-                    <Th k="colPositionUsd" num />
-                    <Th k="colLeverage" />
-                    <Th k="colFills" num />
-                    <Th k="colMakerPct" num />
-                    <Th k="colNetPnl" num />
-                    <Th k="colVwMarkout" num />
-                    <Th k="colLiqDist" num />
-                    <Th k="colAdlRank" num />
-                  </tr>
-                </thead>
-                <tbody>
-                  {perCoinAttribution.map((c) => {
-                    const isFlat = Math.abs(c.position_sz) <= 1e-12;
-                    const isLong = c.position_sz > 1e-12;
-                    return (
-                      <tr key={c.coin}>
-                        <td>
-                          <strong>{c.coin}</strong>
-                        </td>
-                        <td className={`num ${isFlat ? "muted" : isLong ? "pos" : "neg"}`}>
-                          {isFlat ? t("Flat", "Закрыта") : `${isLong ? "L " : "S "}${fmtUsd(c.position_usd)}`}
-                        </td>
-                        <td className="mono">{c.leverage_mode}</td>
-                        <td className="num">{c.fills_count}</td>
-                        <td className={`num ${c.fills_count === 0 ? "muted" : ""}`}>
-                          {c.fills_count === 0 ? "—" : fmtPct(c.maker_share_pct, 0, false)}
-                        </td>
-                        <td className={`num ${signCls(c.net_pnl_usd)}`}>{fmtUsd(c.net_pnl_usd)}</td>
-                        <td className="num">{fmtBps(c.vw_markout_bps, 1)}</td>
-                        <td className={`num ${(c.liq_distance_pct ?? 999) < 20 ? "warn" : ""}`}>
-                          {c.liq_distance_pct !== null ? fmtPct(c.liq_distance_pct, 1, false) : "—"}
-                        </td>
-                        <td className="num">
-                          {c.adl_rank_score !== null ? (
-                            <span className={`badge ${c.adl_rank_score >= 2.0 ? "badge-warn" : "badge-ok"}`}>
-                              {fx(c.adl_rank_score, 2)}
-                            </span>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {perCoinAttribution.length === 0 && (
-                    <tr>
-                      <td colSpan={9} className="muted">
-                        {t("No per-coin attribution snapshot yet.", "Снимка атрибуции по монетам пока нет.")}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <TestnetPerCoinTable rows={perCoinAttribution} />
           </section>
 
           <section className="card">
@@ -611,91 +559,7 @@ export function StrategiesWorkspace({
                 {t("Newest first from hl_testnet_audit.jsonl", "Сначала новые, из hl_testnet_audit.jsonl")}
               </span>
             </div>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <Th k="colTimeUtc" />
-                    <Th k="colAuditStatus" />
-                    <Th k="colCancelled" num />
-                    <Th k="colPlacedAlo" num />
-                    <Th k="colNotional" num />
-                    <Th k="colHwm" num />
-                    <Th k="colViolations" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {(data?.testnet_audit_recent ?? []).map((rec, idx) => (
-                    <tr key={idx}>
-                      <td className="mono">{rec.observed_at_utc ?? "—"}</td>
-                      <td>
-                        <span
-                          className={`badge ${
-                            rec.status === "ok"
-                              ? "badge-ok"
-                              : rec.derisk_mode === "orphan_unwind_only" &&
-                                  (rec.violations ?? []).length > 0 &&
-                                  (rec.violations ?? []).every((v) => v.startsWith("missing_quote:"))
-                                ? "badge-warn"
-                                : "badge-danger"
-                          }`}
-                        >
-                          {rec.status}
-                        </span>
-                        {rec.derisk_mode && rec.derisk_mode !== "none" && (
-                          <>
-                            {" "}
-                            <span className="badge badge-warn">{rec.derisk_mode}</span>
-                          </>
-                        )}
-                      </td>
-                      <td className="num">{rec.cancelled_count}</td>
-                      <td className="num">{rec.placed_count}</td>
-                      <td className="num">{fmtUsd(rec.total_notional_usd)}</td>
-                      <td className="num">{fmtUsd(rec.high_water_mark_usd)}</td>
-                      <td className="mono">
-                        {[
-                          (rec.violations ?? []).length ? (rec.violations ?? []).join(", ") : "",
-                          rec.blocked_isolated_coins?.length
-                            ? `${t("isolated blocked", "блок isolated")}: ${rec.blocked_isolated_coins.join(", ")}`
-                            : "",
-                          rec.blocked_leverage_coins?.length
-                            ? `${t("leverage blocked", "блок плеча")}: ${rec.blocked_leverage_coins.join(", ")}`
-                            : "",
-                          rec.cancel_failed_coins?.length
-                            ? `${t("cancel failed", "сбой отмены")}: ${rec.cancel_failed_coins.join(", ")}`
-                            : "",
-                          rec.oracle_band_blocked_coins?.length
-                            ? `${t("oracle band blocked", "блок расх. оракула")}: ${rec.oracle_band_blocked_coins.join(", ")}`
-                            : "",
-                          rec.thin_book_blocked_coins?.length
-                            ? `${t("thin book blocked", "блок тонкого стакана")}: ${rec.thin_book_blocked_coins.join(", ")}`
-                            : "",
-                          rec.skipped_unquoted_coins?.length
-                            ? `${t("skipped (no BBO)", "пропущено (нет BBO)")}: ${rec.skipped_unquoted_coins.join(", ")}`
-                            : "",
-                          rec.orphan_positions && Object.keys(rec.orphan_positions).length
-                            ? `${t("orphans", "сироты")}: ${Object.keys(rec.orphan_positions).join(", ")}`
-                            : "",
-                          rec.foreign_coins?.length
-                            ? `${t("MM/foreign", "MM/чужие")}: ${rec.foreign_coins.join(", ")}`
-                            : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || "—"}
-                      </td>
-                    </tr>
-                  ))}
-                  {(data?.testnet_audit_recent ?? []).length === 0 && (
-                    <tr>
-                      <td colSpan={7} className="muted">
-                        {t("No rebalance audit records yet.", "Записей аудита ребалансов пока нет.")}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <TestnetAuditTable rows={data?.testnet_audit_recent ?? []} />
           </section>
 
           {proMode ? (
@@ -851,79 +715,7 @@ export function StrategiesWorkspace({
                     </div>
                   );
                 })()}
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>{t("Model", "Модель")}</th>
-                        <th>{t("Direction", "Направление")}</th>
-                        <th>{t("Tier / Status", "Уровень / Статус")}</th>
-                        <th className="num">{t("Share", "Доля")}</th>
-                        <th className="num">{t("T0 Lag+1h", "T0 Lag+1ч")}</th>
-                        <th className="num">{t("OOU Sh", "OOU Sh")}</th>
-                        <th className="num">{t("Novelty", "Новизна")}</th>
-                        <th className="num">{t("Live h", "Жив. ч")}</th>
-                        <th className="num">{t("Live Ret", "Жив. дох.")}</th>
-                        <th className="num">{t("Live DD", "Жив. DD")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {poolModels.map((m) => (
-                        <tr key={m.public_id}>
-                          <td>
-                            <div className="mono" style={{ fontSize: 12 }}>
-                              <strong>{m.name}</strong>
-                            </div>
-                            <div className="section-sub mono">{m.public_id}</div>
-                          </td>
-                          <td className="mono">{m.direction}</td>
-                          <td>
-                            {m.status === "retired" ? (
-                              <span className="badge">{t("Retired", "Снята")}</span>
-                            ) : m.capacity_excluded ? (
-                              <span className="badge">{t("Waiting for a slot", "Ждёт места")}</span>
-                            ) : m.quarantined ? (
-                              <span className="badge badge-warn" title={m.quarantine_reason ?? undefined}>
-                                {t("Quarantined", "Карантин")}
-                              </span>
-                            ) : (
-                              <span
-                                className={`badge ${
-                                  m.effective_tier === "core"
-                                    ? "badge-ok"
-                                    : m.effective_tier === "sandbox"
-                                      ? "badge-cyan"
-                                      : ""
-                                }`}
-                              >
-                                {m.effective_tier} · {m.stage_verified}
-                              </span>
-                            )}
-                          </td>
-                          <td className="num">{m.ensemble_share > 0 ? fmtPct(m.ensemble_share * 100, 1, false) : "—"}</td>
-                          <td className="num">{fx(m.t0_lag1h_sharpe, 2)}</td>
-                          <td className="num">{fx(m.oou_stressed_sharpe, 2)}</td>
-                          <td className="num">{m.novelty_deg != null ? `${fx(m.novelty_deg, 1)}°` : "—"}</td>
-                          <td className="num">{fx(m.live_hours, 0)}</td>
-                          <td className={`num ${signCls(m.live_total_return_pct)}`}>
-                            {m.live_hours > 0 ? fmtPct(m.live_total_return_pct, 2) : "—"}
-                          </td>
-                          <td className="num">{m.live_hours > 0 ? fmtPct(m.live_max_dd_pct, 2, false) : "—"}</td>
-                        </tr>
-                      ))}
-                      {poolModels.length === 0 && (
-                        <tr>
-                          <td colSpan={10} className="muted">
-                            {t(
-                              "Awaiting first daily promotion sync into config/promoted_alphas/.",
-                              "Ожидание первого ежедневного пополнения реестра config/promoted_alphas/.",
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                <PromotedPoolMiniTable models={poolModels} />
               </section>
             );
           })()}
@@ -995,50 +787,12 @@ export function StrategiesWorkspace({
                       )}
                 </div>
               )}
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <Th k="colSettleStrategy" />
-                      <Th k="colBucket" />
-                      <Th k="colSettleSplit" />
-                      <Th k="colEvents" num />
-                      <Th k="colGross" num />
-                      <Th k="colTStat" num />
-                      <Th k="colNetMaker" num />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {settlementFiltered.map((row, idx) => {
-                      const sp = normalizeSplitLabel(row.split);
-                      const rawNetCls = signCls(row.net_maker_bps);
-                      const netMakerCls =
-                        rawNetCls === "pos" && !verifiedSettlementSet.has(row) ? "" : rawNetCls;
-                      const displayT = settlementDisplayTStat(row);
-                      return (
-                        <tr key={idx}>
-                          <td>{row.strategy}</td>
-                          <td className="mono">{row.bucket}</td>
-                          <td>
-                            <span className={`badge ${sp.isOos ? "badge-ok" : "badge-cyan"}`}>{sp.label}</span>
-                          </td>
-                          <td className="num">{row.events}</td>
-                          <td className={`num ${signCls(row.mean_gross_bps)}`}>{fmtBps(row.mean_gross_bps, 2)}</td>
-                          <td className="num">{fx(displayT, 2)}</td>
-                          <td className={`num ${netMakerCls}`.trim()}>{fmtBps(row.net_maker_bps, 2)}</td>
-                        </tr>
-                      );
-                    })}
-                    {settlementFiltered.length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="muted">
-                          {t("No settlement study rows loaded yet.", "Строки исследования расчётов пока не загружены.")}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+              <SettlementStudyTable
+                rows={settlementFiltered}
+                verifiedSet={verifiedSettlementSet}
+                normalizeSplitLabel={normalizeSplitLabel}
+                displayTStat={settlementDisplayTStat}
+              />
             </section>
           </div>
 
@@ -1065,63 +819,7 @@ export function StrategiesWorkspace({
                 onChange={(e) => setPosQuery(e.target.value)}
               />
             </div>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <Th k="colCoin" />
-                    <Th k="colHlWeight" num />
-                    <Th k="colCexVenue" />
-                    <Th k="colCexWeight" num />
-                    <Th k="colLastHlPx" num />
-                    <Th k="colL2Spread" num />
-                    <Th k="colCumPnl" num />
-                  </tr>
-                </thead>
-                <tbody>
-                  {paperPositionsFiltered.map((pos) => {
-                    const legEntries = pos.cex_legs ? Object.entries(pos.cex_legs) : [];
-                    const showCexWeight =
-                      num(pos.cex_weight) !== null &&
-                      (Math.abs(pos.cex_weight) > 0 || Boolean(pos.cex_venue) || legEntries.length > 0);
-                    return (
-                      <tr key={pos.coin}>
-                        <td>
-                          <strong>{pos.coin}</strong>
-                        </td>
-                        <td className={`num ${signCls(pos.hl_weight * 100)}`}>{fmtPct(pos.hl_weight * 100, 2)}</td>
-                        <td>
-                          {pos.cex_venue ? (
-                            <span className="badge badge-cyan">{pos.cex_venue}</span>
-                          ) : (
-                            <span className="muted">{t("HL-only", "Только HL")}</span>
-                          )}
-                          {legEntries.length > 1 && (
-                            <div className="section-sub mono">
-                              {legEntries.map(([v, w]) => `${v} ${fmtPct(w * 100, 1)}`).join(" · ")}
-                            </div>
-                          )}
-                        </td>
-                        <td className="num">{showCexWeight ? fmtPct(pos.cex_weight * 100, 2) : "—"}</td>
-                        <td className="num">{fmtPriceUsd(pos.last_hl_px)}</td>
-                        <td className="num">{fmtBps(pos.l2_spread_bps, 2)}</td>
-                        <td className={`num ${signCls(pos.cum_pnl_usd)}`}>{fmtUsd(pos.cum_pnl_usd)}</td>
-                      </tr>
-                    );
-                  })}
-                  {paperPositionsFiltered.length === 0 && (
-                    <tr>
-                      <td colSpan={7} className="muted">
-                        {t(
-                          "No active metamodel positions matching filter.",
-                          "Нет активных позиций метамодели под этот фильтр.",
-                        )}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+            <MetaPaperPositionsTable rows={paperPositionsFiltered} />
           </section>
         </div>
       )}
