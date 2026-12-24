@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
+from hl_quant.portfolio.fund_positions import open_pnl_share
 from hl_quant.portfolio.compare_equity import anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
@@ -26,7 +27,7 @@ from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path, portfolio_store
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
-from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.funding_study import STUDIES, public_study
 from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field, virtual_excess_pct
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
@@ -132,6 +133,24 @@ def _fund_weights(ap_state: dict[str, Any] | None) -> dict[str, float]:
         target = spec.analytics_id if spec is not None and spec.analytics_id else str(sleeve)
         out[target] = out.get(target, 0.0) + weight * 100.0
     return {k: round(v, 2) for k, v in out.items()}
+
+
+def _fund_open_pnl(data_root: Path, rows: list[dict[str, Any]], shares: dict[str, float | None]) -> None:
+    """Fill each sleeve row's P&L: its book's open positions, scaled to the capital the fund has in it.
+
+    Sleeves without a position book (reserves, the Yield Stack, Crisis-CTA) stay ``None``. ``shares`` caches
+    the books, which every fund portfolio shares.
+    """
+    for row in rows:
+        sleeve = str(row["label"])
+        if sleeve not in shares:
+            spec = STRATEGY_REGISTRY.find(sleeve)
+            readable = spec is not None and spec.engine in PAPER_SLEEVE_ENGINES and spec.state_file is not None
+            state = read_json_safe(data_root / str(spec.state_file)) if spec is not None and readable else None
+            shares[sleeve] = open_pnl_share(sleeve, state) if isinstance(state, dict) else None
+        share = shares[sleeve]
+        notional = opt_finite_float(row.get("notional_usd"))
+        row["pnl_usd"] = _round(share * notional) if share is not None and notional is not None else None
 
 
 def _curve(doc: Any) -> dict[str, list[Any]] | None:
@@ -397,6 +416,7 @@ def build_portfolio_compare_payload(
     tier0_shares = _tier0_daily_shares(data_root, fallback_apr)
 
     portfolios: list[dict[str, Any]] = []
+    book_pnl_shares: dict[str, float | None] = {}
     for row in leaderboard:
         if row.get("is_benchmark"):
             continue
@@ -413,6 +433,8 @@ def build_portfolio_compare_payload(
                 raw_positions = filter_mm_raw_positions(raw_positions)
             snapshots = snapshot_rows(pid, raw_positions) if raw_positions else []
         compact = [compact_position(snap) for snap in snapshots]
+        if pid == "autopilot" or own is not None:
+            _fund_open_pnl(data_root, compact, book_pnl_shares)
         open_rows = build_mm_open_rows(raw_positions, snapshots, compact_position) if (pid == "mm_paper_queue" and raw_positions) else ([] if (pid == "metamodel" and mm_disabled) else [c for c in compact if _is_open(c, pid=pid)])
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":
