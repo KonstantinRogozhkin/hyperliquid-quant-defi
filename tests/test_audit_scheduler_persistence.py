@@ -139,8 +139,11 @@ def test_crowdcent_cache_ttl_refresh_and_slot_honored(monkeypatch: pytest.Monkey
         def close(self) -> None:
             pass
 
+    from hl_quant.apps.crowdcent import v6_grandmaster as cc_v6
+
     monkeypatch.setattr(cc_v3, "_fit_hl_live_preds", lambda *a, **kw: (None, 0))
     monkeypatch.setattr(cc_v3, "refresh_macro_caches", lambda **kw: {})
+    monkeypatch.setattr(cc_v6, "build_crypto_regime_panel", lambda *a, **kw: (pd.DataFrame(), []))
     cfg = CrowdCentConfig(cache_dir=cache_dir, hypercore_cache_dir=cache_dir / "hc", slot=3)
     res = cc_v3.run_daily_multi_slot(cfg, include_experimental=False, cc_client=FakeClient())  # type: ignore[arg-type]
 
