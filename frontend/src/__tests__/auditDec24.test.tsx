@@ -13,6 +13,8 @@ import { AprMeta, aprLabel } from "../components/StrategyShowcaseParts";
 import { modalDeal } from "../fundDeals";
 import { fmtPx, fmtUsd } from "../helpers";
 import { LangProvider } from "../i18n";
+import { buildPipelineDailyStats } from "../pipelineDailyStats";
+import { countVerificationStages, forwardHoldDays } from "../pipelineModelLabels";
 import { buildCatalogRows } from "../strategyCatalog";
 import type {
   AnalyticsPayload,
@@ -21,6 +23,7 @@ import type {
   PaybackOpenPositionRow,
   PaybackPayload,
   PaybackStrategyRow,
+  PromotedAlphaPoolModel,
 } from "../types";
 
 /** Regression tests for the frontend findings of the 24 December audit. */
@@ -387,5 +390,23 @@ describe("payback tab", () => {
     expect(screen.getAllByText("Fee Churn > Carry")).toHaveLength(1);
     // The price result of the baskets is part of the equity change, so the row has to show it
     expect(screen.getByText(/alpha price PnL/)).toHaveTextContent("+$2 278");
+  });
+});
+
+describe("pipeline forward checkpoints", () => {
+  const model = (stage: string, status = "active") =>
+    ({ stage_verified: stage, status, promoted_at_utc: "2026-12-19T10:00:00Z" }) as unknown as PromotedAlphaPoolModel;
+
+  it("counts only models that passed the live forward hold", () => {
+    const models = [
+      model("hl_90d_oou43_bybit85_passed"),
+      model("multi_era_833d_hl_oou_passed"),
+      model("forward_1d_passed"),
+      model("forward_14d_passed"),
+      model("forward_7d_passed", "retired"),
+    ];
+    expect(countVerificationStages(models)).toEqual({ oos1d: 2, oos7d: 1, oos14d: 1, backtestOnly: 2 });
+    expect(["multi_era_540d_oou_passed", "hl_90d_bybit85_passed", ""].map(forwardHoldDays)).toEqual([0, 0, 0]);
+    expect(buildPipelineDailyStats(models.slice(0, 3)).totals.oosPassed).toBe(1);
   });
 });

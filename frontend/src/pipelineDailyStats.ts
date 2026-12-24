@@ -1,9 +1,10 @@
-import { oosStageRank } from "./pipelineModelLabels";
+import { forwardHoldDays } from "./pipelineModelLabels";
 import type { PromotedAlphaPoolModel } from "./types";
 
 export interface PipelineDailyCohortRow {
   date: string;
   created: number;
+  /** Passed at least the 1-day forward hold. */
   oosPassed: number;
   inCheckShadow: number;
   graduatedSandbox: number;
@@ -63,7 +64,7 @@ function emptyRow(date: string): PipelineDailyCohortRow {
 
 function accumulateModel(row: PipelineDailyCohortRow, m: PromotedAlphaPoolModel): void {
   row.created += 1;
-  if (oosStageRank(m.stage_verified) >= 1) {
+  if (forwardHoldDays(m.stage_verified) >= 1) {
     row.oosPassed += 1;
   }
   if (m.status === "retired") {
