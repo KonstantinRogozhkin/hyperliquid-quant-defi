@@ -62,7 +62,7 @@ def test_mm_auto_discovery_falls_back_to_fresh_calibrated_hip3_coins(
         },
     )
 
-    monkeypatch.setattr(mm, "discover_mm_target_coins", lambda *a, **kw: ("io:ANTH",))
+    monkeypatch.setattr("hl_quant.apps.mm_as.queue.coins.discover_mm_target_coins", lambda *a, **kw: ("io:ANTH",))
 
     def _mock_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))

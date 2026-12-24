@@ -63,6 +63,8 @@ class Splitter:
             if ref
             else Path(spec.SOURCE).read_text(encoding="utf-8")
         )
+        # Optional behaviour-preserving rewrite before the split; UNITS refer to the rewritten text.
+        self.src = getattr(spec, "SOURCE_TRANSFORM", lambda s: s)(self.src)
         self.lines = self.src.splitlines()
         self.mod = ast.parse(self.src)
         self.fn = next(n for n in self.mod.body if isinstance(n, ast.FunctionDef) and n.name == spec.FUNCTION)
@@ -371,7 +373,12 @@ class Splitter:
         return st[0].unit, self._innermost_stmt(st[0].line, st[0].col)
 
     def annotations(self) -> dict[str, str]:
-        return {
+        params = {
+            a.arg: ast.get_source_segment(self.src, a.annotation) or "Any"
+            for a in [*self.fn.args.args, *self.fn.args.kwonlyargs]
+            if a.annotation is not None
+        }
+        return params | {
             node.target.id: ast.get_source_segment(self.src, node.annotation) or "Any"
             for node in ast.walk(self.fn)
             if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
@@ -391,7 +398,13 @@ class Splitter:
             g = self.groups.get(n)
             if g is None or o.unit not in g:
                 continue
-            if n in self.cand:
+            if n in self.cand and o.store and o.col == o.end_col:
+                # A nested ``def`` used by a later step: define it here, hand it over on the context. It reads
+                # the per-iteration values through ``cand``, so it keeps seeing their current state.
+                st = self._innermost_stmt(o.line, o.col)
+                assert isinstance(st, ast.FunctionDef), f"line {o.line}: cannot hand over {n}"
+                after[st.end_lineno or st.lineno].append(" " * st.col_offset + f"cand.{n} = {n}")
+            elif n in self.cand:
                 edits[o.line].append((o.col, o.end_col, f"cand.{n}"))
             elif n in self.mutable and self.settled_before(n, units):
                 alias.add(n)
@@ -450,7 +463,8 @@ def _orig_imports(mod: ast.Module) -> dict[str, str]:
     for node in mod.body:
         if isinstance(node, ast.ImportFrom) and node.module:
             for al in node.names:
-                out[al.asname or al.name] = f"from {node.module} import {al.name}" + (f" as {al.asname}" if al.asname else "")
+                renamed = f" as {al.asname}" if al.asname and al.asname != al.name else ""
+                out[al.asname or al.name] = f"from {node.module} import {al.name}{renamed}"
         elif isinstance(node, ast.Import):
             for al in node.names:
                 out[(al.asname or al.name).split(".")[0]] = f"import {al.name}" + (f" as {al.asname}" if al.asname else "")
@@ -474,7 +488,9 @@ def build(spec: Any) -> None:
     tk_cls, cand_cls = spec.TICK_CLASS, spec.CAND_CLASS
     loop_var = getattr(spec, "LOOP_VAR", None)
     sig_t = f"tk: {tk_cls}"
-    sig_c = f"tk: {tk_cls}, cand: {cand_cls}, {loop_var}: {getattr(spec, 'LOOP_VAR_TYPE', 'Any')}"
+    # A ``while`` loop has no loop variable: its steps only take the two contexts.
+    sig_c = sig_t + f", cand: {cand_cls}" + (f", {loop_var}: {getattr(spec, 'LOOP_VAR_TYPE', 'Any')}" if loop_var else "")
+    step_args = "tk, cand" + (f", {loop_var}" if loop_var else "")
 
     def func(name: str, units: list[str], doc: str, kind: str, ret: str) -> list[str]:
         body, alias = sp.rewrite(units)
@@ -490,8 +506,8 @@ def build(spec: Any) -> None:
             body.pop()
         steps = ", ".join(f for f, *_ in spec.STEP_FUNCTIONS)
         return [f"def {name}(tk: {tk_cls}) -> None:", f'    """{doc}"""', *[f"    {n} = tk.{n}" for n in sorted(alias)],
-                *_indent(body, 4), "", "    " + header, f"        cand = {cand_cls}()", "        flow = Flow.NEXT",
-                "        for step in STEPS:", f"            flow = step(tk, cand, {loop_var})", "            if flow is not Flow.NEXT:",
+                *_indent(body, 4), *([""] if body or alias else []), "    " + header, f"        cand = {cand_cls}()", "        flow = Flow.NEXT",
+                "        for step in STEPS:", f"            flow = step({step_args})", "            if flow is not Flow.NEXT:",
                 "                break", "        if flow is Flow.STOP:", "            break", "", "",
                 "# Former body of the loop, in order; each step returns ``Flow``.", f"STEPS = ({steps},)"]
 
@@ -585,6 +601,8 @@ def build(spec: Any) -> None:
         for block in (std, third, own):
             if block:
                 head += block + [""]
+        if m.get("logger"):
+            head += ["logger = logging.getLogger(__name__)", ""]
         text = "\n".join([*head, "", *body]).rstrip() + "\n"
         for old, new in getattr(spec, "TEXT_REPLACEMENTS", {}).items():
             text = text.replace(old, new)
@@ -602,7 +620,10 @@ def build(spec: Any) -> None:
             path = pkg_dir / f"{mname}.py"
             path.write_text(render(mname, imports[mname]), encoding="utf-8")
             for nm in sorted(undefined(path)):
-                if nm in defined_in and defined_in[nm] != mname:
+                if nm == "logger" and "logging" in pool:  # every module logs under its own name
+                    modules[mname]["logger"] = True
+                    imp = pool["logging"]
+                elif nm in defined_in and defined_in[nm] != mname:
                     imp = f"from {spec.PACKAGE}.{defined_in[nm]} import {nm}"
                 elif nm in pool:
                     imp = pool[nm]
@@ -616,6 +637,12 @@ def build(spec: Any) -> None:
             break
     for mname in modules:
         (pkg_dir / f"{mname}.py").write_text(render(mname, imports[mname]), encoding="utf-8")
+
+    print("tick (mutable):", sorted(sp.mutable))
+    print("tick (frozen):", sorted(sp.frozen))
+    print("per-iteration:", sorted(sp.cand))
+    if getattr(spec, "PARTIAL", False):  # one function leaves a module that keeps other code: edit it by hand
+        return
 
     # facade: every former top-level name, re-exported from where it now lives
     facade_names = []
@@ -635,9 +662,6 @@ def build(spec: Any) -> None:
     for n in sorted(facade_names, key=lambda x: (defined_in[x], x)):
         facade.append(f"from {spec.PACKAGE}.{defined_in[n]} import {n} as {n}")
     Path(spec.SOURCE).write_text("\n".join(facade) + "\n", encoding="utf-8")
-    print("tick (mutable):", sorted(sp.mutable))
-    print("tick (frozen):", sorted(sp.frozen))
-    print("per-iteration:", sorted(sp.cand))
 
 
 def main() -> None:
