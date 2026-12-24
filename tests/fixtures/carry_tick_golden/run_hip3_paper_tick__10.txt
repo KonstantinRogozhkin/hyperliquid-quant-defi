@@ -115,7 +115,7 @@
     "nav_guard_triggered": false,
     "nav_guard_triggers": 0,
     "net_delta_usd": 0.0,
-    "ny_session": "US_PREMARKET",
+    "ny_session": "US_WEEKEND",
     "observed_at_utc": "2026-11-26 13:33 UTC",
     "oracle_div_history_by_key": {
      "BASIS:io:BASIS->xyz:BASIS": [
@@ -301,7 +301,7 @@
    "rows": [
     [
      1795700000000,
-     "US_PREMARKET",
+     "US_WEEKEND",
      0.0,
      49999.895,
      49999.79,
@@ -523,7 +523,7 @@
    "nav_guard_triggered": false,
    "nav_guard_triggers": 0,
    "net_delta_usd": 0.0,
-   "ny_session": "US_PREMARKET",
+   "ny_session": "US_WEEKEND",
    "observed_at_utc": "2026-11-26 13:33 UTC",
    "oracle_div_history_by_key": {
     "BASIS:io:BASIS->xyz:BASIS": [
@@ -694,7 +694,7 @@
    "margin_utilization_pct": 3.5,
    "nav_guard_triggered": false,
    "net_delta_usd": 0.0,
-   "ny_session": "US_PREMARKET",
+   "ny_session": "US_WEEKEND",
    "opened_count": 1,
    "swept_treasury_usd": 43249.9055,
    "tick_basis_mtm_usd": 0.0,

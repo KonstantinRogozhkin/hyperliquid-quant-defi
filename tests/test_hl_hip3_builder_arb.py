@@ -92,7 +92,7 @@ def test_hip3_cross_builder_matching_l2_depth_and_ny_session_classification():
 
     # Verify NY TradFi session classifier (Saturday UTC -> US_WEEKEND, Thursday 15:00 UTC -> NY_REGULAR)
     sat_ms = int(datetime(2026, 11, 28, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
-    thu_ms = int(datetime(2026, 11, 26, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    thu_ms = int(datetime(2026, 11, 19, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)
     assert hip3.classify_ny_tradfi_session(sat_ms) == "US_WEEKEND"
     assert hip3.classify_ny_tradfi_session(thu_ms) == "NY_REGULAR"
 

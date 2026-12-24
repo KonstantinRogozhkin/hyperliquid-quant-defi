@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -25,6 +27,7 @@ from hl_quant import cross_dex_scanner as cds
 from hl_quant import live_desk as ld
 from hl_quant import metrics as hl_metrics
 from hl_quant.api import app as api_app_mod
+from hl_quant.api import context as api_context_mod
 from hl_quant.api.app import (
     _ApiHttpTelemetry,
     _merge_prometheus_blocks,
@@ -339,6 +342,9 @@ def test_split_cache_metrics_reuses_slow_block_across_realtime_v2_updates(
     monkeypatch.setattr(api_app_mod, "render_prometheus_metrics", _split_slow_render)
     monkeypatch.setattr(hl_metrics, "render_realtime_v2_metrics", _split_rt_render, raising=False)
 
+    # The slow block also expires on a 120 s wall-clock bucket; a run that crossed its edge re-rendered it.
+    pinned = time.time() // 120 * 120 + 60
+    monkeypatch.setattr(api_context_mod, "time", SimpleNamespace(time=lambda: pinned, monotonic=time.monotonic))
     app = create_app(data_root=data_root, build_sha="splitsha", warmup=False)
     client = TestClient(app)
 

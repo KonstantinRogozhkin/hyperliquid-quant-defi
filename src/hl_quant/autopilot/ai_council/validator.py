@@ -54,6 +54,14 @@ def _find_fixed_weight(weights: Mapping[str, float], by_id: Mapping[str, SleeveS
     return sum(v for k, v in weights.items() if k in by_id and by_id[k].asset_class == "passive_fixed")
 
 
+def _grew_over(value: float, held: float, cap: float) -> bool:
+    """Above ``cap`` and larger than what the book already holds.
+
+    Prices drift a book over a cap on their own. Holding or cutting it is no violation: the executor trims it.
+    """
+    return value > cap + 1e-6 and value > held * _ROUNDING + 1e-6
+
+
 def validate_allocation(
     candidate_weights: Mapping[str, float],
     packet: FundStatePacket,
@@ -89,8 +97,8 @@ def validate_allocation(
     if not (0.999 <= total <= 1.001):
         violations.append(f"weights_sum_out_of_bounds:{total:.6f}")
 
-    xs_total = 0.0
-    cta_total = 0.0
+    xs_total = xs_held = 0.0
+    cta_total = cta_held = 0.0
     max_step = 0.0
     quarantined = set(c.quarantined_sleeves)
     coin_net: dict[str, float] = {}
@@ -106,12 +114,15 @@ def validate_allocation(
 
         if (row.quarantined or sid in quarantined) and w > 1e-6:
             violations.append(f"quarantined_sleeve_nonzero:{sid}:{w:.4f}")
-        if not row.is_passive and w > c.max_active_sleeve_weight + 1e-6:
-            violations.append(f"active_sleeve_above_cap:{sid}:{w:.4f}>{c.max_active_sleeve_weight:.4f}")
+        sleeve_cap = c.max_active_sleeve_weight if row.max_weight is None else min(c.max_active_sleeve_weight, row.max_weight)
+        if not row.is_passive and _grew_over(w, cur_w, sleeve_cap):
+            violations.append(f"active_sleeve_above_cap:{sid}:{w:.4f}>{sleeve_cap:.4f}")
         if row.is_xs_cluster:
             xs_total += w
+            xs_held += cur_w
         if row.asset_class == "directional":
             cta_total += w
+            cta_held += cur_w
         if row.lockup_hours_remaining > 0.0 and w < cur_w - 1e-6:
             violations.append(f"lockup_violation:{sid}:{w:.4f}<{cur_w:.4f}")
         if check_step_limit and step > c.max_step_per_rebal + 1e-6:
@@ -129,17 +140,17 @@ def validate_allocation(
 
     tier0_w = _find_reserve_weight(clean, by_id)
     ys_w = _find_fixed_weight(clean, by_id)
-    if xs_total > c.xs_cap + 1e-6:
+    held = {sid: row.current_weight for sid, row in by_id.items()}
+    if _grew_over(xs_total, xs_held, c.xs_cap):
         violations.append(f"xs_cap_exceeded:{xs_total:.4f}>{c.xs_cap:.4f}")
-    if cta_total > c.cta_cap + 1e-6:
+    if _grew_over(cta_total, cta_held, c.cta_cap):
         violations.append(f"cta_cap_exceeded:{cta_total:.4f}>{c.cta_cap:.4f}")
-    if tier0_w < c.min_tier0_weight - 1e-6:
+    if tier0_w < c.min_tier0_weight - 1e-6 and tier0_w < _find_reserve_weight(held, by_id) / _ROUNDING - 1e-6:
         violations.append(f"min_tier0_violated:{tier0_w:.4f}<{c.min_tier0_weight:.4f}")
-    if ys_w > c.max_yield_stack_weight + 1e-6:
+    if _grew_over(ys_w, _find_fixed_weight(held, by_id), c.max_yield_stack_weight):
         violations.append(f"max_yield_stack_exceeded:{ys_w:.4f}>{c.max_yield_stack_weight:.4f}")
 
     max_coin_exp = max((abs(v) for v in coin_net.values()), default=0.0)
-    # A drifted book may already sit over a cap. Holding or cutting it is no violation: the executor trims it.
     grown = [abs(v) for coin, v in coin_net.items() if abs(v) > abs(coin_held.get(coin, 0.0)) * _ROUNDING + 1e-6]
     if max(grown, default=0.0) > c.coin_cap + 1e-6:
         violations.append(f"coin_cap_exceeded:{max(grown):.4f}>{c.coin_cap:.4f}")

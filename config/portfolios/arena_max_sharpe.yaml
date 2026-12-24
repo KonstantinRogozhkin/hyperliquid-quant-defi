@@ -20,6 +20,7 @@ allocator:
     max_rebalance_payback_days: 0.0
     min_rebalance_gain_to_cost_ratio: 0.0
     target_weight_ewma_alpha: 1.0
+    own_sleeve_caps: true
 selection:
   allowed:
     - cex_dex_paper
