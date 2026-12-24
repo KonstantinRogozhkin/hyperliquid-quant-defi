@@ -54,11 +54,6 @@ HOUR_MS = 3_600_000
 # ------------------------------------------------------------------------------------------- CI filter
 
 MIRROR_TEST = "frontend/src/__tests__/strategyPolicyMirror.test.ts"
-# Read by the mirror test, but a pull request that touches only them still skips the frontend job.
-MIRROR_FILES_OUTSIDE_FILTER = {
-    "scripts/analytics/run_hl_hip3_paper_tick.py",
-    "scripts/analytics/run_hl_spot_perp_paper_tick.py",
-}
 
 
 def test_ci_runs_frontend_tests_for_the_files_the_mirror_test_reads() -> None:
@@ -72,7 +67,7 @@ def test_ci_runs_frontend_tests_for_the_files_the_mirror_test_reads() -> None:
     listed = [path for block in re.findall(r"\[([^\[\]]*)\]\.map\(repoFile\)", source) for path in re.findall(r'"([^"]+)"', block)]
     assert source.count("repoFile)") == 2 and len(listed) == 11  # a new way to read a file must be parsed here too
     assert all((ROOT / path).is_file() for path in listed)
-    assert {path for path in listed if not run_fe.search(path)} == MIRROR_FILES_OUTSIDE_FILTER
+    assert [path for path in listed if not run_fe.search(path)] == []
     assert run_fe.search("config/portfolios/evidence.yaml")
     assert not run_fe.search("src/hl_quant/scheduling/runner.py")
     assert not run_fe.search("config/envs/prod.yaml")

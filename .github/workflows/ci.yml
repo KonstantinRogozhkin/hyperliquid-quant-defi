@@ -243,7 +243,7 @@ jobs:
             exit 0
           fi
           # config/ and src/ entries: files read by frontend/src/__tests__/strategyPolicyMirror.test.ts.
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(frontend/|config/(portfolios|strategies)/|src/hl_quant/(scheduling/commands|alpha/xsec/config|apps/hip3/config|autopilot/portfolios/allocators|autopilot/risk_budget)\.py$|Makefile$|\.dockerignore$|docker/frontend\.Dockerfile$|docker/nginx\.conf$|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(frontend/|config/(portfolios|strategies)/|src/hl_quant/(scheduling/commands|alpha/xsec/config|apps/hip3/config|autopilot/portfolios/allocators|autopilot/risk_budget)\.py$|scripts/analytics/run_hl_(spot_perp|hip3)_paper_tick\.py$|Makefile$|\.dockerignore$|docker/frontend\.Dockerfile$|docker/nginx\.conf$|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
             echo "run_fe=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_fe=false" >> "$GITHUB_OUTPUT"

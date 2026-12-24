@@ -303,11 +303,13 @@ def test_hip3_tradfi_mm_friday_tick_flattens_and_does_not_requote(tmp_path: Path
     snaps = [{"symbol": "xyz:NVDA", "dex": "xyz", "mark_px": 140.0, "day_ntl_vlm": 5e6, "book": book}]
     # The hourly job runs at :28. Friday 2026-12-18 19:28 ET == Saturday 00:28 UTC.
     friday = _ms(2026, 12, 19, 0, 28)
-    before = run_hip3_tradfi_mm_paper_tick(None, state_dir=tmp_path, now_ms=friday - H, market_snapshots=snaps)["state"]
+    swept = [{**snaps[0], "traded_range": (138.0, 142.0)}]
+    run_hip3_tradfi_mm_paper_tick(None, state_dir=tmp_path, now_ms=friday - 2 * H, market_snapshots=snaps)
+    before = run_hip3_tradfi_mm_paper_tick(None, state_dir=tmp_path, now_ms=friday - H, market_snapshots=swept)["state"]
     assert before["positions"]
     state = run_hip3_tradfi_mm_paper_tick(None, state_dir=tmp_path, now_ms=friday, market_snapshots=snaps)["state"]
     assert state["ny_session"] != "WEEKEND"
-    assert state["positions"] == {}
+    assert state["positions"] == {} and state["resting_quotes"] == {}
 
 
 def test_onchain_event_study_uses_signal_direction() -> None:
