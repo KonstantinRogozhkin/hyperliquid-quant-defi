@@ -16,6 +16,7 @@ _logger = logging.getLogger(__name__)
 # The breaker is evaluated every 7-8 minutes. A file older than this says nothing about the present, so it stops
 # entries instead of vouching for them.
 MAX_EVALUATION_AGE_MS = 45 * 60_000
+STALE_EVALUATION = "stale_circuit_breaker_evaluation"
 
 
 def evaluation_is_stale(latch: Mapping[str, Any], now_ms: int | None) -> bool:
@@ -30,16 +31,17 @@ def tripped_only_by(latch: Mapping[str, Any], codes: frozenset[str]) -> bool:
     return bool(codes and reasons) and all(isinstance(r, dict) and r.get("code") in codes for r in reasons)
 
 
-def refresh_circuit_breaker(data_root: Path) -> None:
+def refresh_circuit_breaker(data_root: Path, *, now_ms: int | None = None) -> None:
     """Evaluate the breaker without any network read, so a Testnet outage cannot freeze the other signals.
 
     H6 stress and the Autopilot NAV guard do not depend on Testnet. The two Testnet monitors call this before
-    their first request (a hung one is killed by the job timeout), the paper MM tick on every run. A corrupt
-    latch keeps entries halted by itself and must not stop the caller, so it is only logged here.
+    their first request (a hung one is killed by the job timeout), the paper MM tick on every run, a paper book
+    only when the evaluation it finds is stale. A corrupt latch keeps entries halted by itself and must not stop
+    the caller, so it is only logged here.
     """
     from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker
 
     try:
-        evaluate_global_circuit_breaker(data_root)
+        evaluate_global_circuit_breaker(data_root, now_ms=now_ms)
     except (OSError, ValueError, RecursionError) as exc:
         _logger.warning("circuit_breaker_evaluation_failed: %s", safe_exc_summary(exc))

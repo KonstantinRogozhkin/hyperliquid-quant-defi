@@ -4,7 +4,7 @@
    "json": {
     "reasons": [
      {
-      "code": "drawdown_kill_switch"
+      "code": "h6_critical_stress"
      }
     ],
     "severity": "halted",
@@ -277,7 +277,7 @@
       "yield_bearing_margin_enabled": false
      },
      "circuit_breaker_halted": true,
-     "circuit_breaker_reason": "drawdown_kill_switch",
+     "circuit_breaker_reason": "h6_critical_stress",
      "cta_directional_exposure_pct": 0.0,
      "cta_net_ret_pct": 0.0,
      "cusum_decay_brake": {},
@@ -1005,7 +1005,7 @@
      "yield_bearing_margin_enabled": false
     },
     "circuit_breaker_halted": true,
-    "circuit_breaker_reason": "drawdown_kill_switch",
+    "circuit_breaker_reason": "h6_critical_stress",
     "cta_directional_exposure_pct": 0.0,
     "cta_net_ret_pct": 0.0,
     "cusum_decay_brake": {},

@@ -139,7 +139,7 @@
  },
  "files": {
   "circuit_breaker.json": {
-   "__text__": "{\"tripped\": true, \"severity\": \"halted\", \"reasons\": [{\"code\": \"drawdown_kill_switch\"}]}"
+   "__text__": "{\"tripped\": true, \"severity\": \"halted\", \"reasons\": [{\"code\": \"h6_critical_stress\"}]}"
   }
  }
 }

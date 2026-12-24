@@ -22,6 +22,7 @@ from hl_quant import hl_onchain_event_alpha as onchain
 from hl_quant.mm_paper_corrections import apply_mm_paper_corrections
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.execution.breaker_freshness import refresh_circuit_breaker
+from hl_quant.execution.fund_halt import fund_entry_halt
 from hl_quant.apps.mm_paper.idle import settle_held_inventory
 from hl_quant.apps.mm_paper.refs import (
     CEX_REF_MAX_AGE_SEC,
@@ -94,6 +95,7 @@ def run_mm_paper_tick(
     if (data_root / "circuit_breaker.json").is_file():
         # This job runs without a Testnet account, where nothing else would keep an existing breaker evaluated.
         refresh_circuit_breaker(data_root)
+    entry_halt = fund_entry_halt(data_root, int(time.time() * 1000))
     eff_bootstrap_cal = (
         bool(bootstrap_missing_calibration)
         if bootstrap_missing_calibration is not None
@@ -275,8 +277,10 @@ def run_mm_paper_tick(
                 coin_tuple = tuple(uni_cli["active_coins"])
             else:
                 coin_tuple = req_coins
+        if entry_halt:
+            coin_tuple = ()  # a quote opens positions: pull them all and only unwind what is held
         if not coin_tuple:
-            if not is_auto:
+            if not is_auto and not entry_halt:
                 raise typer.BadParameter("coins must be non-empty")
             # Restate known phantom history even when no coin is quoted: the MM tick functions that
             # also call this are never reached on this path.
@@ -300,11 +304,11 @@ def run_mm_paper_tick(
                     if isinstance(prev_doc, dict) and prev_doc.get("equity_usd") is not None:
                         prev_eq = float(prev_doc["equity_usd"])
                     if isinstance(prev_doc, dict):
-                        # Idle on purpose (every market failed the quality gates): say so and refresh the
+                        # Idle on purpose (every market failed the quality gates, or the breaker): say so and refresh the
                         # artifact, otherwise freshness SLA reports a stalled MM. The next real tick rebuilds
                         # the payload from scratch, which drops these keys again.
                         idle_ms = int(time.time() * 1000)
-                        prev_doc["idle_reason"] = "no_eligible_coins"
+                        prev_doc["idle_reason"] = f"circuit_breaker:{entry_halt}" if entry_halt else "no_eligible_coins"
                         if isinstance(last_universe, list):
                             # The unwinding tick was given no coins; the list names the last quoted ones.
                             prev_doc["active_universe"] = last_universe
@@ -313,7 +317,8 @@ def run_mm_paper_tick(
                         write_json_atomic(sum_path, prev_doc)
                 except Exception:
                     pass
-            typer.echo(json.dumps({"equity_usd": prev_eq, "coins": 0, "status": "no_eligible_coins"}))
+            status = "circuit_breaker" if entry_halt else "no_eligible_coins"
+            typer.echo(json.dumps({"equity_usd": prev_eq, "coins": 0, "status": status}))
             return
         has_hip3_coins = any(":" in c for c in coin_tuple)
         if has_hip3_coins and not hip3_fetch_attempted:

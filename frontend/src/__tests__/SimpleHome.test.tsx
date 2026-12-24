@@ -113,6 +113,10 @@ it("never presents an incomplete or stale estimate as a normal risk check", () =
 
   rerender(view(overview(watch, { circuit_breaker: { tripped: true } } as Partial<OverviewPayload>)));
   expect(screen.getByTestId("simple-home")).toHaveTextContent("Fund status: Protective pause");
+  // Trouble on the Testnet account does not pause the fund.
+  const testnetOnly = { circuit_breaker: { tripped: true, fund: { tripped: false, reasons: [] } } } as unknown as Partial<OverviewPayload>;
+  rerender(view(overview(watch, testnetOnly)));
+  expect(screen.getByTestId("simple-home")).not.toHaveTextContent("Protective pause");
 });
 
 it("shows the signed-in wallet read-only and never substitutes a partial balance", async () => {

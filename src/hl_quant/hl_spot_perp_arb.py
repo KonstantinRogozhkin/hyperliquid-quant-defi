@@ -54,6 +54,7 @@ from hl_quant.alpha.carry.spot_perp.sizing import (
 )
 from hl_quant.alpha.carry.spot_perp.sizing import is_good_settlement_entry_window as is_good_settlement_entry_window
 from hl_quant.alpha.carry.spot_perp.sizing import resolve_tier_perp_leverage as resolve_tier_perp_leverage
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.apps.spot_perp.budget import prepare_entries
 from hl_quant.apps.spot_perp.context import SpotMarket, SpotSources, SpotTick
 from hl_quant.apps.spot_perp.entries import allocate_entries
@@ -278,12 +279,7 @@ def run_spot_perp_paper_tick(
             )
         )
     if same_prev_hour or same_clamped_hour:
-        return {
-            "status": "duplicate_hour_skipped",
-            "state": state,
-            "scan": {},
-            "trades_this_tick": [],
-        }
+        return {"status": "duplicate_hour_skipped", "state": state, "scan": {}, "trades_this_tick": []}
 
     own_client = client is None and (
         markets is None
@@ -357,8 +353,8 @@ def run_spot_perp_paper_tick(
             ticks_path=ticks_path,
             exit_only=exit_only,
             squeeze_coins=squeeze_coins,
+            entries_halted=stop_entries(state, state_dir, ts_ms),
         )
-        quote_alo = _quote_spot_perp_alo_legs
         sources = SpotSources(
             http_client=http_client,
             book_fetcher=book_fetcher,
@@ -367,7 +363,7 @@ def run_spot_perp_paper_tick(
             boros_rates=boros_rates,
             info_url=info_url,
             borrow_quotes=borrow_quotes,
-            quote_alo=quote_alo,
+            quote_alo=_quote_spot_perp_alo_legs,
         )
         market = SpotMarket(
             scan=scan,

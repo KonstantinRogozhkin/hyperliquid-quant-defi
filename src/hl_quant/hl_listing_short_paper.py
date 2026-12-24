@@ -41,6 +41,7 @@ from typing import Any
 
 import httpx
 
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.storage.paper_ledger import (
     commit_paper_tick,
     read_paper_state,
@@ -855,10 +856,7 @@ def run_listing_short_paper_tick(
     skipped: list[dict[str, Any]] = list(st.get("skipped") or [])
     closed_trades_out: list[dict[str, Any]] = []
     open_trades_out: list[dict[str, Any]] = []
-    from hl_quant.hl_telemetry_diagnostics import (
-        append_trade_timeline_snapshot,
-        finalize_closed_position_timeline,
-    )
+    from hl_quant.hl_telemetry_diagnostics import append_trade_timeline_snapshot, finalize_closed_position_timeline
 
     # 1) Discovery: bootstrap the known universe once, then diff for new listings.
     if not st.get("bootstrapped"):
@@ -1176,6 +1174,7 @@ def run_listing_short_paper_tick(
     halted = cur_dd >= cfg.max_dd_halt_pct
 
     # 4) Entries for pending listings.
+    breaker_halt = stop_entries(st, state_dir, ts)
     opened_this_tick = 0
     for coin in list(pending):
         info = pending[coin]
@@ -1214,8 +1213,8 @@ def run_listing_short_paper_tick(
             pending.pop(coin, None)
             continue
         mark = marks.get(coin, 0.0)
-        if mark <= 0.0:
-            info["status"] = "no_mark"
+        if breaker_halt or mark <= 0.0:  # the listing keeps its place until its own entry window closes
+            info["status"] = "circuit_breaker" if breaker_halt else "no_mark"
             continue
         notional = max(0.0, equity) * cfg.slot_notional_frac
         if notional <= 0.0:

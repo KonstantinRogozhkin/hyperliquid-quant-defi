@@ -1,13 +1,8 @@
 import { lazy, Suspense, useMemo } from "react";
+import { fundHalted, onlyTestnetHalted } from "../fundBreaker";
 import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type {
-  AnalyticsPayload,
-  AuthSessionPayload,
-  OverviewPayload,
-  PaybackOpenPositionRow,
-  WorkspaceId,
-} from "../types";
+import type { AnalyticsPayload, AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow, WorkspaceId } from "../types";
 import { isReserveDeal } from "./dealKinds";
 import { HomeActiveEngines } from "./HomeActiveEngines";
 import { HomeTopPortfolios } from "./HomeTopPortfolios";
@@ -106,7 +101,7 @@ export function HomeWorkspace({
   }, [data]);
 
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
-  const cbTripped = Boolean(data?.circuit_breaker?.tripped);
+  const cbTripped = fundHalted(data);
   const activeAlertsCount = (data?.onchain_events?.active_alert_keys ?? []).length;
 
   return (
@@ -137,7 +132,7 @@ export function HomeWorkspace({
           <span>
             {t("Circuit Breaker:", "Стоп-кран:")}{" "}
             <strong className={cbTripped ? "warn" : data ? "pos" : "muted"}>
-              {cbTripped ? t("Protective Pause", "Защитная пауза") : data ? t("Clear", "Чисто") : "—"}
+              {cbTripped ? t("Protective Pause", "Защитная пауза") : onlyTestnetHalted(data) ? t("Testnet only", "Только Testnet") : data ? t("Clear", "Чисто") : "—"}
             </strong>
           </span>
           <span className="home-pulse-sep" aria-hidden="true" />

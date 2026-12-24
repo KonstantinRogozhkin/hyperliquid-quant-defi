@@ -164,7 +164,12 @@ def trim_after_stops(
 
 
 def recenter_drift(
-    *, ctxs: dict[str, dict[str, Any]], cfg: XSecAlphaConfig, valuation: Valuation, rebalance: RebalancePlan
+    *,
+    ctxs: dict[str, dict[str, Any]],
+    cfg: XSecAlphaConfig,
+    valuation: Valuation,
+    rebalance: RebalancePlan,
+    reduce_only: bool = False,
 ) -> None:
     # 4b. Inter-rebalance & failed-signal MTM drift neutrality re-centering (keeps INV-08 strictly green without churning alpha)
     if (rebalance.exec_planned_targets is None) and rebalance.drift_recenter_needed:
@@ -201,8 +206,8 @@ def recenter_drift(
                 )
                 cap_rc = min(cap_rc, rc_trim_limits.get(c, cap_rc))
                 imp_bps_rc = opt_finite_float(c_ctx_rc.get("impact_spread_bps"))
-                if imp_bps_rc is None or imp_bps_rc < 0.0 or imp_bps_rc > cfg.max_impact_spread_bps:
-                    # Exit-only spread band: never expand a wide-spread leg during drift recentering.
+                if reduce_only or imp_bps_rc is None or imp_bps_rc < 0.0 or imp_bps_rc > cfg.max_impact_spread_bps:
+                    # Exit-only spread band or a tripped breaker: never expand the leg during drift recentering.
                     cap_rc = min(cap_rc, abs(rc_planned[c]))
                 rc_coin_caps[c] = cap_rc
             recentered = _project_post_deadband_targets(
