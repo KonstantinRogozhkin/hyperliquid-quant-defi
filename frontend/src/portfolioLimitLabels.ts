@@ -40,6 +40,7 @@ export const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitK
   dvol_vrp_threshold_pct: { en: "Volatility premium threshold", ru: "Порог премии волатильности", kind: "pct" },
   dvol_vrp_negative_scale: { en: "Risk scale below that threshold", ru: "Масштаб риска ниже этого порога", kind: "mult" },
   allow_shadow_sleeves: { en: "Shadow sleeves allowed", ru: "Теневые рукава разрешены", kind: "bool" },
+  own_sleeve_caps: { en: "Only its own cap limits a sleeve", ru: "Рукава ограничены только собственным лимитом портфеля", kind: "bool" },
   allocator: { en: "Allocator", ru: "Аллокатор", kind: "num" },
   min_evidence_days: { en: "Min days of results", ru: "Мин. дней результатов", kind: "days" },
   min_t_stat: { en: "Min t-statistic for a full weight", ru: "Мин. t-статистика для полного веса", kind: "num" },
