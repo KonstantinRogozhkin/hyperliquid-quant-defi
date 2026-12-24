@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import time
@@ -92,10 +92,18 @@ class WatchersMixin(SchedulerBase):
                 out[book] = (combiner, self._combiner_exit_only_job(combiner, book))
         return out
 
+    def _slot_waits_for_pickup(self, job: JobSpec, now_utc: datetime) -> bool:
+        """The job's slot has just come and the main loop has not started it: that tick runs the stops itself."""
+        from hl_quant.live_stop_watch import SLOT_PICKUP_MS
+
+        slot = job.next_run_utc(now_utc - timedelta(milliseconds=SLOT_PICKUP_MS))
+        started = self._last_started_dt.get(job.name)
+        return slot <= now_utc and (started is None or started < slot)
+
     def check_live_stops_once(self, now_ms: int | None = None) -> list[str]:
         """One pass of the live stop watch; returns the books it started an exit-only tick for."""
         from hl_quant.hl_live_marks import load_live_marks
-        from hl_quant.live_stop_watch import scan_books
+        from hl_quant.live_stop_watch import FAILED_RETRY_MS, TRIGGER_COOLDOWN_MS, scan_books
 
         now = int(time.time() * 1000) if now_ms is None else int(now_ms)
         jobs = {book: pair for book, pair in self.live_stop_jobs().items() if pair[0].is_enabled()[0]}
@@ -118,13 +126,19 @@ class WatchersMixin(SchedulerBase):
             job_names=list(jobs),
             next_slot_ms=_next_slot_ms,
             last_trigger_ms=self._live_stop_last_ms,
-            is_running=lambda book: self._is_job_running(jobs[book][0].name),
+            is_running=lambda book: self._is_job_running(jobs[book][0].name)
+            or self._slot_waits_for_pickup(jobs[book][0], now_utc),
         ):
             if self._stop_event.is_set():
                 break
             self._live_stop_last_ms[name] = now
             print(f"[hl-worker] live stop breach in {name}: {breach.summary()}; running exit-only tick", flush=True)
-            self.run_job(jobs[name][1], quiet=True, trigger=RUN_TRIGGER_LIVE_STOP)
+            job = jobs[name][1]
+            last_start = self._last_started_dt.get(job.name)
+            rc = self.run_job(job, quiet=True, trigger=RUN_TRIGGER_LIVE_STOP)
+            if rc != 0 or self._last_started_dt.get(job.name) == last_start:
+                # The tick failed, or a busy lock skipped it (rc 0): the stop is still open.
+                self._live_stop_last_ms[name] = now - TRIGGER_COOLDOWN_MS + FAILED_RETRY_MS
             started.append(name)
         return started
 

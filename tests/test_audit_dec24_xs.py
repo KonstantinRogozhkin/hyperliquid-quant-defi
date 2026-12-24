@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,9 @@ import pytest
 from hl_quant import hl_xs_meta_combiner as xmc
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.alpha.xsec.config import DATA_GAP_HOLD_HOURS
+from hl_quant.scheduler import WorkerScheduler
 from tests.synthetic_xs import make_synthetic_market
+from tests.test_live_stop_watch import _write_breach
 
 HOUR_MS = 3_600_000
 T0 = (1_796_500_000_000 // HOUR_MS) * HOUR_MS
@@ -381,3 +384,77 @@ def test_live_sleeve_gets_no_discount_from_a_sleeve_the_fund_does_not_hold(tmp_p
     inside, batch, _ = costs({"xs_funding_shock_paper": -3_000.0, "xs_funding_vr_paper": 3_000.0})
     assert set(inside.values()) == {0.0}
     assert batch["netting_efficiency_pct"] == 100.0
+
+
+# --------------------------------------------------------------------------------------- live stop watch
+
+
+def _stop_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list[str], exit_codes: list[int]
+) -> WorkerScheduler:
+    monkeypatch.setenv("HL_USE_XS_META_COMBINER", "true")
+    monkeypatch.setenv("HL_XS_META_INCLUDE_PROMOTED_POOL", "true")
+
+    def runner(cmd: list[str], env: dict[str, str], timeout: float) -> int:
+        calls.append(Path(cmd[1]).name)
+        return exit_codes.pop(0) if exit_codes else 0
+
+    return WorkerScheduler(data_dir=tmp_path, runner=runner, telegram_enabled=False, dependency_wait_s={})
+
+
+def _watch(worker: WorkerScheduler, at: datetime) -> list[str]:
+    now_ms = int(at.timestamp() * 1000)
+    _write_breach(worker, now_ms, ["hl_xs_funding_shock_paper"])
+    return worker.check_live_stops_once(now_ms=now_ms)
+
+
+def test_failed_stop_tick_is_retried_in_a_minute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    worker = _stop_worker(tmp_path, monkeypatch, calls, [1, 0])
+    t0 = datetime(2027, 1, 5, 10, 25, tzinfo=timezone.utc)
+    attempts = [m for m in range(20) if _watch(worker, t0 + timedelta(minutes=m))]
+    # 10:25 fails, 10:26 works, then the usual 15-minute pause holds.
+    assert attempts == [0, 1, 16]
+
+
+def test_stop_tick_skipped_by_a_busy_lock_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    worker = _stop_worker(tmp_path, monkeypatch, calls, [])
+    t0 = datetime(2027, 1, 5, 10, 25, tzinfo=timezone.utc)
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_acquire_process_lock", lambda _name: None)  # another process runs the combiner
+        _watch(worker, t0)
+    assert calls == []
+    _watch(worker, t0 + timedelta(minutes=1))
+    assert calls == ["run_hl_xs_sleeve_exit_only_tick.py"]
+
+
+def test_stop_tick_never_takes_the_slot_of_the_hourly_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hl_quant.scheduling.runner as runner_mod
+
+    clock = {"now": datetime(2027, 1, 5, 10, 5, 5, tzinfo=timezone.utc)}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return clock["now"]
+
+    monkeypatch.setattr(runner_mod, "datetime", Clock)
+    calls: list[str] = []
+    worker = _stop_worker(tmp_path, monkeypatch, calls, [])
+    worker.jobs = [j for j in worker.jobs if j.name == "xs_meta_combiner"]
+
+    def poll(at: datetime) -> None:
+        clock["now"] = at
+        for job, _slot in worker.collect_due_jobs(at):
+            worker.run_job(job)
+
+    poll(clock["now"])
+    calls.clear()
+    clock["now"] = at = datetime(2027, 1, 5, 11, 5, 5, tzinfo=timezone.utc)  # five seconds past the slot
+    assert _watch(worker, at) == []
+    poll(at + timedelta(seconds=5))
+    assert calls == ["run_hl_xs_meta_combiner_tick.py"]
+    # The batch has started: a later breach is handled as usual.
+    clock["now"] = at = at + timedelta(minutes=20)
+    assert _watch(worker, at) == ["xs_funding_shock_paper"]

@@ -12,7 +12,8 @@ stays in one place and nothing is written by the watch itself.
 Guards keep the regular cadence intact: the watch never starts a book within the books' 10-minute
 idempotency guard of its last tick, nor within :data:`SLOT_MARGIN_MS` of its next scheduled tick
 (an exit-only tick there would make the scheduled tick skip), and at most once per
-:data:`TRIGGER_COOLDOWN_MS` per book. Paper books only; nothing here reaches testnet or real orders.
+:data:`TRIGGER_COOLDOWN_MS` per book. A tick that failed or never ran executed no stop, so it is tried
+again after :data:`FAILED_RETRY_MS`. Paper books only; nothing here reaches testnet or real orders.
 """
 
 from __future__ import annotations
@@ -42,6 +43,10 @@ POLL_SECONDS = 15.0
 # Leave the next scheduled tick alone: it must land outside the 10-minute guard of an exit-only tick.
 SLOT_MARGIN_MS = 15 * 60_000
 TRIGGER_COOLDOWN_MS = 15 * 60_000
+FAILED_RETRY_MS = 60_000
+# How long after its slot a scheduled tick may still wait for the main loop, which polls every 15 s. An
+# exit-only tick started in that window would pass for the scheduled one and cost the book its whole hour.
+SLOT_PICKUP_MS = 60_000
 
 
 def live_stop_watch_enabled() -> bool:
@@ -202,9 +207,11 @@ def scan_books(
 
 
 __all__ = [
+    "FAILED_RETRY_MS",
     "LIVE_STOP_BOOKS",
     "POLL_SECONDS",
     "SLOT_MARGIN_MS",
+    "SLOT_PICKUP_MS",
     "TRIGGER_COOLDOWN_MS",
     "LiveStopBreach",
     "book_config",
