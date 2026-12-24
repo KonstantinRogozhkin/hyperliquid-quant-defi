@@ -4,7 +4,7 @@ import type { GlossaryKey } from "../glossary";
 import { fmtBps, fmtGrouped, fmtPct, fmtPx, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 export { fmtPx };
 import { useLang } from "../i18n";
-import type { PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
+import type { FundPositionRow, PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
 import { isCtaDeal, isReserveDeal } from "./dealKinds";
 import { InfoTip, Tip } from "./Tooltip";
@@ -494,7 +494,7 @@ export function PositionSpreadModal({
   onNext,
   position,
 }: {
-  deal: PaybackOpenPositionRow;
+  deal: PaybackOpenPositionRow | FundPositionRow;
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;

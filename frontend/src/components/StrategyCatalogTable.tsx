@@ -6,6 +6,7 @@ import { useLang } from "../i18n";
 import { buildCatalogRows, canonicalCatalogId, type CatalogStrategyItem } from "../strategyCatalog";
 import { getStrategyGuide, STRATEGY_GUIDE_GROUPS, type StrategyGuideGroup } from "../strategyGuides";
 import type { AnalyticsPayload, OverviewPayload } from "../types";
+import { CatalogAprCell } from "./CatalogAprCell";
 import type { ModalTab } from "./StrategyDetailModal";
 import { Tip } from "./Tooltip";
 
@@ -596,7 +597,7 @@ export function StrategyCatalogTable({
       masterRow?.equityUsd ??
       num(data?.autopilot?.net_equity_usd) ??
       (childAllocSum > 0 ? childAllocSum : null);
-    const fundAprPct = masterRow?.currentAprPct ?? null;
+    const fundAprPct = masterRow?.displayAprKind === "loss" ? null : (masterRow?.currentAprPct ?? null);
     const fundDailyUsd = masterRow?.dailyCarryUsd ?? null;
     const totalPositions =
       masterRow?.openPositionsCount ??
@@ -785,50 +786,7 @@ export function StrategyCatalogTable({
           </td>
 
           {/* 4. APR / Daily Pace */}
-          <td className="num">
-            <div className="sc-cell-stack">
-              {row.displayAprPct !== null ? (
-                <div>
-                  <strong className={signCls(row.displayAprPct, 1)}>{fmtPct(row.displayAprPct, 1)}</strong>
-                  {row.targetAprPct !== null && (
-                    <span className="muted" style={{ fontWeight: 400, fontSize: 11.5 }}>
-                      {" "}
-                      / {fx(row.targetAprPct, 0, "%")}
-                    </span>
-                  )}
-                </div>
-              ) : (
-                <span className="muted">—</span>
-              )}
-              {row.displayAprKind === "rate" ? (
-                <span className="sc-sub-mono muted">{t("live rate", "ставка")}</span>
-              ) : row.displayAprKind === "realized" &&
-                row.forecastAprPct !== null &&
-                Math.abs(row.forecastAprPct - (row.displayAprPct ?? 0)) >= 1 ? (
-                <span className={`sc-sub-mono ${signCls(row.forecastAprPct, 1)}`}>
-                  {t("est.", "прогноз")} {fmtPct(row.forecastAprPct, 1)}
-                </span>
-              ) : row.displayAprKind === "realized" && row.isShortHistory && row.daysTracked !== null ? (
-                <span className="sc-sub-mono warn">
-                  {t(`${Math.round(row.daysTracked)}d history`, `за ${Math.round(row.daysTracked)}д`)}
-                </span>
-              ) : row.dailyCarryUsd !== null ? (
-                <span className={`sc-sub-mono ${signCls(row.dailyCarryUsd, 1)}`}>
-                  {fmtSignedUsd(row.dailyCarryUsd, 1)}/{t("d", "д")}
-                </span>
-              ) : row.tickPnlUsd !== null && Math.abs(row.tickPnlUsd) >= 0.05 ? (
-                <span className={`sc-sub-mono ${signCls(row.tickPnlUsd, 2)}`}>
-                  {t("tick", "тик")} {fmtSignedUsd(row.tickPnlUsd, 1)}
-                </span>
-              ) : row.daysTracked !== null && row.daysTracked < 14 ? (
-                <span className="sc-sub-mono muted">
-                  {t(`${Math.round(row.daysTracked)}d history`, `история ${Math.round(row.daysTracked)}д`)}
-                </span>
-              ) : (
-                <span className="sc-sub-mono muted">—</span>
-              )}
-            </div>
-          </td>
+          <CatalogAprCell row={row} />
 
           {/* 5. Equity Trend Sparkline */}
           <td className="sc-col-spark">

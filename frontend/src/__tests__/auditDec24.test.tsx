@@ -1,0 +1,266 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CatalogAprCell } from "../components/CatalogAprCell";
+import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
+import { AprMeta, aprLabel } from "../components/StrategyShowcaseParts";
+import { modalDeal } from "../fundDeals";
+import { fmtPx, fmtUsd } from "../helpers";
+import { LangProvider } from "../i18n";
+import { buildCatalogRows } from "../strategyCatalog";
+import type { AnalyticsPayload, FundPositionRow, OverviewPayload, PaybackOpenPositionRow } from "../types";
+
+/** Regression tests for the frontend findings of the 24 December audit. */
+
+const SEP = "\u202F";
+
+const en = (ui: ReactElement) => <LangProvider>{ui}</LangProvider>;
+
+beforeEach(() => localStorage.setItem("hl_desk_lang", "en"));
+afterEach(() => localStorage.removeItem("hl_desk_lang"));
+
+describe("formatters at a rounding boundary", () => {
+  it("picks the unit by the rounded value", () => {
+    expect(fmtUsd(999_999.6)).toBe("$1M");
+    expect(fmtUsd(-999_999.6)).toBe("-$1M");
+    expect(fmtUsd(999_999.4)).toBe(`$999${SEP}999`);
+    expect(fmtUsd(999_950_000)).toBe("$1B");
+    expect(fmtUsd(999_940_000)).toBe("$999.9M");
+  });
+
+  it("groups thousands and never prints an exponent for a price", () => {
+    expect(fmtPx(999.996)).toBe(`1${SEP}000`);
+    expect(fmtPx(42.156)).toBe("42.16");
+    expect(fmtPx(0.0000001234)).toBe("0.0000001234");
+    expect(fmtPx(0.00001234)).toBe("0.00001234");
+  });
+});
+
+function catalog(netReturnPct: number, netApyPct: number | null) {
+  const data = {
+    payback: {
+      strategies: [
+        {
+          strategy_id: "cross_dex_paper",
+          label_en: "Cross-DEX",
+          label_ru: "Кросс-DEX",
+          net_delta_pct: netReturnPct,
+          current_net_apr_pct: 12,
+          target_working_apr_pct: 15,
+          net_carry_per_day_usd: 32,
+          open_positions_count: 3,
+          history: [],
+          status_code: "recovering",
+          eta_breakeven_days: 90,
+        },
+      ],
+      churn_detectors: [],
+      open_positions: [],
+    },
+  } as unknown as OverviewPayload;
+  const analytics = {
+    leaderboard: [
+      { id: "cross_dex", net_returns: { all_time: netReturnPct }, net_apy: { all_time: netApyPct }, days_tracked: 40 },
+    ],
+    curves: {},
+  } as unknown as AnalyticsPayload;
+  return buildCatalogRows(data, analytics)[0];
+}
+
+const aprCell = (row: ReturnType<typeof catalog>) =>
+  render(
+    en(
+      <table>
+        <tbody>
+          <tr>
+            <CatalogAprCell row={row} />
+          </tr>
+        </tbody>
+      </table>,
+    ),
+  );
+
+describe("strategy catalog APR", () => {
+  it("shows the loss of a losing strategy and names the forecast separately", () => {
+    const row = catalog(-3, null);
+    expect(row).toMatchObject({ displayAprPct: -3, displayAprKind: "loss", currentAprPct: -3, forecastAprPct: 12 });
+    expect(aprLabel(row, " a year")).toBe("-3%");
+
+    const { container } = aprCell(row);
+    const cell = container.querySelector("td")!;
+    expect(cell.querySelector("strong")).toHaveTextContent("-3%");
+    expect(cell.querySelector("strong")).toHaveClass("neg");
+    expect(cell).toHaveTextContent("loss over 40d · est. +12%");
+    // The 15% target is an annual rate, the loss is not
+    expect(cell).not.toHaveTextContent("/ 15%");
+
+    render(en(<AprMeta item={row} />));
+    expect(screen.getByText(/loss over 40d · est\. pace \+12%/)).toBeInTheDocument();
+  });
+
+  it("labels a forecast as a forecast and keeps the realized APY first", () => {
+    const young = catalog(0.4, null);
+    expect(young).toMatchObject({ displayAprPct: 12, displayAprKind: "forecast" });
+    const { container } = aprCell(young);
+    expect(container.querySelector("td")).toHaveTextContent("+12% / 15%est. pace · +$32/d");
+    expect(catalog(0.9, 8)).toMatchObject({ displayAprPct: 8, displayAprKind: "realized" });
+  });
+});
+
+const fundRow = (over: Partial<FundPositionRow>): FundPositionRow => ({
+  strategy_id: "cex_dex_paper",
+  strategy_label_en: "CEX × DEX",
+  strategy_label_ru: "CEX × DEX",
+  category: "spread",
+  symbol: "HYPE",
+  direction: "Short HL / Long Binance",
+  side: null,
+  notional_usd: 10_000,
+  hours_held: 20,
+  entry_plus_exit_cost_usd: 5,
+  earned_carry_usd: 9,
+  basis_mtm_usd: 1,
+  net_pnl_usd: 5,
+  payback_pct: 80,
+  carry_payback_pct: 80,
+  carry_per_day_usd: 4,
+  live_apr_pct: 14,
+  eta_breakeven_hours: 5,
+  status_code: "recovering",
+  status_en: "Recovering",
+  status_ru: "Окупается",
+  sleeve_weight_pct: 17,
+  sleeve_allocation_usd: 42_500,
+  fund_scale: 0.425,
+  ...over,
+});
+
+const FUND_ROWS: FundPositionRow[] = [
+  fundRow({
+    strategy_id: "hyperevm_yield_stack", strategy_label_en: "HyperEVM Yield Stack", category: "reserve",
+    symbol: "Pendle PT-sUSDx (Ethereum)", direction: "Yield Stack Reserve", notional_usd: 117_500,
+    net_pnl_usd: null, payback_pct: 100, carry_per_day_usd: 40, status_en: "Yielding",
+  }),
+  fundRow({}),
+  fundRow({
+    strategy_id: "xs_clv_pressure_paper", strategy_label_en: "CLV-14 Bar-Pressure", category: "leg", side: "short",
+    symbol: "ZEC", direction: "Short Perp", notional_usd: 1_500, net_pnl_usd: -60, payback_pct: null,
+    carry_per_day_usd: null, live_apr_pct: null, status_code: "flat", status_en: "Flat",
+  }),
+];
+
+const accountRow = (over: Partial<PaybackOpenPositionRow>) =>
+  ({ ...fundRow({}), is_experimental: false, fund_scale: undefined, category: undefined, ...over }) as unknown as PaybackOpenPositionRow;
+
+const ACCOUNT_ROWS = [
+  { strategy_id: "autopilot", strategy_label_en: "Capital Autopilot", symbol: "Tier-0 Lending (25%)", direction: "HyperEVM Stable Lending Reserve", notional_usd: 62_500 },
+  { strategy_id: "spot_perp_paper", strategy_label_en: "Spot + Perp", symbol: "PURR", direction: "Long Spot PURR / Short Perp PURR", notional_usd: 30_000, net_pnl_usd: -600 },
+].map((over) => {
+  const { fund_scale: _scale, category: _category, side: _side, ...row } = accountRow(over) as unknown as Record<string, unknown>;
+  return row as unknown as PaybackOpenPositionRow;
+});
+
+function fundOverview(fundPositions?: FundPositionRow[]): OverviewPayload {
+  const sleeve = (name: string, pct: number) => ({ name, actual_weight_pct: pct, target_weight_pct: pct, allocation_usd: pct * 2_500 });
+  return {
+    generated_at_utc: "2026-12-24 12:00 UTC",
+    autopilot: {
+      sleeves: [
+        sleeve("hyperevm_yield_stack", 47),
+        sleeve("tier0_lending_reserve", 25),
+        sleeve("cex_dex_paper", 17),
+        sleeve("xs_clv_pressure_paper", 8),
+        sleeve("spot_perp", 0),
+      ],
+    },
+    payback: {
+      primary_strategy_id: "autopilot",
+      strategies: [{ strategy_id: "autopilot", label_en: "Autopilot", label_ru: "Автопилот", open_positions_count: 21, history: [] }],
+      open_positions: ACCOUNT_ROWS,
+      churn_detectors: [],
+      ...(fundPositions && { fund_positions: fundPositions }),
+    },
+  } as unknown as OverviewPayload;
+}
+
+const fundPage = (data: OverviewPayload) =>
+  render(
+    en(
+      <PortfolioWorkspace
+        data={data}
+        proMode
+        accountScope="demo"
+        standaloneFundMode
+        onAccountScopeChange={() => undefined}
+        onNavigateRadar={() => undefined}
+        onNavigateStrategies={() => undefined}
+      />,
+    ),
+  );
+
+const bodyRows = () => [...document.querySelectorAll<HTMLTableRowElement>("tbody tr[data-cat]")];
+
+describe("fund page: open positions", () => {
+  it("lists and sums the fund's own positions, baskets and Yield Stack included", async () => {
+    fundPage(fundOverview(FUND_ROWS));
+    expect(bodyRows().map((r) => r.querySelector("strong")!.textContent)).toEqual([
+      "Pendle PT-sUSDx (Ethereum)", "HYPE", "ZEC",
+    ]);
+    const total = screen.getByTestId("deals-total-row");
+    expect(total).toHaveTextContent("Total (deals: 2, reserves: 1)");
+    expect(total).toHaveTextContent("$129 000");
+    expect(total).toHaveTextContent("+$44");
+    expect(total).toHaveTextContent("-$55");
+    expect(screen.queryByTestId("deals-scale-note")).toBeNull();
+    // Spot + Perp has no weight in the fund, so its account position is not here
+    expect(document.body).not.toHaveTextContent("PURR");
+    expect(screen.getByRole("button", { name: /Active Deals & Allocation \(2\)/ })).toBeInTheDocument();
+
+    // A basket leg shows its side, has no payback figure and opens no spread chart
+    const leg = bodyRows()[2];
+    expect(leg.querySelector(".leg-chip")).toHaveClass("leg-short");
+    expect(leg.querySelector(".badge")!.textContent).toBe("Flat");
+    expect(leg).not.toHaveAttribute("tabindex");
+    expect(bodyRows()[1]).toHaveAttribute("tabindex", "0");
+
+    const user = userEvent.setup();
+    const legend = within(document.querySelector<HTMLElement>(".home-alloc-legend")!);
+    await user.click(legend.getByRole("button", { name: /Yield Stack/ }));
+    expect(bodyRows().map((r) => r.dataset.cat)).toEqual(["reserve"]);
+    await user.click(legend.getByRole("button", { name: /CLV/ }));
+    expect(bodyRows().map((r) => r.querySelector("strong")!.textContent)).toEqual(["ZEC"]);
+  });
+
+  it("opens a fund pair under the account id the history endpoint knows", () => {
+    expect(modalDeal(fundRow({ strategy_id: "spot_perp" }))).toMatchObject({ strategy_id: "spot_perp_paper", notional_usd: 10_000 });
+    expect(modalDeal(fundRow({ strategy_id: "crisis_cta", category: "cta", side: "long", symbol: "BTC (CTA)" }))).toMatchObject({
+      strategy_id: "autopilot",
+    });
+    expect(modalDeal(FUND_ROWS[2])).toBeNull();
+  });
+
+  it("sorts rows without a figure last", async () => {
+    fundPage(fundOverview(FUND_ROWS));
+    const user = userEvent.setup();
+    const sort = screen.getByLabelText("Sort open deals");
+    await user.selectOptions(sort, "pnl_desc");
+    expect(bodyRows().map((r) => r.querySelector("strong")!.textContent)).toEqual(["HYPE", "ZEC", "Pendle PT-sUSDx (Ethereum)"]);
+    await user.selectOptions(sort, "pnl_asc");
+    expect(bodyRows().map((r) => r.querySelector("strong")!.textContent)).toEqual(["ZEC", "HYPE", "Pendle PT-sUSDx (Ethereum)"]);
+  });
+
+  it("says that an older backend only sends strategy accounts and shows no total", async () => {
+    fundPage(fundOverview());
+    expect(bodyRows()).toHaveLength(2);
+    expect(screen.getByTestId("deals-scale-note")).toHaveTextContent("Strategy accounts, not fund scale");
+    expect(screen.queryByTestId("deals-total-row")).toBeNull();
+    // The count comes from the fund's own row, not from the listed accounts
+    expect(screen.getByRole("button", { name: /Active Deals & Allocation \(21\)/ })).toBeInTheDocument();
+    const user = userEvent.setup();
+    const legend = document.querySelector<HTMLElement>(".home-alloc-legend")!;
+    await user.click(within(legend).getByRole("button", { name: /Yield Stack/ }));
+    expect(bodyRows()).toHaveLength(0);
+    expect(screen.getByText("No open positions match the current filter.")).toBeInTheDocument();
+  });
+});
