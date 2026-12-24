@@ -59,7 +59,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 1,
-    "config_hash": "176f335e186b",
+    "config_hash": "6d444d467e66",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 40.0,
     "cum_funding_usd": 6.21,
@@ -101,7 +101,7 @@
       "cex_raw_symbol": "ADAUSDT",
       "cex_venue": "binance",
       "coin": "ADA",
-      "config_hash": "176f335e186b",
+      "config_hash": "6d444d467e66",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 10.0,
       "cum_funding_usd": 51.8265,
@@ -247,7 +247,7 @@
      1.0,
      0.0,
      "dev",
-     "176f335e186b"
+     "6d444d467e66"
     ]
    ]
   },
@@ -348,7 +348,7 @@
      true,
      "hard_flip(-120.0%)",
      "dev",
-     "176f335e186b"
+     "6d444d467e66"
     ]
    ]
   }
@@ -359,7 +359,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 1,
-   "config_hash": "176f335e186b",
+   "config_hash": "6d444d467e66",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 40.0,
    "cum_funding_usd": 6.21,
@@ -401,7 +401,7 @@
      "cex_raw_symbol": "ADAUSDT",
      "cex_venue": "binance",
      "coin": "ADA",
-     "config_hash": "176f335e186b",
+     "config_hash": "6d444d467e66",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 10.0,
      "cum_funding_usd": 51.8265,
@@ -512,7 +512,7 @@
     "build_sha": "dev",
     "cex_venue": "binance",
     "coin": "SOL",
-    "config_hash": "176f335e186b",
+    "config_hash": "6d444d467e66",
     "cost_usd": 40.0,
     "direction": "short_hl_long_cex",
     "entry_spread_apr_pct": 60.0,

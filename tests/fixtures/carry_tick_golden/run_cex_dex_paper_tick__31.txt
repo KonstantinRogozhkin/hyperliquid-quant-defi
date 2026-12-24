@@ -79,7 +79,7 @@
     "capital_pullback_on_signal": true,
     "capital_pulled_back_usd": 40012.15,
     "closed_pairs_count": 0,
-    "config_hash": "badc189b6fb7",
+    "config_hash": "7456713b1403",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 13.5,
     "cum_funding_usd": 0.0,
@@ -140,7 +140,7 @@
       "concave_child_clip_usd": 30000.0,
       "concave_exec_sec": 0.0,
       "concave_slice_count": 1,
-      "config_hash": "badc189b6fb7",
+      "config_hash": "7456713b1403",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 13.5,
       "cum_funding_usd": 0.0,
@@ -352,7 +352,7 @@
      1.0,
      0.0,
      "dev",
-     "badc189b6fb7"
+     "7456713b1403"
     ]
    ]
   },
@@ -406,7 +406,7 @@
      false,
      "streak=1",
      "dev",
-     "badc189b6fb7"
+     "7456713b1403"
     ]
    ]
   }
@@ -417,7 +417,7 @@
    "capital_pullback_on_signal": true,
    "capital_pulled_back_usd": 40012.15,
    "closed_pairs_count": 0,
-   "config_hash": "badc189b6fb7",
+   "config_hash": "7456713b1403",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 13.5,
    "cum_funding_usd": 0.0,
@@ -478,7 +478,7 @@
      "concave_child_clip_usd": 30000.0,
      "concave_exec_sec": 0.0,
      "concave_slice_count": 1,
-     "config_hash": "badc189b6fb7",
+     "config_hash": "7456713b1403",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 13.5,
      "cum_funding_usd": 0.0,
@@ -654,7 +654,7 @@
     "build_sha": "dev",
     "cex_venue": "binance",
     "coin": "BTC",
-    "config_hash": "badc189b6fb7",
+    "config_hash": "7456713b1403",
     "cost_usd": 13.5,
     "direction": "Short BINANCE / Long HL",
     "entry_cex_limit_px": 80018.37238240917,

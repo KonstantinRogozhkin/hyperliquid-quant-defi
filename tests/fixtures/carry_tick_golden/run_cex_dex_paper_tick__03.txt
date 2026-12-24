@@ -39,20 +39,20 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 1,
-    "config_hash": "5b0ac1cf6bce",
+    "config_hash": "ac865d03d0dc",
     "cum_basis_mtm_usd": 0.0,
-    "cum_costs_usd": 6.8,
+    "cum_costs_usd": 7.2,
     "cum_funding_usd": 0.72,
     "cum_idle_yield_usd": 1.0705,
     "cum_tier0_lending_yield_usd": 1.0705,
-    "equity_usd": 107994.9905,
+    "equity_usd": 107994.5905,
     "ewma_apr_by_key": {
      "FARTCOIN@bybit:short_hl": 78.84
     },
     "free_cash_usd": 0.0,
     "fx_peg_deviation_bps": 0.0,
     "gate_rejections": {},
-    "idle_cash_usd": 107994.9905,
+    "idle_cash_usd": 107994.5905,
     "idle_cash_yield_usd": 1.0705,
     "in_centralized_treasury": true,
     "last_clamped_ms": 0,
@@ -67,12 +67,12 @@
     "nav_guard_triggers": 0,
     "observed_at_utc": "2026-12-07 16:13 UTC",
     "payback_achieved_count": 1,
-    "pooled_treasury_usd": 107994.9905,
+    "pooled_treasury_usd": 107994.5905,
     "positions": {},
     "recent_gate_rejections": [],
     "reserve_apr_pct": 10.42,
     "reserve_yield_usd": 1.0705,
-    "return_pct": 7.995,
+    "return_pct": 7.9946,
     "risk_telemetry": {
      "active_pairs": 0,
      "fx_peg_deviation_bps": 0.0,
@@ -82,10 +82,10 @@
      "nav_guard_triggered": false,
      "usdt_usdc_fx_rate": 1.0,
      "venue_breakdown_usd": {
-      "HyperEVM Lending (Morpho/Felix)": 107994.99
+      "HyperEVM Lending (Morpho/Felix)": 107994.59
      }
     },
-    "share_price": 1.07995,
+    "share_price": 1.079946,
     "spread_history_by_key": {
      "FARTCOIN@bybit:short_hl": [
       [
@@ -102,8 +102,8 @@
      }
     },
     "starting_capital_usd": 100000.0,
-    "swept_to_treasury_usd": 107994.9905,
-    "swept_treasury_usd": 107994.9905,
+    "swept_to_treasury_usd": 107994.5905,
+    "swept_treasury_usd": 107994.5905,
     "tick_idle_yield_usd": 1.0705,
     "tick_reserve_yield_usd": 1.0705,
     "treasury_lending_apr_pct": 10.42,
@@ -137,23 +137,23 @@
     [
      1796660000000,
      "2026-12-07 16:13 UTC",
-     107994.9905,
-     7.995,
+     107994.5905,
+     7.9946,
      0.0,
      0,
      0,
-     107994.9905,
-     107994.9905,
+     107994.5905,
+     107994.5905,
      0.72,
      0.0,
-     6.8,
+     7.2,
      1.0705,
      1.0705,
      false,
      1.0,
      0.0,
      "dev",
-     "5b0ac1cf6bce"
+     "ac865d03d0dc"
     ]
    ]
   },
@@ -165,12 +165,12 @@
       "saved_at_ms": 1796660000000,
       "snapshots": [
        {
-        "cum_fees_usd": -6.8,
+        "cum_fees_usd": -7.2,
         "cum_funding_usd": 10.72,
         "event": "exit:blacklisted_coin",
         "ewma_24h_apr": 41.39,
         "fixed_yu_apr": null,
-        "net_pnl_usd": 3.92,
+        "net_pnl_usd": 3.52,
         "observed_at_utc": "2026-12-07T16:13:20Z",
         "px_long": 1.0,
         "px_short": 1.0,
@@ -233,10 +233,10 @@
      null,
      true,
      8000.0,
-     6.8,
-     6.8,
+     7.2,
+     7.2,
      1.0,
-     3.92,
+     3.52,
      10.72,
      0.0,
      40.0,
@@ -248,7 +248,7 @@
      true,
      "blacklisted_coin",
      "dev",
-     "5b0ac1cf6bce"
+     "ac865d03d0dc"
     ]
    ]
   }
@@ -259,20 +259,20 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 1,
-   "config_hash": "5b0ac1cf6bce",
+   "config_hash": "ac865d03d0dc",
    "cum_basis_mtm_usd": 0.0,
-   "cum_costs_usd": 6.8,
+   "cum_costs_usd": 7.2,
    "cum_funding_usd": 0.72,
    "cum_idle_yield_usd": 1.0705,
    "cum_tier0_lending_yield_usd": 1.0705,
-   "equity_usd": 107994.9905,
+   "equity_usd": 107994.5905,
    "ewma_apr_by_key": {
     "FARTCOIN@bybit:short_hl": 78.84
    },
    "free_cash_usd": 0.0,
    "fx_peg_deviation_bps": 0.0,
    "gate_rejections": {},
-   "idle_cash_usd": 107994.9905,
+   "idle_cash_usd": 107994.5905,
    "idle_cash_yield_usd": 1.0705,
    "in_centralized_treasury": true,
    "last_clamped_ms": 0,
@@ -287,12 +287,12 @@
    "nav_guard_triggers": 0,
    "observed_at_utc": "2026-12-07 16:13 UTC",
    "payback_achieved_count": 1,
-   "pooled_treasury_usd": 107994.9905,
+   "pooled_treasury_usd": 107994.5905,
    "positions": {},
    "recent_gate_rejections": [],
    "reserve_apr_pct": 10.42,
    "reserve_yield_usd": 1.0705,
-   "return_pct": 7.995,
+   "return_pct": 7.9946,
    "risk_telemetry": {
     "active_pairs": 0,
     "fx_peg_deviation_bps": 0.0,
@@ -302,10 +302,10 @@
     "nav_guard_triggered": false,
     "usdt_usdc_fx_rate": 1.0,
     "venue_breakdown_usd": {
-     "HyperEVM Lending (Morpho/Felix)": 107994.99
+     "HyperEVM Lending (Morpho/Felix)": 107994.59
     }
    },
-   "share_price": 1.07995,
+   "share_price": 1.079946,
    "spread_history_by_key": {
     "FARTCOIN@bybit:short_hl": [
      [
@@ -322,8 +322,8 @@
     }
    },
    "starting_capital_usd": 100000.0,
-   "swept_to_treasury_usd": 107994.9905,
-   "swept_treasury_usd": 107994.9905,
+   "swept_to_treasury_usd": 107994.5905,
+   "swept_treasury_usd": 107994.5905,
    "tick_idle_yield_usd": 1.0705,
    "tick_reserve_yield_usd": 1.0705,
    "treasury_lending_apr_pct": 10.42,
@@ -338,15 +338,15 @@
     "build_sha": "dev",
     "cex_venue": "bybit",
     "coin": "FARTCOIN",
-    "config_hash": "5b0ac1cf6bce",
-    "cost_usd": 6.8,
+    "config_hash": "ac865d03d0dc",
+    "cost_usd": 7.2,
     "direction": "Short HL / Long BYBIT",
     "entry_spread_apr_pct": 40.0,
     "ewma_24h_apr_at_entry": 0.0,
     "execution_tif": "Alo",
     "exit_cex_limit_px": null,
     "exit_hl_limit_px": 0.9998003492023507,
-    "final_net_pnl_usd": 3.92,
+    "final_net_pnl_usd": 3.52,
     "funding_pnl_usd": 10.72,
     "hours_held": 1.0,
     "limit_px": 0.9998003492023507,
@@ -357,7 +357,7 @@
     "paid_back": true,
     "post_only_safe": true,
     "reason": "blacklisted_coin",
-    "round_trip_cost_usd": 6.8,
+    "round_trip_cost_usd": 7.2,
     "short_hl": true,
     "signal_source": "spot_1h_funding",
     "spread_apr_pct": 78.84,

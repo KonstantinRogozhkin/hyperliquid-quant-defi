@@ -39,7 +39,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 0,
-    "config_hash": "c21cdd56635d",
+    "config_hash": "1d350843d598",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 0.0021,
@@ -81,7 +81,7 @@
       "cex_symbol": "TRAPPEDUSDT",
       "cex_venue": "bybit",
       "coin": "TRAPPED",
-      "config_hash": "c21cdd56635d",
+      "config_hash": "1d350843d598",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 2.0,
       "cum_funding_usd": 5.0021,
@@ -215,7 +215,7 @@
      1.0,
      0.0,
      "dev",
-     "c21cdd56635d"
+     "1d350843d598"
     ]
    ]
   }
@@ -226,7 +226,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 0,
-   "config_hash": "c21cdd56635d",
+   "config_hash": "1d350843d598",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 0.0021,
@@ -268,7 +268,7 @@
      "cex_symbol": "TRAPPEDUSDT",
      "cex_venue": "bybit",
      "coin": "TRAPPED",
-     "config_hash": "c21cdd56635d",
+     "config_hash": "1d350843d598",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 2.0,
      "cum_funding_usd": 5.0021,

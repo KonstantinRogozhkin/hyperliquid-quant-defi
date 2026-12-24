@@ -41,7 +41,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 0,
-    "config_hash": "8b097835b93b",
+    "config_hash": "ed1c21adc4fa",
     "cum_basis_mtm_usd": -160.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 3.653,
@@ -83,7 +83,7 @@
       "cex_raw_symbol": "ZETAUSDT",
       "cex_venue": "binance",
       "coin": "ZETA",
-      "config_hash": "8b097835b93b",
+      "config_hash": "ed1c21adc4fa",
       "cum_basis_mtm_usd": -160.0,
       "cum_cost_usd": 2.0,
       "cum_funding_usd": 8.653,
@@ -228,7 +228,7 @@
      1.02,
      200.0,
      "dev",
-     "8b097835b93b"
+     "ed1c21adc4fa"
     ]
    ]
   }
@@ -239,7 +239,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 0,
-   "config_hash": "8b097835b93b",
+   "config_hash": "ed1c21adc4fa",
    "cum_basis_mtm_usd": -160.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 3.653,
@@ -281,7 +281,7 @@
      "cex_raw_symbol": "ZETAUSDT",
      "cex_venue": "binance",
      "coin": "ZETA",
-     "config_hash": "8b097835b93b",
+     "config_hash": "ed1c21adc4fa",
      "cum_basis_mtm_usd": -160.0,
      "cum_cost_usd": 2.0,
      "cum_funding_usd": 8.653,

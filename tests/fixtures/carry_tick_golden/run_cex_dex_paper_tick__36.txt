@@ -59,7 +59,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 1,
-    "config_hash": "4c449abc169a",
+    "config_hash": "b223990cc062",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 40.0,
     "cum_funding_usd": 3.105,
@@ -101,7 +101,7 @@
       "cex_raw_symbol": "SOLUSDT",
       "cex_venue": "binance",
       "coin": "SOL",
-      "config_hash": "4c449abc169a",
+      "config_hash": "b223990cc062",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 10.0,
       "cum_funding_usd": 82.1918,
@@ -252,7 +252,7 @@
      1.0,
      0.0,
      "dev",
-     "4c449abc169a"
+     "b223990cc062"
     ]
    ]
   },
@@ -353,7 +353,7 @@
      true,
      "cex_venue_cap_rebalance",
      "dev",
-     "4c449abc169a"
+     "b223990cc062"
     ]
    ]
   }
@@ -364,7 +364,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 1,
-   "config_hash": "4c449abc169a",
+   "config_hash": "b223990cc062",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 40.0,
    "cum_funding_usd": 3.105,
@@ -406,7 +406,7 @@
      "cex_raw_symbol": "SOLUSDT",
      "cex_venue": "binance",
      "coin": "SOL",
-     "config_hash": "4c449abc169a",
+     "config_hash": "b223990cc062",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 10.0,
      "cum_funding_usd": 82.1918,
@@ -522,7 +522,7 @@
     "build_sha": "dev",
     "cex_venue": "binance",
     "coin": "ADA",
-    "config_hash": "4c449abc169a",
+    "config_hash": "b223990cc062",
     "cost_usd": 40.0,
     "entry_fee_usd": 10.0,
     "entry_spread_apr_pct": 30.0,

@@ -39,7 +39,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 0,
-    "config_hash": "c68783665eee",
+    "config_hash": "f927693fa8a2",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 0.0137,
@@ -80,7 +80,7 @@
       "cex_sign": 1.0,
       "cex_venue": "okx",
       "coin": "ARB",
-      "config_hash": "c68783665eee",
+      "config_hash": "f927693fa8a2",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 3.0,
       "cum_funding_usd": 10.0137,
@@ -216,7 +216,7 @@
      1.0,
      0.0,
      "dev",
-     "c68783665eee"
+     "f927693fa8a2"
     ]
    ]
   }
@@ -227,7 +227,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 0,
-   "config_hash": "c68783665eee",
+   "config_hash": "f927693fa8a2",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 0.0137,
@@ -268,7 +268,7 @@
      "cex_sign": 1.0,
      "cex_venue": "okx",
      "coin": "ARB",
-     "config_hash": "c68783665eee",
+     "config_hash": "f927693fa8a2",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 3.0,
      "cum_funding_usd": 10.0137,
