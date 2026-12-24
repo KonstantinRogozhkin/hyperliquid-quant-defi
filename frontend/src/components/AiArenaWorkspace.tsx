@@ -319,7 +319,7 @@ export function AiArenaWorkspace({
               </h3>
               {resetMs && (
                 <small className="muted" data-testid="ai-arena-period">
-                  {t(`All results since ${resetLabel(resetMs, "en")}, when the arms got equal rules.`, `Все результаты с ${resetLabel(resetMs, "ru")}, когда правила участников уравняли.`)}
+                  {t(`All results since the last reset, ${resetLabel(resetMs, "en")}.`, `Все результаты с последнего сброса, ${resetLabel(resetMs, "ru")}`)}
                 </small>
               )}
               <small className="muted">{t("Click any row to inspect its latest decision, tools, and history.", "Нажмите на строку, чтобы открыть подробный разбор решения, инструментов и истории.")}</small>
