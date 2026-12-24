@@ -1,0 +1,52 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "run_mm_paper_queue_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_mm_calibration/calibration.json": {
+   "__text__": "{\"ETH\": {\"coin\": \"ETH\", \"calibration_ok\": true, \"implied_min_half_spread_bps\": 3.0, \"adverse_term_bps\": 1.5, \"maker_fee_bps\": 1.5, \"kappa_per_bp\": 0.35, \"kappa_non_adverse_per_bp\": 0.45, \"arrival_a_non_adverse_per_sec\": 0.1, \"empirical_sigma_tau_bps\": 10.0, \"observed_at_ms\": 1699999990000, \"toxicity_by_depth_bps\": {\"4\": 1.0}, \"depth_curve\": [{\"delta_bps\": 1.5, \"non_adverse_hits\": 10.0}, {\"delta_bps\": 2.0, \"non_adverse_hits\": 8.0}]}}"
+  }
+ },
+ "kwargs": {
+  "coins": {
+   "__tuple__": [
+    "ETH"
+   ]
+  },
+  "liq_cascade_biases": {
+   "ETH": -0.8
+  },
+  "now_ms": 1700000000000,
+  "snapshots": {
+   "ETH": {
+    "__tuple__": [
+     [
+      {
+       "__tuple__": [
+        2499.5,
+        5.0
+       ]
+      }
+     ],
+     [
+      {
+       "__tuple__": [
+        2500.5,
+        5.0
+       ]
+      }
+     ]
+    ]
+   }
+  }
+ },
+ "now_ms": 1700000000000,
+ "test": "tests/test_audit_mm_v3.py::test_liq_cascade_bias_disables_exposed_side_and_skips_paper_fill"
+}

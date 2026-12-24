@@ -1,0 +1,213 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "run_mm_paper_queue_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_mm_calibration/tkan_models.json": {
+   "__text__": "{\n  \"io:NBIS\": {\n    \"n_knots\": 5,\n    \"lags\": [\n      0,\n      1,\n      3\n    ],\n    \"ridge_alpha\": 120.0,\n    \"max_pred_bps\": 2.5,\n    \"lag_grid_sec\": 1.0,\n    \"fitted\": true,\n    \"feature_names\": [\n      \"imbalance1_lag0\",\n      \"imbalance5_lag0\",\n      \"micro_disp_bps_lag0\",\n      \"spread_bps_lag0\",\n      \"imbalance1_lag1\",\n      \"imbalance5_lag1\",\n      \"micro_disp_bps_lag1\",\n      \"spread_bps_lag1\",\n      \"imbalance1_lag3\",\n      \"imbalance5_lag3\",\n      \"micro_disp_bps_lag3\",\n      \"spread_bps_lag3\"\n    ],\n    \"bias\": -0.022100943856554575,\n    \"feat_center\": [\n      0.055803693475193865,\n      0.06630435014105335,\n      0.19531292716292445,\n      7.0000000000000995,\n      0.055803693475193865,\n      0.06630435014105335,\n      0.19531292716292445,\n      7.000000000000089,\n      0.055803693475193865,\n      0.06630435014105335,\n      0.19531292716292445,\n      7.000000000000089\n    ],\n    \"feat_scale\": [\n      0.5459199985094773,\n      0.7107318284790305,\n      1.9107199947829292,\n      1.0,\n      0.5459199985094773,\n      0.7107318284790305,\n      1.9107199947829292,\n      1.0,\n      0.5459199985094773,\n      0.7107318284790305,\n      1.9107199947829292,\n      1.0\n    ],\n    \"weights_dm\": [\n      [\n        -0.41851429172886967,\n        -0.4013115225462,\n        0.044346393622337624,\n        0.5002413689708571,\n        0.26646304260440185\n      ],\n      [\n        -0.408504396006607,\n        -0.4083280778274293,\n        0.04406628869748223,\n        0.49373505590678973,\n        0.2702561201522915\n      ],\n      [\n        -0.4185142917287852,\n        -0.4013115225462656,\n        0.04434639362229924,\n        0.5002413689707006,\n        0.26646304260457754\n      ],\n      [\n        0.0,\n        -3.104745777479168e-13,\n        -0.008775009077648496,\n        4.859487087581696e-13,\n        0.0\n      ],\n      [\n        -0.3648676344743594,\n        -0.33086850369931886,\n        0.04727461891683491,\n        0.40479791747425337,\n        0.23488859270511694\n      ],\n      [\n        -0.35681264175520694,\n        -0.336874666140987,\n        0.04643053482988792,\n        0.4000658202845713,\n        0.23841594370426133\n      ],\n      [\n        -0.3648676344742451,\n        -0.3308685036994525,\n        0.047274618916834904,\n        0.40479791747410615,\n        0.23488859270528364\n      ],\n      [\n        0.0,\n        -1.8980360817434726e-13,\n        -0.008775009077753351,\n        4.702940379699901e-13,\n        0.0\n      ],\n      [\n        -0.223604211304308,\n        -0.22672575640637954,\n        0.06992576524982687,\n        0.23342538146778524,\n        0.1382038119156025\n      ],\n      [\n        -0.2181029169361951,\n        -0.23005800363092865,\n        0.06857908543310687,\n        0.2302255138161741,\n        0.1405813122403698\n      ],\n      [\n        -0.2236042113041452,\n        -0.22672575640664436,\n        0.06992576524991777,\n        0.23342538146766062,\n        0.13820381191573783\n      ],\n      [\n        0.0,\n        3.8384743437267746e-14,\n        -0.008775009077853233,\n        3.4154850362206435e-13,\n        0.0\n      ]\n    ],\n    \"warmup_ic_pairs\": [\n      [\n        -1.7999999999999998,\n        -1.6800000000000002\n      ],\n      [\n        -1.65,\n        -1.54\n      ],\n      [\n        -1.5,\n        -1.4000000000000001\n      ],\n      [\n        -1.3499999999999999,\n        -1.2600000000000002\n      ],\n      [\n        -1.2,\n        -1.12\n      ],\n      [\n        -1.05,\n        -0.9800000000000001\n      ],\n      [\n        -0.8999999999999999,\n        -0.8400000000000001\n      ],\n      [\n        -0.75,\n        -0.7000000000000001\n      ],\n      [\n        -0.6,\n        -0.56\n      ],\n      [\n        -0.44999999999999996,\n        -0.42000000000000004\n      ],\n      [\n        -0.3,\n        -0.28\n      ],\n      [\n        -0.15,\n        -0.14\n      ],\n      [\n        0.15,\n        0.14\n      ],\n      [\n        0.3,\n        0.28\n      ],\n      [\n        0.44999999999999996,\n        0.42000000000000004\n      ],\n      [\n        0.6,\n        0.56\n      ],\n      [\n        0.75,\n        0.7000000000000001\n      ],\n      [\n        0.8999999999999999,\n        0.8400000000000001\n      ],\n      [\n        1.05,\n        0.9800000000000001\n      ],\n      [\n        1.2,\n        1.12\n      ],\n      [\n        1.3499999999999999,\n        1.2600000000000002\n      ],\n      [\n        1.5,\n        1.4000000000000001\n      ],\n      [\n        1.65,\n        1.54\n      ],\n      [\n        1.7999999999999998,\n        1.6800000000000002\n      ]\n    ]\n  }\n}"
+  },
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{broken"
+  },
+  "hl_mm_paper_queue/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "observed_at_utc",
+     "equity_usd",
+     "tick_pnl_usd",
+     "cum_maker_fees_usd",
+     "fills_count",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1780000200000,
+      "2026-05-28 20:30 UTC",
+      10000.0,
+      0.0,
+      0.0,
+      0,
+      "dev",
+      "6e52982d5f0b"
+     ]
+    ],
+    "dtypes": {
+     "build_sha": "str",
+     "config_hash": "str",
+     "cum_maker_fees_usd": "float64",
+     "equity_usd": "float64",
+     "fills_count": "int64",
+     "observed_at_utc": "str",
+     "tick_ms": "int64",
+     "tick_pnl_usd": "float64"
+    }
+   }
+  },
+  "hl_mm_paper_queue/tkan_models.json": {
+   "__text__": "{\n  \"io:NBIS\": {\n    \"n_knots\": 5,\n    \"lags\": [\n      0,\n      1,\n      3\n    ],\n    \"ridge_alpha\": 120.0,\n    \"max_pred_bps\": 2.5,\n    \"lag_grid_sec\": 1.0,\n    \"fitted\": true,\n    \"feature_names\": [\n      \"imbalance1_lag0\",\n      \"imbalance5_lag0\",\n      \"micro_disp_bps_lag0\",\n      \"spread_bps_lag0\",\n      \"imbalance1_lag1\",\n      \"imbalance5_lag1\",\n      \"micro_disp_bps_lag1\",\n      \"spread_bps_lag1\",\n      \"imbalance1_lag3\",\n      \"imbalance5_lag3\",\n      \"micro_disp_bps_lag3\",\n      \"spread_bps_lag3\"\n    ],\n    \"bias\": -0.022100943856554575,\n    \"feat_center\": [\n      0.055803693475193865,\n      0.06630435014105335,\n      0.19531292716292445,\n      7.0000000000000995,\n      0.055803693475193865,\n      0.06630435014105335,\n      0.19531292716292445,\n      7.000000000000089,\n      0.055803693475193865,\n      0.06630435014105335,\n      0.19531292716292445,\n      7.000000000000089\n    ],\n    \"feat_scale\": [\n      0.5459199985094773,\n      0.7107318284790305,\n      1.9107199947829292,\n      1.0,\n      0.5459199985094773,\n      0.7107318284790305,\n      1.9107199947829292,\n      1.0,\n      0.5459199985094773,\n      0.7107318284790305,\n      1.9107199947829292,\n      1.0\n    ],\n    \"weights_dm\": [\n      [\n        -0.41851429172886967,\n        -0.4013115225462,\n        0.044346393622337624,\n        0.5002413689708571,\n        0.26646304260440185\n      ],\n      [\n        -0.408504396006607,\n        -0.4083280778274293,\n        0.04406628869748223,\n        0.49373505590678973,\n        0.2702561201522915\n      ],\n      [\n        -0.4185142917287852,\n        -0.4013115225462656,\n        0.04434639362229924,\n        0.5002413689707006,\n        0.26646304260457754\n      ],\n      [\n        0.0,\n        -3.104745777479168e-13,\n        -0.008775009077648496,\n        4.859487087581696e-13,\n        0.0\n      ],\n      [\n        -0.3648676344743594,\n        -0.33086850369931886,\n        0.04727461891683491,\n        0.40479791747425337,\n        0.23488859270511694\n      ],\n      [\n        -0.35681264175520694,\n        -0.336874666140987,\n        0.04643053482988792,\n        0.4000658202845713,\n        0.23841594370426133\n      ],\n      [\n        -0.3648676344742451,\n        -0.3308685036994525,\n        0.047274618916834904,\n        0.40479791747410615,\n        0.23488859270528364\n      ],\n      [\n        0.0,\n        -1.8980360817434726e-13,\n        -0.008775009077753351,\n        4.702940379699901e-13,\n        0.0\n      ],\n      [\n        -0.223604211304308,\n        -0.22672575640637954,\n        0.06992576524982687,\n        0.23342538146778524,\n        0.1382038119156025\n      ],\n      [\n        -0.2181029169361951,\n        -0.23005800363092865,\n        0.06857908543310687,\n        0.2302255138161741,\n        0.1405813122403698\n      ],\n      [\n        -0.2236042113041452,\n        -0.22672575640664436,\n        0.06992576524991777,\n        0.23342538146766062,\n        0.13820381191573783\n      ],\n      [\n        0.0,\n        3.8384743437267746e-14,\n        -0.008775009077853233,\n        3.4154850362206435e-13,\n        0.0\n      ]\n    ],\n    \"warmup_ic_pairs\": [\n      [\n        -1.8,\n        -1.68\n      ],\n      [\n        -1.65,\n        -1.54\n      ],\n      [\n        -1.5,\n        -1.4\n      ],\n      [\n        -1.35,\n        -1.26\n      ],\n      [\n        -1.2,\n        -1.12\n      ],\n      [\n        -1.05,\n        -0.98\n      ],\n      [\n        -0.9,\n        -0.84\n      ],\n      [\n        -0.75,\n        -0.7\n      ],\n      [\n        -0.6,\n        -0.56\n      ],\n      [\n        -0.45,\n        -0.42\n      ],\n      [\n        -0.3,\n        -0.28\n      ],\n      [\n        -0.15,\n        -0.14\n      ],\n      [\n        0.15,\n        0.14\n      ],\n      [\n        0.3,\n        0.28\n      ],\n      [\n        0.45,\n        0.42\n      ],\n      [\n        0.6,\n        0.56\n      ],\n      [\n        0.75,\n        0.7\n      ],\n      [\n        0.9,\n        0.84\n      ],\n      [\n        1.05,\n        0.98\n      ],\n      [\n        1.2,\n        1.12\n      ],\n      [\n        1.35,\n        1.26\n      ],\n      [\n        1.5,\n        1.4\n      ],\n      [\n        1.65,\n        1.54\n      ],\n      [\n        1.8,\n        1.68\n      ]\n    ]\n  }\n}"
+  },
+  "hl_mm_paper_queue/tkan_monitor_state.json": {
+   "__text__": "{\n  \"io:NBIS\": {\n    \"window_size\": 100,\n    \"min_samples\": 20,\n    \"full_ic_threshold\": 0.15,\n    \"zero_ic_threshold\": 0.05,\n    \"cold_start_scale\": 0.0,\n    \"pairs\": [\n      [\n        -1.7999999999999998,\n        -1.6800000000000002\n      ],\n      [\n        -1.65,\n        -1.54\n      ],\n      [\n        -1.5,\n        -1.4000000000000001\n      ],\n      [\n        -1.3499999999999999,\n        -1.2600000000000002\n      ],\n      [\n        -1.2,\n        -1.12\n      ],\n      [\n        -1.05,\n        -0.9800000000000001\n      ],\n      [\n        -0.8999999999999999,\n        -0.8400000000000001\n      ],\n      [\n        -0.75,\n        -0.7000000000000001\n      ],\n      [\n        -0.6,\n        -0.56\n      ],\n      [\n        -0.44999999999999996,\n        -0.42000000000000004\n      ],\n      [\n        -0.3,\n        -0.28\n      ],\n      [\n        -0.15,\n        -0.14\n      ],\n      [\n        0.15,\n        0.14\n      ],\n      [\n        0.3,\n        0.28\n      ],\n      [\n        0.44999999999999996,\n        0.42000000000000004\n      ],\n      [\n        0.6,\n        0.56\n      ],\n      [\n        0.75,\n        0.7000000000000001\n      ],\n      [\n        0.8999999999999999,\n        0.8400000000000001\n      ],\n      [\n        1.05,\n        0.9800000000000001\n      ],\n      [\n        1.2,\n        1.12\n      ],\n      [\n        1.3499999999999999,\n        1.2600000000000002\n      ],\n      [\n        1.5,\n        1.4000000000000001\n      ],\n      [\n        1.65,\n        1.54\n      ],\n      [\n        1.7999999999999998,\n        1.6800000000000002\n      ]\n    ],\n    \"model_hash\": \"59a0c1a389a95da3\"\n  }\n}"
+  },
+  "hl_mm_universe.json": {
+   "__text__": "{\n  \"active_coins\": [\n    \"io:NBIS\"\n  ],\n  \"active_paper_coins\": [\n    \"io:NBIS\"\n  ],\n  \"candidate_coins\": [\n    \"io:NBIS\"\n  ],\n  \"fresh_calibrated_coins\": [],\n  \"hip3_growth_mode\": true,\n  \"hip3_growth_only\": true,\n  \"observed_at_ms\": 1780000200000,\n  \"require_fresh_calibration\": false,\n  \"toxic_evicted_coins\": {},\n  \"used_fresh_fallback\": false\n}"
+  }
+ },
+ "kwargs": {
+  "coins": {
+   "__tuple__": [
+    "io:NBIS"
+   ]
+  },
+  "deployer_fee_scale_by_coin": {
+   "io:NBIS": 2.0
+  },
+  "funding_apr_by_coin": {
+   "io:NBIS": 12.0
+  },
+  "growth_mode_by_coin": {
+   "io:NBIS": false
+  },
+  "now_ms": 1780194600000,
+  "out_subdir": "hl_mm_paper_queue",
+  "params": {
+   "__dc__": "hl_quant.alpha.mm.quoting:ASParams",
+   "f": {
+    "adverse_markout_halt_bps": -20.0,
+    "adverse_markout_widen_bps": -8.0,
+    "api_budget_free_buffer_reqs": 40,
+    "asia_size_mult": 1.0,
+    "asia_toxicity_mult": 1.0,
+    "asset_vol_halt_sigma_1s_bps": 0.0,
+    "asset_vol_warn_sigma_1s_bps": 0.0,
+    "base_order_usd": 30.0,
+    "clamp_to_bbo": true,
+    "compressed_major_coins": {
+     "__tuple__": [
+      "BTC",
+      "ETH",
+      "SOL",
+      "HYPE"
+     ]
+    },
+    "continuous_funding_skew_beta": 0.0,
+    "default_sigma_bps": 5.0,
+    "deployer_fee_scale": null,
+    "enable_hip3_growth_lead_widening": true,
+    "enable_markout_spread_widening": true,
+    "enable_ws_queue_touch_fills": false,
+    "exclude_compressed_majors": true,
+    "fast_scratch_age_sec": 0.0,
+    "fast_scratch_skew_mult": 2.5,
+    "fee_scale_min_book_spread": true,
+    "funding_overlay_apr_threshold": 25.0,
+    "funding_overlay_skew_bps": 2.5,
+    "funding_target_inventory_min_apr_pct": 10.0,
+    "funding_target_inventory_share": 0.0,
+    "gamma": 0.03,
+    "high_vol_relative_mult": 0.0,
+    "high_vol_toxicity_mult": 1.0,
+    "hip3_growth_mode": true,
+    "hip3_growth_only": true,
+    "horizon_sec": 30.0,
+    "kappa": 0.175,
+    "lead_beta": 0.6,
+    "lead_pull_bps": 1.0,
+    "maker_fee_bps": 1.5,
+    "markout_widen_max_bps": 3.0,
+    "markout_widen_slope": 0.5,
+    "markout_widen_trigger_bps": -1.0,
+    "max_book_spread_bps": 25.0,
+    "max_continuous_funding_skew_bps": 3.0,
+    "max_half_spread_bps": 60.0,
+    "max_inventory_usd": 0.0,
+    "max_lead_shift_bps": 15.0,
+    "max_quote_age_sec": 0.0,
+    "max_quoting_half_spread_book_mult": 0.0,
+    "max_quoting_half_spread_bps": 8.0,
+    "max_quoting_half_spread_hard_cap_bps": 20.0,
+    "max_session_drawdown_usd": 10.0,
+    "max_sigma_bps": 40.0,
+    "min_book_spread_bps": 5.0,
+    "min_edge_bps": 1.0,
+    "min_half_spread_bps": 2.5,
+    "min_order_usd": 16.0,
+    "min_sigma_bps": 4.0,
+    "normal_vol_toxicity_mult": 1.0,
+    "obi_tilt_bps": 2.0,
+    "paper_adverse_pause_bps": -2.5,
+    "paper_adverse_pause_cooldown_min": 0.0,
+    "pause_on_high_vol": true,
+    "pause_on_normal_vol": false,
+    "pause_on_us_open": false,
+    "pause_on_us_open_equities": false,
+    "pause_on_weekend": false,
+    "pause_on_weekend_equities": false,
+    "portfolio_beta_coupling": 0.25,
+    "quote_refresh_ms": 350.0,
+    "require_book_half_spread_ge_calibrated": false,
+    "require_fresh_calibration": false,
+    "requote_threshold_bps": 1.0,
+    "tighten_unloading_quote_on_inventory": true,
+    "tkan_asymmetric_widen_mult": 0.0,
+    "tkan_halt_on_decay": false,
+    "tkan_ic_priority_size_mult": 1.0,
+    "tkan_ic_priority_threshold": 0.05,
+    "tkan_tilt_weight": 1.0,
+    "us_open_toxicity_mult": 1.0,
+    "vol_half_life_sec": 30.0,
+    "vol_halt_sigma_bps": 65.0,
+    "vpin_min_volume_usd": 500.0,
+    "vpin_widen_threshold": 0.75,
+    "vpin_window_sec": 60.0,
+    "weekend_spread_mult": 1.0
+   }
+  },
+  "quote_refresh_ms": 250.0,
+  "snapshots": {
+   "io:NBIS": {
+    "__tuple__": [
+     [
+      {
+       "__tuple__": [
+        49.98,
+        25.0
+       ]
+      },
+      {
+       "__tuple__": [
+        49.96,
+        30.0
+       ]
+      }
+     ],
+     [
+      {
+       "__tuple__": [
+        50.02,
+        3.0
+       ]
+      },
+      {
+       "__tuple__": [
+        50.04,
+        4.0
+       ]
+      }
+     ]
+    ]
+   }
+  },
+  "strict_adverse_fills": false
+ },
+ "now_ms": 1780194600000
+}

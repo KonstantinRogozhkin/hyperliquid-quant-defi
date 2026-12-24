@@ -1,0 +1,172 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "run_mm_paper_queue_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_MM_TOXIC_EVICTION_ENABLED": "true",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{\"mode\": \"paper_queue\", \"starting_capital_usd\": 10000.0, \"equity_usd\": 9790.16, \"net_pnl_usd\": -209.8391, \"summaries\": {\"xyz:SNXX\": {\"coin\": \"xyz:SNXX\", \"cum_inventory_mtm_usd\": -199.6069, \"cum_spread_capture_usd\": 0.0846, \"net_pnl_usd\": -199.6554, \"inventory_usd\": 1500.0}, \"HYPE\": {\"coin\": \"HYPE\", \"cum_inventory_mtm_usd\": -2.7332, \"net_pnl_usd\": -10.1837, \"fills_count\": 60, \"adverse_fills_count\": 12, \"vw_markout_1s_bps\": -9.0, \"vw_markout_60s_bps\": -9.0, \"realized_vw_markout_60s_bps\": -0.4}}}"
+  },
+  "hl_mm_paper_queue/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "observed_at_utc",
+     "equity_usd",
+     "tick_pnl_usd"
+    ],
+    "data": [
+     [
+      1796693238163,
+      "2026-12-08 01:27 UTC",
+      9972.04,
+      0.1
+     ],
+     [
+      1796694138163,
+      "2026-12-08 01:42 UTC",
+      9767.13,
+      -204.9131
+     ],
+     [
+      1796695038163,
+      "2026-12-08 01:57 UTC",
+      9770.26,
+      0.0
+     ]
+    ],
+    "dtypes": {
+     "equity_usd": "float64",
+     "observed_at_utc": "str",
+     "tick_ms": "int64",
+     "tick_pnl_usd": "float64"
+    }
+   }
+  }
+ },
+ "kwargs": {
+  "client": {
+   "__http_info__": {
+    "{\"coin\": \"ENA\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "ENA",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "99.88999801199999",
+         "sz": "100.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "100.170082012",
+         "sz": "100.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"PENDLE\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "PENDLE",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "99.88999801199999",
+         "sz": "100.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "100.170082012",
+         "sz": "100.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"WIF\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "WIF",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "99.88999801199999",
+         "sz": "100.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "100.170082012",
+         "sz": "100.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"xyz:NVDA\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "xyz:NVDA",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "99.88999801199999",
+         "sz": "100.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "100.170082012",
+         "sz": "100.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"xyz:TSLA\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "xyz:TSLA",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "99.88999801199999",
+         "sz": "100.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "100.170082012",
+         "sz": "100.0"
+        }
+       ]
+      ]
+     }
+    }
+   }
+  },
+  "deployer_fee_scale_by_coin": {
+   "xyz:NVDA": 0.0
+  },
+  "max_calibration_age_hours": 48.0,
+  "now_ms": 1797385403163,
+  "out_subdir": "hl_mm_paper_queue"
+ },
+ "now_ms": 1797385403163
+}

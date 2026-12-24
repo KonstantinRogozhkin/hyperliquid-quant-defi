@@ -2,7 +2,7 @@
 
 A scenario is one recorded call of a carry paper tick (``run_cex_dex_paper_tick``,
 ``run_spot_perp_paper_tick``, ``run_cross_dex_paper_tick``, ``run_hip3_paper_tick``,
-``run_stat_arb_paper_tick``): its tagged
+``run_stat_arb_paper_tick``) or of the MM queue tick (``run_mm_paper_queue_tick``): its tagged
 arguments (configs and quotes are dataclasses, ``book_fetcher`` / ``settled_funding_fetcher`` are
 replaced by the table of calls they answered), the ``HL_*`` environment, a fixed ``now_ms`` and every
 file under the scenario root (``state_dir`` and its siblings) before the call. ``render_scenario``
@@ -41,6 +41,7 @@ ENTRYPOINTS: dict[str, str] = {
     "run_cross_dex_paper_tick": "hl_quant.hl_cross_dex_paper",
     "run_hip3_paper_tick": "hl_quant.hl_hip3_paper",
     "run_stat_arb_paper_tick": "hl_quant.hl_stat_arb_paper",
+    "run_mm_paper_queue_tick": "hl_quant.hl_mm_avellaneda_stoikov",
 }
 # Line coverage (scenario selection) of entrypoints that only wrap the real tick in a lock.
 COVERAGE_FUNCTIONS: dict[str, str] = {"run_stat_arb_paper_tick": "_run_stat_arb_paper_tick_locked"}
@@ -127,6 +128,19 @@ class ReplayFetcher:
         return decode(outcome)
 
 
+def info_client(answers: dict[str, Any]) -> httpx.Client:
+    """An ``httpx.Client`` answering ``POST /info`` from a table keyed by the sorted JSON body (else HTTP 500)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = json.dumps(json.loads(request.content or b"{}"), sort_keys=True)
+        answer = answers.get(key, {"status": 500})
+        if answer.get("raise"):
+            raise httpx.ConnectError("scenario: connection refused", request=request)
+        return httpx.Response(int(answer.get("status", 200)), json=answer.get("json"))
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
 def call_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
     return json.dumps(encode([list(args), dict(sorted(kwargs.items()))]), sort_keys=True)
 
@@ -158,6 +172,8 @@ def decode(value: Any, fetchers: list[ReplayFetcher] | None = None, root: Path |
             return obj
         if keys == {"__httpx_client__"}:
             return httpx.Client()
+        if keys == {"__http_info__"}:
+            return info_client(value["__http_info__"])
         if keys == {"__fetcher__"}:
             fetcher = ReplayFetcher(value["__fetcher__"])
             if fetchers is not None:
@@ -294,8 +310,10 @@ class FrozenEnv:
         frozen_ts = frozen.timestamp()
         self._saved.append((time, "time", time.time))
         self._saved.append((time, "sleep", time.sleep))
+        self._saved.append((time, "perf_counter_ns", time.perf_counter_ns))  # MM tick stores T-KAN latencies
         time.time = lambda: frozen_ts  # type: ignore[assignment]
         time.sleep = lambda _s: None  # type: ignore[assignment]
+        time.perf_counter_ns = lambda: 0  # type: ignore[assignment]
         self._saved_env = {k: v for k, v in os.environ.items() if k.startswith("HL_")}
         for k in self._saved_env:
             del os.environ[k]

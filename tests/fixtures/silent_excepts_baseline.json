@@ -115,6 +115,18 @@
   "all": 6,
   "broad": 1
  },
+ "src/hl_quant/apps/mm_as/dvol.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/apps/mm_as/lead_lag.py": {
+  "all": 1,
+  "broad": 0
+ },
+ "src/hl_quant/apps/mm_as/paper_markouts.py": {
+  "all": 5,
+  "broad": 0
+ },
  "src/hl_quant/apps/mm_calibration/capture.py": {
   "all": 5,
   "broad": 4
@@ -284,7 +296,7 @@
   "broad": 0
  },
  "src/hl_quant/hl_mm_avellaneda_stoikov.py": {
-  "all": 24,
+  "all": 17,
   "broad": 0
  },
  "src/hl_quant/hl_mm_ev_model.py": {

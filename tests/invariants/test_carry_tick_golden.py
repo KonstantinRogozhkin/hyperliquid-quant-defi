@@ -1,4 +1,4 @@
-"""Golden snapshots of the four carry paper ticks (cex_dex, spot_perp, cross_dex, hip3).
+"""Golden snapshots of the paper ticks: carry (cex_dex, spot_perp, cross_dex, hip3), stat_arb and the MM queue tick.
 
 Each scenario in ``tests/fixtures/carry_tick_golden/inputs/<call>__NN.json`` is one tick call
 recorded from the regular test suite (see ``carry_golden_record.py``) and picked greedily for line

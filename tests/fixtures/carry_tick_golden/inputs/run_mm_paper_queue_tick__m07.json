@@ -1,0 +1,244 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "run_mm_paper_queue_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_MM_TOXIC_EVICTION_ENABLED": "true",
+  "HL_MM_UNIFIED_UNIVERSE": "true",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_market_data_bus/snapshot.json": {
+   "__text__": "{broken"
+  },
+  "hl_mm_calibration/calibration.json": {
+   "__text__": "{\"io:OAI\": {\"calibration_ok\": true, \"r2_fit\": 0.9, \"implied_min_half_spread_bps\": 2.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 6.0, \"kappa_per_bp\": 0.5, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true}, \"io:DRAM\": {\"calibration_ok\": true, \"r2_fit\": 0.9, \"implied_min_half_spread_bps\": 2.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 6.0, \"kappa_per_bp\": 0.5, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true}, \"xyz:PLTR\": {\"calibration_ok\": true, \"r2_fit\": 0.9, \"implied_min_half_spread_bps\": 2.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 6.0, \"kappa_per_bp\": 0.5, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true}, \"io:NBIS\": {\"calibration_ok\": true, \"r2_fit\": 0.9, \"implied_min_half_spread_bps\": 2.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 6.0, \"kappa_per_bp\": 0.5, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true}, \"xyz:NVDA\": {\"calibration_ok\": true, \"r2_fit\": 0.9, \"implied_min_half_spread_bps\": 2.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 6.0, \"kappa_per_bp\": 0.5, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true}}"
+  },
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{\"observed_at_ms\": 1796649940000, \"active_universe\": [\"io:OAI\", \"io:DRAM\", \"xyz:PLTR\", \"io:NBIS\", \"xyz:NVDA\"], \"summaries\": {\"io:DRAM\": {\"coin\": \"io:DRAM\", \"fills_count\": 3, \"adverse_fills_count\": 2, \"vw_markout_1s_bps\": 2.0, \"vw_markout_5s_bps\": -5.0, \"vw_markout_60s_bps\": -14.82, \"last_mid_px\": 50.0, \"observed_at_ms\": 1796649940000}, \"io:NBIS\": {\"coin\": \"io:NBIS\", \"fills_count\": 3, \"adverse_fills_count\": 2, \"vw_markout_1s_bps\": 3.0, \"vw_markout_5s_bps\": -4.0, \"vw_markout_60s_bps\": -16.53, \"last_mid_px\": 97.0, \"observed_at_ms\": 1796649940000}, \"io:OAI\": {\"coin\": \"io:OAI\", \"fills_count\": 3, \"adverse_fills_count\": 0, \"vw_markout_1s_bps\": 5.0, \"vw_markout_5s_bps\": 4.0, \"vw_markout_60s_bps\": 3.5, \"last_mid_px\": 1177.0, \"observed_at_ms\": 1796649940000}, \"xyz:PLTR\": {\"coin\": \"xyz:PLTR\", \"fills_count\": 0, \"last_mid_px\": 178.0, \"observed_at_ms\": 1796649940000}, \"xyz:NVDA\": {\"coin\": \"xyz:NVDA\", \"fills_count\": 0, \"last_mid_px\": 130.0, \"observed_at_ms\": 1796649940000}}}"
+  }
+ },
+ "kwargs": {
+  "btc_dvol": 95.0,
+  "coins": {
+   "__tuple__": [
+    "io:OAI",
+    "io:DRAM",
+    "xyz:PLTR",
+    "io:NBIS",
+    "xyz:NVDA"
+   ]
+  },
+  "liq_cascade_biases": {
+   "io:DRAM": 0.9,
+   "io:NBIS": 0.0,
+   "io:OAI": 0.3,
+   "xyz:NVDA": -0.3,
+   "xyz:PLTR": -0.3
+  },
+  "max_calibration_age_hours": 0.0,
+  "now_ms": 1796653600000,
+  "out_subdir": "hl_mm_paper_queue",
+  "params": {
+   "__dc__": "hl_quant.alpha.mm.quoting:ASParams",
+   "f": {
+    "adverse_markout_halt_bps": -20.0,
+    "adverse_markout_widen_bps": -8.0,
+    "api_budget_free_buffer_reqs": 1,
+    "asia_size_mult": 2.0,
+    "asia_toxicity_mult": 1.0,
+    "asset_vol_halt_sigma_1s_bps": 0.0,
+    "asset_vol_warn_sigma_1s_bps": 0.0,
+    "base_order_usd": 30.0,
+    "clamp_to_bbo": true,
+    "compressed_major_coins": {
+     "__tuple__": [
+      "BTC",
+      "ETH",
+      "SOL",
+      "HYPE"
+     ]
+    },
+    "continuous_funding_skew_beta": 0.0,
+    "default_sigma_bps": 10.0,
+    "deployer_fee_scale": null,
+    "enable_hip3_growth_lead_widening": false,
+    "enable_markout_spread_widening": true,
+    "enable_ws_queue_touch_fills": false,
+    "exclude_compressed_majors": true,
+    "fast_scratch_age_sec": 0.0,
+    "fast_scratch_skew_mult": 2.5,
+    "fee_scale_min_book_spread": true,
+    "funding_overlay_apr_threshold": 25.0,
+    "funding_overlay_skew_bps": 2.5,
+    "funding_target_inventory_min_apr_pct": 10.0,
+    "funding_target_inventory_share": 0.0,
+    "gamma": 0.03,
+    "high_vol_relative_mult": 0.0,
+    "high_vol_toxicity_mult": 0.0,
+    "hip3_growth_mode": true,
+    "hip3_growth_only": true,
+    "horizon_sec": 30.0,
+    "kappa": 0.35,
+    "lead_beta": 0.6,
+    "lead_pull_bps": 1.0,
+    "maker_fee_bps": 3.0,
+    "markout_widen_max_bps": 3.0,
+    "markout_widen_slope": 0.5,
+    "markout_widen_trigger_bps": -1.0,
+    "max_book_spread_bps": 25.0,
+    "max_continuous_funding_skew_bps": 3.0,
+    "max_half_spread_bps": 60.0,
+    "max_inventory_usd": 100.0,
+    "max_lead_shift_bps": 15.0,
+    "max_quote_age_sec": 0.0,
+    "max_quoting_half_spread_book_mult": 0.0,
+    "max_quoting_half_spread_bps": 8.0,
+    "max_quoting_half_spread_hard_cap_bps": 20.0,
+    "max_session_drawdown_usd": 0.0,
+    "max_sigma_bps": 40.0,
+    "min_book_spread_bps": 5.0,
+    "min_edge_bps": 1.0,
+    "min_half_spread_bps": 4.0,
+    "min_order_usd": 15.0,
+    "min_sigma_bps": 2.0,
+    "normal_vol_toxicity_mult": 1.0,
+    "obi_tilt_bps": 2.0,
+    "paper_adverse_pause_bps": -5.0,
+    "paper_adverse_pause_cooldown_min": 0.0,
+    "pause_on_high_vol": false,
+    "pause_on_normal_vol": false,
+    "pause_on_us_open": true,
+    "pause_on_us_open_equities": false,
+    "pause_on_weekend": false,
+    "pause_on_weekend_equities": false,
+    "portfolio_beta_coupling": 0.25,
+    "quote_refresh_ms": 350.0,
+    "require_book_half_spread_ge_calibrated": true,
+    "require_fresh_calibration": false,
+    "requote_threshold_bps": 2.0,
+    "tighten_unloading_quote_on_inventory": true,
+    "tkan_asymmetric_widen_mult": 0.0,
+    "tkan_halt_on_decay": false,
+    "tkan_ic_priority_size_mult": 1.0,
+    "tkan_ic_priority_threshold": 0.05,
+    "tkan_tilt_weight": 1.0,
+    "us_open_toxicity_mult": 1.0,
+    "vol_half_life_sec": 30.0,
+    "vol_halt_sigma_bps": 65.0,
+    "vpin_min_volume_usd": 500.0,
+    "vpin_widen_threshold": 1.5,
+    "vpin_window_sec": 60.0,
+    "weekend_spread_mult": 2.0
+   }
+  },
+  "signed_vpin_by_coin": {
+   "io:DRAM": "bad",
+   "io:NBIS": -0.6,
+   "io:OAI": -0.6,
+   "xyz:NVDA": 0.6,
+   "xyz:PLTR": 0.0
+  },
+  "snapshots": {
+   "io:DRAM": {
+    "__tuple__": [
+     [
+      {
+       "__tuple__": [
+        49.98,
+        20.0
+       ]
+      }
+     ],
+     [
+      {
+       "__tuple__": [
+        50.02,
+        20.0
+       ]
+      }
+     ]
+    ]
+   },
+   "io:NBIS": {
+    "__tuple__": [
+     [
+      {
+       "__tuple__": [
+        96.33938951,
+        20.0
+       ]
+      }
+     ],
+     [
+      {
+       "__tuple__": [
+        97.60301031,
+        20.0
+       ]
+      }
+     ]
+    ]
+   },
+   "io:OAI": {
+    "__tuple__": [
+     [
+      {
+       "__tuple__": [
+        1176.44696,
+        10.0
+       ]
+      }
+     ],
+     [
+      {
+       "__tuple__": [
+        1176.8468400000002,
+        0.0
+       ]
+      }
+     ]
+    ]
+   },
+   "xyz:NVDA": {
+    "__tuple__": [
+     [
+      {
+       "__tuple__": [
+        207.92,
+        20.0
+       ]
+      }
+     ],
+     []
+    ]
+   },
+   "xyz:PLTR": {
+    "__tuple__": [
+     [
+      {
+       "__tuple__": [
+        284.43528,
+        20.0
+       ]
+      }
+     ],
+     [
+      {
+       "__tuple__": [
+        285.16488000000004,
+        20.0
+       ]
+      }
+     ]
+    ]
+   }
+  },
+  "strict_adverse_fills": false
+ },
+ "now_ms": 1796653600000
+}
