@@ -96,8 +96,7 @@ export function rebalanceReason(code: string | null | undefined, lang: "en" | "r
   if (!code) return "—";
   const m = /^([a-z0-9_]+)(?:\(([-\d.]+)%?\))?$/.exec(code.trim());
   if (!m) return code;
-  const meta = REASON_LABELS[m[1]];
-  const label = meta ? (lang === "ru" ? meta.ru : meta.en) : m[1].replace(/_/g, " ");
+  const label = REASON_LABELS[m[1]]?.[lang] ?? m[1].replace(/_/g, " ");
   return m[2] !== undefined ? `${label} · ${fmtPct(Number(m[2]), 2, false)}` : label;
 }
 
