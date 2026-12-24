@@ -21,6 +21,7 @@ from hl_quant.portfolio.projection import (
     _allocate_exact_usd,
     _project_capped_simplex_weights,
 )
+from hl_quant.portfolio.sleeve_trades import book_sleeve_trades, is_regime_shift, rotation_shift_pct, traded_within
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,9 +208,12 @@ def _book_rebalance(
                     alloc_usd, eff_target_weights = _allocate_with_pinned_hlp(pinned_hlp_usd)
     before_weights_snap = dict(actual_weights)
     actual_weights = dict(eff_target_weights)
-    prev_target_snap = state.get("last_target_weights") if isinstance(state.get("last_target_weights"), dict) else None
-    prev_post_rebal_snap = (
-        state.get("last_post_rebal_weights") if isinstance(state.get("last_post_rebal_weights"), dict) else None
+    rebal_optimizer_target_jump_pct, rebal_market_nav_drift_pct = rotation_shift_pct(
+        state,
+        before_weights_snap,
+        eff_target_weights,
+        target_jump_pct=limits.optimizer_target_jump_pct,
+        nav_drift_pct=holdings.market_nav_drift_pct,
     )
     state["last_target_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
     state["last_post_rebal_weights"] = {k: round(float(v), 6) for k, v in actual_weights.items()}
@@ -249,13 +253,17 @@ def _book_rebalance(
         # weights leaves the planned targets unexecuted, so preserve the portfolio-wide cooldown clock
         # instead of locking out the next planned rebalance for another window. Coin-limit trims fire
         # every few hours as prices drift, which would otherwise starve planned rebalances indefinitely.
-        if not ((orders.scoped_cap_remediation_only or orders.budget_trim_only) and bands.last_rebal_ms > 0):
+        risk_cut_only = orders.scoped_cap_remediation_only or orders.budget_trim_only
+        if not (risk_cut_only and bands.last_rebal_ms > 0):
             state["last_rebalance_ms"] = ts_ms
             state["last_rebalance_ts_ms"] = ts_ms
         state["last_rebalance_deltas"] = {
             k: round(eff_target_weights.get(k, 0.0) - before_weights_snap.get(k, 0.0), 6)
             for k in (set(eff_target_weights) | set(before_weights_snap))
         }
+        state["sleeve_trade_ms"] = book_sleeve_trades(
+            rotation.decision.recent_trades, state["last_rebalance_deltas"], ts_ms=ts_ms, trim=risk_cut_only
+        )
         if limits.budget_breach:
             rebal_reason = "paper_risk_budget"
         elif breaches.hard_breach:
@@ -271,25 +279,6 @@ def _book_rebalance(
         turnover_usd = round(holdings.gross_before_rebal * fill.rebal_turnover, 2)
         state["cum_turnover_usd"] = round(as_float(state.get("cum_turnover_usd")) + turnover_usd, 2)
 
-        all_w_keys = set(before_weights_snap) | set(eff_target_weights)
-        rebal_market_nav_drift_pct: float | None = holdings.market_nav_drift_pct
-        if prev_post_rebal_snap:
-            mk_keys = all_w_keys | set(prev_post_rebal_snap)
-            rebal_market_nav_drift_pct = round(
-                0.5
-                * sum(abs(before_weights_snap.get(k, 0.0) - as_float(prev_post_rebal_snap.get(k))) for k in mk_keys)
-                * 100.0,
-                2,
-            )
-        rebal_optimizer_target_jump_pct: float | None = limits.optimizer_target_jump_pct
-        if prev_target_snap:
-            tj_keys = all_w_keys | set(prev_target_snap)
-            rebal_optimizer_target_jump_pct = round(
-                0.5
-                * sum(abs(eff_target_weights.get(k, 0.0) - as_float(prev_target_snap.get(k))) for k in tj_keys)
-                * 100.0,
-                2,
-            )
         rebal_delta_daily_exp, _ = compute_rebalance_expected_daily_carry_usd(
             before_weights_snap,
             eff_target_weights,
@@ -306,13 +295,8 @@ def _book_rebalance(
         ap_cfg_hash = compute_config_hash(ctx.epoch_config)
         if breaches.hard_breach:
             rebal_trigger_reason = "hard_limit_breach"
-        elif (
-            rebal_optimizer_target_jump_pct is not None
-            and rebal_optimizer_target_jump_pct >= ctx.cfg.rebalance_deadband_pct
-            and (
-                rebal_market_nav_drift_pct is None
-                or rebal_optimizer_target_jump_pct > rebal_market_nav_drift_pct * 1.25
-            )
+        elif is_regime_shift(
+            rebal_optimizer_target_jump_pct, rebal_market_nav_drift_pct, deadband_pct=ctx.cfg.rebalance_deadband_pct
         ):
             rebal_trigger_reason = "regime_shift"
             if ctx.cfg.enable_regime_shift_guard:
@@ -413,9 +397,7 @@ def _book_residuals(
             )
             if (
                 not is_zero_capped_dk
-                and rotation.bands.hours_since_last_rebal is not None
-                and rotation.bands.hours_since_last_rebal < 12.0
-                and as_float(rotation.decision.prev_deltas_guard.get(dk), 0.0) >= 0.005
+                and traded_within(rotation.decision.recent_trades.get(dk, {}), "buy", ctx.ts_ms, 12.0)
             ):
                 continue
             base_eq_dk = _sleeve_health_baseline_equity_usd(

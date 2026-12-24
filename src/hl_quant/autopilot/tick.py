@@ -28,8 +28,9 @@ from hl_quant.autopilot.rebalance_decision import RebalanceProposal, _decide_reb
 from hl_quant.autopilot.rebalance_plan import _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES
 from hl_quant.autopilot.rebalance_plan import _plan_transfers, _rebalance_bands
 from hl_quant.autopilot.rebalance_plan import _rebalance_step_limit_reason as _rebalance_step_limit_reason
-from hl_quant.autopilot.reserve_guard import reserve_guard
+from hl_quant.autopilot.reserve_guard import ReserveGuard, reserve_guard
 from hl_quant.autopilot.risk_budget import (
+    RESERVE,
     PaperRiskPolicy,
     opening_budget,
     read_watch,
@@ -41,6 +42,9 @@ from hl_quant.autopilot.state import (
 from hl_quant.autopilot.tick_inputs import TickContext, _backfill_tick_history, _load_tick_market, _read_tick_sleeves
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
+from hl_quant.common.state_io import read_state
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
 from hl_quant.storage.fund_ledger import fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -136,7 +140,21 @@ def _run_autopilot_tick_locked(
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
     sleeves = _read_tick_sleeves(data_root, cfg) if sleeve_snapshot is None else sleeve_snapshot
-    guard = reserve_guard(data_root, ts_ms) if risk_policy else None
+    for name, folder in telemetry_sleeve_folders().items() if risk_policy else ():
+        # An unread ledger looks like an empty sleeve, which is sold outside the cooldown and the payback gate with
+        # the interval's P&L lost. XS baskets already stop the tick the same way (``marked_xs_book``).
+        funded = as_float((state.get("sleeve_allocations_usd") or {}).get(name)) > 1.0
+        if funded and name not in sleeves and read_state(data_root / folder / "state.json"):
+            raise ValueError(f"Unusable funded sleeve checkpoint for {name}")
+    reserve_info = sleeves.get(RESERVE)
+    if cfg.hold_yield_stack_mix and isinstance(reserve_info, dict):
+        quoted = carry_unquoted_held_lots(state, reserve_info, now_ms=ts_ms)
+        if quoted is not reserve_info:  # a snapshot shared by several portfolios stays as it was
+            sleeves = {**sleeves, RESERVE: quoted}
+    guard = None
+    if risk_policy:
+        guard = ReserveGuard.from_snapshot(market_snapshot, ts_ms) or reserve_guard(data_root, ts_ms)
+    publish_guard = guard is not None and market_snapshot is not None and not market_snapshot
     if guard and guard.blocked:
         sleeves.setdefault("tier0_lending_reserve", {}).update(
             reserve_blocked=True,
@@ -159,6 +177,9 @@ def _run_autopilot_tick_locked(
         sleeves=sleeves,
         btc_dvol=btc_dvol,
     )
+    if publish_guard and guard and market_snapshot:
+        # The fund's other portfolios tick on this snapshot later and must see the reserve as it was now.
+        market_snapshot["reserve_guard"] = {**guard.public(), "as_of_ms": ts_ms}
     prev_ms = as_int(state.get("last_tick_ms"), 0)
     prior_deferred_hours = max(0.0, as_float(state.get("nav_guard_deferred_hours")))
     dt_hours = max(0.0, min(cfg.max_accrual_hours, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0

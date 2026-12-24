@@ -268,12 +268,14 @@ def _resolve_tick_dvol(
     client: httpx.Client | None,
     now_ms: int,
 ) -> float | None:
-    """Prefer a valid local level. The network fallback only runs for a live price collection."""
-    for path, fields in (
-        ("hl_mm_paper_queue/summary.json", ("btc_dvol",)),
-        ("hl_xs_session_vol_paper/state.json", ("btc_dvol", "last_btc_dvol")),
+    """Prefer a fresh local level. The network fallback only runs for a live price collection."""
+    for path, stamp, fields in (
+        ("hl_mm_paper_queue/summary.json", "observed_at_ms", ("btc_dvol",)),
+        ("hl_xs_session_vol_paper/state.json", "last_tick_ms", ("btc_dvol", "last_btc_dvol")),
     ):
         snapshot = read_json_safe(data_root / path) or {}
+        if abs(now_ms - as_int(snapshot.get(stamp))) > 6 * 3_600_000:
+            continue  # the writer stopped: a frozen level is not a level
         for field in fields:
             level = as_float(snapshot.get(field))
             if level > 0:

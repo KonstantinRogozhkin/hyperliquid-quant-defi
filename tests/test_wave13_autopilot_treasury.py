@@ -290,7 +290,7 @@ def test_cta_regime_gate_reads_snapshot_btc_dvol_when_arg_is_none(tmp_path: Path
     data_root = tmp_path / "paper"
     state_dir = data_root / "hl_autopilot"
     (data_root / "hl_mm_paper_queue").mkdir(parents=True, exist_ok=True)
-    (data_root / "hl_mm_paper_queue" / "summary.json").write_text(json.dumps({"btc_dvol": 82.0}), encoding="utf-8")
+    (data_root / "hl_mm_paper_queue" / "summary.json").write_text(json.dumps({"btc_dvol": 82.0, "observed_at_ms": 1_799_999_000_000}), encoding="utf-8")
     patch_autopilot(
         monkeypatch,
         "collect_desk_sleeve_metrics",

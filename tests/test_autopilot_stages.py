@@ -146,10 +146,10 @@ def test_dvol_fallback_prefers_valid_local_levels_and_handles_unavailability(tmp
     with httpx.Client(transport=httpx.MockTransport(unavailable)) as client:
         assert _resolve_tick_dvol(tmp_path, client=None, now_ms=1000) is None
         assert _resolve_tick_dvol(tmp_path, client=client, now_ms=1000) is None
-        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": "nan"})
-        write_json_atomic(tmp_path / "hl_xs_session_vol_paper/state.json", {"last_btc_dvol": 65})
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": "nan", "observed_at_ms": 1500})
+        write_json_atomic(tmp_path / "hl_xs_session_vol_paper/state.json", {"last_btc_dvol": 65, "last_tick_ms": 1500})
         assert _resolve_tick_dvol(tmp_path, client=client, now_ms=2000) == 65
-        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70})
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70, "observed_at_ms": 2500})
         assert _resolve_tick_dvol(tmp_path, client=client, now_ms=3000) == 70
         assert len(calls) == 1
 

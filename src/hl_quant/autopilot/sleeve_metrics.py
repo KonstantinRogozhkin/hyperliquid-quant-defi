@@ -19,6 +19,8 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
+from hl_quant.portfolio.tick_spacing import spaced_ticks
+from hl_quant.portfolio.yield_stack_feed import pt_marks
 from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
 from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns
@@ -137,12 +139,14 @@ def _read_sleeve_tick_track(
         work = work.loc[work["_eq"] > 0]
         if len(work) < 2:
             return [], [], []
+        if ts_col is not None:
+            work = work.iloc[spaced_ticks(work["_ts"].to_numpy(dtype=float))]
         eq = work["_eq"].to_numpy(dtype=float)
         rets = np.diff(eq) / eq[:-1]
         if ts_col is None:
             return [float(r) for r in rets if math.isfinite(r)], [], []
         ts_arr = work["_ts"].to_numpy(dtype=float)
-        dt_h = np.clip(np.diff(ts_arr) / 3_600_000.0, 0.15, 48.0)
+        dt_h = np.clip(np.diff(ts_arr) / 3_600_000.0, 1e-3, 48.0)
         rows = [
             (float(r), float(d), float(t))
             for r, d, t in zip(rets, dt_h, ts_arr[1:], strict=False)
@@ -892,7 +896,7 @@ def collect_desk_sleeve_metrics(
         if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):
             cross_chain_tier0.append(min(25.0, cand_apy))
 
-    # HyperEVM Yield Stack health & net APR (gated by hl_hyperevm_defi peg & frontier_persistence LTV/health)
+    # HyperEVM Yield Stack health & net APR (gated by the hl_hyperevm_defi peg)
     evm_snap = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
     if not tier0_candidates and evm_snap:
         # Fallback to hl_hyperevm_defi/snapshot.json (matching hl_payback.resolve_live_reserve_benchmark_apr)
@@ -922,12 +926,9 @@ def collect_desk_sleeve_metrics(
         tier0_apr = sum(top_pools) / len(top_pools)
     else:
         tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
-    fh_snap = read_json_safe(data_root / "hl_frontier_history" / "latest_summary.json") or {}
     evm_chain = (evm_snap.get("chain") or {}) if isinstance(evm_snap.get("chain"), dict) else evm_snap
     peg_disc_bps = abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
     peg_healthy = peg_disc_bps <= 50.0
-    if evm_snap.get("peg_healthy") is False or fh_snap.get("peg_healthy") is False or fh_snap.get("evm_healthy") is False or fh_snap.get("ltv_breach") is True:
-        peg_healthy = False
     ys_strategies = [
         s for s in ((ys.get("strategies") or []) if isinstance(ys, dict) else [])
         if isinstance(s, dict)
@@ -978,6 +979,15 @@ def collect_desk_sleeve_metrics(
         ys_instrument_quotes.setdefault(_ys_q.instrument_id, asdict(_ys_q))
     ys_healthy = bool(peg_healthy and ys_strategies and ys_apr > 0.0)
 
+    # What decides whether a held lot without a quote is gone or only unquoted for now. Absent in old snapshots,
+    # which are read as before (feed up, nothing but the rows).
+    ys_feed: dict[str, Any] = {}
+    if "pendle_feed_ok" in ys_inputs:
+        ys_feed["yield_stack_pt_feed_ok"] = bool(ys_inputs["pendle_feed_ok"])
+        ys_feed["yield_stack_quotes_ms"] = as_int(ys_inputs.get("observed_at_ms"))
+    if ys_inputs.get("pendle_pt_marks"):
+        ys_feed["yield_stack_pt_marks"] = [asdict(m) for m in pt_marks(ys_inputs["pendle_pt_marks"])]
+
     out["tier0_lending_reserve"] = {
         "active": True,
         "apr_pct": round(tier0_apr, 2),
@@ -985,8 +995,9 @@ def collect_desk_sleeve_metrics(
         "yield_stack_healthy": ys_healthy,
         "yield_stack_protocol_count": len(ys_protocol_aprs),
         "yield_stack_protocol_aprs": {k: round(v, 4) for k, v in ys_protocol_aprs.items()},
-        # Every allocatable instrument by id, plus blocked PT loops for their borrow rate, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
+        # Every allocatable instrument by id, plus blocked loops for their borrow rate, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
         "yield_stack_instrument_quotes": ys_instrument_quotes,
+        **ys_feed,
         "live_hyperliquid_earn_usdc_apy_pct": round(as_float(ys_inputs.get("hyperliquid_earn_usdc_apy_pct"), 0.0), 4),
         "live_susde_apr_pct": round(as_float(ys_inputs.get("susde_live_apr_pct"), 0.0), 4),
         "leverage": 1.0,
@@ -1053,7 +1064,6 @@ def collect_desk_sleeve_metrics(
             "positions_count": len(_pos_list),
             "cum_costs_usd": as_float(_st_doc.get("cum_costs_usd")),
             "cum_idle_yield_usd": as_float(_st_doc.get("cum_idle_yield_usd")),
-            "trailing_dd_pct": as_float(_st_doc.get("max_drawdown_pct")),
             "returns": _sh_rets,
             "returns_dt_hours": _sh_dts,
             "venue": _venue,

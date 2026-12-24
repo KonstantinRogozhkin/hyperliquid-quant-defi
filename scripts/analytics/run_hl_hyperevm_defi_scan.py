@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import typer
 
@@ -23,6 +24,7 @@ if str(SRC) not in sys.path:
 from hl_quant import hl_hyperevm_defi as defi  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
+from hl_quant.data.lst_anchor import next_lst_anchor, previous_lst_anchor  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -55,37 +57,29 @@ def main(
     telegram: bool = typer.Option(False, help="Send Rich HTML DeFi scan summary to Telegram"),
 ) -> None:
     _load_dotenv(ROOT / ".env")
-    prev_lst_anchor: float | None = None
+    prev_lst_anchor: dict[str, float] | None = None
     prev_snap_path = output_dir / "snapshot.json"
     if prev_snap_path.is_file():
         try:
             prev_doc = json.loads(prev_snap_path.read_text(encoding="utf-8"))
-            if isinstance(prev_doc, dict) and isinstance(prev_doc.get("lst_depeg_arb"), list):
-                anchor_vals = [
-                    float(row.get("nav_anchor_price") or row.get("pool_price_in_quote") or 0.0)
-                    for row in prev_doc["lst_depeg_arb"]
-                    if isinstance(row, dict)
-                    and float(row.get("onchain_tvl_usd") or 0.0) >= 500_000.0
-                    and float(row.get("slippage_25k_bps") or 9999.0) <= 5.0
-                ]
-                anchor_vals = [v for v in anchor_vals if 0.80 <= v <= 1.50]
-                if anchor_vals:
-                    prev_lst_anchor = max(anchor_vals)
+            prev_lst_anchor = previous_lst_anchor(prev_doc, int(time.time() * 1000))
         except Exception:
             prev_lst_anchor = None
     scan_kwargs: dict[str, object] = {
         "rpc_url": rpc_url,
         "max_spot_arb_rpc_latency_ms": max_spot_arb_rpc_latency_ms,
         "candidate_urls": rpc_urls,
-        "lst_min_fallback_anchor_ratio": prev_lst_anchor,
+        "lst_min_fallback_anchor_ratio": prev_lst_anchor["ratio"] if prev_lst_anchor else None,
     }
     if rpc_url is None and rpc_urls is None and not os.getenv("HL_HYPEREVM_RPC_URL", "").strip():
         scan_kwargs["use_default_rpc_pool"] = True
     snap = defi.run_hyperevm_defi_scan(**scan_kwargs)  # type: ignore[arg-type]
     md = defi.format_hyperevm_defi_markdown(snap)
 
+    doc = snap.to_dict()
+    doc["lst_nav_anchor"] = next_lst_anchor(prev_lst_anchor, doc.get("lst_depeg_arb"), int(doc["observed_at_ms"]))
     output_dir.mkdir(parents=True, exist_ok=True)
-    _write_text_atomic(output_dir / "snapshot.json", json.dumps(snap.to_dict(), indent=2))
+    _write_text_atomic(output_dir / "snapshot.json", json.dumps(doc, indent=2))
     _write_text_atomic(output_dir / "report.md", md)
     if report_path is not None:
         _write_text_atomic(report_path, md)
