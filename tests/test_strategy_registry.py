@@ -83,6 +83,7 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("forward_paper", "hl_forward_paper/state.json"),
     ("uw_feed", "hl_uw_feed/snapshot.json"),
     ("ai_council_tick", "hl_ai_council/last_run.json"),
+    ("data_backup", "hl_data_backup/latest.json"),
 ]
 
 GOLDEN_API_ROUTE_ALIASES: list[tuple[str, str]] = [
@@ -221,7 +222,7 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "cex_dex_paper",
         [
-            ("max_leverage", "3.0x per leg"),
+            ("max_leverage", "3.0x per leg, 2.0x on coins close to their liquidation at 3x"),
             ("max_dd_pct", "5.0%"),
             ("venue_caps", "<=25% margin per single CEX (OKX / Bybit / Binance)"),
             ("redemption_window_en", "T+1h multi-venue unwind"),
@@ -430,12 +431,12 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "cex_dex_basis_paper",
         [
-            ("max_leverage", "3.0x per leg (max 8 slots, 35% per CEX venue)"),
+            ("max_leverage", "3.0x per leg (max 4 pairs, 2 per CEX venue)"),
             ("max_dd_pct", "5.0% hard trailing DD stop"),
-            ("venue_caps", "Hyperliquid vs 9 CEX venues (|basis| >= 20 bps entry, <= 4 bps exit)"),
-            ("redemption_window_en", "T+1h convergence / 24h time-stop"),
-            ("redemption_window_ru", "T+1ч схождение / 24ч тайм-стоп"),
-            ("fee_structure", "Paper (5 bps RT maker fee + 2 bps slippage)"),
+            ("venue_caps", "Hyperliquid vs 9 CEX venues (|basis| >= 15 bps entry, <= 4 bps exit)"),
+            ("redemption_window_en", "T+1h convergence / 24h time-stop, 72h while the carry pays"),
+            ("redemption_window_ru", "T+1ч схождение / 24ч тайм-стоп, 72ч пока платит фандинг"),
+            ("fee_structure", "Paper (Hyperliquid maker + CEX taker fees, 2 bps slippage)"),
         ],
     ),
     (

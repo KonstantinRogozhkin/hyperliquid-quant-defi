@@ -76,27 +76,43 @@ def fetch_pendle_prices(client: httpx.Client, assets: Iterable[str]) -> dict[str
     return {a: prices[a] for a in wanted if prices.get(a, 0.0) > 0.0}
 
 
-def fetch_pt_sale_usd(client: httpx.Client, pt: str, pt_amount: float, *, decimals: int = 18) -> float | None:
-    """USDC the pool and the aggregators pay for ``pt_amount`` of a PT now, swap costs included."""
-    chain_id, address = split_asset(pt)
-    usdc = _USDC.get(chain_id)
-    if usdc is None or not address or pt_amount <= 0.0:
-        return None
+def _swap_quote(client: httpx.Client, chain_id: int, token_in: str, amount: int, token_out: str) -> int | None:
+    """Raw units of ``token_out`` the pool and the aggregators pay for ``amount`` of ``token_in`` now."""
     params: dict[str, Any] = {
         "receiver": _NOBODY,
         "slippage": "0.03",
-        "tokensIn": address,
-        "amountsIn": str(int(pt_amount * 10**decimals)),
-        "tokensOut": usdc,
+        "tokensIn": token_in,
+        "amountsIn": str(amount),
+        "tokensOut": token_out,
         "enableAggregator": "true",
     }
     try:
         r = client.get(PENDLE_CONVERT_URL.format(chain_id=chain_id), params=params)
         r.raise_for_status()
         outputs = r.json()["routes"][0]["outputs"]
-        paid = next(o for o in outputs if str(o["token"]).lower() == usdc)
-        usd = as_float(paid["amount"]) / 1e6
+        paid = int(next(o for o in outputs if str(o["token"]).lower() == token_out)["amount"])
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, StopIteration) as exc:
-        warn_degraded(__name__, "pendle_sale_quote", exc)
+        warn_degraded(__name__, "pendle_swap_quote", exc)
         return None
-    return usd if usd > 0.0 else None
+    return paid if paid > 0 else None
+
+
+def fetch_pt_sale_usd(client: httpx.Client, pt: str, pt_amount: float, *, decimals: int = 18) -> float | None:
+    """USDC the pool and the aggregators pay for ``pt_amount`` of a PT now, swap costs included."""
+    chain_id, address = split_asset(pt)
+    usdc = _USDC.get(chain_id)
+    if usdc is None or not address or pt_amount <= 0.0:
+        return None
+    paid = _swap_quote(client, chain_id, address, int(pt_amount * 10**decimals), usdc)
+    return None if paid is None else paid / 1e6
+
+
+def fetch_pt_round_trip_usd(client: httpx.Client, pt: str, usd: float) -> float | None:
+    """USDC left of ``usd`` after buying a PT and selling the same amount, both at the pools' present prices."""
+    chain_id, address = split_asset(pt)
+    usdc = _USDC.get(chain_id)
+    if usdc is None or not address or usd <= 0.0:
+        return None
+    bought = _swap_quote(client, chain_id, usdc, int(usd * 1e6), address)
+    sold = _swap_quote(client, chain_id, address, bought, usdc) if bought else None
+    return None if sold is None else sold / 1e6

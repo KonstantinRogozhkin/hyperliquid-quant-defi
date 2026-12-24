@@ -5,7 +5,7 @@
 - **`src/hl_quant/`** — Python-пакет: стратегии, микроструктура, маркет-мейкинг, фонд, риск и диагностика.
 - **FastAPI Backend (43 маршрута `/api/v1`)** — read-only телеметрия, OpenMetrics `/metrics`, `/api/v1/portfolios`, `/api/v1/payback`, `/api/v1/diagnostics/doctor` (`INV-01..INV-12`), MetaMask **SIWE** и read-only Bearer-токены `hlro_...` с отзывом по `jti`, спреды фандинга по 17 площадкам.
 - **Live Desk (React + TypeScript)** — короткое меню «Простой» и полное PRO: фонд, сравнение портфелей, AI Арена, сканер рынка, каталог и конвейер стратегий, доходность и риски, Testnet. Простое объяснение фонда с живыми долями — [hl.rogozhkin.com/wiki](https://hl.rogozhkin.com/wiki).
-- **Docker `worker` (46 UTC-задач)** — paper-книги, сканеры, тик фонда, виртуальные портфели, проверки Testnet и Telegram-алерты. Рядом работает демон `market-data` с живыми ценами.
+- **Docker `worker` (47 UTC-задач)** — paper-книги, сканеры, тик фонда, виртуальные портфели, проверки Testnet и Telegram-алерты. Рядом работает демон `market-data` с живыми ценами.
 - **Фонд** — бумажный, политика **V5 Graduated** из `config/portfolios/autopilot.yaml`.
 - **CI/CD** — защищённый `main`, обязательные проверки `tests` и `frontend`, неизменяемые образы `:sha-<commit>` в GHCR, выкатка через Dokploy; 5 скиллов для ИИ-агентов в `.agents/skills/`.
 
@@ -22,7 +22,7 @@ flowchart LR
         EVM["HyperEVM Chain 999<br/>L1Read · V3 Pools · Boros · HLP"]
     end
 
-    subgraph Engine["hl_quant worker (46 UTC Jobs)"]
+    subgraph Engine["hl_quant worker (47 UTC Jobs)"]
         MM["A-S MM v3.1 + T-KAN LOB<br/>Non-Adv κ · asym α_tox · <8µs"]
         EXEC["Testnet ALO Executor<br/>STP · IOC Hedge · Concave Slicing"]
         CARRY["Spot+Perp · 5-DEX · CEXxDEX<br/>Stat-Arb · HIP-3 · 5 XS Sleeves"]
@@ -60,7 +60,7 @@ flowchart LR
 | [🏆 Карта ликвидаций, `:00` OOS (`60 370` расчётов) и H6](Liquidation-Heatmap-Funding-Alpha-and-Tear-Sheet) | Направленные киты H2 (`ETH $52M`), 3 режима H6 (`CROWDED_FUNDING_BASIS`), deposit-clean HLP `pnlHistory` и 52-дневное OOS исследование `:00` фандинга |
 | [🧬 Альфа-фабрика и изоляция в Sandbox (`1.5 → 5.0 б.п.`)](Hyperliquid-Alpha-Research-and-Metamodel) | 58 гипотез в 6 семействах, 60-мин `bbo` аудит реальной цены исполнения `5.0 б.п.` (`55%` fill), честный вынос высокооборотной метамодели в UI `Sandbox` |
 | [🐳 Docker, Dokploy & Full-Stack CI/CD](Docker-Dokploy-Fullstack-CICD) | Контейнеры `frontend`, `backend`, `worker` и `market-data`, неизменяемые образы `:sha-*` в GHCR и Ruleset `Protect main` |
-| [⚙️ Операции, задачи `worker` и Agent Skills](Operations-Crons-and-Runbook) | Таблица всех 46 задач воркера, 7 локальных кронов, диагностические CLI, бэкапы `data/` и 5 скиллов `.agents/skills/` |
+| [⚙️ Операции, задачи `worker` и Agent Skills](Operations-Crons-and-Runbook) | Таблица всех 47 задач воркера, 7 локальных кронов, диагностические CLI, бэкапы `data/` и 5 скиллов `.agents/skills/` |
 
 ---
 

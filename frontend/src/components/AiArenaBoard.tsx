@@ -1,14 +1,39 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { fmtBps, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { AiArenaParticipant, AiArenaPayload } from "../types";
 import { leaderBlockLabel } from "./AiArenaInspector";
+import { GlossarySortTh } from "./SortTh";
+
+const BOARD_SORT_SPEC: Record<string, ColumnAccessor<AiArenaParticipant>> = {
+  participant: { value: (p) => `${p.arm} ${p.name}`, defaultDir: "asc" },
+  model: {
+    value: (p) =>
+      p.model_label ||
+      p.latest_decision?.stages?.map((s) => s.model).filter(Boolean).join(" → ") ||
+      p.model_id ||
+      p.allocator,
+    defaultDir: "asc",
+  },
+  apy: (p) => p.apy_pct,
+  excess: (p) => p.excess_usd,
+  vs_v2: (p) => p.delta_vs_baseline_usd,
+  sharpe: (p) => p.sharpe,
+  dd: (p) => p.max_drawdown_pct,
+  cost_2x: (p) => p.double_cost_excess_usd,
+  hold: (p) => p.hold_rate_pct,
+  api_cost: (p) => p.api_cost_usd,
+  gate: (p) => (p.promotion_ready ? 1_000_000 : p.promotion_days),
+};
 
 export function AiArenaBoard({ arena, onOpenArena }: { arena?: AiArenaPayload | null; onOpenArena?: () => void }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const participants = useMemo(() => arena?.participants ?? [], [arena]);
+  const boardSort = useColumnSort(participants, BOARD_SORT_SPEC, { lang });
 
-  if (!arena || !arena.participants.length) return null;
+  if (!arena || !participants.length) return null;
 
   const days = arena.days ?? 0;
   const review = Math.max(1, arena.review_days || 30);
@@ -64,21 +89,21 @@ export function AiArenaBoard({ arena, onOpenArena }: { arena?: AiArenaPayload | 
         <table className="trial-board-table">
           <thead>
             <tr>
-              <th>{t("Participant", "Участник")}</th>
-              <th>{t("Model", "Модель")}</th>
-              <th className="num">{t("Net APY", "Net APY")}</th>
-              <th className="num">{t("Excess", "Сверх Tier-0")}</th>
-              <th className="num">{t("vs Fixed V2", "к Fixed V2")}</th>
-              <th className="num">{t("Sharpe", "Sharpe")}</th>
-              <th className="num">{t("Max DD", "Макс. DD")}</th>
-              <th className="num">{t("2x Cost", "Стресс 2x")}</th>
-              <th className="num">{t("HOLD %", "HOLD %")}</th>
-              <th className="num">{t("API $", "API $")}</th>
-              <th>{t("Gate", "Гейт")}</th>
+              <GlossarySortTh label={t("Participant", "Участник")} {...boardSort.thProps("participant")} />
+              <GlossarySortTh label={t("Model", "Модель")} {...boardSort.thProps("model")} />
+              <GlossarySortTh label={t("Net APY", "Net APY")} {...boardSort.thProps("apy", true)} />
+              <GlossarySortTh label={t("Excess", "Сверх Tier-0")} {...boardSort.thProps("excess", true)} />
+              <GlossarySortTh label={t("vs Fixed V2", "к Fixed V2")} {...boardSort.thProps("vs_v2", true)} />
+              <GlossarySortTh label={t("Sharpe", "Sharpe")} {...boardSort.thProps("sharpe", true)} />
+              <GlossarySortTh label={t("Max DD", "Макс. DD")} {...boardSort.thProps("dd", true)} />
+              <GlossarySortTh label={t("2x Cost", "Стресс 2x")} {...boardSort.thProps("cost_2x", true)} />
+              <GlossarySortTh label={t("HOLD %", "HOLD %")} {...boardSort.thProps("hold", true)} />
+              <GlossarySortTh label={t("API $", "API $")} {...boardSort.thProps("api_cost", true)} />
+              <GlossarySortTh label={t("Gate", "Гейт")} {...boardSort.thProps("gate", true)} />
             </tr>
           </thead>
           <tbody>
-            {arena.participants.map((p) => {
+            {boardSort.sorted.map((p) => {
               const isSelected = selected?.id === p.id;
               return (
                 <tr

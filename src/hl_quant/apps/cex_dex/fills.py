@@ -58,7 +58,7 @@ def open_pair(
         "hl_margin_usd": round(quote.leg_margin, 4),
         "cex_margin_usd": round(quote.leg_margin, 4),
         "margin_locked_usd": round(quote.pair_margin, 4),
-        "per_leg_leverage": tick.cfg.per_leg_leverage,
+        "per_leg_leverage": signal.per_leg_leverage,
         "last_hl_px": r["hl_mark_px"],
         "last_cex_px": r["cex_mark_px"],
         "cex_px_currency": "usdc",

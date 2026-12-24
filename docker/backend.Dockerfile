@@ -79,8 +79,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-dev --extra testnet
 
 COPY --from=agy-cli /usr/local/bin/agy /usr/local/bin/agy
-RUN mkdir -p /home/appuser/.gemini \
-    && chown -R appuser:appuser /home/appuser/.gemini \
+# A new named volume takes the owner of the image directory it is mounted on.
+RUN mkdir -p /home/appuser/.gemini /app/backups \
+    && chown -R appuser:appuser /home/appuser/.gemini /app/backups \
     && /usr/local/bin/agy --version
 
 COPY --chown=appuser:appuser config ./config

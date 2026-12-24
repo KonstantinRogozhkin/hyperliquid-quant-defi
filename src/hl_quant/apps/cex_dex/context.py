@@ -9,6 +9,7 @@ import httpx
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.cex_dex.models import CexDexPaperConfig
+from hl_quant.apps.cex_dex.margin_tiers import CexMarginTiers
 from hl_quant.data.fx_usdt_usdc import UsdtUsdcFxQuote
 from hl_quant.hl_mm_avellaneda_stoikov import PassiveLegExecutionQuote
 
@@ -43,6 +44,7 @@ class PairMarket:
     split_book: Callable[[object], tuple[Any, Any]]
     compute_passive_execution_quote: Callable[..., PassiveLegExecutionQuote]
     fx_quote: UsdtUsdcFxQuote
+    margin_tiers: CexMarginTiers
 
 
 @dataclass(frozen=True, slots=True)

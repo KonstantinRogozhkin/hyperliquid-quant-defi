@@ -27,6 +27,8 @@ class RebalanceCosts:
     cfg: AutopilotConfig
     sleeves: dict[str, dict[str, Any]]
     gross_before_rebal: float
+    # One-way cost of the lots the stack holds now (``stack_leg_cost_bps``); None when it holds none.
+    stack_bps: float | None = None
 
     def bps(self, k_name: str) -> float:
         if self.cfg.use_sleeve_maker_rebalance_costs:
@@ -53,9 +55,11 @@ class RebalanceCosts:
     def yield_stack_leg_cost_usd(self, amount_usd: float) -> float:
         """One-way cost of moving ``amount_usd`` into or out of the Yield Stack (bridge, PT swap, mint/redeem).
 
-        0 when ``yield_stack_rebalance_cost_bps`` is 0 (legacy: the stack counted as a free reserve).
+        A slice of the stack is a slice of each lot, so it costs what the lots cost by share. 0 when
+        ``yield_stack_rebalance_cost_bps`` is 0 (legacy: the stack counted as a free reserve).
         """
-        return max(0.0, amount_usd) * max(0.0, float(self.cfg.yield_stack_rebalance_cost_bps)) / 1e4
+        flat = max(0.0, float(self.cfg.yield_stack_rebalance_cost_bps))
+        return max(0.0, amount_usd) * (flat if self.stack_bps is None else self.stack_bps) / 1e4
 
     def yield_stack_flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], gross_usd: float) -> float:
         """Cost of the stack's own leg in a rebalance. The stack stays in ``reserves`` so the

@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.apps.entry_halt import halt_note
 from hl_quant.apps.options_vrp.config import OptionsVrpConfig
 from hl_quant.apps.options_vrp.pricing import (
     HOURS_PER_YEAR,
@@ -26,6 +27,7 @@ from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.diagnostics.standards import compute_config_hash
+from hl_quant.execution.fund_halt import fund_entry_halt
 
 
 # Source of ``perp_hedges[*].mark_px``: HL spot (see run_options_vrp_paper_tick). Older hedges have no ``px_src``.
@@ -753,6 +755,8 @@ def run_options_vrp_paper_tick(
     equity_before_entries = equity
 
     # 5. Open winged Iron Condors (Short VRP), ATM straddles (Long Gamma), or Calendar spreads
+    # The breaker bars new structures only: open ones keep their exits and their delta hedge.
+    entry_halt = fund_entry_halt(state_dir.parent, ts_ms)
     vrp_snapshot: dict[str, Any] = {}
     max_per_coin_margin = (equity * eff_cfg.max_nav_margin_util) / max(1, len(eff_cfg.underlyings))
     max_per_coin_long_prem = (equity * eff_cfg.long_gamma_max_premium_nav_share) / max(1, len(eff_cfg.underlyings))
@@ -830,7 +834,7 @@ def run_options_vrp_paper_tick(
             "active_regime": active_regime,
         }
 
-        if has_open:
+        if has_open or entry_halt:
             continue
         if gate_ok:
             condor = _select_iron_condor(front_quotes, eff_cfg)
@@ -1058,6 +1062,7 @@ def run_options_vrp_paper_tick(
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
         "vrp_snapshot": vrp_snapshot,
+        **halt_note(state, entry_halt, ts_ms),
     }
     write_json_atomic(state_path, new_state)
     _append_tick(

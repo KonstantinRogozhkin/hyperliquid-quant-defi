@@ -28,6 +28,7 @@ from pathlib import Path
 import time
 from typing import Any
 
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.common.env import micro_alpha_adaptive_l2_clip
 from hl_quant.storage.paper_ledger import (
     commit_paper_tick,
@@ -1034,12 +1035,7 @@ def run_micro_alpha_paper_tick(
         ),
     )
     eff_min_adaptive_usd = max(
-        1.0,
-        float(
-            min_adaptive_clip_usd
-            if min_adaptive_clip_usd is not None
-            else cfg.min_adaptive_clip_usd
-        ),
+        1.0, float(min_adaptive_clip_usd if min_adaptive_clip_usd is not None else cfg.min_adaptive_clip_usd)
     )
     live_l2_books_u: dict[str, Any] = {}
     if isinstance(live_l2_books, dict):
@@ -1087,6 +1083,8 @@ def run_micro_alpha_paper_tick(
             "trades": [],
         }
 
+    entries_halted = stop_entries(state, state_dir, ts_ms)
+    exit_only = exit_only or entries_halted
     snap_obs_ms, clusters, funding_micro = _load_snapshot(snapshot, snapshot_path, state_dir)
     if snapshot is None or onchain_snapshot_path is not None:
         oc_obs_ms, oc_clusters = _load_onchain_h2_clusters(
@@ -2438,7 +2436,7 @@ def run_micro_alpha_paper_tick(
             mark_px = mark_by_coin.get(coin)
             hours_held = as_float(pos.get("hours_held"))
             if pos.get("status") == "resting_alo":
-                if hours_held >= cfg.h2_max_hold_hours or coin not in cluster_by_coin:
+                if entries_halted or hours_held >= cfg.h2_max_hold_hours or coin not in cluster_by_coin:
                     positions.pop(coin, None)
                     trade_rows.append(
                         {
@@ -2451,7 +2449,7 @@ def run_micro_alpha_paper_tick(
                             "price": pos.get("limit_px", 0.0),
                             "cost_usd": 0.0,
                             "net_pnl_usd": 0.0,
-                            "reason": "alo_expired_or_wall_gone",
+                            "reason": "circuit_breaker" if entries_halted else "alo_expired_or_wall_gone",
                         }
                     )
                 continue

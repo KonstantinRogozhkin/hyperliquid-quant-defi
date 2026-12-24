@@ -20,7 +20,9 @@ def sweep_idle_cash(*, tick: SpotTick, book: SpotBook, nav: NavDecision) -> None
         desired_hlp = min(max_hlp, max(min_hlp, post_eq - post_deployed_eq - hot_buf))
         if abs(desired_hlp - book.hlp_usd) / max(post_eq, 1.0) > 0.02:
             delta_sweep = desired_hlp - book.hlp_usd
-            if delta_sweep > 0 and book.free_cash - delta_sweep >= post_eq * tick.cfg.min_cash_buffer_share:
+            if tick.entries_halted and delta_sweep > 0:
+                pass  # a halted book, like the halted fund, adds nothing to HLP
+            elif delta_sweep > 0 and book.free_cash - delta_sweep >= post_eq * tick.cfg.min_cash_buffer_share:
                 book.hlp_usd = round(book.hlp_usd + delta_sweep, 4)
                 book.free_cash = round(book.free_cash - delta_sweep, 4)
             elif delta_sweep < 0:

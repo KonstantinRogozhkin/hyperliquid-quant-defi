@@ -13,12 +13,14 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.apps.entry_halt import halt_note
 from hl_quant.apps.hip3_equity_rv.config import DEFAULT_CLUSTERS, HL_INFO_URL, Hip3EquityRvConfig
 from hl_quant.common.deadband import legs_held_by_deadband
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.data.uw_feed import check_earnings_blackout, load_uw_snapshot
+from hl_quant.execution.fund_halt import fund_entry_halt
 
 HOURS_PER_YEAR = 8760.0
 MIN_CLOSES = 25  # a 24h return needs 25 hourly closes
@@ -437,7 +439,9 @@ def run_hip3_equity_rv_paper_tick(
     feed_gap = not eff_ctx or (bool(liquid) and no_closes == liquid) or bool(no_closes & (set(pos_by_coin) - blackout_syms))
     if feed_gap:
         sig_meta = {**sig_meta, "feed_gap": True}
-    rebal_due = (not halted) and (not feed_gap) and (
+    # A rebalance that may only sell would tilt the book, so the breaker holds the legs as they are.
+    entry_halt = fund_entry_halt(state_dir.parent, ts_ms)
+    rebal_due = (not halted) and (not entry_halt) and (not feed_gap) and (
         is_cold_start
         or bool(open_blackout_coins)
         or (ts_ms - last_rebal_ms) >= eff_cfg.rebalance_interval_hours * 3_600_000.0
@@ -533,6 +537,7 @@ def run_hip3_equity_rv_paper_tick(
         "observed_at_utc": _utc_label(ts_ms),
         "signal_snapshot": sig_meta,
         "uw_earnings_blackouts": sorted(blackout_syms),
+        **halt_note(state, entry_halt, ts_ms),
     }
     write_json_atomic(state_path, new_state)
     _append_tick(

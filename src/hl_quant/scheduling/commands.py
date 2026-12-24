@@ -230,8 +230,6 @@ def build_carry_sleeve_cmd(
             os.environ.get("HL_CEX_DEX_ENTRY_BLACKOUT_MIN", "15.0"),
             "--cex-soft-exit-blackout-min",
             os.environ.get("HL_CEX_DEX_EXIT_BLACKOUT_MIN", "25.0"),
-            "--kraken-entry-apr-pct",
-            os.environ.get("HL_CEX_DEX_KRAKEN_ENTRY_APR_PCT", "14.0"),
             "--kraken-min-persistence-ticks",
             os.environ.get("HL_CEX_DEX_KRAKEN_MIN_PERSISTENCE_TICKS", "2"),
             "--kraken-min-oi-usd",
@@ -243,6 +241,10 @@ def build_carry_sleeve_cmd(
             "--require-ewma-6h-spot-ratio",
             os.environ.get("HL_CEX_DEX_REQUIRE_EWMA_6H_SPOT_RATIO", "0.55"),
         ]
+        # Only raises the common entry hurdle (22%) for Kraken Futures: a lower value changes nothing.
+        cx_kraken_apr = os.environ.get("HL_CEX_DEX_KRAKEN_ENTRY_APR_PCT", "").strip()
+        if cx_kraken_apr:
+            cmd.extend(["--kraken-entry-apr-pct", cx_kraken_apr])
         cx_max_slots = os.environ.get("HL_CEX_DEX_MAX_SLOTS", "12").strip()
         if cx_max_slots:
             cmd.extend(["--max-slots", cx_max_slots])
@@ -1081,6 +1083,14 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             str(data_dir / "paper"),
             "--max-tickers",
             str(uw_max_tickers()),
+        ]
+
+    def _data_backup_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/ops/backup_hl_data.py"),
+            "--data-root",
+            str(data_dir / "paper"),
         ]
 
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:

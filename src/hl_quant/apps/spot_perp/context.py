@@ -28,6 +28,7 @@ class SpotTick:
     ticks_path: Path
     exit_only: bool
     squeeze_coins: set[str]
+    entries_halted: bool = False
 
 
 @dataclass(frozen=True, slots=True)

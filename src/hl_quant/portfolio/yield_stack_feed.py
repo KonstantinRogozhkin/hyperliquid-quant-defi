@@ -28,7 +28,8 @@ def pt_marks(rows: Iterable[Any]) -> list[PtMark]:
             continue
         apr, maturity = as_float(r.get("net_apr_pct"), math.nan), as_int(r.get("maturity_ms"))
         if r.get("symbol") and math.isfinite(apr) and maturity > 0:
-            out.append(PtMark(f"Pendle {r['symbol']} ({r.get('chain') or 'Ethereum'})", apr, maturity))
+            name = f"Pendle {r['symbol']} ({r.get('chain') or 'Ethereum'})"
+            out.append(PtMark(name, apr, maturity, pt=str(r.get("pt") or "")))
     return out
 
 

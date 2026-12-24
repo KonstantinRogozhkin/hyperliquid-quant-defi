@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fmtBps,
-  fmtGrouped,
   fmtInt,
   fx,
   fmtPct,
@@ -20,6 +19,13 @@ import type {
 } from "../types";
 import { useWalletSession } from "../walletSession";
 import { LiveArbSpreadModal } from "./LiveArbSpreadModal";
+import {
+  WalletBalancesTable,
+  WalletLegacyPositionsTable,
+  WalletOpenOrdersTable,
+  WalletPositionsTable,
+  WalletRecentFillsTable,
+} from "./LiveAccountTables";
 import { SortTh } from "./SortTh";
 
 export type LiveViewMode = "full" | "wallet" | "spreads";
@@ -29,11 +35,6 @@ function shortAddr(addr: string | null | undefined): string {
   if (!addr) return "—";
   const s = addr.trim();
   return s.length >= 12 ? `${s.slice(0, 6)}...${s.slice(-4)}` : s;
-}
-
-function liqBufferPct(markPx: number | null, liqPx: number | null): number | null {
-  if (!markPx || !liqPx || markPx <= 0 || liqPx <= 0) return null;
-  return (Math.abs(markPx - liqPx) / markPx) * 100;
 }
 
 type ArbSortField =
@@ -781,59 +782,7 @@ export function LiveAccountTab({
                               )}
                             </div>
                           ) : (
-                            <div className="table-wrap">
-                              <table>
-                                <thead>
-                                  <tr>
-                                    <th>{t("Asset", "Актив")}</th>
-                                    <th>{t("Direction", "Направление")}</th>
-                                    <th className="num">{t("Notional", "Объём")}</th>
-                                    <th className="num">{t("Entry → Current", "Вход → Текущая")}</th>
-                                    <th className="num">{t("Liquidation Safety", "Запас до ликв.")}</th>
-                                    <th className="num">{t("Funding Rate", "Ставка фандинга")}</th>
-                                    <th className="num">{t("Profit (PnL)", "Прибыль (PnL)")}</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {account.positions.map((pos) => {
-                                    const bufPct = liqBufferPct(pos.mark_px, pos.liquidation_px);
-                                    return (
-                                      <tr key={pos.coin}>
-                                        <td className="mono">
-                                          <strong>{pos.coin}</strong>{" "}
-                                          {proMode && (
-                                            <span className="badge">
-                                              {pos.leverage_type === "isolated" ? "ISO" : "CROSS"} {pos.leverage_value}x
-                                            </span>
-                                          )}
-                                        </td>
-                                        <td>
-                                          <span className={`badge ${pos.side === "LONG" ? "badge-ok" : "badge-danger"}`}>
-                                            {pos.side === "LONG" ? t("LONG", "ЛОНГ") : t("SHORT", "ШОРТ")}
-                                          </span>
-                                        </td>
-                                        <td className="num">{fmtUsd(pos.position_value_usd)}</td>
-                                        <td className="num">
-                                          {fmtPx(pos.entry_px)} → {fmtPx(pos.mark_px)}
-                                        </td>
-                                        <td className={`num ${bufPct !== null && bufPct < 15 ? "warn" : "pos"}`}>
-                                          {pos.liquidation_px
-                                            ? `${bufPct !== null ? `${fmtPct(bufPct, 0, false)} ` : ""}(${fmtPx(pos.liquidation_px)})`
-                                            : t("Safe", "Без ликв.")}
-                                        </td>
-                                        <td className={`num ${signCls(pos.funding_apr_pct)}`}>
-                                          {fmtPct(pos.funding_apr_pct, 1)}
-                                        </td>
-                                        <td className={`num ${signCls(pos.unrealized_pnl_usd)}`}>
-                                          {fmtSignedUsd(pos.unrealized_pnl_usd)}
-                                          {pos.roe_pct !== null ? ` (${fmtPct(pos.roe_pct, 1)})` : ""}
-                                        </td>
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
+                            <WalletPositionsTable positions={account.positions} proMode={proMode} />
                           )}
                         </>
                       )}
@@ -845,54 +794,7 @@ export function LiveAccountTab({
                               {isDegraded("open_orders") ? sectionDown : t("No active resting orders on the book.", "Нет активных заявок в стакане.")}
                             </div>
                           ) : (
-                            <div className="table-wrap">
-                              <table>
-                                <thead>
-                                  <tr>
-                                    <th>{t("Coin", "Монета")}</th>
-                                    <th>{t("Side", "Сторона")}</th>
-                                    <th>{t("Type", "Тип")}</th>
-                                    <th className="num">{t("Limit Px", "Цена")}</th>
-                                    <th className="num">{t("Size", "Размер")}</th>
-                                    <th className="num">{t("Notional", "Сумма")}</th>
-                                    <th>{t("Placed UTC", "Время UTC")}</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {account.open_orders.map((oo, idx) => (
-                                    <tr key={String(oo.oid ?? idx)}>
-                                      <td className="mono">
-                                        <strong>{oo.coin}</strong>
-                                      </td>
-                                      <td>
-                                        <span className={`badge ${oo.side === "BUY" ? "badge-ok" : "badge-danger"}`}>
-                                          {oo.side}
-                                        </span>
-                                      </td>
-                                      <td>
-                                        <span className="badge">{oo.order_type}</span>
-                                        {oo.is_alo && (
-                                          <span className="badge badge-cyan" style={{ marginLeft: 4 }}>
-                                            ALO
-                                          </span>
-                                        )}
-                                        {oo.reduce_only && (
-                                          <span className="badge badge-warn" style={{ marginLeft: 4 }}>
-                                            Reduce-Only
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="num">{fmtPx(oo.limit_px)}</td>
-                                      <td className="num">
-                                        {oo.sz} <span className="muted">/ {oo.orig_sz}</span>
-                                      </td>
-                                      <td className="num">{fmtUsd(oo.notional_usd)}</td>
-                                      <td className="mono muted">{oo.timestamp_utc ?? "—"}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
+                            <WalletOpenOrdersTable orders={account.open_orders} />
                           )}
                         </>
                       )}
@@ -908,56 +810,7 @@ export function LiveAccountTab({
                                 : t("No Spot tokens, vault shares, or subaccounts.", "Нет токенов на Spot, долей в хранилищах или субаккаунтов.")}
                             </div>
                           ) : (
-                            <div className="table-wrap">
-                              <table>
-                                <thead>
-                                  <tr>
-                                    <th>{t("Asset / Vault", "Актив / Хранилище")}</th>
-                                    <th className="num">{t("Balance", "Баланс")}</th>
-                                    <th className="num">{t("Locked", "Заблокировано")}</th>
-                                    <th className="num">{t("Value USD", "Оценка USD")}</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {account.spot_balances.map((b) => (
-                                    <tr key={`spot-${b.coin}`}>
-                                      <td className="mono">
-                                        <strong>{b.coin}</strong> <span className="badge">SPOT</span>
-                                      </td>
-                                      <td className="num">
-                                        {fmtGrouped(b.total, 4)}
-                                      </td>
-                                      <td className="num muted">
-                                        {fmtGrouped(b.hold, 4)}
-                                      </td>
-                                      <td className="num">{fmtUsd(b.value_usd)}</td>
-                                    </tr>
-                                  ))}
-                                  {account.vaults.map((v) => (
-                                    <tr key={`vault-${v.vault_address}`}>
-                                      <td className="mono">
-                                        <strong>{v.name}</strong>{" "}
-                                        <span className={`badge ${v.is_hlp ? "badge-ok" : "badge-cyan"}`}>VAULT</span>
-                                      </td>
-                                      <td className="num">—</td>
-                                      <td className="num muted">—</td>
-                                      <td className="num">{fmtUsd(v.equity_usd)}</td>
-                                    </tr>
-                                  ))}
-                                  {account.subaccounts.map((sa) => (
-                                    <tr key={`sub-${sa.address}`}>
-                                      <td className="mono">
-                                        <strong>{sa.name}</strong>{" "}
-                                        <span className="badge">SUB ({shortAddr(sa.address)})</span>
-                                      </td>
-                                      <td className="num">—</td>
-                                      <td className="num muted">—</td>
-                                      <td className="num">{fmtUsd(sa.equity_usd)}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
+                            <WalletBalancesTable account={account} />
                           )}
                         </>
                       )}
@@ -967,49 +820,7 @@ export function LiveAccountTab({
                           {account.recent_fills.length === 0 ? (
                             <div className="muted">{isDegraded("recent_fills") ? sectionDown : t("No recent fills.", "Сделок пока нет.")}</div>
                           ) : (
-                            <div className="table-wrap">
-                              <table>
-                                <thead>
-                                  <tr>
-                                    <th>{t("Coin", "Монета")}</th>
-                                    <th>{t("Side", "Сторона")}</th>
-                                    <th className="num">{t("Px", "Цена")}</th>
-                                    <th className="num">{t("Notional", "Объём")}</th>
-                                    <th className="num">{t("Fee", "Комиссия")}</th>
-                                    <th className="num">{t("Closed PnL", "PnL")}</th>
-                                    <th>{t("UTC", "Время")}</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {account.recent_fills.map((fl, idx) => (
-                                    <tr key={String(fl.tid ?? idx)}>
-                                      <td className="mono">
-                                        <strong>{fl.coin}</strong>{" "}
-                                        <span className={`badge ${fl.is_maker ? "badge-cyan" : ""}`}>
-                                          {fl.is_maker ? "Maker" : "Taker"}
-                                        </span>
-                                      </td>
-                                      <td>
-                                        <span className={`badge ${fl.side === "BUY" ? "badge-ok" : "badge-danger"}`}>
-                                          {fl.dir || fl.side}
-                                        </span>
-                                      </td>
-                                      <td className="num">{fmtPx(fl.px)}</td>
-                                      <td className="num">{fmtUsd(fl.notional_usd)}</td>
-                                      <td className="num muted">
-                                        {fl.fee_usd !== null
-                                          ? fmtUsd(fl.fee_usd, 3)
-                                          : `${fmtGrouped(fl.fee_raw ?? 0, 4)} ${fl.fee_token}`}
-                                      </td>
-                                      <td className={`num ${signCls(fl.closed_pnl_usd, 3)}`}>
-                                        {fmtSignedUsd(fl.closed_pnl_usd, 3)}
-                                      </td>
-                                      <td className="mono muted">{fl.time_utc?.slice(11, 19) ?? "—"}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
+                            <WalletRecentFillsTable fills={account.recent_fills} />
                           )}
                         </>
                       )}
@@ -1026,42 +837,7 @@ export function LiveAccountTab({
                             {t("No open perpetual positions on this account.", "Нет открытых фьючерсных позиций.")}
                           </div>
                         ) : (
-                          <div className="table-wrap">
-                            <table>
-                              <thead>
-                                <tr>
-                                  <th>{t("Coin", "Монета")}</th>
-                                  <th>{t("Side", "Сторона")}</th>
-                                  <th className="num">{t("Notional", "Номинал")}</th>
-                                  <th className="num">{t("Entry Px", "Вход")}</th>
-                                  <th className="num">{t("Mark / Oracle", "Mark / Oracle")}</th>
-                                  <th className="num">{t("uPnL (ROE)", "uPnL (ROE)")}</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {account.positions.map((pos) => (
-                                  <tr key={pos.coin}>
-                                    <td className="mono">
-                                      <strong>{pos.coin}</strong>
-                                    </td>
-                                    <td>
-                                      <span className={`badge ${pos.side === "LONG" ? "badge-ok" : "badge-danger"}`}>
-                                        {pos.side}
-                                      </span>
-                                    </td>
-                                    <td className="num">{fmtUsd(pos.position_value_usd)}</td>
-                                    <td className="num">{fmtPx(pos.entry_px)}</td>
-                                    <td className="num">
-                                      {fmtPx(pos.mark_px)} / {fmtPx(pos.oracle_px)}
-                                    </td>
-                                    <td className={`num ${signCls(pos.unrealized_pnl_usd)}`}>
-                                      {fmtSignedUsd(pos.unrealized_pnl_usd)}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
+                          <WalletLegacyPositionsTable positions={account.positions} />
                         )}
                       </section>
 

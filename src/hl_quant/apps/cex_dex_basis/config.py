@@ -29,7 +29,8 @@ class CexDexBasisConfig:
     """Risk-bounded configuration for pure cross-venue basis dislocation mean-reversion."""
 
     starting_capital_usd: float = 50_000.0
-    max_slots: int = 5
+    # A pair locks $10,667 and the engine stops at 85% of equity: 4 pairs fit from $50,196 up, 3 below it.
+    max_slots: int = 4
     slot_notional_usd: float = 16_000.0
     per_leg_leverage: float = 3.0
     max_single_cex_venue_share: float = 0.35

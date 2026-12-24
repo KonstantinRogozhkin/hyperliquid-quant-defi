@@ -79,7 +79,7 @@ def main(
     enabled_cex_venues: str = typer.Option("okx,bybit,binance", help="Comma-separated enabled CEX venues (e.g. okx,bybit,binance,gate,bitget)"),
     cex_entry_blackout_min: float = typer.Option(0.0, help="Block new CEXxDEX entries within N minutes before CEX settlement (e.g. 15.0)"),
     cex_soft_exit_blackout_min: float = typer.Option(0.0, help="Defer non-protective soft exits within N minutes after CEX settlement (e.g. 25.0)"),
-    kraken_entry_apr_pct: float = typer.Option(22.0, help="Entry spread APR hurdle (%) for Kraken Futures 1h funding"),
+    kraken_entry_apr_pct: float | None = typer.Option(None, help="Raise the entry hurdle (%) for Kraken Futures above --entry-apr-pct; a lower value has no effect"),
     kraken_min_persistence_ticks: int = typer.Option(2, help="Min persistence ticks for Kraken Futures 1h funding"),
     kraken_min_oi_usd: float = typer.Option(1_000_000.0, help="Min OI floor (USD) for Kraken Futures"),
     min_streak_spacing_hours: float = typer.Option(1.5, help="Minimum hours between persistence streak increments"),
@@ -164,7 +164,7 @@ def main(
         or cdp.CEX_VENUES,
         cex_entry_blackout_min=cex_entry_blackout_min,
         cex_soft_exit_blackout_min=cex_soft_exit_blackout_min,
-        kraken_futures_entry_apr_pct=kraken_entry_apr_pct,
+        kraken_futures_entry_apr_pct=min(14.0, entry_apr_pct) if kraken_entry_apr_pct is None else kraken_entry_apr_pct,  # 14 never binds, it only keeps config_hash
         kraken_futures_min_persistence_ticks=kraken_min_persistence_ticks,
         kraken_futures_min_oi_usd=kraken_min_oi_usd,
         max_dynamic_l2_slip_bps=24.0,

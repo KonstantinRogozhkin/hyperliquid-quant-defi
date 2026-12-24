@@ -1,29 +1,18 @@
+import { useMemo } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { AutopilotTrial, AutopilotTrialProfile } from "../types";
+import { useColumnSort } from "../tableSort";
+import { buildTrialSortSpec, TRIAL_PROFILE_TEXT, trialCapsLine } from "../tableSorts/portfolioSorts";
+import type { AutopilotTrial } from "../types";
 import { MiniSpark } from "./HomeVisuals";
-
-type Text = { en: string; ru: string };
-
-const PROFILE_TEXT: Record<string, Text> = {
-  A: { en: "Model without risk limits", ru: "Модель без лимитов риска" },
-  B: { en: "Base limits (control)", ru: "Базовые лимиты (контроль)" },
-  C: { en: "Tighter limits", ru: "Ужесточённые лимиты" },
-  D: { en: "Weights by proven excess", ru: "Веса по доказанному доходу" },
-  E: { en: "Coin limit 1.5%", ru: "Лимит на монету 1,5%" },
-  F: { en: "Doubled risk budget", ru: "Удвоенный риск" },
-};
-
-function capsLine(p: AutopilotTrialProfile, t: (en: string, ru: string) => string): string | null {
-  const caps = p.caps;
-  if (!caps) return null;
-  const pct = (v: number | null) => (v === null ? "—" : fmtPct(v * 100, 2, false));
-  return `CTA ${pct(caps.cta_cap)} · XS ${pct(caps.xs_cap)} · ${t("coin", "монета")} ${pct(caps.coin_cap)}`;
-}
+import { GlossarySortTh } from "./SortTh";
 
 export function AutopilotTrialBoard({ trial }: { trial?: AutopilotTrial | null }) {
   const { t, lang } = useLang();
-  const rows = Object.entries(trial?.profiles ?? {});
+  const rows = useMemo(() => Object.entries(trial?.profiles ?? {}), [trial]);
+  const text = (key: string) => (TRIAL_PROFILE_TEXT[key] ? TRIAL_PROFILE_TEXT[key][lang === "ru" ? "ru" : "en"] : key);
+  const spec = useMemo(() => buildTrialSortSpec(text), [lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sort = useColumnSort(rows, spec, { lang });
   if (!trial || !rows.length) return null;
 
   const live = trial.live_profile;
@@ -38,7 +27,6 @@ export function AutopilotTrialBoard({ trial }: { trial?: AutopilotTrial | null }
       : trial.status === "invalid_coverage"
         ? t("Gap in data — restarting", "Пробел в данных — перезапуск")
         : t("Collecting data", "Набор данных");
-  const text = (key: string) => (PROFILE_TEXT[key] ? PROFILE_TEXT[key][lang === "ru" ? "ru" : "en"] : key);
 
   return (
     <section className="card fund-watch trial-board" data-testid="autopilot-trial-board">
@@ -90,21 +78,21 @@ export function AutopilotTrialBoard({ trial }: { trial?: AutopilotTrial | null }
         <table className="trial-board-table">
           <thead>
             <tr>
-              <th>{t("Profile", "Профиль")}</th>
-              <th className="num">{t("P&L", "Результат")}</th>
-              <th className="num">{t("Over Tier-0", "Сверх Tier-0")}</th>
-              <th className="num">{t("Max drawdown", "Макс. просадка")}</th>
-              <th>{t("Trend", "Динамика")}</th>
-              <th>{t("Evidence", "Статистика")}</th>
+              <GlossarySortTh label={t("Profile", "Профиль")} {...sort.thProps("profile")} />
+              <GlossarySortTh label={t("P&L", "Результат")} {...sort.thProps("pnl", true)} />
+              <GlossarySortTh label={t("Over Tier-0", "Сверх Tier-0")} {...sort.thProps("excess", true)} />
+              <GlossarySortTh label={t("Max drawdown", "Макс. просадка")} {...sort.thProps("dd", true)} />
+              <GlossarySortTh label={t("Trend", "Динамика")} {...sort.thProps("trend", true)} />
+              <GlossarySortTh label={t("Evidence", "Статистика")} {...sort.thProps("evidence", true)} />
             </tr>
           </thead>
           <tbody>
-            {rows.map(([key, p]) => (
+            {sort.sorted.map(([key, p]) => (
               <tr key={key} className={p.is_live ? "is-live" : undefined}>
                 <td>
                   <b>{key}</b> {text(key)}
                   {p.is_live && <span className="badge badge-ok trial-live">{t("live", "в работе")}</span>}
-                  {capsLine(p, t) && <small className="muted trial-caps">{capsLine(p, t)}</small>}
+                  {trialCapsLine(p, t) && <small className="muted trial-caps">{trialCapsLine(p, t)}</small>}
                 </td>
                 <td className={`num ${signCls(p.net_pnl_usd)}`}>{fmtSignedUsd(p.net_pnl_usd)}</td>
                 <td className={`num ${signCls(p.excess_usd)}`}>{fmtSignedUsd(p.excess_usd)}</td>
