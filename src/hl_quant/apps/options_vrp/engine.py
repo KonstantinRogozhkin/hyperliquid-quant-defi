@@ -40,6 +40,13 @@ def _option_fee_usd(cfg: OptionsVrpConfig, qty: float, spot: float, option_px: f
     return abs(qty) * per_unit
 
 
+def _delivery_fee_usd(cfg: OptionsVrpConfig, qty: float, spot: float, intrinsic: float, expiry_ms: int) -> float:
+    """Deribit fee for an option that expires in the money. Daily expiries, that is any day but Friday, are free."""
+    if datetime.fromtimestamp(expiry_ms / 1000.0, tz=timezone.utc).weekday() != 4:
+        return 0.0
+    return abs(qty) * min(spot * (cfg.option_delivery_fee_bps / 1e4), intrinsic * cfg.option_fee_cap_frac)
+
+
 def _exit_fill_px(pos: dict[str, Any], q: OptionQuote | None) -> float:
     """Price of closing a leg now: a long is sold at the bid, a short bought back at the ask.
 
@@ -548,8 +555,10 @@ def run_options_vrp_paper_tick(
                 kept_positions.append(pos)
                 continue
             intrinsic = max(0.0, spot - strike) if opt_t == "C" else max(0.0, strike - spot)
-            # Settlement cashflow: long receives intrinsic, short pays intrinsic
-            cash += qty * intrinsic
+            # Settlement cashflow: long receives intrinsic, short pays intrinsic; both pay the delivery fee
+            fee = _delivery_fee_usd(eff_cfg, qty, spot, intrinsic, exp_ms)
+            cash += qty * intrinsic - fee
+            cum_costs += fee
             if sid not in closed_structure_ids:
                 closed_structure_ids.add(sid)
                 closed_cnt += 1

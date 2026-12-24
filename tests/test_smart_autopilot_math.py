@@ -54,7 +54,6 @@ class TestRegimes:
                     median_funding_apr_pct=16.0,
                     funding_dispersion_apr_pct=15.0,
                     cross_sectional_vol_pct=42.0,
-                    liquidation_impulse_z=0.0,
                 ),
                 "calm_positive_carry",
             ),
@@ -64,7 +63,6 @@ class TestRegimes:
                     median_funding_apr_pct=-22.0,
                     funding_dispersion_apr_pct=20.0,
                     cross_sectional_vol_pct=50.0,
-                    liquidation_impulse_z=0.6,
                 ),
                 "negative_funding_squeeze",
             ),
@@ -74,7 +72,6 @@ class TestRegimes:
                     median_funding_apr_pct=-10.0,
                     funding_dispersion_apr_pct=25.0,
                     cross_sectional_vol_pct=85.0,
-                    liquidation_impulse_z=3.0,
                 ),
                 "vol_shock_deleveraging",
             ),
@@ -84,7 +81,6 @@ class TestRegimes:
                     median_funding_apr_pct=1.0,
                     funding_dispersion_apr_pct=4.0,
                     cross_sectional_vol_pct=22.0,
-                    liquidation_impulse_z=0.0,
                 ),
                 "low_vol_chop",
             ),
@@ -115,7 +111,6 @@ class TestRegimes:
                 median_funding_apr_pct=18.0,
                 funding_dispersion_apr_pct=16.0,
                 cross_sectional_vol_pct=40.0,
-                liquidation_impulse_z=0.0,
             )
         )
         shock = classify_market_regime(
@@ -124,7 +119,6 @@ class TestRegimes:
                 median_funding_apr_pct=-12.0,
                 funding_dispersion_apr_pct=28.0,
                 cross_sectional_vol_pct=92.0,
-                liquidation_impulse_z=3.5,
             )
         )
         assert shock.cov_stress_multiplier > calm.cov_stress_multiplier
@@ -144,7 +138,6 @@ class TestRegimes:
                 median_funding_apr_pct=-30.0,
                 funding_dispersion_apr_pct=22.0,
                 cross_sectional_vol_pct=48.0,
-                liquidation_impulse_z=0.5,
             )
         )
         assert squeeze.dominant_regime == "negative_funding_squeeze"
@@ -175,7 +168,6 @@ class TestRegimes:
                 btc_dvol=100.0,
                 median_funding_apr_pct=-10.0,
                 cross_sectional_vol_pct=90.0,
-                liquidation_impulse_z=3.5,
             )
         )
         cov_calm = blend_regime_covariance(base_cov, calm)
@@ -205,7 +197,7 @@ class TestRegimes:
 
     def test_blend_regime_alpha_scales_known_and_preserves_unknown_families(self) -> None:
         shock = classify_market_regime(
-            RegimeFeatures(btc_dvol=98.0, cross_sectional_vol_pct=90.0, liquidation_impulse_z=3.0)
+            RegimeFeatures(btc_dvol=98.0, cross_sectional_vol_pct=90.0)
         )
         base = {"carry": 20.0, "crisis_cta": 10.0, "custom_family": 7.5}
         blended = blend_regime_alpha(base, shock)
