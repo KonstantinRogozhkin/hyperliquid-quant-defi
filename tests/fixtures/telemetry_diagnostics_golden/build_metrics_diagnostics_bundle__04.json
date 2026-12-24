@@ -102,18 +102,19 @@
  },
  "hyperevm_rpc_latency_p95_ms": null,
  "doctor_summary": {
-  "total_checks": 10,
+  "total_checks": 11,
   "ok": 9,
-  "warn": 1,
+  "warn": 2,
   "crit": 0
  },
  "invariants_summary": {
   "total": 12,
-  "pass": 10,
+  "pass": 7,
   "warn": 1,
   "fail": 1,
   "critical": 0,
-  "warning": 2
+  "warning": 5,
+  "unknown": 3
  },
  "position_excess_roe_vs_tier0": [
   {
@@ -134,6 +135,22 @@
  "autopilot_target_jump_turnover_24h_pct": null,
  "autopilot_unattributed_pnl_abs_usd": 0.0,
  "live_unhedged_residual_delta_pct": {},
+ "reconciliation_bridge": {
+  "window": "itd",
+  "window_applied": false,
+  "total_tracking_diff_bps": 0.0,
+  "data_completeness": {
+   "has_attribution": false,
+   "has_paper_comparison": false,
+   "comparable_sources": false,
+   "has_window_fills": false,
+   "has_testnet_risk": false,
+   "windowed_paper_components_available": false,
+   "adverse_markout_measured": false,
+   "fees_and_funding_measured": false,
+   "partial_alo_measured": false
+  }
+ },
  "gate_pass_rate_24h_pct": {
   "boros_paper": 25.0
  },

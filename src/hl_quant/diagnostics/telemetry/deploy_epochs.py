@@ -31,8 +31,8 @@ _EPOCH_EXTRA_SLEEVE_FOLDERS: tuple[tuple[str, str], ...] = (
     ("metamodel", "hl_metamodel"),
 )
 
-_CLOSING_TRADE_ACTIONS = frozenset({"CLOSE", "SETTLEMENT_CLOSE", "CLOSE_SHORT", "FILL"})
-_OPENING_TRADE_ACTIONS = frozenset({"OPEN", "SETTLEMENT_OPEN"})
+_CLOSING_TRADE_ACTIONS = frozenset({"CLOSE", "SETTLEMENT_CLOSE", "CLOSE_SHORT"})
+_OPENING_TRADE_ACTIONS = frozenset({"OPEN", "SETTLEMENT_OPEN", "FILL"})
 MAX_PRIOR_EPOCHS = 10
 
 
@@ -308,12 +308,9 @@ def _compute_sleeve_deploy_epochs(
         # Trades & fees accounting
         open_like = [r for r in seg_trades if str(r.get("action") or "").strip().upper() in _OPENING_TRADE_ACTIONS]
         close_like = [r for r in seg_trades if str(r.get("action") or "").strip().upper() in _CLOSING_TRADE_ACTIONS]
-        other_like = [
-            r
-            for r in seg_trades
-            if str(r.get("action") or "").strip().upper() not in (_OPENING_TRADE_ACTIONS | _CLOSING_TRADE_ACTIONS | {"PARTIAL_CLOSE"})
-        ]
-        trades_count = len(close_like) if close_like else (len(other_like) if other_like else len(open_like))
+        # Completed deals only: rebalances, top-ups, quotes and the H2 entry ``FILL`` are not trades. The metamodel
+        # ledger has no ``action`` column; each of its rows is one trade.
+        trades_count = len(close_like) or sum(1 for r in seg_trades if not str(r.get("action") or "").strip())
         has_open_rows = bool(open_like)
         fees_usd = sum(_extract_trade_row_fee_usd(r, has_open_rows=has_open_rows) for r in seg_trades)
 

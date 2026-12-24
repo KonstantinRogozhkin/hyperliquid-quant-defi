@@ -213,6 +213,8 @@ _SAFETY_GATE_RAW_TOKENS: tuple[str, ...] = (
     "illiquid",
     "interval_mismatch_squeeze",
     "funding_interval_mismatch",
+    "earnings_blackout",
+    "hard_to_borrow",
 )
 
 _SAFETY_GATE_CANONICAL: frozenset[str] = frozenset(

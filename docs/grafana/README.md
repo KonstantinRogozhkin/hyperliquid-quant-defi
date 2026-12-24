@@ -41,7 +41,7 @@ The v2 dashboard (`uid: hl-quant-defi-overview`, 8 rows) includes:
 
 ## 3. Critical & Warning Alert Rules (24 Rules — Exact Parity)
 
-Two equivalent alert rule formats are provided (15 critical + 28 warning = 43 rules each):
+Two equivalent alert rule formats are provided (15 critical + 29 warning = 44 rules each):
 - **Prometheus native rules:** `docs/grafana/prometheus_alerts.yml` (include in `/etc/prometheus/alerts.yml` on `Prometheus 85`).
 - **Grafana Unified Alerting provisioning:** `docs/grafana/grafana_alert_rules.yml` (or configured directly in Grafana Alerting UI under folder **Hyperliquid Quant DeFi**).
 
@@ -58,5 +58,6 @@ Warning alerts covered (12):
 - `HLArtifactStale`, `HLDailyArtifactStale` (`mm_calibration` / `settlement_study` > 1620 min or missing), `HLSettlementStudyDegraded`, `HLTestnetALOFillRateLow`
 - `HLTestnetDrawdownWarning`, `HLTestnetOrphanPositions`, `HLTestnetMarkOracleDislocation`, `HLTestnetCoinMarkOracleDislocation`
 - `HLTestnetRiskProbeStale`, `HLTestnetAttributionStale`, `HLTestnetExecutorStale` (audit log > 300 min), `HLOnchainEventsStale` (> 45 min)
+- `HLMarketDataFeedDown` (live price WebSocket closed or its snapshot older than 5 min, for 10 min)
 
 > **Note on Telegram delivery in Grafana:** Ensure either Grafana's built-in **Contact points** has a Telegram bot token + `chat_id`, or fix `telegram_configs[].chat_id` on external `Alertmanager Telegram` (`http://host.docker.internal:19093`).
