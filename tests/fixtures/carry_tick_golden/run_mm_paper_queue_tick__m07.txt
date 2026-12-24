@@ -66,9 +66,9 @@
     "btc_dvol_24h_ratio": null,
     "build_sha": "dev",
     "config_hash": "065f943389fb",
-    "equity_usd": 10000.02,
+    "equity_usd": 10000.0,
     "mode": "paper_queue",
-    "net_pnl_usd": 0.0161,
+    "net_pnl_usd": 0.0046,
     "observed_at_ms": 1796653600000,
     "observed_at_utc": "2026-12-07 14:26 UTC",
     "starting_capital_usd": 10000.0,
@@ -318,10 +318,10 @@
       "cum_funding_usd": 0.0,
       "cum_inventory_mtm_usd": 0.0,
       "cum_maker_fees_usd": -0.0009,
-      "cum_spread_capture_usd": 0.0178,
+      "cum_spread_capture_usd": 0.0063,
       "depth_toxicity_bps": 0.0,
       "ewma_kappa": 0.4336,
-      "ewma_markout_bps": 4.2755,
+      "ewma_markout_bps": 3.5053,
       "ewma_sigma_1s_bps": 0.8341,
       "fill_ratio_ask_pct": 0.0,
       "fill_ratio_bid_pct": 100.0,
@@ -381,7 +381,7 @@
         "was_quoting": true
        }
       },
-      "net_pnl_usd": 0.0161,
+      "net_pnl_usd": 0.0046,
       "non_adverse_fills_count": 1,
       "observed_at_ms": 1796653600000,
       "paused": false,
@@ -389,7 +389,7 @@
        {
         "count": 1,
         "fee_bps": 0.3,
-        "fill_px": 1175.9469,
+        "fill_px": 1176.4,
         "notional_usd": 30.0,
         "side": "bid",
         "ts_ms": 1796653600000
@@ -402,7 +402,7 @@
       "realized_60s_fills_count": 0,
       "realized_vw_markout_60s_bps": null,
       "signed_vpin": -0.6,
-      "synthetic_vw_markout_60s_bps": 3.802,
+      "synthetic_vw_markout_60s_bps": 2.839,
       "ticks_active": 1,
       "ticks_total": 1,
       "tkan_alpha_ic": 0.0,
@@ -413,11 +413,11 @@
       "tkan_warmup_pct": 0.0,
       "tkan_weights_loaded": false,
       "updated_at_utc": "2026-12-07 14:26 UTC",
-      "vw_markout_15s_bps": 3.389,
-      "vw_markout_1s_bps": 5.132,
-      "vw_markout_30s_bps": 2.453,
-      "vw_markout_5s_bps": 4.344,
-      "vw_markout_60s_bps": 3.802
+      "vw_markout_15s_bps": 2.427,
+      "vw_markout_1s_bps": 4.169,
+      "vw_markout_30s_bps": 1.49,
+      "vw_markout_5s_bps": 3.382,
+      "vw_markout_60s_bps": 2.839
      },
      "xyz:NVDA": {
       "coin": "xyz:NVDA",
@@ -550,15 +550,15 @@
     "toxicity_by_session": {
      "off_hours": {
       "fills": 1,
-      "vw_markout_30s_bps": 4.984,
-      "vw_markout_5s_bps": 5.378
+      "vw_markout_30s_bps": 1.133,
+      "vw_markout_5s_bps": 1.527
      }
     },
     "toxicity_by_vol_regime": {
      "low_vol": {
       "fills": 1,
-      "vw_markout_30s_bps": 4.984,
-      "vw_markout_5s_bps": 5.378
+      "vw_markout_30s_bps": 1.133,
+      "vw_markout_5s_bps": 1.527
      }
     }
    }
@@ -578,8 +578,8 @@
     [
      1796653600000,
      "2026-12-07 14:26 UTC",
-     10000.02,
-     0.0161,
+     10000.0,
+     0.0046,
      0.0009,
      10,
      "dev",
@@ -631,9 +631,9 @@
   "btc_dvol_24h_ratio": null,
   "build_sha": "dev",
   "config_hash": "065f943389fb",
-  "equity_usd": 10000.02,
+  "equity_usd": 10000.0,
   "mode": "paper_queue",
-  "net_pnl_usd": 0.0161,
+  "net_pnl_usd": 0.0046,
   "observed_at_ms": 1796653600000,
   "observed_at_utc": "2026-12-07 14:26 UTC",
   "starting_capital_usd": 10000.0,
@@ -883,10 +883,10 @@
     "cum_funding_usd": 0.0,
     "cum_inventory_mtm_usd": 0.0,
     "cum_maker_fees_usd": -0.0009,
-    "cum_spread_capture_usd": 0.0178,
+    "cum_spread_capture_usd": 0.0063,
     "depth_toxicity_bps": 0.0,
     "ewma_kappa": 0.4336,
-    "ewma_markout_bps": 4.2755,
+    "ewma_markout_bps": 3.5053,
     "ewma_sigma_1s_bps": 0.8341,
     "fill_ratio_ask_pct": 0.0,
     "fill_ratio_bid_pct": 100.0,
@@ -946,7 +946,7 @@
       "was_quoting": true
      }
     },
-    "net_pnl_usd": 0.0161,
+    "net_pnl_usd": 0.0046,
     "non_adverse_fills_count": 1,
     "observed_at_ms": 1796653600000,
     "paused": false,
@@ -954,7 +954,7 @@
      {
       "count": 1,
       "fee_bps": 0.3,
-      "fill_px": 1175.9469,
+      "fill_px": 1176.4,
       "notional_usd": 30.0,
       "side": "bid",
       "ts_ms": 1796653600000
@@ -967,7 +967,7 @@
     "realized_60s_fills_count": 0,
     "realized_vw_markout_60s_bps": null,
     "signed_vpin": -0.6,
-    "synthetic_vw_markout_60s_bps": 3.802,
+    "synthetic_vw_markout_60s_bps": 2.839,
     "ticks_active": 1,
     "ticks_total": 1,
     "tkan_alpha_ic": 0.0,
@@ -978,11 +978,11 @@
     "tkan_warmup_pct": 0.0,
     "tkan_weights_loaded": false,
     "updated_at_utc": "2026-12-07 14:26 UTC",
-    "vw_markout_15s_bps": 3.389,
-    "vw_markout_1s_bps": 5.132,
-    "vw_markout_30s_bps": 2.453,
-    "vw_markout_5s_bps": 4.344,
-    "vw_markout_60s_bps": 3.802
+    "vw_markout_15s_bps": 2.427,
+    "vw_markout_1s_bps": 4.169,
+    "vw_markout_30s_bps": 1.49,
+    "vw_markout_5s_bps": 3.382,
+    "vw_markout_60s_bps": 2.839
    },
    "xyz:NVDA": {
     "coin": "xyz:NVDA",
@@ -1115,15 +1115,15 @@
   "toxicity_by_session": {
    "off_hours": {
     "fills": 1,
-    "vw_markout_30s_bps": 4.984,
-    "vw_markout_5s_bps": 5.378
+    "vw_markout_30s_bps": 1.133,
+    "vw_markout_5s_bps": 1.527
    }
   },
   "toxicity_by_vol_regime": {
    "low_vol": {
     "fills": 1,
-    "vw_markout_30s_bps": 4.984,
-    "vw_markout_5s_bps": 5.378
+    "vw_markout_30s_bps": 1.133,
+    "vw_markout_5s_bps": 1.527
    }
   }
  }

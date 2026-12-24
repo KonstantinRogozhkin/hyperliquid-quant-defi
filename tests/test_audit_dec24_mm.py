@@ -325,3 +325,15 @@ def test_idle_paper_tick_still_marks_and_unwinds_held_inventory(tmp_path: Path, 
     assert held["cum_inventory_mtm_usd"] == pytest.approx(0.9, abs=0.01)  # +1% on $90
     assert list(doc["summaries"]) == [COIN] and doc["active_universe"] == []
     assert doc["idle_reason"] == "no_eligible_coins"
+
+
+def test_fill_at_an_unchanged_mid_is_booked_on_the_side_that_unloads(tmp_path: Path) -> None:
+    _seed(tmp_path, {**QUOTED, "inventory_usd": 30.0, "inventory_open_ts_ms": T0 - 900_000})
+    out = _tick(tmp_path, 180.0, T0)
+    ask_dist_bps = (out["last_ask_px"] / 180.0 - 1.0) * 1e4
+    bid_dist_bps = (1.0 - out["last_bid_px"] / 180.0) * 1e4
+    assert bid_dist_bps > ask_dist_bps + 1.0  # the skew widens the loading side
+    sold = 30.0 - out["inventory_usd"]
+    assert sold > 0.0 and (out["bid_fills_count"], out["ask_fills_count"]) == (0, 1)
+    assert out["pending_60s_markouts"][0]["side"] == "ask"
+    assert out["cum_spread_capture_usd"] / sold * 1e4 == pytest.approx(ask_dist_bps, abs=0.05)

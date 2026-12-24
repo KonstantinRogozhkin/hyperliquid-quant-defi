@@ -155,8 +155,8 @@ def update_markout_curve(tk: QueueTick, cand: CoinQuote) -> Flow:
 
     cand.prev_bid_q = int(cand.prev_s.get("bid_quotes_count") or 0) + (1 if cand.dec.bid_px is not None else 0)
     cand.prev_ask_q = int(cand.prev_s.get("ask_quotes_count") or 0) + (1 if cand.dec.ask_px is not None else 0)
-    cand.bid_fill_d = cand.fills_delta if (cand.fills_delta > 0 and (cand.move_bps <= 0.0 or cand.fills_delta == 2)) else 0
-    cand.ask_fill_d = cand.fills_delta if (cand.fills_delta > 0 and (cand.move_bps > 0.0 or cand.fills_delta == 2)) else 0
+    cand.bid_fill_d = cand.fills_delta if cand.fill_side == "bid" else 0
+    cand.ask_fill_d = cand.fills_delta if cand.fill_side == "ask" else 0
     if cand.fills_delta == 2:
         cand.bid_fill_d = 1
         cand.ask_fill_d = 1
