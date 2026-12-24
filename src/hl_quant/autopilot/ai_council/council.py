@@ -95,6 +95,9 @@ def _parse_decision(raw: dict[str, Any], packet: FundStatePacket) -> tuple[Decis
         norm["risk_flags"] = []
     try:
         dec = DecisionOutput.model_validate(norm)
+        if dec.action == "HOLD":
+            # The executor trades to the weights whatever the action says, so a HOLD must carry the held ones.
+            dec = dec.model_copy(update={"target_weights": hold_weights(packet)})
         return dec, None
     except ValidationError:
         return (
@@ -281,9 +284,30 @@ def run_solo(
     )
 
 
+def _fill_to_one(raw: dict[str, float], packet: FundStatePacket) -> dict[str, float]:
+    """Bring coordinate-wise medians to a sum of 1 without lifting any risky weight.
+
+    Dividing by the sum would raise every weight when the medians add up to less than 1 and push a valid one over
+    its cap. The shortfall goes to the reserve; an excess is cut from everything but the reserve.
+    """
+    reserve = next((s.sleeve_id for s in packet.sleeves if s.asset_class == "passive_reserve"), None)
+    total = sum(raw.values())
+    if reserve is None or total <= 1e-9:
+        return {k: v / total for k, v in raw.items()} if total > 1e-9 else hold_weights(packet)
+    out = dict(raw)
+    others = total - raw[reserve]
+    if total > 1.0 and others > 1e-9:
+        scale = max(0.0, 1.0 - raw[reserve]) / others
+        out = {k: v if k == reserve else v * scale for k, v in raw.items()}
+    out = {k: round(v, 6) for k, v in out.items()}
+    out[reserve] = round(max(0.0, 1.0 - sum(v for k, v in out.items() if k != reserve)), 6)
+    return out
+
+
 def run_median_blend(packet: FundStatePacket, solo_results: list[CouncilRunResult]) -> CouncilRunResult:
     """Coordinate-wise median ensemble across >=2 valid solo decisions with safety re-check."""
-    usable = [r for r in solo_results if r.safety_passed and r.final_decision.target_weights]
+    # A failed model falls back to holding its own book: that is no opinion on this one.
+    usable = [r for r in solo_results if r.safety_passed and not r.fallback_reason and r.final_decision.target_weights]
     if len(usable) < 2:
         hold = DecisionOutput(
             action="HOLD",
@@ -303,8 +327,7 @@ def run_median_blend(packet: FundStatePacket, solo_results: list[CouncilRunResul
         sid: max(0.0, float(statistics.median(r.final_decision.target_weights.get(sid, 0.0) for r in usable)))
         for sid in sids
     }
-    total = sum(raw.values())
-    weights = {k: round(v / total, 6) for k, v in raw.items()} if total > 1e-9 else hold_weights(packet)
+    weights = _fill_to_one(raw, packet)
     check = validate_allocation(weights, packet, check_step_limit=True)
     if not check.valid:
         hold = DecisionOutput(
