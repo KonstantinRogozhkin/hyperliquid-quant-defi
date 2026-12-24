@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 import json
 from pathlib import Path
+import signal
 import time
 from typing import Any
 
@@ -15,12 +16,23 @@ import httpx
 import pytest
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant import hl_allocation_archive as arc
+from hl_quant import hl_hyperevm_defi as evm
+from hl_quant import hl_liquidation_and_funding_alpha as liq
+from hl_quant import hl_onchain_event_alpha as oea
 from hl_quant import live_desk as ld
 from hl_quant.api import fanout_limits
 from hl_quant.api import live_arb_service as las
 from hl_quant.api.app import create_app
 from hl_quant.api.live_service_base import _parse_spot_px_map
 from hl_quant.api.siwe_auth import AuthError, SiweAuthManager
+from hl_quant.apps.inprocess_worker import InProcessLoopRunner
+from hl_quant.common.config_loader import build_autopilot_cli_args_from_config
+from hl_quant.common.jsonl_log import append_jsonl, read_jsonl_tail
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.hyperliquid import HyperliquidInfoClient
+from hl_quant.scheduler import WorkerScheduler, build_job_specs
+from hl_quant.scheduling import status as status_mod
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDR = "0x1111111111111111111111111111111111111111"
@@ -356,3 +368,185 @@ def test_siwe_rejects_a_chain_id_other_than_the_nonce_was_issued_for() -> None:
         with pytest.raises(AuthError) as err:
             verify(bad)
         assert err.value.status_code == status
+
+
+# --------------------------------------------------------------------------- scheduler
+
+
+def _worker(tmp_path: Path, names: tuple[str, ...], **kwargs: Any) -> WorkerScheduler:
+    jobs = [j for j in build_job_specs() if j.name in names]
+    kwargs.setdefault("runner", lambda *_a: 0)
+    return WorkerScheduler(
+        data_dir=tmp_path, jobs=jobs, telegram_enabled=False, startup_catchup_minutes=0, **kwargs
+    )
+
+
+def _disk_full(*_a: Any, **_k: Any) -> None:
+    raise OSError(28, "No space left on device")
+
+
+def test_status_write_failure_does_not_stop_the_worker_or_strand_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = _worker(tmp_path, ("boros_paper",))
+    job = worker.jobs[0]
+    monkeypatch.setattr(status_mod, "_write_json_atomic", _disk_full)
+    assert worker.run_job(job) == 0
+    assert worker._state["boros_paper"]["state"] == "ok"
+    assert not worker._is_job_running("boros_paper")
+
+    # The main loop polls again instead of leaving ``run_forever`` with the error.
+    polls: list[int] = []
+
+    def _collect(_now: Any) -> list[Any]:
+        polls.append(1)
+        if len(polls) >= 2:
+            worker._stop_event.set()
+        return []
+
+    monkeypatch.setattr(worker, "collect_due_jobs", _collect)
+    monkeypatch.setattr(signal, "signal", lambda *_a: None)
+    worker.run_forever(bootstrap=False, poll_seconds=0.25)
+    assert len(polls) == 2
+
+
+def test_dependency_running_in_another_worker_process_is_waited_for(tmp_path: Path) -> None:
+    execution = _worker(tmp_path, ("testnet_executor",))
+    batch = _worker(tmp_path, ("xs_meta_combiner",))
+    assert not execution._is_job_running("xs_meta_combiner")
+    fd = batch._acquire_process_lock("xs_meta_combiner")
+    try:
+        assert execution._is_job_running("xs_meta_combiner")
+    finally:
+        batch._release_process_lock(fd)
+    assert not execution._is_job_running("xs_meta_combiner")
+
+
+# --------------------------------------------------------------------------- append-only logs
+
+
+def test_append_after_a_torn_line_keeps_the_new_record(tmp_path: Path) -> None:
+    log = tmp_path / "audit.jsonl"
+    append_jsonl(log, [{"n": 1}], max_bytes=0)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write('{"n": 2, "x"')  # the disk filled up in the middle of the write
+    append_jsonl(log, [{"n": 3}], max_bytes=0)
+    append_jsonl(log, [{"n": 4}], max_bytes=0)
+    assert [r["n"] for r in read_jsonl_tail(log)] == [1, 3, 4]
+    assert log.read_text(encoding="utf-8").count("\n") == 4  # no blank lines after clean writes
+
+
+def test_worker_run_ledgers_and_archive_survive_a_torn_line(tmp_path: Path) -> None:
+    worker = _worker(tmp_path, ("boros_paper",))
+    inprocess = InProcessLoopRunner(data_dir=tmp_path / "paper", jobs=[])
+    for write, path in (
+        (worker._append_run_record, worker.runs_log_path),
+        (inprocess._append_run_record, inprocess.runs_log_path),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"job": "torn', encoding="utf-8")
+        write({"job": "next"})
+        assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1]) == {"job": "next"}
+
+    now = 1_798_000_000_000
+    snaps = tmp_path / arc.ARCHIVE_DIR / "snapshots"
+    snaps.mkdir(parents=True)
+    day_file = snaps / f"{arc._utc_day(now)}.jsonl"
+    day_file.write_text('{"hour_ms": 1, "sle', encoding="utf-8")
+    assert arc.append_snapshot(tmp_path, {"observed_ms": now, "hour_ms": 2, "errors": {}})
+    assert [r["hour_ms"] for r in arc._read_day(tmp_path / arc.ARCHIVE_DIR, arc._utc_day(now))] == [2]
+
+
+# --------------------------------------------------------------------------- archive, config, alerts
+
+
+def _archive_client(*, delisted: bool) -> HyperliquidInfoClient:
+    """BTC trades normally; GONE has no candles any more."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        kind = body["type"]
+        if kind == "metaAndAssetCtxs":
+            universe = [{"name": "BTC"}, {"name": "GONE", **({"isDelisted": True} if delisted else {})}]
+            return httpx.Response(200, json=[{"universe": universe}, [{"markPx": "1"}, {"markPx": "1"}]])
+        req = body.get("req") or body
+        if req["coin"] == "GONE":
+            return httpx.Response(200, json=[])
+        day0 = (req["startTime"] // arc.DAY_MS) * arc.DAY_MS
+        if kind == "candleSnapshot":
+            rows = [
+                {"t": day0 + i * 60_000, "T": day0 + (i + 1) * 60_000 - 1, "s": "BTC", "i": "1m",
+                 "o": "1", "c": "1", "h": "1", "l": "1", "v": "1", "n": 1}
+                for i in range(1440)
+            ]
+        else:
+            rows = [
+                {"coin": "BTC", "fundingRate": "0.00001", "premium": "0", "time": day0 + h * arc.HOUR_MS}
+                for h in range(24)
+            ]
+        return httpx.Response(200, json=rows)
+
+    return HyperliquidInfoClient(transport=httpx.MockTransport(handle), max_retries=0, sleep=lambda _s: None)
+
+
+@pytest.mark.parametrize(("delisted", "status"), [(True, "archived"), (False, "failed")])
+def test_archive_day_is_published_without_a_delisted_coin(tmp_path: Path, delisted: bool, status: str) -> None:
+    shock = STRATEGY_REGISTRY.get("xs_funding_shock_paper")
+    assert shock is not None and shock.state_file
+    state = tmp_path / shock.state_file
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"positions": {"BTC": {"qty": 1.0}, "GONE": {"qty": 1.0}}}), encoding="utf-8")
+
+    now = arc.DAY_MS * 20_800 + 4 * arc.HOUR_MS
+    [day] = arc.run_archive(tmp_path, now_ms=now, client=_archive_client(delisted=delisted))["market_days"]
+    assert day["status"] == status
+    if delisted:
+        manifest = tmp_path / arc.ARCHIVE_DIR / "market" / day["day"] / "manifest.json"
+        assert [m.split(":")[0] for m in json.loads(manifest.read_text())["missing"]] == ["GONE"] * 2
+
+
+@pytest.mark.parametrize("raw", ["", "  ", "ture"])
+def test_blank_or_mistyped_bool_env_keeps_the_autopilot_guard(raw: str) -> None:
+    env = {"HL_AUTOPILOT_ENFORCE_READINESS_CAPS": raw}
+    assert build_autopilot_cli_args_from_config(environ=env) == build_autopilot_cli_args_from_config(environ={})
+    off = build_autopilot_cli_args_from_config(environ={"HL_AUTOPILOT_ENFORCE_READINESS_CAPS": "false"})
+    assert "--no-enforce-readiness-caps" in off
+
+
+def test_onchain_alert_counts_as_sent_only_after_delivery(tmp_path: Path) -> None:
+    def tick(minute: int) -> dict[str, Any]:
+        return oea.run_onchain_event_tick(
+            state_dir=tmp_path,
+            now_ms=1_798_000_000_000 + minute * 60_000,
+            liq_snap=liq.LiquidationAndFundingAlphaSnapshot(1, 0, 0, 0, [], []),
+            evm_snap=evm.HyperEVMDefiSnapshot(
+                observed_at_ms=1,
+                chain=evm.HyperEVMChainHealth(
+                    chain_id=999,
+                    block_number=1,
+                    gas_price_gwei=0.1,
+                    rpc_latency_ms=1.0,
+                    l1_block_number=1,
+                    usdt0_per_usdc=1.0,
+                    usdt0_peg_discount_bps=0.0,
+                    stable_peg_source="test",
+                ),
+                l1_read_oracles=[],
+                evm_arb=[],
+                spot_perp_basis=[],
+                vaults=[],
+                extreme_funding=[],
+            ),
+            hlp_child_states=[],
+            hlp_tvl_usd=1.5e8,
+            mark_prices={"BTC": 100.0},
+            perps_raw={"BTC": {"mark_px": 100.0, "mid_px": 102.0, "oracle_px": 100.0, "day_vol_usd": 5e9}},
+            defer_alert_state=True,
+        )
+
+    first = tick(0)
+    assert first["new_alert_keys"] == ["H6:BTC"]
+    retry = tick(15)  # Telegram rejected the message, nobody confirmed the delivery
+    assert retry["should_notify"] is True
+    oea.mark_alerts_sent(tmp_path, retry)
+    assert tick(30)["suppressed_alert_keys"] == ["H6:BTC"]

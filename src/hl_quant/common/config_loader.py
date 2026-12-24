@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from hl_quant.common.env import FALSY, TRUTHY
 from hl_quant.domain.instruments import EligibilityPolicy, canonicalize_coin
 
 __all__ = [
@@ -349,10 +350,13 @@ def _normalize_cli_flag(raw_flag: str) -> str:
 def _resolve_env_bool(env: Mapping[str, str], env_key: str | None, default: bool) -> bool:
     if not env_key:
         return default
-    raw = env.get(env_key)
-    if raw is None:
-        return default
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    # Same rule as ``env_bool``: unset, blank and garbage all mean the default, so a typo cannot drop a guard.
+    tok = str(env.get(env_key) or "").strip().lower()
+    if tok in TRUTHY:
+        return True
+    if tok in FALSY:
+        return False
+    return default
 
 
 def build_autopilot_cli_args_from_config(

@@ -431,6 +431,21 @@ def evaluate_alert_cooldown(
     return new_keys, suppressed, updated
 
 
+def _write_alert_state(state_dir: Path, state: dict[str, dict[str, float]]) -> None:
+    path = state_dir / "alert_state.json"
+    tmp = path.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def mark_alerts_sent(state_dir: Path, res: dict[str, Any]) -> None:
+    """Start the cooldown of the tick's new alerts: call after the message was delivered.
+
+    ``res`` is the result of :func:`run_onchain_event_tick` with ``defer_alert_state=True``.
+    """
+    _write_alert_state(state_dir, res["alert_state"])
+
+
 def grade_forward_outcomes(
     parquet_path: Path,
     mark_prices: dict[str, float],
@@ -645,8 +660,13 @@ def run_onchain_event_tick(
     perps_raw: dict[str, dict[str, Any]] | None = None,
     force_live_evm: bool = False,
     evm_snapshot_max_age_sec: float = 300.0,
+    defer_alert_state: bool = False,
 ) -> dict[str, Any]:
-    """Run one read-only H2 + H4 + H5 + H6 + MM PnL Inversion scan, grade outcomes, and persist ledgers."""
+    """Run one read-only H2 + H4 + H5 + H6 + MM PnL Inversion scan, grade outcomes, and persist ledgers.
+
+    ``defer_alert_state=True`` leaves the new alerts out of the saved cooldown state until the caller confirms
+    delivery with :func:`mark_alerts_sent`, so an alert Telegram rejected is sent again on the next tick.
+    """
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
 
@@ -823,9 +843,8 @@ def run_onchain_event_tick(
         cooldown_sec=cfg.alert_cooldown_sec,
         escalation_mult=cfg.alert_escalation_mult,
     )
-    tmp_as = alert_state_path.with_suffix(".tmp.json")
-    tmp_as.write_text(json.dumps(updated_alert_state, indent=2), encoding="utf-8")
-    tmp_as.replace(alert_state_path)
+    if not (defer_alert_state and new_alert_keys):
+        _write_alert_state(state_dir, updated_alert_state)
 
     summary = {
         "ts_ms": ts_ms,
@@ -848,6 +867,7 @@ def run_onchain_event_tick(
     tmp_js = latest_path.with_suffix(".tmp.json")
     tmp_js.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     tmp_js.replace(latest_path)
+    summary["alert_state"] = updated_alert_state
     return summary
 
 

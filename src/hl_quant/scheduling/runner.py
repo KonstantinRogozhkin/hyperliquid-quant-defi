@@ -399,12 +399,13 @@ class WorkerScheduler(
                 entry["last_started_at_utc"] = start_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
                 entry["last_trigger"] = trigger
                 self._last_started_dt[job.name] = start_dt
-            self.publish_status(start_dt)
 
             exit_code = 1
             attempts_used = 0
             last_err: str | None = None
             try:
+                # Inside ``try``: whatever fails from here on, the job leaves the "running" state below.
+                self.publish_status(start_dt)
                 cmd = job.build_command(self.root_dir, self.data_dir, self.telegram_enabled and not quiet)
                 env = dict(os.environ)
                 src_path = str(self.root_dir / "src")
