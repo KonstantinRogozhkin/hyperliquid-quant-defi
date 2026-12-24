@@ -583,7 +583,7 @@ def test_doctor_wiring_adds_deploy_epochs_and_preserves_schema(
             "active_anomalies",
         ):
             assert required_key in payload
-        assert len(payload["checks"]) == 10
+        assert len([c for c in payload["checks"] if c["check_id"] != "DATA_FRESHNESS"]) == 10
         # New additive deploy_epochs section present and accurate
         de = payload["deploy_epochs"]
         assert de["current_build_sha"] == "sha_doc_test"

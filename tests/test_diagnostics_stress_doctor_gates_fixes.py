@@ -950,7 +950,7 @@ def test_m2_mm_diagnostics_retired_exclusion_negative_ic_and_live_spreads(tmp_pa
 
 
 def test_m5_inv02_and_allocator_churn_since_deploy_and_overlay_cost(tmp_path: Path) -> None:
-    now_ms = int(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)  # the Doctor trusts only current states
     deploy_ms = now_ms - 2 * 3_600_000
     ensure_deploy_epoch_file(tmp_path, build_sha="sha_m5", now_ms=deploy_ms)
 
@@ -1031,7 +1031,7 @@ def test_m5_l2_non_carry_open_trades_and_limit_zero(tmp_path: Path) -> None:
 
 
 def test_l2_inv08_leg_signs_unified_checks_and_paper_only_alo_drift(tmp_path: Path) -> None:
-    now_ms = int(datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)  # the Doctor trusts only current states
     deploy_ms = now_ms - 3_600_000
     ensure_deploy_epoch_file(tmp_path, build_sha="sha_l2", now_ms=deploy_ms)
 

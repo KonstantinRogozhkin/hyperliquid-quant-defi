@@ -683,7 +683,7 @@ def test_doctor_12_invariants_and_overview_anomalies_and_diagnostics(tmp_path: P
     r_doc = client.get("/api/v1/diagnostics/doctor?window=24h")
     assert r_doc.status_code == 200
     doc = r_doc.json()
-    assert len(doc["checks"]) == 10
+    assert len([c for c in doc["checks"] if c["check_id"] != "DATA_FRESHNESS"]) == 10
     invs = {item["id"]: item for item in doc["invariants"]}
     assert list(invs.keys()) == [f"INV-{i:02d}" for i in range(1, 13)]
 

@@ -460,7 +460,8 @@ def test_doctor_uw_vintage_integrity_check_and_anomaly(tmp_path: Path) -> None:
 
     # 1. No hl_uw_feed/snapshot.json -> check omitted (keeps 10 legacy baseline checks intact).
     doc_empty = build_doctor_diagnostics_payload(tmp_path)
-    assert doc_empty["summary"]["total_checks"] == 10
+    # An empty data root adds DATA_FRESHNESS (WARN) on top of them.
+    assert doc_empty["summary"]["total_checks"] == 11
     assert all(c["check_id"] != "uw_vintage_integrity" for c in doc_empty["checks"])
 
     # 2. Clean snapshot with 0.0% revision rate -> OK check, no anomaly.
