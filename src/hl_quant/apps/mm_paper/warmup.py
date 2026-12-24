@@ -78,7 +78,7 @@ def warm_up_tkan_micro_burst(
         if eng.model_hash:
             eng.monitor.model_hash = eng.model_hash
         warmup_pairs = tkan_warmup_map.get(coin)
-        if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
+        if warmup_pairs and not eng.monitor._pairs:
             for p_val, r_val in warmup_pairs:
                 eng.monitor.update(p_val, r_val)
             eng._last_decay_snap = eng.monitor.snapshot()

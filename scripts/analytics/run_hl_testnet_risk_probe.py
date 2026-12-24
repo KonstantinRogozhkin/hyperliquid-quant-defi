@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import sys
 import threading
-import time
 
 import httpx
 import typer
@@ -28,7 +27,10 @@ if str(SRC) not in sys.path:
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant import hl_testnet_risk as risk  # noqa: E402
+from hl_quant.apps.testnet_executor.plan import resolve_foreign_scope  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
+from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
+from hl_quant.execution.breaker_freshness import refresh_circuit_breaker  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -60,6 +62,7 @@ def main(
             eff_max_cap_loss = float(raw_env_cap) if raw_env_cap else ex.RiskLimits().max_capital_loss_pct
         except ValueError:
             eff_max_cap_loss = ex.RiskLimits().max_capital_loss_pct
+    refresh_circuit_breaker(output_json.parent.parent)
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     if not account_addr:
         raise typer.BadParameter("HL_TESTNET_ACCOUNT_ADDRESS is required for the Testnet risk probe")
@@ -82,15 +85,7 @@ def main(
             cur_net_flow = None
 
     eff_mm_audit = mm_audit_log if mm_audit_log is not None else (hwm_state.parent / "hl_mm_testnet" / "mm_audit.jsonl")
-    mm_order_oids = ex.load_logged_order_oids(eff_mm_audit)
-    mm_recent_min_ts = int(account.observed_at_ms or time.time() * 1000) - 6 * 3_600_000
-    raw_mm_coins = os.getenv("HL_MM_COINS", "")
-    mm_coin_set = (
-        {c.strip() for c in raw_mm_coins.split(",") if c.strip()}
-        | ex.load_logged_order_coins(eff_mm_audit, min_ts_ms=mm_recent_min_ts)
-        | {str(o.get("coin") or "") for o in account.open_orders if ex.safe_int(o.get("oid")) in mm_order_oids}
-    )
-    mm_coin_set.discard("")
+    mm_coin_set, _ = resolve_foreign_scope(account, os.getenv("HL_MM_COINS", ""), eff_mm_audit)
 
     eff_metamodel_state = (
         metamodel_state if metamodel_state.is_file() else (hwm_state.parent / "hl_metamodel" / "state.json")
@@ -335,8 +330,6 @@ def main(
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
-    from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
-
     evaluate_global_circuit_breaker(output_json.parent.parent, now_ms=account.observed_at_ms)
     typer.echo(json.dumps({k: v for k, v in snapshot.items() if k != "per_coin"}, indent=2, default=str))
 

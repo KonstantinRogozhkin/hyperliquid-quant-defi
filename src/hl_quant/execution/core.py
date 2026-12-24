@@ -54,6 +54,10 @@ from hl_quant.storage.order_ledger import (
 
 ALLOWED_EXECUTION_MODES: frozenset[str] = frozenset({"paper_l2", "dry_run", "testnet_live"})
 
+# Registry verdicts that close a held position. Every other reason (spread, OI, volume, missing data) is an
+# entry threshold: a momentary 20 bps spread must not sell a leg that is already on.
+REGISTRY_EXIT_REASONS: frozenset[str] = frozenset({"blacklisted", "delisted"})
+
 _DEFAULT_EXECUTE_REBALANCE_CYCLE = execute_rebalance_cycle
 
 
@@ -518,8 +522,11 @@ class ExecutionCore:
     ) -> tuple[dict[str, float], dict[str, str]]:
         """Filter ``target_weights`` identically across Paper and Testnet via :class:`InstrumentRegistry`.
 
-        Ineligible coins with non-zero target weight are rejected: set to ``0.0`` when already
-        held (for clean unwind) or dropped when flat, and recorded in ``rejected_reasons``.
+        Ineligible coins with non-zero target weight are recorded in ``rejected_reasons``. Only
+        :data:`REGISTRY_EXIT_REASONS` change the weight: ``0.0`` when already held (for clean unwind),
+        dropped when flat. For any other reason the target stays and :meth:`execute_rebalance` blocks
+        the coin's entries, so a held leg is never closed by an entry threshold and EXEC-10 still sees
+        the intended hedge and scales down the opposing entries.
         """
         if self.registry is None:
             return dict(target_weights), {}
@@ -542,7 +549,9 @@ class ExecutionCore:
                 filtered[coin] = w
             else:
                 rejected_reasons[coin] = reason or "ineligible"
-                if coin in open_set:
+                if reason not in REGISTRY_EXIT_REASONS:
+                    filtered[coin] = w
+                elif coin in open_set:
                     filtered[coin] = 0.0
         return filtered, rejected_reasons
 
@@ -595,6 +604,9 @@ class ExecutionCore:
         )
 
         call_kwargs = dict(kwargs)
+        entry_blocked = {c for c, reason in registry_rejected.items() if reason not in REGISTRY_EXIT_REASONS}
+        if entry_blocked:
+            call_kwargs["blocked_entry_coins"] = set(call_kwargs.get("blocked_entry_coins") or ()) | entry_blocked
         if self.boot_halted:
             # Fail-closed boot reconciliation gate: block all new entries while still permitting
             # reduce-only de-risking of already-held positions.

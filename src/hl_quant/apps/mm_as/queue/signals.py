@@ -162,7 +162,8 @@ def update_tkan(tk: QueueTick, cand: CoinQuote) -> Flow:
                 eng.monitor = p_mon
                 eng._last_decay_snap = p_mon.snapshot()
         warmup_pairs = tkan_warmup_map.get(cand.coin)
-        if warmup_pairs and len(eng.monitor._pairs) < eng.monitor.min_samples:
+        # Once per model: feeding the same holdout pairs on every tick would reach ``min_samples`` on duplicates.
+        if warmup_pairs and not eng.monitor._pairs:
             for p_val, r_val in warmup_pairs:
                 eng.monitor.update(p_val, r_val)
             eng._last_decay_snap = eng.monitor.snapshot()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import httpx
@@ -154,10 +155,11 @@ def test_paper_tick_cli_helpers_and_env_flag(tmp_path: Path, monkeypatch: pytest
     (liq_dir / "latest.json").write_text(
         json.dumps(
             {
+                "observed_at_ms": int(time.time() * 1000),
                 "clusters": [
-                    {"coin": "BTC", "cascade_bias": "downside_cascade", "long_liq_0_2_usd": 800_000, "short_liq_0_2_usd": 100_000},
-                    {"coin": "SOL", "cascade_bias": "upside_squeeze", "long_liq_0_2_usd": 50_000, "short_liq_0_2_usd": 450_000},
-                ]
+                    {"coin": "BTC", "cascade_bias": "downside_cascade", "nearest_long_dist_pct": 1.2},
+                    {"coin": "SOL", "cascade_bias": "upside_squeeze", "nearest_short_dist_pct": 0.8},
+                ],
             }
         ),
         encoding="utf-8",

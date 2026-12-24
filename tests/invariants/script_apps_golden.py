@@ -677,8 +677,9 @@ def _mm_seed(root: Path, coins: tuple[str, ...]) -> None:
     _write_json(
         root / "hl_liq_funding" / "latest.json",
         {
+            "observed_at_ms": _MM_NOW - 10 * 60_000,
             "clusters": [
-                {"coin": "BTC", "cascade_bias": "downside_cascade", "long_liq_0_2_usd": 3e6, "short_liq_0_2_usd": 1e6},
+                {"coin": "BTC", "cascade_bias": "downside_cascade", "nearest_long_dist_pct": 2.0},
                 {"coin": "xyz:NVDA", "liq_cascade_bias": 0.4},
             ]
         },

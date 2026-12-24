@@ -85,6 +85,7 @@ def test_mm_realized_60s_markout_matures_across_15min_gap_via_1m_candles_and_bus
                     "realized_60s_fills_count": 0,
                     "realized_60s_fill_notional_usd": 0.0,
                     "markout_60s_source": "synthetic_sqrt_fallback",
+                    "markout_60s_basis": mm.MARKOUT_60S_BASIS,
                     "pending_60s_markouts": [
                         {
                             "ts_ms": t0,

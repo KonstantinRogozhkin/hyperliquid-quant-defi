@@ -19,6 +19,7 @@ from hl_quant.common.io import read_json_safe as _read_json, write_json_atomic a
 from hl_quant.common.num import as_float as _f
 from hl_quant.common.state_io import exclusive_directory, read_state
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.execution.breaker_freshness import evaluation_is_stale, tripped_only_by
 from hl_quant.risk.violations import merge_halt_reasons, parse_drawdown_pct_or_halt
 
 
@@ -238,13 +239,12 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
     return payload
 
 
-def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None) -> tuple[bool, str]:
+def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None, ignore: frozenset[str] = frozenset()) -> tuple[bool, str]:
     """Fast read-only check whether new risk-increasing entries are halted.
 
     Only ``evaluate_global_circuit_breaker`` (after observing clean underlying signals AND
-    ``ts_ms >= cooldown_until_ms``) or ``clear_circuit_breaker`` clears a tripped latch.
-    """
-    _ = now_ms  # kept for caller compatibility
+    ``ts_ms >= cooldown_until_ms``) or ``clear_circuit_breaker`` clears a tripped latch. A stale evaluation halts too. A trip
+    whose every reason is in ``ignore`` does not halt this caller."""
     if data_root is None:
         return False, ""
     cb_path = data_root / "circuit_breaker.json"
@@ -252,8 +252,8 @@ def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None) -> t
         cb = _read_latch(cb_path)
     except (OSError, ValueError, RecursionError):
         return True, "corrupt_circuit_breaker_state"
-    if cb is None or not cb["tripped"]:
-        return False, ""
+    if cb is None or not cb["tripped"] or tripped_only_by(cb, ignore):
+        return (True, "stale_circuit_breaker_evaluation") if cb and evaluation_is_stale(cb, now_ms) else (False, "")
     reasons = cb.get("reasons") or []
     codes = ",".join(str(r.get("code") or "tripped") for r in reasons if isinstance(r, dict)) or str(cb.get("severity") or "halted")
     return True, codes

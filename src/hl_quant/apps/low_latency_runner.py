@@ -142,6 +142,9 @@ class _ActiveQuoteState:
     bid_reduce_only: bool = False
     ask_reduce_only: bool = False
     cancel_pending: bool = False
+    # Legs the exchange refused at ``submitted_ts_ms``: they are retried after the reprice interval, not each tick.
+    rejected_legs: int = 0
+    submitted_ts_ms: int = 0
 
 
 _DEFAULT_HIP3_MIN_BOOK_SPREAD_BPS = 1.2
@@ -265,7 +268,7 @@ class LowLatencyExecutionRunner:
             tuple[tuple[int, int, bool, float, float, float, int], AssetSpec, ASParams, float, float],
         ] = {}
         self._decision_cache: dict[str, tuple[tuple[Any, ...], MMQuoteDecision]] = {}
-        self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str]] | None = None
+        self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str], int] | None = None
         self._calibration_file_stat_cache: tuple[int, int, int] | None = None
         self._calibration_loaded_once: bool = False
         self._calibration_version: int = 0
@@ -722,11 +725,12 @@ class LowLatencyExecutionRunner:
         except OSError:
             return True, "corrupt_circuit_breaker_state"
         cached = self._cb_stat_cache
-        if cached is not None and cached[0] == sig:
+        # An unchanged file still ages: re-read it once a minute so a stale evaluation is noticed.
+        if cached is not None and cached[0] == sig and 0 <= ts_ms - cached[2] < 60_000:
             return cached[1]
         res = is_entries_halted(self.data_root, now_ms=ts_ms)
         if res[1] != "corrupt_circuit_breaker_state":
-            self._cb_stat_cache = (sig, res)
+            self._cb_stat_cache = (sig, res, ts_ms)
         return res
 
     def on_snapshot(
@@ -741,6 +745,9 @@ class LowLatencyExecutionRunner:
         """Process one :class:`MarketDataSnapshot` tick in a fast, zero-blocking pass."""
         t0_ns = time.perf_counter_ns()
         ts_ms = int(now_ms if now_ms is not None else (snap.ts_ms if snap.ts_ms > 0 else time.time() * 1000))
+        if self.execution_core is not None and isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+            # Quotes are dated by this tick, not by the last book change: trades in between are older than them.
+            self.execution_core.adapter.clock_ms = ts_ms
 
         # 1. Fail-closed safety checks: circuit breaker, WS disconnect, feed staleness
         cb_halted, cb_reason = self._check_circuit_breaker(ts_ms)
@@ -1041,6 +1048,10 @@ class LowLatencyExecutionRunner:
                     expected_legs = (1 if (active.bid_px is not None and active.bid_sz > 0.0) else 0) + (
                         1 if (active.ask_px is not None and active.ask_sz > 0.0) else 0
                     )
+                    if active.rejected_legs > 0 and (
+                        ts_ms - active.submitted_ts_ms < float(self.config.min_quote_reprice_interval_ms)
+                    ):
+                        expected_legs -= active.rejected_legs
                     if len(active.resting_orders) < expected_legs:
                         resting_filled_or_missing = True
 
@@ -1101,6 +1112,7 @@ class LowLatencyExecutionRunner:
             self._active_quotes[coin] = _ActiveQuoteState(
                 coin=coin, quoted_ts_ms=ts_ms, bid_px=eff_bid_px, ask_px=eff_ask_px, bid_sz=eff_bid_sz, ask_sz=eff_ask_sz,
                 resting_orders=resting, bid_reduce_only=eff_bid_ro, ask_reduce_only=eff_ask_ro,
+                rejected_legs=max(0, submitted_count - len(resting)), submitted_ts_ms=ts_ms,
             )
             self.last_decisions[coin] = replace(
                 decision, bid_px=eff_bid_px, ask_px=eff_ask_px, bid_sz=eff_bid_sz, ask_sz=eff_ask_sz,

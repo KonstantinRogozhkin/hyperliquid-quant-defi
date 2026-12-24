@@ -22,7 +22,9 @@
       "fills_count": 4,
       "inventory_usd": 0.0,
       "last_mid_px": 25.0,
+      "markout_60s_basis": "live_quote_v2",
       "observed_at_ms": 1750000000000,
+      "pending_60s_markouts": [],
       "vw_markout_1s_bps": 2.5,
       "vw_markout_5s_bps": -10.0,
       "vw_markout_60s_bps": -35.0
@@ -33,7 +35,9 @@
       "fills_count": 4,
       "inventory_usd": 0.0,
       "last_mid_px": 25.0,
+      "markout_60s_basis": "live_quote_v2",
       "observed_at_ms": 1750000000000,
+      "pending_60s_markouts": [],
       "vw_markout_1s_bps": 2.5,
       "vw_markout_5s_bps": -10.0,
       "vw_markout_60s_bps": -35.0
@@ -44,7 +48,9 @@
       "fills_count": 4,
       "inventory_usd": 0.0,
       "last_mid_px": 25.0,
+      "markout_60s_basis": "live_quote_v2",
       "observed_at_ms": 1750000000000,
+      "pending_60s_markouts": [],
       "vw_markout_1s_bps": 2.5,
       "vw_markout_5s_bps": -10.0,
       "vw_markout_60s_bps": -35.0
@@ -55,7 +61,9 @@
       "fills_count": 4,
       "inventory_usd": 0.0,
       "last_mid_px": 25.0,
+      "markout_60s_basis": "live_quote_v2",
       "observed_at_ms": 1750000000000,
+      "pending_60s_markouts": [],
       "vw_markout_1s_bps": 1.25,
       "vw_markout_5s_bps": -10.0,
       "vw_markout_60s_bps": -35.0
@@ -66,7 +74,9 @@
       "fills_count": 4,
       "inventory_usd": 0.0,
       "last_mid_px": 25.0,
+      "markout_60s_basis": "live_quote_v2",
       "observed_at_ms": 1750000000000,
+      "pending_60s_markouts": [],
       "vw_markout_1s_bps": 2.5,
       "vw_markout_5s_bps": -10.0,
       "vw_markout_60s_bps": -35.0
@@ -77,7 +87,9 @@
       "fills_count": 4,
       "inventory_usd": 0.0,
       "last_mid_px": -28.0,
+      "markout_60s_basis": "live_quote_v2",
       "observed_at_ms": 1750000000000,
+      "pending_60s_markouts": [],
       "vw_markout_1s_bps": 2.5,
       "vw_markout_5s_bps": -10.0,
       "vw_markout_60s_bps": -35.0
@@ -130,6 +142,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.6,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 6.0,
       "model_challengers": {
@@ -199,7 +212,9 @@
       "fills_count": 4,
       "inventory_usd": 0.0,
       "last_mid_px": 25.0,
+      "markout_60s_basis": "live_quote_v2",
       "observed_at_ms": 1750000000000,
+      "pending_60s_markouts": [],
       "vw_markout_1s_bps": 2.5,
       "vw_markout_5s_bps": -10.0,
       "vw_markout_60s_bps": -35.0
@@ -252,6 +267,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.6,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "median_book_spread_bps": 26.0,
       "model_challengers": {
@@ -406,7 +422,9 @@
     "fills_count": 4,
     "inventory_usd": 0.0,
     "last_mid_px": 25.0,
+    "markout_60s_basis": "live_quote_v2",
     "observed_at_ms": 1750000000000,
+    "pending_60s_markouts": [],
     "vw_markout_1s_bps": 2.5,
     "vw_markout_5s_bps": -10.0,
     "vw_markout_60s_bps": -35.0
@@ -417,7 +435,9 @@
     "fills_count": 4,
     "inventory_usd": 0.0,
     "last_mid_px": 25.0,
+    "markout_60s_basis": "live_quote_v2",
     "observed_at_ms": 1750000000000,
+    "pending_60s_markouts": [],
     "vw_markout_1s_bps": 2.5,
     "vw_markout_5s_bps": -10.0,
     "vw_markout_60s_bps": -35.0
@@ -428,7 +448,9 @@
     "fills_count": 4,
     "inventory_usd": 0.0,
     "last_mid_px": 25.0,
+    "markout_60s_basis": "live_quote_v2",
     "observed_at_ms": 1750000000000,
+    "pending_60s_markouts": [],
     "vw_markout_1s_bps": 2.5,
     "vw_markout_5s_bps": -10.0,
     "vw_markout_60s_bps": -35.0
@@ -439,7 +461,9 @@
     "fills_count": 4,
     "inventory_usd": 0.0,
     "last_mid_px": 25.0,
+    "markout_60s_basis": "live_quote_v2",
     "observed_at_ms": 1750000000000,
+    "pending_60s_markouts": [],
     "vw_markout_1s_bps": 1.25,
     "vw_markout_5s_bps": -10.0,
     "vw_markout_60s_bps": -35.0
@@ -450,7 +474,9 @@
     "fills_count": 4,
     "inventory_usd": 0.0,
     "last_mid_px": 25.0,
+    "markout_60s_basis": "live_quote_v2",
     "observed_at_ms": 1750000000000,
+    "pending_60s_markouts": [],
     "vw_markout_1s_bps": 2.5,
     "vw_markout_5s_bps": -10.0,
     "vw_markout_60s_bps": -35.0
@@ -461,7 +487,9 @@
     "fills_count": 4,
     "inventory_usd": 0.0,
     "last_mid_px": -28.0,
+    "markout_60s_basis": "live_quote_v2",
     "observed_at_ms": 1750000000000,
+    "pending_60s_markouts": [],
     "vw_markout_1s_bps": 2.5,
     "vw_markout_5s_bps": -10.0,
     "vw_markout_60s_bps": -35.0
@@ -514,6 +542,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.6,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 6.0,
     "model_challengers": {
@@ -583,7 +612,9 @@
     "fills_count": 4,
     "inventory_usd": 0.0,
     "last_mid_px": 25.0,
+    "markout_60s_basis": "live_quote_v2",
     "observed_at_ms": 1750000000000,
+    "pending_60s_markouts": [],
     "vw_markout_1s_bps": 2.5,
     "vw_markout_5s_bps": -10.0,
     "vw_markout_60s_bps": -35.0
@@ -636,6 +667,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.6,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "median_book_spread_bps": 26.0,
     "model_challengers": {

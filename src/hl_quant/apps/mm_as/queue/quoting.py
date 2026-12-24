@@ -7,6 +7,7 @@ import math
 from hl_quant.alpha.mm.quoting import compute_as_quotes
 from hl_quant.alpha.mm.toxicity import evaluate_toxic_coin_eviction
 from hl_quant.apps.mm_as.paper_state import PRICE_DISCONTINUITY_REBASE_REASON
+from hl_quant.apps.mm_as.passive_quote import _paper_sz_decimals
 from hl_quant.apps.mm_as.queue.context import CoinQuote, Flow, QueueTick
 from hl_quant.hl_testnet_executor import AssetSpec
 from hl_quant.persistence_clock import settled_hours_between
@@ -19,7 +20,7 @@ def quote_coin(tk: QueueTick, cand: CoinQuote) -> Flow:
     tick_session_bucket = tk.tick_session_bucket
     cand.dec = compute_as_quotes(
         cand.l2_snap,
-        AssetSpec(coin=cand.coin, sz_decimals=4, max_leverage=25, growth_mode=cand.coin_hip3_growth),
+        AssetSpec(coin=cand.coin, sz_decimals=_paper_sz_decimals(cand.mid), max_leverage=25, growth_mode=cand.coin_hip3_growth),
         inventory_sz=cand.prev_inv_usd / cand.mid,
         sigma_tau_bps=cand.coin_sigma_tau,
         params=cand.coin_params,
@@ -113,6 +114,29 @@ def resolve_pause(tk: QueueTick, cand: CoinQuote) -> Flow:
     elif cand.adv_should_pause:
         cand.pause_reason = f"adverse_markout_pause:{cand.prev_mk_for_widen:.2f}bps<={cand.coin_params.paper_adverse_pause_bps:.2f}bps"
     return Flow.NEXT
+
+
+def _choose_fill_side(cand: CoinQuote) -> None:
+    """The side a single fill hits, decided once for the inventory, the counters, the markout and the credit.
+
+    The price move decides; at an unchanged mid the fill unloads the inventory. A non-adverse fill earns the
+    distance of its own quote: with a skewed pair the average of both sides over-credits the unloading one.
+    """
+    cand.fill_side = None
+    if cand.fills_delta != 1:
+        return
+    if cand.move_bps != 0.0:
+        cand.fill_side = "ask" if cand.move_bps > 0.0 else "bid"
+    elif cand.prev_inv_usd > 0.0 and cand.dec.ask_px is not None and cand.dec.ask_sz > 0.0:
+        cand.fill_side = "ask"
+    elif cand.prev_inv_usd < 0.0 and cand.dec.bid_px is not None and cand.dec.bid_sz > 0.0:
+        cand.fill_side = "bid"
+    else:  # flat book, unchanged mid: a round trip at the average distance, counted on the bid
+        cand.fill_side = "bid"
+        return
+    own_dist_bps = cand.bid_quote_dist_bps if cand.fill_side == "bid" else cand.ask_quote_dist_bps
+    if cand.adverse_fills_delta == 0 and own_dist_bps is not None:
+        cand.fill_half_sp_bps = own_dist_bps
 
 
 def simulate_fills(tk: QueueTick, cand: CoinQuote) -> Flow:
@@ -209,6 +233,7 @@ def simulate_fills(tk: QueueTick, cand: CoinQuote) -> Flow:
     elif (cand.dec.bid_px is None or cand.dec.ask_px is None) and cand.fills_delta > 1:
         cand.fills_delta = 1
         cand.non_adverse_fills_delta = max(0, cand.fills_delta - cand.adverse_fills_delta)
+    _choose_fill_side(cand)
     cand.realized_markout_bps = cand.fill_half_sp_bps - cand.eff_maker_fee - cand.adverse_cost_bps
     cand.inv_mtm_pnl = cand.prev_inv_usd * (cand.move_bps / 1e4)
     prev_fund_wm_q = max(int(cand.prev_s.get("last_funding_accrual_ms") or 0), cand.coin_prev_obs_ms)

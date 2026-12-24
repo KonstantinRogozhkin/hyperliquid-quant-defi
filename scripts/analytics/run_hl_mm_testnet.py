@@ -215,7 +215,7 @@ def main(
                     execute_live=execute_testnet,
                     duration_sec=duration_sec,
                     min_action_interval_ms=min_action_interval_ms,
-                    flatten_on_exit=flatten_on_exit,
+                    flatten_on_exit=flatten_on_exit, close_inherited=flatten_on_exit,
                     enable_lead_lag=lead_lag,
                     enable_dead_man_switch=dead_man_switch,
                     params=params,
