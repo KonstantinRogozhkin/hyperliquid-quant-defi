@@ -1,4 +1,4 @@
-"""Entry-gate lookups shared by the carry paper sleeves that read snapshots (``alpha`` stays pure).
+"""Entry-gate helpers shared by the carry paper sleeves: snapshot lookups and the signed spread record.
 
 Pure entry math lives in ``hl_quant.alpha.carry.entry_gates``.
 """
@@ -47,3 +47,38 @@ def reserve_benchmark_apr(
             ),
         )[2]
     )
+
+
+def record_signed_spread(
+    ewma_by_key: dict[str, float],
+    history_by_key: dict[str, list[list[float]]],
+    *,
+    key: str,
+    opposite_key: str,
+    apr_pct: float,
+    ewma_weight: float,
+    now_ms: int,
+    min_spacing_ms: int,
+    window: int,
+) -> bool:
+    """Advance the spread EWMA and history of a pair whose direction ``key`` earns ``apr_pct`` now.
+
+    The scanners always report the direction with the positive spread, so a pair that flips every few hours
+    used to read as a steady shelf in both. The pair has one signed series, stored under ``key`` and, negated,
+    under ``opposite_key`` once that direction has been reported too. Returns whether it had a record already.
+    """
+    own, opposite = history_by_key.get(key) or [], history_by_key.get(opposite_key) or []
+    # State written before 24 December 2026 holds only the positive ticks of each direction: merge them.
+    signed = {ts: -apr for ts, apr in opposite} | {ts: apr for ts, apr in own}
+    series = [[ts, signed[ts]] for ts in sorted(signed)]
+    prev = ewma_by_key.get(key)
+    if opposite_key in ewma_by_key and (prev is None or (opposite and (not own or opposite[-1][0] > own[-1][0]))):
+        prev = -ewma_by_key[opposite_key]
+    ewma = round(apr_pct if prev is None else ewma_weight * apr_pct + (1.0 - ewma_weight) * float(prev), 4)
+    if not series or (now_ms - int(series[-1][0])) >= max(1, min_spacing_ms):
+        series.append([float(now_ms), round(apr_pct, 4)])
+    series = series[-window:]
+    ewma_by_key[key], history_by_key[key] = ewma, series
+    if opposite_key in ewma_by_key:
+        ewma_by_key[opposite_key], history_by_key[opposite_key] = -ewma, [[ts, -apr] for ts, apr in series]
+    return prev is not None

@@ -541,7 +541,7 @@ export function PortfoliosWorkspace({
               <b>{r.name}</b>
             </a>
           ) : (
-            <b>{r.name}</b>
+            <button type="button" className="pf-link" aria-expanded={focusId === r.id}><b>{r.name}</b></button>
           )}
           <div className="pf-tags">
             <span className={`badge ${st.cls}`}>{st.text}</span>
@@ -628,8 +628,8 @@ export function PortfoliosWorkspace({
             </div>
             <div className="card">
               <div className="kpi-label">{t("Open positions", "Открытых позиций")}</div>
-              <div className="kpi-value">{fmtInt(summary?.open_positions)}</div>
-              <div className="kpi-sub">{t("across all books", "по всем портфелям")}</div>
+              <div className="kpi-value">{fmtInt(rows.reduce((sum, r) => sum + (r.group === "fund" ? 0 : r.positions_count), 0))}</div>
+              <div className="kpi-sub">{t("in strategy books; the fund holds shares of them", "в книгах стратегий; фонд держит их доли")}</div>
             </div>
             <div className="card">
               <div className="kpi-label">{t("Best return", "Лучшая доходность")}</div>

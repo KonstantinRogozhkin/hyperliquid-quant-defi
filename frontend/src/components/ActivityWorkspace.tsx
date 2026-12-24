@@ -166,7 +166,7 @@ export function ActivityWorkspace() {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       window.clearTimeout(timeoutId);
-      if (abortRef.current === controller) setLoading(false);
+      if (abortRef.current === controller) { setLoading(false); abortRef.current = null; }
     }
   }, []);
 
@@ -175,11 +175,11 @@ export function ActivityWorkspace() {
     return () => abortRef.current?.abort();
   }, [load]);
 
-  // Live mode re-fetches up to 1000 events, so skip ticks while the tab is hidden and catch up once
-  // when it becomes visible again.
+  // Live mode re-fetches up to 1000 events, so skip ticks while the tab is hidden and catch up once when it
+  // becomes visible again. A tick never cancels a request in flight: a slow answer would then never arrive.
   useEffect(() => {
     if (!live) return undefined;
-    return startVisiblePolling(() => void load(), AUTO_REFRESH_MS);
+    return startVisiblePolling(() => void (abortRef.current ?? load()), AUTO_REFRESH_MS);
   }, [live, load]);
 
   const events = useMemo(() => payload?.events ?? [], [payload]);

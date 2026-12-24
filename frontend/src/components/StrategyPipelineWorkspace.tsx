@@ -2,7 +2,7 @@ import { PoolCounts } from "./PoolCounts";
 import { useEffect, useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { buildReadinessRows } from "../pipelineReadiness";
-import { oosStageRank } from "../pipelineModelLabels";
+import { countVerificationStages } from "../pipelineModelLabels";
 import { splitIntegrityErrors } from "../pipelineDailyStats";
 import { FundGoal } from "./FundPace";
 import { PipelineDailyStatsTable } from "./PipelineDailyStatsTable";
@@ -92,9 +92,6 @@ export function StrategyPipelineWorkspace({
     let quarantined = 0;
     let firstDayMeasured = 0;
     let firstDayLosses = 0;
-    let oos1d = 0;
-    let oos7d = 0;
-    let oos14d = 0;
     const dirs = new Set<string>();
 
     for (const m of models) {
@@ -119,10 +116,6 @@ export function StrategyPipelineWorkspace({
           if (day < 0) firstDayLosses += 1;
         }
       }
-      const rank = oosStageRank(m.stage_verified);
-      if (rank >= 1) oos1d += 1;
-      if (rank >= 2) oos7d += 1;
-      if (rank >= 3) oos14d += 1;
       if (m.direction) dirs.add(m.direction);
     }
 
@@ -136,9 +129,7 @@ export function StrategyPipelineWorkspace({
       sandbox,
       core,
       quarantined,
-      oos1d,
-      oos7d,
-      oos14d,
+      ...countVerificationStages(models),
       directionsCount: dirs.size,
     };
   }, [models, pool]);
@@ -272,6 +263,14 @@ export function StrategyPipelineWorkspace({
             ruleRu: "Две недели стабильной работы на новом рынке",
             liveValue: `${fmtInt(counts.oos14d)} ${t("passed", "прошли")}`,
             state: counts.oos14d > 0 ? "pass" : "pending",
+          },
+          {
+            labelEn: "Admitted on Backtests",
+            labelRu: "Допущены по истории",
+            ruleEn: "Passed 90–833 days of past data; no forward checkpoint yet",
+            ruleRu: "Прошли проверку на 90–833 днях прошлых данных; форвард-экзамен ещё не сдан",
+            liveValue: fmtInt(counts.backtestOnly),
+            state: "spec",
           },
         ],
       },

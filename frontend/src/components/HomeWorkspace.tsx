@@ -1,7 +1,6 @@
 import { lazy, Suspense, useMemo } from "react";
-import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import { getStrategyGuideMeta, humanSleeveName } from "../strategyGuideMeta";
 import type {
   AnalyticsPayload,
   AuthSessionPayload,
@@ -9,6 +8,8 @@ import type {
   PaybackOpenPositionRow,
   WorkspaceId,
 } from "../types";
+import { isReserveDeal } from "./dealKinds";
+import { HomeActiveEngines } from "./HomeActiveEngines";
 import { HomeTopPortfolios } from "./HomeTopPortfolios";
 import { SimpleHome } from "./SimpleHome";
 
@@ -23,8 +24,6 @@ const EXPERIMENTAL_HOME_STRATEGIES = new Set([
   "listing_short_paper",
   "promoted_alpha_pool_paper",
 ]);
-const SLEEVE_COLORS = ["#8b5cf6", "#14b8a6", "#ec4899", "#2dd4bf", "#3b82f6", "#f97316", "#94a3b8"];
-
 function isExpDealHome(d: PaybackOpenPositionRow, data: OverviewPayload | null): boolean {
   if (data?.autopilot?.sleeves) {
     const aliases =
@@ -64,7 +63,7 @@ export function HomeWorkspace({
   onOpenStrategy?: (strategyId: string) => void;
   onOpenPortfolio?: (portfolioId: string) => void;
 }) {
-  const { lang, t } = useLang();
+  const { t } = useLang();
 
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
@@ -72,48 +71,13 @@ export function HomeWorkspace({
     return pb.strategies.find((s) => s.strategy_id === pb.primary_strategy_id) ?? pb.strategies[0];
   }, [data]);
 
+  // The fund's own count covers the basket books and leaves reserves out; the rows are only a fallback.
   const openDealsCount = useMemo(() => {
+    const fundCount = num(primaryPayback?.open_positions_count);
+    if (fundCount !== null) return fundCount;
     const all = data?.payback?.open_positions ?? [];
-    return all.filter((d) => !isExpDealHome(d, data)).length;
-  }, [data]);
-
-  const allocatedSleeves = useMemo(() => {
-    const sleeves = data?.autopilot?.sleeves ?? [];
-    return sleeves
-      .filter((sl) => (num(sl.actual_weight_pct) ?? 0) >= 0.5)
-      .sort((a, b) => (num(b.actual_weight_pct) ?? 0) - (num(a.actual_weight_pct) ?? 0))
-      .slice(0, 6);
-  }, [data]);
-
-  const activeEngines = useMemo(() => {
-    const pbMap = new Map((data?.payback?.strategies ?? []).map((s) => [s.strategy_id, s]));
-    const lbMap = new Map((analytics?.leaderboard ?? []).map((r) => [r.id, r]));
-    return allocatedSleeves.slice(0, 4).map((sl, idx) => {
-      const guide = getStrategyGuideMeta(sl.name);
-      const canonicalId = guide?.id ?? sl.name;
-      const aliases = [sl.name, canonicalId, ...(guide?.aliases ?? [])];
-      const pb = aliases.map((k) => pbMap.get(k)).find(Boolean);
-      const lb = aliases.map((k) => lbMap.get(k)).find(Boolean);
-      const allocationUsd = num(sl.allocation_usd);
-      const standaloneEquity = num(pb?.current_equity_usd) ?? num(pb?.starting_capital_usd);
-      const standaloneDaily = num(pb?.net_carry_per_day_usd);
-      const scaledDailyUsd =
-        standaloneDaily !== null && allocationUsd !== null && standaloneEquity !== null && standaloneEquity > 0
-          ? standaloneDaily * (allocationUsd / standaloneEquity)
-          : standaloneDaily;
-      return {
-        id: canonicalId,
-        name: humanSleeveName(sl.name, lang),
-        color: SLEEVE_COLORS[idx % SLEEVE_COLORS.length],
-        weightPct: num(sl.actual_weight_pct) ?? 0,
-        allocationUsd,
-        aprPct: pb?.current_net_apr_pct ?? lb?.net_apy?.all_time ?? null,
-        dailyUsd: scaledDailyUsd,
-        positions: pb?.open_positions_count ?? null,
-        hasDetail: Boolean(guide?.hasDetailModal),
-      };
-    });
-  }, [allocatedSleeves, data, analytics, lang]);
+    return all.filter((d) => !isReserveDeal(d) && !isExpDealHome(d, data)).length;
+  }, [data, primaryPayback]);
 
   const topCrossDex = useMemo(() => {
     const rows = data?.cross_dex_all ?? [];
@@ -161,17 +125,19 @@ export function HomeWorkspace({
       {/* PRO: compact 1-line Market & Risk Pulse */}
       {proMode && <section className={`home-pulse-bar${anyAlert || cbTripped ? " is-alert" : ""}`}>
         <div className="home-pulse-items">
-          <span className={`home-pulse-dot ${anyAlert ? "is-warn" : "is-ok"}`} aria-hidden="true" />
-          <span className={anyAlert ? "warn" : "pos"} style={{ fontWeight: 600 }}>
+          <span className={`home-pulse-dot ${anyAlert ? "is-warn" : data ? "is-ok" : ""}`} aria-hidden="true" />
+          <span className={anyAlert ? "warn" : data ? "pos" : "muted"} style={{ fontWeight: 600 }}>
             {anyAlert
               ? t(`On-Chain Alerts (${activeAlertsCount || 1})`, `Активны on-chain алерты (${activeAlertsCount || 1})`)
-              : t("Market Regime: Calm", "Рынок: Спокойный режим")}
+              : data
+                ? t("Market Regime: Calm", "Рынок: Спокойный режим")
+                : t("Market: no data", "Рынок: нет данных")}
           </span>
           <span className="home-pulse-sep" aria-hidden="true" />
           <span>
             {t("Circuit Breaker:", "Стоп-кран:")}{" "}
-            <strong className={cbTripped ? "warn" : "pos"}>
-              {cbTripped ? t("Protective Pause", "Защитная пауза") : t("Clear", "Чисто")}
+            <strong className={cbTripped ? "warn" : data ? "pos" : "muted"}>
+              {cbTripped ? t("Protective Pause", "Защитная пауза") : data ? t("Clear", "Чисто") : "—"}
             </strong>
           </span>
           <span className="home-pulse-sep" aria-hidden="true" />
@@ -209,66 +175,7 @@ export function HomeWorkspace({
         </Suspense>
       )}
 
-      {/* Active Strategy Engines (Allocated in Autopilot) */}
-      {activeEngines.length > 0 && (
-        <section className="card" data-testid="home-active-engines">
-          <div className="section-header">
-            <div>
-              <h2 className="section-title">
-                {t("Active Fund Engines", "Активные двигатели фонда")}
-              </h2>
-              <div className="section-sub">
-                {t(
-                  "Top capital-allocated sleeves working inside Autopilot right now",
-                  "Ключевые стратегии с живой аллокацией капитала в Автопилоте прямо сейчас",
-                )}
-              </div>
-            </div>
-            <button type="button" className="btn btn-sm" onClick={() => onNavigate("strategies", "showcase")}>
-              {t("🤖 All Strategies Table →", "🤖 Таблица всех стратегий →")}
-            </button>
-          </div>
-
-          <div className="home-engines-grid">
-            {activeEngines.map((eng) => (
-              <button
-                key={eng.id}
-                type="button"
-                className="home-engine-card"
-                onClick={() => {
-                  if (eng.hasDetail && onOpenStrategy) {
-                    onOpenStrategy(eng.id);
-                  } else {
-                    onNavigate("strategies", "showcase");
-                  }
-                }}
-              >
-                <div className="home-opp-top">
-                  <span className="home-engine-name">
-                    <span className="home-alloc-swatch" style={{ background: eng.color }} aria-hidden="true" />
-                    <strong>{eng.name}</strong>
-                  </span>
-                  <span className="badge badge-cyan mono">{fx(eng.weightPct, 1, "%")}</span>
-                </div>
-                <div className="home-engine-metrics mono">
-                  <span className={signCls(eng.aprPct, 1)}>
-                    {eng.aprPct !== null ? `${fmtPct(eng.aprPct, 1)} APR` : "—"}
-                  </span>
-                  <span className="muted">
-                    {eng.allocationUsd !== null ? fmtUsd(eng.allocationUsd, 0) : "—"}
-                  </span>
-                </div>
-                <div className="section-sub mono">
-                  {eng.dailyUsd !== null
-                    ? `${fmtSignedUsd(eng.dailyUsd, 0)}/${t("d", "д")}`
-                    : t("Passive reserve / steady yield", "Пассивный резерв / базовая доходность")}
-                  {eng.positions !== null ? ` · ${eng.positions} ${t("pos", "поз.")}` : ""}
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+      <HomeActiveEngines data={data} analytics={analytics} onNavigate={onNavigate} onOpenStrategy={onOpenStrategy} />
 
       {proMode && <>
       {/* Top Live Market Opportunities Right Now */}

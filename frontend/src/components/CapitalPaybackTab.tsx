@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { PaybackFanChart } from "./Charts";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
+import { churnVerdictBadge } from "../churnVerdict";
 import { fmtCostUsd, fmtDuration, fmtPct, fmtSignedUsd, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
@@ -43,19 +44,6 @@ function statusBadgeCls(code: string): string {
   if (code === "recovering" || code === "active_positions") return "badge-cyan";
   if (code === "in_cash_waiting") return "badge-warn";
   return "badge-danger";
-}
-
-function verdictBadge(row: PaybackChurnRow, isRu: boolean): { cls: string; text: string } {
-  if (row.verdict === "healthy_carry") {
-    return { cls: "badge-ok", text: isRu ? "Кэри > комиссий" : "Carry > Fees" };
-  }
-  if (row.verdict === "idle_cash") {
-    return { cls: "badge-warn", text: isRu ? "Ждёт входа в кэше" : "Idle in Cash" };
-  }
-  if (row.verdict === "thin_book_outlier") {
-    return { cls: "badge-danger", text: isRu ? "Прострел тонкого стакана" : "Thin-Book Outlier" };
-  }
-  return { cls: "badge-warn", text: isRu ? "Комиссии > кэри" : "Fee Churn > Carry" };
 }
 
 export function CapitalPaybackTab({
@@ -179,7 +167,14 @@ export function CapitalPaybackTab({
           {fmtCostUsd(row.total_fee_budget_usd)}
         </td>
         <td className={`num ${signCls(row.earned_carry_usd)}`}>{fmtSignedUsd(row.earned_carry_usd)}</td>
-        <td className={`num ${signCls(row.basis_mtm_usd)}`}>{fmtSignedUsd(row.basis_mtm_usd)}</td>
+        <td className={`num ${signCls(row.basis_mtm_usd)}`}>
+          <div>{fmtSignedUsd(row.basis_mtm_usd)}</div>
+          {Math.abs(safeNum(row.alpha_price_pnl_usd)) >= 0.5 && (
+            <div className={`section-sub ${signCls(row.alpha_price_pnl_usd)}`}>
+              {t("alpha price PnL", "ценовой PnL альф")} {fmtSignedUsd(row.alpha_price_pnl_usd)}
+            </div>
+          )}
+        </td>
         <td style={{ minWidth: 145 }}>
           <div className="bar-meta mono">
             <span>{fmtPct(rowFeePct, 0, false)}</span>
@@ -266,7 +261,7 @@ export function CapitalPaybackTab({
   };
 
   const renderChurnCard = (row: PaybackChurnRow) => {
-    const vb = verdictBadge(row, isRu);
+    const vb = churnVerdictBadge(row.verdict, lang);
     const blockedList = row.recent_blocked_coins ?? [];
     return (
       <div key={row.strategy_id} className="card" style={{ background: "var(--panel-alt)" }}>

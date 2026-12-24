@@ -1,4 +1,4 @@
-import { fmtPct } from "../helpers";
+import { fmtInt, fmtPct } from "../helpers";
 import { useLang } from "../i18n";
 import { trailing30d, type CatalogStrategyItem, type RiskLevel } from "../strategyCatalog";
 import { MiniSpark } from "./HomeVisuals";
@@ -67,14 +67,48 @@ export function Trend30({ item }: { item: CatalogStrategyItem }) {
   );
 }
 
+/** A loss is the result of the whole period, so it never gets the "a year" suffix. */
 export function aprLabel(item: CatalogStrategyItem, suffix: string): string {
-  return item.displayAprPct === null ? "—" : `${fmtPct(item.displayAprPct, 2, false)}${suffix}`;
+  if (item.displayAprPct === null) return "—";
+  return `${fmtPct(item.displayAprPct, 2, false)}${item.displayAprKind === "loss" ? "" : suffix}`;
+}
+
+/** "loss over 40d" / "убыток за 40д": what the figure of a losing strategy means. */
+export function lossPeriodLabel(daysTracked: number | null, t: (en: string, ru: string) => string): string {
+  if (daysTracked === null) return t("loss since start", "убыток с начала");
+  const days = fmtInt(daysTracked);
+  return t(`loss over ${days}d`, `убыток за ${days}д`);
+}
+
+export function MasterAprMeta({ item }: { item: CatalogStrategyItem }) {
+  const { t } = useLang();
+  if (item.displayAprKind !== "realized") return <AprMeta item={item} />;
+  if (item.forecastAprPct === null) return null;
+  return (
+    <small className="sc2-apr-meta">
+      {t("Est. pace", "Прогноз темпа")}: {fmtPct(item.forecastAprPct, 1)}
+    </small>
+  );
 }
 
 export function AprMeta({ item, proMode = false }: { item: CatalogStrategyItem; proMode?: boolean }) {
   const { t } = useLang();
   if (item.displayAprKind === "rate") {
     return <small className="sc2-apr-meta">{t("Live rate", "Текущая ставка")}</small>;
+  }
+  if (item.displayAprKind === "loss") {
+    return (
+      <small
+        className="sc2-apr-meta"
+        title={t(
+          "Net result since the start, not annualized: a loss has no annual rate",
+          "Чистый результат с начала, не в годовых: убыток в годовые не пересчитывается",
+        )}
+      >
+        {lossPeriodLabel(item.daysTracked, t)}
+        {item.forecastAprPct !== null && ` · ${t("est. pace", "прогноз")} ${fmtPct(item.forecastAprPct, 1)}`}
+      </small>
+    );
   }
   if (item.displayAprKind === "forecast") {
     return <small className="sc2-apr-meta">{t("Est. pace", "Прогноз")}</small>;

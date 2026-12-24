@@ -34,7 +34,7 @@
     "equity_usd": 50003.9726,
     "est_exit_costs_usd": 0,
     "ewma_apr_by_key": {
-     "NVDA:xyz:NVDA->io:NVDA": 46.225
+     "NVDA:xyz:NVDA->io:NVDA": 47.0212
     },
     "free_cash_usd": 0.0,
     "gate_hourly_buckets": {
@@ -397,7 +397,7 @@
    "equity_usd": 50003.9726,
    "est_exit_costs_usd": 0,
    "ewma_apr_by_key": {
-    "NVDA:xyz:NVDA->io:NVDA": 46.225
+    "NVDA:xyz:NVDA->io:NVDA": 47.0212
    },
    "free_cash_usd": 0.0,
    "gate_hourly_buckets": {

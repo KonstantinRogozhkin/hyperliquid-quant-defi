@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.diagnostics.data_gaps import find_data_gaps, mark_unverified
 from hl_quant.diagnostics.health_sla import (
     _ALL_PAPER_SLEEVE_FOLDERS as _ALL_PAPER_SLEEVE_FOLDERS,
     _CARRY_SLEEVE_FOLDERS as _CARRY_SLEEVE_FOLDERS,
@@ -891,7 +892,7 @@ def evaluate_system_invariants(
                     else (
                         f"Safe pause: fresh calibration (<300m) rejected all {len(paused_coins)} paused market(s) due to toxicity guards"
                         if safe_toxicity_pause
-                        else "All active MM symbols have fresh calibration (<300m)"
+                        else ("All active MM symbols have fresh calibration (<300m)" if has_mm_sums else "MM session not active")
                     )
                 )
             ),
@@ -1107,8 +1108,15 @@ def evaluate_system_invariants(
         )
     )
 
+    mark_unverified(
+        invariants,
+        find_data_gaps(data_root, overview, now_ms=eff_now_ms, has_trades=bool(trades_payload["trades"])),
+        testnet_enforced=tn_enforced,
+    )
+
     pass_cnt = sum(1 for inv in invariants if inv["status"] == "PASS")
     warn_cnt = sum(1 for inv in invariants if inv["status"] == "WARN")
+    unknown_cnt = sum(1 for inv in invariants if inv["status"] == "UNKNOWN")
     fail_cnt = sum(1 for inv in invariants if inv["status"] == "FAIL")
     crit_sev_cnt = sum(1 for inv in invariants if inv["severity"] == "critical")
     warn_sev_cnt = sum(1 for inv in invariants if inv["severity"] == "warning")
@@ -1120,6 +1128,7 @@ def evaluate_system_invariants(
         "fail": fail_cnt,
         "critical": crit_sev_cnt,
         "warning": warn_sev_cnt,
+        **({"unknown": unknown_cnt} if unknown_cnt else {}),
     }
     active_anomalies = [
         _to_anomaly_entry(inv)

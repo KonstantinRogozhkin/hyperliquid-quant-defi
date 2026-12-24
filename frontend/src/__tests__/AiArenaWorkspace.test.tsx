@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AiArenaWorkspace } from "../components/AiArenaWorkspace";
 import { LangProvider } from "../i18n";
@@ -399,5 +399,41 @@ describe("AiArenaWorkspace", () => {
     // Truncated tool calls note is shown in the inspector.
     fireEvent.click(screen.getByTestId("ai-arena-row-arena_llm_gpt"));
     expect(screen.getByText(/showing 12 of 19/i)).toBeTruthy();
+  });
+
+  it("does not call arms that are still collecting data failures, and tells an AI arm from a formula baseline", async () => {
+    const baseArena = MOCK_PAYLOAD.ai_arena!;
+    const reasons = ["collecting", "no_decisions", "provider_errors_only"];
+    const payload = {
+      ...MOCK_PAYLOAD,
+      ai_arena: {
+        ...baseArena,
+        participants: baseArena.participants.map((p, i) => ({
+          ...p,
+          leader_eligible: false,
+          leader_block_reason: reasons[Math.min(i, 2)],
+          latest_decision: null,
+        })),
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => payload }));
+    render(
+      <LangProvider>
+        <AiArenaWorkspace />
+      </LangProvider>,
+    );
+    const failed = baseArena.participants.length - 2;
+    const table = await screen.findByTestId("ai-arena-table");
+    expect(screen.queryByText(/arm\(s\) excluded/)?.textContent ?? "0").toMatch(new RegExp(`^${failed}`));
+
+    const ai = baseArena.participants.find((p) => p.allocator === "ai_decision")!;
+    const row = within(table).getByTestId(`ai-arena-row-${ai.id}`);
+    fireEvent.click(within(row).getByRole("button"));
+    expect(screen.getByTestId("ai-arena-inspector-empty")).toHaveTextContent(/no recorded decision yet/);
+    const formula = baseArena.participants.find((p) => p.allocator !== "ai_decision");
+    if (formula) {
+      fireEvent.click(screen.getByTestId(`ai-arena-row-${formula.id}`));
+      expect(screen.getByTestId("ai-arena-inspector-empty")).toHaveTextContent(/deterministic formula baseline/);
+    }
   });
 });

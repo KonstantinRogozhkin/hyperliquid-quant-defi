@@ -13,7 +13,7 @@ panel can join them:
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import math
 import os
@@ -648,10 +648,13 @@ def fetch_binance_live_quotes(
         cached_ts, cached_map = _BINANCE_FUNDING_INFO_CACHE.get(cache_key, (0.0, {}))
         cache_fresh = bool(cached_map) and (now_mono - cached_ts) < _BINANCE_FUNDING_INFO_TTL_S
         interval_map: dict[str, float] = dict(cached_map)
+    # The endpoint lists only the symbols that left the default 8h, so without it every interval is a guess.
+    intervals_known = bool(interval_map)
     if not cache_fresh:
         try:
             fi_r = client.get(f"{BINANCE_FAPI}/fapi/v1/fundingInfo")
             if fi_r.status_code == 200 and isinstance(fi_r.json(), list):
+                intervals_known = True
                 fresh_map: dict[str, float] = {}
                 for row in fi_r.json():
                     if isinstance(row, dict) and row.get("symbol"):
@@ -706,7 +709,8 @@ def fetch_binance_live_quotes(
         mark = _pos_float(item.get("markPrice"))
         if mark <= 0.0:
             continue
-        interval_h = max(1.0, interval_map.get(raw_sym) or _pos_float(item.get("fundingIntervalHours")) or 8.0)
+        item_iv_h = _pos_float(item.get("fundingIntervalHours"))
+        interval_h = max(1.0, interval_map.get(raw_sym) or item_iv_h or 8.0)
         try:
             rate_raw = float(item.get("lastFundingRate") or 0.0)
         except (TypeError, ValueError):
@@ -726,6 +730,7 @@ def fetch_binance_live_quotes(
             funding_interval_h=interval_h,
             next_funding_ms=next_ms,
             vol_missing=not vol_ok,
+            interval_verified=intervals_known or item_iv_h > 0.0,
             oi_missing=True,
         )
 
@@ -821,21 +826,7 @@ def fetch_binance_live_quotes(
                     pool.shutdown(wait=False, cancel_futures=True)
 
         for coin_k, (q, oi_val) in resolved_oi.items():
-            out[coin_k] = cds.DexMarketQuote(
-                dex=q.dex,
-                coin=q.coin,
-                raw_symbol=q.raw_symbol,
-                mark_px=q.mark_px,
-                funding_rate_h=q.funding_rate_h,
-                funding_apr_pct=q.funding_apr_pct,
-                day_vol_usd=q.day_vol_usd,
-                oi_usd=oi_val,
-                spread_bps=q.spread_bps,
-                funding_interval_h=q.funding_interval_h,
-                next_funding_ms=q.next_funding_ms,
-                vol_missing=q.vol_missing,
-                oi_missing=False,
-            )
+            out[coin_k] = replace(q, oi_usd=oi_val, oi_missing=False)
         if updated_oi:
             with _BINANCE_OI_LOCK:
                 if len(_BINANCE_OI_CACHE) > 64 and cache_key not in _BINANCE_OI_CACHE:
@@ -1309,7 +1300,8 @@ def fetch_bitget_live_quotes(
             continue
         mark = raw_mark * px_scale
         f_row = fund_map.get(raw_sym) or {}
-        interval_h = max(1.0, _pos_float(f_row.get("fundingRateInterval")) or 8.0)
+        row_iv_h = _pos_float(f_row.get("fundingRateInterval"))
+        interval_h = max(1.0, row_iv_h or 8.0)
         try:
             rate_raw = float(f_row["fundingRate"] if f_row.get("fundingRate") is not None else (item.get("fundingRate") or 0.0))
         except (TypeError, ValueError):
@@ -1334,6 +1326,7 @@ def fetch_bitget_live_quotes(
             spread_bps=sp_bps,
             funding_interval_h=interval_h,
             next_funding_ms=next_ms,
+            interval_verified=row_iv_h > 0.0,
         )
     return out
 
@@ -1552,7 +1545,7 @@ def fetch_mexc_live_quotes(
     with _MEXC_FUNDING_META_LOCK:
         cached_bucket = dict(_MEXC_FUNDING_META_CACHE.get(cache_key) or {})
     meta_by_sym: dict[str, tuple[float, int | None, float | None]] = {}
-    need_meta: list[tuple[int, int, int, float, str]] = []
+    need_meta: list[tuple[int, int, int, int, float, str]] = []
     for raw_sym, coin, _px_s, _it, _rm, _csz, tk_fr, oi_usd, _vol in parsed_rows:
         ent = cached_bucket.get(raw_sym)
         if ent is not None:
@@ -1567,15 +1560,16 @@ def fetch_mexc_live_quotes(
         if d_ent is not None:
             # Verified collectCycle from 24h disk cache combined with live ticker fundingRate
             meta_by_sym[raw_sym] = (d_ent[0], d_ent[1], None)
-            continue
+            if d_ent[1] is None or now_wall_ms < d_ent[1]:
+                continue  # the cycle may change at a settlement: past it, read the symbol again when the budget allows
         is_held = 0 if coin in held else 1
         is_hl = 0 if (hl_overlap_set is None or coin.upper() in hl_overlap_set) else 1
         liq_bucket = 0 if oi_usd >= 500_000.0 else 1
-        need_meta.append((is_held, is_hl, liq_bucket, -abs(tk_fr), raw_sym))
+        need_meta.append((is_held, int(raw_sym in meta_by_sym), is_hl, liq_bucket, -abs(tk_fr), raw_sym))
 
     if need_meta and funding_meta_limit > 0 and funding_meta_budget_sec > 0.0:
         need_meta.sort()
-        batch_syms = [row[4] for row in need_meta[: int(funding_meta_limit)]]
+        batch_syms = [row[5] for row in need_meta[: int(funding_meta_limit)]]
         deadline = time.monotonic() + float(funding_meta_budget_sec)
         fetched_updates: dict[str, tuple[float, int | None, float | None, float]] = {}
         if len(batch_syms) == 1:
@@ -1607,7 +1601,7 @@ def fetch_mexc_live_quotes(
                     note_degraded(__name__, "mexc.meta_fanout", exc)
                 # Harvest any futures that completed right at the deadline without waiting on stragglers.
                 for fut, sym_k in futs.items():
-                    if sym_k in meta_by_sym or not fut.done() or fut.cancelled():
+                    if sym_k in fetched_updates or not fut.done() or fut.cancelled():
                         continue
                     try:
                         res_m = fut.result()
@@ -1974,6 +1968,7 @@ def fetch_phemex_live_quotes(
             oracle_px=(idx_raw * px_scale) if idx_raw > 0.0 else None,
             funding_interval_h=interval_h,
             next_funding_ms=None,
+            interval_verified=raw_sym in intervals,
         )
     return out
 

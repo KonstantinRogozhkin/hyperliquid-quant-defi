@@ -51,8 +51,9 @@ scan-hip3:
 scan-spot-perp:
 	$(PYTHON) scripts/analytics/run_hl_spot_perp_scan.py
 
+# Through the scheduler: config/strategies/autopilot.yaml and the worker's lock apply (the script alone uses CLI defaults).
 run-autopilot:
-	$(PYTHON) scripts/analytics/run_hl_autopilot_tick.py
+	HL_TELEGRAM_ENABLED=false $(PYTHON) -m hl_quant.scheduler --run-once autopilot_allocator
 
 scan-boros:
 	$(PYTHON) scripts/analytics/run_hl_boros_scan.py

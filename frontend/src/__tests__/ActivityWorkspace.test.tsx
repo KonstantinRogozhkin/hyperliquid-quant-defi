@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityWorkspace, matchesFilters } from "../components/ActivityWorkspace";
@@ -127,6 +127,30 @@ describe("ActivityWorkspace", () => {
     expect(within(inspector).getByText(/dd_breach/, { selector: "pre" })).toBeInTheDocument();
   });
 
+  it("does not cancel a slow request with the next refresh tick", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer: (r: Response) => void = () => undefined;
+      const signals: AbortSignal[] = [];
+      const spy = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+        signals.push(init!.signal!);
+        return new Promise<Response>((resolve) => { answer = resolve; });
+      });
+      renderWs();
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(signals[0].aborted).toBe(false);
+      answer(new Response(JSON.stringify(payload()), { status: 200, headers: { "Content-Type": "application/json" } }));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      expect(screen.getAllByText("Circuit breaker tripped").length).toBeGreaterThan(0);
+      // Polling goes on once the answer is in
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("filters by facet checkbox, saved view, search and period", async () => {
     mockActivity(payload());
     const user = userEvent.setup();
@@ -215,7 +239,7 @@ describe("ActivityWorkspace", () => {
       const activityCalls = () => spy.mock.calls.filter(([u]) => String(u).includes("/api/v1/activity")).length;
       expect(activityCalls()).toBe(1);
 
-      await vi.advanceTimersByTimeAsync(15_000);
+      await act(() => vi.advanceTimersByTimeAsync(15_000));
       expect(activityCalls()).toBe(2);
 
       setVisibility("hidden");

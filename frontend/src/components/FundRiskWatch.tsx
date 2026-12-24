@@ -2,15 +2,16 @@ import { CheckCircleIcon } from "@phosphor-icons/react/dist/csr/CheckCircle";
 import { useEffect, useState } from "react";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { AutopilotState, AutopilotTickPoint, PaperRiskWatch } from "../types";
+import { isRiskWatchUsable, riskWatchExpiryMs, type RiskWatchedFund } from "../riskWatch";
+import type { AutopilotTickPoint, PaperRiskWatch } from "../types";
 import { MiniSpark, TrendDelta, tickSeries } from "./HomeVisuals";
 
 const DAY = 86_400_000;
-const WATCH_TTL = 300_000;
 
-type WatchedFund = Pick<AutopilotState, "last_tick_ms" | "nav_guard_pending_ms"> & {
-  starting_capital_usd?: number | null;
-};
+/** Re-exported for existing callers; the freshness rules live in the light `riskWatch` module. */
+export { isRiskWatchUsable, riskWatchExpiryMs };
+
+type WatchedFund = RiskWatchedFund & { starting_capital_usd?: number | null };
 
 /**
  * Share of the active loss allowance still available: the remaining buffer against the
@@ -27,22 +28,6 @@ export function lossBudgetLeft(watch: PaperRiskWatch): number | null {
 
 /** Share of the loss allowance below which the fund is flagged as near its next risk limit. */
 export const NEAR_LIMIT_SHARE = 0.25;
-
-/** When a displayed estimate must disappear: its TTL or the end of its UTC day, whichever comes first. */
-export function riskWatchExpiryMs(watch: PaperRiskWatch): number {
-  return Math.min(watch.ts_ms + WATCH_TTL, (watch.budget.day_utc + 1) * DAY);
-}
-
-/** True when the intraday estimate belongs to the latest fund tick, is fresh and covers today (UTC). */
-export function isRiskWatchUsable(watch: PaperRiskWatch, fund: WatchedFund, now: number) {
-  const ts = num(watch.ts_ms);
-  const tick = num(fund.last_tick_ms);
-  return !fund.nav_guard_pending_ms && ts !== null && tick !== null && tick > 0 &&
-    tick === watch.base_tick_ms && tick < ts && ts <= now && now - ts < WATCH_TTL &&
-    Math.floor(now / DAY) === watch.budget?.day_utc && Math.floor(ts / DAY) === watch.budget.day_utc &&
-    ["normal", "freeze", "defensive"].includes(watch.budget.mode) &&
-    num(watch.budget.daily_pnl_usd) !== null && num(watch.estimated_net_usd) !== null;
-}
 
 export function FundRiskWatch({ fund, watch, sleeveName, ticks }: {
   ticks?: AutopilotTickPoint[] | null;

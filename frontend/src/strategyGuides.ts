@@ -53,40 +53,40 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
   autopilot: {
     group: "master",
     tagline: {
-      en: "Automatically splits capital across independent market-neutral engines, passive DeFi reserves, and a small crisis trend hedge so one bad week cannot sink the whole desk.",
-      ru: "Главный «дирижёр» капитала: распределяет деньги между независимыми рыночно-нейтральными стратегиями, пассивными резервами и защитным трендовым рукавом, чтобы просадка одного блока не тянула вниз весь портфель.",
+      en: "Automatically splits capital across independent market-neutral engines and passive DeFi reserves so one bad week cannot sink the whole desk.",
+      ru: "Главный «дирижёр» капитала: распределяет деньги между независимыми рыночно-нейтральными стратегиями и пассивными резервами, чтобы просадка одного блока не тянула вниз весь портфель.",
     },
     neutrality: {
       en: "Market-neutral core — designed to grow steadily regardless of whether BTC goes up or down.",
       ru: "Рыночно-нейтральное ядро — рассчитано на заработок независимо от того, растёт биткоин или падает.",
     },
     howItWorks: {
-      en: "Every 4 hours the Autopilot evaluates each strategy's live readiness, recent stability, and risk limits, then smoothly shifts capital toward the engines that earn best right now. Unused cash never sits idle at 0% — it is routed into instant-liquidity lending and vetted HyperEVM yield vaults. Rebalances happen gradually with deadbands and cooldowns so we do not burn profits on pointless turnover.",
-      ru: "Каждые 4 часа Автопилот проверяет готовность, стабильность и риск-лимиты каждой стратегии и плавно переводит капитал туда, где сейчас лучшая доходность на единицу риска. Свободные деньги не лежат мёртвым грузом под 0% — они работают в ликвидном лендинге и проверенных волтах HyperEVM. Перебалансировка идёт плавно, с буфером и паузами, чтобы не сжигать прибыль на лишних комиссиях.",
+      en: "Every hour the Autopilot evaluates each strategy's live readiness, recent stability, and risk limits, then smoothly shifts capital toward the engines that earn best right now. Unused cash never sits idle at 0% — it is routed into instant-liquidity lending and vetted HyperEVM yield vaults. Rebalances happen gradually with deadbands and cooldowns so we do not burn profits on pointless turnover.",
+      ru: "Каждый час Автопилот проверяет готовность, стабильность и риск-лимиты каждой стратегии и плавно переводит капитал туда, где сейчас лучшая доходность на единицу риска. Свободные деньги не лежат мёртвым грузом под 0% — они работают в ликвидном лендинге и проверенных волтах HyperEVM. Перебалансировка идёт плавно, с буфером и паузами, чтобы не сжигать прибыль на лишних комиссиях.",
     },
     howItEarns: {
       en: [
-        "Combines several uncorrelated income streams (funding arbitrage, pair mean-reversion, cross-sectional alphas) so their drawdowns offset each other.",
+        "Combines several uncorrelated income streams (cross-exchange funding arbitrage, cross-sectional baskets, funding-settlement trades) so their drawdowns offset each other.",
         "Earns baseline passive yield on reserve cash via Tier-0 lending, HyperEVM Yield Stack, and capped HLP.",
         "Saves fees through cross-strategy netting — opposite orders from different strategies cancel out internally before hitting the exchange.",
       ],
       ru: [
-        "Складывает несколько независимых источников дохода (фандинг-арбитраж, парная торговля, кросс-секционные альфы), которые зарабатывают в разные рыночные фазы.",
+        "Складывает несколько независимых источников дохода (межбиржевой фандинг-арбитраж, кросс-секционные корзины, сделки вокруг выплаты фандинга), которые зарабатывают в разные рыночные фазы.",
         "Получает базовый пассивный процент на резервные деньги через Tier-0 лендинг, HyperEVM Yield Stack и ограниченный HLP.",
         "Экономит комиссии за счёт внутреннего неттинга: противоположные сделки разных стратегий взаимно гасятся до отправки на биржу.",
       ],
     },
     example: {
-      en: "When crypto funding rates cool down, the Autopilot trims quiet carry sleeves and lets active stat-arb, cross-sectional alpha, and HyperEVM yield vaults carry the daily return.",
-      ru: "Когда ставки фандинга на рынке остывают, Автопилот не держит деньги впустую: основную дневную прибыль начинают приносить парный стат-арбитраж, кросс-секционные альфы и доходные резервы HyperEVM.",
+      en: "When crypto funding rates cool down, the Autopilot trims quiet carry sleeves and lets the cross-sectional baskets and HyperEVM yield vaults carry the daily return.",
+      ru: "Когда ставки фандинга на рынке остывают, Автопилот не держит деньги впустую: основную дневную прибыль начинают приносить кросс-секционные корзины и доходные резервы HyperEVM.",
     },
     whenItShines: {
       en: "Any market regime over multi-week horizons — diversification works best when at least 3–4 engines are active at the same time.",
       ru: "В любом режиме рынка на горизонте от нескольких недель — диверсификация раскрывается сильнее всего, когда одновременно работают 3–4 независимых двигателя.",
     },
     risksAndGuards: {
-      en: "Main risks are simultaneous correlation spikes during extreme market crashes or temporary lockups (4-day HLP withdrawal). Protected by a global 5% drawdown circuit breaker, per-sleeve weight caps, and Sandbox isolation (0% weight) for unproven models.",
-      ru: "Главные риски — одновременная просадка нескольких стратегий на резком обвале рынка или временная заморозка вывода (4 дня в HLP). Защита: глобальный стоп-кран на просадке 5%, жёсткие лимиты веса на каждую стратегию и изоляция непроверенных моделей в Песочнице с весом 0%.",
+      en: "Main risks are simultaneous correlation spikes during extreme market crashes or temporary lockups (4-day HLP withdrawal). Protected by daily loss limits (risk stops growing at -0.4% and is cut at -0.8%), defensive mode at -2.5% from the peak, per-sleeve weight caps, and Sandbox isolation (0% weight) for unproven models.",
+      ru: "Главные риски — одновременная просадка нескольких стратегий на резком обвале рынка или временная заморозка вывода (4 дня в HLP). Защита: дневные лимиты убытка (при −0,4% риск не наращивается, при −0,8% сокращается), защитный режим при −2,5% от пика, жёсткие лимиты веса на каждую стратегию и изоляция непроверенных моделей в Песочнице с весом 0%.",
     },
   },
   stat_arb_paper: {
@@ -124,8 +124,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Боковой и умеренно волатильный рынок с ротацией монет, где отдельные активы регулярно «перестреливают» и возвращаются к среднему за 1–3 дня.",
     },
     risksAndGuards: {
-      en: "Main risk is a fundamental regime break where one coin keeps falling permanently (pair never converges). Protected by strict cointegration/half-life filters, hard time & stop-loss exits, maker-first entry checks, and max 4 concurrent pairs.",
-      ru: "Главный риск — фундаментальный слом пары, когда одна монета падает навсегда и разрыв не возвращается. Защита: строгий отбор коинтегрированных пар, проверка скорости возврата (half-life), стоп-лоссы по разрыву и времени, а также лимит не более 4 одновременных пар.",
+      en: "Main risk is a fundamental regime break where one coin keeps falling permanently (pair never converges). Protected by strict cointegration/half-life filters, hard time & stop-loss exits, maker-first entry checks, and max 14 concurrent pairs.",
+      ru: "Главный риск — фундаментальный слом пары, когда одна монета падает навсегда и разрыв не возвращается. Защита: строгий отбор коинтегрированных пар, проверка скорости возврата (half-life), стоп-лоссы по разрыву и времени, а также лимит не более 14 одновременных пар.",
     },
   },
   spot_perp: {
@@ -139,19 +139,19 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Строго дельта-нейтральна (хедж 1 к 1) — рост спота полностью перекрывает убыток шорта, и наоборот.",
     },
     howItWorks: {
-      en: "When leveraged traders are bullish, perpetual futures trade slightly above spot and longs pay an hourly funding fee to shorts. We buy the real coin on Hyperliquid spot and open an equal short perpetual position on the same exchange. We hold the pair as long as funding stays comfortably above our reserve yield, while unallocated cash sweeps into Tier-0 lending and a capped HLP reserve.",
-      ru: "Когда трейдеры массово сидят в лонгах с плечом, они каждый час платят ставку финансирования (фандинг) держателям шортов. Мы покупаем саму монету на споте Hyperliquid и тут же открываем равный шорт на перпе там же. Цена актива перестаёт иметь значение, а почасовой фандинг капает нам. Пока нет выгодных ставок, свободный капитал приносит процент в Tier-0 лендинге и резерве HLP.",
+      en: "When leveraged traders are bullish, perpetual futures trade slightly above spot and longs pay an hourly funding fee to shorts. We buy the real coin on Hyperliquid spot and open an equal short perpetual position on the same exchange. We hold the pair as long as funding stays comfortably above our reserve yield, while unallocated cash sweeps into Tier-0 lending.",
+      ru: "Когда трейдеры массово сидят в лонгах с плечом, они каждый час платят ставку финансирования (фандинг) держателям шортов. Мы покупаем саму монету на споте Hyperliquid и тут же открываем равный шорт на перпе там же. Цена актива перестаёт иметь значение, а почасовой фандинг капает нам. Пока нет выгодных ставок, свободный капитал приносит процент в Tier-0 лендинге.",
     },
     howItEarns: {
       en: [
         "Hourly perpetual funding payments collected from leveraged long traders.",
         "Occasional positive entry basis when the perpetual trades at a premium over spot.",
-        "Passive yield from Tier-0 lending and HLP reserve on capital waiting for high-funding entries.",
+        "Passive yield from Tier-0 lending on capital waiting for high-funding entries.",
       ],
       ru: [
         "Почасовые выплаты фандинга, которые трейдеры в лонгах с плечом платят нашему шорту.",
         "Бонус от базиса, если в момент входа фьючерс торгуется дороже спота и потом сходится с ним.",
-        "Пассивный доход на свободный остаток капитала в Tier-0 лендинге и резерве HLP.",
+        "Пассивный доход на свободный остаток капитала в Tier-0 лендинге.",
       ],
     },
     example: {
@@ -163,15 +163,15 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Растущий или оживлённый рынок, когда трейдеры с плечами стабильно платят высокий положительный фандинг (от 12–30% годовых и выше).",
     },
     risksAndGuards: {
-      en: "Main risks are funding flipping negative before entry fees pay back, or perp liquidation on extreme spikes. Protected by funding persistence & half-life checks, strict pre-payback hold rules, conservative perp leverage (1.25x–2.0x), and automatic basis/slippage caps.",
-      ru: "Главные риски — быстрый разворот фандинга в минус до окупаемости комиссий или риск ликвидации шорт-ноги при резком пампе. Защита: фильтр устойчивости ставки, удержание до окупаемости комиссий, консервативное плечо (1,25x–2x) и контроль дистанции до ликвидации.",
+      en: "Main risks are funding flipping negative before entry fees pay back, or perp liquidation on extreme spikes. Protected by funding persistence & half-life checks, strict pre-payback hold rules, automatic basis/slippage caps, and margin top-ups. The short leg does carry leverage: a 3.75x target and a 5x ceiling on BTC, ETH, SOL and HYPE, up to 2.5x on other coins, so liquidation is closer than on an unlevered hedge.",
+      ru: "Главные риски — быстрый разворот фандинга в минус до окупаемости комиссий или риск ликвидации шорт-ноги при резком пампе. Защита: фильтр устойчивости ставки, удержание до окупаемости комиссий, автодоливка маржи и контроль дистанции до ликвидации. Плечо у шорт-ноги есть: цель 3,75x и потолок 5x для BTC, ETH, SOL и HYPE, до 2,5x для остальных монет, поэтому ликвидация ближе, чем у хеджа без плеча.",
     },
   },
   cex_dex_paper: {
     group: "carry",
     tagline: {
-      en: "Captures funding-rate gaps between Hyperliquid and 7 major centralized exchanges (Binance, Bybit, OKX, Gate, Bitget, MEXC, Kraken Futures).",
-      ru: "Ловит разницу в ставках фандинга между Hyperliquid и 7 крупными централизованными биржами (Binance, Bybit, OKX, Gate, Bitget, MEXC, Kraken Futures).",
+      en: "Captures funding-rate gaps between Hyperliquid and 9 major centralized exchanges (Binance, Bybit, OKX, Gate, Bitget, MEXC, Kraken Futures, Deribit, Phemex).",
+      ru: "Ловит разницу в ставках фандинга между Hyperliquid и 9 крупными централизованными биржами (Binance, Bybit, OKX, Gate, Bitget, MEXC, Kraken Futures, Deribit, Phemex).",
     },
     neutrality: {
       en: "Delta-neutral across two exchanges — long on one venue, short on the other for the exact same coin.",
@@ -274,23 +274,23 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "В основные часы работы американского фондового рынка (отчёты компаний, ралли в ИИ/чипах или золоте), когда поток трейдеров перегревает одного из билдеров.",
     },
     risksAndGuards: {
-      en: "Main risks are separate margin per builder (no cross-margin netting) and oracle price drift when stock exchanges are closed. Protected by 2x split-margin locking, automatic blocking of equity entries during US/KRX off-hours & weekends, and emergency exit if oracle divergence exceeds 35 bps.",
-      ru: "Главные риски — раздельная маржа у каждого билдера (нет взаимозачёта) и разъезд оракулов, когда закрыты реальные биржи акций. Защита: двойной резерв маржи, запрет новых входов по акциям ночью и в выходные, плюс экстренный выход при расхождении оракулов выше 35 bps.",
+      en: "Main risks are separate margin per builder (no cross-margin netting) and oracle price drift when stock exchanges are closed. Protected by 2x split-margin locking, tighter equity entry rules when the exchange is closed (at night only liquid US stocks with at least a 50% APR spread, on weekends a reduced size and at least 120% APR), and emergency exit if oracle divergence exceeds 35 bps.",
+      ru: "Главные риски — раздельная маржа у каждого билдера (нет взаимозачёта) и разъезд оракулов, когда закрыты реальные биржи акций. Защита: двойной резерв маржи, более строгие входы по акциям, когда биржа закрыта (ночью только ликвидные акции США со спредом от 50% годовых, в выходные уменьшенный размер и от 120% годовых), плюс экстренный выход при расхождении оракулов выше 35 bps.",
     },
   },
   xsec_alpha_paper: {
     group: "alpha",
     tagline: {
       en: "Ranks the most liquid Hyperliquid coins by their 24h move (excluding BTC), buys coins that got overly beaten down, and shorts coins that spiked too fast.",
-      ru: "Раз в 12 часов сравнивает самые ликвидные монеты Hyperliquid по движению за сутки (очищенному от BTC): покупает перепроданные и шортит слишком резко взлетевшие.",
+      ru: "Раз в 2 часа сравнивает самые ликвидные монеты Hyperliquid по движению за сутки (очищенному от BTC): покупает перепроданные и шортит слишком резко взлетевшие.",
     },
     neutrality: {
       en: "Dollar- and BTC-beta neutral basket — balanced long and short baskets cancel out BTC direction.",
       ru: "Долларово- и BTC-нейтральная корзина — одинаковый риск в лонгах и шортах, направление биткоина вычитается математически.",
     },
     howItWorks: {
-      en: "In crypto, individual altcoins constantly overshoot over 24 hours due to emotional chasing or forced liquidations, and then give back part of that move. Every 12 hours we strip out BTC's move from the top ultra-liquid Hyperliquid coins, buy the biggest relative losers, and short the biggest relative winners with smooth volatility-adjusted weights.",
-      ru: "На крипторынке отдельные альткоины регулярно «перелетают» за сутки из-за эмоций толпы или ликвидаций, а затем откатываются обратно. Каждые 12 часов стратегия очищает суточную доходность топ-ликвидных монет от движения биткоина, покупает сильнее всего просевшие относительно рынка и шортит перегретых лидеров, плавно выравнивая веса по волатильности.",
+      en: "In crypto, individual altcoins constantly overshoot over 24 hours due to emotional chasing or forced liquidations, and then give back part of that move. Every 2 hours we strip out BTC's move from the top ultra-liquid Hyperliquid coins, buy the biggest relative losers, and short the biggest relative winners with smooth volatility-adjusted weights.",
+      ru: "На крипторынке отдельные альткоины регулярно «перелетают» за сутки из-за эмоций толпы или ликвидаций, а затем откатываются обратно. Каждые 2 часа стратегия очищает суточную доходность топ-ликвидных монет от движения биткоина, покупает сильнее всего просевшие относительно рынка и шортит перегретых лидеров, плавно выравнивая веса по волатильности.",
     },
     howItEarns: {
       en: [
@@ -311,8 +311,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Волатильный боковик, отскоки после ликвидаций и нервные новостные недели, где резкие рывки быстро затухают.",
     },
     risksAndGuards: {
-      en: "Main risk is strong single-coin momentum where winners keep rallying for days. Protected by ultra-liquid filters (OI >= $10M, 24h Vol >= $10M), strict BTC-beta neutralization, turnover deadbands, and automatic leverage halving at 6% DD (halt at 12%).",
-      ru: "Главный риск — сильный безоткатный тренд в отдельных монетах, когда лидеры продолжают расти несколько дней подряд. Защита: фильтр ультра-ликвидных монет (OI и объём >= $10M), обнуление BTC-беты, сглаживание оборота и авто-снижение плеча вдвое при просадке 6% (стоп на 12%).",
+      en: "Main risk is strong single-coin momentum where winners keep rallying for days. Protected by ultra-liquid filters (OI >= $5M, 24h Vol >= $5M), strict BTC-beta neutralization, turnover deadbands, and automatic leverage halving at 8% DD (halt at 12%).",
+      ru: "Главный риск — сильный безоткатный тренд в отдельных монетах, когда лидеры продолжают расти несколько дней подряд. Защита: фильтр ультра-ликвидных монет (OI и объём >= $5M), обнуление BTC-беты, сглаживание оборота и авто-снижение плеча вдвое при просадке 8% (стоп на 12%).",
     },
   },
   xs_funding_shock_paper: {
@@ -385,8 +385,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Трендовые расхождения между монетами и недели институциональной ротации, когда реальный капитал перетекает в отдельных лидеров.",
     },
     risksAndGuards: {
-      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.04), Deribit BTC DVOL spike throttling (0.40x when DVOL >= 65 or +12%/24h), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
-      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,04), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
+      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.08), Deribit BTC DVOL spike throttling (0.40x when DVOL >= 65 or +12%/24h), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
+      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,08), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
     },
   },
   xs_clv_pressure_paper: {
@@ -406,11 +406,11 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
     howItEarns: {
       en: [
         "Captures slow institutional absorption and persistent intrabar buying pressure that standard close-to-close return factors miss.",
-        "Smooth EMA(0.06) weights keep turnover tiny while diversifying the cross-sectional alpha book.",
+        "Smooth EMA(0.03) weights keep turnover tiny while diversifying the cross-sectional alpha book.",
       ],
       ru: [
         "Ловит медленное накопление позиций и постоянный выкуп внутри часа, который не виден в обычных доходностях по ценам закрытия.",
-        "Плавные веса EMA(0,06) удерживают оборот и комиссии минимальными, усиливая диверсификацию корзины.",
+        "Плавные веса EMA(0,03) удерживают оборот и комиссии минимальными, усиливая диверсификацию корзины.",
       ],
     },
     example: {
@@ -437,8 +437,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Долларово- и BTC-нейтральная корзина по топ-30 ликвидным монетам Hyperliquid (LIQ30) с контролем нейтральности после deadband (|net_delta| <= 2,5%).",
     },
     howItWorks: {
-      en: "Blends 60% 30-day Normalized Funding Rate Carry (cumulative 30d funding divided by realized 30d volatility, identifying coins with structurally high funding per unit of risk) and 40% 14-day Lo-MacKinlay Variance Ratio across 4h/12h/24h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.04) rebalancing keeps fees near zero.",
-      ru: "Смешивает 60% 30-дневного фандинга, делённого на 30-дневную волатильность (ищет перегретый или недооценённый фандинг на единицу риска), и 40% 14-дневного Variance Ratio (горизонты 4ч/12ч/24ч), отделяющего шумный откат от устойчивого движения. Медленный EMA(0,04) удерживает издержки почти на нуле.",
+      en: "Blends 60% 30-day Normalized Funding Rate Carry (cumulative 30d funding divided by realized 30d volatility, identifying coins with structurally high funding per unit of risk) and 40% 14-day Lo-MacKinlay Variance Ratio across 4h/12h/24h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.025) rebalancing keeps fees near zero.",
+      ru: "Смешивает 60% 30-дневного фандинга, делённого на 30-дневную волатильность (ищет перегретый или недооценённый фандинг на единицу риска), и 40% 14-дневного Variance Ratio (горизонты 4ч/12ч/24ч), отделяющего шумный откат от устойчивого движения. Медленный EMA(0,025) удерживает издержки почти на нуле.",
     },
     howItEarns: {
       en: [
@@ -459,8 +459,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Всепогодный режим перпов, особенно недели спокойного дрейфа и устойчивых перекосов фандинга, где решает минимальный оборот.",
     },
     risksAndGuards: {
-      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by 30d volatility normalization, slow EMA(0.04) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
-      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: нормировка на 30-дневную волатильность, медленный EMA(0,04), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
+      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by 30d volatility normalization, slow EMA(0.025) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
+      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: нормировка на 30-дневную волатильность, медленный EMA(0,025), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
     },
   },
   boros_paper: {
@@ -860,8 +860,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ],
     },
     example: {
-      en: "12 orthogonal participant models submit hourly weights; internal netting cancels ~40% of gross turnover before projecting the net basket to 1.5x gross and 0.00 BTC beta.",
-      ru: "12 ортогональных моделей участников выдают часовые веса; внутренний неттинг сокращает ~40% оборота ещё до проекции итоговой корзины на 1.5x gross и 0.00 бету к BTC.",
+      en: "12 orthogonal participant models submit hourly weights; internal netting cancels ~40% of gross turnover before projecting the net basket to 2.25x gross and 0.00 BTC beta.",
+      ru: "12 ортогональных моделей участников выдают часовые веса; внутренний неттинг сокращает ~40% оборота ещё до проекции итоговой корзины на 2.25x gross и 0.00 бету к BTC.",
     },
     whenItShines: {
       en: "Diverse volatility and funding regimes where combining many orthogonal models smooths single-family drawdowns.",

@@ -1536,8 +1536,8 @@
     },
     "positive_days_net_pct": 60.0,
     "positive_days_pct": 60.0,
-    "psr_gross_pct": 83.78,
-    "psr_net_pct": 79.93,
+    "psr_gross_pct": 80.58,
+    "psr_net_pct": 76.78,
     "readiness": {
      "axes": {
       "drawdown": 99.5,
@@ -1584,7 +1584,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 3.22,
+       "raw_value": 2.85,
        "score": 100.0
       },
       "track_record": {
@@ -1602,10 +1602,10 @@
     },
     "share_price_gross": 1.02,
     "share_price_net": 1.0154,
-    "sharpe_gross": 3.79,
-    "sharpe_net": 3.22,
-    "sortino_gross": 6.58,
-    "sortino_net": 5.29,
+    "sharpe_gross": 3.37,
+    "sharpe_net": 2.85,
+    "sortino_gross": 5.84,
+    "sortino_net": 4.67,
     "strategy_id": "spot_perp_paper"
    },
    {
@@ -1731,8 +1731,8 @@
     },
     "positive_days_net_pct": 68.0,
     "positive_days_pct": 68.0,
-    "psr_gross_pct": 82.68,
-    "psr_net_pct": 79.87,
+    "psr_gross_pct": 81.69,
+    "psr_net_pct": 78.93,
     "readiness": {
      "axes": {
       "drawdown": 99.8,
@@ -1779,7 +1779,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 3.35,
+       "raw_value": 3.27,
        "score": 100.0
       },
       "track_record": {
@@ -1797,10 +1797,10 @@
     },
     "share_price_gross": 1.02,
     "share_price_net": 1.0154,
-    "sharpe_gross": 3.79,
-    "sharpe_net": 3.35,
-    "sortino_gross": 6.08,
-    "sortino_net": 5.15,
+    "sharpe_gross": 3.7,
+    "sharpe_net": 3.27,
+    "sortino_gross": 5.95,
+    "sortino_net": 5.03,
     "strategy_id": "cross_dex_paper"
    },
    {
@@ -2122,8 +2122,8 @@
     },
     "positive_days_net_pct": 64.0,
     "positive_days_pct": 64.0,
-    "psr_gross_pct": 82.8,
-    "psr_net_pct": 82.01,
+    "psr_gross_pct": 87.5,
+    "psr_net_pct": 86.93,
     "readiness": {
      "axes": {
       "drawdown": 100.0,
@@ -2170,7 +2170,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 3.58,
+       "raw_value": 4.56,
        "score": 100.0
       },
       "track_record": {
@@ -2188,10 +2188,10 @@
     },
     "share_price_gross": 1.02,
     "share_price_net": 1.0154,
-    "sharpe_gross": 3.78,
-    "sharpe_net": 3.58,
-    "sortino_gross": 6.1,
-    "sortino_net": 5.73,
+    "sharpe_gross": 4.79,
+    "sharpe_net": 4.56,
+    "sortino_gross": 7.91,
+    "sortino_net": 7.48,
     "strategy_id": "hip3_paper"
    },
    {
@@ -4359,7 +4359,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 3.22,
+      "raw_value": 2.85,
       "score": 100.0
      },
      "track_record": {
@@ -4432,7 +4432,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 3.35,
+      "raw_value": 3.27,
       "score": 100.0
      },
      "track_record": {
@@ -4581,7 +4581,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 3.58,
+      "raw_value": 4.56,
       "score": 100.0
      },
      "track_record": {

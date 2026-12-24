@@ -57,7 +57,8 @@ export function rollingMean(points: Array<{ ts_ms: number; v: number }>, windowM
   return out;
 }
 
-export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoint[]; scanner: ScannerHistoryPoint[] }) {
+/** `history` is the whole loaded series: the 24h mean at the left edge needs hours before the visible range. */
+export function FundingChart({ funding, history = funding, scanner }: { funding: ScannerFundingPoint[]; history?: ScannerFundingPoint[]; scanner: ScannerHistoryPoint[] }) {
   const { t } = useLang();
   const [hover, setHover] = useState<number | null>(null);
   const W = 760;
@@ -70,10 +71,7 @@ export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoin
   const t0 = funding[0].ts_ms;
   const t1 = Math.max(funding[funding.length - 1].ts_ms, t0 + 1);
   const sx = (ms: number) => PL + ((W - PL - PR) * (ms - t0)) / (t1 - t0);
-  const avg = rollingMean(
-    funding.map((p) => ({ ts_ms: p.ts_ms, v: p.net_apr_pct })),
-    24 * 3_600_000,
-  );
+  const avg = rollingMean(history.map((p) => ({ ts_ms: p.ts_ms, v: p.net_apr_pct })), 24 * 3_600_000).slice(-funding.length);
   const scan = scanner.filter((p) => p.spread_apr_pct !== null && p.ts_ms >= t0 && p.ts_ms <= t1);
 
   // Robust y-domain: hourly funding spikes can be ±1000% APR, so clip to the 3rd–97th percentile and mark clipped bars.
@@ -183,7 +181,7 @@ export function FundingChart({ funding, scanner }: { funding: ScannerFundingPoin
           className="dm-tooltip"
           style={{ left: `${tipLeftPct}%`, transform: tipLeftPct > 60 ? "translateX(calc(-100% - 12px))" : "translateX(12px)" }}
         >
-          <div className="muted">{fmtTs(hp.ts_ms)}</div>
+          <div className="muted">{fmtTs(hp.ts_ms)} UTC</div>
           <div className={hp.net_apr_pct >= 0 ? "pos" : "neg"}>
             {t("Net", "Чистый")} {fmtPct(hp.net_apr_pct, 1)}
           </div>
@@ -529,7 +527,7 @@ export function ScannerPairModal({
                 )}
               </div>
             </div>
-            <FundingChart funding={fundingInRange} scanner={data.scanner_history} />
+            <FundingChart funding={fundingInRange} history={data.funding} scanner={data.scanner_history} />
           </>
         )}
 

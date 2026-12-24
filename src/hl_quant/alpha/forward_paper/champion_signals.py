@@ -273,7 +273,10 @@ def compute_xfund_spread_24h_weights(
     max_weight: float = 0.15,
     min_perp_quote_vol: float = 2_000_000.0,
 ) -> dict[str, float] | None:
-    """Champion #3 (S7): Cross-venue funding spread fade (8 x HL 1h funding minus CEX 8h funding)."""
+    """Champion #3 (S7): Cross-venue funding spread fade (8 x HL 1h funding minus CEX 8h funding).
+
+    CEX contracts settle every 1/2/4/8h, so the last CEX rate is scaled to 8h by the interval between settlements.
+    """
     if perp_daily.empty or hl_funding_hourly.empty or cex_funding_8h.empty:
         return None
     if not {"hour_utc", "coin", "funding_rate"}.issubset(hl_funding_hourly.columns):
@@ -302,7 +305,11 @@ def compute_xfund_spread_24h_weights(
     cf = cf[(cf["time_utc"] < cutoff_hour) & (cf["time_utc"] >= cutoff_hour - pd.Timedelta(hours=24))]
     if cf.empty:
         return None
-    cex_last = cf.sort_values("time_utc").groupby("coin")["funding_rate"].last()
+    # Hour resolution: settlement stamps carry a few ms of jitter, and venues may overlap in the cache.
+    cf["time_utc"] = cf["time_utc"].dt.round("h")
+    cf = cf.sort_values("time_utc", kind="stable").drop_duplicates(subset=["coin", "time_utc"], keep="last")
+    interval_h = cf.groupby("coin")["time_utc"].agg(lambda t: t.diff().min().total_seconds() / 3600.0)
+    cex_last = cf.groupby("coin")["funding_rate"].last() * (8.0 / interval_h.fillna(8.0).clip(1.0, 8.0))
 
     pdf = perp_daily.copy()
     pdf["day"] = pd.to_datetime(pdf["day"], utc=True, errors="coerce").dt.floor("D")

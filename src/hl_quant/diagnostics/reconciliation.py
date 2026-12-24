@@ -10,6 +10,7 @@ from typing import Any
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+from hl_quant.diagnostics.data_gaps import describe_data_gaps, find_data_gaps
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import (
     _f,
@@ -357,6 +358,14 @@ def build_live_reconciliation_bridge_payload(
             "has_window_fills": fills > 0,
             "has_testnet_risk": bool(tn_risk),
             "windowed_paper_components_available": windowed_paper_components_available,
+            # A component without its source field is 0 in the waterfall and sits in unattributed_bps.
+            "adverse_markout_measured": _opt_f(components.get("price_slippage_bps" if win_slice is not None else "price_slippage")) is not None,
+            "fees_and_funding_measured": (
+                windowed_paper_components_available
+                if win_slice is not None
+                else _opt_f(te.get("fees")) is not None and _opt_f(te.get("funding")) is not None
+            ),
+            "partial_alo_measured": _opt_f(components.get("partial_alo_unhedged_delta_bps")) is not None,
         },
     }
 
@@ -382,7 +391,6 @@ def build_doctor_diagnostics_payload(
     norm_window, cutoff_ms = resolve_window_cutoff_ms(window, now_ms=now_ms, deploy_epoch=deploy_epoch)
     tier0_apr = resolve_tier0_benchmark_apr(data_root, overview=overview)
     ov = overview or {}
-
     checks: list[dict[str, Any]] = []
 
     # 1. CARRY_NEGATIVE_EXCESS_ROE (unified with INV-04: all 5 carry sleeves + -0.5% tolerance)
@@ -449,6 +457,8 @@ def build_doctor_diagnostics_payload(
     ]
     tr_list.sort(key=lambda t: _f(t.get("closed_at_ms") or t.get("opened_at_ms")), reverse=True)
 
+    data_gaps = find_data_gaps(data_root, overview, now_ms=now_ms, has_trades=bool(trades_payload["trades"]))
+
     # 2. PREMATURE_EXIT_CHURN
     premature_trades = [
         t for t in tr_list
@@ -477,8 +487,12 @@ def build_doctor_diagnostics_payload(
     sign_conflicts = [
         t for t in tr_list
         if isinstance(t, dict)
-        and str(t.get("exit_reason_raw") or t.get("exit_reason") or "").lower() in {"edge_inverted", "spread_inverted", "hard_funding_flip"}
+        # Engines append the rate that triggered the exit: ``edge_inverted(-3.10%)``.
+        and str(t.get("exit_reason_raw") or t.get("exit_reason") or "").lower().partition("(")[0].strip()
+        in {"edge_inverted", "spread_inverted", "hard_funding_flip", "hard_flip"}
         and _f(t.get("hold_hours")) <= 1.0
+        and t.get("exit_spread_apr") is not None
+        and t.get("entry_spread_apr") is not None
         and abs(_f(t.get("exit_spread_apr")) - _f(t.get("entry_spread_apr"))) < 5.0
     ]
     checks.append(
@@ -663,15 +677,20 @@ def build_doctor_diagnostics_payload(
     else:
         net_delta_pct = abs(raw_delta)
         alo_drift = net_delta_pct > 2.5
+        risk_gap = data_gaps.get("testnet_risk")
         checks.append(
             _make_check(
                 "ALO_ASYMMETRIC_LEG_DRIFT",
                 category="live_execution",
-                status="CRIT" if net_delta_pct > 5.0 else ("WARN" if alo_drift else "OK"),
+                status="CRIT" if net_delta_pct > 5.0 else ("WARN" if (alo_drift or risk_gap) else "OK"),
                 summary=(
                     f"Live Testnet net delta drift is {net_delta_pct:.2f}% (> 2.5%) due to asymmetric ALO fills"
                     if alo_drift
-                    else f"Live Testnet net delta within threshold ({net_delta_pct:.2f}%)"
+                    else (
+                        f"Live Testnet net delta is not current: risk snapshot {risk_gap} (last {net_delta_pct:.2f}%)"
+                        if risk_gap
+                        else f"Live Testnet net delta within threshold ({net_delta_pct:.2f}%)"
+                    )
                 ),
                 metric_value=round(net_delta_pct, 2),
                 threshold=2.5,
@@ -824,6 +843,22 @@ def build_doctor_diagnostics_payload(
         mm_diag=mm_doc,
     )
 
+    # The checks above read an absent or old artifact as "nothing wrong": say so instead of staying green.
+    if data_gaps:
+        checks.append(
+            _make_check(
+                "DATA_FRESHNESS",
+                category="data_quality",
+                status="WARN",
+                summary=describe_data_gaps(data_gaps),
+                metric_value=len(data_gaps),
+                threshold=0,
+                affected_strategies=sorted(data_gaps),
+                hint="Check the worker jobs that write these artifacts before trusting the other checks.",
+                evidence={"data_gaps": data_gaps},
+            )
+        )
+
     # Conditional Unusual Whales immutable vintage integrity check (omitted when feed is absent
     # so legacy golden snapshots with 10 baseline checks stay byte-identical).
     uw_snap_path = data_root / "hl_uw_feed" / "snapshot.json"
@@ -898,7 +933,7 @@ def build_doctor_diagnostics_payload(
     inv_warn_cnt = sum(
         1
         for inv in invariants
-        if inv.get("status") == "WARN"
+        if inv.get("status") in {"WARN", "UNKNOWN"}
         or (inv.get("status") == "FAIL" and inv.get("severity") != "critical")
     )
     overall = (

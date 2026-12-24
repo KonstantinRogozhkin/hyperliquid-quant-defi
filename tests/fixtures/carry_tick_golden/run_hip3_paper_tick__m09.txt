@@ -27,6 +27,10 @@
       [
        1699974900000.0,
        50.0
+      ],
+      [
+       1700079300000.0,
+       13.0
       ]
      ]
     },
@@ -52,7 +56,7 @@
     "ewma_apr_by_key": {
      "MU:xyz:MU->io:MU": 60.0,
      "NVDA:xyz:NVDA->io:NVDA": 55.0,
-     "SKHX:xyz:SKHX->io:SKHX": 50.0
+     "SKHX:xyz:SKHX->io:SKHX": 13.0
     },
     "free_cash_usd": 5001.5181,
     "gate_breakdown": {
@@ -111,6 +115,7 @@
       8.0
      ],
      "SKHX:xyz:SKHX->io:SKHX": [
+      8.0,
       8.0
      ]
     },
@@ -155,7 +160,7 @@
       "ewma_24h_apr_at_entry": 45.0,
       "ewma_spread_apr_pct": 56.25,
       "execution_tif": "Alo",
-      "hours_held": 24.0,
+      "hours_held": 29.0,
       "last_accrual_ms": 1700079300000,
       "last_long_funding_rate_h": -1.1415525114155251e-05,
       "last_long_px": 120.0,
@@ -545,7 +550,7 @@
      8.0,
      0.0,
      0.15,
-     32.0,
+     8.0,
      3.2274,
      "dev",
      "6c2260b4014d",
@@ -610,6 +615,10 @@
      [
       1699974900000.0,
       50.0
+     ],
+     [
+      1700079300000.0,
+      13.0
      ]
     ]
    },
@@ -635,7 +644,7 @@
    "ewma_apr_by_key": {
     "MU:xyz:MU->io:MU": 60.0,
     "NVDA:xyz:NVDA->io:NVDA": 55.0,
-    "SKHX:xyz:SKHX->io:SKHX": 50.0
+    "SKHX:xyz:SKHX->io:SKHX": 13.0
    },
    "free_cash_usd": 5001.5181,
    "gate_breakdown": {
@@ -694,6 +703,7 @@
      8.0
     ],
     "SKHX:xyz:SKHX->io:SKHX": [
+     8.0,
      8.0
     ]
    },
@@ -738,7 +748,7 @@
      "ewma_24h_apr_at_entry": 45.0,
      "ewma_spread_apr_pct": 56.25,
      "execution_tif": "Alo",
-     "hours_held": 24.0,
+     "hours_held": 29.0,
      "last_accrual_ms": 1700079300000,
      "last_long_funding_rate_h": -1.1415525114155251e-05,
      "last_long_px": 120.0,
@@ -911,7 +921,7 @@
     "exit_short_limit_px": 119.97244238408153,
     "final_net_pnl_usd": 3.2274,
     "funding_pnl_usd": 3.5274,
-    "hours_held": 32.0,
+    "hours_held": 8.0,
     "l2_slip_bps": 0.0,
     "leg_notional_usd": 2500.0,
     "limit_px": 119.97244238408153,

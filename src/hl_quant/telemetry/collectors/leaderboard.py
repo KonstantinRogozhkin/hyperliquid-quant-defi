@@ -126,6 +126,17 @@ def _hip3_pair_gross(pos: dict[str, Any]) -> float:
     return 2.0 * (_num(pos.get("leg_notional_usd")) or 0.0)
 
 
+def _cex_dex_live_apr(cxd: Any) -> float:
+    """Equity-weighted live funding spread APR % of the open CEX x DEX pairs."""
+    positions = dict_or_empty(cxd.get("positions")) if isinstance(cxd, dict) else {}
+    carry = sum(
+        (_num(p.get("leg_notional_usd")) or 0.0) * (_num(p.get("live_spread_apr_pct")) or 0.0)
+        for p in positions.values()
+        if isinstance(p, dict)
+    )
+    return round(carry / max(_num(cxd.get("equity_usd")) or 0.0, 1.0), 2) if carry else 0.0
+
+
 def collect_leaderboard(b: _PromBuilder, ctx: MetricsContext) -> None:
     """10. Leaderboard benchmarks, strategy readiness and L2 capacity utilization; indexes rows for later rows."""
     overview = ctx.overview
@@ -285,17 +296,20 @@ def collect_sleeve_live_aprs(b: _PromBuilder, ctx: MetricsContext) -> None:
         overview["boros_paper"] if isinstance(overview.get("boros_paper"), dict) else None,
         capacity_cap_usd=_num(((lb_by_id.get("boros_paper") or {}).get("capacity") or {}).get("capacity_cap_usd")),
     )
+    # Only sleeves with an observable carry rate: the XS, Stat-Arb, Micro-Alpha, MM and CTA books have
+    # none, and the fund row reports their weight in hl_autopilot_live_apr_uncovered_weight_pct.
     sleeve_apr_map = {
         "spot_perp_paper": sp_live_apr,
         "cross_dex_paper": cd_live_apr,
-        "cex_dex_paper": 0.0,
+        "cex_dex_paper": _cex_dex_live_apr(overview.get("cex_dex_paper")),
         "hip3_paper": hp_live_apr,
         "boros_paper": boros_live_apr,
         "tier0_lending_reserve": tier0_live_apr,
         "hlp_savings_reserve": hlp_live_apr,
-        "metamodel_paper": 0.0,
-        "crisis_cta": 0.0,
     }
+    stack_apr = _num(ap_st.get("yield_stack_apr_pct")) if isinstance(ap_st, dict) else None
+    if stack_apr is not None:
+        sleeve_apr_map["hyperevm_yield_stack"] = stack_apr
     ctx.sp_live_apr = sp_live_apr
     ctx.sleeve_apr_map = sleeve_apr_map
     ctx.boros_live_apr = boros_live_apr

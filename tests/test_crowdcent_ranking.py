@@ -41,6 +41,10 @@ from hl_quant.apps.crowdcent import (
     validate_submission_df,
 )
 from hl_quant.apps.crowdcent.features import MS_PER_HOUR, _build_btc_hourly_returns
+from hl_quant.apps.crowdcent.v3_pipeline import (
+    _is_auto_queued_submission,
+    _submitted_slots_for_current_period,
+)
 
 
 def _make_parquet_bytes(df: pd.DataFrame) -> bytes:
@@ -510,3 +514,81 @@ def test_fit_predict_track_a_v4_synthetic() -> None:
         assert len(arr) == coins_per_date
         assert np.all((arr > 0.0) & (arr < 1.0))
     assert spearman_rank_corr(inf["target_10d"].to_numpy(), res["pred_10d"]) > 0.70
+
+
+def test_is_auto_queued_submission_distinguishes_rollover_from_fresh() -> None:
+    assert (
+        _is_auto_queued_submission(
+            {
+                "slot": 1,
+                "status": "pending",
+                "prediction_file": (
+                    "https://s3.example.com/submissions/355/574/queued_355_slot1.parquet?AWSAccessKeyId=abc"
+                ),
+            }
+        )
+        is True
+    )
+    assert (
+        _is_auto_queued_submission(
+            {
+                "slot": 2,
+                "status": "pending",
+                "prediction_file": "https://s3.example.com/submissions/355/574/QUEUED_99_slot2.parquet",
+            }
+        )
+        is True
+    )
+    assert _is_auto_queued_submission({"slot": 1, "status": "queued"}) is True
+    assert (
+        _is_auto_queued_submission(
+            {
+                "slot": 1,
+                "status": "pending",
+                "prediction_file": (
+                    "https://s3.example.com/submissions/355/574/submission_slot1_nTpEdZ2.parquet?AWSAccessKeyId=abc"
+                ),
+            }
+        )
+        is False
+    )
+    assert _is_auto_queued_submission({"slot": 1, "status": "pending"}) is False
+
+
+def test_submitted_slots_for_current_period_ignores_auto_queued_rollovers(tmp_path: Path) -> None:
+    class DummyClient:
+        def list_submissions(self, *, period: str = "current") -> list[dict[str, object]]:
+            assert period == "current"
+            return [
+                {
+                    "slot": 1,
+                    "status": "pending",
+                    "prediction_file": "https://s3.example.com/submissions/355/574/queued_355_slot1.parquet",
+                },
+                {
+                    "slot": 2,
+                    "status": "pending",
+                    "prediction_file": "https://s3.example.com/submissions/355/574/submission_slot2_xyz.parquet",
+                },
+                {
+                    "slot": 3,
+                    "status": "pending",
+                    "prediction_file": "https://s3.example.com/submissions/355/574/queued_355_slot3.parquet",
+                },
+                {
+                    "slot": 3,
+                    "status": "pending",
+                    "prediction_file": "https://s3.example.com/submissions/355/574/submission_slot3.parquet",
+                },
+                {
+                    "slot": 4,
+                    "status": "queued",
+                },
+            ]
+
+        def get_inference_data(self, release_date: str) -> dict[str, str]:
+            assert release_date == "current"
+            return {"release_date": "2026-12-24T14:00:54Z"}
+
+    # Empty cache_dir proves auto-queued rollovers are ignored even without local receipt files.
+    assert _submitted_slots_for_current_period(DummyClient(), tmp_path) == {2, 3}  # type: ignore[arg-type]

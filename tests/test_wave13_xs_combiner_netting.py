@@ -245,7 +245,9 @@ def test_xs_meta_combiner_shared_fetch_internal_crossing_and_ledgers(
     snap = pn.build_autopilot_netting_snapshot(data_root, ap_state, now_ms=now_ms)
     assert "xs_meta_combiner_netting" in snap
     assert snap["xs_meta_combiner_netting"]["gross_flow_usd"] == pytest.approx(st["gross_flow_usd"])
-    assert snap["pretrade_estimated_fee_savings_usd"] >= st["fee_savings_usd"]
+    # Shown next to the fund's own estimate, never added to it: both net the same XS orders.
+    assert snap["xs_meta_combiner_netting"]["fee_savings_usd"] == pytest.approx(st["fee_savings_usd"], abs=1e-3)
+    assert snap["pretrade_estimated_fee_savings_usd"] == snap["pretrade_net_deltas"]["estimated_fee_savings_usd"]
 
 
 def test_apply_xsec_alpha_fills_prefers_fresh_betas_over_stale_sig_betas(tmp_path: Path) -> None:

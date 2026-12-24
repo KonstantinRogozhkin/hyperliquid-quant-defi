@@ -7,9 +7,17 @@
       [
        1795798800000.0,
        17520.0
+      ],
+      [
+       1795813200000.0,
+       -162936.0
       ]
      ],
      "COIN:xyz:COIN->io:COIN": [
+      [
+       1795798800000.0,
+       -17520.0
+      ],
       [
        1795813200000.0,
        162936.0
@@ -19,13 +27,7 @@
     "build_sha": "dev",
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
-    "clean_streaks": {
-     "COIN:xyz:COIN->io:COIN": {
-      "first_ms": 1795813200000,
-      "last_inc_ms": 1795813200000,
-      "n": 1
-     }
-    },
+    "clean_streaks": {},
     "closed_pairs_count": 1,
     "config_hash": "0cbf5b854b29",
     "cum_basis_mtm_usd": 0.0,
@@ -36,8 +38,8 @@
     "equity_usd": 47280.2032,
     "est_exit_costs_usd": 0,
     "ewma_apr_by_key": {
-     "COIN:io:COIN->xyz:COIN": 17520.0,
-     "COIN:xyz:COIN->io:COIN": 162936.0
+     "COIN:io:COIN->xyz:COIN": 8497.2,
+     "COIN:xyz:COIN->io:COIN": -8497.2
     },
     "free_cash_usd": 0.0,
     "gate_hourly_buckets": {
@@ -373,9 +375,17 @@
      [
       1795798800000.0,
       17520.0
+     ],
+     [
+      1795813200000.0,
+      -162936.0
      ]
     ],
     "COIN:xyz:COIN->io:COIN": [
+     [
+      1795798800000.0,
+      -17520.0
+     ],
      [
       1795813200000.0,
       162936.0
@@ -385,13 +395,7 @@
    "build_sha": "dev",
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
-   "clean_streaks": {
-    "COIN:xyz:COIN->io:COIN": {
-     "first_ms": 1795813200000,
-     "last_inc_ms": 1795813200000,
-     "n": 1
-    }
-   },
+   "clean_streaks": {},
    "closed_pairs_count": 1,
    "config_hash": "0cbf5b854b29",
    "cum_basis_mtm_usd": 0.0,
@@ -402,8 +406,8 @@
    "equity_usd": 47280.2032,
    "est_exit_costs_usd": 0,
    "ewma_apr_by_key": {
-    "COIN:io:COIN->xyz:COIN": 17520.0,
-    "COIN:xyz:COIN->io:COIN": 162936.0
+    "COIN:io:COIN->xyz:COIN": 8497.2,
+    "COIN:xyz:COIN->io:COIN": -8497.2
    },
    "free_cash_usd": 0.0,
    "gate_hourly_buckets": {

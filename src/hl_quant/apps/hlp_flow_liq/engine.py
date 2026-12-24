@@ -359,6 +359,7 @@ def run_hlp_flow_liq_paper_tick(
     state = read_json_safe(state_path)
     if not isinstance(state, dict) or not state.get("starting_capital_usd"):
         state = _init_state(eff_cfg, ts_ms)
+        prev_ms = ts_ms
         dt_hours = 0.0
     else:
         prev_ms = int(as_float(state.get("last_tick_ms"), float(ts_ms)))
@@ -413,10 +414,13 @@ def run_hlp_flow_liq_paper_tick(
         ctx = universe.get(coin)
         mark_px = as_float(ctx.get("mark_px"), prev_px) if ctx else prev_px
         fund_apr = as_float(ctx.get("funding_apr_pct"), 0.0) if ctx else 0.0
+        # Without a quote the funding hours stay due and accrue on the next tick that has one.
+        funded_ms = as_float(pos.get("last_funding_ms"), float(prev_ms))
+        fund_hours = max(0.0, (ts_ms - funded_ms) / 3_600_000.0) if ctx else 0.0
 
         price_pnl = qty * (mark_px - prev_px) if (prev_px > 0.0 and mark_px > 0.0) else 0.0
         # Long pays positive funding, short receives positive funding
-        funding_pnl = -qty * mark_px * (fund_apr / 100.0) * (dt_hours / HOURS_PER_YEAR) if dt_hours > 0.0 else 0.0
+        funding_pnl = -qty * mark_px * (fund_apr / 100.0) * (fund_hours / HOURS_PER_YEAR)
         equity += price_pnl + funding_pnl
         cum_price_pnl += price_pnl
         cum_funding += funding_pnl
@@ -431,6 +435,7 @@ def run_hlp_flow_liq_paper_tick(
             "side": "long" if qty > 0.0 else "short",
             "funding_apr_pct": round(fund_apr, 2),
             "net_pnl_usd": round(as_float(pos.get("net_pnl_usd")) + price_pnl + funding_pnl, 4),
+            "last_funding_ms": ts_ms if ctx else int(funded_ms),
         }
 
     hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
@@ -452,8 +457,13 @@ def run_hlp_flow_liq_paper_tick(
     targets, signal_meta = compute_hlp_flow_targets(universe, eff_onchain, eff_hedge, eff_cfg, now_ms=ts_ms)
     rebal_due = (last_rebal_ms == 0) or ((ts_ms - last_rebal_ms) >= int(eff_cfg.rebalance_interval_hours * 3_600_000))
     force_standdown = bool(signal_meta.get("toxic_flow_standdown")) and bool(positions_map)
+    # A stopped on-chain job leaves an outdated snapshot. It must not read as "no targets, sell everything":
+    # the book is held until the job is back, unless the HLP hedge fallback still gives targets.
+    feed_gap = not targets and not signal_meta["onchain_fresh"]
+    if feed_gap:
+        signal_meta = {**signal_meta, "feed_gap": True}
 
-    if not halted and (rebal_due or force_standdown):
+    if not halted and not feed_gap and (rebal_due or force_standdown):
         all_coins = set(positions_map) | set(targets)
         traded_any = False
         for coin in sorted(all_coins):
@@ -492,6 +502,7 @@ def run_hlp_flow_liq_paper_tick(
                     "target_weight": round(tgt_w, 6),
                     "funding_apr_pct": round(as_float(ctx.get("funding_apr_pct")), 2),
                     "net_pnl_usd": round(prev_net - fee, 4),
+                    "last_funding_ms": int(as_float((cur_pos or {}).get("last_funding_ms"), float(ts_ms))),
                 }
         if traded_any:
             rebal_cnt += 1

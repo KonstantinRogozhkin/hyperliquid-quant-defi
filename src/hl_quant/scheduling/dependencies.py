@@ -25,7 +25,10 @@ class DependenciesMixin(SchedulerBase):
                 return True
             if dep_name in self._bootstrap_reserved:
                 return True
-            return str((self._state.get(dep_name) or {}).get("state") or "") == "running"
+            if dep_name in self._state:
+                return str(self._state[dep_name].get("state") or "") == "running"
+        # A job of another worker (split planes) is visible here only through its kernel run lock.
+        return self._is_process_lock_held(dep_name)
 
     def _dependency_spec(self, job_name: str) -> tuple[tuple[str, ...], float]:
         dep = self._job_dependencies.get(job_name)

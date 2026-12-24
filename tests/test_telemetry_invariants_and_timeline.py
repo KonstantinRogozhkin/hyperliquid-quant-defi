@@ -683,7 +683,7 @@ def test_doctor_12_invariants_and_overview_anomalies_and_diagnostics(tmp_path: P
     r_doc = client.get("/api/v1/diagnostics/doctor?window=24h")
     assert r_doc.status_code == 200
     doc = r_doc.json()
-    assert len(doc["checks"]) == 10
+    assert len([c for c in doc["checks"] if c["check_id"] != "DATA_FRESHNESS"]) == 10
     invs = {item["id"]: item for item in doc["invariants"]}
     assert list(invs.keys()) == [f"INV-{i:02d}" for i in range(1, 13)]
 
@@ -991,7 +991,8 @@ def test_scheduler_domain_sla_and_prometheus_metrics(tmp_path: Path) -> None:
             "state": "ok",
             "last_started_at_utc": "2026-12-02 08:57:00 UTC",
             "cron_expr": "56 * * * *",
-        }
+        },
+        now_utc=datetime(2026, 12, 2, 9, 0, tzinfo=timezone.utc),
     )
     assert ok_sla["domain_sla_status"] == "ok"
     assert ok_sla["phase_lag_sec"] == 0.0

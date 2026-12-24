@@ -16,6 +16,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine
 from hl_quant.analytics._shared import (
     STRATEGY_NAMES,
     _read_json,
@@ -544,6 +545,10 @@ def build_consolidated_risk_exposure(
         xs_session_vol_st = _read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
         xs_clv_pressure_st = _read_json(data_root / "hl_xs_clv_pressure_paper" / "state.json")
         xs_funding_vr_st = _read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
+        other_books = {
+            sid: _read_json(data_root / str(STRATEGY_REGISTRY.get(sid).state_file))
+            for sid in strategy_ids_by_engine("xsec", "listing")
+        }
         tier_usd = _autopilot_look_through_tiers(
             ap,
             sp,
@@ -559,6 +564,7 @@ def build_consolidated_risk_exposure(
             xs_session_vol=xs_session_vol_st,
             xs_clv_pressure=xs_clv_pressure_st,
             xs_funding_vr=xs_funding_vr_st,
+            books=other_books,
         )
         venue_usd = _autopilot_look_through_venues(
             ap,
@@ -575,6 +581,7 @@ def build_consolidated_risk_exposure(
             xs_session_vol=xs_session_vol_st,
             xs_clv_pressure=xs_clv_pressure_st,
             xs_funding_vr=xs_funding_vr_st,
+            books=other_books,
         )
 
     def _to_pct_rows(raw_map: dict[str, float]) -> list[dict[str, Any]]:

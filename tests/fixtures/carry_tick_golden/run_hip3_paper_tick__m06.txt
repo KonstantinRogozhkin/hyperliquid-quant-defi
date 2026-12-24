@@ -17,15 +17,27 @@
       [
        1796400000000.0,
        40.0
+      ],
+      [
+       1796446800000.0,
+       8.5
       ]
      ],
      "NVDA:io:NVDA->xyz:NVDA": [
       [
        1796400000000.0,
        40.0
+      ],
+      [
+       1796446800000.0,
+       -50.0
       ]
      ],
      "NVDA:xyz:NVDA->io:NVDA": [
+      [
+       1796400000000.0,
+       -40.0
+      ],
       [
        1796446800000.0,
        50.0
@@ -58,8 +70,8 @@
     "est_exit_costs_usd": 0.15,
     "ewma_apr_by_key": {
      "AAPL:io:AAPL->xyz:AAPL": 55.0,
-     "MSFT:io:MSFT->xyz:MSFT": 40.0,
-     "NVDA:io:NVDA->xyz:NVDA": 40.0,
+     "MSFT:io:MSFT->xyz:MSFT": 8.5,
+     "NVDA:io:NVDA->xyz:NVDA": -50.0,
      "NVDA:xyz:NVDA->io:NVDA": 50.0
     },
     "free_cash_usd": 5000.4567,
@@ -112,6 +124,7 @@
       0.0
      ],
      "MSFT:io:MSFT->xyz:MSFT": [
+      18.0,
       18.0
      ],
      "NVDA:io:NVDA->xyz:NVDA": [
@@ -168,7 +181,7 @@
        "last_inc_ms": 1796446800000,
        "n": 1
       },
-      "hours_held": 16.0,
+      "hours_held": 13.0,
       "last_accrual_ms": 1796446800000,
       "last_long_funding_rate_h": 5.707762557077626e-06,
       "last_long_px": 100.0,
@@ -463,15 +476,27 @@
      [
       1796400000000.0,
       40.0
+     ],
+     [
+      1796446800000.0,
+      8.5
      ]
     ],
     "NVDA:io:NVDA->xyz:NVDA": [
      [
       1796400000000.0,
       40.0
+     ],
+     [
+      1796446800000.0,
+      -50.0
      ]
     ],
     "NVDA:xyz:NVDA->io:NVDA": [
+     [
+      1796400000000.0,
+      -40.0
+     ],
      [
       1796446800000.0,
       50.0
@@ -504,8 +529,8 @@
    "est_exit_costs_usd": 0.15,
    "ewma_apr_by_key": {
     "AAPL:io:AAPL->xyz:AAPL": 55.0,
-    "MSFT:io:MSFT->xyz:MSFT": 40.0,
-    "NVDA:io:NVDA->xyz:NVDA": 40.0,
+    "MSFT:io:MSFT->xyz:MSFT": 8.5,
+    "NVDA:io:NVDA->xyz:NVDA": -50.0,
     "NVDA:xyz:NVDA->io:NVDA": 50.0
    },
    "free_cash_usd": 5000.4567,
@@ -558,6 +583,7 @@
      0.0
     ],
     "MSFT:io:MSFT->xyz:MSFT": [
+     18.0,
      18.0
     ],
     "NVDA:io:NVDA->xyz:NVDA": [
@@ -614,7 +640,7 @@
       "last_inc_ms": 1796446800000,
       "n": 1
      },
-     "hours_held": 16.0,
+     "hours_held": 13.0,
      "last_accrual_ms": 1796446800000,
      "last_long_funding_rate_h": 5.707762557077626e-06,
      "last_long_px": 100.0,

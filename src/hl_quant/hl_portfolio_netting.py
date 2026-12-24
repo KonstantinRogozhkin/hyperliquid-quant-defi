@@ -392,7 +392,7 @@ def extract_sleeve_exposures_per_usd(
             net_per_usd["crisis_cta"] = cta_clean
 
     child_net, child_intra = _child_sleeve_exposures(data_root, include_hedges=include_hedges)
-    net_per_usd.update((sleeve, dict(coins)) for sleeve, coins in child_net.items()); net_per_usd.update(read_shadow_sleeve_exposures(data_root, canon_coin=_canon_hl_coin, include_hedges=include_hedges))
+    net_per_usd.update((sleeve, dict(coins)) for sleeve, coins in child_net.items()); net_per_usd.update(read_shadow_sleeve_exposures(data_root, canon_coin=symbol, include_hedges=include_hedges))
     intra_per_usd = {sleeve: dict(coins) for sleeve, coins in child_intra.items()}
     return net_per_usd, intra_per_usd
 
@@ -843,14 +843,12 @@ def build_autopilot_netting_snapshot(
                 "fee_savings_usd": round(mc_sav, 4),
                 "cum_fee_savings_usd": round(_f(xs_mc_st.get("cum_fee_savings_usd")), 4),
             }
+            # The combiner's savings stay apart: they are in the books' own dollars and cover the same XS
+            # orders the pre-trade estimate above already nets.
             if _f(xs_mc_st.get("gross_flow_usd")) > 0.0:
                 report["pretrade_netting_efficiency_pct"] = round(
                     max(_f(report.get("pretrade_netting_efficiency_pct")), mc_eff),
                     2,
-                )
-                report["pretrade_estimated_fee_savings_usd"] = round(
-                    _f(report.get("pretrade_estimated_fee_savings_usd")) + mc_sav,
-                    4,
                 )
     # Standing cross-sleeve margin netting economics on unified HyperCore cross-margin:
     # Separate accounts lock (A + B) / L while unified cross-margin locks |A - B| / L,

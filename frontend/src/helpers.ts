@@ -111,11 +111,12 @@ export function fmtUsd(v: unknown, digits = 2): string {
   const zeroFloor = digits <= 0 ? 0.5 : 0.05;
   if (abs < zeroFloor) return "$0";
   const sign = n < 0 ? "-" : "";
-  if (abs >= 1_000_000_000) {
+  // Units are picked by the value after rounding: $999 999.6 is "$1M" and $999.95M is "$1B"
+  if (abs >= 999_950_000) {
     const d = abs >= 10_000_000_000 ? 1 : 2;
     return `${sign}$${trimZeros((abs / 1_000_000_000).toFixed(d))}B`;
   }
-  if (abs >= 1_000_000) {
+  if (Math.round(abs) >= 1_000_000) {
     const d = abs >= 10_000_000 ? 1 : 2;
     return `${sign}$${trimZeros((abs / 1_000_000).toFixed(d))}M`;
   }
@@ -201,14 +202,15 @@ export function fmtBeta(v: unknown): string {
 export function fmtPx(v: unknown): string {
   const n = num(v);
   if (n === null || n <= 0) return "—";
-  if (n >= 1000) {
+  if (n >= 10) {
     const trimmed = trimZeros(n.toFixed(2));
     const [intPart, fracPart] = trimmed.split(".");
     return fracPart ? `${groupThousands(intPart)}.${fracPart}` : groupThousands(intPart);
   }
-  if (n >= 10) return trimZeros(n.toFixed(2));
   if (n >= 1) return trimZeros(n.toFixed(3));
   if (n >= 0.1) return trimZeros(n.toFixed(4));
+  // toPrecision switches to an exponent below 1e-6, where real token prices still live; dust below 1e-9 keeps it
+  if (n >= 1e-9 && n < 1e-6) return trimZeros(n.toFixed(3 - Math.floor(Math.log10(n))));
   return trimZeros(n.toPrecision(4));
 }
 

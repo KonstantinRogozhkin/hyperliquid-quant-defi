@@ -22,8 +22,8 @@
     "equity_usd": 50004.3167,
     "est_exit_costs_usd": 0,
     "ewma_apr_by_key": {
-     "SOL@lighter:Long HL / Short lighter": 25.0,
-     "SOL@lighter:Short HL / Long lighter": 25.0
+     "SOL@lighter:Long HL / Short lighter": 22.7991,
+     "SOL@lighter:Short HL / Long lighter": -22.7991
     },
     "free_cash_usd": 0.0,
     "gate_hourly_buckets": {
@@ -69,6 +69,10 @@
     "spread_history_by_key": {
      "SOL@lighter:Long HL / Short lighter": [
       [
+       1795700000000.0,
+       -25.0
+      ],
+      [
        1795804400000.0,
        25.0
       ]
@@ -77,6 +81,10 @@
       [
        1795700000000.0,
        25.0
+      ],
+      [
+       1795804400000.0,
+       -25.0
       ]
      ]
     },
@@ -299,7 +307,7 @@
      -25.0,
      2.0,
      0.75,
-     224.0,
+     200.0,
      -5.6747,
      "dev",
      "042666453fa8",
@@ -363,8 +371,8 @@
    "equity_usd": 50004.3167,
    "est_exit_costs_usd": 0,
    "ewma_apr_by_key": {
-    "SOL@lighter:Long HL / Short lighter": 25.0,
-    "SOL@lighter:Short HL / Long lighter": 25.0
+    "SOL@lighter:Long HL / Short lighter": 22.7991,
+    "SOL@lighter:Short HL / Long lighter": -22.7991
    },
    "free_cash_usd": 0.0,
    "gate_hourly_buckets": {
@@ -410,6 +418,10 @@
    "spread_history_by_key": {
     "SOL@lighter:Long HL / Short lighter": [
      [
+      1795700000000.0,
+      -25.0
+     ],
+     [
       1795804400000.0,
       25.0
      ]
@@ -418,6 +430,10 @@
      [
       1795700000000.0,
       25.0
+     ],
+     [
+      1795804400000.0,
+      -25.0
      ]
     ]
    },
@@ -475,7 +491,7 @@
     "exit_reason": "hard_flip(-25.0%)",
     "final_net_pnl_usd": -5.6747,
     "funding_pnl_usd": -3.4247,
-    "hours_held": 224.0,
+    "hours_held": 200.0,
     "l2_slip_bps": 2.0,
     "leg_notional_usd": 5000.0,
     "limit_px": 99.97703412057437,

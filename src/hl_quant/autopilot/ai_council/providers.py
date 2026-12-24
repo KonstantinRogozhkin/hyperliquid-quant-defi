@@ -21,6 +21,8 @@ from hl_quant.common.env import env_str
 from hl_quant.common.http import make_client
 
 MAX_TOOL_ROUNDS = 12
+# Thinking counts toward ``max_tokens``: a small limit cuts the decision JSON off.
+ANTHROPIC_MAX_TOKENS = 16_000
 DEFAULT_MODELS: dict[str, str] = {
     "gemini": "gemini-4-neon",
     "claude": "claude-sonnet-4-6",
@@ -54,6 +56,14 @@ _SAFE_ERROR_TOKEN_RE = re.compile(r"[^A-Za-z0-9_.-]")
 def _safe_error_token(raw: Any) -> str:
     """Keep only a short identifier-like token (never free-form provider messages)."""
     return _SAFE_ERROR_TOKEN_RE.sub("", str(raw or ""))[:48]
+
+
+class AnswerTruncated(RuntimeError):
+    """The model ran into ``max_tokens`` before it finished its answer."""
+
+
+class AnswerRefused(RuntimeError):
+    """The model declined to answer (``stop_reason=refusal``)."""
 
 
 def describe_provider_error(exc: BaseException) -> str:
@@ -583,7 +593,7 @@ class AnthropicClient(_BaseHttpLLMClient):
                 for _ in range(max_rounds):
                     payload: dict[str, Any] = {
                         "model": self.model,
-                        "max_tokens": 2048,
+                        "max_tokens": ANTHROPIC_MAX_TOKENS,
                         "system": system_prompt,
                         "messages": messages,
                         "tools": tools,
@@ -619,6 +629,11 @@ class AnthropicClient(_BaseHttpLLMClient):
                     in_tok += uncached_in + cache_read
                     cached_in_tok += cache_read
                     out_tok += int(usage.get("output_tokens") or 0)
+                    # A cut or refused answer is a provider failure, not a model that wrote bad JSON.
+                    if data.get("stop_reason") == "max_tokens":
+                        raise AnswerTruncated
+                    if data.get("stop_reason") == "refusal":
+                        raise AnswerRefused
                     blocks = data.get("content") or []
                     messages.append({"role": "assistant", "content": blocks})
                     tool_uses = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"]

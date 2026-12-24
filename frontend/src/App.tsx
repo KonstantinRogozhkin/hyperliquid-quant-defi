@@ -568,12 +568,25 @@ function Desk() {
   const feSha = feBuild?.sha ?? "dev";
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
+  const regimeKnown = data !== null && error === null;
   const proMode = uiMode === "pro";
   const overview = !proMode && ["home", "portfolio", "strategies", "radar", "analytics", "wallet"].includes(workspace);
 
-  const workerState = data?.worker_status
-    ? workerLiveness(data.worker_status.heartbeat_utc ?? null, data.generated_at_utc)
-    : "external";
+  // After a failed refresh `data` is an old snapshot: its heartbeat is only fresh relative to itself.
+  const workerState =
+    data === null || error !== null
+      ? "unknown"
+      : data.worker_status
+        ? workerLiveness(data.worker_status.heartbeat_utc ?? null, data.generated_at_utc)
+        : "external";
+  const systemStatus =
+    workerState === "stale"
+      ? { color: "var(--amber)", text: t("Worker Stale", "Воркер устарел") }
+      : workerState !== "unknown"
+        ? { color: "var(--green)", text: overview ? t("System running smoothly", "Система работает стабильно") : t("System Online", "Система в норме") }
+        : error !== null
+          ? { color: "var(--amber)", text: t("API is not responding", "API не отвечает") }
+          : { color: "var(--muted)", text: t("Loading status", "Загрузка статуса") };
 
   const currentMeta = ROUTE_TITLES[workspace] ?? ROUTE_TITLES.home;
 
@@ -680,7 +693,7 @@ function Desk() {
   const alertsPill = (
   <Tip
     text={g("pillAlerts").tip}
-    className={`pill ${anyAlert ? "pill-warn" : "pill-ok pill-quiet-ok"}`}
+    className={`pill ${anyAlert ? "pill-warn" : regimeKnown ? "pill-ok pill-quiet-ok" : "pill-info"}`}
   >
     <button
       type="button"
@@ -689,7 +702,9 @@ function Desk() {
     >
       {anyAlert
         ? t("⚡ On-Chain Alerts Active", "⚡ Активны on-chain алерты")
-        : t("● Calm Regime", "● Спокойный режим")}
+        : regimeKnown
+          ? t("● Calm Regime", "● Спокойный режим")
+          : t("Regime: no data", "Режим: нет данных")}
     </button>
   </Tip>
   );
@@ -730,14 +745,11 @@ function Desk() {
               type="button"
               className="sidebar-status-btn"
               onClick={() => navigate("system")}
-              style={{ color: workerState === "stale" ? "var(--amber)" : "var(--green)" }}
-              title={workerState === "stale" ? t("Worker Stale", "Воркер устарел") : t("System Online", "Система в норме")}
+              style={{ color: systemStatus.color }}
+              data-state={workerState}
+              title={systemStatus.text}
             >
-              {workerState === "stale"
-                ? t("● Worker Stale", "● Воркер устарел")
-                : overview
-                  ? t("● System running smoothly", "● Система работает стабильно")
-                  : t("● System Online", "● Система в норме")}
+              ● {systemStatus.text}
             </button>
             <button
               type="button"
@@ -926,6 +938,7 @@ function Desk() {
               feBuild={feBuild}
               shaAligned={shaAligned}
               workerState={workerState}
+              overviewError={error}
               onNavigate={(ws) => navigate(ws)}
             />
           </div>

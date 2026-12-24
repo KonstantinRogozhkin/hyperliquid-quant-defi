@@ -7,6 +7,8 @@ import math
 import pandas as pd
 
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.alpha.carry.entry_gates import spread_ewma_weight
+from hl_quant.apps.carry_entry import record_signed_spread
 from hl_quant.apps.cross_dex.context import CrossDexTick, SpreadBook
 from hl_quant.apps.cross_dex.pricing import _other_supports_maker_alo
 from hl_quant.common.num import strict_float
@@ -67,24 +69,29 @@ def update_spread_history(tick: CrossDexTick, all_opps: pd.DataFrame) -> SpreadB
     min_hist_spacing_ms = effective_spacing_ms(cfg.min_streak_spacing_hours)
     qualifying_keys: list[str] = []
     if not all_opps.empty:
-        alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
+        ewma_weight = spread_ewma_weight(cfg.ewma_alpha, prev_ms=tick.prev_ms, now_ms=ts_ms)
         for r in all_opps.itertuples(index=False):
             key = f"{r.coin}@{r.other_dex}:{r.direction}"
             live_r_apr = strict_float(r.spread_apr_pct)
             if not math.isfinite(live_r_apr):
                 continue
-            if not nav_guard_triggered:
-                prev_ewma = ewma_apr_by_key.get(key)
-                ewma_val = live_r_apr if prev_ewma is None else (alpha * live_r_apr + (1.0 - alpha) * float(prev_ewma))
-                ewma_apr_by_key[key] = round(ewma_val, 4)
-
-                s_hist = spread_hist_by_key.setdefault(key, [])
-                if not s_hist or (ts_ms - int(s_hist[-1][0])) >= max(1, min_hist_spacing_ms):
-                    s_hist.append([float(ts_ms), round(live_r_apr, 4)])
-                    if len(s_hist) > hist_win:
-                        del s_hist[:-hist_win]
-            else:
-                ewma_val = float(ewma_apr_by_key.get(key, live_r_apr))
+            if not (nav_guard_triggered or exit_only):
+                opposite = (
+                    f"Long HL / Short {r.other_dex}"
+                    if str(r.direction).startswith("Short HL")
+                    else f"Short HL / Long {r.other_dex}"
+                )
+                record_signed_spread(
+                    ewma_apr_by_key,
+                    spread_hist_by_key,
+                    key=key,
+                    opposite_key=f"{r.coin}@{r.other_dex}:{opposite}",
+                    apr_pct=live_r_apr,
+                    ewma_weight=ewma_weight,
+                    now_ms=ts_ms,
+                    min_spacing_ms=min_hist_spacing_ms,
+                    window=hist_win,
+                )
             # Advance persistence streaks on live spread >= entry_apr_pct so EWMA warm-up and
             # persistence progress in parallel (matching CEXxDEX), while EWMA remains gated at entry.
             if live_r_apr >= cfg.entry_apr_pct:

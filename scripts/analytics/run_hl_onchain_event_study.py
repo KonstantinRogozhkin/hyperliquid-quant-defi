@@ -31,8 +31,12 @@ HYPOTHESIS_FILES: dict[str, tuple[str, tuple[str, ...]]] = {
     "H2": ("h2_liq_events.parquet", ("weighted_near_usd", "total_0_10_usd", "total_0_5_usd")),
     "H4": ("h4_evm_dislocations.parquet", ("peg_adjusted_spread_bps", "net_arb_bps", "gross_spread_bps")),
     "H5": ("h5_hlp_skew.parquet", ("hlp_net_usd", "hlp_abs_usd", "hlp_tvl_share_pct")),
-    "H6": ("h6_mark_oracle_disloc.parquet", ("max_disloc_bps", "mid_vs_mark_bps", "mark_vs_oracle_bps")),
+    # Signed columns first: ``max_disloc_bps`` is a magnitude and says nothing about direction.
+    "H6": ("h6_mark_oracle_disloc.parquet", ("mark_vs_oracle_bps", "mid_vs_mark_bps", "max_disloc_bps")),
 }
+# H2 wall sizes are magnitudes; the side of the wall (cascade_bias) gives the direction of the magnet.
+_BIAS_SIGN = {"upside_squeeze": 1.0, "downside_cascade": -1.0}
+_EMPTY = {"count": 0, "hit_rate_pct": None, "mean_ret_bps": None, "ic": None}
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -54,10 +58,7 @@ def _pearson_ic(signal: np.ndarray, ret: np.ndarray) -> float | None:
 
 
 def _pick_signal_column(df: pd.DataFrame, candidates: tuple[str, ...]) -> str | None:
-    for col in candidates:
-        if col in df.columns:
-            return col
-    return None
+    return next((col for col in candidates if col in df.columns), None)
 
 
 def compute_family_study(
@@ -66,48 +67,47 @@ def compute_family_study(
     signal_candidates: tuple[str, ...],
     alerts_only: bool = False,
 ) -> dict[str, Any]:
-    """Compute 15m / 1h / 4h hit-rate, mean return (bps), and IC for one hypothesis family."""
+    """Compute 15m / 1h / 4h hit-rate (signal sign == return sign), mean return (bps), and IC for one family."""
     total_rows = int(len(df))
     if df.empty:
         return {
             "total_events": 0,
             "alerts_count": 0,
             "signal_column": None,
-            "horizons": {
-                label: {"count": 0, "hit_rate_pct": None, "mean_ret_bps": None, "ic": None}
-                for label, _ in HORIZONS
-            },
+            "horizons": {label: dict(_EMPTY) for label, _ in HORIZONS},
         }
 
     alerts_count = int(df["alert"].astype(bool).sum()) if "alert" in df.columns else 0
     work = df[df["alert"].astype(bool)].copy() if (alerts_only and "alert" in df.columns) else df.copy()
     sig_col = _pick_signal_column(work, signal_candidates)
+    side = work["cascade_bias"].map(_BIAS_SIGN).fillna(0.0) if "cascade_bias" in work.columns else 1.0
 
     horizons_out: dict[str, dict[str, Any]] = {}
     for label, ret_col in HORIZONS:
         if ret_col not in work.columns or work.empty:
-            horizons_out[label] = {"count": 0, "hit_rate_pct": None, "mean_ret_bps": None, "ic": None}
+            horizons_out[label] = dict(_EMPTY)
             continue
         rets = pd.to_numeric(work[ret_col], errors="coerce")
         valid_mask = rets.notna() & np.isfinite(rets)
         if sig_col is not None:
-            sigs = pd.to_numeric(work[sig_col], errors="coerce")
+            sigs = pd.to_numeric(work[sig_col], errors="coerce") * side
             valid_mask = valid_mask & sigs.notna() & np.isfinite(sigs)
             sig_arr = sigs[valid_mask].to_numpy(dtype=float)
         else:
-            sig_arr = np.array([], dtype=float)
+            sig_arr = np.ones(len(rets[valid_mask]), dtype=float)
         ret_arr = rets[valid_mask].to_numpy(dtype=float)
         n = int(len(ret_arr))
         if n == 0:
-            horizons_out[label] = {"count": 0, "hit_rate_pct": None, "mean_ret_bps": None, "ic": None}
+            horizons_out[label] = dict(_EMPTY)
             continue
-        hit_rate = round(float(np.mean(ret_arr > 0.0)) * 100.0, 2)
-        mean_bps = round(float(np.mean(ret_arr)), 2)
+        directional = sig_arr != 0.0
+        hits = np.sign(sig_arr[directional]) == np.sign(ret_arr[directional])
+        hit_rate = round(float(np.mean(hits)) * 100.0, 2) if len(hits) else None
         ic = _pearson_ic(sig_arr, ret_arr) if sig_col is not None else None
         horizons_out[label] = {
             "count": n,
             "hit_rate_pct": hit_rate,
-            "mean_ret_bps": mean_bps,
+            "mean_ret_bps": round(float(np.mean(ret_arr)), 2),
             "ic": ic,
         }
 

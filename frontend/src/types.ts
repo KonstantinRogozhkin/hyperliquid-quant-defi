@@ -895,6 +895,41 @@ export interface PaybackOpenPositionRow {
   status_ru: string;
 }
 
+/**
+ * A position the fund itself holds (`payback.fund_positions`): every amount is in fund dollars, i.e. the
+ * sleeve book's amount times `fund_scale`. `payback.open_positions` lists the strategy accounts instead.
+ */
+export interface FundPositionRow {
+  /** Fund sleeve id, the same as `autopilot.sleeves[].name`. */
+  strategy_id: string;
+  strategy_label_en: string;
+  strategy_label_ru: string;
+  /** spread: a two-leg pair; leg: one coin of an XS / micro-alpha basket; reserve: lending, HLP, sleeve cash. */
+  category: "spread" | "leg" | "cta" | "reserve";
+  symbol: string;
+  direction: string;
+  side: "long" | "short" | null;
+  notional_usd: number;
+  hours_held: number | null;
+  entry_plus_exit_cost_usd: number;
+  earned_carry_usd: number | null;
+  basis_mtm_usd: number | null;
+  /** Since the position opened, at the fund's current share of the book; null for Yield Stack lots. */
+  net_pnl_usd: number | null;
+  payback_pct: number | null;
+  carry_payback_pct: number | null;
+  carry_per_day_usd: number | null;
+  live_apr_pct: number | null;
+  eta_breakeven_hours: number | null;
+  status_code: string;
+  status_en: string;
+  status_ru: string;
+  sleeve_weight_pct: number;
+  sleeve_allocation_usd: number;
+  fund_scale: number;
+  maturity_ms?: number | null;
+}
+
 export interface PaybackChurnRow {
   strategy_id: string;
   label_en: string;
@@ -904,7 +939,7 @@ export interface PaybackChurnRow {
   daily_carry_usd: number;
   daily_fee_burn_usd: number;
   fee_to_carry_ratio: number | null;
-  verdict: "healthy_carry" | "idle_cash" | "fee_churn_warning" | "thin_book_outlier" | string;
+  verdict: "healthy_carry" | "watch_carry" | "idle_cash" | "fee_churn_warning" | "thin_book_outlier" | "non_carry_sleeve" | string;
   note_en: string;
   note_ru: string;
   worst_coin: string | null;
@@ -991,6 +1026,8 @@ export interface PaybackPayload {
   primary_strategy_id: string;
   strategies: PaybackStrategyRow[];
   open_positions: PaybackOpenPositionRow[];
+  /** Absent on an older backend; `[]` when the fund holds nothing. */
+  fund_positions?: FundPositionRow[];
   churn_detectors: PaybackChurnRow[];
   closed_summary?: PaybackClosedSummaryRow[];
   recent_closed_deals?: PaybackClosedDealRow[];
@@ -1252,6 +1289,8 @@ export interface AutopilotAttributionPayload {
   reconciliation?: Record<string, unknown>;
   lookthrough?: AutopilotLookthrough | null;
   sleeves?: Array<Record<string, unknown>>;
+  /** Rebalances of the window by reason; unlike `rebalances` not cut to the latest 100. */
+  rebalance_reasons?: Record<string, number>;
   rebalances?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }

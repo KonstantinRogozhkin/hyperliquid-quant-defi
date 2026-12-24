@@ -1,6 +1,6 @@
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import { liveHistory, rowHoldings } from "../portfolioHistory";
+import { liveHistory, rowHoldings, rowReturnPct } from "../portfolioHistory";
 import { isFundPortfolioId } from "../routes";
 import { humanSleeveName } from "../strategyGuideMeta";
 import type { PortfolioCompareRow } from "../types";
@@ -81,7 +81,7 @@ export function HomePortfolioPreview({
           ))}
         </dl>
 
-        <EquityHistoryChart compact live={liveHistory(row.curve, row.return_pct)} label={t(`${row.name}: return since launch`, `${row.name}: доходность с запуска`)} />
+        <EquityHistoryChart compact live={liveHistory(row.curve, rowReturnPct(row))} label={t(`${row.name}: return since launch`, `${row.name}: доходность с запуска`)} />
 
         <div className="home-alloc home-preview-alloc">
           <div className="kpi-label">{isPortfolio ? t("Strategies inside", "Состав: стратегии") : t("Largest positions", "Крупнейшие позиции")}</div>
