@@ -1,4 +1,4 @@
-"""Entry-gate lookups shared by the carry paper sleeves that read snapshots (``alpha`` stays pure).
+"""Entry-gate helpers shared by the carry paper sleeves: snapshot lookups and the signed spread record.
 
 Pure entry math lives in ``hl_quant.alpha.carry.entry_gates``.
 """
@@ -47,3 +47,38 @@ def reserve_benchmark_apr(
             ),
         )[2]
     )
+
+
+def record_signed_spread(
+    ewma_by_key: dict[str, float],
+    history_by_key: dict[str, list[list[float]]],
+    *,
+    key: str,
+    opposite_key: str,
+    apr_pct: float,
+    ewma_weight: float,
+    now_ms: int,
+    min_spacing_ms: int,
+    window: int,
+) -> bool:
+    """Advance the spread EWMA and history of a pair whose direction ``key`` earns ``apr_pct`` now.
+
+    The scanners always report the direction with the positive spread, so the opposite one must be fed
+    ``-apr_pct``: otherwise a pair that flips every few hours reads as a steady shelf. The opposite key is
+    kept only after it has been the reported one, and a direction reported for the first time starts from
+    the negated record of its opposite. Returns whether the direction already had a record.
+    """
+    warmed = key in ewma_by_key or opposite_key in ewma_by_key
+    if key not in ewma_by_key and opposite_key in ewma_by_key:
+        ewma_by_key[key] = -ewma_by_key[opposite_key]
+        history_by_key[key] = [[ts, -apr] for ts, apr in history_by_key.get(opposite_key) or []]
+    for k, apr in ((key, apr_pct), (opposite_key, -apr_pct)):
+        prev = ewma_by_key.get(k)
+        if prev is None and k != key:
+            continue
+        ewma_by_key[k] = round(apr if prev is None else ewma_weight * apr + (1.0 - ewma_weight) * float(prev), 4)
+        hist = history_by_key.setdefault(k, [])
+        if not hist or (now_ms - int(hist[-1][0])) >= max(1, min_spacing_ms):
+            hist.append([float(now_ms), round(apr, 4)])
+            del hist[:-window]
+    return warmed

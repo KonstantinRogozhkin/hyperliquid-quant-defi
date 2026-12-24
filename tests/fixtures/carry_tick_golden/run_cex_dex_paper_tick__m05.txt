@@ -47,8 +47,8 @@
     "cum_tier0_lending_yield_usd": 5.2486,
     "equity_usd": 99999.1236,
     "ewma_apr_by_key": {
-     "ARB@okx:long_hl": 44.0,
-     "ARB@okx:short_hl": 44.0
+     "ARB@okx:long_hl": -7.3599,
+     "ARB@okx:short_hl": 7.3599
     },
     "free_cash_usd": 0.0,
     "fx_peg_deviation_bps": 0.0,
@@ -106,6 +106,10 @@
     "spread_history_by_key": {
      "ARB@okx:long_hl": [
       [
+       1764601200000.0,
+       -44.0
+      ],
+      [
        1764619200000.0,
        44.0
       ]
@@ -114,6 +118,10 @@
       [
        1764601200000.0,
        44.0
+      ],
+      [
+       1764619200000.0,
+       -44.0
       ]
      ]
     },
@@ -368,8 +376,8 @@
    "cum_tier0_lending_yield_usd": 5.2486,
    "equity_usd": 99999.1236,
    "ewma_apr_by_key": {
-    "ARB@okx:long_hl": 44.0,
-    "ARB@okx:short_hl": 44.0
+    "ARB@okx:long_hl": -7.3599,
+    "ARB@okx:short_hl": 7.3599
    },
    "free_cash_usd": 0.0,
    "fx_peg_deviation_bps": 0.0,
@@ -427,6 +435,10 @@
    "spread_history_by_key": {
     "ARB@okx:long_hl": [
      [
+      1764601200000.0,
+      -44.0
+     ],
+     [
       1764619200000.0,
       44.0
      ]
@@ -435,6 +447,10 @@
      [
       1764601200000.0,
       44.0
+     ],
+     [
+      1764619200000.0,
+      -44.0
      ]
     ]
    },

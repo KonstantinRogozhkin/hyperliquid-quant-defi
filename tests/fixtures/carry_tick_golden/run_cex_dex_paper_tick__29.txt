@@ -46,9 +46,7 @@
     "cum_idle_yield_usd": 0.1264,
     "cum_tier0_lending_yield_usd": 0.1264,
     "equity_usd": 25000.1285,
-    "ewma_apr_by_key": {
-     "TRAPPED@bybit:short_hl": 1.5
-    },
+    "ewma_apr_by_key": {},
     "free_cash_usd": 2500.0129,
     "fx_peg_deviation_bps": 0.0,
     "gate_rejections": {},
@@ -154,14 +152,7 @@
      }
     },
     "share_price": 1.000005,
-    "spread_history_by_key": {
-     "TRAPPED@bybit:short_hl": [
-      [
-       1796304000000.0,
-       1.5
-      ]
-     ]
-    },
+    "spread_history_by_key": {},
     "spread_streaks": {},
     "starting_capital_usd": 25000.0,
     "swept_to_treasury_usd": 21250.1135,
@@ -233,9 +224,7 @@
    "cum_idle_yield_usd": 0.1264,
    "cum_tier0_lending_yield_usd": 0.1264,
    "equity_usd": 25000.1285,
-   "ewma_apr_by_key": {
-    "TRAPPED@bybit:short_hl": 1.5
-   },
+   "ewma_apr_by_key": {},
    "free_cash_usd": 2500.0129,
    "fx_peg_deviation_bps": 0.0,
    "gate_rejections": {},
@@ -341,14 +330,7 @@
     }
    },
    "share_price": 1.000005,
-   "spread_history_by_key": {
-    "TRAPPED@bybit:short_hl": [
-     [
-      1796304000000.0,
-      1.5
-     ]
-    ]
-   },
+   "spread_history_by_key": {},
    "spread_streaks": {},
    "starting_capital_usd": 25000.0,
    "swept_to_treasury_usd": 21250.1135,
