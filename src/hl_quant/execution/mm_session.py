@@ -1,0 +1,192 @@
+"""Live Testnet MM session: checked account reads, an orderly stop on SIGTERM, and inherited inventory.
+
+Hard-pinned to Testnet through ``TESTNET_INFO_URL``; orders go only through the adapter the session was given.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+import logging
+from pathlib import Path
+import signal
+import threading
+import time
+from typing import Any
+
+import httpx
+
+from hl_quant.hl_testnet_executor import (
+    TESTNET_INFO_URL,
+    AssetSpec,
+    ExchangeAdapter,
+    PlannedOrder,
+    _ioc_cross_price,
+    fetch_testnet_book_tops,
+    two_sided_bbo,
+)
+from hl_quant.log_safety import safe_exc_summary
+
+logger = logging.getLogger(__name__)
+
+# The worker sends SIGKILL 15 s after SIGTERM. The exit path makes up to a dozen exchange calls that normally take
+# 0.1-0.5 s each; one that hangs must not use up the whole allowance.
+SHUTDOWN_CALL_TIMEOUT_S = 3.0
+INHERITED_CLOSE_COLLAR_BPS = 25.0
+
+
+def fetch_open_orders_checked(http: httpx.Client, account_address: str) -> list[dict[str, Any]] | None:
+    """``openOrders`` for ``account_address``, or ``None`` when the response is not a valid list.
+
+    Callers must skip order-tracking reconciliation on ``None``: treating an error payload (dict /
+    null / HTTP error) as "no live orders" would drop every tracked quote and re-place duplicates.
+    """
+    try:
+        resp = http.post(TESTNET_INFO_URL, json={"type": "openOrders", "user": account_address})
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return None
+    if not isinstance(payload, list):
+        return None
+    return [o for o in payload if isinstance(o, dict)]
+
+
+def fetch_user_fills_checked(http: httpx.Client, account_address: str) -> list[dict[str, Any]] | None:
+    """``userFills`` for ``account_address``, or ``None`` when the response is not a valid HTTP 200 list."""
+    try:
+        resp = http.post(TESTNET_INFO_URL, json={"type": "userFills", "user": account_address})
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return None
+    if not isinstance(payload, list):
+        return None
+    return [fl for fl in payload if isinstance(fl, dict)]
+
+
+def fetch_clearinghouse_state_checked(
+    http: httpx.Client,
+    account_address: str,
+    *,
+    retries: int = 3,
+    backoff_sec: float = 0.05,
+) -> dict[str, Any] | None:
+    """Fetch verified ``clearinghouseState`` (requiring HTTP 200 and ``assetPositions`` list)."""
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        try:
+            resp = http.post(TESTNET_INFO_URL, json={"type": "clearinghouseState", "user": account_address})
+            if resp.status_code == 200:
+                payload = resp.json()
+                if isinstance(payload, dict) and isinstance(payload.get("assetPositions"), list):
+                    return payload
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning(
+                "mm_clearinghouse_fetch_failed attempt=%d/%d: %s",
+                attempt + 1,
+                attempts,
+                safe_exc_summary(exc),
+            )
+        if attempt + 1 < attempts and backoff_sec > 0:
+            time.sleep(backoff_sec)
+    return None
+
+
+class SessionStop:
+    """Turn SIGTERM into an early but normal end of the session.
+
+    Every deploy and every job timeout sends SIGTERM. Python's default action ends the process at once, without
+    ``finally``: the quotes stay until the Dead Man's Switch fires and the inventory stays for good.
+    """
+
+    def __init__(self, http: httpx.Client, adapter: Any, wake: Callable[[], None]) -> None:
+        self.requested = False
+        self._http = http
+        self._sdk: Any = getattr(adapter, "_exchange", None)
+        self._wake = wake
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._previous: Any = None
+
+    def request(self) -> None:
+        self.requested = True
+        self._http.timeout = httpx.Timeout(SHUTDOWN_CALL_TIMEOUT_S)
+        if self._sdk is not None and getattr(self._sdk, "timeout", None):
+            self._sdk.timeout = SHUTDOWN_CALL_TIMEOUT_S
+        self._wake()
+
+    def install(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        loop, previous = asyncio.get_running_loop(), signal.getsignal(signal.SIGTERM)
+        try:
+            loop.add_signal_handler(signal.SIGTERM, self.request)
+        except (NotImplementedError, RuntimeError, ValueError):
+            return
+        self._loop, self._previous = loop, previous
+
+    def uninstall(self) -> None:
+        if self._loop is not None:
+            self._loop.remove_signal_handler(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, self._previous)
+            self._loop = None
+
+
+async def close_inherited_inventory(
+    http: httpx.Client,
+    adapter: ExchangeAdapter,
+    account_address: str,
+    state: dict[str, Any],
+    meta: dict[str, AssetSpec],
+    *,
+    audit_log_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Flatten what an interrupted session left on the MM's own account; return the account state after it.
+
+    A session unwinds only its own delta on top of ``start_sz``, so a position left by a kill or a failed exit
+    IOC would stay for ever and the next leftovers would pile up on it. Call this only for a dedicated account:
+    every resting order on it is cancelled and every position is closed (reduce-only IOC).
+    """
+    positions = {
+        str(pos.get("coin") or ""): (float(pos.get("szi") or 0.0), abs(float(pos.get("positionValue") or 0.0)))
+        for entry in state.get("assetPositions") or []
+        if isinstance(entry, dict) and isinstance(pos := entry.get("position"), dict)
+    }
+    held = {c: v for c, v in positions.items() if c in meta and abs(v[0]) > 1e-12}
+    open_orders = fetch_open_orders_checked(http, account_address)
+    if not held and not open_orders:
+        return state
+    try:
+        if open_orders:
+            await asyncio.to_thread(adapter.cancel_all_open_orders, open_orders)
+        quotes = two_sided_bbo(fetch_testnet_book_tops(http, sorted(held))) if held else {}
+    except Exception as exc:
+        # Intentional broad catch: exchange SDK may raise arbitrary errors; the leftover stays as ``start_sz``.
+        logger.warning("mm_inherited_cleanup_failed: %s", safe_exc_summary(exc))
+        return fetch_clearinghouse_state_checked(http, account_address)
+    rows: list[dict[str, Any]] = []
+    for coin, (szi, value_usd) in sorted(held.items()):
+        if coin not in quotes:
+            logger.warning("mm_inherited_position_not_closed coin=%s: no two-sided book", coin)
+            continue
+        side = "sell" if szi > 0.0 else "buy"
+        px = _ioc_cross_price(
+            side, quotes[coin][0], quotes[coin][1], meta[coin].sz_decimals, collar_bps=INHERITED_CLOSE_COLLAR_BPS
+        )
+        order = PlannedOrder(
+            coin=coin, side=side, limit_px=px, sz=abs(szi), notional_usd=round(abs(szi) * px, 2), tif="Ioc", reduce_only=True
+        )
+        try:
+            resp = await asyncio.to_thread(adapter.place_ioc_order, order)
+        except Exception as exc:
+            # Intentional broad catch: exchange SDK may raise arbitrary errors; try the remaining coins.
+            logger.warning("mm_inherited_close_failed coin=%s: %s", coin, safe_exc_summary(exc))
+            continue
+        logger.warning("mm_inherited_position_closed coin=%s szi=%s value_usd=%.2f", coin, szi, value_usd)
+        rows.append({"ts_ms": int(time.time() * 1000), "mode": "ws_inherited_ioc", "action": "ws_inherited_ioc",
+                     "coin": coin, "order": order.to_dict(), "orders": [resp]})
+    if rows and audit_log_path is not None:
+        from hl_quant.common.jsonl_log import MM_AUDIT_LOG
+
+        MM_AUDIT_LOG.append(audit_log_path, rows)
+    return fetch_clearinghouse_state_checked(http, account_address)

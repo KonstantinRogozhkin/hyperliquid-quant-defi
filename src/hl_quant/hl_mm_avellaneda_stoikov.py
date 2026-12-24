@@ -79,6 +79,13 @@ from hl_quant.hl_mm_ev_model import (
     optimize_quote_ev_half_spread as optimize_quote_ev_half_spread,
 )
 from hl_quant.persistence_clock import settled_hours_between
+from hl_quant.execution.mm_session import (
+    SessionStop,
+    close_inherited_inventory,
+    fetch_clearinghouse_state_checked as fetch_clearinghouse_state_checked,
+    fetch_open_orders_checked as fetch_open_orders_checked,
+    fetch_user_fills_checked as fetch_user_fills_checked,
+)
 from hl_quant.hl_testnet_executor import (
     TESTNET_API_URL as TESTNET_API_URL,
     TESTNET_INFO_URL,
@@ -196,64 +203,6 @@ logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------------- Avellaneda–Stoikov core
-
-
-def fetch_open_orders_checked(http: httpx.Client, account_address: str) -> list[dict[str, Any]] | None:
-    """``openOrders`` for ``account_address``, or ``None`` when the response is not a valid list.
-
-    Callers must skip order-tracking reconciliation on ``None``: treating an error payload (dict /
-    null / HTTP error) as "no live orders" would drop every tracked quote and re-place duplicates.
-    """
-    try:
-        resp = http.post(TESTNET_INFO_URL, json={"type": "openOrders", "user": account_address})
-        resp.raise_for_status()
-        payload = resp.json()
-    except Exception:
-        return None
-    if not isinstance(payload, list):
-        return None
-    return [o for o in payload if isinstance(o, dict)]
-
-
-def fetch_user_fills_checked(http: httpx.Client, account_address: str) -> list[dict[str, Any]] | None:
-    """``userFills`` for ``account_address``, or ``None`` when the response is not a valid HTTP 200 list."""
-    try:
-        resp = http.post(TESTNET_INFO_URL, json={"type": "userFills", "user": account_address})
-        resp.raise_for_status()
-        payload = resp.json()
-    except Exception:
-        return None
-    if not isinstance(payload, list):
-        return None
-    return [fl for fl in payload if isinstance(fl, dict)]
-
-
-def fetch_clearinghouse_state_checked(
-    http: httpx.Client,
-    account_address: str,
-    *,
-    retries: int = 3,
-    backoff_sec: float = 0.05,
-) -> dict[str, Any] | None:
-    """Fetch verified ``clearinghouseState`` (requiring HTTP 200 and ``assetPositions`` list)."""
-    attempts = max(1, int(retries))
-    for attempt in range(attempts):
-        try:
-            resp = http.post(TESTNET_INFO_URL, json={"type": "clearinghouseState", "user": account_address})
-            if resp.status_code == 200:
-                payload = resp.json()
-                if isinstance(payload, dict) and isinstance(payload.get("assetPositions"), list):
-                    return payload
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.warning(
-                "mm_clearinghouse_fetch_failed attempt=%d/%d: %s",
-                attempt + 1,
-                attempts,
-                safe_exc_summary(exc),
-            )
-        if attempt + 1 < attempts and backoff_sec > 0:
-            time.sleep(backoff_sec)
-    return None
 
 
 def _is_ambiguous_order_status(status: str) -> bool:
@@ -1597,13 +1546,15 @@ async def run_multi_coin_mm_ws_session(
     tkan_forecasters: dict[str, TemporalKANSplineForecaster] | None = None,
     alpha_decay_monitors: dict[str, RollingAlphaDecayMonitor] | None = None,
     tkan_engines: dict[str, OnlineTKANEngine] | None = None,
+    close_inherited: bool = False,
 ) -> dict[str, Any]:
     """Multi-coin beta-neutral WebSocket Avellaneda–Stoikov MM session in one async event loop.
 
     Cross-hedges correlated inventory across ``coins`` via ``params.portfolio_beta_coupling``,
     streams concurrent Binance Futures ``bookTicker`` lead-lag fair prices, uses atomic
     ``bulk_orders`` / ``batchModify`` + ``scheduleCancel`` heartbeat, and cleanly cancels
-    (and optionally flattens) every coin in ``finally:``.
+    (and optionally flattens) every coin in ``finally:``. SIGTERM ends the session early through the same path.
+    ``close_inherited`` first closes whatever is already on the account: only for the MM's dedicated account.
     """
     coin_list = list(dict.fromkeys(c.strip() for c in coins if c.strip()))
     if not coin_list:
@@ -1681,8 +1632,10 @@ async def run_multi_coin_mm_ws_session(
     ws_fills_unsynced = False
     ws_live_init_ok = True
     cb_guard = CircuitBreakerPollGuard(data_root, execute_live=execute_live, is_entries_halted_fn=_circuit_breaker.is_entries_halted)
+    stop = SessionStop(http, adapter, lead_wakeup.set)
 
     try:
+        stop.install()
         meta = fetch_testnet_meta(http)
         for c in coin_list:
             if c not in meta:
@@ -1722,6 +1675,8 @@ async def run_multi_coin_mm_ws_session(
                         safe_exc_summary(exc),
                     )
             ch = fetch_clearinghouse_state_checked(http, account_address) if account_address else None
+            if ch is not None and account_address and close_inherited:
+                ch = await close_inherited_inventory(http, adapter, account_address, ch, meta, audit_log_path=audit_log_path)
             if ch is None:
                 ws_live_init_ok = False
                 for c in coin_list:
@@ -2121,10 +2076,10 @@ async def run_multi_coin_mm_ws_session(
             max_reconnects = 3
             stop_session = False
 
-            while not stop_session and time.monotonic() < deadline:
+            while not (stop_session or stop.requested) and time.monotonic() < deadline:
                 try:
                     async with websockets.connect(
-                        ws_url, ping_interval=20, ping_timeout=20, max_size=4 * 1024 * 1024
+                        ws_url, ping_interval=20, ping_timeout=20, close_timeout=2, max_size=4 * 1024 * 1024
                     ) as ws:
                         subs: list[dict[str, Any]] = []
                         for c in coin_list:
@@ -2140,7 +2095,7 @@ async def run_multi_coin_mm_ws_session(
                         last_ping = time.monotonic()
                         while True:
                             remaining = deadline - time.monotonic()
-                            if remaining <= 0:
+                            if remaining <= 0 or stop.requested:
                                 stop_session = True
                                 break
                             now_mono = time.monotonic()
@@ -2178,7 +2133,7 @@ async def run_multi_coin_mm_ws_session(
                                 except Exception as exc:
                                     # Intentional broad catch: drain cancelled ws task; errors resurface on next recv.
                                     logger.warning("mm_pending_ws_task_failed: %s", safe_exc_summary(exc))
-                            if not done_tasks:
+                            if not done_tasks or stop.requested:
                                 continue
                             if wake_task in done_tasks and recv_task not in done_tasks:
                                 lead_wakeup.clear()
@@ -2223,7 +2178,7 @@ async def run_multi_coin_mm_ws_session(
                     reconnects += 1
                     for c in coin_list:
                         stats[c]["halt_events"].append(f"ws_reconnect:{reconnects}:{type(exc).__name__}")
-                    if reconnects > max_reconnects or time.monotonic() >= deadline:
+                    if stop.requested or reconnects > max_reconnects or time.monotonic() >= deadline:
                         break
                     if execute_live and account_address:
                         oo_rc = await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
@@ -2263,8 +2218,8 @@ async def run_multi_coin_mm_ws_session(
                     if backoff_s > 0:
                         await asyncio.sleep(backoff_s)
 
-            # Final REST fill reconciliation for any fill arriving right at socket close
-            if execute_live and account_address and (any(all_mm_oids.values()) or any(ambiguous_by_coin.values())):
+            # Final REST fill reconciliation for any fill arriving right at socket close (step 1c repeats it)
+            if execute_live and account_address and not stop.requested and (any(all_mm_oids.values()) or any(ambiguous_by_coin.values())):
                 uf_fin = await asyncio.to_thread(fetch_user_fills_checked, http, account_address)
                 oo_fin = await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
                 if uf_fin is None:
@@ -2492,6 +2447,7 @@ async def run_multi_coin_mm_ws_session(
                 # Intentional broad catch: exchange SDK may raise arbitrary errors on dead-man switch reset.
                 logger.warning("mm_schedule_cancel_clear_failed: %s", safe_exc_summary(exc))
 
+        stop.uninstall()
         if owns_client:
             http.close()
 

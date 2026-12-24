@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import shutil
 from typing import Any, Callable
 
 import httpx
@@ -37,17 +38,37 @@ def account_equity_usd_by_mode(
     return _f((margin or {}).get("accountValue")) + spot_usdc
 
 
+CORRUPT_LEDGER = "corrupt_mm_ledger_state"
+
+
+def _load_latch(path: Path) -> dict[str, Any] | None:
+    """The ledger document, or ``None`` when it cannot be read or carries no boolean ``halted``."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and isinstance(doc.get("halted"), bool) else None
+
+
 def read_ledger_halted(path: Path) -> tuple[bool, str]:
     """Fail-closed read of ``halted`` / ``halt_reason`` from an MM testnet ``ledger.json`` file."""
     if not path.is_file():
         return False, ""
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return True, "corrupt_mm_ledger_state"
-    if not isinstance(doc, dict) or not isinstance(doc.get("halted"), bool):
-        return True, "corrupt_mm_ledger_state"
+    doc = _load_latch(path)
+    if doc is None:
+        return True, CORRUPT_LEDGER
     return doc["halted"], str(doc.get("halt_reason") or "")
+
+
+def read_latch_for_update(path: Path, *, now_ms: int) -> tuple[bool, str]:
+    """:func:`read_ledger_halted` for the writer about to replace the file.
+
+    An unreadable ledger may have held a drawdown halt. The update rebuilds the file from the exchange, so the
+    halt must go into the new file (only ``reset_halt`` clears it) and the unreadable one is kept for the operator.
+    """
+    if path.is_file() and _load_latch(path) is None:
+        shutil.copy2(path, path.with_name(f"{path.name}.corrupt.{int(now_ms)}"))
+    return read_ledger_halted(path)
 
 
 def fetch_user_abstraction(
