@@ -635,6 +635,10 @@ th {
   color: var(--cyan);
 }
 
+.sortable-th.is-sorted {
+  color: var(--cyan);
+}
+
 .sort-arrow {
   color: var(--cyan);
   font-size: 10px;
