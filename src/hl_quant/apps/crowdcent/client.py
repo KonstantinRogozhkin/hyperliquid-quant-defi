@@ -225,6 +225,54 @@ class CrowdCentClient:
         data = resp.json()
         return list(data) if isinstance(data, list) else []
 
+    def resolve_download_url(self, endpoint: str, *, label: str) -> str:
+        """Resolve a CrowdCent download endpoint to its presigned redirect URL without auth header leakage."""
+        init_resp = self._request("GET", endpoint, follow_redirects=False)
+        if init_resp.status_code in _REDIRECT_STATUSES:
+            location = init_resp.headers.get("Location")
+            if not location:
+                raise CrowdCentAPIError(f"Redirect without Location while resolving {label}")
+            return str(location)
+        self._raise_for_status(init_resp, context=f"Resolve {label}")
+        raise CrowdCentAPIError(f"Expected redirect for {label}, got HTTP {init_resp.status_code}")
+
+    def resolve_training_download_url(self, version: str) -> str:
+        ver = version
+        if ver == "latest":
+            resp = self._request("GET", f"/challenges/{self.challenge_slug}/training_data/latest/")
+            self._raise_for_status(resp, context="get_training_dataset(latest)")
+            ver = str(resp.json()["version"])
+        endpoint = f"/challenges/{self.challenge_slug}/training_data/{ver}/download/"
+        return self.resolve_download_url(endpoint, label=f"training data v{ver}")
+
+    def resolve_meta_model_download_url(self) -> str:
+        endpoint = f"/challenges/{self.challenge_slug}/meta_model/download/"
+        return self.resolve_download_url(endpoint, label="meta-model")
+
+    def resolve_inference_download_url(self, release_date: str = "current") -> tuple[str, str]:
+        if release_date == "current":
+            try:
+                url = self.resolve_download_url(
+                    f"/challenges/{self.challenge_slug}/inference_data/current/download/",
+                    label="inference data (current)",
+                )
+                return url, "current"
+            except CrowdCentNotFoundError:
+                latest_info = self.get_inference_data("latest")
+                resolved = str(latest_info["release_date"]).split("T")[0]
+                url = self.resolve_download_url(
+                    f"/challenges/{self.challenge_slug}/inference_data/{resolved}/download/",
+                    label=f"inference data ({resolved})",
+                )
+                return url, "latest"
+
+        resolved = release_date
+        if resolved == "latest":
+            latest_info = self.get_inference_data("latest")
+            resolved = str(latest_info["release_date"]).split("T")[0]
+        endpoint = f"/challenges/{self.challenge_slug}/inference_data/{resolved}/download/"
+        return self.resolve_download_url(endpoint, label=f"inference data ({resolved})"), release_date
+
     def download_training_dataset(self, version: str, dest_path: Path) -> Path:
         ver = version
         if ver == "latest":
