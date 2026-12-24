@@ -147,7 +147,7 @@ def test_discover_mm_target_coins_hip3_growth_spread_filter() -> None:
     with httpx.Client() as client, patch(
         "hl_quant.hl_hip3_builder_arb.fetch_hip3_builders_and_markets", return_value=(1, fake_markets)
     ), patch("hl_quant.cross_dex_scanner.fetch_hyperliquid_quotes", return_value=fake_quotes), patch(
-        "hl_quant.hl_mm_avellaneda_stoikov._fetch_l2_bbo_spread_bps",
+        "hl_quant.apps.mm_as.discovery._fetch_l2_bbo_spread_bps",
         side_effect=lambda _c, coin, **_kw: spread_map.get(coin),
     ):
         found = mm.discover_mm_target_coins(
