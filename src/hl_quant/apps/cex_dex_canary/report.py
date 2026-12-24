@@ -43,6 +43,8 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     skipped = Counter(str(r.get("reason")) for r in rows if r.get("event") == "signal_skipped")
     return {
         "pair_sessions": len(rested),
+        "pairs_opened": sum(r["action"] == "open" for r in filled),
+        "pairs_closed": sum(r["action"] == "close" for r in filled),
         "outcomes": dict(sorted(Counter(str(r["outcome"]) for r in rested).items())),
         "both_legs_maker": _share(sum(r["outcome"] == "maker_maker" for r in rested), len(rested)),
         "opens_missed": _share(
@@ -52,6 +54,7 @@ def summarize(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             v: _share(sum(leg["how"] == "maker" for r in rested for leg in r["legs"] if leg["venue"] == v), len(rested)) for v in venues
         },
         "mean_cost_bps": _mean([r["cost_bps"] for r in filled]),
+        "mean_paper_cost_bps": _mean([r["paper_cost_bps"] for r in compared]),
         "mean_cost_minus_paper_bps": _mean([r["cost_bps"] - r["paper_cost_bps"] for r in compared]),
         "slip_over_limit": sum(bool(r.get("slip_over_limit")) for r in filled),
         "signals_skipped": dict(sorted(skipped.items())),

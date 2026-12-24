@@ -10,6 +10,7 @@ import { getStrategyGuide, STRATEGY_GUIDE_GROUPS } from "../strategyGuides";
 import type { AnalyticsPayload, OverviewPayload, StrategyDetailPayload } from "../types";
 import { buildCatalogRows } from "../strategyCatalog";
 import { strategyChartPoints, type ChartMode, type FeeMode, type Range } from "../strategyChart";
+import { ExecutionDryRunCard } from "./ExecutionDryRunCard";
 import { PnlWaterfall, PositionsTable, ScoreBar, tierLabel } from "./StrategyDetailModal";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
 import { MonthlyTable, ReserveStrategyPage, StrategyNotFoundPage } from "./StrategyPageFallback";
@@ -296,6 +297,7 @@ export function StrategyPage({
               </div>
               <PerformanceChart points={points} mode={mode} />
             </section>
+            <ExecutionDryRunCard run={detail.execution_dry_run} />
 
             <section className="sp-card">
               <div className="sp-card-tools">
@@ -359,9 +361,7 @@ export function StrategyPage({
           </section>
         )}
 
-        {detail && tab === "positions" && (
-          <section className="sp-card"><PositionsTable rows={detail.positions} /></section>
-        )}
+        {detail && tab === "positions" && <section className="sp-card"><PositionsTable rows={detail.positions} /></section>}
 
         {detail && tab === "terms" && (
           <section className="sp-card sp-grid-2">

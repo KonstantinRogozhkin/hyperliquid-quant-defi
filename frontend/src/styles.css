@@ -8041,6 +8041,9 @@ tr.deal-row:focus-visible .deal-chevron {
 .sp-card-tools-right { display: flex; align-items: center; gap: 8px; }
 .sp-card-title { margin: 0 0 4px; font-size: 16px; }
 .sp-card-sub { margin: 0; color: var(--muted); font-size: 13px; }
+.sp-dry-run { display: grid; gap: 14px; }
+.sp-dry-run .sp-text { margin: 0; }
+.sp-nowrap { white-space: nowrap; }
 .sp-card-sub .pos { color: #34d399; }
 .sp-seg { display: inline-flex; padding: 3px; border-radius: 9px; border: 1px solid #2b394c; background: #0d1726; }
 .sp-seg button { padding: 5px 12px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }

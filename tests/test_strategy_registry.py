@@ -78,6 +78,7 @@ GOLDEN_ARTIFACT_FILES: list[tuple[str, str]] = [
     ("crowding_fade_paper", "hl_crowding_fade_paper/state.json"),
     ("hlp_flow_liq_paper", "hl_hlp_flow_liq_paper/state.json"),
     ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
+    ("cex_dex_canary_dry", "hl_cex_dex_canary_dry/state.json"),
     ("fund_portfolios", "hl_portfolios/last_run.json"),
     ("forward_paper", "hl_forward_paper/state.json"),
     ("uw_feed", "hl_uw_feed/snapshot.json"),

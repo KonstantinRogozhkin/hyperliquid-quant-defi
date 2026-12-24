@@ -255,6 +255,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         artifact_file_entry("crowding_fade_paper"),
         artifact_file_entry("hlp_flow_liq_paper"),
         ("carry_risk_monitor", "hl_carry_risk_monitor/latest.json"),
+        ("cex_dex_canary_dry", "hl_cex_dex_canary_dry/state.json"),
         ("fund_portfolios", "hl_portfolios/last_run.json"),
         ("forward_paper", "hl_forward_paper/state.json"),
         ("uw_feed", "hl_uw_feed/snapshot.json"),
@@ -473,6 +474,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "hlp_flow_liq_paper": 180,
     "xs_meta_combiner": 120,
     "carry_risk_monitor": 60,
+    "cex_dex_canary_dry": 90,
     # Hourly after the fund tick (:40) with a :55 catch-up; two missed hours is stale.
     "fund_portfolios": 150,
     "ai_council_tick": 420,
