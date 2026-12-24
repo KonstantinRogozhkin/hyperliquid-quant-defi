@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from hl_quant.alpha.xsec.config import SelectivePAPConfig, XSecAlphaConfig
@@ -22,8 +22,17 @@ def build_intents(
     valuation: Valuation,
     rebalance: RebalancePlan,
     stopped: Collection[str] = (),
+    soft_trimmed: Mapping[str, Mapping[str, float]] | None = None,
 ) -> list[SleeveOrderIntent]:
-    """Turn the planned targets into order intents; ``stopped`` coins hit their hard stop and exit in full."""
+    """Turn the planned targets into order intents.
+
+    ``stopped`` coins hit their hard stop and exit in full; ``soft_trimmed`` coins give up their ``trim_frac``
+    in full. Neither waits in the passive queue, the same as on a stop-only tick.
+    """
+    held = {c: as_float(p.get("signed_notional_usd"), 0.0) for c, p in valuation.positions.items()}
+    urgent = {c: 0.0 for c in stopped} | {
+        c: held.get(c, 0.0) * (1.0 - float(t["trim_frac"])) for c, t in (soft_trimmed or {}).items() if c not in stopped
+    }
     if (
         rebalance.exec_planned_targets is not None
         and cfg.use_maker_alo
@@ -36,33 +45,25 @@ def build_intents(
         traded_imps = [
             max(0.0, as_float((ctxs.get(c) or {}).get("impact_spread_bps"), 4.0))
             for c in rebalance.exec_valid_coins
-            if c not in stopped
-            and abs(
-                rebalance.exec_planned_targets.get(c, 0.0)
-                - as_float((valuation.positions.get(c) or {}).get("signed_notional_usd"), 0.0)
-            )
-            > 1e-6
+            if abs(rebalance.exec_planned_targets.get(c, 0.0) - urgent.get(c, held.get(c, 0.0))) > 1e-6
         ]
         if traded_imps:
             p_basket = sum(estimate_passive_alo_fill_probability(iv) for iv in traded_imps) / len(traded_imps)
             damped_targets: dict[str, float] = {}
             for c in rebalance.exec_valid_coins:
                 tgt_c = rebalance.exec_planned_targets.get(c, 0.0)
-                if c in stopped:
-                    # A hard stop does not wait in the passive queue, the same as on a stop-only tick.
-                    damped_targets[c] = tgt_c
-                    continue
-                cur_c = as_float((valuation.positions.get(c) or {}).get("signed_notional_usd"), 0.0)
+                # The urgent part of a stop or a soft trim is filled already; the passive queue starts from there.
+                cur_c = urgent.get(c, held.get(c, 0.0))
                 blended_c = cur_c + p_basket * (tgt_c - cur_c)
                 if abs(blended_c) < cfg.min_position_notional_usd:
                     blended_c = 0.0 if abs(tgt_c) < cfg.min_position_notional_usd else tgt_c
                 damped_targets[c] = round(blended_c, 4)
-            if any(c in damped_targets for c in stopped):
-                # The rest of the basket filled only in part, so the stopped leg leaves its hedge uncovered.
+            if any(c in damped_targets for c in urgent):
+                # The rest of the basket filled only in part, so the urgent exit leaves its hedge uncovered.
                 _apply_opposite_leg_neutrality_trim(
                     damped_targets,
                     valuation.positions,
-                    locked_coins=set(stopped),
+                    locked_coins=set(urgent),
                     equity_usd=valuation.mid_equity,
                     frozen_net_dollar_usd=sum(
                         as_float(p.get("signed_notional_usd"), 0.0)
@@ -93,9 +94,9 @@ def build_intents(
                         target_signed_notional_usd=raw_target_ntl,
                         current_signed_notional_usd=cur_signed_ntl,
                         delta_usd=delta_ntl,
-                        urgency="batch_hourly",
+                        urgency="immediate" if coin in urgent else "batch_hourly",
                         max_slip_bps=cfg.max_impact_spread_bps,
-                        tif="Alo" if cfg.use_maker_alo else "Ioc",
+                        tif="Alo" if cfg.use_maker_alo and coin not in urgent else "Ioc",
                         ts_ms=ts_ms,
                     )
                 )

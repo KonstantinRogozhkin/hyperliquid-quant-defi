@@ -80,6 +80,8 @@ class PaperL2QueueAdapter:
         self.fees_paid_usd: float = 0.0
         self.maker_fee_bps: float = max(0.0, float(maker_fee_bps))
         self.taker_fee_bps: float = max(0.0, float(taker_fee_bps))
+        self.maker_fee_bps_by_coin: dict[str, float] = {}  # e.g. 0.30 on HIP-3 Growth; else ``maker_fee_bps``
+        self.clock_ms: int = 0  # time of the caller's tick: an order is never older than it
         self.meta: dict[str, AssetSpec] = dict(meta or {})
         self.ledger: OrderLedger | None = ledger
         self.strategy_id: str = str(strategy_id)
@@ -137,8 +139,8 @@ class PaperL2QueueAdapter:
         if coin is not None:
             book = self.books.get(coin)
             if book is not None and book.ts_ms > 0:
-                return int(book.ts_ms)
-        max_book_ts = max((b.ts_ms for b in self.books.values() if b.ts_ms > 0), default=0)
+                return max(int(book.ts_ms), self.clock_ms)
+        max_book_ts = max((b.ts_ms for b in self.books.values() if b.ts_ms > 0), default=self.clock_ms)
         return int(max_book_ts) if max_book_ts > 0 else int(time.time() * 1000)
 
     def _alloc_oid(self) -> int:
@@ -736,7 +738,7 @@ class PaperL2QueueAdapter:
                     side=ro.side,
                     fill_sz=fill_sz,
                     fill_px=ro.limit_px,
-                    fee_bps=self.maker_fee_bps,
+                    fee_bps=self.maker_fee_bps_by_coin.get(ro.coin, self.maker_fee_bps),
                 )
                 fill_rec: dict[str, Any] = {
                     "coin": ro.coin,

@@ -44,7 +44,7 @@
     "cex_equity_usd": 50000.0,
     "closed_pairs_count": 0,
     "closed_trades": [],
-    "config_hash": "bd26d577a8ba",
+    "config_hash": "f2df3508d1ef",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 3.75,
@@ -96,7 +96,7 @@
       "entry_cost_usd": 10.0,
       "entry_hl_mark_px": 100.0,
       "entry_spread_apr_pct": 40.0,
-      "est_exit_cost_usd": 8.5,
+      "est_exit_cost_usd": 9.0,
       "ewma_12h_apr_pct": -34.8561,
       "ewma_spread_apr_pct": 41.942,
       "hard_flip_streak": {
@@ -272,7 +272,7 @@
      1.001,
      10.0,
      "dev",
-     "bd26d577a8ba"
+     "f2df3508d1ef"
     ]
    ]
   }
@@ -286,7 +286,7 @@
    "cex_equity_usd": 50000.0,
    "closed_pairs_count": 0,
    "closed_trades": [],
-   "config_hash": "bd26d577a8ba",
+   "config_hash": "f2df3508d1ef",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 3.75,
@@ -338,7 +338,7 @@
      "entry_cost_usd": 10.0,
      "entry_hl_mark_px": 100.0,
      "entry_spread_apr_pct": 40.0,
-     "est_exit_cost_usd": 8.5,
+     "est_exit_cost_usd": 9.0,
      "ewma_12h_apr_pct": -34.8561,
      "ewma_spread_apr_pct": 41.942,
      "hard_flip_streak": {

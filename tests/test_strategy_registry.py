@@ -418,7 +418,7 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "hip3_equity_rv_paper",
         [
-            ("max_leverage", "1.5x gross leverage cap (15% per symbol)"),
+            ("max_leverage", "2.1x gross leverage cap (15% per symbol)"),
             ("max_dd_pct", "6.0% hard trailing DD stop"),
             ("venue_caps", "HIP-3 xyz clusters (Semis · Tech · Macro · Crypto-Proxy)"),
             ("redemption_window_en", "T+1h hourly mark / rebalance"),

@@ -31,6 +31,7 @@ import httpx
 from hl_quant.execution.mm_ledger_helpers import (
     account_equity_usd_by_mode as account_equity_usd,
     fetch_user_abstraction as _fetch_user_abstraction,
+    read_latch_for_update,
     read_ledger_halted as _read_ledger_halted,
 )
 from hl_quant.hl_testnet_executor import TESTNET_INFO_URL
@@ -350,8 +351,7 @@ def update_mm_testnet_ledger(
     peak = max(_f(prev.get("peak_pnl_usd"), pnl) if prev else pnl, pnl)
     base = max(flows, 1.0)
     dd_pct = max(0.0, (peak - pnl) / base * 100.0)
-    halted = bool(prev.get("halted"))
-    halt_reason = str(prev.get("halt_reason") or "")
+    halted, halt_reason = read_latch_for_update(out_dir / LEDGER_FILE, now_ms=now_ms)
     if not halted and flows > 0.0 and dd_pct >= float(max_drawdown_pct):
         halted = True
         halt_reason = f"drawdown {dd_pct:.2f}% >= {float(max_drawdown_pct):.2f}% of net flows"

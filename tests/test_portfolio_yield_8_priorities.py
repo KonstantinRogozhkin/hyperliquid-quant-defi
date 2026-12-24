@@ -273,7 +273,7 @@ def test_p2_double_cash_dilution_margin_budget_and_cex_dex_alo_rt_cost() -> None
 
     sig = inspect.signature(cex_dex_cli.main)
     assert sig.parameters["enable_maker_first_legging"].default.default is False
-    assert sig.parameters["cex_maker_fee_bps"].default.default == pytest.approx(0.10)
+    assert sig.parameters["cex_maker_fee_bps"].default.default == pytest.approx(2.0)
     assert sig.parameters["maker_subslot_lvr_bps"].default.default == pytest.approx(0.50)
     assert sig.parameters["rebalance_drag_bps"].default.default == pytest.approx(0.0)
 
@@ -283,12 +283,11 @@ def test_p2_double_cash_dilution_margin_budget_and_cex_dex_alo_rt_cost() -> None
         use_passive_alo=True,
         enable_maker_first_legging=False,
         hl_maker_fee_bps=1.50,
-        cex_maker_fee_bps=0.10,
         maker_subslot_lvr_bps=0.50,
         rebalance_drag_bps=0.0,
     )
-    rt_bps = 2.0 * (cfg_cdx.hl_maker_fee_bps + cfg_cdx.cex_maker_fee_bps) + cfg_cdx.maker_subslot_lvr_bps
-    assert 3.0 <= rt_bps <= 3.8
+    # Base-tier tariffs: 1.5 bps (HL) + 0.5 bps (LVR) + 2.0 bps (CEX) each way.
+    assert 2.0 * cfg_cdx.one_way_total_bps_for("okx") == pytest.approx(8.0)
 
 
 # --------------------------------------------------------------------------- Priority 3 (Micro-Alpha Adaptive L2 Clip Slicing)
@@ -427,7 +426,13 @@ def test_p5_mm_30s_adverse_horizon_us_open_mult_bootstrap_and_hip3_tkan(
             "io:OAI": {"observed_at_ms": now_ms - int(228.2 * 60_000), "kappa": 1.2, "A": 0.5},
         },
     )
-    with patch("subprocess.run") as mock_run:
+    # 75 s (the former default) gives 14 windows of the 50 a calibration needs, so nothing is recorded by default.
+    with patch("subprocess.run") as mock_run, patch.dict("os.environ", {"HL_MM_BOOTSTRAP_CALIBRATION_SEC": "75"}):
+        assert mm_paper_cli._maybe_bootstrap_missing_or_stale_calibrations(
+            tmp_path, ("io:OAI",), max_calibration_age_hours=3.0, min_book_spread_bps=2.5, hip3_growth_mode=True, now_ms=now_ms
+        ) == []
+    assert not mock_run.called
+    with patch("subprocess.run") as mock_run, patch.dict("os.environ", {"HL_MM_BOOTSTRAP_CALIBRATION_SEC": "300"}):
         bootstrapped = mm_paper_cli._maybe_bootstrap_missing_or_stale_calibrations(
             tmp_path,
             ("io:OAI", "xyz:MU"),

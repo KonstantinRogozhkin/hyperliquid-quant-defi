@@ -20,7 +20,7 @@ HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 3_600_000
 
 
-_XSEC_CACHE_SAFE_LOOKBACK_HOURS = 768  # 32d: safely inside xsec_candle_cache's 35d retention window
+_XSEC_CACHE_SAFE_LOOKBACK_HOURS = 768  # 32d: safely inside xsec_candle_cache's 40d retention window
 
 
 DEFAULT_PAIRS: tuple[tuple[str, str], ...] = (

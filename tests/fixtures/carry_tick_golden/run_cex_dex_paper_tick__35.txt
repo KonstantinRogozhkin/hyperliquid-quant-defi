@@ -44,7 +44,7 @@
     "cex_equity_usd": 50000.0,
     "closed_pairs_count": 0,
     "closed_trades": [],
-    "config_hash": "f7916f410bfb",
+    "config_hash": "588cf3cb19c8",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 0.15,
@@ -85,7 +85,7 @@
       "cex_raw_symbol": "SOLUSDT",
       "cex_venue": "bybit",
       "coin": "SOL",
-      "config_hash": "f7916f410bfb",
+      "config_hash": "588cf3cb19c8",
       "cum_basis_mtm_usd": 0.0,
       "cum_basis_pnl_usd": 0.0,
       "cum_funding_usd": 0.15,
@@ -94,7 +94,7 @@
       "entry_cost_usd": 10.0,
       "entry_hl_mark_px": 100.0,
       "entry_spread_apr_pct": 40.0,
-      "est_exit_cost_usd": 8.5,
+      "est_exit_cost_usd": 9.0,
       "ewma_12h_apr_pct": 78.84,
       "ewma_spread_apr_pct": 41.942,
       "hl_margin_usd": 5000.1667,
@@ -219,7 +219,7 @@
      1.001,
      10.0,
      "dev",
-     "f7916f410bfb"
+     "588cf3cb19c8"
     ]
    ]
   }
@@ -233,7 +233,7 @@
    "cex_equity_usd": 50000.0,
    "closed_pairs_count": 0,
    "closed_trades": [],
-   "config_hash": "f7916f410bfb",
+   "config_hash": "588cf3cb19c8",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 0.15,
@@ -274,7 +274,7 @@
      "cex_raw_symbol": "SOLUSDT",
      "cex_venue": "bybit",
      "coin": "SOL",
-     "config_hash": "f7916f410bfb",
+     "config_hash": "588cf3cb19c8",
      "cum_basis_mtm_usd": 0.0,
      "cum_basis_pnl_usd": 0.0,
      "cum_funding_usd": 0.15,
@@ -283,7 +283,7 @@
      "entry_cost_usd": 10.0,
      "entry_hl_mark_px": 100.0,
      "entry_spread_apr_pct": 40.0,
-     "est_exit_cost_usd": 8.5,
+     "est_exit_cost_usd": 9.0,
      "ewma_12h_apr_pct": 78.84,
      "ewma_spread_apr_pct": 41.942,
      "hl_margin_usd": 5000.1667,

@@ -48,8 +48,10 @@ def main(
             whale_cache_path=shared_whale_cache,
         )
     )
+    if snap.whales_failed > 0.20 * snap.whales_scanned:
+        # Keep the previous snapshot: "no walls" read from failed requests would switch the cascade guard off.
+        raise SystemExit(f"whale scan incomplete: {snap.whales_failed} of {snap.whales_scanned} wallets failed")
     md = lfa.format_liq_funding_markdown(snap)
-
     output_dir.mkdir(parents=True, exist_ok=True)
     _write_text_atomic(output_dir / "snapshot.json", json.dumps(snap.to_dict(), indent=2))
     _write_text_atomic(output_dir / "report.md", md)
@@ -57,9 +59,7 @@ def main(
         _write_text_atomic(report_path, md)
 
     if telegram:
-        token, chat_id, thread_id = pt.load_telegram_credentials(
-            (ROOT / ".env",)
-        )
+        token, chat_id, thread_id = pt.load_telegram_credentials((ROOT / ".env",))
         if token and chat_id:
             try:
                 rich = lfa.format_liq_funding_telegram_rich_html(snap)

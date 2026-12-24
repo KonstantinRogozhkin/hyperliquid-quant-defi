@@ -59,7 +59,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 0,
-    "config_hash": "dbf1c2bc04c3",
+    "config_hash": "5cd290a87c14",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 0.7306,
@@ -100,7 +100,7 @@
       "cex_raw_symbol": "BTC-USDT-SWAP",
       "cex_venue": "okx",
       "coin": "BTC",
-      "config_hash": "dbf1c2bc04c3",
+      "config_hash": "5cd290a87c14",
       "cum_basis_mtm_usd": 0.0,
       "cum_funding_usd": 0.7306,
       "direction": "Short HL / Long okx",
@@ -243,7 +243,7 @@
      1.0,
      0.0,
      "dev",
-     "dbf1c2bc04c3"
+     "5cd290a87c14"
     ]
    ]
   }
@@ -254,7 +254,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 0,
-   "config_hash": "dbf1c2bc04c3",
+   "config_hash": "5cd290a87c14",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 0.7306,
@@ -295,7 +295,7 @@
      "cex_raw_symbol": "BTC-USDT-SWAP",
      "cex_venue": "okx",
      "coin": "BTC",
-     "config_hash": "dbf1c2bc04c3",
+     "config_hash": "5cd290a87c14",
      "cum_basis_mtm_usd": 0.0,
      "cum_funding_usd": 0.7306,
      "direction": "Short HL / Long okx",

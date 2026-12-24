@@ -314,33 +314,33 @@
   },
   {
     "account": {
-      "equity_usd": 49874.3864,
-      "margin_locked_usd": 24770.21,
-      "rebalance_turnover_usd": 9914.92,
-      "tick_costs_usd": 2.696,
+      "equity_usd": 49873.1808,
+      "margin_locked_usd": 25020.98,
+      "rebalance_turnover_usd": 9566.39,
+      "tick_costs_usd": 3.9015,
       "tick_funding_usd": 5.2105,
-      "tick_net_pnl_usd": -26.3504,
+      "tick_net_pnl_usd": -27.556,
       "tick_price_pnl_usd": -29.1217,
       "tick_reserve_yield_usd": 0.256752
     },
     "actions": {
-      "PARTIAL_CLOSE": 4,
+      "PARTIAL_CLOSE": 3,
       "REBALANCE": 2
     },
-    "fund_nav": 249957.4,
+    "fund_nav": 249956.91,
     "positions": {
       "APT": 5811.18,
-      "ARB": -5307.02,
+      "ARB": -5122.3,
       "AVAX": 6027.8,
-      "BTC": -3964.3,
-      "DOGE": -4195.49,
+      "BTC": -3932.79,
+      "DOGE": -4572.55,
       "ETH": 2852.43,
       "INJ": 5807.35,
       "LINK": 6144.41,
       "NEAR": 6200.03,
-      "OP": -5985.25,
+      "OP": -6190.12,
       "SEI": -6068.25,
-      "SOL": 4203.08,
+      "SOL": 4589.68,
       "SUI": -5965.73,
       "TIA": -5778.31
     }

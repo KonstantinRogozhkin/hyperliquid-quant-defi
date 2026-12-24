@@ -32,6 +32,13 @@ def commit_coin(tk: QueueTick, cand: CoinQuote) -> Flow:
     if not cand.is_dropped and cand.fills_delta > 0:
         prev_bid_px = float(cand.prev_s.get("last_bid_px") or cand.prev_s.get("bid_px") or 0.0)
         prev_ask_px = float(cand.prev_s.get("last_ask_px") or cand.prev_s.get("ask_px") or 0.0)
+        # The job runs every 15 minutes. A quote of the previous run was cancelled long before this fill (which
+        # is dated "now"): its price would book the whole 15-minute move as a 60s markout, always against us.
+        # The P&L books such a fill at a half-spread from the current mid, and so does the markout.
+        quote_life_ms = 1_000.0 * max(tk.horizon_s, float(cand.coin_params.max_quote_age_sec))
+        if cand.coin_prev_obs_ms > 0 and ts_ms - cand.coin_prev_obs_ms > quote_life_ms:
+            prev_bid_px = cand.mid * (1.0 - cand.fill_half_sp_bps / 1e4)
+            prev_ask_px = cand.mid * (1.0 + cand.fill_half_sp_bps / 1e4)
         if cand.bid_fill_d > 0:
             f_px_b = (
                 prev_bid_px

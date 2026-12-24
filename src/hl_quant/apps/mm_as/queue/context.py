@@ -132,6 +132,7 @@ class CoinQuote:
     eff_prev_ewma_mk: Any = None
     eff_tox_mult: Any = None
     fill_half_sp_bps: Any = None
+    fill_side: str | None = None
     fills_delta: Any = None
     floor_half_sp_bps: Any = None
     funding_pnl: Any = None

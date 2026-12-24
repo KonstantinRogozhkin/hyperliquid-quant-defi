@@ -72,6 +72,7 @@
    "TestnetExecutorVenueAdapter",
    [
     "allow_entry_orders",
+    "blocked_entry_coins",
     "cancel_unconfirmed_coins",
     "enable_beta_hedge_fallback",
     "force_residual_unwind",
@@ -113,6 +114,7 @@
     "spot_usdc_usd": 10.0
    },
    "drawdown_pct": 0.0,
+   "entry_blocked_coins": [],
    "equity_usd": 937.56,
    "execution_core": {
     "boot_halted": false,
@@ -174,6 +176,7 @@
     "ledger_open_orders_count": 2,
     "ledger_summary_path": "<ROOT>/audit/hl_order_ledger/summary.json",
     "mode": "testnet_live",
+    "position_baseline": [],
     "registry_enabled": true,
     "registry_rejected": {},
     "strategy_id": "targets_override"
@@ -422,6 +425,7 @@
      "coin_stop_loss_cooldown_coins": [],
      "coin_stop_loss_triggered": [],
      "drawdown_pct": 0.0,
+     "entry_blocked_coins": [],
      "equity_usd": 937.56,
      "foreign_coins": [],
      "free_margin_usd": 927.56,

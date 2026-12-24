@@ -61,6 +61,15 @@ def _infer_passive_sz_decimals(mid_px: float) -> int:
     return 0
 
 
+def _paper_sz_decimals(mid_px: float) -> int:
+    """``szDecimals`` for paper quotes: a price may carry ``6 - szDecimals`` decimals.
+
+    From $100 up the five-significant-figure rule binds first and four size decimals do no harm. Below that they
+    would round a quote to a whole cent: 20 bps on a $5 coin, and no bid at all under $0.01.
+    """
+    return 4 if mid_px >= 100.0 else _infer_passive_sz_decimals(mid_px)
+
+
 def _is_valid_l2_snapshot(s: L2BookSnapshot) -> bool:
     return (
         math.isfinite(s.best_bid)

@@ -59,7 +59,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 0,
-    "config_hash": "dcaa533836c3",
+    "config_hash": "c0a0daf19727",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.0,
     "cum_funding_usd": 0.0,
@@ -212,7 +212,7 @@
      1.0,
      0.0,
      "dev",
-     "dcaa533836c3"
+     "c0a0daf19727"
     ]
    ]
   }
@@ -223,7 +223,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 0,
-   "config_hash": "dcaa533836c3",
+   "config_hash": "c0a0daf19727",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.0,
    "cum_funding_usd": 0.0,

@@ -20,6 +20,7 @@ from hl_quant.apps.cex_dex_basis.config import HL_INFO_URL, CexDexBasisConfig
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
+from hl_quant.portfolio.accounting import cost_from_bps
 
 HOURS_PER_YEAR = 8760.0
 
@@ -236,8 +237,6 @@ def run_cex_dex_basis_paper_tick(
         equity += idle_earn
         cum_idle += idle_earn
 
-    cost_one_way = ((eff_cfg.round_trip_fee_bps / 2.0) + (eff_cfg.slippage_bps / 2.0)) / 1e4
-
     # 1b. Cross-sectional USDT/USDC FX basis bias per venue (applied only with >= fx_bias_min_coins liquid pairs)
     venue_fx_bias_bps: dict[str, float] = {}
     if eff_cfg.use_fx_normalized_basis:
@@ -309,7 +308,7 @@ def run_cex_dex_basis_paper_tick(
             or adverse_widen >= eff_cfg.stop_loss_widen_bps
         )
         if should_close:
-            exit_fee = ntl * cost_one_way
+            exit_fee = cost_from_bps(ntl, eff_cfg.round_trip_cost_bps(venue) / 2.0)
             equity -= exit_fee
             cum_costs += exit_fee
             closed_cnt += 1
@@ -339,7 +338,9 @@ def run_cex_dex_basis_paper_tick(
     # 3. Hard DD stop: flatten all open basis pairs
     if halted and kept_positions:
         for pos in kept_positions:
-            fee = as_float(pos.get("notional_usd")) * cost_one_way
+            fee = cost_from_bps(
+                as_float(pos.get("notional_usd")), eff_cfg.round_trip_cost_bps(str(pos.get("cex_venue") or "")) / 2.0
+            )
             equity -= fee
             cum_costs += fee
             closed_cnt += 1
@@ -365,6 +366,7 @@ def run_cex_dex_basis_paper_tick(
     consensus_rejected = 0
     funding_rejected = 0
     persistence_pending = 0
+    cost_rejected = 0
     persist_floor_bps = eff_cfg.entry_basis_bps * eff_cfg.persist_ratio
     held_coins = {str(p.get("coin") or "").upper() for p in kept_positions}
     for venue, vmap in eff_cex.items():
@@ -425,6 +427,10 @@ def run_cex_dex_basis_paper_tick(
             if effective_score_bps < eff_cfg.entry_basis_bps:
                 funding_rejected += 1
                 continue
+            # The pair closes near exit_basis_bps: what is left has to pay for both legs, in and out.
+            if effective_score_bps - eff_cfg.exit_basis_bps <= eff_cfg.round_trip_cost_bps(venue):
+                cost_rejected += 1
+                continue
             if eff_cfg.min_persist_ticks > 1 and streak < eff_cfg.min_persist_ticks:
                 persistence_pending += 1
                 continue
@@ -464,7 +470,9 @@ def run_cex_dex_basis_paper_tick(
                 continue
             if used_margin + req_slot_margin > equity * 0.85:
                 break
-            entry_fee = eff_cfg.slot_notional_usd * cost_one_way
+            entry_fee = cost_from_bps(
+                eff_cfg.slot_notional_usd, eff_cfg.round_trip_cost_bps(cand["cex_venue"]) / 2.0
+            )
             equity -= entry_fee
             cum_costs += entry_fee
             kept_positions.append(
@@ -520,6 +528,7 @@ def run_cex_dex_basis_paper_tick(
             "consensus_rejected": consensus_rejected,
             "funding_rejected": funding_rejected,
             "persistence_pending": persistence_pending,
+            "cost_rejected": cost_rejected,
             "fx_bias_bps_by_venue": {v: round(b, 2) for v, b in sorted(venue_fx_bias_bps.items())},
             "top_basis_bps": round(abs(candidates[0]["basis_bps"]), 2) if candidates else 0.0,
             "top_score_bps": round(candidates[0]["effective_score_bps"], 2) if candidates else 0.0,

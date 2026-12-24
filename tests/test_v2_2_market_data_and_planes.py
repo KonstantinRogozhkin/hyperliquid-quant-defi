@@ -521,7 +521,9 @@ def test_low_latency_runner_fail_closed_circuit_breaker_and_staleness(tmp_path: 
     assert len(adapter.resting_orders) == 0
 
     # Clear circuit breaker and re-quote
-    (tmp_path / "circuit_breaker.json").write_text(json.dumps({"tripped": False, "severity": "ok"}), encoding="utf-8")
+    (tmp_path / "circuit_breaker.json").write_text(
+        json.dumps({"tripped": False, "severity": "ok", "evaluated_at_ms": t0 + 300}), encoding="utf-8"
+    )
     rep_re = runner.on_snapshot(bus.snapshot(now_ms=t0 + 400), now_ms=t0 + 400)
     assert rep_re.halted is False
     assert len(adapter.resting_orders) == 2

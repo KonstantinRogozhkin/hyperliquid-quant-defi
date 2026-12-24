@@ -208,17 +208,21 @@ def test_hip3_tradfi_mm_accounting_identity_fee_not_waived_and_mark_to_mid(tmp_p
         starting_capital_usd=50_000.0,
         target_edge_bps=1.0,
         maker_fee_bps=5.0,  # exceeds gross half-spread capture -> must STILL charge fee from cash
-        adverse_selection_half_spread_mult=0.5,
         tier0_idle_apr_pct=10.0,
     )
     d = tmp_path / "mm"
     snaps1 = [
         {"symbol": "xyz:NVDA", "dex": "xyz", "mark_px": 100.0, "day_ntl_vlm": 5_000_000.0, "book": _book(99.99, 100.01, 15.0, 5.0)},
     ]
-    r1 = run_hip3_tradfi_mm_paper_tick(None, state_dir=d, cfg=cfg, now_ms=reg_ms, market_snapshots=snaps1)
+    placed = run_hip3_tradfi_mm_paper_tick(None, state_dir=d, cfg=cfg, now_ms=reg_ms, market_snapshots=snaps1)["state"]
+    assert placed["positions"] == {} and placed["cum_costs_usd"] == 0.0
+    # The next tick finds the quote traded through.
+    r1 = run_hip3_tradfi_mm_paper_tick(
+        None, state_dir=d, cfg=cfg, now_ms=reg_ms + 600_000, market_snapshots=[{**snaps1[0], "traded_range": (99.0, 100.5)}]
+    )
     s1 = r1["state"]
-    assert s1["cum_costs_usd"] > s1["cum_spread_pnl_usd"]
-    assert s1["equity_usd"] < 50_000.0
+    assert s1["cum_costs_usd"] > s1["cum_spread_pnl_usd"] > 0.0
+    assert s1["equity_usd"] - s1["cum_idle_yield_usd"] < 50_000.0
     assert s1["equity_usd"] == pytest.approx(
         s1["starting_capital_usd"] + s1["cum_spread_pnl_usd"] + s1["cum_inventory_pnl_usd"] + s1["cum_idle_yield_usd"] - s1["cum_costs_usd"],
         abs=1e-3,
@@ -229,7 +233,7 @@ def test_hip3_tradfi_mm_accounting_identity_fee_not_waived_and_mark_to_mid(tmp_p
     snaps2 = [
         {"symbol": "xyz:NVDA", "dex": "xyz", "mark_px": 100.0, "day_ntl_vlm": 5_000_000.0, "book": _book(100.99, 101.01, 12.0, 8.0)},
     ]
-    r2 = run_hip3_tradfi_mm_paper_tick(None, state_dir=d, cfg=cfg, now_ms=reg_ms + 3_600_000, market_snapshots=snaps2)
+    r2 = run_hip3_tradfi_mm_paper_tick(None, state_dir=d, cfg=cfg, now_ms=reg_ms + 600_000 + 3_600_000, market_snapshots=snaps2)
     s2 = r2["state"]
     assert s2["cum_inventory_pnl_usd"] > 0.5
     assert s2["equity_usd"] == pytest.approx(
@@ -240,7 +244,7 @@ def test_hip3_tradfi_mm_accounting_identity_fee_not_waived_and_mark_to_mid(tmp_p
     # Idle yield must deduct locked margin (gross / max_gross_leverage)
     prev_gross = abs(s1["positions"]["xyz:NVDA"]["qty"] * s1["positions"]["xyz:NVDA"]["mark_px"])
     expected_free = max(0.0, s1["cash_usd"] - prev_gross / cfg.max_gross_leverage)
-    assert s2["cum_idle_yield_usd"] == pytest.approx(expected_free * 0.10 / 8_760.0, abs=1e-3)
+    assert s2["cum_idle_yield_usd"] - s1["cum_idle_yield_usd"] == pytest.approx(expected_free * 0.10 / 8_760.0, abs=1e-3)
 
 
 def test_hip3_equity_rv_flattens_on_empty_targets_and_deducts_locked_margin(tmp_path: Path) -> None:

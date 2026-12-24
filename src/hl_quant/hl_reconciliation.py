@@ -18,6 +18,12 @@ from typing import Any
 import httpx
 
 from hl_quant.common import make_client, read_json_safe, write_json_atomic
+from hl_quant.execution.snapshot_rollforward import (
+    OwnFill,
+    external_flow_since_snapshot,
+    own_fills_since_snapshot,
+    roll_position_forward,
+)
 
 TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
 
@@ -278,32 +284,6 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
     return known
 
 
-def _external_flow_since_snapshot(
-    client: httpx.Client,
-    *,
-    data_root: Path,
-    account_address: str,
-) -> tuple[float, str]:
-    """Net external USDC flow on the exchange ledger after the risk-probe equity snapshot.
-
-    Returns ``(flow_usd, status)``; status is ``applied``, ``no_snapshot`` or ``ledger_unavailable``
-    (flow 0: without the ledger the comparison stays unadjusted, as before).
-    """
-    risk = read_json_safe(data_root / "hl_testnet_risk" / "latest.json") or {}
-    snap_ms = int(_f(risk.get("observed_at_ms")))
-    if snap_ms <= 0:
-        return 0.0, "no_snapshot"
-    from hl_quant import hl_post_trade_attribution as pta
-
-    try:
-        rows = pta.fetch_all_user_ledger_updates(client, account_address, start_time_ms=snap_ms + 1)
-    except Exception:  # noqa: BLE001 - read-only monitor: fall back to the unadjusted comparison
-        return 0.0, "ledger_unavailable"
-    rows = [r for r in rows if isinstance(r, dict) and int(_f(r.get("time"))) > snap_ms]
-    flow = pta.net_external_usdc_flow_usd(rows, account_address)
-    return (float(flow) if flow is not None else 0.0), "applied"
-
-
 def run_reconciliation_tick(
     client: httpx.Client | None = None,
     *,
@@ -325,6 +305,7 @@ def run_reconciliation_tick(
     ex_marks: dict[str, float] = {}
     flow_adj_usd = 0.0
     flow_adj_status = "not_applied"
+    own_fills: dict[str, list[OwnFill]] = {}
     if clearinghouse_state is None:
         if not account_address:
             raise ValueError("account_address is required when clearinghouse_state is not provided")
@@ -339,8 +320,9 @@ def run_reconciliation_tick(
             for c_k, sz_v in acct.positions_sz.items():
                 if abs(float(sz_v)) > 1e-12 and c_k in acct.position_notional_usd:
                     ex_marks[str(c_k)] = abs(float(acct.position_notional_usd[c_k])) / abs(float(sz_v))
+            own_fills = own_fills_since_snapshot(data_root, acct.recent_fills)
             if local_equity_usd is None:
-                flow_adj_usd, flow_adj_status = _external_flow_since_snapshot(
+                flow_adj_usd, flow_adj_status = external_flow_since_snapshot(
                     http_client, data_root=data_root, account_address=account_address
                 )
         finally:
@@ -361,11 +343,16 @@ def run_reconciliation_tick(
             rows_iter = [(str(r["coin"]), r) for r in per_coin if isinstance(r, dict) and r.get("coin")]
         elif isinstance(per_coin, dict):
             rows_iter = [(str(c), r) for c, r in per_coin.items() if isinstance(r, dict)]
+        snapshot_coins = {c for c, _ in rows_iter}
+        rows_iter.extend((c, {"szi": 0.0}) for c in sorted(own_fills) if c not in snapshot_coins)
         for c_name, row in rows_iter:
             has_szi = row.get("szi") is not None
             szi_loc = _f(row.get("szi"))
             mark_loc = _f(row.get("mark_px"))
-            if has_szi and c_name in ex_marks and ex_marks[c_name] > 0.0:
+            if has_szi and c_name in own_fills:
+                loc_p[c_name], eq_change = roll_position_forward(szi_loc, mark_loc, own_fills[c_name], ex_marks.get(c_name))
+                eq_mtm_adj += eq_change
+            elif has_szi and c_name in ex_marks and ex_marks[c_name] > 0.0:
                 # Re-price local base quantity szi at contemporaneous exchange mark so 7-minute
                 # market moves never trigger false pos_drift / equity_drift halts.
                 loc_p[c_name] = szi_loc * ex_marks[c_name]
@@ -398,6 +385,7 @@ def run_reconciliation_tick(
             report["ok"] = len(report["breaches"]) == 0
     report["local_equity_flow_adjust_usd"] = round(flow_adj_usd, 2)
     report["local_equity_flow_adjust_status"] = flow_adj_status
+    report["own_fills_since_snapshot"] = sum(len(rows) for rows in own_fills.values())
     report["observed_at_ms"] = ts_ms
     report["observed_at_utc"] = obs_utc
     write_json_atomic(data_root / "hl_reconciliation" / "latest.json", report)

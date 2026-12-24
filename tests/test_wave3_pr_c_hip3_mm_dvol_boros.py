@@ -717,8 +717,8 @@ def test_pr138_round2_ewma14_open_pos_dvol_queue_cap_and_boros_settle_fee_teleme
     (cal_dir / "calibration.json").write_text(
         json.dumps(
             {
-                "xyz:SILVER": {
-                    "coin": "xyz:SILVER",
+                "xyz:MSTR": {
+                    "coin": "xyz:MSTR",
                     "calibration_ok": True,
                     "observed_at_ms": t0 - 60_000,
                     "implied_min_half_spread_bps": 2.0,
@@ -739,40 +739,41 @@ def test_pr138_round2_ewma14_open_pos_dvol_queue_cap_and_boros_settle_fee_teleme
         base_order_usd=100.0,
         clamp_to_bbo=False,
     )
+    # MSTR, not SILVER: the BTC DVOL cap applies only to crypto-sensitive HIP-3 coins.
     # Case (a): pre-existing $300 long > $250 DVOL cap -> downward sweep (-15 bps) MUST NOT fill bid!
     (q_dir / "summary.json").write_text(
-        json.dumps({"observed_at_ms": t0, "summaries": {"xyz:SILVER": {"inventory_usd": 300.0, "last_mid_px": 30.0, "observed_at_ms": t0}}}),
+        json.dumps({"observed_at_ms": t0, "summaries": {"xyz:MSTR": {"inventory_usd": 300.0, "last_mid_px": 30.0, "observed_at_ms": t0}}}),
         encoding="utf-8",
     )
     res_a = mm.run_mm_paper_queue_tick(
         mm_root,
-        coins=("xyz:SILVER",),
-        snapshots={"xyz:SILVER": ([(29.945, 500.0)], [(29.965, 500.0)])},  # -15 bps downward sweep
+        coins=("xyz:MSTR",),
+        snapshots={"xyz:MSTR": ([(29.945, 500.0)], [(29.965, 500.0)])},  # -15 bps downward sweep
         params=q_params,
         out_subdir="hl_mm_paper_queue",
         now_ms=t0 + 5_000,
-        growth_mode_by_coin={"xyz:SILVER": True},
+        growth_mode_by_coin={"xyz:MSTR": True},
         btc_dvol=65.0,
     )
-    assert res_a["summaries"]["xyz:SILVER"]["inventory_usd"] == pytest.approx(300.0)
-    assert res_a["summaries"]["xyz:SILVER"]["fills_count"] == 0
+    assert res_a["summaries"]["xyz:MSTR"]["inventory_usd"] == pytest.approx(300.0)
+    assert res_a["summaries"]["xyz:MSTR"]["fills_count"] == 0
 
     # Case (b): pre-existing $200 long < $250 DVOL cap -> downward sweep (-15 bps) fills at most $50 -> capped at $250!
     (q_dir / "summary.json").write_text(
-        json.dumps({"observed_at_ms": t0, "summaries": {"xyz:SILVER": {"inventory_usd": 200.0, "last_mid_px": 30.0, "observed_at_ms": t0}}}),
+        json.dumps({"observed_at_ms": t0, "summaries": {"xyz:MSTR": {"inventory_usd": 200.0, "last_mid_px": 30.0, "observed_at_ms": t0}}}),
         encoding="utf-8",
     )
     res_b = mm.run_mm_paper_queue_tick(
         mm_root,
-        coins=("xyz:SILVER",),
-        snapshots={"xyz:SILVER": ([(29.945, 500.0)], [(29.965, 500.0)])},
+        coins=("xyz:MSTR",),
+        snapshots={"xyz:MSTR": ([(29.945, 500.0)], [(29.965, 500.0)])},
         params=q_params,
         out_subdir="hl_mm_paper_queue",
         now_ms=t0 + 5_000,
-        growth_mode_by_coin={"xyz:SILVER": True},
+        growth_mode_by_coin={"xyz:MSTR": True},
         btc_dvol=65.0,
     )
-    assert res_b["summaries"]["xyz:SILVER"]["inventory_usd"] <= 250.0 + 1e-6
+    assert res_b["summaries"]["xyz:MSTR"]["inventory_usd"] <= 250.0 + 1e-6
 
 
 def test_pr138_round3_cex_short_interval_14d_ewma_full_window_and_okx_pagination() -> None:

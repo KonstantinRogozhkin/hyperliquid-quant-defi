@@ -396,12 +396,9 @@ def run_hip3_equity_rv_paper_tick(
     max_dd = max(as_float(state.get("max_drawdown_pct"), 0.0), dd_pct)
     halted = bool(state.get("dd_stop_halted")) or dd_pct >= eff_cfg.max_dd_stop_pct
 
-    cost_rate = (eff_cfg.maker_fee_bps + eff_cfg.slippage_bps) / 1e4
-
     # 3. Hard DD stop: flatten immediately
     if halted and kept_positions:
-        turnover = sum(as_float(p.get("notional_usd")) for p in kept_positions)
-        fee = turnover * cost_rate
+        fee = sum(as_float(p.get("notional_usd")) * eff_cfg.cost_rate(str(p.get("coin") or "")) for p in kept_positions)
         equity -= fee
         cum_costs += fee
         kept_positions = []
@@ -467,7 +464,7 @@ def run_hip3_equity_rv_paper_tick(
                 continue
             tgt_ntl = tgt_w * equity
             delta_ntl = tgt_ntl - cur_ntl
-            fee = abs(delta_ntl) * cost_rate
+            fee = abs(delta_ntl) * eff_cfg.cost_rate(coin)
             equity -= fee
             cum_costs += fee
             if abs(tgt_ntl) < 10.0:
@@ -498,7 +495,7 @@ def run_hip3_equity_rv_paper_tick(
         for pos in kept_positions:
             coin = str(pos.get("coin") or "")
             if coin in blackout_syms:
-                fee = as_float(pos.get("notional_usd")) * cost_rate
+                fee = as_float(pos.get("notional_usd")) * eff_cfg.cost_rate(coin)
                 equity -= fee
                 cum_costs += fee
                 continue

@@ -963,7 +963,11 @@ class OrderLedger:
                     ts_ms=ts_v,
                 )
                 reconciled_filled.append(rec.cloid)
-            elif rec.state == OrderState.CANCEL_PENDING:
+            elif rec.state == OrderState.CANCEL_PENDING or (
+                # The exchange drops a reduce-only order itself once the position is gone. Had it filled
+                # instead, the position comparison below would still catch the difference.
+                rec.reduce_only and not _opt_finite_float(exchange_positions.get(rec.coin))
+            ):
                 self.append_event(
                     OrderEventType.RECONCILED_CANCELLED,
                     cloid=rec.cloid,

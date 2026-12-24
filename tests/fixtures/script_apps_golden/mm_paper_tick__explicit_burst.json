@@ -383,14 +383,14 @@
      {
       "cascade_bias": "downside_cascade",
       "coin": "BTC",
-      "long_liq_0_2_usd": 3000000.0,
-      "short_liq_0_2_usd": 1000000.0
+      "nearest_long_dist_pct": 2.0
      },
      {
       "coin": "xyz:NVDA",
       "liq_cascade_bias": 0.4
      }
-    ]
+    ],
+    "observed_at_ms": 1795999600000
    }
   },
   "hl_mm_calibration/calibration.json": {

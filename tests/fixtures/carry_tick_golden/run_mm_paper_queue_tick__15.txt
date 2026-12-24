@@ -11,7 +11,7 @@
     "config_hash": "8fc1e157ac58",
     "equity_usd": 9999.98,
     "mode": "paper_queue",
-    "net_pnl_usd": -0.0201,
+    "net_pnl_usd": -0.0238,
     "observed_at_ms": 1796720080000,
     "observed_at_utc": "2026-12-08 08:54 UTC",
     "starting_capital_usd": 10000.0,
@@ -21,12 +21,12 @@
       "adverse_fills_count": 1,
       "adverse_pause_since_ms": null,
       "adverse_recovery_until_fills": null,
-      "arrival_progress": 0.8462,
-      "ask_fills_count": 0,
+      "arrival_progress": 0.8752,
+      "ask_fills_count": 1,
       "ask_half_spread_bps": 1.8,
       "ask_quotes_count": 3,
-      "avg_half_spread_bps": 5.51,
-      "bid_fills_count": 2,
+      "avg_half_spread_bps": 5.41,
+      "bid_fills_count": 1,
       "bid_half_spread_bps": 4.4488,
       "bid_quotes_count": 3,
       "calibrated_adverse_bps": 1.0,
@@ -37,13 +37,13 @@
       "cum_funding_usd": 0.0,
       "cum_inventory_mtm_usd": 0.0,
       "cum_maker_fees_usd": -0.0014,
-      "cum_spread_capture_usd": 0.0263,
+      "cum_spread_capture_usd": 0.0225,
       "depth_toxicity_bps": 0.0,
-      "ewma_kappa": 0.2624,
-      "ewma_markout_bps": -0.4449,
+      "ewma_kappa": 0.2631,
+      "ewma_markout_bps": -0.9457,
       "ewma_sigma_1s_bps": 1.9163,
-      "fill_ratio_ask_pct": 0.0,
-      "fill_ratio_bid_pct": 66.67,
+      "fill_ratio_ask_pct": 33.33,
+      "fill_ratio_bid_pct": 33.33,
       "fills_count": 2,
       "funding_apr_pct": 0.0,
       "funding_rate_1h_bps": 0.0,
@@ -53,7 +53,7 @@
       "inventory_usd": 15.0,
       "is_growth_mode": true,
       "last_ask_px": 99.88,
-      "last_bid_px": 99.77,
+      "last_bid_px": 99.772,
       "last_fair_px": 99.85,
       "last_funding_accrual_ms": 1796720080000,
       "last_mid_px": 99.85,
@@ -65,41 +65,42 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
-      "markout_60s_source": "realized_60s",
+      "markout_60s_basis": "live_quote_v2",
+      "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 6.01,
       "model_challengers": {
        "linear_microprice": {
         "avg_markout_bps": -2.298,
         "fills": 2,
-        "last_half_sp_bps": 5.5083,
+        "last_half_sp_bps": 5.4081,
         "last_tilt_bps": 0.0,
         "net_pnl_usd": -0.0138,
-        "resting_ask_px": 99.905,
-        "resting_bid_px": 99.795,
+        "resting_ask_px": 99.904,
+        "resting_bid_px": 99.796,
         "was_quoting": true
        },
        "tkan": {
         "avg_markout_bps": -2.298,
         "fills": 2,
-        "last_half_sp_bps": 5.5083,
+        "last_half_sp_bps": 5.4081,
         "last_tilt_bps": 0.0,
         "net_pnl_usd": -0.0138,
-        "resting_ask_px": 99.905,
-        "resting_bid_px": 99.795,
+        "resting_ask_px": 99.904,
+        "resting_bid_px": 99.796,
         "was_quoting": true
        },
        "zero_ml": {
         "avg_markout_bps": -2.298,
         "fills": 2,
-        "last_half_sp_bps": 5.5083,
+        "last_half_sp_bps": 5.4081,
         "last_tilt_bps": 0.0,
         "net_pnl_usd": -0.0138,
-        "resting_ask_px": 99.905,
-        "resting_bid_px": 99.795,
+        "resting_ask_px": 99.904,
+        "resting_bid_px": 99.796,
         "was_quoting": true
        }
       },
-      "net_pnl_usd": -0.0201,
+      "net_pnl_usd": -0.0238,
       "non_adverse_fills_count": 1,
       "observed_at_ms": 1796720080000,
       "paused": false,
@@ -107,9 +108,9 @@
        {
         "count": 1,
         "fee_bps": 0.3,
-        "fill_px": 99.79,
+        "fill_px": 99.88,
         "notional_usd": 30.0,
-        "side": "bid",
+        "side": "ask",
         "ts_ms": 1796720080000
        }
       ],
@@ -119,11 +120,11 @@
        70000.0
       ],
       "quote_placed_ms": 1796720080000,
-      "realized_60s_fill_notional_usd": 30.0,
-      "realized_60s_fills_count": 1,
-      "realized_vw_markout_60s_bps": -10.305,
+      "realized_60s_fill_notional_usd": 0.0,
+      "realized_60s_fills_count": 0,
+      "realized_vw_markout_60s_bps": null,
       "signed_vpin": 0.0,
-      "synthetic_vw_markout_60s_bps": -20.522,
+      "synthetic_vw_markout_60s_bps": -21.774,
       "ticks_active": 3,
       "ticks_total": 3,
       "tkan_alpha_ic": 0.0,
@@ -134,11 +135,11 @@
       "tkan_warmup_pct": 0.0,
       "tkan_weights_loaded": false,
       "updated_at_utc": "2026-12-08 08:54 UTC",
-      "vw_markout_15s_bps": -7.532,
-      "vw_markout_1s_bps": 2.105,
-      "vw_markout_30s_bps": -12.912,
-      "vw_markout_5s_bps": -2.041,
-      "vw_markout_60s_bps": -10.305
+      "vw_markout_15s_bps": -8.784,
+      "vw_markout_1s_bps": 0.853,
+      "vw_markout_30s_bps": -14.164,
+      "vw_markout_5s_bps": -3.293,
+      "vw_markout_60s_bps": -21.774
      }
     },
     "tkan_weights_loaded": false,
@@ -146,15 +147,15 @@
     "toxicity_by_session": {
      "off_hours": {
       "fills": 2,
-      "vw_markout_30s_bps": -12.912,
-      "vw_markout_5s_bps": -2.041
+      "vw_markout_30s_bps": -14.164,
+      "vw_markout_5s_bps": -3.293
      }
     },
     "toxicity_by_vol_regime": {
      "normal_vol": {
       "fills": 2,
-      "vw_markout_30s_bps": -12.912,
-      "vw_markout_5s_bps": -2.041
+      "vw_markout_30s_bps": -14.164,
+      "vw_markout_5s_bps": -3.293
      }
     }
    }
@@ -195,7 +196,7 @@
      1796720080000,
      "2026-12-08 08:54 UTC",
      9999.98,
-     0.0078,
+     0.0041,
      0.0014,
      2,
      "dev",
@@ -234,7 +235,7 @@
   "config_hash": "8fc1e157ac58",
   "equity_usd": 9999.98,
   "mode": "paper_queue",
-  "net_pnl_usd": -0.0201,
+  "net_pnl_usd": -0.0238,
   "observed_at_ms": 1796720080000,
   "observed_at_utc": "2026-12-08 08:54 UTC",
   "starting_capital_usd": 10000.0,
@@ -244,12 +245,12 @@
     "adverse_fills_count": 1,
     "adverse_pause_since_ms": null,
     "adverse_recovery_until_fills": null,
-    "arrival_progress": 0.8462,
-    "ask_fills_count": 0,
+    "arrival_progress": 0.8752,
+    "ask_fills_count": 1,
     "ask_half_spread_bps": 1.8,
     "ask_quotes_count": 3,
-    "avg_half_spread_bps": 5.51,
-    "bid_fills_count": 2,
+    "avg_half_spread_bps": 5.41,
+    "bid_fills_count": 1,
     "bid_half_spread_bps": 4.4488,
     "bid_quotes_count": 3,
     "calibrated_adverse_bps": 1.0,
@@ -260,13 +261,13 @@
     "cum_funding_usd": 0.0,
     "cum_inventory_mtm_usd": 0.0,
     "cum_maker_fees_usd": -0.0014,
-    "cum_spread_capture_usd": 0.0263,
+    "cum_spread_capture_usd": 0.0225,
     "depth_toxicity_bps": 0.0,
-    "ewma_kappa": 0.2624,
-    "ewma_markout_bps": -0.4449,
+    "ewma_kappa": 0.2631,
+    "ewma_markout_bps": -0.9457,
     "ewma_sigma_1s_bps": 1.9163,
-    "fill_ratio_ask_pct": 0.0,
-    "fill_ratio_bid_pct": 66.67,
+    "fill_ratio_ask_pct": 33.33,
+    "fill_ratio_bid_pct": 33.33,
     "fills_count": 2,
     "funding_apr_pct": 0.0,
     "funding_rate_1h_bps": 0.0,
@@ -276,7 +277,7 @@
     "inventory_usd": 15.0,
     "is_growth_mode": true,
     "last_ask_px": 99.88,
-    "last_bid_px": 99.77,
+    "last_bid_px": 99.772,
     "last_fair_px": 99.85,
     "last_funding_accrual_ms": 1796720080000,
     "last_mid_px": 99.85,
@@ -288,41 +289,42 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
-    "markout_60s_source": "realized_60s",
+    "markout_60s_basis": "live_quote_v2",
+    "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 6.01,
     "model_challengers": {
      "linear_microprice": {
       "avg_markout_bps": -2.298,
       "fills": 2,
-      "last_half_sp_bps": 5.5083,
+      "last_half_sp_bps": 5.4081,
       "last_tilt_bps": 0.0,
       "net_pnl_usd": -0.0138,
-      "resting_ask_px": 99.905,
-      "resting_bid_px": 99.795,
+      "resting_ask_px": 99.904,
+      "resting_bid_px": 99.796,
       "was_quoting": true
      },
      "tkan": {
       "avg_markout_bps": -2.298,
       "fills": 2,
-      "last_half_sp_bps": 5.5083,
+      "last_half_sp_bps": 5.4081,
       "last_tilt_bps": 0.0,
       "net_pnl_usd": -0.0138,
-      "resting_ask_px": 99.905,
-      "resting_bid_px": 99.795,
+      "resting_ask_px": 99.904,
+      "resting_bid_px": 99.796,
       "was_quoting": true
      },
      "zero_ml": {
       "avg_markout_bps": -2.298,
       "fills": 2,
-      "last_half_sp_bps": 5.5083,
+      "last_half_sp_bps": 5.4081,
       "last_tilt_bps": 0.0,
       "net_pnl_usd": -0.0138,
-      "resting_ask_px": 99.905,
-      "resting_bid_px": 99.795,
+      "resting_ask_px": 99.904,
+      "resting_bid_px": 99.796,
       "was_quoting": true
      }
     },
-    "net_pnl_usd": -0.0201,
+    "net_pnl_usd": -0.0238,
     "non_adverse_fills_count": 1,
     "observed_at_ms": 1796720080000,
     "paused": false,
@@ -330,9 +332,9 @@
      {
       "count": 1,
       "fee_bps": 0.3,
-      "fill_px": 99.79,
+      "fill_px": 99.88,
       "notional_usd": 30.0,
-      "side": "bid",
+      "side": "ask",
       "ts_ms": 1796720080000
      }
     ],
@@ -342,11 +344,11 @@
      70000.0
     ],
     "quote_placed_ms": 1796720080000,
-    "realized_60s_fill_notional_usd": 30.0,
-    "realized_60s_fills_count": 1,
-    "realized_vw_markout_60s_bps": -10.305,
+    "realized_60s_fill_notional_usd": 0.0,
+    "realized_60s_fills_count": 0,
+    "realized_vw_markout_60s_bps": null,
     "signed_vpin": 0.0,
-    "synthetic_vw_markout_60s_bps": -20.522,
+    "synthetic_vw_markout_60s_bps": -21.774,
     "ticks_active": 3,
     "ticks_total": 3,
     "tkan_alpha_ic": 0.0,
@@ -357,11 +359,11 @@
     "tkan_warmup_pct": 0.0,
     "tkan_weights_loaded": false,
     "updated_at_utc": "2026-12-08 08:54 UTC",
-    "vw_markout_15s_bps": -7.532,
-    "vw_markout_1s_bps": 2.105,
-    "vw_markout_30s_bps": -12.912,
-    "vw_markout_5s_bps": -2.041,
-    "vw_markout_60s_bps": -10.305
+    "vw_markout_15s_bps": -8.784,
+    "vw_markout_1s_bps": 0.853,
+    "vw_markout_30s_bps": -14.164,
+    "vw_markout_5s_bps": -3.293,
+    "vw_markout_60s_bps": -21.774
    }
   },
   "tkan_weights_loaded": false,
@@ -369,15 +371,15 @@
   "toxicity_by_session": {
    "off_hours": {
     "fills": 2,
-    "vw_markout_30s_bps": -12.912,
-    "vw_markout_5s_bps": -2.041
+    "vw_markout_30s_bps": -14.164,
+    "vw_markout_5s_bps": -3.293
    }
   },
   "toxicity_by_vol_regime": {
    "normal_vol": {
     "fills": 2,
-    "vw_markout_30s_bps": -12.912,
-    "vw_markout_5s_bps": -2.041
+    "vw_markout_30s_bps": -14.164,
+    "vw_markout_5s_bps": -3.293
    }
   }
  }
