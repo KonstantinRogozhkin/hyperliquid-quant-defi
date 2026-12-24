@@ -11,15 +11,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 import hashlib
+import importlib
 import json
 import math
 import os
 from pathlib import Path
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
+from types import ModuleType
 from typing import Any, Callable
+import warnings
+import zoneinfo
 
 import numpy as np
 import pandas as pd
@@ -62,14 +67,37 @@ FORBIDDEN_BUILTINS: frozenset[str] = frozenset(
     }
 )
 
-FORBIDDEN_DUNDERS: frozenset[str] = frozenset(
+# Allowed packages carry their own way out: file helpers (``np.load``, ``pd.read_csv``, ``df.to_pickle``), string
+# evaluation (``df.eval``/``df.query``), raw pointers and stack frames. Every dunder attribute is forbidden as well.
+FORBIDDEN_ATTRS: frozenset[str] = frozenset(
     {
-        "__subclasses__",
-        "__globals__",
-        "__builtins__",
-        "__code__",
-        "__import__",
+        "eval", "query", "open", "ctypes", "ctypeslib", "pickle",
+        "load", "loads", "loadtxt", "genfromtxt", "fromfile", "fromregex", "memmap", "open_memmap", "DataSource",
+        "dump", "dumps", "save", "savez", "savez_compressed", "savetxt", "tofile", "save_model", "save_binary",
+        "ExcelFile", "ExcelWriter", "HDFStore",
+        "to_clipboard", "to_csv", "to_excel", "to_feather", "to_gbq", "to_hdf", "to_html", "to_iceberg", "to_json",
+        "to_latex", "to_markdown", "to_orc", "to_parquet", "to_pickle", "to_sql", "to_stata", "to_xml",
+        "ag_frame", "cr_frame", "f_back", "f_builtins", "f_globals", "f_locals", "gi_frame", "tb_frame", "tb_next",
     }
+)  # fmt: skip
+FORBIDDEN_ATTR_PREFIXES: tuple[str, ...] = ("read_",)
+
+# Submodules of allowed packages that exist to do I/O or to reach the interpreter.
+FORBIDDEN_MODULES: tuple[str, ...] = (
+    "numpy.ctypeslib",
+    "numpy.f2py",
+    "numpy.lib.format",
+    "numpy.lib.npyio",
+    "numpy.testing",
+    "pandas.compat",
+    "pandas.core.computation",
+    "pandas.io",
+    "pandas.testing",
+    "pandas.util",
+    "scipy.datasets",
+    "scipy.io",
+    "sklearn.datasets",
+    "sklearn.externals",
 )
 
 SAFE_BUILTIN_NAMES: tuple[str, ...] = (
@@ -132,11 +160,11 @@ try:
 except Exception:
     pass
 
+sys.dont_write_bytecode = True
 src_root, in_npz, in_meta, src_py, out_npz, out_meta = sys.argv[1:7]
 if src_root not in sys.path:
     sys.path.insert(0, src_root)
 
-from hl_quant import alpha_families as af
 from hl_quant import strategy_sandbox as ss
 
 meta = json.loads(Path(in_meta).read_text(encoding="utf-8"))
@@ -145,52 +173,32 @@ config = dict(meta["config"])
 
 with np.load(in_npz, allow_pickle=False) as data:
     hours = np.asarray(data["hours"], dtype=np.int64)
-    def _df(name: str) -> pd.DataFrame:
-        return pd.DataFrame(np.asarray(data[name], dtype=np.float64), index=hours, columns=coins)
-    market = af.WideMarket(
-        hours=hours,
-        coins=coins,
-        hl_close=_df("hl_close"),
-        hl_open=_df("hl_open"),
-        hl_high=_df("hl_high"),
-        hl_low=_df("hl_low"),
-        hl_ret_next=_df("hl_ret_next"),
-        hl_fund_next=_df("hl_fund_next"),
-        hl_rate_h=_df("hl_rate_h"),
-        hl_notional=_df("hl_notional"),
-        hl_trades=_df("hl_trades"),
-        hl_premium=_df("hl_premium"),
-        bybit_close=_df("bybit_close"),
-        bybit_ret_next=_df("bybit_ret_next"),
-        bybit_fund_next=_df("bybit_fund_next"),
-        bybit_rate_h=_df("bybit_rate_h"),
-        bybit_notional=_df("bybit_notional"),
-        binance_close=_df("binance_close"),
-        binance_ret_next=_df("binance_ret_next"),
-        binance_fund_next=_df("binance_fund_next"),
-        binance_rate_h=_df("binance_rate_h"),
-        binance_notional=_df("binance_notional"),
-        okx_close=_df("okx_close"),
-        okx_ret_next=_df("okx_ret_next"),
-        okx_fund_next=_df("okx_fund_next"),
-        okx_rate_h=_df("okx_rate_h"),
-        okx_notional=_df("okx_notional"),
+    view = ss.WideMarketView.from_shifted(
+        hours,
+        coins,
+        {
+            name: pd.DataFrame(np.asarray(data[name], dtype=np.float64), index=hours, columns=coins)
+            for name in ss.VIEW_FIELDS
+        },
     )
 
 source = Path(src_py).read_text(encoding="utf-8")
+# The outputs are opened first: from here on the process can neither open files nor start anything.
+weights_fh = open(out_npz, "wb")
+meta_fh = open(out_meta, "w", encoding="utf-8")
+ss.install_runtime_guard(warm_sklearn="sklearn" in source)
 fn, mode = ss.load_strategy_callable(source)
-weights = fn(ss.WideMarketView(market), config)
+weights = fn(view, config)
 if not isinstance(weights, pd.DataFrame):
-    Path(out_meta).write_text(json.dumps({"mode": mode, "is_dataframe": False}), encoding="utf-8")
+    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": False}))
 else:
     idx_list = [int(x) if isinstance(x, (int, np.integer)) else str(x) for x in weights.index.tolist()]
     col_list = [str(c) for c in weights.columns.tolist()]
     arr = np.asarray(weights.to_numpy(dtype=np.float64, copy=False), dtype=np.float64)
-    np.savez(out_npz, weights=arr)
-    Path(out_meta).write_text(
-        json.dumps({"mode": mode, "is_dataframe": True, "index": idx_list, "columns": col_list}),
-        encoding="utf-8",
-    )
+    np.savez(weights_fh, weights=arr)
+    meta_fh.write(json.dumps({"mode": mode, "is_dataframe": True, "index": idx_list, "columns": col_list}))
+weights_fh.close()
+meta_fh.close()
 """
 
 
@@ -297,6 +305,28 @@ class ForwardVerdict:
         return asdict(self)
 
 
+# Observables a strategy may see, in the order they are written to the sandbox input.
+VIEW_FIELDS: tuple[str, ...] = (
+    "hl_close",
+    "hl_open",
+    "hl_high",
+    "hl_low",
+    "hl_rate_h",
+    "hl_notional",
+    "hl_trades",
+    "hl_premium",
+    "bybit_close",
+    "bybit_rate_h",
+    "bybit_notional",
+    "binance_close",
+    "binance_rate_h",
+    "binance_notional",
+    "okx_close",
+    "okx_rate_h",
+    "okx_notional",
+)
+
+
 class WideMarketView:
     """Read-only strictly causal view of ``WideMarket`` (all observables shifted by 1 bar).
 
@@ -326,6 +356,21 @@ class WideMarketView:
         self._okx_close = market.okx_close.shift(1)
         self._okx_rate_h = market.okx_rate_h.shift(1)
         self._okx_notional = market.okx_notional.shift(1)
+
+    @classmethod
+    def from_shifted(cls, hours: np.ndarray, coins: list[str], frames: dict[str, pd.DataFrame]) -> WideMarketView:
+        """Rebuild the view in the sandbox child from ``VIEW_FIELDS`` frames that were shifted by the parent."""
+        view = cls.__new__(cls)
+        view._hours = np.array(hours, copy=True)
+        view._hours.setflags(write=False)
+        view._coins = tuple(coins)
+        for name in VIEW_FIELDS:
+            setattr(view, f"_{name}", frames[name])
+        return view
+
+    def shifted_frame(self, name: str) -> pd.DataFrame:
+        """The causal (shifted) matrix of one ``VIEW_FIELDS`` observable."""
+        return getattr(self, f"_{name}")
 
     @property
     def hours(self) -> np.ndarray:
@@ -404,11 +449,13 @@ class WideMarketView:
         return self._okx_notional.copy()
 
 
-def slice_market(market: af.WideMarket, end_idx: int) -> af.WideMarket:
-    """Return a prefix slice ``[:end_idx]`` of ``WideMarket`` for anti-leakage truncation tests."""
+def slice_market(market: af.WideMarket, end_idx: int, *, start_idx: int = 0) -> af.WideMarket:
+    """Return ``[start_idx:end_idx]`` of ``WideMarket`` for truncation tests and fixed history windows."""
     if end_idx <= 0 or end_idx > len(market.hours):
         raise ValueError(f"end_idx={end_idx} out of range for market with {len(market.hours)} hours")
-    sl = slice(0, end_idx)
+    if not 0 <= start_idx < end_idx:
+        raise ValueError(f"start_idx={start_idx} out of range for end_idx={end_idx}")
+    sl = slice(start_idx, end_idx)
     return af.WideMarket(
         hours=market.hours[sl].copy(),
         coins=list(market.coins),
@@ -438,6 +485,72 @@ def slice_market(market: af.WideMarket, end_idx: int) -> af.WideMarket:
         hl_trades=market.hl_trades.iloc[sl].copy() if market.hl_trades is not None else None,
         hl_premium=market.hl_premium.iloc[sl].copy() if market.hl_premium is not None else None,
     )
+
+
+def _check_attr_name(name: str) -> None:
+    is_dunder = name.startswith("__") and name.endswith("__")
+    if is_dunder or name in FORBIDDEN_ATTRS or name.startswith(FORBIDDEN_ATTR_PREFIXES):
+        raise StrategySandboxError(f"forbidden attribute access: {name}")
+
+
+def _check_module(module: ModuleType, label: str) -> None:
+    name = module.__name__
+    if name.split(".")[0] not in ALLOWED_IMPORTS or any(name == m or name.startswith(f"{m}.") for m in FORBIDDEN_MODULES):
+        raise StrategySandboxError(f"forbidden module access: {label} ({name})")
+
+
+def _imported_objects(tree: ast.AST) -> dict[str, Any]:
+    """Map every name bound by an import to its object; a package missing here fails later, when it is imported."""
+    bound: dict[str, Any] = {}
+    for node in ast.walk(tree):
+        try:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    module = importlib.import_module(alias.name)
+                    top = alias.name.split(".")[0]
+                    bound[alias.asname or top] = module if alias.asname else importlib.import_module(top)
+                    _check_module(module, alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                module = importlib.import_module(node.module)
+                _check_module(module, node.module)
+                for alias in node.names:
+                    if alias.name == "*":
+                        raise StrategySandboxError("star imports are not allowed in strategy source")
+                    _check_attr_name(alias.name)
+                    obj = getattr(module, alias.name, None)
+                    if isinstance(obj, ModuleType):
+                        _check_module(obj, f"{node.module}.{alias.name}")
+                    bound[alias.asname or alias.name] = obj
+        except ImportError:
+            continue
+    return bound
+
+
+def _check_module_reach(tree: ast.AST) -> None:
+    """Follow each attribute chain that starts at an imported module and refuse to leave the allowed packages.
+
+    ``pd.io.common.os`` never imports ``os``, so an import allowlist alone does not stop it. A module may only be
+    used as ``module.name``: passed around as a value, it could no longer be followed.
+    """
+    bound = {name: obj for name, obj in _imported_objects(tree).items() if isinstance(obj, ModuleType)}
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in bound):
+            continue
+        obj: Any = bound[node.id]
+        label = node.id
+        cur: ast.AST = node
+        while isinstance(obj, ModuleType):
+            parent = parents.get(cur)
+            if not (isinstance(parent, ast.Attribute) and parent.value is cur):
+                raise StrategySandboxError(f"module used as a value: {label}")
+            label = f"{label}.{parent.attr}"
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                obj = getattr(obj, parent.attr, None)
+            if isinstance(obj, ModuleType):
+                _check_module(obj, label)
+            cur = parent
 
 
 def validate_strategy_source(source: str) -> None:
@@ -473,11 +586,14 @@ def validate_strategy_source(source: str) -> None:
             if isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_BUILTINS:
                 raise StrategySandboxError(f"forbidden builtin call: {node.func.id}")
         elif isinstance(node, ast.Name):
-            if node.id in FORBIDDEN_BUILTINS:
+            if node.id in FORBIDDEN_BUILTINS or (node.id.startswith("__") and node.id.endswith("__")):
                 raise StrategySandboxError(f"forbidden builtin reference: {node.id}")
         elif isinstance(node, ast.Attribute):
-            if node.attr in FORBIDDEN_DUNDERS:
-                raise StrategySandboxError(f"forbidden attribute access: {node.attr}")
+            _check_attr_name(node.attr)
+        elif isinstance(node, ast.MatchClass):
+            for attr in node.kwd_attrs:  # ``case Cls(attr=x)`` reads an attribute without an ast.Attribute
+                _check_attr_name(attr)
+    _check_module_reach(tree)
 
 
 def _restricted_import(
@@ -515,47 +631,102 @@ def load_strategy_callable(source: str) -> tuple[Callable[[WideMarketView, dict[
     return fn, mode
 
 
+_DENIED_AUDIT_PREFIXES: tuple[str, ...] = (
+    "ctypes.",
+    "fcntl.",
+    "ftplib.",
+    "gc.",
+    "http.",
+    "mmap.",
+    "os.",
+    "pty.",
+    "resource.",
+    "shutil.",
+    "signal.",
+    "smtplib.",
+    "socket.",
+    "sqlite3.",
+    "subprocess.",
+    "tempfile.",
+    "urllib.",
+    "webbrowser.",
+)
+_HARMLESS_AUDIT_EVENTS: frozenset[str] = frozenset(
+    {
+        "os.putenv",
+        "os.unsetenv",
+        "ctypes.addressof",
+        "ctypes.cdata/buffer",
+        "ctypes.create_string_buffer",
+        "ctypes.create_unicode_buffer",
+    }
+)
+
+
+def _library_roots() -> tuple[str, ...]:
+    """Directories the guarded process may still read: the standard library, installed packages, time zones."""
+    paths = sysconfig.get_paths()
+    roots = [paths[k] for k in ("stdlib", "platstdlib", "purelib", "platlib")]
+    roots += [str(Path(np.__file__).parents[1]), str(Path(pd.__file__).parents[1]), *zoneinfo.TZPATH]
+    return tuple(sorted({os.path.realpath(r) + os.sep for r in roots if r}))
+
+
+def install_runtime_guard(*, warm_sklearn: bool = False) -> None:
+    """Take file, process, network and native-library access away from this process for good.
+
+    Runs in the sandbox child right before the strategy code. ``sys.addaudithook`` hooks cannot be removed and see
+    the call itself, so this also stops what the AST check cannot follow (``df.apply("to_csv")``, helpers called
+    from inside a library). Lazy imports keep working: installed packages stay readable.
+    """
+    if warm_sklearn:
+        # threadpoolctl looks the BLAS libraries up through libc once per process: do it before that is denied.
+        try:
+            from sklearn.utils.parallel import _get_threadpool_controller
+
+            _get_threadpool_controller()
+        except (ImportError, AttributeError, OSError):
+            pass
+    roots = _library_roots()
+    realpath, fsdecode = os.path.realpath, os.fsdecode
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+    def _in_libraries(path: object) -> bool:
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            return False
+        return (realpath(fsdecode(path)) + os.sep).startswith(roots)
+
+    def _guard(event: str, args: tuple[Any, ...]) -> None:
+        if event == "open":
+            path, mode, flags = (*args, None, None, None)[:3]
+            writes = any(ch in "wax+" for ch in mode) if isinstance(mode, str) else bool((flags or 0) & write_flags)
+            if not writes and _in_libraries(path):
+                return
+        elif not event.startswith(_DENIED_AUDIT_PREFIXES) or event in _HARMLESS_AUDIT_EVENTS:
+            return
+        elif event in ("os.listdir", "os.scandir", "ctypes.dlopen") and _in_libraries(args[0] if args else None):
+            return
+        elif event == "ctypes.dlsym" and _in_libraries(getattr(args[0], "_name", None)):
+            return
+        raise PermissionError(f"strategy sandbox denies {event}")
+
+    sys.addaudithook(_guard)
+
+
 _SHARED_MARKET_LOCK = threading.Lock()
 _SHARED_MARKET_NPZ: dict[int, tuple[af.WideMarket, Path, tempfile.TemporaryDirectory[str], int]] = {}
 
 
 def _write_wide_market_npz(target_npz: Path, market: af.WideMarket) -> None:
-    """Serialize all 26 ``WideMarket`` matrices to ``target_npz`` once (pickle-free)."""
-    zeros = pd.DataFrame(0.0, index=market.hl_close.index, columns=market.hl_close.columns, dtype=float)
-    hl_open = market.hl_open if market.hl_open is not None else market.hl_close
-    hl_high = market.hl_high if market.hl_high is not None else market.hl_close
-    hl_low = market.hl_low if market.hl_low is not None else market.hl_close
-    hl_trades = market.hl_trades if market.hl_trades is not None else zeros
-    hl_premium = market.hl_premium if market.hl_premium is not None else zeros
+    """Serialize what a strategy may see to ``target_npz`` once (pickle-free).
 
+    Only the shifted ``WideMarketView`` matrices go in: the file sits next to the strategy process, so it must not
+    hold ``*_ret_next``/``*_fund_next`` or the unshifted closes they can be computed from.
+    """
+    view = WideMarketView(market)
     np.savez(
         target_npz,
         hours=np.asarray(market.hours, dtype=np.int64),
-        hl_close=market.hl_close.to_numpy(dtype=np.float64, copy=False),
-        hl_open=hl_open.to_numpy(dtype=np.float64, copy=False),
-        hl_high=hl_high.to_numpy(dtype=np.float64, copy=False),
-        hl_low=hl_low.to_numpy(dtype=np.float64, copy=False),
-        hl_ret_next=market.hl_ret_next.to_numpy(dtype=np.float64, copy=False),
-        hl_fund_next=market.hl_fund_next.to_numpy(dtype=np.float64, copy=False),
-        hl_rate_h=market.hl_rate_h.to_numpy(dtype=np.float64, copy=False),
-        hl_notional=market.hl_notional.to_numpy(dtype=np.float64, copy=False),
-        hl_trades=hl_trades.to_numpy(dtype=np.float64, copy=False),
-        hl_premium=hl_premium.to_numpy(dtype=np.float64, copy=False),
-        bybit_close=market.bybit_close.to_numpy(dtype=np.float64, copy=False),
-        bybit_ret_next=market.bybit_ret_next.to_numpy(dtype=np.float64, copy=False),
-        bybit_fund_next=market.bybit_fund_next.to_numpy(dtype=np.float64, copy=False),
-        bybit_rate_h=market.bybit_rate_h.to_numpy(dtype=np.float64, copy=False),
-        bybit_notional=market.bybit_notional.to_numpy(dtype=np.float64, copy=False),
-        binance_close=market.binance_close.to_numpy(dtype=np.float64, copy=False),
-        binance_ret_next=market.binance_ret_next.to_numpy(dtype=np.float64, copy=False),
-        binance_fund_next=market.binance_fund_next.to_numpy(dtype=np.float64, copy=False),
-        binance_rate_h=market.binance_rate_h.to_numpy(dtype=np.float64, copy=False),
-        binance_notional=market.binance_notional.to_numpy(dtype=np.float64, copy=False),
-        okx_close=market.okx_close.to_numpy(dtype=np.float64, copy=False),
-        okx_ret_next=market.okx_ret_next.to_numpy(dtype=np.float64, copy=False),
-        okx_fund_next=market.okx_fund_next.to_numpy(dtype=np.float64, copy=False),
-        okx_rate_h=market.okx_rate_h.to_numpy(dtype=np.float64, copy=False),
-        okx_notional=market.okx_notional.to_numpy(dtype=np.float64, copy=False),
+        **{name: view.shifted_frame(name).to_numpy(dtype=np.float64) for name in VIEW_FIELDS},
     )
 
 
@@ -565,7 +736,7 @@ def shared_wide_market_npz(market: af.WideMarket) -> Iterator[Path]:
 
     Each child ``python -I`` subprocess still executes in its own isolated temporary directory for
     ``cwd``, source, config, and output artifacts, while reusing the read-only (``0o444``) input
-    tensor archive instead of rewriting 26 matrices per model.
+    tensor archive instead of rewriting every matrix per model.
     """
     key = id(market)
     created_tmp: tempfile.TemporaryDirectory[str] | None = None
