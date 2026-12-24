@@ -29,18 +29,23 @@ TESTNET_ACCOUNT_CODES: frozenset[str] = frozenset(
 _SELF_CLEARING_CODES: frozenset[str] = frozenset({"h6_critical_stress", "nav_guard_triggered", "cooldown_active"})
 
 
-def _is_testnet(reason: object) -> bool:
-    return isinstance(reason, Mapping) and reason.get("code") in TESTNET_ACCOUNT_CODES
+def _has_code(reason: object, codes: frozenset[str]) -> bool:
+    return isinstance(reason, Mapping) and reason.get("code") in codes
 
 
 def fund_view(latch: Mapping[str, Any]) -> dict[str, Any]:
     """The latch as the fund and its books see it (a trip without reasons stops them too)."""
-    own = latch.get("fund")
-    if isinstance(own, dict) and isinstance(own.get("tripped"), bool) and isinstance(own.get("reasons"), list):
-        return {**latch, **own}
     reasons = latch.get("reasons") or []
-    left = [r for r in reasons if not _is_testnet(r)]
-    return {**latch, "tripped": bool(latch.get("tripped")) and (bool(left) or not reasons), "reasons": left}
+    left = [r for r in reasons if not _has_code(r, TESTNET_ACCOUNT_CODES)]
+    own = latch.get("fund")
+    if not (isinstance(own, dict) and isinstance(own.get("tripped"), bool) and isinstance(own.get("reasons"), list)):
+        own = {}  # written by hand or before Dec 24, 2026
+    else:
+        # It knows which market reasons have ended. What it does not know is a latch set by hand: that one counts.
+        by_hand = [r for r in left if not _has_code(r, _SELF_CLEARING_CODES) and r not in own["reasons"]]
+        left = [*own["reasons"], *by_hand]
+    tripped = bool(own.get("tripped")) or (bool(latch.get("tripped")) and (bool(left) or not reasons))
+    return {**latch, **own, "tripped": tripped, "reasons": left}
 
 
 def fund_section(
@@ -50,12 +55,8 @@ def fund_section(
     before = fund_view(prev)
     was_tripped = bool(before.get("tripped"))
     latched = bool(prev.get("manual_ack_required")) or prev.get("severity") in ("halted", "halt")
-    held = [
-        r
-        for r in (before["reasons"] if was_tripped and latched else [])
-        if not (isinstance(r, Mapping) and r.get("code") in _SELF_CLEARING_CODES)
-    ]
-    live = [r for r in observed if not _is_testnet(r)]
+    held = [r for r in before["reasons"] if was_tripped and latched and not _has_code(r, _SELF_CLEARING_CODES)]
+    live = [r for r in observed if not _has_code(r, TESTNET_ACCOUNT_CODES)]
     until = int(as_float(before.get("cooldown_until_ms"))) if was_tripped and same_cfg else 0
     if live:
         reasons, until = [*held, *(r for r in live if r not in held)], ts_ms + cooldown_ms

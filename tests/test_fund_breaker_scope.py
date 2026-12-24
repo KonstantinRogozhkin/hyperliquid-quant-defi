@@ -134,6 +134,16 @@ def test_an_unknown_or_unexplained_latch_stops_the_fund_until_it_is_cleared(tmp_
     assert _fund(tmp_path, T0 + 31 * 60 * MIN) == (False, "")
 
 
+def test_a_latch_set_by_hand_in_an_evaluated_file_stops_the_fund(tmp_path: Path) -> None:
+    _testnet(tmp_path, "drawdown_kill_switch")
+    doc = cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0)
+    assert _fund(tmp_path, T0) == (False, "")
+    _write(tmp_path, "circuit_breaker.json", {**doc, "reasons": [*doc["reasons"], {"code": "operator"}]})
+    assert _fund(tmp_path, T0) == (True, "operator")
+    cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0 + 120 * MIN)
+    assert _fund(tmp_path, T0 + 120 * MIN) == (True, "operator")
+
+
 def test_a_book_renews_a_stale_evaluation_instead_of_stopping(tmp_path: Path) -> None:
     """With Testnet and MM jobs down nobody evaluates the breaker: that alone must not stop every book."""
     _market(tmp_path, crash=False)
