@@ -7760,6 +7760,9 @@ tr.deal-row:focus-visible .deal-chevron {
 .sc2-head > :last-child { text-align: right; }
 .sc2-simple .sc2-row { grid-template-columns: minmax(220px, 2.2fr) minmax(110px, 1fr) minmax(112px, 0.95fr) minmax(170px, 1.35fr) minmax(105px, 0.9fr) 118px; }
 .sc2-pro .sc2-row { grid-template-columns: minmax(200px, 1.8fr) minmax(78px, 0.75fr) minmax(92px, 0.9fr) minmax(160px, 1.35fr) minmax(120px, 1.15fr) minmax(78px, 0.75fr) minmax(62px, 0.6fr) 118px; }
+/* The sparkline and its chip must fit the 160px column, and a long APR caption its 92px one. */
+.sc2-pro .sc2-trend .mini-spark { width: 88px; }
+.sc2-row .sc2-apr-meta { white-space: normal; }
 .sc2-name { display: grid; gap: 3px; min-width: 0; }
 .sc2-name b { font-size: 15px; }
 .sc2-name small { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -7853,7 +7856,6 @@ tr.deal-row:focus-visible .deal-chevron {
   .sc2-group .sc2-table { gap: 0; }
   .sc2-row > .sc2-name { grid-column: 1 / -2; grid-row: 1; align-self: center; }
   .sc2-group .sc2-name small { display: none; } /* the group header above already says it */
-  .sc2-row .sc2-apr-meta { white-space: normal; }
   .sc2-name small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
   .sc2-row .sc2-risk, .sc2-featured-grid .sc2-risk { justify-self: start; }
   .sc2-row > [data-label] { display: grid; gap: 2px; align-content: start; font-size: 14px; }
