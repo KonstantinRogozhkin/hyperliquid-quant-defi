@@ -294,8 +294,8 @@ class AutopilotConfig:
     yield_stack_rebalance_cost_bps: float = 15.0
     # Hold the protocol mix inside the stack between ticks instead of re-optimizing it every hour at zero
     # cost. The mix moves to the excess-APR target only when the APR uplift repays the switch cost within
-    # ``yield_stack_switch_payback_days``, or when a held protocol drops out of the snapshot or breaches its
-    # issuer cap by more than ``yield_stack_cap_tolerance`` (relative).
+    # ``yield_stack_switch_payback_days``, or when a held protocol drops out of several snapshots in a row or
+    # breaches its issuer cap by more than ``yield_stack_cap_tolerance`` (relative).
     hold_yield_stack_mix: bool = True
     yield_stack_switch_cost_bps: float = 15.0  # One-way cost of a protocol leg whose instrument is unknown
     # Per-instrument leg cost for mix switches: mint/redeem, + bridge off HyperEVM/HyperCore, + Pendle PT AMM

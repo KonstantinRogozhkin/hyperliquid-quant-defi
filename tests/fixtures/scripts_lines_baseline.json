@@ -23,7 +23,7 @@
  "scripts/analytics/run_hl_hip3_arb_scan.py": 66,
  "scripts/analytics/run_hl_hip3_paper_tick.py": 202,
  "scripts/analytics/run_hl_hlp_delta_hedge_tick.py": 41,
- "scripts/analytics/run_hl_hyperevm_defi_scan.py": 109,
+ "scripts/analytics/run_hl_hyperevm_defi_scan.py": 103,
  "scripts/analytics/run_hl_hyperevm_yield_stack.py": 71,
  "scripts/analytics/run_hl_liquidation_and_funding_alpha.py": 75,
  "scripts/analytics/run_hl_listing_short_paper_tick.py": 104,
