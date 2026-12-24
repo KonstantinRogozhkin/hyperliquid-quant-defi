@@ -127,6 +127,10 @@
   "all": 5,
   "broad": 0
  },
+ "src/hl_quant/apps/mm_as/queue/signals.py": {
+  "all": 1,
+  "broad": 0
+ },
  "src/hl_quant/apps/mm_calibration/capture.py": {
   "all": 5,
   "broad": 4
@@ -296,7 +300,7 @@
   "broad": 0
  },
  "src/hl_quant/hl_mm_avellaneda_stoikov.py": {
-  "all": 17,
+  "all": 16,
   "broad": 0
  },
  "src/hl_quant/hl_mm_ev_model.py": {

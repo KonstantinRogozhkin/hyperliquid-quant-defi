@@ -40,7 +40,7 @@ def test_facade_reexports_every_package_definition() -> None:
 def test_package_never_places_orders_nor_imports_the_facade() -> None:
     """Order-placing sessions stay in the root module: the package has no signing or submission calls."""
     forbidden_attrs = {"order", "bulk_orders", "bulk_cancel", "cancel", "cancel_by_cloid", "schedule_cancel", "market_open", "market_close"}
-    for path in sorted(PKG_DIR.glob("*.py")):
+    for path in sorted(PKG_DIR.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
