@@ -26,7 +26,8 @@ def scan_opportunities(tick: CrossDexTick) -> pd.DataFrame:
             continue
         df_v = cds.scan_cross_dex_opportunities(
             hl_q,
-            v_q,
+            # An assumed funding interval makes the APR wrong: it opens no pair and stays out of the history.
+            {c: q for c, q in v_q.items() if q.interval_verified},
             min_day_vol_usd=cfg.min_day_vol_usd,
             round_trip_fee_bps=2.0
             * (

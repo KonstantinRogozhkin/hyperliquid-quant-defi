@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pandas as pd
 import pytest
 from click.testing import Result
@@ -17,6 +19,7 @@ import yaml
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_autopilot as ap
+from hl_quant import hl_cex_dex_paper as cdx
 from hl_quant import hl_funding_settlement_study as settlement
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import hl_liquidation_and_funding_alpha as liq
@@ -24,6 +27,7 @@ from hl_quant import hl_micro_alpha_paper as ma
 from hl_quant import hl_onchain_event_alpha as oea
 from hl_quant import hl_spot_perp_arb as spa
 from hl_quant import hl_stat_arb_paper as sa
+from hl_quant.apps.cross_dex.market import with_held_intervals
 from hl_quant.apps.xsec.market import HISTORY_CACHE_HOURS
 from hl_quant.autopilot.ai_council.packet import FundStatePacket, record_episode_snapshot
 from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks
@@ -40,6 +44,7 @@ from hl_quant.telemetry.collectors.autopilot import collect_crisis_cta_row
 from hl_quant.telemetry.core import _PromBuilder
 from scripts.analytics import run_cross_dex_arb_scan as scan_script
 from tests.test_audit_0ded5a8_autopilot_statarb import _flat_closes, _seed_reserves
+from tests.test_audit_dec24_carry import WED, _aster_entry, _deep, _q
 from tests.test_audit_dec24_payback import NOW_MS, _reserve_inputs
 from tests.test_live_stop_watch import _write_breach
 
@@ -502,3 +507,86 @@ def test_repeated_portfolio_run_keeps_the_packet_the_models_answered(tmp_path: P
     assert record_episode_snapshot(tmp_path, asked, ts_ms=now_ms) == episode
     run_portfolio_ticks(tmp_path, ap.AutopilotConfig(), market, arms, now_ms=now_ms)
     assert json.loads(episode.read_text(encoding="utf-8"))["packet"]["packet_hash"] == "asked-at-48"
+
+
+# ---------------------------------------------------------- Aster funding interval, Binance open interest
+
+
+def _aster(funding_info: httpx.Response) -> cds.DexMarketQuote:
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path.endswith("premiumIndex"):
+            return httpx.Response(200, json=[{"symbol": "SOLUSDT", "markPrice": "100", "lastFundingRate": "0.001"}])
+        if path.endswith("fundingInfo"):
+            return funding_info
+        if path.endswith("24hr"):
+            return httpx.Response(200, json=[{"symbol": "SOLUSDT", "quoteVolume": "50000000"}])
+        if path.endswith("openInterest"):
+            return httpx.Response(200, json={"openInterest": "1000000"})
+        return httpx.Response(200, json=[])
+
+    cds._ASTER_FUNDING_INFO_CACHE.clear()
+    cds._ASTER_OI_CACHE.clear()
+    return cds.fetch_aster_quotes(httpx.Client(transport=httpx.MockTransport(handler)))["SOL"]
+
+
+def test_aster_without_funding_info_is_not_a_verified_8h(tmp_path: Path) -> None:
+    known = _aster(httpx.Response(200, json=[{"symbol": "SOLUSDT", "fundingIntervalHours": 4}]))
+    assert (known.funding_interval_h, known.interval_verified, known.oi_missing) == (4.0, True, False)
+    default = _aster(httpx.Response(200, json=[]))  # not listed: the venue's default, not a guess
+    assert (default.funding_interval_h, default.interval_verified) == (8.0, True)
+    failed = _aster(httpx.Response(429))
+    assert (failed.funding_interval_h, failed.interval_verified, failed.oi_missing) == (8.0, False, False)
+
+    # A guessed interval opens no pair and leaves no APR in the history that later gates read.
+    quote = _q("aster", 0.0, raw="SOLUSDT")
+    assert _aster_entry(tmp_path / "known", None, quote)[0]
+    clips, res = _aster_entry(tmp_path / "guessed", None, replace(quote, interval_verified=False))
+    assert clips == [] and res["state"]["ewma_apr_by_key"] == {}
+
+    # A held 4h pair keeps its interval through the failure: same coupon, same APR.
+    held = {"SOL": {"other_dex": "aster", "other_funding_interval_hours": 4.0}}
+    kept = with_held_intervals({"SOL": failed}, held, "aster")["SOL"]
+    assert (kept.funding_interval_h, kept.funding_apr_pct) == (4.0, pytest.approx(known.funding_apr_pct))
+    assert kept.funding_rate_h == pytest.approx(known.funding_rate_h)
+    assert with_held_intervals({"SOL": failed}, {"SOL": {**held["SOL"], "other_dex": "grvt"}}, "aster")["SOL"] == failed
+
+
+def _binance_entry(state_dir: Path, client: httpx.Client | None, quote: cds.DexMarketQuote) -> tuple[list[float], dict[str, Any]]:
+    cfg = cdx.CexDexPaperConfig(
+        entry_apr_pct=22.0, min_other_oi_usd=2_000_000.0, min_streak_spacing_hours=0.85, min_tick_interval_ms=1_200_000,
+        idle_cash_lending_apr_pct=6.0,
+    )
+    clips: list[float] = []
+    state: dict[str, Any] = {}
+    for hour in range(6):
+        res = cdx.run_cex_dex_paper_tick(
+            client, state_dir=state_dir, cfg=cfg, now_ms=WED + hour * HOUR_MS,
+            hl_quotes={"SOL": _q("hyperliquid", 120.0)}, cex_quotes_by_venue={"binance": {"SOL": quote}},
+            usdt_usdc_fx=1.0, book_fetcher=lambda *_: _deep(),
+        )
+        state = res["state"]
+        clips += [t["notional_usd"] for t in res["trades_this_tick"] if t["action"] == "OPEN"]
+    return clips, state
+
+
+def test_cex_dex_unknown_binance_open_interest_is_read_or_refused(tmp_path: Path) -> None:
+    def client(open_interest: str | None) -> httpx.Client:
+        def handler(req: httpx.Request) -> httpx.Response:
+            assert req.url.path.endswith("/openInterest") and req.url.params["symbol"] == "SOLUSDT"
+            return httpx.Response(503) if open_interest is None else httpx.Response(200, json={"openInterest": open_interest})
+
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    known = _q("binance", 0.0, raw="SOLUSDT", funding_interval_h=8.0)
+    assert _binance_entry(tmp_path / "known", None, known)[0]
+    quote = replace(known, oi_usd=0.0, oi_missing=True)
+    for name, http, detail in (
+        ("no_client", None, "other_oi_unknown"),
+        ("down", client(None), "other_oi_unknown"),
+        ("small", client("5000"), "min_other_oi_usd:500000<2000000"),
+    ):
+        clips, state = _binance_entry(tmp_path / name, http, quote)
+        assert clips == [], name
+        assert state["recent_gate_rejections"][-1]["detail"] == detail
+    assert _binance_entry(tmp_path / "read", client("30000"), quote)[0] == _binance_entry(tmp_path / "again", None, known)[0]

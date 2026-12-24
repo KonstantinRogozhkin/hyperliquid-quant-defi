@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import time
 from typing import Any
@@ -136,6 +137,30 @@ def fetch_aster_open_interest_usd(client: httpx.Client, quote: cds.DexMarketQuot
         return 0.0
 
 
+def with_held_intervals(
+    quotes: dict[str, cds.DexMarketQuote], positions: dict[str, dict[str, Any]], dex: str
+) -> dict[str, cds.DexMarketQuote]:
+    """``quotes`` of ``dex`` where a held pair keeps its own funding interval while the venue's is unknown.
+
+    The settlement rate is live, but it was spread over an assumed 8h because the interval endpoint failed.
+    """
+    out = dict(quotes)
+    for coin, pos in positions.items():
+        q = out.get(coin)
+        if q is None or q.interval_verified or not isinstance(pos, dict) or str(pos.get("other_dex") or "").lower() != dex:
+            continue
+        held_h = as_float(pos.get("other_funding_interval_hours"), 0.0)
+        if held_h > 0.0 and q.funding_interval_h:
+            scale = q.funding_interval_h / held_h
+            out[coin] = replace(
+                q,
+                funding_interval_h=held_h,
+                funding_rate_h=q.funding_rate_h * scale,
+                funding_apr_pct=q.funding_apr_pct * scale,
+            )
+    return out
+
+
 def load_venue_quotes(
     client: httpx.Client,
     *,
@@ -215,6 +240,7 @@ def load_venue_quotes(
             aster_q = {}
     else:
         aster_q = {}
+    aster_q = with_held_intervals(aster_q, state.get("positions") or {}, "aster")
     if variational_quotes is not None:
         var_q = variational_quotes
     elif cfg.enable_variational and lighter_quotes is None:
