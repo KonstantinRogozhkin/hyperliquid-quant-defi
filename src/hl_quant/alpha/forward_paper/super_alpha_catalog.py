@@ -47,6 +47,7 @@ def load_super_alpha_catalog() -> tuple[dict[str, tuple[str, ...]], tuple[Goal10
                 kernel=str(item["kernel"]),
                 params=dict(item.get("params") or {}),
                 group=SUPER_ALPHA_GROUP,
+                signal_version=int(item.get("signal_version", 1)),
             )
         )
     return universes, tuple(specs)

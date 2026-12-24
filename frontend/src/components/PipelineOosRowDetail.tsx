@@ -52,6 +52,14 @@ export function PipelineOosRowDetail({
               </div>
             </div>
           </div>
+          {(c.signal_version ?? 1) > 1 && (
+            <div style={{ fontSize: 12, marginTop: 8 }} data-testid="oos-track-restarted">
+              {t(
+                "The signal was corrected, so this track counts from zero. The earlier result is archived and is not included here.",
+                "Сигнал исправлен, поэтому отсчёт начат заново. Прежний результат хранится в архиве и здесь не учтён.",
+              )}
+            </div>
+          )}
           <div className="muted" style={{ fontSize: 11, marginTop: 8, display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
             <span>
               <code>{c.candidate_id}</code> · {t("Family", "Семейство")}: {c.family || "—"}

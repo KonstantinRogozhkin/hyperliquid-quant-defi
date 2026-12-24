@@ -46,6 +46,7 @@ class Goal100Spec:
     kernel: str
     params: dict[str, Any]
     group: str = "goal_100"
+    signal_version: int = 1  # raise it when the signal or the weights change: the track then starts from zero
 
 
 @lru_cache(maxsize=1)
@@ -81,6 +82,7 @@ def load_goal100_catalog() -> tuple[dict[str, tuple[str, ...]], tuple[Goal100Spe
                 initial_capital_usd=float(item.get("initial_capital_usd", 25_000.0)),
                 kernel=str(item["kernel"]),
                 params=dict(item.get("params") or {}),
+                signal_version=int(item.get("signal_version", 1)),
             )
         )
     return universes, tuple(specs)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 import logging
 import math
@@ -45,6 +45,7 @@ PAPER_DIR_NAME = "hl_forward_paper"
 STATE_FILE_NAME = "state.json"
 TICKS_FILE_NAME = "ticks.parquet"
 VENUE_CACHE_NAME = "venue_cache.parquet"
+ARCHIVE_DIR_NAME = "archive"  # last record of every replaced signal version
 # Static description of a candidate: always taken from its spec, never from an older ``state.json``.
 _SPEC_FIELDS: tuple[str, ...] = (
     "candidate_id",
@@ -62,6 +63,7 @@ _SPEC_FIELDS: tuple[str, ...] = (
     "research_sharpe",
     "initial_capital_usd",
     "target_cycles",
+    "signal_version",
 )
 
 
@@ -74,10 +76,16 @@ def _with_spec_fields(prev: dict[str, Any], pending: dict[str, Any]) -> dict[str
     return {**pending, **prev, **{k: pending[k] for k in _SPEC_FIELDS}}
 
 
-def _compute_metrics_from_ticks(ticks: pd.DataFrame, candidate_id: str, pap_ticks_path: Path) -> dict[str, Any]:
+def _compute_metrics_from_ticks(
+    ticks: pd.DataFrame, candidate_id: str, pap_ticks_path: Path, *, signal_version: int = 1
+) -> dict[str, Any]:
     if ticks.empty:
         return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None, "traded_cycles": 0}
     sub = ticks[ticks["candidate_id"] == candidate_id].sort_values("ts_ms")
+    if "signal_version" in ticks.columns:  # rows of an older signal stay under this id only when its record was lost
+        sub = sub[sub["signal_version"].fillna(1).astype(int) == signal_version]
+    elif signal_version != 1:
+        sub = sub.iloc[:0]
     if sub.empty:
         return {"ann_sharpe": None, "max_dd_pct": 0.0, "corr_with_pap": None, "traded_cycles": 0}
     # Rebalances into "flat" outside the target phase are no evidence: the gate counts cycles with a book or a trade,
@@ -119,6 +127,57 @@ def _compute_metrics_from_ticks(ticks: pd.DataFrame, candidate_id: str, pap_tick
     return {"ann_sharpe": sharpe, "max_dd_pct": max_dd, "corr_with_pap": corr_pap, "traded_cycles": traded_cycles}
 
 
+def _signal_version(doc: dict[str, Any]) -> int:
+    return int(doc.get("signal_version") or 1)  # records written before versions existed are version 1
+
+
+def _archive_record(archive_dir: Path, old_id: str, record: dict[str, Any]) -> None:
+    path = archive_dir / f"{old_id}.json"
+    if path.is_file() and read_json_safe(path) != record:  # the same version was replaced once before: keep both
+        path = archive_dir / f"{old_id}.{record.get('last_tick_ms')}.json"
+    write_json_atomic(path, record)
+
+
+def _start_new_tracks(state_path: Path, ticks_path: Path, specs: Iterable[Goal100Spec]) -> None:
+    """Give every candidate whose signal changed a track of its own, before the tick reads anything.
+
+    Trades of two signals must not share one Sharpe. The old record moves to ``archive/<id>@v<n>.json``, its ticks
+    stay in the same file under ``<id>@v<n>``, and the candidate starts again from its initial capital. The state is
+    written last: an interruption anywhere before that leaves the old records in it, and the next run repeats the
+    same steps with the same result.
+    """
+    state = read_json_safe(state_path)
+    candidates = (state or {}).get("candidates")
+    if state is None or not isinstance(candidates, list):
+        return
+    current = {spec.candidate_id: spec for spec in specs}
+    renamed: dict[str, str] = {}
+    kept: list[Any] = []
+    for doc in candidates:
+        spec = current.get(str(doc.get("candidate_id"))) if isinstance(doc, dict) else None
+        if spec is None or _signal_version(doc) == spec.signal_version:
+            kept.append(doc)
+            continue
+        old_id = f"{spec.candidate_id}@v{_signal_version(doc)}"
+        _archive_record(state_path.parent / ARCHIVE_DIR_NAME, old_id, doc)
+        renamed[spec.candidate_id] = old_id
+        kept.append(_pending_goal100_doc(spec))
+    if not renamed:
+        return
+    if ticks_path.is_file():
+        ticks = pd.read_parquet(ticks_path)
+        write_parquet_atomic(ticks.assign(candidate_id=ticks["candidate_id"].replace(renamed)), ticks_path)
+    write_json_atomic(state_path, {**state, "candidates": kept})
+    logger.warning("Forward paper: %d candidates changed their signal and start a new track", len(renamed))
+
+
+def _quarantine(path: Path, now_ms: int, reason: object) -> None:
+    """Move an unreadable file aside, so that the tick does not overwrite what may still be repaired."""
+    corrupt_path = path.with_name(f"{path.name}.corrupt.{now_ms}")
+    logger.error("Corrupt forward-paper file %s (%s); quarantining to %s before continuing", path, reason, corrupt_path)
+    os.replace(path, corrupt_path)
+
+
 def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
     return {
         "candidate_id": spec.candidate_id,
@@ -150,6 +209,7 @@ def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
         "live_hours": 0.0,
         "rebalance_cycles": 0,
         "target_cycles": spec.target_cycles,
+        "signal_version": 1,
         "active_positions": 0,
         "gross_exposure_pct": 0.0,
         "last_rebalance_utc": None,
@@ -196,6 +256,7 @@ def _pending_goal100_doc(spec: Goal100Spec) -> dict[str, Any]:
         "live_hours": 0.0,
         "rebalance_cycles": 0,
         "target_cycles": spec.target_cycles,
+        "signal_version": spec.signal_version,
         "active_positions": 0,
         "gross_exposure_pct": 0.0,
         "last_rebalance_utc": None,
@@ -631,6 +692,7 @@ def _step_goal100_candidate(
         "ts_ms": now_ms,
         "observed_at_utc": _iso_utc(now),
         "candidate_id": spec.candidate_id,
+        "signal_version": spec.signal_version,
         "nav_usd": round(nav, 4),
         "maker_nav_usd": round(maker_nav, 4),
         "price_pnl_usd": round(price_pnl, 4),
@@ -659,6 +721,17 @@ def run_forward_paper_tick(
     cache_path = out_dir / VENUE_CACHE_NAME
     pap_ticks_path = data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet"
 
+    if state_path.is_file() and read_json_safe(state_path) is None:
+        _quarantine(state_path, now_ms, "not a JSON object")
+    if ticks_path.is_file():
+        try:
+            pd.read_parquet(ticks_path)
+        except Exception as exc:
+            _quarantine(ticks_path, now_ms, exc)
+    _sa2_universes, sa2_specs = load_super_alpha_catalog()
+    _universes, goal100_specs = load_goal100_catalog()
+    _start_new_tracks(state_path, ticks_path, (*sa2_specs, *goal100_specs))
+
     snapshot = fetcher(cache_path, now) if fetcher is not None else fetch_market_snapshot(cache_path, now_utc=now)
     uw_greek_path = data_root / UW_FEED_DIR_NAME / "greek_exposure.parquet"
     uw_greek_df = pd.DataFrame()
@@ -685,20 +758,7 @@ def run_forward_paper_tick(
         if isinstance(c, dict) and c.get("candidate_id")
     }
 
-    prev_ticks = pd.DataFrame()
-    if ticks_path.is_file():
-        try:
-            prev_ticks = pd.read_parquet(ticks_path)
-        except Exception as exc:
-            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{now_ms}")
-            logger.error(
-                "Corrupt forward-paper ticks %s (%s); quarantining to %s before continuing",
-                ticks_path,
-                exc,
-                corrupt_path,
-            )
-            os.replace(ticks_path, corrupt_path)
-            prev_ticks = pd.DataFrame()
+    prev_ticks = pd.read_parquet(ticks_path) if ticks_path.is_file() else pd.DataFrame()
 
     uw_tables: dict[str, pd.DataFrame] = {}
     for tbl in ("greek_exposure", "earnings_dates", "options_volume", "darkpool", "earnings_estimates", "borrow", "insider", "skew_cm"):
@@ -741,7 +801,6 @@ def run_forward_paper_tick(
         new_docs.append(doc)
         new_rows.append(row)
 
-    _sa2_universes, sa2_specs = load_super_alpha_catalog()
     for sspec in sa2_specs:
         doc, row = _step_goal100_candidate(
             sspec,
@@ -756,7 +815,6 @@ def run_forward_paper_tick(
         new_docs.append(doc)
         new_rows.append(row)
 
-    _universes, goal100_specs = load_goal100_catalog()
     for gspec in goal100_specs:
         doc, row = _step_goal100_candidate(
             gspec,
@@ -775,7 +833,9 @@ def run_forward_paper_tick(
     write_parquet_atomic(all_ticks, ticks_path)
 
     for doc in new_docs:
-        stats = _compute_metrics_from_ticks(all_ticks, doc["candidate_id"], pap_ticks_path)
+        stats = _compute_metrics_from_ticks(
+            all_ticks, doc["candidate_id"], pap_ticks_path, signal_version=_signal_version(doc)
+        )
         doc.update(stats)
         doc["gate_ready"] = _evaluate_gate(doc)
         if doc["gate_ready"]:
@@ -793,6 +853,13 @@ def run_forward_paper_tick(
     }
     write_json_atomic(state_path, state)
     return state
+
+
+def _current_track(doc: dict[str, Any], pending: dict[str, Any] | None) -> dict[str, Any]:
+    """The record to show: results of a replaced signal never appear under the description of the new one."""
+    if pending is None:
+        return doc
+    return _with_spec_fields(doc, pending) if _signal_version(doc) == pending["signal_version"] else pending
 
 
 def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
@@ -818,7 +885,7 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
     pending = {s.candidate_id: _pending_candidate_doc(s) for s in CANDIDATE_SPECS}
     pending.update({s.candidate_id: _pending_goal100_doc(s) for s in (*sa2_specs, *goal100_specs)})
     rows = [
-        _public_candidate_row(_with_spec_fields(c, pending[cid]) if (cid := str(c.get("candidate_id"))) in pending else c)
+        _public_candidate_row(_current_track(c, pending.get(str(c.get("candidate_id")))))
         for c in raw["candidates"]
         if isinstance(c, dict)
     ]
@@ -876,6 +943,7 @@ def _public_candidate_row(doc: dict[str, Any]) -> dict[str, Any]:
         "live_hours",
         "rebalance_cycles",
         "target_cycles",
+        "signal_version",
         "active_positions",
         "gross_exposure_pct",
         "last_rebalance_utc",

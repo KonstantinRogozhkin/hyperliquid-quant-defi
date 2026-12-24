@@ -2861,6 +2861,8 @@ export interface ForwardPaperCandidate {
   live_hours: number;
   rebalance_cycles: number;
   target_cycles: number;
+  /** Above 1: the signal was corrected and the track restarted; results of the older signal are kept apart. */
+  signal_version?: number | null;
   active_positions: number;
   gross_exposure_pct: number;
   last_rebalance_utc?: string | null;
