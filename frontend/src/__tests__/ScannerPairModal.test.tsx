@@ -101,7 +101,7 @@ describe("scanner reason decoder", () => {
     const ru = codes.map((c) => decodeReason(c, "ru"));
     expect(ru.map((r) => r.label)).toEqual([
       "Сигнал короче окупаемости (<2.5×)",
-      "Проскальзывание перпа > 4.0 б.п.",
+      "Проскальзывание двух ног > 4.0 б.п.",
       "Невыгодный базис < -12 б.п.",
       "Окупаемость > 168 ч",
       "Объём спота < $200 тыс.",
@@ -179,7 +179,7 @@ describe("Market Radar scanner rows", () => {
 
     const spotCard = screen.getByTestId("spot-perp-scanner-card");
     const chips = spotCard.querySelectorAll(".reason-chip");
-    expect(Array.from(chips).map((c) => c.textContent)).toEqual(["Signal too short (<2.5× payback)", "Perp slippage > 4.0 bps", "+2"]);
+    expect(Array.from(chips).map((c) => c.textContent)).toEqual(["Signal too short (<2.5× payback)", "Slippage on both legs > 4.0 bps", "+2"]);
 
     const persistRows = document.querySelectorAll("tr.deal-row");
     expect(persistRows.length).toBe(3); // 2 HIP-3 + 1 spot
@@ -319,4 +319,14 @@ it("averages funding over a real 24 hours even when only the last 24 hours are v
   expect(tip).toHaveTextContent("+30%");
   expect(tip).not.toHaveTextContent("+255%");
   expect(tip).toHaveTextContent("23.12 13:00 UTC");
+});
+
+it("explains the maker-cost and borrow reject codes instead of printing them", () => {
+  const codes = ["alo_cost>8.0bps", "live_borrow_blocked:borrow_utilization_high:86.0%>=85.0%", "unverified_live_borrow:stale"];
+  for (const code of codes) {
+    expect(decodeReason(code, "ru").label).not.toBe(code);
+    expect(decodeReason(code, "en").tip).not.toBe("Internal scanner filter code.");
+  }
+  expect(decodeReason(codes[0], "en").label).toBe("Maker entry cost > 8.0 bps");
+  expect(decodeReason(codes[1], "en").tip).toContain("borrow_utilization_high:86.0%>=85.0%");
 });

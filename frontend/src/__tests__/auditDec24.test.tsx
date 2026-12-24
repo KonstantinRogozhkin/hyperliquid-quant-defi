@@ -302,6 +302,22 @@ describe("home without data and with unlisted sleeves", () => {
     expect(losing).not.toHaveTextContent("+12%");
   });
 
+  it("counts the fund's trades without reserve rows and with the basket books", () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 500 }));
+    const count = (data: OverviewPayload) => {
+      const { unmount } = render(en(<HomeWorkspace data={data} analytics={null} proMode={false} walletSession={null} onNavigate={() => undefined} />));
+      const label = screen.getByText("Active trades");
+      const text = label.parentElement!.textContent;
+      unmount();
+      return text;
+    };
+    const data = fundOverview();
+    expect(count(data)).toContain("21");
+    const old = { ...data, payback: { ...data.payback!, strategies: [] } };
+    // Fallback: two rows, one of them the Tier-0 reserve
+    expect(count(old)).toMatch(/Active trades\D*1$/);
+  });
+
   it("does not report a calm market or a clear breaker before data arrives", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 500 }));
     render(en(<HomeWorkspace data={null} analytics={null} proMode walletSession={null} onNavigate={() => undefined} />));

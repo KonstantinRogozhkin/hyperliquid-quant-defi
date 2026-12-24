@@ -636,7 +636,7 @@ export function AnalyticsRiskTab({
         </div>
         <div className="card">
           <KpiLabel k="kpiNavGuards" />
-          <div className="kpi-value">{risk?.total_nav_guard_triggers ?? 0}</div>
+          <div className="kpi-value">{fmtInt(risk?.total_nav_guard_triggers)}</div>
           <div className="kpi-sub">
             {t("Circuit-breaker triggers across desk ledgers", "Срабатывания предохранителей во всех журналах")}
           </div>
@@ -898,7 +898,7 @@ export function AnalyticsRiskTab({
               <SectionTitle k="secCorrelation" />
               <div className="section-sub">
                 {t("Lower-triangular daily log-return correlations", "Корреляции дневных лог-доходностей (нижний треугольник)")}{" "}
-                ({corr?.overlap_days ?? 0}{" "}
+                ({t("up to", "до")} {corr?.overlap_days ?? 0}{" "}
                 {p(corr?.overlap_days ?? 0, "overlapping day", "overlapping days", "общий день", "общих дня", "общих дней")})
               </div>
             </div>

@@ -1289,6 +1289,8 @@ export interface AutopilotAttributionPayload {
   reconciliation?: Record<string, unknown>;
   lookthrough?: AutopilotLookthrough | null;
   sleeves?: Array<Record<string, unknown>>;
+  /** Rebalances of the window by reason; unlike `rebalances` not cut to the latest 100. */
+  rebalance_reasons?: Record<string, number>;
   rebalances?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
