@@ -65,7 +65,8 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
-      "markout_60s_source": "realized_60s",
+      "markout_60s_basis": "live_quote_v2",
+      "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 6.01,
       "model_challengers": {
        "linear_microprice": {
@@ -107,7 +108,7 @@
        {
         "count": 1,
         "fee_bps": 0.3,
-        "fill_px": 99.79,
+        "fill_px": 99.795,
         "notional_usd": 30.0,
         "side": "bid",
         "ts_ms": 1796720080000
@@ -119,9 +120,9 @@
        70000.0
       ],
       "quote_placed_ms": 1796720080000,
-      "realized_60s_fill_notional_usd": 30.0,
-      "realized_60s_fills_count": 1,
-      "realized_vw_markout_60s_bps": -10.305,
+      "realized_60s_fill_notional_usd": 0.0,
+      "realized_60s_fills_count": 0,
+      "realized_vw_markout_60s_bps": null,
       "signed_vpin": 0.0,
       "synthetic_vw_markout_60s_bps": -20.522,
       "ticks_active": 3,
@@ -138,7 +139,7 @@
       "vw_markout_1s_bps": 2.105,
       "vw_markout_30s_bps": -12.912,
       "vw_markout_5s_bps": -2.041,
-      "vw_markout_60s_bps": -10.305
+      "vw_markout_60s_bps": -20.522
      }
     },
     "tkan_weights_loaded": false,
@@ -288,7 +289,8 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
-    "markout_60s_source": "realized_60s",
+    "markout_60s_basis": "live_quote_v2",
+    "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 6.01,
     "model_challengers": {
      "linear_microprice": {
@@ -330,7 +332,7 @@
      {
       "count": 1,
       "fee_bps": 0.3,
-      "fill_px": 99.79,
+      "fill_px": 99.795,
       "notional_usd": 30.0,
       "side": "bid",
       "ts_ms": 1796720080000
@@ -342,9 +344,9 @@
      70000.0
     ],
     "quote_placed_ms": 1796720080000,
-    "realized_60s_fill_notional_usd": 30.0,
-    "realized_60s_fills_count": 1,
-    "realized_vw_markout_60s_bps": -10.305,
+    "realized_60s_fill_notional_usd": 0.0,
+    "realized_60s_fills_count": 0,
+    "realized_vw_markout_60s_bps": null,
     "signed_vpin": 0.0,
     "synthetic_vw_markout_60s_bps": -20.522,
     "ticks_active": 3,
@@ -361,7 +363,7 @@
     "vw_markout_1s_bps": 2.105,
     "vw_markout_30s_bps": -12.912,
     "vw_markout_5s_bps": -2.041,
-    "vw_markout_60s_bps": -10.305
+    "vw_markout_60s_bps": -20.522
    }
   },
   "tkan_weights_loaded": false,

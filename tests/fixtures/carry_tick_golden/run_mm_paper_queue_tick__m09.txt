@@ -22,7 +22,9 @@
       "coin": "HYPE",
       "cum_inventory_mtm_usd": -2.7332,
       "fills_count": 60,
+      "markout_60s_basis": "live_quote_v2",
       "net_pnl_usd": -10.1837,
+      "pending_60s_markouts": [],
       "realized_vw_markout_60s_bps": -0.4,
       "vw_markout_1s_bps": -9.0,
       "vw_markout_60s_bps": -9.0
@@ -75,6 +77,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.15,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "median_book_spread_bps": 28.0,
       "model_challengers": {
@@ -143,8 +146,10 @@
       "cum_inventory_mtm_usd": 0.0,
       "cum_spread_capture_usd": 0.0846,
       "inventory_usd": 1500.0,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "net_pnl_usd": -0.0485,
+      "pending_60s_markouts": [],
       "realized_vw_markout_60s_bps": null
      },
      "xyz:TSLA": {
@@ -195,6 +200,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "median_book_spread_bps": 28.0,
       "model_challengers": {
@@ -368,7 +374,9 @@
     "coin": "HYPE",
     "cum_inventory_mtm_usd": -2.7332,
     "fills_count": 60,
+    "markout_60s_basis": "live_quote_v2",
     "net_pnl_usd": -10.1837,
+    "pending_60s_markouts": [],
     "realized_vw_markout_60s_bps": -0.4,
     "vw_markout_1s_bps": -9.0,
     "vw_markout_60s_bps": -9.0
@@ -421,6 +429,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.15,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "median_book_spread_bps": 28.0,
     "model_challengers": {
@@ -489,8 +498,10 @@
     "cum_inventory_mtm_usd": 0.0,
     "cum_spread_capture_usd": 0.0846,
     "inventory_usd": 1500.0,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "net_pnl_usd": -0.0485,
+    "pending_60s_markouts": [],
     "realized_vw_markout_60s_bps": null
    },
    "xyz:TSLA": {
@@ -541,6 +552,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "median_book_spread_bps": 28.0,
     "model_challengers": {

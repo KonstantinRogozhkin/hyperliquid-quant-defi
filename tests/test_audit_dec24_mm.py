@@ -176,3 +176,82 @@ def test_corrupt_mm_ledger_stays_halted_until_the_operator_resets_it(tmp_path: P
     assert [p.name for p in tmp_path.glob("ledger.json.corrupt.*")] == ["ledger.json.corrupt.1000"]
     mtl.reset_halt(tmp_path, now_ms=3_000)
     assert mtl.update_mm_testnet_ledger(tmp_path, address=ADDR, now_ms=4_000, post=post)["halted"] is False
+
+
+# --------------------------------------------------------------------------- paper queue tick
+
+COIN = "xyz:NVDA"
+QUEUE = "hl_mm_paper_queue"
+T0 = 1_796_760_000_000
+
+
+def _seed(root: Path, row: dict[str, Any], *, coin: str = COIN, observed_ms: int = T0 - 400) -> None:
+    cal = {
+        "coin": coin, "calibration_ok": True, "observed_at_ms": T0, "empirical_sigma_tau_bps": 1.5,
+        "implied_min_half_spread_bps": 1.5, "adverse_term_bps": 1.2, "maker_fee_bps": 0.3,
+        "median_book_spread_bps": 4.0, "r2_fit": 0.9, "adverse_fill_share": 0.4, "kappa_non_adverse_per_bp": 0.4,
+        "arrival_a_non_adverse_per_sec": 0.08, "is_growth_mode": True,
+    }
+    (root / "hl_mm_calibration").mkdir(exist_ok=True)
+    (root / "hl_mm_calibration" / "calibration.json").write_text(json.dumps({coin: cal}))
+    (root / QUEUE).mkdir(exist_ok=True)
+    summary = {"observed_at_ms": observed_ms, "summaries": {coin: {"coin": coin, "observed_at_ms": observed_ms, **row}}}
+    (root / QUEUE / "summary.json").write_text(json.dumps(summary))
+
+
+def _tick(root: Path, mid: float, now_ms: int, *, coin: str = COIN, half: float = 2.0, **kwargs: Any) -> dict[str, Any]:
+    params = mm.ASParams.mm_v31_hip3_growth(
+        hip3_growth_only=True, require_book_half_spread_ge_calibrated=False, require_fresh_calibration=True,
+        lead_pull_bps=1.0,
+    )
+    book = ([(mid * (1 - half / 1e4), 50.0)], [(mid * (1 + half / 1e4), 50.0)])
+    out = mm.run_mm_paper_queue_tick(
+        root, coins=(coin,), params=params, snapshots={coin: book}, now_ms=now_ms, out_subdir=QUEUE, **kwargs
+    )
+    return out["summaries"][coin]
+
+
+# A quoting coin whose next tick is due a fill (``arrival_progress``).
+QUOTED = {
+    "last_mid_px": 180.0, "last_bid_px": 179.93, "last_ask_px": 180.07, "arrival_progress": 0.9999,
+    "markout_60s_basis": mm.MARKOUT_60S_BASIS,
+}
+
+
+def test_60s_markout_never_uses_a_quote_of_the_previous_run(tmp_path: Path) -> None:
+    """The mid fell 40 bps in the 15 minutes between two runs; the 60s markout must not contain that move."""
+    _seed(tmp_path, QUOTED, observed_ms=T0 - 900_000)
+    mid = 180.0 * (1 - 40.0 / 1e4)
+    first = _tick(tmp_path, mid, T0)
+    assert first["bid_fills_count"] == 1
+    fill = first["pending_60s_markouts"][0]
+    assert fill["side"] == "bid" and fill["fill_px"] < mid
+    # 60 seconds later the price has not moved: the fill earned its half-spread less the fee.
+    later = _tick(tmp_path, mid, T0 + 61_000)
+    assert later["realized_60s_fills_count"] == 1
+    assert 0.0 < later["realized_vw_markout_60s_bps"] < 40.0
+
+
+def test_60s_markout_keeps_the_resting_price_within_a_run(tmp_path: Path) -> None:
+    _seed(tmp_path, QUOTED, observed_ms=T0 - 400)
+    out = _tick(tmp_path, 180.0 * (1 - 1.0 / 1e4), T0)
+    assert out["pending_60s_markouts"][0]["fill_px"] == pytest.approx(179.93)
+
+
+def test_accumulated_60s_markouts_are_set_aside_once(tmp_path: Path) -> None:
+    old = {
+        "last_mid_px": 180.0, "fills_count": 147, "net_pnl_usd": 2.84, "vw_markout_60s_bps": -11.1,
+        "vw_markout_1s_bps": 4.9, "vw_markout_5s_bps": 4.6, "cum_spread_capture_usd": 2.2,
+        "synthetic_vw_markout_60s_bps": 3.6, "realized_vw_markout_60s_bps": -11.1, "realized_60s_fills_count": 147,
+        "realized_60s_fill_notional_usd": 4410.0, "markout_60s_source": "realized_60s",
+        "pending_60s_markouts": [{"ts_ms": T0 - 400, "side": "bid", "fill_px": 180.9, "notional_usd": 30.0, "count": 1}],
+    }
+    _seed(tmp_path, old)
+    out = _tick(tmp_path, 180.0, T0)
+    assert out["realized_60s_fills_count"] == 0 and out["realized_vw_markout_60s_bps"] is None
+    assert out["vw_markout_60s_bps"] == pytest.approx(3.6, abs=0.1) and out["markout_60s_source"] == "synthetic_sqrt_fallback"
+    assert out["realized_60s_superseded"]["vw_markout_60s_bps"] == -11.1
+    assert out["realized_60s_superseded"]["fills_count"] == 147
+    assert out["net_pnl_usd"] == pytest.approx(2.84)  # P&L history is not touched
+    again = _tick(tmp_path, 180.0, T0 + 400)
+    assert again["realized_60s_superseded"] == out["realized_60s_superseded"]

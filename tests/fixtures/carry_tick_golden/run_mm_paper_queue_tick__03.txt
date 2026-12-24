@@ -309,7 +309,8 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
-      "markout_60s_source": "realized_60s",
+      "markout_60s_basis": "live_quote_v2",
+      "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 4.08,
       "model_challengers": {
        "linear_microprice": {
@@ -360,9 +361,9 @@
       "quote_lifetime_p50_ms": 350.0,
       "quote_lifetimes_ms": [],
       "quote_placed_ms": 1796650900000,
-      "realized_60s_fill_notional_usd": 100.0,
-      "realized_60s_fills_count": 1,
-      "realized_vw_markout_60s_bps": 7.7,
+      "realized_60s_fill_notional_usd": 0.0,
+      "realized_60s_fills_count": 0,
+      "realized_vw_markout_60s_bps": null,
       "signed_vpin": 0.0,
       "synthetic_vw_markout_60s_bps": -73.803,
       "ticks_active": 1,
@@ -379,7 +380,7 @@
       "vw_markout_1s_bps": -4.458,
       "vw_markout_30s_bps": -50.481,
       "vw_markout_5s_bps": -17.164,
-      "vw_markout_60s_bps": 7.7
+      "vw_markout_60s_bps": -73.803
      }
     },
     "tkan_weights_loaded": false,
@@ -511,7 +512,8 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
-    "markout_60s_source": "realized_60s",
+    "markout_60s_basis": "live_quote_v2",
+    "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 4.08,
     "model_challengers": {
      "linear_microprice": {
@@ -562,9 +564,9 @@
     "quote_lifetime_p50_ms": 350.0,
     "quote_lifetimes_ms": [],
     "quote_placed_ms": 1796650900000,
-    "realized_60s_fill_notional_usd": 100.0,
-    "realized_60s_fills_count": 1,
-    "realized_vw_markout_60s_bps": 7.7,
+    "realized_60s_fill_notional_usd": 0.0,
+    "realized_60s_fills_count": 0,
+    "realized_vw_markout_60s_bps": null,
     "signed_vpin": 0.0,
     "synthetic_vw_markout_60s_bps": -73.803,
     "ticks_active": 1,
@@ -581,7 +583,7 @@
     "vw_markout_1s_bps": -4.458,
     "vw_markout_30s_bps": -50.481,
     "vw_markout_5s_bps": -17.164,
-    "vw_markout_60s_bps": 7.7
+    "vw_markout_60s_bps": -73.803
    }
   },
   "tkan_weights_loaded": false,

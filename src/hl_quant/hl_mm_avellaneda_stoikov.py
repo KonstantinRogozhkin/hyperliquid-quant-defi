@@ -188,7 +188,9 @@ from hl_quant.apps.mm_as.paper_markouts import (
     _build_historical_60s_price_lookup as _build_historical_60s_price_lookup,
     _extract_price_points_from_records as _extract_price_points_from_records,
     _make_historical_price_lookup_from_points as _make_historical_price_lookup_from_points,
+    MARKOUT_60S_BASIS as MARKOUT_60S_BASIS,
     _resolve_and_record_pending_60s_markouts as _resolve_and_record_pending_60s_markouts,
+    _restart_incomparable_60s_markouts as _restart_incomparable_60s_markouts,
     _update_model_challengers as _update_model_challengers,
 )
 
@@ -2599,6 +2601,7 @@ async def run_mm_paper_ws_loop(
         cur_build_sha=ws_build_sha,
         had_prev_doc=bool(prev_doc),
     )
+    _restart_incomparable_60s_markouts(summaries, now_ms=int(time.time() * 1000))
     for _coin_k, _row in summaries.items():
         if not isinstance(_row, dict):
             continue

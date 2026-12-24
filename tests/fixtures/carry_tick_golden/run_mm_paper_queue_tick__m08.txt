@@ -62,6 +62,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 1.5,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 8.0,
       "model_challengers": {
@@ -176,6 +177,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.15,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 12.0,
       "model_challengers": {
@@ -287,6 +289,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 1.5,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 8.0,
       "model_challengers": {
@@ -398,6 +401,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.6,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 12.0,
       "model_challengers": {
@@ -510,6 +514,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.6,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 8.0,
       "model_challengers": {
@@ -621,6 +626,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 1.5,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 12.0,
       "model_challengers": {
@@ -732,6 +738,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 1.5,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 26.0,
       "model_challengers": {
@@ -843,6 +850,7 @@
       "lead_pulls_count": -3,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 1.5,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 128.0,
       "model_challengers": {
@@ -954,6 +962,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 1.5,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "median_book_spread_bps": 26.0,
       "model_challengers": {
@@ -1067,6 +1076,7 @@
       "lead_pulls_count": 0,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
+      "markout_60s_basis": "live_quote_v2",
       "markout_60s_source": "no_fills",
       "median_book_spread_bps": 6.0,
       "model_challengers": {
@@ -1271,6 +1281,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 1.5,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 8.0,
     "model_challengers": {
@@ -1385,6 +1396,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.15,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 12.0,
     "model_challengers": {
@@ -1496,6 +1508,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 1.5,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 8.0,
     "model_challengers": {
@@ -1607,6 +1620,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.6,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 12.0,
     "model_challengers": {
@@ -1719,6 +1733,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.6,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 8.0,
     "model_challengers": {
@@ -1830,6 +1845,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 1.5,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 12.0,
     "model_challengers": {
@@ -1941,6 +1957,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 1.5,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 26.0,
     "model_challengers": {
@@ -2052,6 +2069,7 @@
     "lead_pulls_count": -3,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 1.5,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 128.0,
     "model_challengers": {
@@ -2163,6 +2181,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 1.5,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "median_book_spread_bps": 26.0,
     "model_challengers": {
@@ -2276,6 +2295,7 @@
     "lead_pulls_count": 0,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
+    "markout_60s_basis": "live_quote_v2",
     "markout_60s_source": "no_fills",
     "median_book_spread_bps": 6.0,
     "model_challengers": {
