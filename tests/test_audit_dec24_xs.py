@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ import pytest
 from hl_quant import hl_xs_meta_combiner as xmc
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.alpha.xsec.config import DATA_GAP_HOLD_HOURS
+from hl_quant.hl_diagnostics_doctor import compute_config_hash
 from hl_quant.scheduler import WorkerScheduler
 from tests.synthetic_xs import make_synthetic_market
 from tests.test_live_stop_watch import _write_breach
@@ -458,3 +459,33 @@ def test_stop_tick_never_takes_the_slot_of_the_hourly_batch(tmp_path: Path, monk
     # The batch has started: a later breach is handled as usual.
     clock["now"] = at = at + timedelta(minutes=20)
     assert _watch(worker, at) == ["xs_funding_shock_paper"]
+
+
+# ---------------------------------------------------------------------------- stop-or-hold measurement
+
+
+@pytest.mark.parametrize("minute, exit_only", [(5, False), (30, True), (50, True)])
+def test_stop_or_hold_measures_the_stops_of_an_hourly_book(tmp_path: Path, minute: int, exit_only: bool) -> None:
+    cfg = replace(CFGS["xs_funding_shock_paper"], use_vol_scaled_soft_trim=False)
+    before, coin = _build_book(tmp_path, cfg)
+    path = tmp_path / "state.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    pos = doc["positions"][coin]
+    pos["opened_ms"] = doc["stop_forward"]["start_ms"]
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    cfg = replace(cfg, stale_loser_hours=0.5)  # same rule, reached without 48 hours of ticks
+    doc["config_hash"] = doc["stop_forward"]["config_hash"] = compute_config_hash(asdict(cfg))
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    stop_ms = T0 + 3 * HOUR_MS + minute * 60_000
+    market = _market(stop_ms)
+    side = 1.0 if _signed(before, coin) > 0 else -1.0
+    btc_ret = market[0]["BTC"]["mark_px"] / pos["entry_btc_px"] - 1.0
+    market[0][coin]["mark_px"] = pos["entry_px"] * (1.0 + pos["btc_beta"] * btc_ret - side * 0.09)
+    report = _tick(tmp_path, cfg, stop_ms, market, exit_only=exit_only)["state"]["stop_forward"]
+    assert (report["incremental_closes"], report["excluded"], report["pending"]) == (1, 0, 1)
+    for hour in range(1, 25):
+        now = T0 + (3 + hour) * HOUR_MS + SLOT_MS
+        report = _tick(tmp_path, cfg, now, _market(now))["state"]["stop_forward"]
+    # Later stops of other legs may still be pending; none of them lost its series.
+    assert (report["completed"], report["censored"]) == (1, 0)

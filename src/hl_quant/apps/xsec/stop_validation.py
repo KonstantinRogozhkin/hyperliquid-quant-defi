@@ -12,6 +12,8 @@ from hl_quant.portfolio.funding import hourly_settlements
 
 HORIZON = 24
 ENROLLMENT_DAYS = 30
+# A stop found between ticks (:15-:50) is observed by the scheduled :05 ticks, up to 45 minutes off its own hour.
+MAX_OBSERVATION_LAG_MS = MS_PER_HOUR * 3 // 4
 
 
 def _observe(batch: ExecutionBatch, observation: dict[str, Any], history: list[dict[str, Any]]) -> float | None:
@@ -21,7 +23,7 @@ def _observe(batch: ExecutionBatch, observation: dict[str, Any], history: list[d
     marks = observation["marks"]
     if hour <= len(marks):
         return None
-    if hour != len(marks) + 1 or abs(batch.ts_ms - start - hour * MS_PER_HOUR) > MS_PER_HOUR // 4:
+    if hour != len(marks) + 1 or abs(batch.ts_ms - start - hour * MS_PER_HOUR) > MAX_OBSERVATION_LAG_MS:
         observation["censored"] = True
         return None
     ctx = batch.ctxs.get(observation["coin"]) or {}
@@ -104,7 +106,9 @@ def record_stop_forward(
             continue
         report["incremental_closes"] += 1
         qty = as_float(pos.get("qty"))
-        if guarded or batch.did_rebalance or not qty or coin in batch.positions:
+        # An hourly book rebalances on every scheduled tick, so excluding those would leave nothing to measure.
+        rebalanced = batch.did_rebalance and cfg.rebalance_interval_hours > 1.0
+        if guarded or rebalanced or not qty or coin in batch.positions:
             report["excluded"] += 1
             continue
         pending.append(
