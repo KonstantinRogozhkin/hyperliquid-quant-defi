@@ -19,7 +19,9 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
-from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote, pt_marks
+from hl_quant.portfolio.tick_spacing import spaced_ticks
+from hl_quant.portfolio.yield_stack_feed import pt_marks
+from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
 from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns
 from hl_quant.autopilot.market_data import _metamodel_position_gross
@@ -103,33 +105,6 @@ def _read_sleeve_tick_returns_with_dt(
     return rets, dts
 
 
-# Shorter intervals say nothing about volatility; ticks this close are read as one.
-_MIN_TICK_SPACING_H = 0.15
-
-
-def _spaced_ticks(ts_ms: np.ndarray) -> list[int]:
-    """Positions of ticks at least ``_MIN_TICK_SPACING_H`` apart, from the first tick to the last one.
-
-    Micro-Alpha ticks 4-5 minutes apart and CEX x DEX 7. Stretching such an interval to the minimum made the track
-    longer than the time it covers (16% and 7%) and its APR as much lower; skipping the tick in between keeps both.
-    """
-    gap = _MIN_TICK_SPACING_H * 3_600_000.0
-    if len(ts_ms) < 3 or float(np.diff(ts_ms).min()) >= gap:
-        return list(range(len(ts_ms)))
-    kept, kept_ms = [0], float(ts_ms[0])
-    for i, ts in enumerate(ts_ms.tolist()):
-        if ts - kept_ms >= gap:
-            kept.append(i)
-            kept_ms = ts
-    last = len(ts_ms) - 1
-    if kept[-1] != last:
-        if len(kept) > 1:
-            kept[-1] = last
-        else:
-            kept.append(last)
-    return kept
-
-
 def _read_sleeve_tick_track(
     ticks_path: Path,
     eq_col: str = "equity_usd",
@@ -165,7 +140,7 @@ def _read_sleeve_tick_track(
         if len(work) < 2:
             return [], [], []
         if ts_col is not None:
-            work = work.iloc[_spaced_ticks(work["_ts"].to_numpy(dtype=float))]
+            work = work.iloc[spaced_ticks(work["_ts"].to_numpy(dtype=float))]
         eq = work["_eq"].to_numpy(dtype=float)
         rets = np.diff(eq) / eq[:-1]
         if ts_col is None:

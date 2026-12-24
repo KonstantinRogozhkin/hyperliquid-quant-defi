@@ -10,8 +10,7 @@ from hl_quant.autopilot.allocation_limits import AllocationSnapshot
 from hl_quant.autopilot.config import _append_parquet
 from hl_quant.autopilot.execution_targets import ExecutableTransfers, _execution_targets
 from hl_quant.autopilot.expected_returns import compute_rebalance_expected_daily_carry_usd
-from hl_quant.autopilot.rebalance_decision import RebalanceProposal, is_regime_shift, rotation_shift_pct
-from hl_quant.autopilot.rebalance_plan import book_sleeve_trades, traded_within
+from hl_quant.autopilot.rebalance_decision import RebalanceProposal
 from hl_quant.autopilot.sleeve_quality import _sleeve_health_baseline_equity_usd
 from hl_quant.autopilot.tick_inputs import TickContext
 from hl_quant.autopilot.weights import _build_projection_caps
@@ -22,6 +21,7 @@ from hl_quant.portfolio.projection import (
     _allocate_exact_usd,
     _project_capped_simplex_weights,
 )
+from hl_quant.portfolio.sleeve_trades import book_sleeve_trades, is_regime_shift, rotation_shift_pct, traded_within
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,7 +295,9 @@ def _book_rebalance(
         ap_cfg_hash = compute_config_hash(ctx.epoch_config)
         if breaches.hard_breach:
             rebal_trigger_reason = "hard_limit_breach"
-        elif is_regime_shift(ctx, rebal_optimizer_target_jump_pct, rebal_market_nav_drift_pct):
+        elif is_regime_shift(
+            rebal_optimizer_target_jump_pct, rebal_market_nav_drift_pct, deadband_pct=ctx.cfg.rebalance_deadband_pct
+        ):
             rebal_trigger_reason = "regime_shift"
             if ctx.cfg.enable_regime_shift_guard:
                 ctx.state["last_regime_shift_ms"] = ts_ms

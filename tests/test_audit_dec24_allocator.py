@@ -6,7 +6,6 @@ from collections.abc import Callable
 import copy
 from dataclasses import replace
 from datetime import datetime, timezone
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -27,23 +26,23 @@ from hl_quant.autopilot.expected_returns import realized_track_apr_pct
 from hl_quant.autopilot.portfolios.runner import read_tick_snapshot, write_tick_snapshot
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs, primary_policy
 from hl_quant.autopilot.portfolios.worker import watch_paper_risk_once
-from hl_quant.autopilot.rebalance_decision import rotation_shift_pct
-from hl_quant.autopilot.rebalance_plan import book_sleeve_trades, recent_sleeve_trades, traded_within
 from hl_quant.autopilot.reserve_guard import QUOTE_FILE, ReserveGuard, reserve_guard
-from hl_quant.autopilot.risk_budget import OVERLAY_WATCH_TOLERANCE, AllocationBudget, PaperRiskPolicy
-from hl_quant.autopilot.sleeve_metrics import _spaced_ticks, collect_desk_sleeve_metrics
+from hl_quant.autopilot.risk_budget import AllocationBudget, PaperRiskPolicy
+from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _resolve_tick_dvol
 from hl_quant.common.io import write_json_atomic
 from hl_quant.data.borrow_rates_public import evaluate_borrow_gate, fetch_defillama_borrow_rates, fetch_live_borrow_reserves
+from hl_quant.data.lst_anchor import next_lst_anchor, previous_lst_anchor
 from hl_quant.portfolio.pt_loop import build_limusd_loop_row_kwargs
+from hl_quant.portfolio.sleeve_trades import book_sleeve_trades, recent_sleeve_trades, rotation_shift_pct, traded_within
+from hl_quant.portfolio.tick_spacing import spaced_ticks
+from hl_quant.portfolio.yield_stack_feed import MISSING_CONFIRM_SNAPSHOTS, carry_unquoted_lots
 from hl_quant.portfolio.yield_stack_mix import (
-    MISSING_CONFIRM_SNAPSHOTS,
     InstrumentQuote,
     PtMark,
     YieldStackMix,
     YieldStackSwitchPolicy,
-    carry_unquoted_lots,
     parse_instrument_quote,
     resolve_held_mix,
 )
@@ -450,7 +449,7 @@ def test_regime_shift_is_measured_from_the_last_rebalance_like_the_journal() -> 
     assert rotation_shift_pct({}, before, after, target_jump_pct=0.4, nav_drift_pct=None) == (0.4, None)
 
 
-def test_expensive_rotation_waits_a_day_after_the_last_regime_shift(
+def test_guard_sees_a_target_shift_that_happened_during_the_cooldown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, healthy_reserve: None
 ) -> None:
     seen: list[str] = []
@@ -507,9 +506,9 @@ def test_ticks_minutes_apart_do_not_stretch_the_track(tmp_path: Path, sleeve: st
 
 def test_spaced_ticks_keep_both_ends() -> None:
     at = lambda *m: np.asarray(m, dtype=float) * MIN_MS  # noqa: E731
-    assert _spaced_ticks(at(0, 60, 120)) == [0, 1, 2]
-    assert _spaced_ticks(at(0, 5, 10, 15, 20, 25)) == [0, 2, 5]  # the last tick replaces the one it is too close to
-    assert _spaced_ticks(at(0, 2, 4)) == [0, 2]
+    assert spaced_ticks(at(0, 60, 120)) == [0, 1, 2]
+    assert spaced_ticks(at(0, 5, 10, 15, 20, 25)) == [0, 2, 5]  # the last tick replaces the one it is too close to
+    assert spaced_ticks(at(0, 2, 4)) == [0, 2]
 
 
 def test_recovered_shadow_sleeve_is_not_capped_by_its_worst_drawdown(tmp_path: Path) -> None:
@@ -617,7 +616,7 @@ def test_overlay_noise_inside_the_tolerance_is_left_to_the_hourly_tick() -> None
 
     def scales(leg: float) -> tuple[bool, bool]:
         budget = AllocationBudget(policy, {"xs_funding_shock_paper": {"ONDO": -leg, "BTC": leg}}, "normal", 1)
-        return budget.overlay_scale(held, overlay) < 1.0, budget.overlay_scale(held, overlay, tolerance=OVERLAY_WATCH_TOLERANCE) < 1.0
+        return budget.overlay_scale(held, overlay) < 1.0, budget.overlay_scale(held, overlay, tolerance=0.02) < 1.0
 
     at_cap = 0.035 / 0.28
     assert scales(at_cap * 0.99) == (False, False)
@@ -707,19 +706,14 @@ def test_borrow_fallback_ignores_pools_of_other_chains() -> None:
 
 
 def test_lst_anchor_from_a_one_off_premium_expires() -> None:
-    path = ROOT / "scripts/analytics/run_hl_hyperevm_defi_scan.py"
-    spec = importlib.util.spec_from_file_location("run_hl_hyperevm_defi_scan", path)
-    assert spec and spec.loader
-    scan = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(scan)
     pool = lambda px, anchor: [{"pool_price_in_quote": px, "nav_anchor_price": anchor, "onchain_tvl_usd": 2e6, "slippage_25k_bps": 2.0}]  # noqa: E731
     doc: dict[str, Any] = {"observed_at_ms": T0, "lst_depeg_arb": pool(1.030, 1.045)}  # a snapshot without the anchor's time
-    anchor = scan.previous_lst_anchor(doc, T0 + HOUR_MS)
+    anchor = previous_lst_anchor(doc, T0 + HOUR_MS)
     assert anchor == {"ratio": 1.045, "observed_ms": T0}
     for day in (1, 6):  # a lower price does not renew it: a real depeg still shows as a discount
-        anchor = scan.next_lst_anchor(anchor, pool(1.030, 1.045), T0 + day * DAY_MS)
+        anchor = next_lst_anchor(anchor, pool(1.030, 1.045), T0 + day * DAY_MS)
         doc = {"observed_at_ms": T0 + day * DAY_MS, "lst_nav_anchor": anchor, "lst_depeg_arb": pool(1.030, 1.045)}
-        anchor = scan.previous_lst_anchor(doc, T0 + day * DAY_MS + HOUR_MS)
+        anchor = previous_lst_anchor(doc, T0 + day * DAY_MS + HOUR_MS)
         assert anchor == {"ratio": 1.045, "observed_ms": T0}
-    assert scan.previous_lst_anchor(doc, T0 + 8 * DAY_MS) is None
-    assert scan.next_lst_anchor(None, pool(1.031, 1.031), T0 + 8 * DAY_MS) == {"ratio": 1.031, "observed_ms": T0 + 8 * DAY_MS}
+    assert previous_lst_anchor(doc, T0 + 8 * DAY_MS) is None
+    assert next_lst_anchor(None, pool(1.031, 1.031), T0 + 8 * DAY_MS) == {"ratio": 1.031, "observed_ms": T0 + 8 * DAY_MS}

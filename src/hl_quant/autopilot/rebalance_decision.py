@@ -2,30 +2,27 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from typing import Any
 
 import pandas as pd
 
-from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
 from hl_quant.autopilot.config import logger
 from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.rebalance_costs import RebalanceCosts, RotationQuote
-from hl_quant.autopilot.rebalance_plan import (
-    MIN_SLEEVE_TRADE_WEIGHT,
-    REVERSAL_GUARD_HOURS,
-    PlannedTransfers,
-    RebalanceBands,
-    book_sleeve_trades,
-    recent_sleeve_trades,
-    traded_within,
-)
+from hl_quant.autopilot.rebalance_plan import PlannedTransfers, RebalanceBands
 from hl_quant.autopilot.regime_shift_guard import evaluate_non_protective_regime_shift_gate
 from hl_quant.autopilot.sleeve_quality import _sleeve_health_baseline_equity_usd
 from hl_quant.autopilot.tick_inputs import _ALPHA_SLEEVES, TickContext
 from hl_quant.common.num import as_float, as_int
+from hl_quant.portfolio.sleeve_trades import (
+    MIN_SLEEVE_TRADE_WEIGHT,
+    REVERSAL_GUARD_HOURS,
+    is_regime_shift,
+    recent_sleeve_trades,
+    rotation_shift_pct,
+    traded_within,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,41 +35,6 @@ class RebalanceDecision:
     derisk_blocked_payback_only: bool
     should_rebalance: bool
     rebalance_skip_reason: str
-
-
-def rotation_shift_pct(
-    state: dict[str, Any],
-    before: dict[str, float],
-    after: dict[str, float],
-    *,
-    target_jump_pct: float | None,
-    nav_drift_pct: float | None,
-) -> tuple[float | None, float | None]:
-    """``(target jump, market drift)`` of a rotation in % of NAV, both since the last executed rebalance.
-
-    A target that moved while the cooldown ran has already settled when the trade comes due, so the change over
-    the last tick (the two fallbacks, for a ledger without a rebalance) would show no shift.
-    """
-
-    def _half_l1(weights: dict[str, float], base: dict[str, Any]) -> float:
-        keys = set(before) | set(after) | set(base)
-        return round(0.5 * sum(abs(weights.get(k, 0.0) - as_float(base.get(k))) for k in keys) * 100.0, 2)
-
-    last_target = dict_or_empty(state.get("last_target_weights"))
-    last_post = dict_or_empty(state.get("last_post_rebal_weights"))
-    return (
-        _half_l1(after, last_target) if last_target else target_jump_pct,
-        _half_l1(before, last_post) if last_post else nav_drift_pct,
-    )
-
-
-def is_regime_shift(ctx: TickContext, target_jump_pct: float | None, nav_drift_pct: float | None) -> bool:
-    """True when the model moved its targets, rather than prices moving the holdings."""
-    return (
-        target_jump_pct is not None
-        and target_jump_pct >= ctx.cfg.rebalance_deadband_pct
-        and (nav_drift_pct is None or target_jump_pct > nav_drift_pct * 1.25)
-    )
 
 
 def _below_reserve_donors(
@@ -106,24 +68,6 @@ def _below_reserve_donors(
     return frozenset(out)
 
 
-def _known_trades(ctx: TickContext, bands: RebalanceBands, *, is_initial: bool) -> dict[str, dict[str, int]]:
-    """Per-sleeve trade times; a ledger from before they were kept falls back to its last rebalance."""
-    trades = recent_sleeve_trades(ctx.state, last_rebal_ms=bands.last_rebal_ms)
-    hours = bands.hours_since_last_rebal
-    if trades or is_initial or hours is None or hours >= 12.0 or not ctx.rebal_path.is_file():
-        return trades
-    try:
-        last = pd.read_parquet(ctx.rebal_path).iloc[-1]
-        before = json.loads(str(last.get("before_weights_json") or "{}"))
-        after = json.loads(str(last.get("after_weights_json") or "{}"))
-        deltas = {k: as_float(after.get(k)) - as_float(before.get(k)) for k in set(before) | set(after)}
-    except Exception as exc:
-        # Intentional broad catch: best-effort history of a legacy ledger (pandas/pyarrow errors) must not abort the tick.
-        logger.debug("last rebalance lookup skipped: %s", exc)
-        return trades
-    return book_sleeve_trades({}, deltas, ts_ms=bands.last_rebal_ms, trim=False)
-
-
 def _decide_rebalance(
     ctx: TickContext,
     allocation: AllocationSnapshot,
@@ -143,7 +87,9 @@ def _decide_rebalance(
     hours_since_last_rebal = bands.hours_since_last_rebal
     planned_exec_weights = plan.planned_exec_weights
     eff_deadband_triggered = quote.eff_deadband_triggered
-    recent_trades = _known_trades(ctx, bands, is_initial=is_initial)
+    recent_trades = recent_sleeve_trades(
+        state, last_rebal_ms=bands.last_rebal_ms, now_ms=ctx.ts_ms, journal=None if is_initial else ctx.rebal_path
+    )
 
     def _undoes_recent_trade(planned: dict[str, float], hours: float, sales: tuple[str, ...]) -> bool:
         """True when a sleeve would be bought within ``hours`` of a sale (``sales``), or sold within them of a purchase."""
@@ -264,8 +210,9 @@ def _decide_rebalance(
             )
             * max(0.0, as_float(allocation.holdings.gross_before_rebal, 0.0))
         )
+        shifted = is_regime_shift(opt_jump, nav_drift, deadband_pct=ctx.cfg.rebalance_deadband_pct)
         gate_res = evaluate_non_protective_regime_shift_gate(
-            trigger_reason="regime_shift" if is_regime_shift(ctx, opt_jump, nav_drift) else "drift_band_breach",
+            trigger_reason="regime_shift" if shifted else "drift_band_breach",
             est_cost_usd=quote.est_rebal_cost_usd,
             turnover_usd=est_turnover_usd,
             delta_expected_daily_net_carry_usd=quote.delta_expected_daily_net_carry_usd,

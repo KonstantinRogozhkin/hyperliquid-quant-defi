@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
 from hl_quant.autopilot.allocation_targets import ModelTargets
@@ -13,57 +12,17 @@ from hl_quant.autopilot.config import (
 )
 from hl_quant.autopilot.fund_valuation import FundHoldings
 from hl_quant.autopilot.tick_inputs import _ALPHA_SLEEVES, TickContext
-from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
 from hl_quant.portfolio.projection import (
     SLEEVE_RISK_CLUSTERS,
     _apply_hlp_lockup_constraint,
     _apply_single_step_unwind_cap,
 )
+from hl_quant.portfolio.sleeve_trades import REVERSAL_GUARD_HOURS, recent_sleeve_trades, traded_within
 
 # Sleeves `_apply_symmetric_step_clamp` never clamps: Tier-0 absorbs the clamped residual instead.
 _STEP_CLAMP_EXEMPT_SLEEVES = frozenset({"tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "uninvested_cash"})
 
-_CASH_RESERVES = frozenset({"tier0_lending_reserve", "uninvested_cash"})
-# A sleeve is not traded back within this many hours of the trade it would undo.
-REVERSAL_GUARD_HOURS = 6.0
-# Weight change (share of NAV) that counts as a trade of the sleeve.
-MIN_SLEEVE_TRADE_WEIGHT = 0.005
-
-
-def recent_sleeve_trades(state: dict[str, Any], *, last_rebal_ms: int) -> dict[str, dict[str, int]]:
-    """When each sleeve was last bought, sold by a planned rebalance and cut by a risk limit (``buy`` / ``sell`` / ``trim``).
-
-    Times are kept per sleeve: a risk cut does not move the portfolio's cooldown clock, so the last deltas and that
-    clock can describe two different trades. A checkpoint from before the times were kept has only those two.
-    """
-    known = state.get("sleeve_trade_ms")
-    if isinstance(known, dict):
-        return {str(k): {side: as_int(ms) for side, ms in v.items()} for k, v in known.items() if isinstance(v, dict)}
-    return book_sleeve_trades({}, dict_or_empty(state.get("last_rebalance_deltas")), ts_ms=last_rebal_ms, trim=False)
-
-
-def book_sleeve_trades(
-    known: dict[str, dict[str, int]], deltas: dict[str, Any], *, ts_ms: int, trim: bool
-) -> dict[str, dict[str, int]]:
-    """``known`` trade times with one more rebalance; ``trim`` when a risk limit made the sales, not the plan.
-
-    The cash a risk cut frees is not a purchase of Tier-0: recorded as one, it would keep the next plan from
-    using that cash.
-    """
-    out = {k: dict(v) for k, v in known.items()}
-    for k, raw in deltas.items():
-        delta = as_float(raw)
-        if abs(delta) < MIN_SLEEVE_TRADE_WEIGHT or ts_ms <= 0 or (trim and k in _CASH_RESERVES):
-            continue
-        side = "buy" if delta > 0.0 else ("trim" if trim and k not in _STEP_CLAMP_EXEMPT_SLEEVES else "sell")
-        out.setdefault(k, {})[side] = ts_ms
-    return out
-
-
-def traded_within(traded: dict[str, int], side: str, now_ms: int, hours: float) -> bool:
-    at = as_int(traded.get(side))
-    return at > 0 and (now_ms - at) < hours * 3_600_000.0
 
 
 def _rebalance_step_limit_reason(

@@ -22,9 +22,6 @@ from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_
 
 DAY_MS = 86_400_000
 WATCH_PRICE_TTL_MS = 300_000
-# A tick sizes the overlay to 99% of its room, so ordinary price noise crosses a limit within minutes. The watch
-# wakes the portfolio only past this relative excess; the hourly tick trims the rest.
-OVERLAY_WATCH_TOLERANCE = 0.02
 RESERVE = "tier0_lending_reserve"
 # Portfolio V1, approved by the fund owner on 2026-12-17 for a market-neutral fund with steady income
 # (the live fund's weights are written in config/portfolios/autopilot.yaml; this copy is the ``v1`` preset
@@ -727,11 +724,13 @@ def check_paper_book(
     overlay_usd = sum(marked_overlay.values())
     overlay_weights = {k: v / max(1.0, gross + change) for k, v in marked_overlay.items() if v > 0.0}
     overlay_weight = overlay_usd / max(1.0, gross + change)
+    # A tick sizes the overlay to 99% of its room, so ordinary price noise crosses a limit within minutes. Wake the
+    # portfolio only past a 2% relative excess; the hourly tick trims the rest.
     overlay_urgent = overlay_usd > 1.0 and (
         policy.portable_alpha_overlay_cap <= 0.0
         or budget["mode"] != "normal"
         or overlay_weight > policy.portable_alpha_overlay_cap + 1e-4
-        or limits.overlay_scale(held, overlay_weights, tolerance=OVERLAY_WATCH_TOLERANCE) < 1.0 - 1e-6
+        or limits.overlay_scale(held, overlay_weights, tolerance=0.02) < 1.0 - 1e-6
     )
     urgent = (
         not prior

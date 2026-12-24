@@ -11,7 +11,6 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_targets import ModelTargets
 from hl_quant.autopilot.config import (
     HOURS_PER_YEAR,
-    NAV_GUARD_CONFIRM_JITTER_MS,
     NAV_GUARD_CONFIRM_MS,
     PORTABLE_ALPHA_ELIGIBLE_SLEEVES,
 )
@@ -22,10 +21,11 @@ from hl_quant.autopilot.risk_budget import (
     loss_budget,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
-from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap, held_pt_marks
+from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
 from hl_quant.portfolio.projection import _apply_hlp_lockup_constraint
+from hl_quant.portfolio.yield_stack_feed import held_pt_marks
 from hl_quant.portfolio.yield_stack_mix import (
     InstrumentQuote,
     YieldStackMix,
@@ -448,7 +448,8 @@ def _mark_portfolio(
             (not math.isfinite(raw_ret_pct))
             or (cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct)
         )
-        confirm_after_ms = NAV_GUARD_CONFIRM_MS - NAV_GUARD_CONFIRM_JITTER_MS
+        # An hourly slot may start a little earlier than the one before it, as the rebalance cooldown allows for.
+        confirm_after_ms = NAV_GUARD_CONFIRM_MS - max(0.0, float(cfg.rebalance_cooldown_jitter_minutes)) * 60_000.0
         if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= confirm_after_ms:
             confirmed = math.isfinite(raw_ret_pct) and (
                 nav_guard_pending_ret is None
