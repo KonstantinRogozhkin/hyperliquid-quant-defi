@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 
 from hl_quant.common.env import expose_account_address
 from hl_quant.api.context import ApiContext
+from hl_quant.api.execution_dry_run import read_execution_dry_run
 
 
 def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -47,7 +48,8 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
         )
         if payload is None:
             raise HTTPException(status_code=404, detail=f"Unknown strategy: {strategy_id}")
-        return payload
+        dry_run = read_execution_dry_run(resolved_data_root, resolved_id)
+        return payload if dry_run is None else {**payload, "execution_dry_run": dry_run}
 
     @router.get("/api/v1/strategies/{strategy_id}/export.csv")
     def strategy_export_csv(strategy_id: str) -> Response:

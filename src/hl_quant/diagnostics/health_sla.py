@@ -59,6 +59,7 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "autopilot_allocator": "autopilot",
     "mm_calibration": "mm_calibration",
     "carry_risk_monitor": "carry_risk_monitor",
+    "cex_dex_canary_dry": "cex_dex_canary_dry",
     "fund_portfolios": "fund_portfolios",
     "settlement_study": "settlement_study",
     "testnet_attribution": "testnet_attribution",

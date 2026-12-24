@@ -62,6 +62,31 @@ export interface StrategyUpdateItem {
   title_ru: string;
 }
 
+/** Share of checks with its sample size and 95% interval. */
+export interface DryRunShare {
+  hits: number;
+  n: number;
+  share_pct: number | null;
+  interval_95_pct: [number, number] | null;
+}
+
+/** Dry-run canary behind a strategy: what its orders would have done at real size. Nothing is sent. */
+export interface ExecutionDryRun {
+  last_tick_ms: number;
+  halted: boolean;
+  halt_reason: string;
+  open_pairs: number;
+  sessions: number;
+  pairs_opened: number;
+  pairs_closed: number;
+  both_legs_maker: DryRunShare;
+  opens_missed: DryRunShare;
+  maker_share_by_venue: { hyperliquid: DryRunShare; bybit: DryRunShare };
+  mean_cost_bps: number | null;
+  mean_paper_cost_bps: number | null;
+  mean_cost_minus_paper_bps: number | null;
+}
+
 export interface StrategyDetailPayload {
   id: string;
   name: string;
@@ -90,6 +115,7 @@ export interface StrategyDetailPayload {
     t4d_locked_usd: number;
     t4d_locked_pct: number;
   } | null;
+  execution_dry_run?: ExecutionDryRun | null;
   updates: StrategyUpdateItem[];
 }
 

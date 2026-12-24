@@ -398,6 +398,7 @@ def test_health_sla_covers_mm_and_aux_jobs() -> None:
         "hip3_tradfi_mm_paper": "hip3_tradfi_mm_paper",
         "hip3_equity_rv_paper": "hip3_equity_rv_paper",
         "cex_dex_basis_paper": "cex_dex_basis_paper",
+        "cex_dex_canary_dry": "cex_dex_canary_dry",
         "crowding_fade_paper": "crowding_fade_paper",
         "hlp_flow_liq_paper": "hlp_flow_liq_paper",
         "forward_paper_tracker": "forward_paper",
