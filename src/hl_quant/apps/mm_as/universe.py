@@ -70,6 +70,7 @@ def resolve_mm_universe(
 
     eff_summaries: dict[str, Mapping[str, Any]] = dict(summaries or {})
     active_universe_doc: list[str] = []
+    has_active_universe = False
     if not eff_summaries and data_root is not None:
         for rel in ("hl_mm_paper_queue/summary.json", "hl_mm_testnet/summary.json"):
             sp = data_root / rel
@@ -78,7 +79,8 @@ def resolve_mm_universe(
             try:
                 sdoc = json.loads(sp.read_text(encoding="utf-8"))
                 if isinstance(sdoc, dict):
-                    if isinstance(sdoc.get("active_universe"), list):
+                    has_active_universe = isinstance(sdoc.get("active_universe"), list)
+                    if has_active_universe:
                         active_universe_doc = [str(x).strip() for x in sdoc["active_universe"] if str(x or "").strip()]
                     if isinstance(sdoc.get("summaries"), dict):
                         eff_summaries = {str(k): v for k, v in sdoc["summaries"].items() if isinstance(v, dict)}
@@ -149,7 +151,7 @@ def resolve_mm_universe(
             or hr.startswith("toxic_coin_evicted:")
         ):
             continue
-        if active_universe_doc:
+        if has_active_universe:
             try:
                 inv_u = abs(float(s_row.get("inventory_usd") or 0.0))
             except (TypeError, ValueError):

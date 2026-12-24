@@ -299,6 +299,12 @@ def test_idle_paper_tick_still_marks_and_unwinds_held_inventory(tmp_path: Path, 
     now = int(time.time() * 1000)
     row = {"inventory_usd": 90.0, "last_mid_px": 180.0, "net_pnl_usd": 0.0, "tkan_alpha_ic": -0.3}
     _seed(tmp_path, row, observed_ms=now - 6 * 3_600_000)
+    summary_path = tmp_path / QUEUE / "summary.json"
+    seeded = json.loads(summary_path.read_text())
+    retired = {"coin": "xyz:OLD", "inventory_usd": 0.0, "net_pnl_usd": 1.0, "fills_count": 9, "calibration_age_min": None}
+    seeded["active_universe"] = [COIN]
+    seeded["summaries"]["xyz:OLD"] = retired
+    summary_path.write_text(json.dumps(seeded))
     # A freshly calibrated coin that failed the quality gates must not be quoted instead.
     cal_path = tmp_path / "hl_mm_calibration" / "calibration.json"
     cal = json.loads(cal_path.read_text())[COIN]
@@ -331,7 +337,7 @@ def test_idle_paper_tick_still_marks_and_unwinds_held_inventory(tmp_path: Path, 
     held = doc["summaries"][COIN]
     assert held["inventory_usd"] == 0.0 and held["last_mid_px"] == pytest.approx(181.8)
     assert held["cum_inventory_mtm_usd"] == pytest.approx(0.9, abs=0.01)  # +1% on $90
-    assert list(doc["summaries"]) == [COIN] and doc["active_universe"] == []
+    assert list(doc["summaries"]) == [COIN, "xyz:OLD"] and doc["active_universe"] == [COIN]  # the last quoted one
     assert doc["idle_reason"] == "no_eligible_coins"
     assert cb.is_entries_halted(tmp_path) == (False, "")
 
@@ -415,3 +421,38 @@ def test_incomplete_whale_scan_keeps_the_previous_snapshot(
         assert json.loads(snapshot.read_text())["whales_failed"] == failing
     else:
         assert snapshot.read_text() == "previous"
+
+
+@pytest.mark.parametrize("universe", [["xyz:NVDA"], []])
+def test_idle_maker_does_not_bring_retired_coins_back(tmp_path: Path, universe: list[str]) -> None:
+    """Production, 2026-12-24 18:26 UTC: an idle tick read as "15 active symbols without calibration", 68 coins in all."""
+    from hl_quant.apps.mm_as.universe import resolve_mm_universe
+    from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
+    from hl_quant.diagnostics.doctor import evaluate_system_invariants
+    from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
+
+    def coin_row(coin: str, **extra: Any) -> dict[str, Any]:
+        return {"coin": coin, "inventory_usd": 0.0, "fills_count": 5, "vw_markout_5s_bps": 2.0, "calibration_age_min": None, **extra}
+
+    doc = {
+        "observed_at_ms": T0, "starting_capital_usd": 10_000.0, "equity_usd": 10_010.0, "active_universe": universe,
+        "idle_reason": "no_eligible_coins",
+        "summaries": {"xyz:NVDA": coin_row("xyz:NVDA"), "kBONK": coin_row("kBONK"), "xyz:BE": coin_row("xyz:BE", halt_reason="stale")},
+    }
+    (tmp_path / QUEUE).mkdir()
+    (tmp_path / QUEUE / "summary.json").write_text(json.dumps(doc))
+
+    invariants = {i["id"]: i for i in evaluate_system_invariants(tmp_path, now_ms=T0)[0]}
+    for inv_id in ("INV-09", "INV-10"):
+        assert invariants[inv_id]["status"] == "PASS" and "idle" in invariants[inv_id]["message"]
+    assert build_mm_diagnostics_payload(tmp_path)["total_coins"] == 0
+    # The allocator keeps weighing the last quoted coins and never the retired ones.
+    assert collect_desk_sleeve_metrics(tmp_path)["mm_as_sleeve"]["fills_count"] == 5 * len(universe)
+    assert list(resolve_mm_universe(data_root=tmp_path)["active_paper_coins"]) == universe
+
+    # A quoting tick drops the reason, and the coin it quotes without a calibration is reported again.
+    del doc["idle_reason"]
+    doc["active_universe"] = ["xyz:NVDA"]
+    (tmp_path / QUEUE / "summary.json").write_text(json.dumps(doc))
+    inv09 = next(i for i in evaluate_system_invariants(tmp_path, now_ms=T0)[0] if i["id"] == "INV-09")
+    assert inv09["status"] == "FAIL" and inv09["uncalibrated_active"] == ["xyz:NVDA"]

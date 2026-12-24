@@ -8,6 +8,7 @@ and needs the ``alpha.mm.toxicity`` estimators, so it lives in
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,8 +31,33 @@ DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS: tuple[str, ...] = (
 __all__ = [
     "DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS",
     "UnifiedMMUniverseResult",
+    "is_mm_idle",
     "is_mm_registry_allowed",
+    "last_mm_universe",
+    "quoted_mm_universe",
 ]
+
+
+def is_mm_idle(summary: Mapping[str, Any]) -> bool:
+    """The last run found no market to quote (``run_mm_paper_tick`` sets the reason, the next quoting tick drops it)."""
+    return bool(summary.get("idle_reason"))
+
+
+def last_mm_universe(summary: Mapping[str, Any]) -> set[str] | None:
+    """Coins of the last tick that quoted, or ``None`` for a ``summary.json`` without the list.
+
+    An empty list is an answer (every coin was evicted), not a missing one: reading it as "unknown" brings all
+    retired coins back into scope.
+    """
+    raw = summary.get("active_universe")
+    if not isinstance(raw, list):
+        return None
+    return {str(c).strip() for c in raw if str(c or "").strip()}
+
+
+def quoted_mm_universe(summary: Mapping[str, Any]) -> set[str] | None:
+    """Coins under quote now: empty while the maker is idle, ``None`` when the file does not say."""
+    return set() if is_mm_idle(summary) else last_mm_universe(summary)
 
 
 @dataclass(frozen=True, slots=True)

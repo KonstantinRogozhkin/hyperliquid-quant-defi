@@ -20,7 +20,7 @@ import typer
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_onchain_event_alpha as onchain
 from hl_quant.mm_paper_corrections import apply_mm_paper_corrections
-from hl_quant.common.io import write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.execution.breaker_freshness import refresh_circuit_breaker
 from hl_quant.apps.mm_paper.idle import settle_held_inventory
 from hl_quant.apps.mm_paper.refs import (
@@ -282,6 +282,8 @@ def run_mm_paper_tick(
             # also call this are never reached on this path.
             apply_mm_paper_corrections(data_root / out_subdir)
             growth_map, fee_scale_map = _hip3_fee_maps(hip3_markets)
+            sum_path = data_root / out_subdir / "summary.json"
+            last_universe = dict_or_empty(read_json_safe(sum_path)).get("active_universe")
             settle_held_inventory(
                 data_root,
                 client,
@@ -292,7 +294,6 @@ def run_mm_paper_tick(
                 deployer_fee_scale_by_coin=fee_scale_map or None,
             )
             prev_eq = 10_000.0
-            sum_path = data_root / out_subdir / "summary.json"
             if sum_path.is_file():
                 try:
                     prev_doc = json.loads(sum_path.read_text(encoding="utf-8"))
@@ -304,6 +305,9 @@ def run_mm_paper_tick(
                         # the payload from scratch, which drops these keys again.
                         idle_ms = int(time.time() * 1000)
                         prev_doc["idle_reason"] = "no_eligible_coins"
+                        if isinstance(last_universe, list):
+                            # The unwinding tick was given no coins; the list names the last quoted ones.
+                            prev_doc["active_universe"] = last_universe
                         prev_doc["idle_checked_at_ms"] = idle_ms
                         prev_doc["idle_checked_at_utc"] = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(idle_ms / 1000))
                         write_json_atomic(sum_path, prev_doc)

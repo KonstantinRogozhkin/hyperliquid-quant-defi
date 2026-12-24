@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.domain.mm_universe import is_mm_idle
 from hl_quant.diagnostics.data_gaps import find_data_gaps, mark_unverified
 from hl_quant.diagnostics.health_sla import (
     _ALL_PAPER_SLEEVE_FOLDERS as _ALL_PAPER_SLEEVE_FOLDERS,
@@ -863,6 +864,7 @@ def evaluate_system_invariants(
     fresh_nontoxic_fail = feat_health.get("fresh_nontoxic_failed_calibrated") or []
     fresh_toxic_set = set(fresh_toxic_cal)
     has_mm_sums = bool(isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"])
+    mm_idle = has_mm_sums and is_mm_idle(mm_sess)  # nothing is quoted, so there is nothing to calibrate or to score
     safe_toxicity_pause = bool(
         has_mm_sums
         and not uncal_active
@@ -875,6 +877,7 @@ def evaluate_system_invariants(
     )
     cal_starved = bool(
         has_mm_sums
+        and not mm_idle
         and float(feat_health["calibrated_active_coverage_pct"]) == 0.0
         and not cal_halted
         and not safe_toxicity_pause
@@ -898,6 +901,8 @@ def evaluate_system_invariants(
                     else (
                         f"Safe pause: fresh calibration (<300m) rejected all {len(paused_coins)} paused market(s) due to toxicity guards"
                         if safe_toxicity_pause
+                        else "MM idle: no market passes the quality gates"
+                        if mm_idle
                         else ("All active MM symbols have fresh calibration (<300m)" if has_mm_sums else "MM session not active")
                     )
                 )
@@ -921,7 +926,7 @@ def evaluate_system_invariants(
 
     has_mm_coins = bool(isinstance(mm_sess.get("summaries"), dict) and mm_sess["summaries"])
     tkan_nz = int(feat_health["tkan_nonzero_coins_count"])
-    inv10_fail = has_mm_coins and tkan_nz == 0
+    inv10_fail = has_mm_coins and tkan_nz == 0 and not mm_idle
     invariants.append(
         _make_invariant(
             "INV-10",
@@ -933,6 +938,8 @@ def evaluate_system_invariants(
             message=(
                 f"T-KAN tilt & IC are zero across all {len(mm_sess.get('summaries') or {})} MM coins ({feat_health['tkan_status']})"
                 if inv10_fail
+                else "MM idle: no market passes the quality gates"
+                if mm_idle and tkan_nz == 0
                 else f"T-KAN active on {tkan_nz} coin(s)" if has_mm_coins else "MM session not active"
             ),
             metric_value=tkan_nz,
