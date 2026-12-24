@@ -221,7 +221,8 @@ def yield_stack_rows(
         return [_row("HyperEVM Yield Stack", alloc_usd, stack_apr_pct)]
     rows: list[dict[str, Any]] = []
     for protocol, fraction in held.items():
-        lot = lots.get(protocol) if isinstance(lots.get(protocol), Mapping) else {}
+        raw_lot = lots.get(protocol)
+        lot: Mapping[str, Any] = raw_lot if isinstance(raw_lot, Mapping) else {}
         apr = as_float(lot.get("mark_apr_pct"), stack_apr_pct)
         rows.append(_row(str(lot.get("instrument") or protocol), alloc_usd * fraction, apr, lot.get("maturity_ms")))
     rest_usd = alloc_usd * max(0.0, 1.0 - sum(held.values()))
