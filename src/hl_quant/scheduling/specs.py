@@ -158,6 +158,12 @@ def _testnet_exec_creds() -> tuple[bool, str]:
     return True, "credentials_ok"
 
 
+def _cex_dex_canary_dry_enabled() -> tuple[bool, str]:
+    if not _env_flag("HL_CEX_DEX_CANARY_DRY", True):
+        return False, "disabled (HL_CEX_DEX_CANARY_DRY=false)"
+    return True, "active"
+
+
 def _testnet_exec_enabled() -> tuple[bool, str]:
     if not testnet_execution_enabled():
         return False, "disabled (set HL_ENABLE_TESTNET_EXECUTION=true to enable)"
@@ -829,6 +835,19 @@ def build_job_specs() -> list[JobSpec]:
             bootstrap_eligible=False,
             build_command=cmds._cex_dex_basis_paper_cmd,
             is_enabled=_default_enabled,
+            has_required_credentials=_default_enabled,
+        ),
+        JobSpec(
+            name="cex_dex_canary_dry",
+            description="Dry-run canary of cex_dex_paper on Hyperliquid + Bybit: journals orders, sends none (30m :21,:51)",
+            cron_expr="21,51 * * * *",
+            minutes=(21, 51),
+            hours=None,
+            timeout_s=240,
+            readonly=True,
+            bootstrap_eligible=False,
+            build_command=cmds._cex_dex_canary_dry_cmd,
+            is_enabled=_cex_dex_canary_dry_enabled,
             has_required_credentials=_default_enabled,
         ),
         JobSpec(

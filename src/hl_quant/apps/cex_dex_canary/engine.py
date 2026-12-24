@@ -1,0 +1,327 @@
+"""One dry-run tick: follow the paper sleeve's Bybit pairs at canary size and record what the orders would have done.
+
+Reads ``hl_cex_dex_paper/state.json`` and public market data, writes ``orders.jsonl`` and ``state.json`` in its own
+folder. Nothing here signs a request, reads a key or knows an order endpoint; see ``market.PublicDataTransport``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from hl_quant.apps.cex_dex_canary.contract import DRY_RUN, VENUE, CanaryContract
+from hl_quant.apps.cex_dex_canary.market import BYBIT, HYPERLIQUID, Book, MarketDataGap, PublicMarket
+from hl_quant.apps.cex_dex_canary.orders import PairPlan, common_qty, plan_pair
+from hl_quant.apps.cex_dex_canary.report import summarize
+from hl_quant.apps.cex_dex_canary.session import PairResult, run_sessions
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.jsonl_log import append_jsonl, read_jsonl_tail
+from hl_quant.common.num import as_float
+
+JOURNAL = "orders.jsonl"
+STOP_FILE = "STOP"
+MIN_TICK_INTERVAL_MS = 5 * 60_000
+# The paper sleeve ticks every 30 minutes; two missed ticks mean its signals are no longer current.
+MAX_PAPER_AGE_MS = 75 * 60_000
+# A venue that lost this share of its deposit is close to a one-sided liquidation at 2x.
+MIN_VENUE_EQUITY_SHARE = 0.5
+_JOURNAL_MAX_BYTES = 20 * 1024 * 1024
+_SUMMARY_EVENTS = 5_000
+
+
+def _new_state(contract: CanaryContract) -> dict[str, Any]:
+    return {
+        "mode": DRY_RUN,
+        "capital_usd": contract.capital_usd,
+        "equity_usd": contract.capital_usd,
+        "peak_equity_usd": contract.capital_usd,
+        "realized_pnl_usd": 0.0,
+        "venue_pnl_usd": {HYPERLIQUID: 0.0, BYBIT: 0.0},
+        "pairs": {},
+        "skipped": {},
+        "halted": False,
+        "halt_reason": "",
+        "last_tick_ms": 0,
+    }
+
+
+def _paper_pairs(paper: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Open Bybit pairs of the paper sleeve, by coin."""
+    positions = paper.get("positions")
+    rows = positions.values() if isinstance(positions, dict) else ()
+    return {str(p["coin"]): p for p in rows if isinstance(p, dict) and p.get("coin") and str(p.get("cex_venue")).lower() == VENUE}
+
+
+def _leg_signs(pair: Mapping[str, Any]) -> dict[str, float]:
+    hl = -1.0 if pair["short_hl"] else 1.0
+    return {HYPERLIQUID: hl, BYBIT: -hl}
+
+
+def _venue_pnl(pair: Mapping[str, Any], prices: Mapping[str, float]) -> dict[str, float]:
+    return {v: sign * pair["qty"] * (prices[v] - pair["entry_px"][v]) for v, sign in _leg_signs(pair).items()}
+
+
+def _scaled_funding(pair: Mapping[str, Any], paper_pair: Mapping[str, Any] | None) -> float:
+    """Funding of the paper pair since our entry, scaled to our size: both hold the same two contracts."""
+    if paper_pair is None or pair["paper_leg_usd"] <= 0.0:
+        return float(pair["funding_usd"])
+    share = pair["leg_usd"] / pair["paper_leg_usd"]
+    return (as_float(paper_pair.get("cum_funding_usd")) - pair["paper_funding_ref_usd"]) * share
+
+
+def _books(market: PublicMarket, coin: str, symbol: str) -> dict[str, Book]:
+    return {HYPERLIQUID: market.book(HYPERLIQUID, coin), BYBIT: market.book(BYBIT, symbol)}
+
+
+def _halt_reason(state: Mapping[str, Any], contract: CanaryContract, *, state_dir: Path, breaker: Mapping[str, Any]) -> str:
+    if (state_dir / STOP_FILE).exists():
+        return "stop_file"
+    if breaker.get("tripped") and breaker.get("severity") == "halted":
+        return "global_circuit_breaker"
+    if state["peak_equity_usd"] - state["equity_usd"] >= contract.capital_usd * contract.max_drawdown_pct / 100.0:
+        return "max_drawdown"
+    floor = contract.capital_per_venue_usd * (MIN_VENUE_EQUITY_SHARE - 1.0)
+    for venue, pnl in state["venue_pnl_usd"].items():
+        if pnl + sum(p["open_pnl_usd"].get(venue, 0.0) for p in state["pairs"].values()) <= floor:
+            return f"venue_margin:{venue}"
+    return ""
+
+
+def _revalue(state: dict[str, Any], contract: CanaryContract) -> None:
+    open_pnl = sum(sum(p["open_pnl_usd"].values()) + p["funding_usd"] - p["fees_usd"] for p in state["pairs"].values())
+    state["equity_usd"] = round(contract.capital_usd + state["realized_pnl_usd"] + open_pnl, 6)
+    state["peak_equity_usd"] = max(state["peak_equity_usd"], state["equity_usd"])
+
+
+def _mark_pairs(state: dict[str, Any], market: PublicMarket, paper: Mapping[str, Mapping[str, Any]]) -> None:
+    for coin, pair in state["pairs"].items():
+        source = paper.get(coin)
+        pair["funding_usd"] = round(_scaled_funding(pair, source), 6)
+        if source is not None and as_float(source.get("leg_notional_usd")) > 0.0:
+            pair["paper_exit_cost_bps"] = round(as_float(source.get("est_exit_cost_usd")) / as_float(source["leg_notional_usd"]) * 1e4, 4)
+        try:
+            books = _books(market, coin, pair["bybit_symbol"])
+        except MarketDataGap:
+            pair["mark_gaps"] = pair.get("mark_gaps", 0) + 1
+            continue
+        pair["open_pnl_usd"] = {v: round(x, 6) for v, x in _venue_pnl(pair, {v: b.mid for v, b in books.items()}).items()}
+
+
+def _plan_closes(
+    state: Mapping[str, Any], market: PublicMarket, paper: Mapping[str, Mapping[str, Any]], *, halted: bool, now_ms: int
+) -> tuple[list[PairPlan], list[dict[str, Any]]]:
+    plans, gaps = [], []
+    for coin, pair in state["pairs"].items():
+        source = paper.get(coin)
+        same = source is not None and bool(source.get("short_hl")) == pair["short_hl"] and int(as_float(source.get("opened_ms"))) == pair["paper_opened_ms"]
+        if same and not halted:
+            continue
+        try:
+            books = _books(market, coin, pair["bybit_symbol"])
+        except MarketDataGap as exc:
+            gaps.append({"event": "close_postponed", "coin": coin, "detail": str(exc)})
+            continue
+        plans.append(
+            plan_pair(
+                pair_id=pair["pair_id"], coin=coin, bybit_symbol=pair["bybit_symbol"], action="close",
+                urgency="now" if halted else "must_fill", reason=state["halt_reason"] if halted else "paper_closed",
+                short_hl=pair["short_hl"], qty=pair["qty"], books=books, placed_ms=now_ms,
+                paper_cost_bps=pair.get("paper_exit_cost_bps"),
+            )
+        )  # fmt: skip
+    return plans, gaps
+
+
+def _plan_opens(
+    state: dict[str, Any], contract: CanaryContract, market: PublicMarket, paper: Mapping[str, Mapping[str, Any]], *, now_ms: int
+) -> tuple[list[PairPlan], list[dict[str, Any]]]:
+    plans: list[PairPlan] = []
+    skipped: list[dict[str, Any]] = []
+
+    def _skip(coin: str, opened_ms: int, reason: str) -> None:
+        # One row per paper pair: the same signal is seen at every tick while it stays open.
+        if state["skipped"].get(coin) != opened_ms:
+            state["skipped"][coin] = opened_ms
+            skipped.append({"event": "signal_skipped", "coin": coin, "reason": reason, "paper_opened_ms": opened_ms})
+
+    for coin, source in sorted(paper.items(), key=lambda item: -as_float(item[1].get("opened_ms"))):
+        opened_ms = int(as_float(source.get("opened_ms")))
+        if coin in state["pairs"]:
+            continue
+        if coin not in contract.allowed_coins:
+            _skip(coin, opened_ms, "coin_not_allowed")
+            continue
+        if now_ms - opened_ms > contract.max_signal_age_min * 60_000:
+            _skip(coin, opened_ms, "signal_too_old")
+            continue
+        if len(state["pairs"]) + len(plans) >= contract.max_pairs:
+            _skip(coin, opened_ms, "no_free_slot")
+            continue
+        symbol = str(source.get("cex_raw_symbol") or f"{coin}USDT")
+        try:
+            rules = market.lot_rules(coin, symbol)
+            books = _books(market, coin, symbol)
+        except MarketDataGap as exc:
+            skipped.append({"event": "open_postponed", "coin": coin, "detail": str(exc)})
+            continue
+        qty = common_qty(contract.leg_notional_usd, books[HYPERLIQUID].mid, rules)
+        if qty is None:
+            _skip(coin, opened_ms, "lot_too_coarse")
+            continue
+        fee, slip = source.get("entry_one_way_fee_bps"), source.get("entry_exec_slip_bps")
+        plans.append(
+            plan_pair(
+                pair_id=f"{coin}@{VENUE}:{opened_ms // 1000}", coin=coin, bybit_symbol=symbol, action="open",
+                urgency="patient", reason="paper_opened", short_hl=bool(source.get("short_hl")), qty=qty, books=books,
+                placed_ms=now_ms, paper_cost_bps=None if fee is None else as_float(fee) + as_float(slip),
+            )
+        )  # fmt: skip
+    return plans, skipped
+
+
+def _apply(state: dict[str, Any], result: PairResult, paper: Mapping[str, Mapping[str, Any]]) -> None:
+    plan = result.plan
+    if not result.filled:
+        return
+    prices = {leg.venue: float(leg.fill_px or 0.0) for leg in plan.legs}
+    fees = {leg.venue: leg.fee_usd() for leg in plan.legs}
+    if plan.action == "open":
+        source = paper[plan.coin]
+        hl, bybit = plan.legs
+        state["pairs"][plan.coin] = {
+            "pair_id": plan.pair_id,
+            "bybit_symbol": bybit.symbol,
+            "short_hl": plan.short_hl,
+            "qty": hl.qty,
+            "leg_usd": round(hl.qty * prices[HYPERLIQUID], 6),
+            "entry_px": prices,
+            "open_pnl_usd": {HYPERLIQUID: 0.0, BYBIT: 0.0},
+            "fees_usd": round(sum(fees.values()), 6),
+            "funding_usd": 0.0,
+            "opened_ms": result.finished_ms,
+            "paper_opened_ms": int(as_float(source.get("opened_ms"))),
+            "paper_leg_usd": as_float(source.get("leg_notional_usd")),
+            "paper_funding_ref_usd": as_float(source.get("cum_funding_usd")),
+            "paper_exit_cost_bps": None,
+        }
+        for venue, fee in fees.items():
+            state["venue_pnl_usd"][venue] -= fee
+        return
+    pair = state["pairs"].pop(plan.coin)
+    pnl = _venue_pnl(pair, prices)
+    for venue in pnl:
+        state["venue_pnl_usd"][venue] = round(state["venue_pnl_usd"][venue] + pnl[venue] - fees[venue], 6)
+    state["realized_pnl_usd"] = round(
+        state["realized_pnl_usd"] + sum(pnl.values()) + pair["funding_usd"] - pair["fees_usd"] - sum(fees.values()), 6
+    )
+
+
+def _result_row(result: PairResult) -> dict[str, Any]:
+    plan = result.plan
+    return {
+        "event": "pair_result",
+        "pair_id": plan.pair_id,
+        "coin": plan.coin,
+        "action": plan.action,
+        "reason": plan.reason,
+        "outcome": result.outcome,
+        "took_s": round((result.finished_ms - plan.placed_ms) / 1000.0, 1),
+        "slip_over_limit": result.slip_over_limit,
+        "cost_bps": round(result.cost_bps(), 4) if result.filled else None,
+        "paper_cost_bps": plan.paper_cost_bps,
+        "legs": [
+            {
+                "venue": leg.venue, "how": leg.how, "fill_px": leg.fill_px, "limit_px": leg.limit_px, "arrival_mid": leg.arrival_mid,
+                "wait_s": None if leg.filled_ms is None else round((leg.filled_ms - plan.placed_ms) / 1000.0, 1),
+                "cost_bps": round(leg.cost_bps(), 4) if leg.filled else None,
+                "cross_slip_bps": None if leg.cross_slip_bps is None else round(leg.cross_slip_bps, 4),
+                "looks": leg.looks,
+            }
+            for leg in plan.legs
+        ],
+    }  # fmt: skip
+
+
+def run_canary_tick(
+    *,
+    state_dir: Path,
+    paper_state_path: Path,
+    breaker_path: Path,
+    contract: CanaryContract,
+    market: PublicMarket,
+    sleep: Callable[[float], None],
+) -> dict[str, Any]:
+    """Run one tick. ``market`` supplies the clock, ``sleep`` the waiting, so tests need neither."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state = {**_new_state(contract), **(read_json_safe(state_dir / "state.json") or {})}
+    now_ms = market.now_ms()
+    if now_ms - int(state["last_tick_ms"]) < MIN_TICK_INTERVAL_MS:
+        return {"status": "duplicate_tick_skipped", "state": state}
+
+    paper_doc = read_json_safe(paper_state_path) or {}
+    paper_fresh = 0 <= now_ms - int(as_float(paper_doc.get("last_tick_ms"))) <= MAX_PAPER_AGE_MS
+    paper = _paper_pairs(paper_doc)
+    journal: list[dict[str, Any]] = []
+
+    _mark_pairs(state, market, paper)
+    _revalue(state, contract)
+    if not state["halted"]:
+        reason = _halt_reason(state, contract, state_dir=state_dir, breaker=read_json_safe(breaker_path) or {})
+        if reason:
+            state.update(halted=True, halt_reason=reason)
+            journal.append({"event": "halt", "reason": reason})
+
+    # Without fresh signals the book stays as it is: an old file is no reason to trade in either direction.
+    plans: list[PairPlan] = []
+    if state["halted"] or paper_fresh:
+        plans, notes = _plan_closes(state, market, paper, halted=state["halted"], now_ms=now_ms)
+        journal += notes
+    if paper_fresh and not state["halted"]:
+        opens, notes = _plan_opens(state, contract, market, paper, now_ms=now_ms)
+        plans += opens
+        journal += notes
+    for plan in plans:
+        journal += [{"event": "order_planned", "pair_id": plan.pair_id, "coin": plan.coin, "action": plan.action, **row} for row in plan.order_rows()]
+
+    for result in run_sessions(plans, market, contract, sleep=sleep):
+        journal.append(_result_row(result))
+        if result.outcome == "unhedged" and not state["halted"]:
+            state.update(halted=True, halt_reason=f"unhedged_leg:{result.plan.coin}")
+            journal.append({"event": "halt", "reason": state["halt_reason"]})
+        _apply(state, result, paper)
+    _revalue(state, contract)
+
+    rows = [{"ts_ms": now_ms, "mode": DRY_RUN, "sent": False, **row} for row in journal]
+    if rows:
+        append_jsonl(state_dir / JOURNAL, rows, max_bytes=_JOURNAL_MAX_BYTES, keep=5)
+    state.update(
+        mode=DRY_RUN,
+        last_tick_ms=now_ms,
+        paper_fresh=paper_fresh,
+        paper_bybit_pairs=sorted(paper),
+        summary=summarize(read_jsonl_tail(state_dir / JOURNAL, max_lines=_SUMMARY_EVENTS)),
+    )
+    write_json_atomic(state_dir / "state.json", state)
+    return {"status": "ok", "state": state, "events": rows}
+
+
+def clear_halt(state_dir: Path, *, reason: str) -> bool:
+    """Lift a latched halt by hand. The reason goes to the journal.
+
+    Whoever clears it is expected to have evened out the deposits, so the result so far is split between the venues.
+    """
+    state = read_json_safe(state_dir / "state.json")
+    if not state or not state.get("halted") or not reason.strip():
+        return False
+    was = state.get("halt_reason")
+    half = round(as_float(state.get("realized_pnl_usd")) / 2.0, 6)
+    state.update(
+        halted=False, halt_reason="", peak_equity_usd=state.get("equity_usd", 0.0), venue_pnl_usd={HYPERLIQUID: half, BYBIT: half}
+    )
+    append_jsonl(
+        state_dir / JOURNAL, [{"event": "halt_cleared", "mode": DRY_RUN, "sent": False, "was": was, "reason": reason.strip()}],
+        max_bytes=_JOURNAL_MAX_BYTES, keep=5,
+    )  # fmt: skip
+    write_json_atomic(state_dir / "state.json", state)
+    return True
