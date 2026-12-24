@@ -11,6 +11,7 @@ import threading
 from typing import Any
 
 from hl_quant.common.env import build_sha as env_build_sha
+from hl_quant.common.jsonl_log import has_torn_tail
 from hl_quant.common.run_triggers import RUN_TRIGGERS
 from hl_quant.scheduling.base import SchedulerBase
 from hl_quant.scheduling.specs import _canonical_job_order, _testnet_exec_enabled
@@ -172,8 +173,9 @@ class StatusMixin(SchedulerBase):
             lock_fd = self._acquire_runs_log_file_lock()
             try:
                 self.runs_log_path.parent.mkdir(parents=True, exist_ok=True)
+                prefix = "\n" if has_torn_tail(self.runs_log_path) else ""
                 with self.runs_log_path.open("a", encoding="utf-8") as fh:
-                    fh.write(line + "\n")
+                    fh.write(prefix + line + "\n")
                 if self.runs_log_path.stat().st_size > self.RUNS_LOG_MAX_BYTES:
                     lines = self.runs_log_path.read_text(encoding="utf-8", errors="replace").splitlines()
                     keep = [ln for ln in lines if ln.strip()][-self.RUNS_LOG_KEEP_LINES :]
@@ -425,7 +427,11 @@ class StatusMixin(SchedulerBase):
                         payload["planes"] = planes_meta
                     if self.env_profile_name is not None:
                         payload["env_profile"] = self.env_profile_name
-                _write_json_atomic(self.status_path, payload)
+                try:
+                    _write_json_atomic(self.status_path, payload)
+                except OSError as exc:
+                    # Telemetry only: a full disk must not stop the worker (and SIGTERM its children).
+                    warn_degraded(__name__, "write_status", exc)
                 if not target_only:
                     try:
                         from hl_quant.diagnostics.standards import ensure_deploy_epoch_file

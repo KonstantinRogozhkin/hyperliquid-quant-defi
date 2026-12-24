@@ -2,7 +2,7 @@
 
 - **Repository:** `KonstantinRogozhkin/hyperliquid-quant-defi`
 - **Companion Policy & Review Rules:** [`SECURITY.md`](../SECURITY.md)
-- **Last Updated:** 2026-11-30
+- **Last Updated:** 2026-12-24
 
 This threat model grounds automated (Codex Security) and human pull-request security reviews in the actual architecture, trust boundaries, assets, and mitigations of the repository.
 
@@ -101,7 +101,7 @@ flowchart LR
 | `/api/v1/auth/session` | `GET` | Optional Cookie | `hl_desk_session` cookie | Constant-time HMAC verification, expiry & `HL_ADMIN_WALLETS` re-check. |
 | `/api/v1/auth/api-token` | `POST` | **SIWE Cookie Required** | `ttl_days`, `Origin`, `Host` | `_enforce_same_origin`, clamped TTL, read-only `hlro_` token kept in an `HttpOnly; SameSite=Strict` cookie. |
 | `/api/v1/auth/api-token/current`, `/api/v1/auth/api-token/verify` | `GET` | SIWE cookie / Bearer | Cookies, `Authorization` header | Token shown only to a session of the same wallet; HMAC, expiry and `jti` revocation checks. |
-| `/api/v1/trades`, `/trades/{trade_id}/timeline`, `/positions/spread-history`, `/scanner/pair-history`, `/portfolios/{portfolio_id}`, `/activity` | `GET` | Public | IDs, symbols, `strategy`, `status`, `window`, `limit` | Allowlisted ids, strict regex on symbols (no path input), clamped limits, unknown ids never cached, `sanitize_json` redaction. |
+| `/api/v1/trades`, `/trades/{trade_id}/timeline`, `/positions/spread-history`, `/scanner/pair-history`, `/portfolios/{portfolio_id}`, `/activity` | `GET` | Public | IDs, symbols, `strategy`, `status`, `window`, `limit` | Allowlisted ids, strict regex on symbols (no path input), clamped limits, unknown ids never cached, `sanitize_json` redaction; the two history routes read exchanges on demand and have a per-IP fan-out limit (`api/fanout_limits.py`) and a 20s cache of failed reads. |
 | `/api/v1/live/account` | `GET` | **SIWE Cookie or read-only Bearer Required** | `network`, `address`, `force` | `401` if unauthenticated, `normalize_evm_address`, `can_access_address` IDOR check (`403`), `network in {"mainnet","testnet"}`. |
 | `/api/docs`, `/api/openapi.json` | `GET` | Public (opt-in only) | Query/headers | Disabled by default (`HL_ENABLE_API_DOCS=false`). |
 
@@ -178,6 +178,7 @@ flowchart LR
 ### T8 — CI/CD, Container & Agent Instruction Supply-Chain Compromise
 - **Affected paths:** `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `docker/*.Dockerfile`, `scripts/ops/deploy_dokploy.py`, `pyproject.toml`, `uv.lock`, `frontend/package-lock.json`, `AGENTS.md`, `SECURITY.md`, `docs/threat-model.md`.
 - **Existing controls:** Protected `main` ruleset (`tests` + `frontend` required), least-privilege workflow `permissions`, `persist-credentials: false`, locked dependency installs, non-root `appuser` containers, pre-push smoke tests, immutable `:sha-<40-hex>` deployment, `autoDeploy == false` verification.
+- **Known residual risk — the promoted-alpha strategy sandbox is not a security boundary:** `src/hl_quant/strategy_sandbox.py` runs the models of `config/promoted_alphas/models` every hour in the `worker` container as the same user. Its AST check restricts names and imports, not what the attributes of allowed packages lead to, so a hostile model could read files and process environments (Testnet, Telegram and LLM keys), write to `hl-data`, or read forward returns past the look-ahead check. The effective control is review: a model runs only after its source is merged to protected `main` with a matching `sha256`. Review model code as production code with access to worker secrets and reject any use of package internals or file readers and writers (`load*`, `read_*`, `to_*`). Real isolation needs a separate user or container without secrets, network and the data volume.
 - **Reviewer focus:** Flag workflow expression injection (`${{ github.event.* }}` inside `run:`), elevated `permissions`, mutable image tags deployed to production, unlocked dependency installs, root container regressions, or instruction-file tampering.
 
 ---

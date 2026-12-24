@@ -10,7 +10,7 @@ Required env:
   DOKPLOY_COMPOSE_ID     Target Dokploy Compose ID
 
 Optional env:
-  DOKPLOY_PUBLIC_URL     Public HTTPS origin (e.g. ``https://hl.example.com``) for post-deploy checks
+  DOKPLOY_PUBLIC_URL     Public HTTPS origin (e.g. ``https://hl.example.com``) for post-deploy checks (required in CI)
   DOKPLOY_SHA_VAR        Env var name in Dokploy Compose (default: ``DEPLOY_SHA``)
   DOKPLOY_ALLOW_AUTO_DEPLOY  Set ``true`` to skip the ``autoDeploy == false`` safety check
   DOKPLOY_DEPLOY_TIMEOUT_S   Max seconds to wait for Dokploy deployment completion (default: 600)
@@ -344,6 +344,7 @@ def deploy_sha_to_dokploy(
                         deploy_timeout_s=deploy_timeout_s,
                         poll_interval_s=poll_interval_s,
                     )
+                    verify_live_probes(public_url, expected_sha=previous_sha, verify_timeout_s=verify_timeout_s)
                     print(f"[deploy] redeployed previous {sha_var}={previous_sha[:12]} cleanly", flush=True)
             except Exception as rb_exc:
                 print(f"[deploy] warning: failed to roll back {sha_var}: {rb_exc}", flush=True)
@@ -382,16 +383,15 @@ def main(argv: list[str]) -> int:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-    client = DokployClient(
-        api_url=_require_env("DOKPLOY_API_URL"),
-        api_key=_require_env("DOKPLOY_API_KEY"),
-    )
+    # Without the URL nothing is verified: a CI release must not report success for a stack that did not start.
+    public_url = _require_env("DOKPLOY_PUBLIC_URL") if os.environ.get("CI") else os.environ.get("DOKPLOY_PUBLIC_URL", "")
+    client = DokployClient(api_url=_require_env("DOKPLOY_API_URL"), api_key=_require_env("DOKPLOY_API_KEY"))
     result = deploy_sha_to_dokploy(
         client,
         compose_id=_require_env("DOKPLOY_COMPOSE_ID"),
         sha=sha,
         sha_var=os.environ.get("DOKPLOY_SHA_VAR", "DEPLOY_SHA").strip() or "DEPLOY_SHA",
-        public_url=os.environ.get("DOKPLOY_PUBLIC_URL", "").strip(),
+        public_url=public_url.strip(),
         allow_auto_deploy=os.environ.get("DOKPLOY_ALLOW_AUTO_DEPLOY", "false").strip().lower() in {"1", "true", "yes"},
         deploy_timeout_s=deploy_timeout_s,
         verify_timeout_s=verify_timeout_s,
