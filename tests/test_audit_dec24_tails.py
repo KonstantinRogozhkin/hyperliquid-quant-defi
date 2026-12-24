@@ -5,12 +5,43 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import re
 
 import pytest
+import yaml
 
 from hl_quant.autopilot.portfolios.worker import tick_urgent_portfolios
 from hl_quant.scheduler import WorkerScheduler
 from tests.test_live_stop_watch import _write_breach
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# ------------------------------------------------------------------------------------------- CI filter
+
+MIRROR_TEST = "frontend/src/__tests__/strategyPolicyMirror.test.ts"
+# Read by the mirror test, but a pull request that touches only them still skips the frontend job.
+MIRROR_FILES_OUTSIDE_FILTER = {
+    "scripts/analytics/run_hl_hip3_paper_tick.py",
+    "scripts/analytics/run_hl_spot_perp_paper_tick.py",
+}
+
+
+def test_ci_runs_frontend_tests_for_the_files_the_mirror_test_reads() -> None:
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["frontend"]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "changes")
+    match = re.search(r"grep -Eq '([^']+)'; then\s+echo \"run_fe=true\"", script)
+    assert match
+    run_fe = re.compile(match.group(1))
+
+    source = (ROOT / MIRROR_TEST).read_text(encoding="utf-8")
+    listed = [path for block in re.findall(r"\[([^\[\]]*)\]\.map\(repoFile\)", source) for path in re.findall(r'"([^"]+)"', block)]
+    assert source.count("repoFile)") == 2 and len(listed) == 11  # a new way to read a file must be parsed here too
+    assert all((ROOT / path).is_file() for path in listed)
+    assert {path for path in listed if not run_fe.search(path)} == MIRROR_FILES_OUTSIDE_FILTER
+    assert run_fe.search("config/portfolios/evidence.yaml")
+    assert not run_fe.search("src/hl_quant/scheduling/runner.py")
+    assert not run_fe.search("config/envs/prod.yaml")
+
 
 # ------------------------------------------------------------------------- partial ticks of a worker job
 
