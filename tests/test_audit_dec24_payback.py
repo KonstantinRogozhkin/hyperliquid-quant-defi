@@ -7,7 +7,6 @@ import importlib.util
 import inspect
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -16,14 +15,12 @@ import yaml
 
 from hl_quant.analytics.exposure import build_consolidated_risk_exposure
 from hl_quant.analytics.performance import compute_series_performance
-from hl_quant.analytics.readiness import _venue_capped_total
 from hl_quant.analytics.sleeve_rows import _compute_row_pnl_bridge
 from hl_quant.autopilot.expected_returns import _bucket_returns_by_day
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
 from hl_quant.domain.share_history import calculate_share_history
 from hl_quant.domain.sleeve_pnl import read_cta_pnl
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
-from hl_quant.hl_autopilot_scenarios import _roll_coin_closes
 from hl_quant.hl_counterfactual import evaluate_counterfactuals
 from hl_quant.hl_payback import (
     _build_go_live_gate,
@@ -33,7 +30,8 @@ from hl_quant.hl_payback import (
 )
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd
-from hl_quant.portfolio.coin_risk import COIN_CLOSES, load_coin_risk
+from hl_quant.portfolio.capacity_shortfall import venue_capped_total
+from hl_quant.portfolio.coin_risk import COIN_CLOSES, load_coin_risk, roll_coin_closes
 from hl_quant.portfolio.xs_payback import xs_aligned_shrunk_apr
 
 H = 3_600_000
@@ -294,12 +292,11 @@ def test_simulated_days_reach_the_coin_risk_history(tmp_path: Path) -> None:
     }
     _write(base_root / COIN_CLOSES, {"closes": closes})
     _write(path_root / COIN_CLOSES, {"closes": closes})
-    base = SimpleNamespace(start_ms=NOW_MS, data_root=base_root)
     # BTC is simulated (a 10% crash on the last day), ZEC is not.
-    world = SimpleNamespace(day_closes={"BTC": [100.0] * 9 + [90.0]})
+    day_closes = {"BTC": [100.0] * 9 + [90.0]}
     later = NOW_MS + 10 * DAY
     assert set(load_coin_risk(path_root, later).returns) == set()  # the audit's bug: every coin is unknown
-    _roll_coin_closes(base, world, path_root, 10)  # type: ignore[arg-type]
+    roll_coin_closes(base_root, path_root, day_closes, NOW_MS, 10)
     risk = load_coin_risk(path_root, later)
     assert set(risk.returns) == {"BTC", "ZEC"}
     assert risk.returns["BTC"][-1] == pytest.approx(-0.1)
@@ -462,12 +459,12 @@ def test_promoted_pool_is_looked_through_like_any_xs_book(tmp_path: Path) -> Non
 
 
 def test_a_small_extra_venue_does_not_shrink_cex_dex_capacity() -> None:
-    assert _venue_capped_total([100.0, 100.0, 100.0, 100.0]) == pytest.approx(400.0)
+    assert venue_capped_total([100.0, 100.0, 100.0, 100.0]) == pytest.approx(400.0)
     # The deepest venue is held at a quarter of the book; the others are filled to their depth.
-    assert _venue_capped_total([1_000.0, 100.0, 100.0, 100.0]) == pytest.approx(400.0)
-    assert _venue_capped_total([1_000.0, 100.0, 100.0, 100.0, 20.0]) == pytest.approx(320.0 / 0.75)
+    assert venue_capped_total([1_000.0, 100.0, 100.0, 100.0]) == pytest.approx(400.0)
+    assert venue_capped_total([1_000.0, 100.0, 100.0, 100.0, 20.0]) == pytest.approx(320.0 / 0.75)
     # Fewer than four venues cannot meet a 25% share at all: their depth is the capacity.
-    assert _venue_capped_total([1_000_000.0, 75_000.0, 25_000.0]) == 1_100_000.0
+    assert venue_capped_total([1_000_000.0, 75_000.0, 25_000.0]) == 1_100_000.0
 
 
 def test_fund_mandate_card_matches_the_policy_file() -> None:

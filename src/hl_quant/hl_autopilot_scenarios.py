@@ -34,7 +34,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +51,8 @@ from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import carry_stress_ids
-from hl_quant.portfolio.coin_risk import COIN_CLOSES, stored_closes
+from hl_quant.portfolio.accounting import max_drawdown_pct as _max_drawdown_pct
+from hl_quant.portfolio.coin_risk import roll_coin_closes
 from hl_quant.storage.fund_ledger import _FILES as FUND_FILES
 from hl_quant.storage.tick_commit import recover_tick
 from hl_quant.common.portfolio_store import portfolio_store
@@ -806,29 +807,6 @@ def _utc_day(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-def _roll_coin_closes(base: SimBase, world: _PathWorld, root: Path, n_done: int) -> None:
-    """Give the coin-risk history the ``n_done`` UTC days completed since the start.
-
-    The tick drops a coin whose last close is a week old and then sizes it as an unknown, 8%-a-day coin. A
-    simulated coin gets its simulated closes; for any other the history moves forward and keeps its volatility.
-    """
-    if n_done <= 0:
-        return
-    start = date.fromisoformat(_utc_day(base.start_ms))
-    rolled: dict[str, list[dict[str, Any]]] = {}
-    for coin, rows in stored_closes(base.data_root).items():
-        rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-        if coin in world.day_closes:
-            past = [r for r in rows if str(r.get("date") or "") < str(start)]
-            done = world.day_closes[coin][:n_done]
-            rolled[coin] = past + [{"date": str(start + timedelta(days=i)), "close": px} for i, px in enumerate(done)]
-        else:
-            rolled[coin] = [
-                {**r, "date": str(date.fromisoformat(str(r["date"])[:10]) + timedelta(days=n_done))} for r in rows if r.get("date")
-            ]
-    write_json_atomic(root / COIN_CLOSES, {"closes": rolled})
-
-
 class _DailyBook:
     """Roll simulated equities into dated ``daily_returns`` (last equity per UTC day, as sleeve_metrics does).
 
@@ -875,15 +853,6 @@ def _start_peak(info: Any) -> float:
     return eq / (1.0 - dd / 100.0)
 
 
-def _max_drawdown_pct(series: list[float]) -> float:
-    peak, worst = -math.inf, 0.0
-    for v in series:
-        peak = max(peak, v)
-        if peak > 0:
-            worst = max(worst, (peak - v) / peak * 100.0)
-    return worst
-
-
 def run_path(
     base: SimBase,
     cfg: AutopilotConfig,
@@ -917,7 +886,7 @@ def run_path(
             now_ms = base.start_ms + (k + 1) * step_ms
             if k < len(world.completed_days) and world.completed_days[k] > days_rolled:
                 days_rolled = world.completed_days[k]
-                _roll_coin_closes(base, world, root, days_rolled)
+                roll_coin_closes(base.data_root, root, world.day_closes, base.start_ms, days_rolled)
             _advance_sleeves(sleeves, world, k, step_h, peaks)
             daily.update(sleeves, now_ms)
             _freshen_reserve_quotes(base.data_root, root, base.quote_anchor_ms or base.start_ms, now_ms)

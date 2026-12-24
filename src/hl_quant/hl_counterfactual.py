@@ -22,6 +22,16 @@ from typing import Any
 
 from hl_quant.common.frames import string_records
 from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
+from hl_quant.diagnostics.counterfactual_coverage import (
+    HIP3_SCAN_MIN_SPREAD_APR_PCT,
+    MIN_VERDICT_COVERAGE,
+    _avg_apr_in_window,
+    _obs_key,
+    _window_stats,
+    absent_samples,
+    cross_dex_cutoffs,
+    window_coverage,
+)
 from hl_quant.diagnostics.counterfactual_gates import (
     _bound_pending_gates_fair,
     _gate_direction_tag,
@@ -44,12 +54,6 @@ FOUR_HOURS_MS = 4 * 3_600_000
 SIX_HOURS_MS = 6 * 3_600_000
 TWENTY_FOUR_HOURS_MS = 24 * 3_600_000
 MAX_OBSERVATION_AGE_MS = 72 * 3_600_000
-
-# HIP-3 and Cross-DEX scans store only their widest spreads, so a pair is missing exactly when its spread
-# narrowed. A missing sample counts at the most the pair could have paid (the scan's cut-off); below this
-# share of real samples only a verdict the cut-off itself proves is given.
-HIP3_SCAN_MIN_SPREAD_APR_PCT = 10.0
-MIN_VERDICT_COVERAGE = 0.80
 
 _BIDIRECTIONAL_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper", "hip3_paper", "boros_paper"})
 _VENUE_SCOPED_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper"})
@@ -85,33 +89,12 @@ def _opt_f(value: Any) -> float | None:
     return x if math.isfinite(x) else None
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def _first_opt_f(*values: Any) -> float | None:
     for v in values:
         parsed = _opt_f(v)
         if parsed is not None:
             return parsed
     return None
-
-
-def _obs_key(strategy_id: str, symbol: str, venue: str = "", *, dir_tag: str = "") -> str:
-    s_norm = canonical_strategy_id(strategy_id)
-    sym_u = str(symbol or "").strip().upper()
-    ven_l = str(venue or "").strip().lower()
-    dir_l = str(dir_tag or "").strip().lower()
-    base = f"{s_norm}|{sym_u}|{ven_l}" if ven_l else f"{s_norm}|{sym_u}"
-    return f"{base}|dir:{dir_l}" if dir_l else base
 
 
 def _snapshot_ts_ms(doc: dict[str, Any], path: Path) -> int:
@@ -126,8 +109,6 @@ def _snapshot_ts_ms(doc: dict[str, Any], path: Path) -> int:
         return int(path.stat().st_mtime * 1000.0)
     except OSError:
         return 0
-
-
 
 
 def _emit_short_hl_pair_rates(
@@ -246,18 +227,14 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
 
             df_cd = pd.read_parquet(cd_pq)
             pq_ts = int(cd_pq.stat().st_mtime * 1000.0)
-            cd_listed: set[tuple[str, int]] = set()
-            cd_cutoff: dict[int, float] = {}
+            cd_rows: list[tuple[str, int, float]] = []
             for rec in string_records(df_cd):
                 r_ts = int(_f(rec.get("observed_at_ms") or rec.get("ts_ms"), pq_ts))
                 _ingest_cross_dex_row(rec, r_ts)
-                r_ven, r_spr = _clean_str(rec.get("other_dex"), rec.get("venue")), _opt_f(rec.get("spread_apr_pct"))
-                if r_ven and r_spr is not None and r_ts >= min_keep_ms:
-                    cd_listed.add((r_ven, r_ts))
-                    cd_cutoff[r_ts] = min(abs(r_spr), cd_cutoff.get(r_ts, abs(r_spr)))
-            # A venue without a single row may have failed to load, so it gets no cut-off.
-            for r_ven, r_ts in sorted(cd_listed):
-                out.append((_obs_key("cross_dex_paper", "*", r_ven, dir_tag="cutoff"), r_ts, cd_cutoff[r_ts]))
+                r_spr = _opt_f(rec.get("spread_apr_pct"))
+                if r_spr is not None and r_ts >= min_keep_ms:
+                    cd_rows.append((_clean_str(rec.get("other_dex"), rec.get("venue")), r_ts, abs(r_spr)))
+            out.extend(cross_dex_cutoffs(cd_rows))
         except Exception:
             pass
 
@@ -385,59 +362,6 @@ def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
     return ""
 
 
-
-
-def _window_stats(
-    series: list[list[float]],
-    *,
-    start_ms: int,
-    end_ms: int,
-) -> tuple[float | None, int, float]:
-    pts = [(int(ts), float(apr)) for ts, apr in series if start_ms <= int(ts) <= end_ms]
-    if not pts:
-        return None, 0, 0.0
-    pts.sort(key=lambda p: p[0])
-    avg_v = sum(p[1] for p in pts) / len(pts)
-    span_h = max(0.0, (pts[-1][0] - pts[0][0]) / 3_600_000.0)
-    return avg_v, len(pts), round(span_h, 2)
-
-
-def _avg_apr_in_window(
-    series: list[list[float]],
-    *,
-    start_ms: int,
-    end_ms: int,
-) -> float | None:
-    avg_v, _, _ = _window_stats(series, start_ms=start_ms, end_ms=end_ms)
-    return avg_v
-
-
-def _absent_samples(
-    obs_store: dict[str, list[list[float]]], series: list[list[float]], *, strategy_id: str, symbol: str, venue: str = ""
-) -> list[list[float]]:
-    """The scan's cut-off at every scan that did not list this pair, i.e. the most the pair paid then."""
-    base, _, sym_venue = symbol.partition("@")
-    if strategy_id == "hip3_paper":
-        scans = obs_store.get(_obs_key(strategy_id, "*", dir_tag="cutoff")) or []
-        best = {int(p[0]): float(p[1]) for p in obs_store.get(_obs_key(strategy_id, base, dir_tag="cutoff")) or []}
-    elif strategy_id == "cross_dex_paper":
-        scans = obs_store.get(_obs_key(strategy_id, "*", venue or sym_venue, dir_tag="cutoff")) or []
-        best = {}
-    else:
-        return []
-    seen = {int(p[0]) for p in series}
-    return [[ts, best.get(int(ts), cutoff)] for ts, cutoff in scans if int(ts) not in seen]
-
-
-def _window_coverage(
-    series: list[list[float]], absent: list[list[float]], *, start_ms: int, end_ms: int
-) -> float:
-    """Share of the window's scans that listed the pair (1.0 when nothing is known to be missing)."""
-    listed = sum(1 for p in series if start_ms <= int(p[0]) <= end_ms)
-    missing = sum(1 for p in absent if start_ms <= int(p[0]) <= end_ms)
-    return listed / (listed + missing) if missing else 1.0
-
-
 def _lookup_series(
     obs_store: dict[str, list[list[float]]],
     *,
@@ -519,7 +443,7 @@ def _mature_pending_gate(
     adverse_basis_pen = max(0.0, -entry_exec_basis) if entry_exec_basis is not None else 0.0
     rt_cost_bps = round(base_rt_cost_bps + max(slip_pen, adverse_basis_pen), 2)
     ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
-    absent = _absent_samples(obs_store, ser, strategy_id=sid, symbol=sym, venue=ven) if ser else []
+    absent = absent_samples(obs_store, ser, strategy_id=sid, symbol=sym, venue=ven) if ser else []
 
     # Intermediate 6h shadow check
     if pev.get("avg_apr_6h_pct") is None and eff_now >= ev_ts + SIX_HOURS_MS and ser:
@@ -534,7 +458,7 @@ def _mature_pending_gate(
         return ("drop" if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS else "wait"), None
     _, samples_24h, coverage_h_24h = _window_stats(ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
     avg_24h = _avg_apr_in_window(ser + absent, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
-    coverage = _window_coverage(ser, absent, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
+    coverage = window_coverage(ser, absent, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
     if avg_24h is None:
         return ("drop" if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS else "wait"), None
     avg_6h = _opt_f(pev.get("avg_apr_6h_pct"))
@@ -688,7 +612,7 @@ def evaluate_counterfactuals(
                 ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag=dir_tag)
             if not ser:
                 continue
-            absent = _absent_samples(obs_store, ser, strategy_id=sid, symbol=pair)
+            absent = absent_samples(obs_store, ser, strategy_id=sid, symbol=pair)
 
             changed = False
             if entry.get("would_have_earned_4h_usd") is None and eff_now >= closed_ms + FOUR_HOURS_MS:
@@ -710,7 +634,7 @@ def evaluate_counterfactuals(
                 avg_24h = _avg_apr_in_window(ser + absent, **w_24h)
                 if avg_24h is not None:
                     if absent:
-                        entry["coverage_pct_24h"] = round(_window_coverage(ser, absent, **w_24h) * 100.0, 1)
+                        entry["coverage_pct_24h"] = round(window_coverage(ser, absent, **w_24h) * 100.0, 1)
                     eff_24h_apr = (
                         boros_side_sign * (avg_24h - boros_locked_fixed)
                         if boros_locked_fixed is not None

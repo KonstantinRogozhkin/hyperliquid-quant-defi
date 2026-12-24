@@ -8,18 +8,19 @@ fund holds directly.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import math
 from typing import Any
 
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.domain.positions import PositionSnapshot, position_rows, position_schema, to_snapshot
-from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, engine_of
+from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY, engine_of
 
 __all__ = [
     "SleeveBook",
     "build_fund_positions",
+    "fill_sleeve_open_pnl",
     "is_resting_order",
     "open_pnl_share",
     "yield_stack_rows",
@@ -307,3 +308,23 @@ def open_pnl_share(sleeve: str, state: Mapping[str, Any] | None) -> float | None
         and math.isfinite(snap.pnl_usd)
     ]
     return sum(pnls) / equity if pnls else None
+
+
+def fill_sleeve_open_pnl(
+    rows: Iterable[dict[str, Any]],
+    load_state: Callable[[str], Mapping[str, Any] | None],
+    shares: dict[str, float | None],
+) -> None:
+    """Fill each sleeve row's P&L: its book's open positions, scaled to the capital the fund has in it.
+
+    Sleeves without a position book (reserves, the Yield Stack, Crisis-CTA) stay ``None``. ``load_state``
+    reads a book's state file; ``shares`` caches the books, which every fund portfolio shares.
+    """
+    for row in rows:
+        sleeve = str(row["label"])
+        if sleeve not in shares:
+            spec = STRATEGY_REGISTRY.find(sleeve)
+            path = spec.state_file if spec is not None and spec.engine in PAPER_SLEEVE_ENGINES else None
+            shares[sleeve] = open_pnl_share(sleeve, load_state(path)) if path else None
+        share, notional = shares[sleeve], opt_finite_float(row.get("notional_usd"))
+        row["pnl_usd"] = _round(share * notional) if share is not None and notional is not None else None

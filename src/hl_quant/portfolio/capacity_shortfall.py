@@ -29,6 +29,7 @@ __all__ = [
     "apply_shortfall_haircut_bps",
     "compute_rosm_hurdle_adjusted_alpha_bps",
     "compute_dynamic_idle_floor_release",
+    "venue_capped_total",
 ]
 
 _HOURS_PER_YEAR: float = 8760.0
@@ -199,3 +200,19 @@ def compute_dynamic_idle_floor_release(
         "partial_threshold_deployed_frac": float(partial_threshold),
         "partial_safety_buffer_frac": float(safety_buffer),
     }
+
+
+def venue_capped_total(by_venue: list[float], max_share: float = 0.25) -> float:
+    """Largest book that keeps every venue within both its own depth and ``max_share`` of the book.
+
+    With fewer venues than ``1 / max_share`` no split meets the share, so depth alone is the limit.
+    """
+    depths = sorted(by_venue, reverse=True)
+    if len(depths) * max_share < 1.0:
+        return sum(depths)
+    # The k deepest venues sit at the share cap, the rest are filled to their depth.
+    for k in range(len(depths)):
+        total = sum(depths[k:]) / (1.0 - k * max_share)
+        if depths[k] <= max_share * total * (1.0 + 1e-12):
+            return total
+    return sum(depths)
