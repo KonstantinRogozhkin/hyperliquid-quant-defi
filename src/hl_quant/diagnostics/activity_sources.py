@@ -10,6 +10,8 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.degradation import note_degraded
+
 
 def tail_records(tail_fn: Callable[[Path, int], list[str]], path: Path, limit: int) -> list[tuple[str, dict[str, Any]]]:
     """Return ``(raw_line, record)`` pairs; the raw line is the record's stable identity key."""
@@ -17,7 +19,8 @@ def tail_records(tail_fn: Callable[[Path, int], list[str]], path: Path, limit: i
     for line in tail_fn(path, limit):
         try:
             rec = json.loads(line)
-        except ValueError:
+        except ValueError as exc:
+            note_degraded(__name__, "jsonl_line", exc)
             continue
         if isinstance(rec, dict):
             out.append((line, rec))
