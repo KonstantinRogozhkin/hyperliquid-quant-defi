@@ -18,7 +18,10 @@ import yaml
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_autopilot as ap
 from hl_quant import hl_funding_settlement_study as settlement
+from hl_quant import hl_hyperevm_defi as evm
+from hl_quant import hl_liquidation_and_funding_alpha as liq
 from hl_quant import hl_micro_alpha_paper as ma
+from hl_quant import hl_onchain_event_alpha as oea
 from hl_quant import hl_spot_perp_arb as spa
 from hl_quant import hl_stat_arb_paper as sa
 from hl_quant.apps.xsec.market import HISTORY_CACHE_HOURS
@@ -28,6 +31,7 @@ from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attributi
 from hl_quant.data.ticker_order import ticker_order
 from hl_quant.live_desk import LiveDeskService
 from hl_quant.scheduler import WorkerScheduler
+from hl_quant.telegram_ai_explainer import _describe_h6_row
 from hl_quant.telemetry.collectors.autopilot import collect_crisis_cta_row
 from hl_quant.telemetry.core import _PromBuilder
 from scripts.analytics import run_cross_dex_arb_scan as scan_script
@@ -400,3 +404,58 @@ def test_live_arb_asks_grvt_for_the_coins_that_matter_on_hyperliquid(monkeypatch
 def test_ticker_order_never_drops_a_held_coin() -> None:
     hl = {f"C{i:03d}": _quote("hyperliquid", f"C{i:03d}", vol=1e9 - i) for i in range(100)}
     assert ticker_order(hl, held=["C099", "GONE"])[:3] == ["C099", "C000", "C001"]
+
+
+# ------------------------------------------------------------------------- on-chain liquidation walls
+
+
+def _onchain_tick(state_dir: Path, minute: int, coins: list[str], *, failed: int) -> dict[str, Any]:
+    clusters = [
+        liq.CoinLiquidationCluster(
+            coin=coin, mark_px=100.0, whales_count=3, total_0_10_usd=9e6, long_liq_0_2_usd=9e6,
+            long_liq_2_5_usd=0.0, long_liq_5_10_usd=0.0, short_liq_0_2_usd=0.0, short_liq_2_5_usd=0.0,
+            short_liq_5_10_usd=0.0, nearest_long_liq_px=99.0, nearest_long_dist_pct=1.0, nearest_short_liq_px=None,
+            nearest_short_dist_pct=None, cascade_bias="downside_cascade",
+        )
+        for coin in coins
+    ]
+    health = evm.HyperEVMChainHealth(
+        chain_id=999, block_number=1, gas_price_gwei=0.1, rpc_latency_ms=1.0, l1_block_number=1, usdt0_per_usdc=1.0,
+        usdt0_peg_discount_bps=0.0, stable_peg_source="test",
+    )
+    return oea.run_onchain_event_tick(
+        state_dir=state_dir,
+        now_ms=NOW_MS + minute * 60_000,
+        liq_snap=liq.LiquidationAndFundingAlphaSnapshot(1, 10, 5, 2, clusters, [], whales_failed=failed),
+        evm_snap=evm.HyperEVMDefiSnapshot(
+            observed_at_ms=1, chain=health, l1_read_oracles=[], evm_arb=[], spot_perp_basis=[], vaults=[], extreme_funding=[]
+        ),
+        hlp_child_states=[],
+        hlp_tvl_usd=1.5e8,
+        mark_prices={"BTC": 100.0},
+        perps_raw={"BTC": {"mark_px": 100.0, "mid_px": 102.0, "oracle_px": 100.0, "day_vol_usd": 5e9}},
+    )
+
+
+def test_incomplete_whale_scan_keeps_the_last_walls_for_an_hour(tmp_path: Path) -> None:
+    def walls(minute: int, coins: list[str], failed: int) -> list[str]:
+        _onchain_tick(tmp_path, minute, coins, failed=failed)
+        published = json.loads((tmp_path / "latest_snapshot.json").read_text(encoding="utf-8"))
+        assert published["ts_ms"] == NOW_MS + minute * 60_000  # H6 for the circuit breaker stays fresh
+        return [r["coin"] for r in published["h2_events"]]
+
+    assert walls(0, ["BTC"], 0) == ["BTC"]
+    assert walls(15, [], 3) == ["BTC"]
+    assert walls(30, ["SOL"], 10) == ["BTC"]
+    assert len(pd.read_parquet(tmp_path / "h2_liq_events.parquet")) == 1  # carried walls are not new events
+    assert walls(45, [], 2) == []  # 20% is still a complete scan
+    assert walls(60, ["BTC"], 0) == ["BTC"]
+    assert walls(125, ["SOL"], 5) == ["SOL"]  # the last walls are 65 minutes old
+
+
+def test_h6_report_row_has_a_unit_at_both_numbers(tmp_path: Path) -> None:
+    text = oea.format_onchain_events_telegram_rich_html(_onchain_tick(tmp_path, 0, [], failed=0))
+    cell = re.search(r"Mid–Mark ([^<]*)Mark–Orc <b>([^<]*)</b>", text)
+    assert cell and cell[1].endswith("б.п. · ") and cell[2].endswith("б.п.")
+    _coin, line = _describe_h6_row("BTC (BOOK_STRESS)", re.sub(r"<[^>]+>", "", cell[0]))
+    assert "**+2%**" in line
