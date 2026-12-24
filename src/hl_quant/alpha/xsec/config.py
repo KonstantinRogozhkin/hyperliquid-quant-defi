@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 300_000
 MS_PER_HOUR = 3_600_000
+# How long a held leg keeps its size and its place in the EMA while its price or funding history cannot be
+# loaded. A constant, not a config field: a new field would change every config hash and restart the books.
+DATA_GAP_HOLD_HOURS = 12.0
 DEFAULT_XSEC_CACHE_FRESH_TTL_MS = 600_000
 DEFAULT_XS_BLACKLISTED_COINS: tuple[str, ...] = (
     "WLFI",

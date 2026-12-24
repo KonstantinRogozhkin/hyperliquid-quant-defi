@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,31 @@ from hl_quant.alpha.xsec.features import (
     _extract_closed_hourly_volumes,
     _extract_funding_by_hour,
     _extract_funding_series,
+    _last_funding_ts,
     _winsorized_zscores,
 )
 from hl_quant.alpha.xsec.projection import _compute_alt_index_betas, _project_dollar_and_beta_neutral
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.hl_promoted_alpha_pool import PromotedAlphaPoolSnapshot, evaluate_promoted_alpha_pool_snapshot
-from hl_quant.hl_rl_alpha_ensemble import RLAlphaEnsembleConfig, compute_rl_alpha_ensemble_snapshot
+from hl_quant.hl_rl_alpha_ensemble import (
+    FUNDING_STALE_HOURS,
+    RLAlphaEnsembleConfig,
+    compute_rl_alpha_ensemble_snapshot,
+)
+
+# These rejections say that a history failed to load, not that the coin left the universe: its live price, OI,
+# volume and spread have already passed.
+DATA_GAP_REASONS: frozenset[str] = frozenset(
+    {
+        "short_history",
+        "gappy_candles",
+        "insufficient_btc_overlap",
+        "stale_candle_endpoint",
+        "gappy_signal_window",
+        "unaligned_btc_window",
+        "stale_funding_history",
+    }
+)
 
 
 def compute_xsec_target_weights(
@@ -38,11 +58,17 @@ def compute_xsec_target_weights(
     precomputed_betas: dict[str, float] | None = None,
     cooldown_coins: set[str] | frozenset[str] | None = None,
     state_dir: Path | None = None,
+    data_gap_betas: Mapping[str, float] | None = None,
+    coin_weight_limits: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute strictly causal cross-sectional target weights and diagnostic metadata.
 
     With ``LinearEmaXSecConfig`` the metadata also carries ``latent_weights``: the EMA before
     projection. Pass it back as ``prev_weights`` on the next tick instead of the returned targets.
+
+    ``data_gap_betas`` (coin -> last known BTC beta) lists the held coins that may outlive a failed history
+    load: they keep their ``prev_weights`` entry, get no fresh signal and are named in ``data_gap_held``.
+    ``coin_weight_limits`` tightens the weight cap of single coins (soft-trimmed legs).
     """
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
     cd_set = {str(c).strip().upper() for c in (cooldown_coins or ()) if str(c).strip()}
@@ -88,6 +114,8 @@ def compute_xsec_target_weights(
         }
     common_end_ts = btc_series[-1][0] if (btc_series and btc_series[-1][0] >= min_fresh_end_ts) else expected_last_ts
 
+    # Books that rank coins by funding alone cannot place a coin whose latest rates are unknown (BTC is the hedge).
+    needs_funding = cfg.use_rl_alpha_ensemble or (cfg.funding_shock_weight > 0.0 and cfg.rev_weight <= 0.0)
     eligible_coins: list[str] = []
     rejected: dict[str, str] = {}
     resid_rev_raw: dict[str, float] = {}
@@ -220,13 +248,17 @@ def compute_xsec_target_weights(
             else 0.0
         )
         resid_24h = ret_sig - beta_i * btc_ret_sig
+        f_rows = (funding_by_coin or {}).get(coin) or []
+        funding_fresh = now_ms - _last_funding_ts(f_rows, now_ms=now_ms) <= FUNDING_STALE_HOURS * MS_PER_HOUR
+        if needs_funding and not funding_fresh and coin != "BTC":
+            rejected[coin] = "stale_funding_history"
+            continue
         eligible_coins.append(coin)
         # Reversal factor: negate 24h residual return (short winners, long oversold)
         resid_rev_raw[coin] = -resid_24h
 
         # Optional Dislocation Tilt: Funding Shock (8h - 168h) & Premium Dislocation (4h - 72h)
-        f_rows = (funding_by_coin or {}).get(coin) or []
-        f_vals, p_vals = _extract_funding_series(f_rows, now_ms=now_ms)
+        f_vals, p_vals = _extract_funding_series(f_rows, now_ms=now_ms) if funding_fresh else ([], [])
         if len(f_vals) >= 24:
             short_f = float(np.mean(f_vals[-8:]))
             long_f = float(np.mean(f_vals[-min(len(f_vals), 168) :]))
@@ -367,16 +399,28 @@ def compute_xsec_target_weights(
                     if vr_terms:
                         var_ratio_raw[coin] = float(np.mean(vr_terms))
 
+    data_gap_held: dict[str, float] = {}
+    for coin, beta_held in (data_gap_betas or {}).items():
+        prev_held = float((prev_weights or {}).get(coin, 0.0))
+        if rejected.get(coin) in DATA_GAP_REASONS and abs(prev_held) > 1e-8:
+            data_gap_held[coin] = prev_held
+            betas.setdefault(coin, float(beta_held))
+
     # Exclude BTC from alpha-signal ranking when BTC acts as dedicated beta hedge (keep if < min_active_coins)
     alpha_coins = [c for c in eligible_coins if c != "BTC"]
     btc_eligible = "BTC" in eligible_coins
     if len(alpha_coins) < cfg.min_active_coins:
+        no_funding = sum(1 for reason in rejected.values() if reason == "stale_funding_history")
         return {}, {
             "eligible_count": len(eligible_coins),
             "alpha_count": len(alpha_coins),
             "min_active_coins": cfg.min_active_coins,
             "rejected": rejected,
-            "reason": "insufficient_liquid_universe",
+            "reason": (
+                "insufficient_funding_history"
+                if len(alpha_coins) + no_funding >= cfg.min_active_coins
+                else "insufficient_liquid_universe"
+            ),
         }
 
     _norm_fn = _cross_sectional_rank_scores if cfg.use_rank_normalization else _winsorized_zscores
@@ -489,9 +533,10 @@ def compute_xsec_target_weights(
         scores_by_coin[c] = round(score, 6)
         raw_w[c] = score / max(vols.get(c, 0.01), 0.002)
 
-    n_elig = len(eligible_coins)
+    book_coins = [*eligible_coins, *data_gap_held]
+    n_elig = len(book_coins)
     per_coin_caps: dict[str, float] = {}
-    for c in eligible_coins:
+    for c in book_coins:
         cap_c_w = _compute_coin_liquidity_cap(
             live_ctxs.get(c),
             cfg=cfg,
@@ -501,6 +546,8 @@ def compute_xsec_target_weights(
         v24_d = vols_24h_daily.get(c, 0.0)
         if cfg.max_coin_daily_vol_risk_pct > 0.0 and v24_d > 1e-6:
             cap_c_w = min(cap_c_w, float(cfg.max_coin_daily_vol_risk_pct) / v24_d)
+        if coin_weight_limits and c in coin_weight_limits:
+            cap_c_w = min(cap_c_w, coin_weight_limits[c])
         per_coin_caps[c] = cap_c_w
     eff_max_single_w = (
         min(cfg.max_single_coin_weight, cfg.max_effective_coin_weight) if n_elig >= 15 else cfg.max_single_coin_weight
@@ -514,7 +561,7 @@ def compute_xsec_target_weights(
         if alt_betas:
             extra_neutral_loadings["alt_index_beta"] = alt_betas
     if cfg.vol_parity_legs:
-        extra_neutral_loadings["leg_vol_parity"] = {c: float(vols.get(c, 0.01)) for c in eligible_coins}
+        extra_neutral_loadings["leg_vol_parity"] = {c: float(vols.get(c, 0.01)) for c in book_coins}
     short_side_caps: dict[str, float] = {}
     if cfg.max_short_coin_vol_24h_daily > 0.0:
         for c in alpha_coins:
@@ -619,14 +666,18 @@ def compute_xsec_target_weights(
     alpha = max(0.01, min(1.0, float(cfg.weight_ema_alpha)))
     prev_w = dict(prev_weights or {})
     latent_weights = dict(fresh_weights)
-    if prev_w and alpha < 1.0:
+    use_prev = bool(prev_w) and (alpha < 1.0 or bool(data_gap_held))
+    if use_prev:
         blended: dict[str, float] = {}
         for c in set(fresh_weights.keys()) | set(prev_w.keys()):
+            if c in data_gap_held:
+                blended[c] = data_gap_held[c]
+                continue
             if c not in eligible_coins:
                 continue  # dropped from liquid universe -> exit cleanly to 0
             blended[c] = alpha * fresh_weights.get(c, 0.0) + (1.0 - alpha) * prev_w.get(c, 0.0)
         latent_weights = blended
-    if linear_ema or (prev_w and alpha < 1.0):
+    if linear_ema or use_prev:
         # Re-project to preserve neutrality and gross leverage after EMA blend. The linear EMA is held to
         # its own gross (sum |w| before the neutrality step) instead of being scaled up to target_gross:
         # books that disagree over time cancel out and the sleeve holds less.
@@ -687,13 +738,17 @@ def compute_xsec_target_weights(
         },
         "impact_bps": {c: round(float(impact_by_coin.get(c, 0.0)), 2) for c in target_weights},
         "scores": {c: scores_by_coin[c] for c in target_weights if c in scores_by_coin},
-        "vols": {c: round(float(vols.get(c, 0.01)), 6) for c in target_weights},
+        "vols": {
+            c: round(float(vols.get(c, 0.01)), 6) for c in target_weights if c in vols or c not in data_gap_held
+        },
         "vols_24h_daily": {
             c: round(float(vols_24h_daily.get(c, 0.05)), 6)
             for c in (set(target_weights.keys()) | (set(held_coins or ()) & set(vols_24h_daily.keys())))
         },
         "rejected": rejected,
     }
+    if data_gap_held:
+        meta["data_gap_held"] = sorted(data_gap_held)
     if linear_ema:
         meta["latent_weights"] = latent_weights
         if not target_weights:  # the averaged books cancelled out: close the basket, do not freeze it

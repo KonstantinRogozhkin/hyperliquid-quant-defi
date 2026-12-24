@@ -19,6 +19,29 @@ class StopDecisions:
     active_stop_excluded: set[str]
 
 
+def soft_trim_limits_usd(
+    positions: dict[str, dict[str, Any]],
+    ctxs: dict[str, dict[str, Any]],
+    soft_trimmed: dict[str, dict[str, float]],
+) -> dict[str, float]:
+    """Largest notional a soft-trimmed leg may have: the size left by the trim, at the live price.
+
+    Without it the unchanged signal buys the trimmed half back on the next rebalance. The limit lasts while
+    the leg loses (``evaluate_stops`` lifts it at break-even) and dies with the position.
+    """
+    limits: dict[str, float] = {}
+    for coin, pos in positions.items():
+        if coin in soft_trimmed:
+            kept = 1.0 - float(soft_trimmed[coin]["trim_frac"])
+            limits[coin] = abs(as_float(pos.get("signed_notional_usd"), 0.0)) * kept
+            continue
+        max_qty = as_float(pos.get("soft_trim_max_qty"), 0.0)
+        mark_px = as_float((ctxs.get(coin) or {}).get("mark_px"), as_float(pos.get("last_mark_px"), 0.0))
+        if max_qty > 0.0 and mark_px > 0.0:
+            limits[coin] = max_qty * mark_px
+    return limits
+
+
 def evaluate_stops(
     *,
     ts_ms: int,
@@ -87,6 +110,10 @@ def evaluate_stops(
                 live_mtm_ret_bps = min(resid_px_ret_bps, resid_pnl_ret_bps)
             else:
                 live_mtm_ret_bps = resid_pnl_ret_bps
+            if pos_sl.get("soft_trim_max_qty") and live_mtm_ret_bps >= 0.0:
+                # Back at break-even: the leg may grow again, and a new loss trims it again.
+                pos_sl.pop("soft_trim_max_qty")
+                pos_sl.pop("soft_trim_applied", None)
 
             eff_hard_thresh_bps = stop_thresh_bps
             eff_soft_thresh_bps: float | None = None

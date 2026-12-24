@@ -301,6 +301,7 @@ def _resize_position(
         )
         if coin in batch.soft_trimmed_coins:
             cur_pos["soft_trim_applied"] = True
+            cur_pos["soft_trim_max_qty"] = new_abs_qty
             cur_pos["soft_trim_ts_ms"] = batch.ts_ms
             batch.state["soft_trim_triggers_count"] = int(batch.state.get("soft_trim_triggers_count") or 0) + 1
         try:
@@ -422,7 +423,9 @@ def execute_targets(
             imp_bps = (
                 imp_bps_opt if (imp_bps_opt is not None and imp_bps_opt >= 0.0) else batch.cfg.max_impact_spread_bps
             )
-            fee_bps, slippage_bps, one_way_bps = _compute_one_way_cost_bps(batch.cfg, imp_bps)
+            fee_bps, slippage_bps, one_way_bps = _compute_one_way_cost_bps(
+                batch.cfg, imp_bps, urgent=coin in batch.stopped_coins or coin in batch.soft_trimmed_coins
+            )
 
             raw_target_ntl = batch.exec_planned_targets.get(coin, 0.0)
             cur_pos = batch.positions.get(coin)

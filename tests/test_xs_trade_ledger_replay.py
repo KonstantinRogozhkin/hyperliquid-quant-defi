@@ -32,7 +32,7 @@ def shock_ledger(tmp_path_factory: pytest.TempPathFactory) -> tuple[list[dict[st
         ctxs, candles, funding = make_synthetic_market(ts, seed_offset=i * 7)
         for k, coin in enumerate(sorted(ctxs)):
             if coin != "BTC":
-                ctxs[coin]["mark_px"] *= 1.0 + 0.03 * math.sin(i * 0.9 + k)
+                ctxs[coin]["mark_px"] *= 1.0 + 0.03 * math.sin(i * 0.7 + k)
         xsfs.run_xs_funding_shock_paper_tick(
             state_dir=state_dir,
             cfg=cfg,

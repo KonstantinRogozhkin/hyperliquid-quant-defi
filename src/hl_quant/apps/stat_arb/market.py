@@ -31,7 +31,7 @@ def _fetch_extended_hist_candles(
     cache_dir: Path,
     info_url: str = HL_INFO_URL,
 ) -> list[dict[str, Any]]:
-    """Fetch/cache immutable older 1h candles ``[start_ms, recent_floor_ms]`` beyond the 35d shared cache."""
+    """Fetch/cache immutable older 1h candles ``[start_ms, recent_floor_ms]`` beyond the shared cache window."""
     ms_per_hour = 3_600_000
     hist_path = cache_dir / f"{_safe_cache_coin_name(coin)}.statarb_hist.json"
     keep_min_ms = max(0, int(start_ms) - 24 * ms_per_hour)
