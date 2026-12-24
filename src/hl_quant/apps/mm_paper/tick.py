@@ -21,6 +21,7 @@ from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_onchain_event_alpha as onchain
 from hl_quant.mm_paper_corrections import apply_mm_paper_corrections
 from hl_quant.common.io import write_json_atomic
+from hl_quant.execution.breaker_freshness import refresh_circuit_breaker
 from hl_quant.apps.mm_paper.idle import settle_held_inventory
 from hl_quant.apps.mm_paper.refs import (
     CEX_REF_MAX_AGE_SEC,
@@ -90,6 +91,9 @@ def run_mm_paper_tick(
     gamma: float | None,
     fast_scratch_age_sec: float | None,
 ) -> None:
+    if (data_root / "circuit_breaker.json").is_file():
+        # This job runs without a Testnet account, where nothing else would keep an existing breaker evaluated.
+        refresh_circuit_breaker(data_root)
     eff_bootstrap_cal = (
         bool(bootstrap_missing_calibration)
         if bootstrap_missing_calibration is not None

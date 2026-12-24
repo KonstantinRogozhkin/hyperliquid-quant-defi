@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from hl_quant import hl_circuit_breaker as cb
 from hl_quant import hl_liquidation_and_funding_alpha as lfa
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_testnet_executor as ex
@@ -312,6 +313,9 @@ def test_idle_paper_tick_still_marks_and_unwinds_held_inventory(tmp_path: Path, 
     monkeypatch.setattr(paper_tick.mm, "discover_mm_target_coins", lambda *_a, **_k: ())
     monkeypatch.setattr(paper_tick, "make_client", lambda **_k: httpx.Client(transport=httpx.MockTransport(handler)))
     monkeypatch.setattr(idle, "fetch_mm_funding_apr_by_coin", lambda *_a, **_k: {COIN: 10.0})
+    # The paper tick needs no Testnet account, so it also keeps an existing circuit breaker evaluated.
+    cb.evaluate_global_circuit_breaker(tmp_path, now_ms=now - 3 * 3_600_000)
+    assert cb.is_entries_halted(tmp_path) == (True, "stale_circuit_breaker_evaluation")
     paper_tick.run_mm_paper_tick(
         data_root=tmp_path, out_subdir=QUEUE, coins="AUTO", hip3_growth_mode=True, maker_fee_bps=1.5, hip3_growth_only=None,
         min_book_spread_bps=1.2, exclude_compressed_majors=None, max_calibration_age_hours=3.0,
@@ -329,6 +333,7 @@ def test_idle_paper_tick_still_marks_and_unwinds_held_inventory(tmp_path: Path, 
     assert held["cum_inventory_mtm_usd"] == pytest.approx(0.9, abs=0.01)  # +1% on $90
     assert list(doc["summaries"]) == [COIN] and doc["active_universe"] == []
     assert doc["idle_reason"] == "no_eligible_coins"
+    assert cb.is_entries_halted(tmp_path) == (False, "")
 
 
 def test_fill_at_an_unchanged_mid_is_booked_on_the_side_that_unloads(tmp_path: Path) -> None:

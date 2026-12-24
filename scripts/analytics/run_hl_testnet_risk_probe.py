@@ -30,7 +30,7 @@ from hl_quant import hl_testnet_risk as risk  # noqa: E402
 from hl_quant.apps.testnet_executor.plan import resolve_foreign_scope  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
-from hl_quant.execution.breaker_freshness import evaluate_before_testnet  # noqa: E402
+from hl_quant.execution.breaker_freshness import refresh_circuit_breaker  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -62,7 +62,7 @@ def main(
             eff_max_cap_loss = float(raw_env_cap) if raw_env_cap else ex.RiskLimits().max_capital_loss_pct
         except ValueError:
             eff_max_cap_loss = ex.RiskLimits().max_capital_loss_pct
-    evaluate_before_testnet(output_json.parent.parent)
+    refresh_circuit_breaker(output_json.parent.parent)
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     if not account_addr:
         raise typer.BadParameter("HL_TESTNET_ACCOUNT_ADDRESS is required for the Testnet risk probe")

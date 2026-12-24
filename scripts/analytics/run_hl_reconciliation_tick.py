@@ -18,7 +18,7 @@ if str(SRC) not in sys.path:
 from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import hl_reconciliation as rec  # noqa: E402
 from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
-from hl_quant.execution.breaker_freshness import evaluate_before_testnet  # noqa: E402
+from hl_quant.execution.breaker_freshness import refresh_circuit_breaker  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -28,7 +28,7 @@ def main(
     data_root: Path = typer.Option(ROOT / "data/paper", help="Paper artifacts root directory"),
     account_address: str = typer.Option("", help="Hyperliquid Testnet address (defaults to HL_TESTNET_ACCOUNT_ADDRESS)"),
 ) -> None:
-    evaluate_before_testnet(data_root)
+    refresh_circuit_breaker(data_root)
     addr = account_address.strip() or os.environ.get("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     if not addr:
         typer.echo(json.dumps({"status": "skipped", "reason": "missing HL_TESTNET_ACCOUNT_ADDRESS"}))
