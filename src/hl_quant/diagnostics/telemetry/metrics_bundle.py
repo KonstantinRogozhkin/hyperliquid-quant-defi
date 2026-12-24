@@ -40,10 +40,6 @@ from hl_quant.diagnostics.telemetry.risk_stress import _compute_venue_margin_hea
 from hl_quant.common.portfolio_store import portfolio_store
 
 
-# Executor cycles plus the 15-minute watchdog rows of one week, with room for retries.
-_AUDIT_WEEK_ROWS = 3_000
-
-
 def compute_execution_funnel_and_te(
     data_root: Path,
     overview: dict[str, Any] | None = None,
@@ -70,7 +66,8 @@ def compute_execution_funnel_and_te(
     if audit_path.is_file():
         counts = exec_orders.setdefault("hl_testnet", {})
         try:
-            tail = _AUDIT_WEEK_ROWS if week_start_ms > 0.0 else 500
+            # A week of executor cycles and 15-minute watchdog rows is under 1 000 records.
+            tail = 3_000 if week_start_ms > 0.0 else 500
             for line in audit_path.read_text(encoding="utf-8").splitlines()[-tail:]:
                 if not line.strip():
                     continue

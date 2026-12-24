@@ -32,13 +32,9 @@ _TH_RE = re.compile(r"<th[^>]*>(.*?)</th>", re.IGNORECASE | re.DOTALL)
 _TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.IGNORECASE | re.DOTALL)
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _MD_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
-_BPS_RE = re.compile(r"([+\-−]?\d+(?:[.,]\d+)?)\s*(?:б\.п\.|bps\b)", re.IGNORECASE)
-_BPS_RANGE_RE = re.compile(
-    r"([+\-−]?\d+(?:[.,]\d+)?)(\s*[–/]\s*)([+\-−]?\d+(?:[.,]\d+)?\s*(?:б\.п\.|bps\b))", re.IGNORECASE
-)
-_WEIRD_USD_RE = re.compile(
-    r"(?:\$([+\-−])\s*(\d[\d,]*(?:\.\d+)?[kKmMbB]?))|(?:([+\-−]?\d[\d,]*(?:\.\d+)?)\$)"
-)
+# "0.5–2 bps": the unit belongs to both ends of the range.
+_BPS_RE = re.compile(r"(?:([+\-−]?\d+(?:[.,]\d+)?)(\s*[–/]\s*))?([+\-−]?\d+(?:[.,]\d+)?)\s*(?:б\.п\.|bps\b)", re.IGNORECASE)
+_WEIRD_USD_RE = re.compile(r"(?:\$([+\-−])\s*(\d[\d,]*(?:\.\d+)?[kKmMbB]?))|(?:([+\-−]?\d[\d,]*(?:\.\d+)?)\$)")
 _TIME_SUFFIX_RE = re.compile(
     r"\s*·\s*(?:\d{4}-\d{2}-\d{2}|\d{2}\.\d{2}(?:\.\d{4})?|\d{1,2}:\d{2})[^·]*$",
     re.IGNORECASE,
@@ -254,9 +250,7 @@ def _human_usd_str(raw: str, *, signed: bool | None = None, compact_thousands: b
 
 def convert_bps_in_text(text: str) -> str:
     """Replace ``X б.п.`` / ``X bps`` with human-readable percentages and fix ``$+28.62`` / ``+14.2$`` USD forms."""
-    # "0.5–2 bps": the unit belongs to both ends of the range.
-    out = _BPS_RANGE_RE.sub(lambda m: f"{_bps_to_pct_str(m.group(1))}{m.group(2)}{m.group(3)}", text)
-    out = _BPS_RE.sub(lambda m: _bps_to_pct_str(m.group(1)), out)
+    out = _BPS_RE.sub(lambda m: (f"{_bps_to_pct_str(m[1])}{m[2]}" if m[1] else "") + _bps_to_pct_str(m[3]), text)
 
     def _fix_usd(m: re.Match[str]) -> str:
         if m.group(1) and m.group(2):
@@ -665,8 +659,7 @@ def _summarize_h5_group(rows: list[tuple[str, str]]) -> tuple[list[str], str]:
 def _describe_h6_row(obj_cell: str, metric_cell: str) -> tuple[str, str]:
     coin = obj_cell.split("(", 1)[0].strip() or obj_cell
     # The report prints one unit for both numbers: "Mid–Mark +45.0 · Mark–Orc -12.3 б.п.".
-    with_unit = re.sub(r"(Mid[–-]Mark\s*[+\-−]?\d+(?:\.\d+)?)(?=\s*·)", r"\1 б.п.", metric_cell)
-    clean_m = convert_bps_in_text(with_unit)
+    clean_m = convert_bps_in_text(re.sub(r"(Mid[–-]Mark\s*[+\-−]?\d+(?:\.\d+)?)(?=\s*·)", r"\1 б.п.", metric_cell))
     m_orc = re.search(r"Mark[–-]Orc\s*([+\-−]?\d+(?:\.\d+)?%)", clean_m)
     m_mid = re.search(r"Mid[–-]Mark\s*([+\-−]?\d+(?:\.\d+)?%)", clean_m)
     orc_txt = m_orc.group(1) if m_orc else clean_m

@@ -24,11 +24,10 @@ import math
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import clean_text
+from hl_quant.diagnostics.activity_sources import audit_tail, recent_trade_rows, tail_records
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import CANONICAL_STRATEGY_MAP, canonical_strategy_id
 from hl_quant.common.portfolio_store import portfolio_store
@@ -133,19 +132,6 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def _tail_records(tail_fn: TailFn, path: Path, limit: int) -> list[tuple[str, dict[str, Any]]]:
-    """Return ``(raw_line, record)`` pairs; the raw line is the record's stable identity key."""
-    out: list[tuple[str, dict[str, Any]]] = []
-    for line in tail_fn(path, limit):
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(rec, dict):
-            out.append((line, rec))
-    return out
-
-
 def _row_key(row: dict[str, Any]) -> str:
     return json.dumps(row, sort_keys=True, default=str)
 
@@ -209,18 +195,9 @@ def _event(
 # --------------------------------------------------------------------------- executor audit
 
 
-def _audit_tail(
-    tail_fn: TailFn, data_root: Path, rel_path: str, hidden: Counter[str]
-) -> list[tuple[str, dict[str, Any]]]:
-    """Newest ``_PER_SOURCE_TAIL`` records; one more is read to learn that older ones were cut."""
-    records = _tail_records(tail_fn, data_root / rel_path, _PER_SOURCE_TAIL + 1)
-    hidden[rel_path] += max(0, len(records) - _PER_SOURCE_TAIL)
-    return records[-_PER_SOURCE_TAIL:]
-
-
 def _testnet_audit_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for raw, rec in _audit_tail(tail_fn, data_root, TESTNET_AUDIT_FILE, hidden):
+    for raw, rec in audit_tail(tail_fn, data_root, TESTNET_AUDIT_FILE, _PER_SOURCE_TAIL, hidden):
         ts_ms = _i(rec.get("ts_ms"))
         if ts_ms <= 0:
             continue
@@ -335,7 +312,7 @@ def _mm_audit_events(
     data_root: Path, tail_fn: TailFn, hidden: Counter[str], rel_path: str = MM_AUDIT_FILE
 ) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for raw, rec in _audit_tail(tail_fn, data_root, rel_path, hidden):
+    for raw, rec in audit_tail(tail_fn, data_root, rel_path, _PER_SOURCE_TAIL, hidden):
         ts_ms = _i(rec.get("ts_ms"))
         if ts_ms <= 0:
             continue
@@ -495,7 +472,7 @@ def _job_level(state: str) -> str:
 
 def _scheduler_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    all_runs = _tail_records(tail_fn, data_root / WORKER_RUNS_FILE, _WORKER_RUNS_SCAN_LIMIT)
+    all_runs = tail_records(tail_fn, data_root / WORKER_RUNS_FILE, _WORKER_RUNS_SCAN_LIMIT)
     if all_runs:
         if len(all_runs) > _PER_SOURCE_TAIL:
             older_runs = all_runs[:-_PER_SOURCE_TAIL]
@@ -633,26 +610,13 @@ def _rebalance_events(data_root: Path, hidden: Counter[str]) -> list[dict[str, A
     return events
 
 
-def _recent_trade_rows(df: pd.DataFrame) -> pd.DataFrame:
-    """The newest rows plus the newest closes and stops: hourly rebalance rows must not push a stop out."""
-    closing = pd.Series(False, index=range(len(df)))
-    if "action" in df.columns:
-        actions = df["action"].astype(str).str.upper().reset_index(drop=True)
-        closing |= actions.str.startswith(("CLOSE", "SETTLEMENT_CLOSE", "EXIT", "UNWIND"))
-    for col in ("exit_reason", "reason"):
-        if col in df.columns:
-            closing |= df[col].astype(str).str.lower().str.contains("stop", regex=False).reset_index(drop=True)
-    keep = set(range(max(0, len(df) - _TRADES_TAIL), len(df))) | set(closing.index[closing][-_TRADES_TAIL:])
-    return df.iloc[sorted(keep)]
-
-
 def _trade_events(data_root: Path, hidden: Counter[str]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     for sid, rel in TRADE_LEDGERS:
         df = _read_parquet_cached(data_root / rel)
         if df is None or df.empty:
             continue
-        recent = _recent_trade_rows(df)
+        recent = recent_trade_rows(df, _TRADES_TAIL)
         hidden[rel] += len(df) - len(recent)
         for row in string_records(recent):
             ts_ms = _row_ts(row)

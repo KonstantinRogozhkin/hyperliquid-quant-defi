@@ -14,6 +14,7 @@ from hl_quant.diagnostics.telemetry._shared import (
     make_trade_id,
 )
 from hl_quant.domain.strategy_registry import xsec_engine_ids
+from hl_quant.diagnostics.standards import open_trade_id_pair
 from hl_quant.hl_diagnostics_doctor import canonical_strategy_id, compute_capital_efficiency, strategy_mode
 
 
@@ -29,12 +30,6 @@ def _compute_min_payback_hours(notional: float, rt_cost_usd: float, entry_apr_pc
     if hourly_earn <= 0.0:
         return None
     return round(rt_cost_usd / hourly_earn, 2)
-
-
-def position_trade_pair(strategy: str, pos: dict[str, Any], pair: str) -> str:
-    """The pair a closed trade carries in its ID (``ENA@bitget``), so the ID survives the close."""
-    venue = _clean_str(pos.get({"cex_dex_paper": "cex_venue", "cross_dex_paper": "other_dex"}.get(strategy, "")), default="")
-    return f"{pair}@{venue}" if venue and "@" not in pair else pair
 
 
 def _open_trade_rows(
@@ -135,7 +130,7 @@ def _open_trade_rows(
                 open_qual = sleeve_tag
             open_trade_id = make_trade_id(
                 canon_sid,
-                position_trade_pair(strategy, pos, pair),
+                open_trade_id_pair(pos, pair),
                 open_ms if open_ms > 0 else None,
                 fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
                 qualifier=open_qual,

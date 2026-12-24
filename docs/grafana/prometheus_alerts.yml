@@ -438,7 +438,7 @@ groups:
           service: hyperliquid-quant-defi
         annotations:
           summary: "Worker job {{ $labels.worker_job }} domain cron phase lag is {{ $value }}s (>120s)"
-          description: "Job ran outside its target market window (e.g. :00 settlement capture). Inspect GET /api/v1/scheduler/status domain_sla_status."
+          description: "Job ran outside its target market window (e.g. :00 settlement capture) or stopped starting (the lag then counts from its first missed slot). Inspect GET /api/v1/scheduler/status domain_sla_status."
 
       - alert: HLQuantPaperVsLiveShortfallHigh
         expr: abs(hl_quant_paper_vs_live_shortfall_bps) > 15
@@ -473,7 +473,7 @@ groups:
       - alert: HLMarketDataFeedDown
         expr: >-
           hl_v2_market_data_ws_connected == 0
-          or time() - hl_v2_market_data_snapshot_timestamp_seconds > 120
+          or time() - hl_v2_market_data_snapshot_timestamp_seconds > 300
         for: 10m
         labels:
           severity: warning
