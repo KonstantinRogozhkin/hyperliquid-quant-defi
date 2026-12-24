@@ -253,6 +253,12 @@ def _extract_funding_series(
     return f_vals, p_vals
 
 
+def _last_funding_ts(rows: list[dict[str, Any]], *, now_ms: int) -> int:
+    """Time of the latest settlement known at ``now_ms`` (0 when there is none)."""
+    stamps = (_int_safe(r.get("time") if "time" in r else r.get("ts_ms"), 0) for r in rows if isinstance(r, dict))
+    return max((ts for ts in stamps if ts <= now_ms), default=0)
+
+
 def _compute_realized_funding_rate_sum(
     rows: list[dict[str, Any]],
     *,

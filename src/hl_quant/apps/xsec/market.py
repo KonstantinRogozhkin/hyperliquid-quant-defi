@@ -144,8 +144,10 @@ def _fetch_paginated_funding_history(
             fetch_cursor = max(start_i, min(fetch_cursor, retry_from_ms))
 
     fetched_ok = False
+    complete = False
     for _ in range(3):
         if fetch_cursor >= end_i:
+            complete = True
             break
         try:
             f_resp = client.post(
@@ -160,6 +162,7 @@ def _fetch_paginated_funding_history(
                 break
             fetched_ok = True
             if not chunk:
+                complete = True
                 break
             max_ts_chunk = 0
             for row in chunk:
@@ -170,6 +173,7 @@ def _fetch_paginated_funding_history(
                     if ts > max_ts_chunk:
                         max_ts_chunk = ts
             if len(chunk) < 450 or max_ts_chunk <= fetch_cursor:
+                complete = True
                 break
             fetch_cursor = max_ts_chunk + 1
         except Exception:
@@ -186,7 +190,8 @@ def _fetch_paginated_funding_history(
             cache_path,
             rows=merged,
             fetched_start_ms=max(keep_min_ms, new_start_ms),
-            fetched_end_ms=max(prev_end_ms, end_i),
+            # Pages come oldest first: without the last one the history ends early and must not pass for fresh.
+            fetched_end_ms=max(prev_end_ms, end_i if complete else max(by_ts)),
         )
     return [row for row in merged if start_i <= _funding_row_ts_ms(row) <= end_i]
 

@@ -17,12 +17,17 @@ from hl_quant.alpha.xsec.features import (
     _extract_closed_hourly_volumes,
     _extract_funding_by_hour,
     _extract_funding_series,
+    _last_funding_ts,
     _winsorized_zscores,
 )
 from hl_quant.alpha.xsec.projection import _compute_alt_index_betas, _project_dollar_and_beta_neutral
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.hl_promoted_alpha_pool import PromotedAlphaPoolSnapshot, evaluate_promoted_alpha_pool_snapshot
-from hl_quant.hl_rl_alpha_ensemble import RLAlphaEnsembleConfig, compute_rl_alpha_ensemble_snapshot
+from hl_quant.hl_rl_alpha_ensemble import (
+    FUNDING_STALE_HOURS,
+    RLAlphaEnsembleConfig,
+    compute_rl_alpha_ensemble_snapshot,
+)
 
 # These rejections say that a history failed to load, not that the coin left the universe: its live price, OI,
 # volume and spread have already passed.
@@ -34,6 +39,7 @@ DATA_GAP_REASONS: frozenset[str] = frozenset(
         "stale_candle_endpoint",
         "gappy_signal_window",
         "unaligned_btc_window",
+        "stale_funding_history",
     }
 )
 
@@ -108,6 +114,8 @@ def compute_xsec_target_weights(
         }
     common_end_ts = btc_series[-1][0] if (btc_series and btc_series[-1][0] >= min_fresh_end_ts) else expected_last_ts
 
+    # Books that rank coins by funding alone cannot place a coin whose latest rates are unknown (BTC is the hedge).
+    needs_funding = cfg.use_rl_alpha_ensemble or (cfg.funding_shock_weight > 0.0 and cfg.rev_weight <= 0.0)
     eligible_coins: list[str] = []
     rejected: dict[str, str] = {}
     resid_rev_raw: dict[str, float] = {}
@@ -240,13 +248,17 @@ def compute_xsec_target_weights(
             else 0.0
         )
         resid_24h = ret_sig - beta_i * btc_ret_sig
+        f_rows = (funding_by_coin or {}).get(coin) or []
+        funding_fresh = now_ms - _last_funding_ts(f_rows, now_ms=now_ms) <= FUNDING_STALE_HOURS * MS_PER_HOUR
+        if needs_funding and not funding_fresh and coin != "BTC":
+            rejected[coin] = "stale_funding_history"
+            continue
         eligible_coins.append(coin)
         # Reversal factor: negate 24h residual return (short winners, long oversold)
         resid_rev_raw[coin] = -resid_24h
 
         # Optional Dislocation Tilt: Funding Shock (8h - 168h) & Premium Dislocation (4h - 72h)
-        f_rows = (funding_by_coin or {}).get(coin) or []
-        f_vals, p_vals = _extract_funding_series(f_rows, now_ms=now_ms)
+        f_vals, p_vals = _extract_funding_series(f_rows, now_ms=now_ms) if funding_fresh else ([], [])
         if len(f_vals) >= 24:
             short_f = float(np.mean(f_vals[-8:]))
             long_f = float(np.mean(f_vals[-min(len(f_vals), 168) :]))
@@ -398,12 +410,17 @@ def compute_xsec_target_weights(
     alpha_coins = [c for c in eligible_coins if c != "BTC"]
     btc_eligible = "BTC" in eligible_coins
     if len(alpha_coins) < cfg.min_active_coins:
+        no_funding = sum(1 for reason in rejected.values() if reason == "stale_funding_history")
         return {}, {
             "eligible_count": len(eligible_coins),
             "alpha_count": len(alpha_coins),
             "min_active_coins": cfg.min_active_coins,
             "rejected": rejected,
-            "reason": "insufficient_liquid_universe",
+            "reason": (
+                "insufficient_funding_history"
+                if len(alpha_coins) + no_funding >= cfg.min_active_coins
+                else "insufficient_liquid_universe"
+            ),
         }
 
     _norm_fn = _cross_sectional_rank_scores if cfg.use_rank_normalization else _winsorized_zscores

@@ -53,6 +53,8 @@ __all__ = [
 
 MS_PER_HOUR = 3_600_000
 _EPS = 1e-12
+# A missing settlement keeps the last rate this long; after that the coin has no funding signal.
+FUNDING_STALE_HOURS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,7 +483,8 @@ def compute_rl_alpha_ensemble_weights(
     """
     cfg = config or RLAlphaEnsembleConfig()
     c = close.astype(float)
-    r = rate.reindex(index=c.index, columns=c.columns).astype(float).fillna(0.0)
+    # An unknown rate stays NaN: zero is below the usual rate and would rank the coin as the cheapest to hold.
+    r = rate.reindex(index=c.index, columns=c.columns).astype(float).ffill(limit=FUNDING_STALE_HOURS)
     ntl = notional.reindex(index=c.index, columns=c.columns).astype(float).fillna(0.0)
     zeros = pd.DataFrame(0.0, index=c.index, columns=c.columns)
 
@@ -623,7 +626,10 @@ def _build_live_wide_frames(
     eligible_coins: Sequence[str],
     now_ms: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Assemble strictly closed hourly ``(close, rate, notional)`` DataFrames for live ticks."""
+    """Assemble strictly closed hourly ``(close, rate, notional)`` DataFrames for live ticks.
+
+    Coins whose funding history is missing or stale are left out, except BTC, the beta benchmark.
+    """
     close_cols: dict[str, pd.Series] = {}
     notional_cols: dict[str, pd.Series] = {}
     rate_cols: dict[str, pd.Series] = {}
@@ -648,9 +654,6 @@ def _build_live_wide_frames(
             c_pts[hr_ms] = (c_px, ntl)
         if not c_pts:
             continue
-        hrs = sorted(c_pts.keys())
-        close_cols[coin] = pd.Series([c_pts[h][0] for h in hrs], index=hrs, dtype=float)
-        notional_cols[coin] = pd.Series([c_pts[h][1] for h in hrs], index=hrs, dtype=float)
 
         f_rows = funding_by_coin.get(coin) or []
         f_pts: dict[int, float] = {}
@@ -666,12 +669,17 @@ def _build_live_wide_frames(
                 continue
             hr_ms = ((t_f + 300_000) // MS_PER_HOUR) * MS_PER_HOUR
             f_pts[hr_ms] = fr
+        max_c_hr = max(c_pts.keys())
+        if coin != "BTC" and (not f_pts or max(f_pts) < max_c_hr - FUNDING_STALE_HOURS * MS_PER_HOUR):
+            continue
         if f_pts:
-            max_c_hr = max(c_pts.keys())
             if max(f_pts) > max_c_hr:
                 f_pts = {h - MS_PER_HOUR: v for h, v in f_pts.items()}
             f_hrs = sorted(f_pts.keys())
             rate_cols[coin] = pd.Series([f_pts[h] for h in f_hrs], index=f_hrs, dtype=float)
+        hrs = sorted(c_pts.keys())
+        close_cols[coin] = pd.Series([c_pts[h][0] for h in hrs], index=hrs, dtype=float)
+        notional_cols[coin] = pd.Series([c_pts[h][1] for h in hrs], index=hrs, dtype=float)
 
     if not close_cols:
         empty = pd.DataFrame()
@@ -679,7 +687,7 @@ def _build_live_wide_frames(
 
     close_df = pd.DataFrame(close_cols).sort_index()
     notional_df = pd.DataFrame(notional_cols).reindex(index=close_df.index, columns=close_df.columns).fillna(0.0)
-    rate_df = pd.DataFrame(rate_cols).reindex(index=close_df.index, columns=close_df.columns).fillna(0.0)
+    rate_df = pd.DataFrame(rate_cols).reindex(index=close_df.index, columns=close_df.columns)
     return close_df, rate_df, notional_df
 
 

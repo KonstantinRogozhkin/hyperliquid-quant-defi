@@ -566,3 +566,86 @@ def test_micro_alpha_asks_the_api_for_the_listed_name(
     settled = micro_cli._fetch_settled_funding_bps_for_open_positions(tmp_path, T0 + 15 * 60_000)
     assert settled == pytest.approx({"KPEPE": 8.0})
     assert len(api.asked) >= 5 and set(api.asked) == {"kPEPE"}
+
+
+# ----------------------------------------------------------------------------------------- stale funding
+
+
+@pytest.mark.parametrize("sid", ["xs_funding_shock_paper", "xsec_alpha_paper"])
+@pytest.mark.parametrize("lost_hours", [30, None])
+def test_stale_funding_keeps_a_held_leg_and_opens_nothing(tmp_path: Path, sid: str, lost_hours: int | None) -> None:
+    cfg = CFGS[sid]
+    before, victim = _build_book(tmp_path, cfg)
+    now = _slot(3, cfg)
+    market = _market(now)
+    market[2][victim] = market[2][victim][:-lost_hours] if lost_hours else []
+    res = _tick(tmp_path, cfg, now, market)
+    meta = res["state"]["last_signal_meta"]
+    assert meta["rejected"][victim] == "stale_funding_history"
+    assert meta["data_gap_held"] == [victim]
+    assert not [t for t in res["trades"] if t["coin"] == victim]
+    weights, _ = xsec.compute_xsec_target_weights(
+        live_ctxs=market[0], candles_by_coin=market[1], funding_by_coin=market[2], now_ms=now, cfg=cfg
+    )
+    assert weights and victim not in weights
+
+
+def test_funding_of_two_weeks_ago_is_not_the_last_eight_hours(tmp_path: Path) -> None:
+    cfg = CFGS["xs_funding_shock_paper"]
+    before, _ = _build_book(tmp_path, cfg)
+    now = _slot(3, cfg)
+    market = _market(now)
+    old = {c: rows[:-268] for c, rows in market[2].items()}
+    res = _tick(tmp_path, cfg, now, (market[0], market[1], old))
+    assert res["tick"]["did_rebalance"] is False
+    assert res["state"]["positions"].keys() == before["positions"].keys()
+
+
+def test_history_cut_short_by_a_failed_page_is_not_cached_as_fresh(tmp_path: Path) -> None:
+    from hl_quant.apps.xsec.market import _fetch_paginated_funding_history
+
+    end = T0 + SLOT_MS
+
+    class Client:
+        broken = True
+        calls = 0
+
+        def post(self, _url: str, json: dict[str, Any], **_kwargs: Any) -> Any:
+            self.calls += 1
+            if self.broken and self.calls == 2:
+                return SimpleNamespace(status_code=429, json=lambda: None)
+            first = -(-json["startTime"] // HOUR_MS)
+            rows = [{"time": h * HOUR_MS + 36, "fundingRate": "0.00001"} for h in range(first, end // HOUR_MS + 1)]
+            return SimpleNamespace(status_code=200, json=lambda: rows[:500])
+
+    client: Any = Client()
+    cut = _fetch_paginated_funding_history(client, "ETH", end - 768 * HOUR_MS, end, cache_dir=tmp_path)
+    assert end - cut[-1]["time"] > 200 * HOUR_MS
+    client.broken = False
+    later = end + 5 * 60_000  # inside the 10-minute cache TTL
+    full = _fetch_paginated_funding_history(client, "ETH", end - 768 * HOUR_MS, later, cache_dir=tmp_path)
+    assert later - full[-1]["time"] < HOUR_MS
+    calls = client.calls
+    _fetch_paginated_funding_history(client, "ETH", end - 768 * HOUR_MS, later, cache_dir=tmp_path)
+    assert client.calls == calls  # a complete history is served from the cache as before
+
+
+def test_ensemble_leaves_out_a_coin_without_funding() -> None:
+    from hl_quant.hl_rl_alpha_ensemble import compute_rl_alpha_ensemble_snapshot
+
+    now = _slot(0, CFGS["xsec_alpha_paper"])
+    _, candles, funding = _market(now)
+    coins = sorted(candles)
+
+    def weights(rates: dict[str, list[dict[str, Any]]]) -> dict[str, float]:
+        return compute_rl_alpha_ensemble_snapshot(candles, rates, eligible_coins=coins, now_ms=now).weights
+
+    full = weights(funding)
+    assert full["SOL"]
+    assert "SOL" not in weights({**funding, "SOL": []})
+    assert "SOL" not in weights({**funding, "SOL": funding["SOL"][:500]})
+    # One late settlement is not an outage.
+    late = weights({**funding, "SOL": funding["SOL"][:-1]})
+    assert late["SOL"] * full["SOL"] > 0
+    # BTC stays the beta benchmark even without its own funding.
+    assert weights({**funding, "BTC": []}).keys() >= full.keys() - {"BTC"}
