@@ -65,7 +65,8 @@ def test_go_live_gate_incomplete_and_ready_states(tmp_path: Path):
     for i in range(6):
         closed_rows.append(
             {
-                "tick_ms": t0_ms + (i + 1) * 86_400_000,
+                # Closed within the 14 days before ``now_utc``: older deals do not count towards the gate.
+                "tick_ms": t0_ms + (i + 12) * 86_400_000,
                 "observed_at_utc": "2026-11-28 12:00 UTC",
                 "action": "CLOSE",
                 "base_symbol": f"COIN{i}",

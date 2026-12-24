@@ -55,7 +55,11 @@ def xs_aligned_shrunk_apr(
     """
     rets, dts = xs_aligned_series(s_info, xs_lookback_days=xs_lookback_days, fallback_series=fallback_series)
     daily = np.asarray(bucket_daily(rets, dts), dtype=float)
-    if xs_lookback_days > 0 and daily.size > xs_lookback_days:
+    if xs_lookback_days > 0:
+        # The allocator reads completed days only: an open one would weigh as a full observation.
+        total_h = sum(max(0.05, as_float(d, 1.0)) for d in dts) if dts is not None else 4.0 * len(rets)
+        if (total_h + 1e-6) % 24.0 > 2e-6:
+            daily = daily[:-1]
         daily = daily[-xs_lookback_days:]
     if daily.size < 2:
         return None

@@ -13,12 +13,20 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from hl_quant.autopilot.expected_returns import _bucket_returns_by_day
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
 from hl_quant.hl_autopilot_scenarios import _roll_coin_closes
 from hl_quant.hl_counterfactual import evaluate_counterfactuals
-from hl_quant.hl_payback import accrue_idle_cash_reserve_yield, build_payback_payload, format_payback_telegram_digest
+from hl_quant.hl_payback import (
+    _build_go_live_gate,
+    accrue_idle_cash_reserve_yield,
+    build_payback_payload,
+    format_payback_telegram_digest,
+)
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
+from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd
 from hl_quant.portfolio.coin_risk import COIN_CLOSES, load_coin_risk
+from hl_quant.portfolio.xs_payback import xs_aligned_shrunk_apr
 
 H = 3_600_000
 DAY = 86_400_000
@@ -299,3 +307,49 @@ def test_scenario_cli_defaults_to_the_live_funds_policy() -> None:
     default = inspect.signature(cli.main).parameters["profile"].default.default
     live = next(s for s in load_portfolio_specs(Path(cli.ROOT) / "config") if s.is_primary)
     assert default == live.id and cli._portfolio_policy(default) == live.policy
+
+
+def _payback_criterion(deals: list[dict[str, Any]]) -> dict[str, Any]:
+    summary = [{"strategy_id": "cross_dex_paper", "closed_count": 99, "paid_back_count": 99}]
+    gate = _build_go_live_gate([], summary, [], {}, rolling_paper_deals=deals, now_ms=NOW_MS)
+    return next(c for c in gate["criteria"] if "window_closed" in c)
+
+
+def test_go_live_window_of_closed_deals_ends_now() -> None:
+    def deal(age_days: float, paid: bool) -> dict[str, Any]:
+        return {"_ts_ms": NOW_MS - int(age_days * DAY), "strategy_id": "cross_dex_paper", "paid_back": paid}
+
+    stale = _payback_criterion([deal(90 + i, True) for i in range(6)])
+    assert stale["window_closed"] == 0 and stale["passed"] is False
+    recent = _payback_criterion([deal(i, True) for i in range(6)])
+    assert recent["window_closed"] == 6 and recent["passed"] is True
+    # 20 paid and 20 unpaid deals closed together: the 20-deal cut keeps the unpaid ones.
+    tied = _payback_criterion([deal(1, paid) for paid in (True, False) for _ in range(20)])
+    assert tied["window_closed"] == 20 and tied["passed"] is False
+
+
+def test_payback_gate_drops_the_open_day_of_an_xs_track() -> None:
+    def expected(hours: int) -> tuple[float, dict[str, Any]]:
+        info = {"full_returns": [0.0012 / 24] * hours, "full_returns_dt_hours": [1.0] * hours}
+        aligned = xs_aligned_shrunk_apr(
+            "xs_funding_shock_paper", info, res_apr=5.9, shrink_days=21, xs_lookback_days=45, vol_floor_pct=8,
+            winsor_k=3, apr_floor_pct=-25, apr_cap_pct=45, bucket_daily=_bucket_returns_by_day,
+            fallback_series=lambda _info: ([], None),
+        )
+        assert aligned is not None
+        return aligned
+
+    assert expected(22 * 24 + 1) == expected(22 * 24) == expected(22 * 24 + 23)
+    assert expected(22 * 24 + 1)[1]["days"] == 22.0
+
+
+def test_coin_cap_sees_shadow_and_xs_legs_of_one_underlying(tmp_path: Path) -> None:
+    shadow_leg = {"coin": "xyz:NVDA", "signed_notional_usd": 5_000.0}
+    _write(tmp_path / "hl_hip3_equity_rv_paper" / "state.json", {"equity_usd": 50_000.0, "positions": [shadow_leg]})
+    xs_leg = {"coin": "cash:NVDA", "signed_notional_usd": 5_000.0}
+    _write(tmp_path / "hl_xs_funding_shock_paper" / "state.json", {"equity_usd": 50_000.0, "positions": {"NVDA": xs_leg}})
+    risk, _ = extract_sleeve_exposures_per_usd(tmp_path, include_hedges=True)
+    assert risk["hip3_equity_rv_paper"] == risk["xs_funding_shock_paper"] == {"NVDA": 0.1}
+    # Order netting still needs the exact contract.
+    orders, _ = extract_sleeve_exposures_per_usd(tmp_path)
+    assert orders["hip3_equity_rv_paper"] == {"xyz:NVDA": 0.1}

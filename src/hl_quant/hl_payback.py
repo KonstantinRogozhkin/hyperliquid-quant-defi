@@ -1312,13 +1312,17 @@ def _build_go_live_gate(
     rolling_paper_deals: list[dict[str, Any]] | None = None,
     rolling_window_days: float = 14.0,
     rolling_max_deals: int = 20,
+    now_ms: int | None = None,
     excluded_strategy_ids: set[str] | frozenset[str] | None = None,
     cohort_cutoff_ms: int = 0,
     testnet_risk: dict[str, Any] | None = None,
     autopilot_max_dd_pct: float | None = None,
     reconciliation_bridge: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate objective readiness gates before enabling Mainnet real-capital execution."""
+    """Evaluate objective readiness gates before enabling Mainnet real-capital execution.
+
+    The rolling window of closed deals ends at ``now_ms`` (at the newest deal when no time is given).
+    """
     ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
     ap = next((s for s in strategies if s.get("strategy_id") == "autopilot"), strategies[0] if strategies else {})
     ap_days = _sf(ap_churn.get("days_observed"), _sf(ap.get("days_observed"), 0.0))
@@ -1374,18 +1378,20 @@ def _build_go_live_gate(
         ]
         ordered_deals = sorted(
             eligible_deals,
-            key=lambda r: (int(r.get("_ts_ms") or 0), 1 if r.get("paid_back") else 0),
+            # Of deals closed at the same instant, the losing ones come first: the cut must not favour a pass.
+            key=lambda r: (int(r.get("_ts_ms") or 0), 0 if r.get("paid_back") else 1),
             reverse=True,
         )
         max_deal_ts = max((int(r.get("_ts_ms") or 0) for r in ordered_deals), default=0)
         if max_deal_ts > 0 and rolling_window_days > 0.0:
-            cutoff_ms = max_deal_ts - int(rolling_window_days * 86_400_000)
+            window_end_ms = max_deal_ts if now_ms is None else now_ms
+            cutoff_ms = window_end_ms - int(rolling_window_days * 86_400_000)
             window_deals = [r for r in ordered_deals if int(r.get("_ts_ms") or 0) >= cutoff_ms][: max(1, rolling_max_deals)]
         else:
             window_deals = ordered_deals[: max(1, rolling_max_deals)]
         tot_closed = len(window_deals)
         tot_paid = sum(1 for r in window_deals if bool(r.get("paid_back")))
-        if cohort_cutoff_ms <= 0 and all_closed > len(eligible_deals) and tot_closed == 0:
+        if cohort_cutoff_ms <= 0 and all_closed > 0 and not eligible_deals:
             tot_closed, tot_paid = all_closed, all_paid
     else:
         tot_closed = all_closed
@@ -3809,6 +3815,7 @@ def build_payback_payload(
         churn_detectors,
         ov,
         rolling_paper_deals=paper_closed_rows,
+        now_ms=now_ms,
         excluded_strategy_ids=excluded_for_hit_rate,
         testnet_risk=tn_risk,
         autopilot_max_dd_pct=ap_ticks_mdd,
