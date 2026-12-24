@@ -184,6 +184,7 @@ def _opt_float(raw: Any) -> float | None:
 # cache hit rates; explicitly included by /api/v1/v2/architecture and /api/v1/metrics.
 _REALTIME_V2_CACHE_PATHS: tuple[str, ...] = (
     "hl_market_data_bus/snapshot.json",
+    "hl_live_marks/snapshot.json",
     "hl_low_latency_runner/state.json",
 )
 
