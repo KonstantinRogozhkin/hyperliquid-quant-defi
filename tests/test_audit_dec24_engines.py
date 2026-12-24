@@ -506,6 +506,41 @@ def test_xfund_spread_scales_cex_rate_by_its_interval() -> None:
     assert max(abs(w.get("WIF", 0.0)), abs(w.get("ENA", 0.0))) <= others
 
 
+@pytest.mark.parametrize(
+    ("cid", "days"),
+    [("W1_W1_A01__fts_bn_carry_voladj_1d", 7), ("W5_W5_A08__sg07_us_tb_p1_bn", 14), ("W2_W2_A03__p2_lps_asia_10d_rev", 10)],
+)
+def test_signal_window_follows_the_spec(cid: str, days: int) -> None:
+    rng = np.random.default_rng(4)
+    as_of = pd.Timestamp("2026-12-24T08:50Z")
+    coins = ["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "AVAX", "LINK"]
+    daily = pd.date_range("2026-10-01", "2026-12-23", tz="UTC")
+    bars = pd.date_range("2026-12-03", "2026-12-23T20:00", freq="4h", tz="UTC")
+    hours = pd.date_range("2026-12-03", "2026-12-23T23:00", freq="h", tz="UTC")
+
+    def walk(n: int) -> np.ndarray:
+        return 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.02, n)))
+
+    ext = pd.DataFrame([{"day": d, "coin": c, "close": p, "quote_vol": 1e8} for c in coins for d, p in zip(daily, walk(len(daily)), strict=True)])
+    b4 = pd.DataFrame([{"bar_utc": t, "coin": c, "close": p, "quote_vol": 1e6} for c in coins for t, p in zip(bars, walk(len(bars)), strict=True)])
+    fund = pd.DataFrame([{"hour_utc": h, "coin": c, "funding_rate": rng.normal(0.0, 1e-5)} for c in coins for h in hours])
+    phase = _SPECS[cid].params["phase_gate"][0]
+    regime = pd.DataFrame({"phase": [phase], "phase_hyst3": [phase], "vix_ts": [0.9]}, index=[daily[-1]])
+
+    def weights(b4_df: pd.DataFrame, fund_df: pd.DataFrame) -> dict[str, float] | None:
+        snap = _snap(hl_ext_daily=ext, hl_perp_4h=b4_df, hl_funding_hourly=fund_df)
+        return compute_goal100_target_weights(_SPECS[cid], snap, regime, {}, as_of_utc=as_of)
+
+    base = weights(b4, fund)
+    assert base
+    # Rewriting everything older than the declared window (and one bar of margin) must not matter.
+    cut = as_of.floor("D") - pd.Timedelta(days=days) - pd.Timedelta(hours=8)
+    old_b4, old_fund = b4.copy(), fund.copy()
+    old_b4.loc[old_b4["bar_utc"] < cut, "close"] = rng.uniform(50.0, 150.0, int((old_b4["bar_utc"] < cut).sum()))
+    old_fund.loc[old_fund["hour_utc"] < cut, "funding_rate"] = rng.normal(0.0, 1e-3, int((old_fund["hour_utc"] < cut).sum()))
+    assert weights(old_b4, old_fund) == base
+
+
 def test_gate_ignores_cycles_without_a_trade(tmp_path: Path) -> None:
     def row(day: int, nav: float, turnover: float, active: int) -> dict[str, Any]:
         return {"ts_ms": _ms(2026, 11, 1) + day * DAY, "candidate_id": "X", "nav_usd": nav, "turnover_usd": turnover,
