@@ -11,6 +11,7 @@ import pandas as pd
 from hl_quant.autopilot.portfolios.excess import (
     COST_COLUMNS,
     MIN_DAYS,
+    common_ticks,
     daily_excess,
     day_iso,
     max_drawdown_pct,
@@ -33,9 +34,10 @@ def _latest_epoch(ticks: pd.DataFrame) -> pd.DataFrame:
     return frame[changed.cumsum() == changed.sum()]
 
 
-def _window(ticks: pd.DataFrame, start: int, end: int) -> dict[str, Any]:
+def _window(ticks: pd.DataFrame, start: int, end: int, marks: frozenset[int]) -> dict[str, Any]:
     frame = ticks[ticks.tick_ms.between(start, end)]
-    close = frame.groupby(frame.tick_ms // DAY_MS).net_equity_usd.last()
+    marked = frame[frame.tick_ms.isin(marks)]
+    close = marked.groupby(marked.tick_ms // DAY_MS).net_equity_usd.last()
     returns = close.pct_change(fill_method=None).dropna().to_numpy(dtype=float)
     charged = frame.iloc[1:]
     costs = charged[[*COST_COLUMNS, "fund_sleeve_fees_usd", "overlay_rebal_cost_usd"]].to_numpy(dtype=float)
@@ -67,10 +69,14 @@ def _window(ticks: pd.DataFrame, start: int, end: int) -> dict[str, Any]:
 def compare_lab(
     ledgers: dict[str, pd.DataFrame], now_ms: int, *, arms: tuple[str, ...] = ARMS
 ) -> dict[str, Any]:
-    """Only compare the most recent consecutive, fully observed days with identical endpoint marks."""
+    """Only compare the most recent consecutive, fully observed days with identical endpoint marks.
+
+    A day closes at the last tick all arms share, so one arm's urgent tick near midnight does not end the series.
+    """
     report: dict[str, Any] = {"as_of_ms": now_ms, "days": 0, "windows": {}, "comparisons": {}}
     frames = {k: _latest_epoch(ledgers[k][ledgers[k].tick_ms <= now_ms]) for k in arms}
-    daily = {k: daily_excess(df) for k, df in frames.items()}
+    marks = common_ticks(frames.values())
+    daily = {k: daily_excess(df, marks=marks) for k, df in frames.items()}
     days: list[int] = []
     day = now_ms // DAY_MS - 1
     while all(day in d and d[day]["covered"] for d in daily.values()):
@@ -86,7 +92,7 @@ def compare_lab(
     for n in sorted({1, 7, MIN_DAYS, len(days)}):
         if n <= len(days):
             start, end = control[days[-n]]["open_ms"], control[days[-1]]["close_ms"]
-            report["windows"][str(n)] = {k: _window(df, start, end) for k, df in frames.items()}
+            report["windows"][str(n)] = {k: _window(df, start, end, marks) for k, df in frames.items()}
     if len(days) < MIN_DAYS:
         return report
     metrics = report["windows"][str(len(days))]

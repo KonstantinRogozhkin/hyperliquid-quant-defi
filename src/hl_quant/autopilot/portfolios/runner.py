@@ -13,11 +13,12 @@ orders, and nothing is written outside ``<data_root>/hl_portfolios``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 import time
 from typing import Any
@@ -37,15 +38,16 @@ from hl_quant.autopilot.portfolios.v3_lab import ARMS, lab_report
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
 from hl_quant.autopilot.trial_inputs import freeze_inputs
-from hl_quant.common.io import write_json_atomic
+from hl_quant.common.io import dict_or_empty, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.portfolio_store import portfolio_store
-from hl_quant.hl_portfolio_netting import frozen_exposure_cache
+from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, frozen_exposure_cache
 from hl_quant.log_safety import safe_exc_summary
 
 # A child book written while its files are copied spoils the snapshot; the copy is retried this many times.
 FREEZE_ATTEMPTS = 3
 TICK_SNAPSHOT_VERSION = 1
+_RUN_INPUTS_PREFIX = ".frozen-run-"
 # A snapshot older than this is not ticked on: the primary fund stopped ticking, and stale prices would
 # only add a misleading point to every portfolio's track.
 TICK_SNAPSHOT_MAX_AGE_MS = 3 * 3_600_000
@@ -105,6 +107,36 @@ def frozen_inputs(data_root: Path, market: dict[str, Any]) -> Iterator[Path]:
             return
 
 
+@contextmanager
+def run_inputs(data_root: Path, market: dict[str, Any], *, now_ms: int) -> Iterator[tuple[Path, Callable[[], None]]]:
+    """``(frozen copy, finished)`` for one run of the portfolio job on the snapshot of ``now_ms``.
+
+    A deploy can kill the run halfway. The copy therefore stays on disk until ``finished()`` is called: the next
+    run on the same snapshot gives the remaining arms the inputs the first ones had, not the books of a later
+    moment. The job lock allows one run at a time, so a copy of any other snapshot is a leftover.
+    """
+    base = Path(data_root) / PORTFOLIOS_DIR
+    kept = base / f"{_RUN_INPUTS_PREFIX}{now_ms}"
+    for old in base.glob(f"{_RUN_INPUTS_PREFIX}*"):
+        if old != kept:
+            shutil.rmtree(old, ignore_errors=True)
+    if not kept.is_dir():
+        with frozen_inputs(data_root, market) as frozen:
+            # Renamed only when complete, so a half-made copy is never reused.
+            frozen.rename(kept)
+            frozen.mkdir()
+    done = False
+
+    def finished() -> None:
+        nonlocal done
+        done = True
+
+    with frozen_exposure_cache(kept):
+        yield kept, finished
+    if done:
+        shutil.rmtree(kept, ignore_errors=True)
+
+
 def run_portfolio_ticks(
     data_root: Path,
     cfg: AutopilotConfig,
@@ -120,12 +152,22 @@ def run_portfolio_ticks(
     if not todo:
         return {}
     results: dict[str, Any] = {}
-    with frozen_inputs(data_root, deepcopy(market)) as frozen:
+    exposures: dict[str, dict[str, float]] = {}
+    with run_inputs(data_root, deepcopy(market), now_ms=now_ms) as (frozen, finished):
         # One reading of the child books for every portfolio of this run.
         sleeves = _read_tick_sleeves(frozen, cfg)
         costs = child_costs(frozen)
         for spec in todo:
             results[spec.id] = _tick_one(data_root, frozen, cfg, market, sleeves, costs, spec, now_ms)
+        if cohort_arms(todo, AI_ARENA_COHORT):
+            exposures, _ = extract_sleeve_exposures_per_usd(
+                frozen,
+                cta_state=dict_or_empty((portfolio_store(data_root).read_state() or {}).get("cta_state")),
+                include_hedges=True,
+            )
+        # A failed arm is retried on this snapshot; it must then read what the others read.
+        if all(r.get("status") != "failed" for r in results.values()):
+            finished()
     write_json_atomic(
         data_root / PORTFOLIOS_DIR / "last_run.json",
         {"ts_ms": now_ms, "portfolios": results},
@@ -139,11 +181,7 @@ def run_portfolio_ticks(
         if not all(pid in results for pid in arms):
             continue
         try:
-            ready = all(results[pid].get("last_tick_ms") == now_ms for pid in arms)
-            report = (
-                funding_report(data_root, now_ms, arms) if ready else {"as_of_ms": now_ms, "complete": False, "days": 0}
-            )
-            write_json_atomic(data_root / PORTFOLIOS_DIR / f"{study}.json", report)
+            write_json_atomic(data_root / PORTFOLIOS_DIR / f"{study}.json", funding_report(data_root, now_ms, arms))
         except Exception as exc:  # noqa: BLE001 - independent research must never interrupt existing cohorts
             logger.warning("%s failed: %s", study, safe_exc_summary(exc))
     if cohort_arms(todo):
@@ -158,20 +196,18 @@ def run_portfolio_ticks(
             logger.warning("ai arena summary failed: %s", safe_exc_summary(exc))
         try:
             from hl_quant.autopilot.ai_council.packet import build_fund_state_packet, record_episode_snapshot
-            from hl_quant.common.io import read_json_safe
 
             arena_specs = list(cohort_arms(todo, AI_ARENA_COHORT).values())
             arena_policy = arena_specs[0].policy if arena_specs else None
             ep_cfg = arena_policy.configure(cfg) if arena_policy is not None else cfg
             primary_state = portfolio_store(data_root).read_state() or {}
-            netting_snap = read_json_safe(portfolio_store(data_root).netting_snapshot)
             pkt = build_fund_state_packet(
                 sleeves=sleeves,
                 state=primary_state,
                 cfg=ep_cfg,
                 policy=arena_policy,
                 ts_ms=now_ms,
-                netting_snapshot=netting_snap if isinstance(netting_snap, dict) else None,
+                sleeve_exposures=exposures,
                 btc_dvol=market.get("btc_dvol") if isinstance(market, dict) else None,
                 daily_closes=(market.get("closes") or market.get("closes_map")) if isinstance(market, dict) else None,
             )

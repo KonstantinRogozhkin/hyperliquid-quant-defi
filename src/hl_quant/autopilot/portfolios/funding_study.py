@@ -12,11 +12,11 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant.autopilot.portfolios.excess import MIN_DAYS, daily_excess, paired_delta_usd
+from hl_quant.autopilot.portfolios.excess import MIN_DAYS, common_ticks, daily_excess, paired_delta_usd
 from hl_quant.autopilot.portfolios.v3_lab import compare_lab
 from hl_quant.autopilot.risk_budget import DAY_MS, V1_TARGETS, XS
 from hl_quant.common.io import dict_or_empty, read_json_safe
-from hl_quant.common.num import opt_finite_float
+from hl_quant.common.num import as_int, opt_finite_float
 from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, portfolio_store
 
 FUNDING_ARMS = ("funding_control", "funding_vr25", "funding_vr5", "funding_vr7", "funding_mix", "funding_reserve")
@@ -31,12 +31,14 @@ def _snapshot(root: Path, pid: str, now_ms: int) -> dict[str, Any]:
     state = store.read_state() or {}
     netting = dict_or_empty(read_json_safe(store.netting_snapshot))
     nav = opt_finite_float(state.get("net_equity_usd"))
-    if state.get("last_tick_ms") != now_ms or nav is None or nav <= 0:
+    # An urgent tick after the shared snapshot is fine: the row then shows the arm's newer book.
+    tick_ms = as_int(state.get("last_tick_ms"))
+    if tick_ms < now_ms or nav is None or nav <= 0:
         raise ValueError("Incomplete funding study tick")
     alloc = dict_or_empty(state.get("sleeve_allocations_usd"))
     overlay = dict_or_empty(state.get("portable_alpha_overlay_usd"))
     # Snapshot already includes the overlay. Never apply the leverage a second time.
-    coins = dict_or_empty(netting.get("net_delta_vector")) if netting.get("observed_at_ms") == now_ms else {}
+    coins = dict_or_empty(netting.get("net_delta_vector")) if netting.get("observed_at_ms") == tick_ms else {}
     return {
         "net_equity_usd": nav,
         "cum_turnover_usd": opt_finite_float(state.get("cum_turnover_usd")),
@@ -47,15 +49,18 @@ def _snapshot(root: Path, pid: str, now_ms: int) -> dict[str, Any]:
 
 def funding_report(root: Path, now_ms: int, arms: tuple[str, ...] = FUNDING_ARMS) -> dict[str, Any]:
     ledgers = {pid: pd.read_parquet(portfolio_store(root, pid).ticks) for pid in arms}
-    if any(df.empty or df.tick_ms.max() != now_ms for df in ledgers.values()):
+    if any(df.empty for df in ledgers.values()):
         return {"as_of_ms": now_ms, "complete": False, "days": 0}
     report = compare_lab(ledgers, now_ms, arms=arms)
-    report["current"] = {pid: _snapshot(root, pid, now_ms) for pid in arms}
-    report["complete"] = True
+    # Completed days stay valid when an arm missed this run; only the current books are then left out.
+    report["complete"] = all(df.tick_ms.max() >= now_ms for df in ledgers.values())
+    if report["complete"]:
+        report["current"] = {pid: _snapshot(root, pid, now_ms) for pid in arms}
     if not report["days"]:
         return report
+    marks = common_ticks(ledgers.values())
     daily = {
-        pid: daily_excess(df.sort_values("tick_ms").drop_duplicates("tick_ms", keep="last"))
+        pid: daily_excess(df.sort_values("tick_ms").drop_duplicates("tick_ms", keep="last"), marks=marks)
         for pid, df in ledgers.items()
     }
     end = now_ms // DAY_MS

@@ -2722,6 +2722,8 @@ export interface AiArenaParticipant {
 
 export interface AiArenaPayload {
   cohort: string;
+  /** Start of the compared period; every column of the leaderboard counts from here. */
+  cohort_reset_ms?: number;
   status: string;
   days: number;
   review_days: number;

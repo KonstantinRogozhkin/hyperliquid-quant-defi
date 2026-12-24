@@ -17,7 +17,7 @@ Pure functions: DataFrames and lists in, dicts out; nothing is read or written h
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 import math
 from typing import Any
 
@@ -98,8 +98,18 @@ def _tier0_growth(ts: np.ndarray, apr: np.ndarray, a: int, b: int) -> float:
     return growth
 
 
-def daily_excess(ticks: pd.DataFrame | None) -> dict[int, dict[str, Any]]:
-    """Completed UTC days of one ledger: excess return over Tier-0, fund costs and coverage, by day number."""
+def common_ticks(ledgers: Iterable[pd.DataFrame | None]) -> frozenset[int]:
+    """Tick times every ledger has. An out-of-cycle tick of one arm is in none of the others."""
+    sets = [set(clean_ledger(df)["tick_ms"].astype("int64")) for df in ledgers]
+    return frozenset(set.intersection(*sets)) if sets else frozenset()
+
+
+def daily_excess(ticks: pd.DataFrame | None, *, marks: frozenset[int] | None = None) -> dict[int, dict[str, Any]]:
+    """Completed UTC days of one ledger: excess return over Tier-0, fund costs and coverage, by day number.
+
+    ``marks`` limits which ticks may close a day, so arms compared with each other are valued at the same moments.
+    The ticks in between still count: their costs and Tier-0 accrual belong to the day.
+    """
     df = clean_ledger(ticks)
     if len(df) < 2:
         return {}
@@ -109,7 +119,8 @@ def daily_excess(ticks: pd.DataFrame | None) -> dict[int, dict[str, Any]]:
     apr = _tier0_apr(df)
     days = (ts // DAY_MS).astype(np.int64)
     # Index of the last tick of each UTC day; the latest day is still open.
-    closes = {int(day): int(np.flatnonzero(days == day)[-1]) for day in np.unique(days)}
+    usable = np.ones(len(ts), dtype=bool) if marks is None else np.isin(ts.astype(np.int64), list(marks))
+    closes = {int(day): int(np.flatnonzero((days == day) & usable)[-1]) for day in np.unique(days[usable])}
     ordered = sorted(closes)
     out: dict[int, dict[str, Any]] = {}
     for prev_day, day in zip(ordered[:-2], ordered[1:-1], strict=True):
@@ -233,6 +244,7 @@ __all__ = [
     "MAX_TICK_GAP_MS",
     "MIN_DAYS",
     "clean_ledger",
+    "common_ticks",
     "daily_excess",
     "day_iso",
     "max_drawdown_pct",

@@ -34,6 +34,7 @@ from hl_quant.autopilot.portfolios.excess import (
     COST_COLUMNS,
     LEDGER_COLUMNS,
     clean_ledger,
+    common_ticks,
     daily_excess,
     paired_delta_usd,
     paired_test,
@@ -190,6 +191,10 @@ def _arm_row(
         "uncovered_days": len(days) - len(covered),
         "statistics": score_excess(daily, max_drawdown_pct=totals["max_drawdown_pct"], stressed_excess=stressed),
     }
+    if rebaseline_capital:
+        # The desk shows percentages of the same period as the dollars above, not of the portfolio's whole life.
+        row["capital_usd"] = round(capital, 4)
+        row["first_ms"] = int(totals["first_ms"])
     return row, days, totals
 
 
@@ -249,6 +254,7 @@ def trial_summary(
     perf_baselines: dict[str, float] = {}
     rows: dict[str, dict[str, Any]] = {}
     days: dict[str, dict[int, dict[str, Any]]] = {}
+    tracks: dict[str, pd.DataFrame] = {}
     capitals: set[float] = set()
     epochs = 0
     first_ms: list[int] = []
@@ -269,11 +275,9 @@ def trial_summary(
             if arm in prev_perf_baselines:
                 baseline_perf = as_float(prev_perf_baselines.get(arm))
                 perf_baselines[arm] = round(baseline_perf, 4)
-            elif "reset_accrued_perf_fee_usd" in state:
-                baseline_perf = as_float(state.get("reset_accrued_perf_fee_usd"))
-                perf_baselines[arm] = round(baseline_perf, 4)
-            elif "accrued_perf_fee_baseline_usd" in stress_dict:
-                baseline_perf = as_float(stress_dict.get("accrued_perf_fee_baseline_usd"))
+            elif (previous or {}).get("cohort_reset_ms") != active_reset_ms:
+                # First summary after a reset: what has accrued so far was earned before it.
+                baseline_perf = abs(as_float(state.get("accrued_perf_fee_usd")))
                 perf_baselines[arm] = round(baseline_perf, 4)
         scored = _arm_row(
             spec,
@@ -287,6 +291,7 @@ def trial_summary(
         if scored is None:
             continue
         rows[arm], days[arm], totals = scored
+        tracks[arm] = eff_ticks
         capitals.add(as_float(state.get("starting_capital_usd")))
         first_ms.append(int(totals["first_ms"]))
         epochs = max(epochs, _config_epochs(eff_ticks))
@@ -310,6 +315,11 @@ def trial_summary(
     # The paired sample: days every arm covers.
     common = sorted(d for d in set.intersection(*day_sets) if all(days[a][d]["covered"] for a in days))
     paired: dict[str, Any] = {"aligned": aligned, "days": len(common), "method": "stationary_bootstrap_bonferroni"}
+    # Compared arms are valued at the ticks they share: an urgent tick of one arm would shift its close.
+    marks = common_ticks(tracks.values())
+    marked = {arm: daily_excess(frame, marks=marks) for arm, frame in tracks.items()}
+    if all(d in marked[a] and marked[a][d]["covered"] for a in marked for d in common):
+        days = marked
     pair_defs = tuple(comparisons) if comparisons is not None else COMPARISONS
     pairs = [(k, r) for k, r in pair_defs if k in days and r in days]
     if len(common) >= REVIEW_DAYS and pairs:
