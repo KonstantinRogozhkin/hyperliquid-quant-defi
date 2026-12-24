@@ -20,6 +20,7 @@ import type {
 } from "../types";
 import { useWalletSession } from "../walletSession";
 import { LiveArbSpreadModal } from "./LiveArbSpreadModal";
+import { SortTh } from "./SortTh";
 
 export type LiveViewMode = "full" | "wallet" | "spreads";
 type WalletSubTab = "positions" | "orders" | "balances" | "fills";
@@ -282,6 +283,18 @@ export function LiveAccountTab({
     [sortField],
   );
 
+  // A section Hyperliquid did not answer arrives as an empty list: that is "unknown", not "none".
+  const isDegraded = (...sections: string[]) => sections.some((name) => account?.degraded_sections?.includes(name));
+  const sectionCount = (section: string | string[], count: number) =>
+    isDegraded(...[section].flat()) ? "—" : fmtInt(count);
+  const sectionDown = t("Hyperliquid did not return this section, so it is unknown now.", "Hyperliquid не прислал этот раздел: данных сейчас нет.");
+
+  const sortProps = (field: Exclude<ArbSortField, "default">) => ({
+    active: sortField === field,
+    dir: sortDir,
+    onSort: () => handleSort(field),
+  });
+
   useEffect(() => {
     if (showWallet) void loadSession();
     if (showSpreads) void loadSpreads(false);
@@ -325,6 +338,7 @@ export function LiveAccountTab({
     try {
       const verifiedSession = await signIn("live_account");
       if (!mountedRef.current) return;
+      setAccount(null);
       setSelectedAddress(verifiedSession.address || "");
       setNetwork("mainnet");
       setWalletChangedAddr(null);
@@ -335,7 +349,13 @@ export function LiveAccountTab({
   }, [signIn]);
 
   const handleLogout = useCallback(async () => {
-    await logout();
+    setAuthError(null);
+    try {
+      await logout();
+    } catch (err) {
+      if (mountedRef.current) setAuthError(err instanceof Error ? err.message : String(err));
+      return;
+    }
     if (mountedRef.current) {
       setAccount(null);
       setSelectedAddress("");
@@ -732,12 +752,12 @@ export function LiveAccountTab({
                         {(
                           [
                             ["positions", `${t("Positions", "Открытые позиции")} (${account.positions.length})`],
-                            ["orders", `${t("Active Orders", "Активные ордера")} (${account.open_orders.length})`],
+                            ["orders", `${t("Active Orders", "Активные ордера")} (${sectionCount("open_orders", account.open_orders.length)})`],
                             [
                               "balances",
-                              `${t("Spot & HLP", "Spot и HLP")} (${account.spot_balances.length + account.vaults.length + account.subaccounts.length})`,
+                              `${t("Spot & HLP", "Spot и HLP")} (${sectionCount(["vaults", "subaccounts"], account.spot_balances.length + account.vaults.length + account.subaccounts.length)})`,
                             ],
-                            ["fills", `${t("Trade History", "История сделок")} (${account.recent_fills.length})`],
+                            ["fills", `${t("Trade History", "История сделок")} (${sectionCount("recent_fills", account.recent_fills.length)})`],
                           ] as Array<[WalletSubTab, string]>
                         ).map(([id, label]) => (
                           <button
@@ -822,7 +842,7 @@ export function LiveAccountTab({
                         <>
                           {account.open_orders.length === 0 ? (
                             <div className="muted">
-                              {t("No active resting orders on the book.", "Нет активных заявок в стакане.")}
+                              {isDegraded("open_orders") ? sectionDown : t("No active resting orders on the book.", "Нет активных заявок в стакане.")}
                             </div>
                           ) : (
                             <div className="table-wrap">
@@ -883,10 +903,9 @@ export function LiveAccountTab({
                           account.vaults.length === 0 &&
                           account.subaccounts.length === 0 ? (
                             <div className="muted">
-                              {t(
-                                "No Spot tokens, vault shares, or subaccounts.",
-                                "Нет токенов на Spot, долей в хранилищах или субаккаунтов.",
-                              )}
+                              {isDegraded("vaults", "subaccounts")
+                                ? sectionDown
+                                : t("No Spot tokens, vault shares, or subaccounts.", "Нет токенов на Spot, долей в хранилищах или субаккаунтов.")}
                             </div>
                           ) : (
                             <div className="table-wrap">
@@ -946,7 +965,7 @@ export function LiveAccountTab({
                       {walletSubTab === "fills" && (
                         <>
                           {account.recent_fills.length === 0 ? (
-                            <div className="muted">{t("No recent fills.", "Сделок пока нет.")}</div>
+                            <div className="muted">{isDegraded("recent_fills") ? sectionDown : t("No recent fills.", "Сделок пока нет.")}</div>
                           ) : (
                             <div className="table-wrap">
                               <table>
@@ -1048,7 +1067,7 @@ export function LiveAccountTab({
 
                       <section className="card">
                         <h3 className="section-title" style={{ marginBottom: 10 }}>
-                          {t("Resting Open Orders", "Активные ордера")} ({account.open_orders.length})
+                          {t("Resting Open Orders", "Активные ордера")} ({sectionCount("open_orders", account.open_orders.length)})
                         </h3>
                         {account.open_orders.map((oo, idx) => (
                           <div key={String(oo.oid ?? idx)} className="mono" style={{ fontSize: 13 }}>
@@ -1277,6 +1296,7 @@ export function LiveAccountTab({
             >
               <option value={0}>{t("Min 0% APR", "От 0% APR")}</option>
               <option value={10}>{t("Min 10% APR", "От 10% APR")}</option>
+              <option value={15}>{t("Min 15% APR", "От 15% APR")}</option>
               <option value={25}>{t("Min 25% APR", "От 25% APR")}</option>
               <option value={50}>{t("Min 50% APR", "От 50% APR")}</option>
             </select>
@@ -1287,8 +1307,8 @@ export function LiveAccountTab({
               value={minVolUsd}
               onChange={(e) => setMinVolUsd(Number(e.target.value))}
             >
-              <option value={0}>{t("Liq: All", "Объём: Все")}</option>
-              <option value={250000}>{t("Liq ≥ $250k", "Объём ≥ $250k")}</option>
+              {/* The API leaves out pairs thinner than $250k a day */}
+              <option value={0}>{t("Liq: all from $250k", "Объём: все от $250k")}</option>
               <option value={1000000}>{t("Liq ≥ $1M", "Объём ≥ $1M")}</option>
               <option value={5000000}>{t("Liq ≥ $5M", "Объём ≥ $5M")}</option>
               <option value={10000000}>{t("Liq ≥ $10M", "Объём ≥ $10M")}</option>
@@ -1331,58 +1351,23 @@ export function LiveAccountTab({
                 <thead>
                   <tr>
                     <th>{t("Coin", "Монета")}</th>
-                    <th
-                      className="sortable-th"
-                      onClick={() => handleSort("quality_score")}
-                      title={t("Sort by quality score", "Сортировать по качеству")}
-                    >
-                      <span>{t("Grade", "Оценка")}</span>
-                      {sortField === "quality_score" && (
-                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
-                      )}
-                    </th>
+                    <SortTh {...sortProps("quality_score")} num={false} title={t("Sort by quality score", "Сортировать по качеству")}>
+                      {t("Grade", "Оценка")}
+                    </SortTh>
                     <th>{t("Venue", "Площадка")}</th>
                     <th>{simpleMarket ? t("Direction", "Направление") : t("Strategy Action", "Что делать")}</th>
                     {proMode && <th className="num">{t("HL Mark", "HL Mark")}</th>}
                     {proMode && <th className="num">{t("Venue Mark", "Mark биржи")}</th>}
                     {proMode && (
-                      <th
-                        className="num sortable-th"
-                        onClick={() => handleSort("favorable_basis_bps")}
-                      >
-                        <span>{t("Entry Basis", "Базис входа")}</span>
-                        {sortField === "favorable_basis_bps" && (
-                          <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
-                        )}
-                      </th>
+                      <SortTh {...sortProps("favorable_basis_bps")}>{t("Entry Basis", "Базис входа")}</SortTh>
                     )}
                     {proMode && <th className="num">{t("HL APR", "HL APR")}</th>}
                     {proMode && <th className="num">{t("Venue APR", "APR биржи")}</th>}
-                    <th className="num sortable-th" onClick={() => handleSort("spread_apr_pct")}>
-                      <span>{t("Gross Spread APR", simpleMarket ? "Спред годовых" : "Валовый спред APR")}</span>
-                      {sortField === "spread_apr_pct" && (
-                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
-                      )}
-                    </th>
-                    <th className="num sortable-th" onClick={() => handleSort("effective_breakeven_hours")}>
-                      <span>{t("Fee Payback", "Окупаемость")}</span>
-                      {sortField === "effective_breakeven_hours" && (
-                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
-                      )}
-                    </th>
-                    <th className="num sortable-th" onClick={() => handleSort("hl_vol_m")}>
-                      <span>{t("24h Liquidity", "Объём 24ч")}</span>
-                      {sortField === "hl_vol_m" && (
-                        <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
-                      )}
-                    </th>
+                    <SortTh {...sortProps("spread_apr_pct")}>{t("Gross Spread APR", simpleMarket ? "Спред годовых" : "Валовый спред APR")}</SortTh>
+                    <SortTh {...sortProps("effective_breakeven_hours")}>{t("Fee Payback", "Окупаемость")}</SortTh>
+                    <SortTh {...sortProps("hl_vol_m")}>{t("24h Liquidity", "Объём 24ч")}</SortTh>
                     {proMode && (
-                      <th className="num sortable-th" onClick={() => handleSort("hl_oi_m")}>
-                        <span>{t("Open Interest", "Открытый интерес")}</span>
-                        {sortField === "hl_oi_m" && (
-                          <span className="sort-arrow">{sortDir === "asc" ? " ▲" : " ▼"}</span>
-                        )}
-                      </th>
+                      <SortTh {...sortProps("hl_oi_m")}>{t("Open Interest", "Открытый интерес")}</SortTh>
                     )}
                     {proMode && <th className="num">{t("Funding Cadence", "Фандинг")}</th>}
                   </tr>

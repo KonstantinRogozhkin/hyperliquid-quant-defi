@@ -189,7 +189,7 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("max_leverage", "1.5x (weighted)"),
             ("max_dd_pct", "5.0% (global circuit breaker)"),
-            ("venue_caps", "Tier-0 Lending >=10% · HLP <=10% · Crisis CTA <=10% · Single Sleeve <=40%"),
+            ("venue_caps", "Yield Stack 40% · Tier-0 floor 5% · XS total <=20% · Crisis CTA <=2% · Single Sleeve <=30%"),
             ("redemption_window_en", "T+0 (Tier-0 + cash) / T+1h (perps) / T+4d (HLP + Boros)"),
             ("redemption_window_ru", "T+0 (Tier-0 + кэш) / T+1ч (перпы) / T+4д (HLP + Boros)"),
             ("fee_structure", "1% annual mgmt + 10% HWM perf fee (quarterly)"),

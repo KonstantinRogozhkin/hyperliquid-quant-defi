@@ -1,11 +1,9 @@
 """Fail when production does not run the latest deployable commit of ``main``.
 
 A release can fail for reasons unrelated to the merged code (a flaky test, a registry hiccup). The next
-merge then deploys and hides it, or nothing does and production silently stays behind ``main``. This
-check compares the ``sha`` that ``/api/v1/build-info.json`` reports with the newest commit of ``main``
-that touches a path the release workflow deploys (read from ``release.yml``, so the two never drift).
-Commits younger than the grace period are skipped: their release may still be running.
-
+merge then deploys and hides it, or nothing does and production silently stays behind ``main``. So the
+``sha`` of ``/api/v1/build-info.json`` must contain the newest commit of ``main`` that touches a path of
+``release.yml`` (within the grace period its release may still be running).
 Stdlib only; run from a checkout of ``main`` with enough history (``fetch-depth`` of a few hundred).
 """
 
@@ -43,26 +41,27 @@ def release_paths(workflow_text: str) -> list[str]:
 def judge(*, prod_sha: str | None, expected_sha: str, expected_ts: int, now_ts: int, grace_min: int) -> Verdict:
     """Pure decision: is production on the newest deployable commit (or is that commit still in its grace)?"""
     if prod_sha and prod_sha == expected_sha:
-        return Verdict(True, f"production runs {expected_sha[:7]}, the latest deployable commit of main")
+        return Verdict(True, f"production contains {expected_sha[:7]}, the latest deployable commit of main")
     age_min = (now_ts - expected_ts) / 60.0
     if age_min < grace_min:
         return Verdict(True, f"{expected_sha[:7]} merged {age_min:.0f} min ago; its release may still be running")
-    shown = prod_sha[:7] if prod_sha else "unknown"
-    return Verdict(
-        False,
-        f"production runs {shown} but main's latest deployable commit {expected_sha[:7]} merged "
-        f"{age_min:.0f} min ago; check the 'Release Docker Images & Deploy Dokploy' run for that commit",
-    )
+    behind = f"production runs {(prod_sha or 'unknown')[:7]} but main's latest deployable commit {expected_sha[:7]} merged "
+    return Verdict(False, f"{behind}{age_min:.0f} min ago; check its 'Release Docker Images & Deploy Dokploy' run")
 
 
 def latest_deployable_commit(paths: list[str]) -> tuple[str, int]:
-    out = subprocess.run(
-        ["git", "log", "-1", "--format=%H %ct", "HEAD", "--", *paths],
-        cwd=REPO_ROOT, check=True, capture_output=True, text=True,
-    ).stdout.split()
+    cmd = ["git", "log", "-1", "--format=%H %ct", "HEAD", "--", *paths]
+    out = subprocess.run(cmd, cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout.split()
     if len(out) != 2:
         raise RuntimeError("no deployable commit found in the fetched history")
     return out[0], int(out[1])
+
+
+def contains(newer: str | None, older: str) -> bool:
+    if not newer or not re.fullmatch(r"[0-9a-f]{40}", newer):
+        return False
+    cmd = ["git", "-C", str(REPO_ROOT), "merge-base", "--is-ancestor", older, newer]
+    return subprocess.run(cmd, check=False, capture_output=True).returncode == 0
 
 
 def prod_sha(url: str, timeout_s: float = 15.0) -> str | None:
@@ -84,8 +83,9 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - an unreachable site is itself a finding
         print(f"::error title=Production unreachable::{type(exc).__name__}: {exc}")
         return 1
-    verdict = judge(
-        prod_sha=running, expected_sha=expected_sha, expected_ts=expected_ts, now_ts=int(time.time()), grace_min=args.grace_min
+    verdict = judge(  # a manual release deploys the tip of main, which may be a docs commit after the expected one
+        prod_sha=expected_sha if contains(running, expected_sha) else running,
+        expected_sha=expected_sha, expected_ts=expected_ts, now_ts=int(time.time()), grace_min=args.grace_min,
     )
     print(("::notice title=Production up to date::" if verdict.ok else "::error title=Production behind main::") + verdict.message)
     return 0 if verdict.ok else 1

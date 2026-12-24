@@ -70,6 +70,7 @@ class DexMarketQuote:
     vol_missing: bool = False
     interval_verified: bool = True
     oi_missing: bool = False
+    max_leverage: int | None = None  # Hyperliquid only: maintenance margin is half the initial margin at it
 
     @property
     def open_interest_usd(self) -> float | None:
@@ -179,6 +180,7 @@ def fetch_hyperliquid_quotes(
             oracle_px=as_float(ctx.get("oraclePx")) or None,
             funding_interval_h=1.0,
             next_funding_ms=((int(time.time()) // 3600) + 1) * 3_600_000,
+            max_leverage=int(as_float(asset.get("maxLeverage"))) or None,
         )
     return out
 
@@ -526,13 +528,12 @@ def fetch_aster_quotes(
             rem_sec = oi_deadline - time.monotonic()
             if rem_sec <= 0.05:
                 return q_item, 0.0
-            req_timeout = min(1.2, rem_sec)
             try:
                 try:
                     oi_r = client.get(
                         f"{ASTER_FAPI}/fapi/v1/openInterest",
                         params={"symbol": q_item.raw_symbol},
-                        timeout=req_timeout,
+                        timeout=min(1.2, rem_sec),
                     )
                 except TypeError:
                     oi_r = client.get(f"{ASTER_FAPI}/fapi/v1/openInterest", params={"symbol": q_item.raw_symbol})
@@ -833,7 +834,7 @@ def fetch_grvt_quotes(
     client: httpx.Client,
     *,
     hl_coins: Iterable[str] | None = None,
-    max_tickers: int = 60,
+    max_tickers: int = 60,  # one request per ticker: only the first ones in the order of hl_coins (else by name)
     budget_sec: float = 2.8,
     base_url: str = GRVT_MARKET_DATA_URL,
 ) -> dict[str, DexMarketQuote]:
@@ -890,15 +891,14 @@ def fetch_grvt_quotes(
     if not inst_meta:
         return {}
 
-    hl_set = {str(c).strip().upper() for c in (hl_coins or ()) if str(c).strip()} if hl_coins is not None else None
+    hl_rank = {str(c).strip().upper(): i for i, c in enumerate(hl_coins)} if hl_coins is not None else None
     targets = [
         (inst_name, coin, iv_h)
         for inst_name, (coin, iv_h) in inst_meta.items()
-        if hl_set is None or coin.upper() in hl_set
+        if hl_rank is None or coin.upper() in hl_rank
     ]
-    targets.sort(key=lambda t: t[1])
-    if max_tickers > 0:
-        targets = targets[: int(max_tickers)]
+    targets.sort(key=lambda t: (hl_rank[t[1].upper()] if hl_rank is not None else 0, t[1]))
+    targets = targets[: int(max_tickers) if max_tickers > 0 else None]
     if not targets:
         return {}
 

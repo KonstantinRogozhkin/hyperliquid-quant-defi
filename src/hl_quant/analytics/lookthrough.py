@@ -51,6 +51,8 @@ _SLEEVE_TIER_LABEL = {
     "xs_session_vol_paper": "Crypto - Cross-Sectional Session/Vol",
     "xs_clv_pressure_paper": "Crypto - Cross-Sectional CLV Pressure",
     "xs_funding_vr_paper": "Crypto - Cross-Sectional Funding-Vol/VR",
+    "promoted_alpha_pool_paper": "Crypto - Cross-Sectional Promoted Pool",
+    "listing_short_paper": "Crypto - New-Listing Shorts",
 }
 
 VENUE_HLP = "HyperCore HLP Vault"
@@ -89,6 +91,8 @@ _SLEEVE_VENUE_LABEL = {
     "xs_session_vol_paper": "HyperCore Perp (XS Session/Vol)",
     "xs_clv_pressure_paper": "HyperCore Perp (XS CLV-14)",
     "xs_funding_vr_paper": "HyperCore Perp (XS Funding-VR)",
+    "promoted_alpha_pool_paper": "HyperCore Perp (Promoted Pool)",
+    "listing_short_paper": "HyperCore Perp (Listing Shorts)",
 }
 
 
@@ -171,6 +175,7 @@ def _autopilot_look_through_venues(
     xs_session_vol: dict[str, Any] | None = None,
     xs_clv_pressure: dict[str, Any] | None = None,
     xs_funding_vr: dict[str, Any] | None = None,
+    books: dict[str, dict[str, Any] | None] | None = None,
 ) -> dict[str, float]:
     """Venue USD breakdown of the Autopilot NAV with deployed-vs-idle sleeve look-through."""
     out: dict[str, float] = {}
@@ -341,6 +346,14 @@ def _autopilot_look_through_venues(
             if cta_unswept_cash > 0.0:
                 _add(TIER_CASH, cta_unswept_cash)
             continue
+        # Any other book the caller read (the promoted pool, listing shorts): margin deployed, the rest idle.
+        book = (books or {}).get(str(sleeve))
+        if book and (book_eq := _f(book.get("equity_usd"))) > 0:
+            locked_book = max(0.0, _f(book.get("margin_locked_usd")))
+            frac = min(1.0, locked_book / book_eq)
+            _add(_SLEEVE_VENUE_LABEL.get(str(sleeve), str(sleeve)), alloc * frac)
+            _add_sleeve_unallocated(book, book_eq, locked_book, alloc * (1.0 - frac))
+            continue
         _add(_SLEEVE_VENUE_LABEL.get(str(sleeve), str(sleeve)), alloc)
     return out
 
@@ -360,6 +373,7 @@ def _autopilot_look_through_tiers(
     xs_session_vol: dict[str, Any] | None = None,
     xs_clv_pressure: dict[str, Any] | None = None,
     xs_funding_vr: dict[str, Any] | None = None,
+    books: dict[str, dict[str, Any] | None] | None = None,
 ) -> dict[str, float]:
     """Asset-tier USD breakdown of the Autopilot NAV (sums to its sleeve allocations)."""
     out: dict[str, float] = {}
@@ -558,6 +572,13 @@ def _autopilot_look_through_tiers(
             cash_part = max(0.0, uninvested_rem - swept_part)
             if cash_part > 0.0:
                 _add("Cash (CTA sleeve)", cash_part)
+            continue
+        book = (books or {}).get(str(sleeve))
+        if book and (book_eq := _f(book.get("equity_usd"))) > 0:
+            locked_book = max(0.0, _f(book.get("margin_locked_usd")))
+            frac = min(1.0, locked_book / book_eq)
+            _add(_SLEEVE_TIER_LABEL.get(str(sleeve), str(sleeve)), alloc * frac)
+            _add_sleeve_unallocated_tier(book, book_eq, locked_book, alloc * (1.0 - frac), TIER_CASH)
             continue
         _add(_SLEEVE_TIER_LABEL.get(str(sleeve), str(sleeve)), alloc)
     return out

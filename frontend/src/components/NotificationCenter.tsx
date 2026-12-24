@@ -8,6 +8,7 @@ import type {
   OverviewPayload,
   WorkspaceId,
 } from "../types";
+import { backendDownNotice, NotificationEmptyState, type WorkerState } from "./NotificationStatus";
 
 export type NoticeSeverity = "danger" | "warn" | "info";
 
@@ -168,13 +169,14 @@ export function buildDeskNotices(params: {
   analyticsError: string | null;
   feBuild: BuildInfo | null;
   shaAligned: boolean;
-  workerState: "online" | "stale" | "external";
+  workerState: WorkerState;
+  overviewError?: string | null;
   lang: Lang;
   nowMs: number;
 }): DeskNotice[] {
-  const { data, analyticsError, feBuild, shaAligned, workerState, lang, nowMs } = params;
+  const { data, analyticsError, feBuild, shaAligned, workerState, overviewError, lang, nowMs } = params;
   const tr = (en: string, ru: string) => (lang === "ru" ? ru : en);
-  const notices: DeskNotice[] = [];
+  const notices: DeskNotice[] = overviewError ? [backendDownNotice(overviewError, data, lang)] : [];
 
   const cb = data?.circuit_breaker;
   const cbHasReconReason = Boolean(
@@ -385,6 +387,7 @@ export function NotificationCenter({
   feBuild,
   shaAligned,
   workerState,
+  overviewError,
   onNavigate,
   nowMs: explicitNowMs,
 }: {
@@ -392,7 +395,8 @@ export function NotificationCenter({
   analyticsError: string | null;
   feBuild: BuildInfo | null;
   shaAligned: boolean;
-  workerState: "online" | "stale" | "external";
+  workerState: WorkerState;
+  overviewError?: string | null;
   onNavigate: (ws: WorkspaceId) => void;
   nowMs?: number;
 }) {
@@ -413,10 +417,11 @@ export function NotificationCenter({
         feBuild,
         shaAligned,
         workerState,
+        overviewError,
         lang,
         nowMs: effectiveNowMs,
       }),
-    [data, analyticsError, feBuild, shaAligned, workerState, lang, effectiveNowMs],
+    [data, analyticsError, feBuild, shaAligned, workerState, overviewError, lang, effectiveNowMs],
   );
 
   const hasFutureCooldown = Boolean(
@@ -467,7 +472,9 @@ export function NotificationCenter({
   const ariaLabel =
     count > 0
       ? t(`Notifications (${count})`, `Уведомления (${count})`)
-      : t("Notifications (all clear)", "Уведомления (нет активных)");
+      : data
+        ? t("Notifications (all clear)", "Уведомления (нет активных)")
+        : t("Notifications (waiting for data)", "Уведомления (ждём данные)");
 
   return (
     <div className="notif-anchor" ref={containerRef}>
@@ -513,8 +520,8 @@ export function NotificationCenter({
           <div className="notif-header">
             <div className="notif-header-title">
               <strong>{t("Notifications", "Уведомления")}</strong>
-              <span className={`badge ${count > 0 ? (topSeverity === "danger" ? "badge-danger" : topSeverity === "warn" ? "badge-warn" : "badge-cyan") : "badge-ok"}`}>
-                {count > 0 ? count : t("All clear", "Всё чисто")}
+              <span className={`badge ${count > 0 ? (topSeverity === "danger" ? "badge-danger" : topSeverity === "warn" ? "badge-warn" : "badge-cyan") : data ? "badge-ok" : ""}`}>
+                {count > 0 ? count : data ? t("All clear", "Всё чисто") : "—"}
               </span>
             </div>
             <button
@@ -529,18 +536,7 @@ export function NotificationCenter({
 
           <div className="notif-list">
             {count === 0 ? (
-              <div className="notif-empty">
-                <div className="notif-empty-icon" aria-hidden="true">
-                  ✓
-                </div>
-                <div className="notif-empty-title">{t("All systems normal", "Всё работает штатно")}</div>
-                <div className="notif-empty-sub">
-                  {t(
-                    "Circuit breaker is clear, background worker is online, and no active warnings require attention.",
-                    "Стоп-кран снят, фоновый воркер активен, предупреждений нет.",
-                  )}
-                </div>
-              </div>
+              <NotificationEmptyState hasData={data !== null} workerState={workerState} />
             ) : (
               notices.map((item) => (
                 <article key={item.id} className={`notif-item notif-item-${item.severity}`}>

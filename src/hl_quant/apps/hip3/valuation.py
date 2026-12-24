@@ -6,6 +6,7 @@ import math
 
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import persistence_clock as pc
+from hl_quant.alpha.carry.lifecycle import held_hours
 from hl_quant.apps.hip3.config import NAV_GUARD_CONFIRM_MS
 from hl_quant.apps.hip3.context import Hip3Tick
 from hl_quant.apps.hip3.market import settled_funding_by_position
@@ -48,11 +49,12 @@ def mark_positions(tk: Hip3Tick) -> None:
         l_mkt = by_symbol.get(str(pos["long_symbol"]))
         if not (s_mkt and l_mkt):
             if prev_ms > 0:
-                opened_ms_raw = int(pos.get("opened_ms") or 0)
-                if opened_ms_raw > 0:
-                    pos["hours_held"] = round(max(float(pos.get("hours_held", 0.0)), max(0.0, (ts_ms - opened_ms_raw) / 3_600_000.0)), 2)
-                else:
-                    pos["hours_held"] = round(float(pos.get("hours_held", 0.0)) + dt_hours, 2)
+                pos["hours_held"] = held_hours(
+                    stored_hours=as_float(pos.get("hours_held"), 0.0),
+                    opened_ms=as_int(pos.get("opened_ms"), 0),
+                    now_ms=ts_ms,
+                    step_hours=dt_hours,
+                )
             continue
         notional = as_float(pos.get("leg_notional_usd"), cfg.slot_notional_usd)
         prev_s = as_float(pos.get("last_short_px"), 0.0)
@@ -169,7 +171,12 @@ def mark_positions(tk: Hip3Tick) -> None:
         pos["split_margin_leg_liquidated"] = bool(leg_liquidated)
         pos["last_short_px"] = cur_s_px
         pos["last_long_px"] = cur_l_px
-        pos["hours_held"] = round(as_float(pos.get("hours_held"), 0.0) + pos_dt_hours, 2)
+        pos["hours_held"] = held_hours(
+            stored_hours=as_float(pos.get("hours_held"), 0.0),
+            opened_ms=as_int(pos.get("opened_ms"), 0),
+            now_ms=ts_ms,
+            step_hours=pos_dt_hours,
+        )
         pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd"), 0.0) + fund_pnl, 4)
         pos["cum_short_funding_usd"] = round(cum_short_fund, 4)
         pos["cum_long_funding_usd"] = round(cum_long_fund, 4)

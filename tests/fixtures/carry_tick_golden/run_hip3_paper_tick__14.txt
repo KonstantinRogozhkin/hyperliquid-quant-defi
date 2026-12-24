@@ -2,14 +2,7 @@
  "files_after": {
   "hip3/state.json": {
    "json": {
-    "apr_history_by_key": {
-     "NVDA:xyz:NVDA->io:NVDA": [
-      [
-       1796100000000.0,
-       50.0
-      ]
-     ]
-    },
+    "apr_history_by_key": {},
     "build_sha": "dev",
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
@@ -29,9 +22,7 @@
     "cum_tier0_lending_yield_usd": 0.0,
     "equity_usd": 50000.0,
     "est_exit_costs_usd": 0,
-    "ewma_apr_by_key": {
-     "NVDA:xyz:NVDA->io:NVDA": 50.0
-    },
+    "ewma_apr_by_key": {},
     "free_cash_usd": 0.0,
     "gate_rejections": {},
     "gross_leverage": 0.0,
@@ -157,14 +148,7 @@
   "markets_scanned": 2,
   "opps_evaluated": 1,
   "state": {
-   "apr_history_by_key": {
-    "NVDA:xyz:NVDA->io:NVDA": [
-     [
-      1796100000000.0,
-      50.0
-     ]
-    ]
-   },
+   "apr_history_by_key": {},
    "build_sha": "dev",
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
@@ -184,9 +168,7 @@
    "cum_tier0_lending_yield_usd": 0.0,
    "equity_usd": 50000.0,
    "est_exit_costs_usd": 0,
-   "ewma_apr_by_key": {
-    "NVDA:xyz:NVDA->io:NVDA": 50.0
-   },
+   "ewma_apr_by_key": {},
    "free_cash_usd": 0.0,
    "gate_rejections": {},
    "gross_leverage": 0.0,

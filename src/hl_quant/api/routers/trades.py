@@ -11,9 +11,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.api.fanout_limits import FailedPayloadCache, FanoutRateLimiter
 from hl_quant.api.responses import prevalidated_json
 from hl_quant.api.schemas import TradesResponse, TradeTimelineResponse
 
@@ -25,6 +26,9 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
     resolved_built_at = ctx.built_at
     resolved_data_root = ctx.data_root
     resolved_sha = ctx.build_sha
+    # One history request reads up to four Hyperliquid series, so it spends the per-IP budget twice as fast.
+    enforce_history_rate_limit = FanoutRateLimiter(cost=2).enforce
+    failed_histories = FailedPayloadCache()
 
     @router.get("/api/v1/trades/{trade_id:path}/timeline", response_model=TradeTimelineResponse)
     def trade_timeline(trade_id: str, response: Response) -> dict[str, Any]:
@@ -44,7 +48,9 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
     _SPREAD_SYMBOL_RE = re.compile(r"^[A-Za-z0-9_:./ ()%+\-]{1,80}$")
 
     @router.get("/api/v1/positions/spread-history")
-    def position_spread_history(response: Response, strategy_id: str, symbol: str) -> dict[str, Any]:
+    def position_spread_history(
+        request: Request, response: Response, strategy_id: str, symbol: str
+    ) -> dict[str, Any]:
         api._no_store(response)
         sid = str(strategy_id or "").strip()
         sym = str(symbol or "").strip()
@@ -52,8 +58,13 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
             raise HTTPException(status_code=404, detail="Unknown strategy_id")
         if not _SPREAD_SYMBOL_RE.match(sym) or ".." in sym:
             raise HTTPException(status_code=422, detail="Invalid symbol parameter")
+        enforce_history_rate_limit(request)
+        cache_key = ("position", sid, sym)
         try:
-            payload = api.build_position_spread_payload(resolved_data_root, sid, sym)
+            payload = failed_histories.get(cache_key)
+            if payload is None:
+                payload = api.build_position_spread_payload(resolved_data_root, sid, sym)
+                failed_histories.remember_if_failed(cache_key, payload)
         except Exception as exc:
             api.logger.warning("position_spread_history failed (%s): %s", sid, type(exc).__name__)
             raise HTTPException(status_code=502, detail="Spread history temporarily unavailable") from exc
@@ -66,6 +77,7 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
 
     @router.get("/api/v1/scanner/pair-history")
     def scanner_pair_history(
+        request: Request,
         response: Response,
         kind: str,
         base: str,
@@ -86,12 +98,22 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
         src = str(source or "").strip() or None
         if src not in {None, "persistence", "live"}:
             raise HTTPException(status_code=422, detail="source must be persistence or live")
+        enforce_history_rate_limit(request)
+        cache_key = ("scanner", k, b, *legs, src)
         try:
             # Legs only select among pairs present in the scanner's own artifacts; they never reach the network
             # unless such a pair exists.
-            payload = api.build_scanner_pair_payload(
-                resolved_data_root, k, b, short=legs[0] if legs else None, long=legs[1] if legs else None, source=src
-            )
+            payload = failed_histories.get(cache_key)
+            if payload is None:
+                payload = api.build_scanner_pair_payload(
+                    resolved_data_root,
+                    k,
+                    b,
+                    short=legs[0] if legs else None,
+                    long=legs[1] if legs else None,
+                    source=src,
+                )
+                failed_histories.remember_if_failed(cache_key, payload)
         except Exception as exc:
             api.logger.warning("scanner_pair_history failed (%s): %s", k, type(exc).__name__)
             raise HTTPException(status_code=502, detail="Scanner history temporarily unavailable") from exc

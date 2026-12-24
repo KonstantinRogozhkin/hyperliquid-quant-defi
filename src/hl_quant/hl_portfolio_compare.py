@@ -18,7 +18,8 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from hl_quant.portfolio.compare_equity import anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open
+from hl_quant.portfolio.fund_positions import fill_sleeve_open_pnl
+from hl_quant.portfolio.compare_equity import tier0_return_between as _tier0_return_between, anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -26,6 +27,7 @@ from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path, portfolio_store
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
+from hl_quant.domain.sleeve_pnl import read_cta_pnl
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.autopilot.portfolios.funding_study import STUDIES, public_study
 from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_field, virtual_excess_pct
@@ -191,28 +193,6 @@ def _tier0_daily_shares(data_root: Path, fallback_apr: float) -> dict[str, float
     return out
 
 
-def _share_on_or_before(shares: dict[str, float], days: list[str], day: str) -> float | None:
-    best: float | None = None
-    for d in days:
-        if d > day:
-            break
-        best = shares[d]
-    return best
-
-
-def _tier0_return_between(shares: dict[str, float], start: str, end: str) -> float | None:
-    if not shares:
-        return None
-    days = sorted(shares)
-    s0 = _share_on_or_before(shares, days, start)
-    if s0 is None:
-        s0 = 1.0 if start <= days[0] else None
-    s1 = _share_on_or_before(shares, days, end)
-    if s0 is None or s1 is None or s0 <= 0.0:
-        return None
-    return (s1 / s0 - 1.0) * 100.0
-
-
 def _rebased_benchmark(doc: Any, start_day: str | None) -> dict[str, Any] | None:
     curve = _curve(doc)
     if curve is None or not isinstance(doc, dict):
@@ -251,7 +231,7 @@ def _load_specs(config_root: Path) -> list[PortfolioSpec]:
         return []
 
 
-PERFORMANCE_VERSION = 2
+PERFORMANCE_VERSION = 3
 
 
 def virtual_performance(spec: PortfolioSpec, state: dict[str, Any], ticks: pd.DataFrame | None, today: str) -> dict[str, Any] | None:
@@ -397,6 +377,7 @@ def build_portfolio_compare_payload(
     tier0_shares = _tier0_daily_shares(data_root, fallback_apr)
 
     portfolios: list[dict[str, Any]] = []
+    book_pnl_shares: dict[str, float | None] = {}
     for row in leaderboard:
         if row.get("is_benchmark"):
             continue
@@ -413,6 +394,8 @@ def build_portfolio_compare_payload(
                 raw_positions = filter_mm_raw_positions(raw_positions)
             snapshots = snapshot_rows(pid, raw_positions) if raw_positions else []
         compact = [compact_position(snap) for snap in snapshots]
+        if pid == "autopilot" or own is not None:
+            fill_sleeve_open_pnl(compact, lambda rel: read_json_safe(data_root / rel), book_pnl_shares)
         open_rows = build_mm_open_rows(raw_positions, snapshots, compact_position) if (pid == "mm_paper_queue" and raw_positions) else ([] if (pid == "metamodel" and mm_disabled) else [c for c in compact if _is_open(c, pid=pid)])
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":
@@ -431,8 +414,9 @@ def build_portfolio_compare_payload(
         equity = net_equity if (net_equity is not None and (pid == "autopilot" or own is not None)) else gross_equity
         pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
         if pid == "crisis_cta":
-            cta_pnl = opt_finite_float(dict_or_empty((ap_state or {}).get("cta_state")).get("cum_pnl_usd"))
-            pnl = cta_pnl if cta_pnl is not None else pnl
+            cta_state = dict_or_empty((ap_state or {}).get("cta_state"))
+            if opt_finite_float(cta_state.get("cum_pnl_usd")) is not None:
+                pnl = read_cta_pnl(cta_state).net_usd
         extra_cash = cash_fields(state if pid != "crisis_cta" else None, equity=equity, gross_equity=gross_equity, is_fund=(pid == "autopilot" or own is not None), open_count=len(open_rows))
         curve = _curve(curves.get(pid))
         excess = virtual_excess_pct(own, start_cap)

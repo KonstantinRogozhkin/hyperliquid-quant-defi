@@ -4,6 +4,7 @@
  * so those components stay well within their size ratchet baselines.
  */
 
+import { resolveDisplayApr, type DisplayAprKind } from "./displayApr";
 import { fmtDuration, num } from "./helpers";
 import { getStrategyGuide, type StrategyGuide, type StrategyGuideGroup } from "./strategyGuides";
 import type {
@@ -24,7 +25,6 @@ const DAY_MS = 86_400_000;
 export const SHORT_HISTORY_DAYS = 30;
 
 export type RiskLevel = "low" | "medium" | "high" | "unrated";
-export type DisplayAprKind = "realized" | "rate" | "forecast" | null;
 
 const EXPERIMENTAL_CANONICAL_IDS = new Set([
   "metamodel",
@@ -176,38 +176,6 @@ export function countOverviewPositions(data: OverviewPayload | null, id: string)
   return countSleeveStatePositions(map[id]);
 }
 
-function resolveReserveAprPct(
-  id: string,
-  data: OverviewPayload | null,
-  analytics: AnalyticsPayload | null,
-  autopilotPayback: PaybackStrategyRow | undefined,
-): number | null {
-  const rt = data?.autopilot?.risk_telemetry;
-  if (id === "hyperevm_yield_stack") {
-    return (
-      num(data?.autopilot?.yield_stack_apr_pct) ??
-      num(rt?.yield_stack_apr_pct) ??
-      num(rt?.expected_apr_breakdown?.hyperevm_yield_stack?.expected_apr_pct)
-    );
-  }
-  if (id === "tier0_lending_reserve") {
-    return (
-      num(rt?.tier0_lending_apr_pct) ??
-      num(autopilotPayback?.reference_tier0_apr_pct) ??
-      num(rt?.expected_apr_breakdown?.tier0_lending_reserve?.expected_apr_pct) ??
-      num(analytics?.tier0_benchmark?.avg_tier0_apr_pct)
-    );
-  }
-  if (id === "hlp_savings_reserve") {
-    return (
-      num(rt?.hlp_reserve_apr_pct) ??
-      num(data?.yield_stack?.inputs?.hlp_apr_pct) ??
-      num(data?.frontier_history?.hlp_apr_pct)
-    );
-  }
-  return null;
-}
-
 function detectLeveragedReserve(
   id: string,
   allocated: boolean,
@@ -353,28 +321,16 @@ export function buildCatalogRows(
     const netDeltaUsd = num(payback?.net_delta_usd) ?? num(lb?.pnl_bridge?.net_total_pnl_usd);
     const netReturnPct = num(lb?.net_returns?.all_time) ?? num(payback?.net_delta_pct);
 
-    // Unified APR model: prefer realized APY (matching StrategyPage), keep live reserve rate & forecast pace separate.
-    const realizedAprPct = isReserve
-      ? null
-      : isMaster
-        ? (num(lb?.net_apy?.all_time) ?? num(payback?.observed_net_apr_pct))
-        : num(lb?.net_apy?.all_time);
-    const forecastAprPct = isReserve
-      ? resolveReserveAprPct(id, data, analytics, autopilotPayback)
-      : num(payback?.current_net_apr_pct);
-
-    let displayAprPct: number | null = null;
-    let displayAprKind: DisplayAprKind = null;
-    if (realizedAprPct !== null) {
-      displayAprPct = realizedAprPct;
-      displayAprKind = "realized";
-    } else if (isReserve && forecastAprPct !== null) {
-      displayAprPct = forecastAprPct;
-      displayAprKind = "rate";
-    } else if (forecastAprPct !== null) {
-      displayAprPct = forecastAprPct;
-      displayAprKind = "forecast";
-    }
+    const { realizedAprPct, forecastAprPct, displayAprPct, displayAprKind } = resolveDisplayApr({
+      id,
+      isMaster,
+      isReserve,
+      payback,
+      leaderboard: lb,
+      data,
+      analytics,
+      autopilotPayback,
+    });
 
     const targetAprPct = num(payback?.target_working_apr_pct);
     const dailyCarryUsd = num(payback?.net_carry_per_day_usd);

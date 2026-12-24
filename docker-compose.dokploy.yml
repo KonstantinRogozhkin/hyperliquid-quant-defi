@@ -121,7 +121,7 @@ services:
       HL_PAPER_MAX_COINS: ${HL_PAPER_MAX_COINS:-35}
       HL_SNAPSHOT_COINS: ${HL_SNAPSHOT_COINS:-BTC,ETH,SOL,HYPE,DOGE,XRP,SUI,ENA,WIF,kPEPE,AVAX,LINK,TAO}
       HL_LIQ_TOP_WHALES: ${HL_LIQ_TOP_WHALES:-60}
-      HL_LIQ_TOP_FUNDING_COINS: ${HL_LIQ_TOP_FUNDING_COINS:-8}
+      HL_LIQ_TOP_FUNDING_COINS: ${HL_LIQ_TOP_FUNDING_COINS:-20}
       HL_MM_CALIBRATION_COINS: ${HL_MM_CALIBRATION_COINS:-AUTO}
       HL_MM_CALIBRATION_SEC: ${HL_MM_CALIBRATION_SEC:-300}
       HL_SETTLEMENT_INTERVAL: ${HL_SETTLEMENT_INTERVAL:-15m}
@@ -181,7 +181,9 @@ services:
         - CMD
         - python
         - -c
-        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_live_marks/snapshot.json')); sys.exit(0 if (time.time()*1000 - int(s.get('ts_ms', 0))) < 60000 else 1)"
+        # The daemon rewrites ts_ms on every failed reconnect, so a fresh file alone says nothing about the
+        # feed: a closed socket is healthy only for 5 minutes after the last order book update.
+        - "import json, time, sys; s=json.load(open('/app/data/paper/hl_live_marks/snapshot.json')); now=time.time()*1000; book=max([int(b.get('ts_ms') or 0) for b in (s.get('books_by_coin') or {}).values()] or [0]); sys.exit(0 if now - int(s.get('ts_ms', 0)) < 60000 and (s.get('ws_connected', True) or now - book < 300000) else 1)"
       interval: 15s
       timeout: 5s
       retries: 4

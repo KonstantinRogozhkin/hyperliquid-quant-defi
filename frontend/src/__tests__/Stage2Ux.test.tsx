@@ -278,6 +278,17 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
 
   it("filters, searches, sorts Active Deals and updates Totals footer in PortfolioWorkspace", async () => {
     const overview = makeRichOverview();
+    const payback = overview.payback!;
+    payback.fund_positions = payback.open_positions.map((d, i) => ({
+      ...d,
+      strategy_id: ["spot_perp", "hip3_paper", "hlp_savings_reserve"][i],
+      category: i === 2 ? "reserve" : "spread",
+      side: null,
+      carry_payback_pct: d.payback_pct,
+      sleeve_weight_pct: 30,
+      sleeve_allocation_usd: d.notional_usd,
+      fund_scale: 1,
+    }));
     const user = userEvent.setup();
     render(
       <LangProvider>
@@ -295,7 +306,7 @@ describe("Stage 2 UX: Command Palette, Home Sparkline & Engines, Interactive Por
 
     const toolbar = screen.getByTestId("deals-toolbar");
     const totalRow = screen.getByTestId("deals-total-row");
-    expect(totalRow).toHaveTextContent("Total (3 deals)");
+    expect(totalRow).toHaveTextContent("Total (deals: 2, reserves: 1)");
     expect(totalRow).toHaveTextContent("$155 000");
 
     // Sort by Net PnL descending -> NVDA ($215) moves to row 0

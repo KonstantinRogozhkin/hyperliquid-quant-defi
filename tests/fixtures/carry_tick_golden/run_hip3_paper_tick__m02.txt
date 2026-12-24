@@ -3,10 +3,24 @@
   "data/paper/hl_hip3_paper/state.json": {
    "json": {
     "apr_history_by_key": {
+     "AAOI:io:AAOI->xyz:AAOI": [
+      [
+       1700000100000.0,
+       -50.0
+      ],
+      [
+       1700028900000.0,
+       15.0
+      ]
+     ],
      "AAOI:xyz:AAOI->io:AAOI": [
       [
        1700000100000.0,
        50.0
+      ],
+      [
+       1700028900000.0,
+       -15.0
       ]
      ],
      "NVDA:xyz:NVDA->io:NVDA": [
@@ -21,6 +35,10 @@
      ],
      "SKHX:io:SKHX->xyz:SKHX": [
       [
+       1700000100000.0,
+       -50.0
+      ],
+      [
        1700028900000.0,
        115.0
       ]
@@ -29,12 +47,20 @@
       [
        1700000100000.0,
        50.0
+      ],
+      [
+       1700028900000.0,
+       -115.0
       ]
      ],
      "TTWO:xyz:TTWO->io:TTWO": [
       [
        1700000100000.0,
        50.0
+      ],
+      [
+       1700028900000.0,
+       11.5
       ]
      ],
      "UNITREE:xyz:UNITREE->io:UNITREE": [
@@ -73,11 +99,12 @@
     "equity_usd": 50004.8527,
     "est_exit_costs_usd": 0.105,
     "ewma_apr_by_key": {
-     "AAOI:xyz:AAOI->io:AAOI": 50.0,
+     "AAOI:io:AAOI->xyz:AAOI": 15.0,
+     "AAOI:xyz:AAOI->io:AAOI": -15.0,
      "NVDA:xyz:NVDA->io:NVDA": 55.0,
      "SKHX:io:SKHX->xyz:SKHX": 115.0,
-     "SKHX:xyz:SKHX->io:SKHX": 50.0,
-     "TTWO:xyz:TTWO->io:TTWO": 50.0,
+     "SKHX:xyz:SKHX->io:SKHX": -115.0,
+     "TTWO:xyz:TTWO->io:TTWO": 11.5,
      "UNITREE:xyz:UNITREE->io:UNITREE": 47.5
     },
     "free_cash_usd": 5000.4853,
@@ -115,6 +142,7 @@
     "margin_locked_usd": 1750.0,
     "margin_utilization_pct": 3.5,
     "median_oracle_div_bps_by_key": {
+     "AAOI:io:AAOI->xyz:AAOI": 7.99,
      "AAOI:xyz:AAOI->io:AAOI": 8.0,
      "NVDA:xyz:NVDA->io:NVDA": 8.0,
      "SKHX:io:SKHX->xyz:SKHX": 7.99,
@@ -131,6 +159,9 @@
     "ny_session": "US_OVERNIGHT",
     "observed_at_utc": "2023-11-15 06:15 UTC",
     "oracle_div_history_by_key": {
+     "AAOI:io:AAOI->xyz:AAOI": [
+      7.99
+     ],
      "AAOI:xyz:AAOI->io:AAOI": [
       8.0
      ],
@@ -302,7 +333,7 @@
       "ewma_24h_apr_at_entry": 50.0,
       "ewma_spread_apr_pct": 49.0749,
       "execution_tif": "Alo",
-      "hours_held": 16.0,
+      "hours_held": 8.0,
       "last_accrual_ms": 1700028900000,
       "last_long_funding_rate_h": 8.561643835616438e-06,
       "last_long_px": 120.0,
@@ -816,7 +847,7 @@
      8.0,
      0.0,
      0.0525,
-     208.0,
+     200.0,
      0.2945,
      "dev",
      "5771c3f0361f",
@@ -894,10 +925,24 @@
   "opps_evaluated": 3,
   "state": {
    "apr_history_by_key": {
+    "AAOI:io:AAOI->xyz:AAOI": [
+     [
+      1700000100000.0,
+      -50.0
+     ],
+     [
+      1700028900000.0,
+      15.0
+     ]
+    ],
     "AAOI:xyz:AAOI->io:AAOI": [
      [
       1700000100000.0,
       50.0
+     ],
+     [
+      1700028900000.0,
+      -15.0
      ]
     ],
     "NVDA:xyz:NVDA->io:NVDA": [
@@ -912,6 +957,10 @@
     ],
     "SKHX:io:SKHX->xyz:SKHX": [
      [
+      1700000100000.0,
+      -50.0
+     ],
+     [
       1700028900000.0,
       115.0
      ]
@@ -920,12 +969,20 @@
      [
       1700000100000.0,
       50.0
+     ],
+     [
+      1700028900000.0,
+      -115.0
      ]
     ],
     "TTWO:xyz:TTWO->io:TTWO": [
      [
       1700000100000.0,
       50.0
+     ],
+     [
+      1700028900000.0,
+      11.5
      ]
     ],
     "UNITREE:xyz:UNITREE->io:UNITREE": [
@@ -964,11 +1021,12 @@
    "equity_usd": 50004.8527,
    "est_exit_costs_usd": 0.105,
    "ewma_apr_by_key": {
-    "AAOI:xyz:AAOI->io:AAOI": 50.0,
+    "AAOI:io:AAOI->xyz:AAOI": 15.0,
+    "AAOI:xyz:AAOI->io:AAOI": -15.0,
     "NVDA:xyz:NVDA->io:NVDA": 55.0,
     "SKHX:io:SKHX->xyz:SKHX": 115.0,
-    "SKHX:xyz:SKHX->io:SKHX": 50.0,
-    "TTWO:xyz:TTWO->io:TTWO": 50.0,
+    "SKHX:xyz:SKHX->io:SKHX": -115.0,
+    "TTWO:xyz:TTWO->io:TTWO": 11.5,
     "UNITREE:xyz:UNITREE->io:UNITREE": 47.5
    },
    "free_cash_usd": 5000.4853,
@@ -1006,6 +1064,7 @@
    "margin_locked_usd": 1750.0,
    "margin_utilization_pct": 3.5,
    "median_oracle_div_bps_by_key": {
+    "AAOI:io:AAOI->xyz:AAOI": 7.99,
     "AAOI:xyz:AAOI->io:AAOI": 8.0,
     "NVDA:xyz:NVDA->io:NVDA": 8.0,
     "SKHX:io:SKHX->xyz:SKHX": 7.99,
@@ -1022,6 +1081,9 @@
    "ny_session": "US_OVERNIGHT",
    "observed_at_utc": "2023-11-15 06:15 UTC",
    "oracle_div_history_by_key": {
+    "AAOI:io:AAOI->xyz:AAOI": [
+     7.99
+    ],
     "AAOI:xyz:AAOI->io:AAOI": [
      8.0
     ],
@@ -1193,7 +1255,7 @@
      "ewma_24h_apr_at_entry": 50.0,
      "ewma_spread_apr_pct": 49.0749,
      "execution_tif": "Alo",
-     "hours_held": 16.0,
+     "hours_held": 8.0,
      "last_accrual_ms": 1700028900000,
      "last_long_funding_rate_h": 8.561643835616438e-06,
      "last_long_px": 120.0,
@@ -1379,7 +1441,7 @@
     "exit_short_limit_px": 119.97244238408153,
     "final_net_pnl_usd": 0.2945,
     "funding_pnl_usd": 0.3995,
-    "hours_held": 208.0,
+    "hours_held": 200.0,
     "l2_slip_bps": 0.0,
     "leg_notional_usd": 875.0,
     "limit_px": 119.97244238408153,

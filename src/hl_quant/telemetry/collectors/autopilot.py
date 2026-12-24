@@ -8,7 +8,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.telemetry.collectors.leaderboard import leaderboard_lookups
 from hl_quant.telemetry.collectors.strategies import _emit_strategy_row
-from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder
+from hl_quant.telemetry.core import MetricsContext, _nav_guard_active, _num, _PromBuilder
 
 
 def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
@@ -128,6 +128,14 @@ def collect_autopilot_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
                 ),
                 2,
             )
+            b.emit(
+                "hl_autopilot_live_apr_uncovered_weight_pct",
+                round(
+                    sum(_num(s.get("actual_weight_pct")) or 0.0 for s in sleeves_list if str(s.get("name") or "") not in sleeve_apr_map),
+                    2,
+                ),
+                help_text="Fund weight % in sleeves without an observable carry rate (counted as 0% in its live APR)",
+            )
         else:
             ap_live_apr = sp_live_apr
         _emit_strategy_row(
@@ -135,7 +143,7 @@ def collect_autopilot_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
             strategy="neutral_autopilot",
             category="Master Vault",
             mode="paper",
-            status_ok=not (bool(ap_st.get("nav_guard_triggered")) or bool(ap_rt.get("nav_guard_triggered"))),
+            status_ok=not _nav_guard_active(ap_st),
             equity_usd=eq,
             starting_capital_usd=sc,
             return_pct=ret,

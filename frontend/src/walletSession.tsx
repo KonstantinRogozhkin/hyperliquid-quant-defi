@@ -15,7 +15,8 @@ interface WalletSessionStore {
   refresh: () => Promise<AuthSessionPayload | null>;
   ensureLoaded: () => void;
   signIn: (profile: SiweProfileId, t: Translate) => Promise<AuthSessionPayload>;
-  logout: () => Promise<void>;
+  /** `POST /api/v1/auth/logout` (network errors ignored), then mark the session signed out; false on an HTTP error. */
+  logout: () => Promise<boolean>;
   expire: () => void;
   setSession: (next: SessionUpdate) => void;
 }
@@ -34,7 +35,7 @@ export interface WalletSession {
   ensureLoaded: () => void;
   /** Wallet prompt -> nonce -> `personal_sign` of the SIWE text -> verify. Rejects with a localised `Error`. */
   signIn: (profile: SiweProfileId) => Promise<AuthSessionPayload>;
-  /** `POST /api/v1/auth/logout` (network errors ignored), then mark the session signed out. */
+  /** `POST /api/v1/auth/logout`, then mark the session signed out; rejects when the server refused to end it. */
   logout: () => Promise<void>;
   /** Mark the session signed out after a `401` from a session-gated endpoint (no network call). */
   expire: () => void;
@@ -161,13 +162,17 @@ function useWalletSessionStore({ autoProbe }: { autoProbe: boolean }): WalletSes
   );
 
   const logout = useCallback(async () => {
-    epochRef.current += 1;
+    let res: Response | null = null;
     try {
-      await apiFetch("/api/v1/auth/logout", { method: "POST" });
+      res = await apiFetch("/api/v1/auth/logout", { method: "POST" });
     } catch {
-      // The local session is cleared either way.
+      // Offline: the local session is cleared either way.
     }
+    // The cookies are HttpOnly, only the server's answer removes them: after an HTTP error the wallet is still in.
+    if (res && !res.ok) return false;
+    epochRef.current += 1;
     commit(signedOut);
+    return true;
   }, [commit]);
 
   const expire = useCallback(() => {
@@ -198,8 +203,12 @@ export function useWalletSession(): WalletSession {
   const local = useWalletSessionStore({ autoProbe: false });
   const store = shared ?? local;
   const { t } = useLang();
-  const { signIn: storeSignIn } = store;
+  const { signIn: storeSignIn, logout: storeLogout } = store;
   const signIn = useCallback((profile: SiweProfileId) => storeSignIn(profile, t), [storeSignIn, t]);
+  const logout = useCallback(async () => {
+    if (await storeLogout()) return;
+    throw new Error(t("Sign-out failed: the wallet is still signed in. Try again.", "Выйти не удалось: кошелёк ещё в сессии. Повторите попытку."));
+  }, [storeLogout, t]);
   return useMemo(
     () => ({
       session: store.session,
@@ -208,10 +217,10 @@ export function useWalletSession(): WalletSession {
       refresh: store.refresh,
       ensureLoaded: store.ensureLoaded,
       signIn,
-      logout: store.logout,
+      logout,
       expire: store.expire,
       setSession: store.setSession,
     }),
-    [store, signIn],
+    [store, signIn, logout],
   );
 }

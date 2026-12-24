@@ -47,8 +47,8 @@
     "cum_tier0_lending_yield_usd": 3.9014,
     "equity_usd": 99996.9936,
     "ewma_apr_by_key": {
-     "ETH@binance:long_hl": 4.0,
-     "ETH@binance:short_hl": 140.0
+     "ETH@binance:long_hl": -89.6,
+     "ETH@binance:short_hl": 89.6
     },
     "free_cash_usd": 0.0,
     "fx_peg_deviation_bps": 0.0,
@@ -106,6 +106,10 @@
     "spread_history_by_key": {
      "ETH@binance:long_hl": [
       [
+       1700000100000.0,
+       -140.0
+      ],
+      [
        1700014500000.0,
        4.0
       ]
@@ -114,6 +118,10 @@
       [
        1700000100000.0,
        140.0
+      ],
+      [
+       1700014500000.0,
+       -4.0
       ]
      ]
     },
@@ -362,8 +370,8 @@
    "cum_tier0_lending_yield_usd": 3.9014,
    "equity_usd": 99996.9936,
    "ewma_apr_by_key": {
-    "ETH@binance:long_hl": 4.0,
-    "ETH@binance:short_hl": 140.0
+    "ETH@binance:long_hl": -89.6,
+    "ETH@binance:short_hl": 89.6
    },
    "free_cash_usd": 0.0,
    "fx_peg_deviation_bps": 0.0,
@@ -421,6 +429,10 @@
    "spread_history_by_key": {
     "ETH@binance:long_hl": [
      [
+      1700000100000.0,
+      -140.0
+     ],
+     [
       1700014500000.0,
       4.0
      ]
@@ -429,6 +441,10 @@
      [
       1700000100000.0,
       140.0
+     ],
+     [
+      1700014500000.0,
+      -4.0
      ]
     ]
    },

@@ -6,6 +6,8 @@ import math
 import statistics
 
 from hl_quant import hl_hip3_builder_arb as hip3
+from hl_quant.alpha.carry.entry_gates import spread_ewma_weight
+from hl_quant.apps.carry_entry import record_signed_spread
 from hl_quant.apps.hip3.context import Hip3Tick
 from hl_quant.apps.hip3.pricing import _effective_hip3_oracle_caps, _is_oracle_median_blocked
 from hl_quant.apps.hip3.state import _load_external_clean_streaks
@@ -38,12 +40,16 @@ def scan_candidates(tk: Hip3Tick) -> None:
         and (cfg.enable_variational_rwa or (str(getattr(m, "dex", "") or "").strip().lower() != "variational" and not str(getattr(m, "full_symbol", "") or "").startswith("variational:")))
         and (not allowed_dex_set or str(getattr(m, "dex", "") or "").strip().lower() in allowed_dex_set)
     ]
-    tk.opps = hip3.scan_hip3_cross_builder_arb(
+    # Every venue pair at any spread: the EWMA and APR history must also see the ticks below the entry
+    # APR, and a pair that fails an entry gate must not hide another pair of the same base symbol.
+    pairs = hip3.scan_hip3_cross_builder_arb(
         scan_markets,
         min_leg_vol_usd=cfg.min_leg_vol_usd,
-        min_spread_apr_pct=cfg.entry_apr_pct,
+        min_spread_apr_pct=0.0,
         book_fetcher=None,  # L2 books fetched below only for streak-qualified candidates
+        all_pairs=True,
     )
+    tk.opps = [o for o in pairs if o.spread_apr_pct >= cfg.entry_apr_pct]
     if cfg.crowded_short_convexity_bonus_apr_pct > 0.0 and tk.opps:
         # Prioritize liquid HIP-3 equities/indices where the long leg collects deeply negative
         # crowded-short funding (positive carry + short-squeeze convexity).
@@ -75,36 +81,38 @@ def scan_candidates(tk: Hip3Tick) -> None:
     }
     tk.apr_hist_by_key = apr_hist_by_key
     clean_keys: list[str] = []
-    alpha = max(0.05, min(1.0, float(cfg.ewma_alpha)))
+    ewma_weight = spread_ewma_weight(cfg.ewma_alpha, prev_ms=tk.prev_ms, now_ms=ts_ms)
     ora_win = max(1, int(cfg.oracle_div_history_window))
     apr_win = max(6, int(cfg.apr_history_window))
     min_hist_spacing_ms = int(max(0.0, float(cfg.min_streak_spacing_hours)) * 3_600_000)
     seen_ora_keys: set[str] = set()
-    for opp in tk.opps:
+    for opp in pairs:
         if not (math.isfinite(opp.spread_apr_pct) and math.isfinite(opp.oracle_divergence_bps)):
             continue
         k_opp = f"{opp.base_symbol}:{opp.short_symbol}->{opp.long_symbol}"
         seen_ora_keys.add(k_opp)
+        if not (nav_guard_triggered or tk.exit_only):
+            record_signed_spread(
+                ewma_apr_by_key,
+                apr_hist_by_key,
+                key=k_opp,
+                opposite_key=f"{opp.base_symbol}:{opp.long_symbol}->{opp.short_symbol}",
+                apr_pct=float(opp.spread_apr_pct),
+                ewma_weight=ewma_weight,
+                now_ms=ts_ms,
+                min_spacing_ms=min_hist_spacing_ms,
+                window=apr_win,
+            )
         if not nav_guard_triggered:
-            prev_e = ewma_apr_by_key.get(k_opp)
-            ewma_v = opp.spread_apr_pct if prev_e is None else (alpha * opp.spread_apr_pct + (1.0 - alpha) * float(prev_e))
-            ewma_apr_by_key[k_opp] = round(ewma_v, 4)
-
             o_hist = ora_hist_by_key.setdefault(k_opp, [])
             o_hist.append(round(float(opp.oracle_divergence_bps), 4))
             if len(o_hist) > ora_win:
                 del o_hist[:-ora_win]
             med_ora = float(statistics.median(o_hist))
             med_ora_by_key[k_opp] = round(med_ora, 3)
-
-            a_hist = apr_hist_by_key.setdefault(k_opp, [])
-            if not a_hist or (ts_ms - int(a_hist[-1][0])) >= max(1, min_hist_spacing_ms):
-                a_hist.append([float(ts_ms), round(float(opp.spread_apr_pct), 4)])
-                if len(a_hist) > apr_win:
-                    del a_hist[:-apr_win]
         else:
-            ewma_v = float(ewma_apr_by_key.get(k_opp, opp.spread_apr_pct))
             med_ora = float(med_ora_by_key.get(k_opp, opp.oracle_divergence_bps))
+        ewma_v = float(ewma_apr_by_key.get(k_opp, opp.spread_apr_pct))
         eff_gate_apr = ewma_v if cfg.use_ewma_entry_gate else opp.spread_apr_pct
         eff_ora_cap_c, eff_med_base_c = _effective_hip3_oracle_caps(opp, cfg)
         high_apr_c = float(opp.spread_apr_pct) >= 100.0

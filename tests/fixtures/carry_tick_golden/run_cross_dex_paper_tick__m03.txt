@@ -22,8 +22,8 @@
     "equity_usd": 49997.4746,
     "est_exit_costs_usd": 0,
     "ewma_apr_by_key": {
-     "ETH@lighter:Long HL / Short lighter": 85.0,
-     "ETH@lighter:Short HL / Long lighter": 35.0
+     "ETH@lighter:Long HL / Short lighter": 7.0,
+     "ETH@lighter:Short HL / Long lighter": -7.0
     },
     "free_cash_usd": 0.0,
     "gate_hourly_buckets": {
@@ -69,6 +69,10 @@
     "spread_history_by_key": {
      "ETH@lighter:Long HL / Short lighter": [
       [
+       1700000100000.0,
+       -35.0
+      ],
+      [
        1700014500000.0,
        85.0
       ]
@@ -77,6 +81,10 @@
       [
        1700000100000.0,
        35.0
+      ],
+      [
+       1700014500000.0,
+       -85.0
       ]
      ]
     },
@@ -363,8 +371,8 @@
    "equity_usd": 49997.4746,
    "est_exit_costs_usd": 0,
    "ewma_apr_by_key": {
-    "ETH@lighter:Long HL / Short lighter": 85.0,
-    "ETH@lighter:Short HL / Long lighter": 35.0
+    "ETH@lighter:Long HL / Short lighter": 7.0,
+    "ETH@lighter:Short HL / Long lighter": -7.0
    },
    "free_cash_usd": 0.0,
    "gate_hourly_buckets": {
@@ -410,6 +418,10 @@
    "spread_history_by_key": {
     "ETH@lighter:Long HL / Short lighter": [
      [
+      1700000100000.0,
+      -35.0
+     ],
+     [
       1700014500000.0,
       85.0
      ]
@@ -418,6 +430,10 @@
      [
       1700000100000.0,
       35.0
+     ],
+     [
+      1700014500000.0,
+      -85.0
      ]
     ]
    },

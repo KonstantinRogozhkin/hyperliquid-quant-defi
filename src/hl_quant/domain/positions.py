@@ -140,9 +140,8 @@ def to_snapshot(schema: PositionSchema, row: Mapping[str, Any]) -> PositionSnaps
 # Engine-wide schemas: every sleeve of the engine is written by the same code.
 _ENGINE_SCHEMAS: dict[str, PositionSchema] = {
     # Autopilot fund and the virtual fund portfolios: one row per sleeve (``autopilot/fund_telemetry``).
-    "allocator": PositionSchema(
-        label="name", notional="allocation_usd", pnl="tick_pnl_usd", weight_pct="actual_weight_pct"
-    ),
+    # ``tick_pnl_usd`` is the sleeve's last hour, not the P&L of what it holds: that is in the book's own state.
+    "allocator": PositionSchema(label="name", notional="allocation_usd", weight_pct="actual_weight_pct"),
     # Cross-sectional baskets (``apps/xsec``): one signed leg per coin.
     "xsec": PositionSchema(
         label="coin",

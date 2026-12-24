@@ -41,6 +41,17 @@ it("builds return and drawdown points over the selected window", () => {
   expect(strategyChartPoints(series, "gross", "return", 0)[3].value).toBeCloseTo(5, 6);
 });
 
+it("measures drawdown from the historical peak, not from the start of the window", () => {
+  const point = (date: string, price: number) => ({ date, net_share_price: price, gross_share_price: price, phase: "paper" });
+  const book = [point("2026-12-05", 1), point("2026-12-10", 1.05), point("2026-12-17", 1.02), point("2026-12-24", 1.03)];
+  const week = strategyChartPoints(book, "net", "drawdown", 7);
+  expect(week).toHaveLength(2);
+  expect(week[1].value).toBeCloseTo((1.03 / 1.05 - 1) * 100, 6);
+  // The first day of a strategy comes as full timestamps
+  const firstDay = ["10:00:00", "11:00:00", "12:00:00"].map((h, i) => point(`2026-12-24T${h}Z`, 1 + i / 100));
+  expect(strategyChartPoints(firstDay, "net", "return", 0).map((p) => new Date(p.ts).getUTCHours())).toEqual([10, 11, 12]);
+});
+
 const detail = {
   id: "cex_dex_paper",
   name: "CEX DEX",

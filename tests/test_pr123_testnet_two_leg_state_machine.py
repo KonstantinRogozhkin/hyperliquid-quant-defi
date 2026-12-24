@@ -5,6 +5,7 @@ IOC fill verification + slippage collar, orphan watchdog, and Go-Live Gate Testn
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import time
 from typing import Any
@@ -443,6 +444,7 @@ def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_ga
     ap_dir = tmp_path / "hl_autopilot"
     ap_dir.mkdir(parents=True)
     t0_ms = 1_794_000_000_000
+    now = datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc)
     pd.DataFrame(
         [
             {"tick_ms": t0_ms, "net_equity_usd": 250_000.0, "rebalance_cost_usd": 0.0},
@@ -455,7 +457,7 @@ def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_ga
     pd.DataFrame(
         [
             {
-                "tick_ms": t0_ms + (i + 1) * 86_400_000,
+                "tick_ms": t0_ms + (i + 12) * 86_400_000,  # within 14 days of ``now``
                 "observed_at_utc": "2026-11-28 12:00 UTC",
                 "action": "CLOSE",
                 "base_symbol": f"COIN{i}",
@@ -502,7 +504,7 @@ def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_ga
 
     # Testnet DD 6.24% -> Gate #5 fails, total_count stays 9!
     ov_dd = {**base_ov, "testnet_risk": {"drawdown_from_peak_pct": 6.24, "capital_loss_pct": 6.24, "unmanaged_orphan_positions": 0}}
-    g_dd = pb.build_payback_payload(tmp_path, overview=ov_dd)["go_live_gate"]
+    g_dd = pb.build_payback_payload(tmp_path, overview=ov_dd, now_utc=now)["go_live_gate"]
     assert g_dd["total_count"] == 9
     assert g_dd["ready_for_mainnet"] is False
     c5_dd = next(c for c in g_dd["criteria"] if c["id"] == "testnet_alo_quality")
@@ -511,14 +513,14 @@ def test_pr123_go_live_gate_fails_on_testnet_drawdown_or_orphans_preserving_9_ga
 
     # Active unmanaged orphan -> Gate #5 fails!
     ov_orph = {**base_ov, "testnet_risk": {"drawdown_from_peak_pct": 1.2, "capital_loss_pct": 1.2, "unmanaged_orphan_positions": 2}}
-    g_orph = pb.build_payback_payload(tmp_path, overview=ov_orph)["go_live_gate"]
+    g_orph = pb.build_payback_payload(tmp_path, overview=ov_orph, now_utc=now)["go_live_gate"]
     c5_orph = next(c for c in g_orph["criteria"] if c["id"] == "testnet_alo_quality")
     assert c5_orph["passed"] is False
     assert "2 orphan(s)" in c5_orph["actual_en"]
 
     # Clean Testnet risk (<5% DD, 0 orphans) -> all 9 gates pass!
     ov_ok = {**base_ov, "testnet_risk": {"drawdown_from_peak_pct": 1.2, "capital_loss_pct": 1.2, "unmanaged_orphan_positions": 0}}
-    g_ok = pb.build_payback_payload(tmp_path, overview=ov_ok)["go_live_gate"]
+    g_ok = pb.build_payback_payload(tmp_path, overview=ov_ok, now_utc=now)["go_live_gate"]
     assert g_ok["total_count"] == 9
     assert g_ok["passed_count"] == 9
     assert g_ok["ready_for_mainnet"] is True

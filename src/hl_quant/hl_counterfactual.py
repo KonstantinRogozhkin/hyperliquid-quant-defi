@@ -22,6 +22,16 @@ from typing import Any
 
 from hl_quant.common.frames import string_records
 from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
+from hl_quant.diagnostics.counterfactual_coverage import (
+    HIP3_SCAN_MIN_SPREAD_APR_PCT,
+    MIN_VERDICT_COVERAGE,
+    _avg_apr_in_window,
+    _obs_key,
+    _window_stats,
+    absent_samples,
+    cross_dex_cutoffs,
+    window_coverage,
+)
 from hl_quant.diagnostics.counterfactual_gates import (
     _bound_pending_gates_fair,
     _gate_direction_tag,
@@ -79,33 +89,12 @@ def _opt_f(value: Any) -> float | None:
     return x if math.isfinite(x) else None
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def _first_opt_f(*values: Any) -> float | None:
     for v in values:
         parsed = _opt_f(v)
         if parsed is not None:
             return parsed
     return None
-
-
-def _obs_key(strategy_id: str, symbol: str, venue: str = "", *, dir_tag: str = "") -> str:
-    s_norm = canonical_strategy_id(strategy_id)
-    sym_u = str(symbol or "").strip().upper()
-    ven_l = str(venue or "").strip().lower()
-    dir_l = str(dir_tag or "").strip().lower()
-    base = f"{s_norm}|{sym_u}|{ven_l}" if ven_l else f"{s_norm}|{sym_u}"
-    return f"{base}|dir:{dir_l}" if dir_l else base
 
 
 def _snapshot_ts_ms(doc: dict[str, Any], path: Path) -> int:
@@ -120,8 +109,6 @@ def _snapshot_ts_ms(doc: dict[str, Any], path: Path) -> int:
         return int(path.stat().st_mtime * 1000.0)
     except OSError:
         return 0
-
-
 
 
 def _emit_short_hl_pair_rates(
@@ -240,9 +227,14 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
 
             df_cd = pd.read_parquet(cd_pq)
             pq_ts = int(cd_pq.stat().st_mtime * 1000.0)
+            cd_rows: list[tuple[str, int, float]] = []
             for rec in string_records(df_cd):
                 r_ts = int(_f(rec.get("observed_at_ms") or rec.get("ts_ms"), pq_ts))
                 _ingest_cross_dex_row(rec, r_ts)
+                r_spr = _opt_f(rec.get("spread_apr_pct"))
+                if r_spr is not None and r_ts >= min_keep_ms:
+                    cd_rows.append((_clean_str(rec.get("other_dex"), rec.get("venue")), r_ts, abs(r_spr)))
+            out.extend(cross_dex_cutoffs(cd_rows))
         except Exception:
             pass
 
@@ -257,11 +249,19 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
         if sym and s_sym and l_sym and apr is not None:
             out.append((_obs_key("hip3_paper", sym, dir_tag=f"{s_sym}/{l_sym}"), ts, apr))
             out.append((_obs_key("hip3_paper", sym, dir_tag=f"{l_sym}/{s_sym}"), ts, -apr))
+            # The scan keeps one pair per underlying: any other pair of it paid no more than this one.
+            out.append((_obs_key("hip3_paper", sym, dir_tag="cutoff"), ts, max(apr, HIP3_SCAN_MIN_SPREAD_APR_PCT)))
+
+    def _emit_hip3_cutoff(ts: int) -> None:
+        if ts >= min_keep_ms:
+            out.append((_obs_key("hip3_paper", "*", dir_tag="cutoff"), ts, HIP3_SCAN_MIN_SPREAD_APR_PCT))
 
     hip3_path = data_root / "hl_hip3_arb" / "snapshot.json"
     hip3_snap = read_json_safe(hip3_path)
     if isinstance(hip3_snap, dict):
         ts = _snapshot_ts_ms(hip3_snap, hip3_path)
+        if isinstance(hip3_snap.get("cross_builder_opps"), list):
+            _emit_hip3_cutoff(ts)
         for opp in hip3_snap.get("cross_builder_opps") or []:
             if isinstance(opp, dict):
                 _ingest_hip3_row(opp, ts)
@@ -272,9 +272,14 @@ def _harvest_current_rates(data_root: Path, *, min_keep_ms: int) -> list[tuple[s
 
             df_h = pd.read_parquet(hip3_hist)
             if not df_h.empty:
+                scan_ts: set[int] = set()
                 for rec in string_records(df_h.tail(400)):
                     r_ts = int(_f(rec.get("ts_ms") or rec.get("observed_at_ms")))
                     _ingest_hip3_row(rec, r_ts)
+                    scan_ts.add(r_ts)
+                # The oldest scan may be cut by the tail: its missing pairs prove nothing.
+                for r_ts in sorted(scan_ts)[1 if len(df_h) > 400 else 0 :]:
+                    _emit_hip3_cutoff(r_ts)
         except Exception:
             pass
 
@@ -355,33 +360,6 @@ def _trade_direction_tag(strategy_id: str, tr: dict[str, Any]) -> str:
                 return "long_yu"
         return ""
     return ""
-
-
-
-
-def _window_stats(
-    series: list[list[float]],
-    *,
-    start_ms: int,
-    end_ms: int,
-) -> tuple[float | None, int, float]:
-    pts = [(int(ts), float(apr)) for ts, apr in series if start_ms <= int(ts) <= end_ms]
-    if not pts:
-        return None, 0, 0.0
-    pts.sort(key=lambda p: p[0])
-    avg_v = sum(p[1] for p in pts) / len(pts)
-    span_h = max(0.0, (pts[-1][0] - pts[0][0]) / 3_600_000.0)
-    return avg_v, len(pts), round(span_h, 2)
-
-
-def _avg_apr_in_window(
-    series: list[list[float]],
-    *,
-    start_ms: int,
-    end_ms: int,
-) -> float | None:
-    avg_v, _, _ = _window_stats(series, start_ms=start_ms, end_ms=end_ms)
-    return avg_v
 
 
 def _lookup_series(
@@ -465,10 +443,11 @@ def _mature_pending_gate(
     adverse_basis_pen = max(0.0, -entry_exec_basis) if entry_exec_basis is not None else 0.0
     rt_cost_bps = round(base_rt_cost_bps + max(slip_pen, adverse_basis_pen), 2)
     ser = _lookup_series(obs_store, strategy_id=sid, symbol=sym, venue=ven, dir_tag=dir_tag)
+    absent = absent_samples(obs_store, ser, strategy_id=sid, symbol=sym, venue=ven) if ser else []
 
     # Intermediate 6h shadow check
     if pev.get("avg_apr_6h_pct") is None and eff_now >= ev_ts + SIX_HOURS_MS and ser:
-        avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
+        avg_6h_raw = _avg_apr_in_window(ser + absent, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
         if avg_6h_raw is not None:
             pev["avg_apr_6h_pct"] = round(avg_6h_raw - gate_borrow_drag, 2)
 
@@ -477,21 +456,26 @@ def _mature_pending_gate(
     if not ser:
         # Drop expired pending items that never acquired rate observations within 48h past maturity
         return ("drop" if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS else "wait"), None
-    avg_24h, samples_24h, coverage_h_24h = _window_stats(
-        ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS
-    )
+    _, samples_24h, coverage_h_24h = _window_stats(ser, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
+    avg_24h = _avg_apr_in_window(ser + absent, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
+    coverage = window_coverage(ser, absent, start_ms=ev_ts + 1, end_ms=ev_ts + TWENTY_FOUR_HOURS_MS)
     if avg_24h is None:
         return ("drop" if eff_now >= ev_ts + 2 * TWENTY_FOUR_HOURS_MS else "wait"), None
     avg_6h = _opt_f(pev.get("avg_apr_6h_pct"))
     if avg_6h is None:
-        avg_6h_raw = _avg_apr_in_window(ser, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
+        avg_6h_raw = _avg_apr_in_window(ser + absent, start_ms=ev_ts + 1, end_ms=ev_ts + SIX_HOURS_MS)
         if avg_6h_raw is not None:
             avg_6h = round(avg_6h_raw - gate_borrow_drag, 2)
     eff_gate_apr = avg_24h - gate_borrow_drag
     gross_24h_bps = (eff_gate_apr * 100.0) / 365.0
     shadow_net_bps = round(gross_24h_bps - rt_cost_bps, 2)
     would_have_paid_back = shadow_net_bps > 0.0
-    coverage_quality = "full" if (samples_24h >= 4 and coverage_h_24h >= 6.0) else "sparse"
+    if would_have_paid_back and coverage < MIN_VERDICT_COVERAGE:
+        # Only an upper bound pays: neither missed alpha nor a mirage can be claimed.
+        return "drop", None
+    coverage_quality = (
+        "full" if (samples_24h >= 4 and coverage_h_24h >= 6.0 and coverage >= MIN_VERDICT_COVERAGE) else "sparse"
+    )
     verdict = "true_missed_alpha" if would_have_paid_back else "saved_from_funding_mirage"
     pev_reason = _clean_str(pev.get("reason")) or None
     pev_reason_raw = _clean_str(pev.get("reason_raw"), pev.get("reason")) or None
@@ -523,6 +507,7 @@ def _mature_pending_gate(
         **({"entry_exec_basis_bps": round(entry_exec_basis, 3)} if entry_exec_basis is not None else {}),
         "samples_24h": samples_24h,
         "coverage_hours_24h": coverage_h_24h,
+        **({"coverage_pct_24h": round(coverage * 100.0, 1)} if absent else {}),
         "coverage_quality": coverage_quality,
         "shadow_net_pnl_24h_bps": shadow_net_bps,
         "would_have_paid_back": would_have_paid_back,
@@ -627,10 +612,11 @@ def evaluate_counterfactuals(
                 ser = _lookup_series(obs_store, strategy_id=sid, symbol=pair, dir_tag=dir_tag)
             if not ser:
                 continue
+            absent = absent_samples(obs_store, ser, strategy_id=sid, symbol=pair)
 
             changed = False
             if entry.get("would_have_earned_4h_usd") is None and eff_now >= closed_ms + FOUR_HOURS_MS:
-                avg_4h = _avg_apr_in_window(ser, start_ms=closed_ms + 1, end_ms=closed_ms + FOUR_HOURS_MS)
+                avg_4h = _avg_apr_in_window(ser + absent, start_ms=closed_ms + 1, end_ms=closed_ms + FOUR_HOURS_MS)
                 if avg_4h is not None:
                     eff_4h_apr = (
                         boros_side_sign * (avg_4h - boros_locked_fixed)
@@ -644,8 +630,11 @@ def evaluate_counterfactuals(
                     changed = True
 
             if entry.get("would_have_earned_24h_usd") is None and eff_now >= closed_ms + TWENTY_FOUR_HOURS_MS:
-                avg_24h = _avg_apr_in_window(ser, start_ms=closed_ms + 1, end_ms=closed_ms + TWENTY_FOUR_HOURS_MS)
+                w_24h = {"start_ms": closed_ms + 1, "end_ms": closed_ms + TWENTY_FOUR_HOURS_MS}
+                avg_24h = _avg_apr_in_window(ser + absent, **w_24h)
                 if avg_24h is not None:
+                    if absent:
+                        entry["coverage_pct_24h"] = round(window_coverage(ser, absent, **w_24h) * 100.0, 1)
                     eff_24h_apr = (
                         boros_side_sign * (avg_24h - boros_locked_fixed)
                         if boros_locked_fixed is not None

@@ -178,15 +178,14 @@ def test_backup_hl_data_tolerates_vanished_file_during_rotation(tmp_path: Path, 
     keep_file.write_text('{"ok": true}', encoding="utf-8")
     gone_file.write_text('{"line": 1}\n', encoding="utf-8")
 
-    orig_add = tarfile.TarFile.add
+    orig_copy = backup_mod.shutil.copy2
 
-    def flaky_add(self: tarfile.TarFile, name: str | Path, arcname: str | None = None, **kwargs: object) -> None:
-        if Path(name) == gone_file:
+    def flaky_copy(src: Path, dst: Path) -> None:
+        if Path(src) == gone_file:
             gone_file.unlink(missing_ok=True)
-            raise FileNotFoundError(str(name))
-        orig_add(self, name, arcname=arcname, **kwargs)
+        orig_copy(src, dst)
 
-    monkeypatch.setattr(tarfile.TarFile, "add", flaky_add)
+    monkeypatch.setattr(backup_mod.shutil, "copy2", flaky_copy)
     res = backup_mod.create_data_backup(
         data_dir,
         backup_dir=tmp_path / "backups",

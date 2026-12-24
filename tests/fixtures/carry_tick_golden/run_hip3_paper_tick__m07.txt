@@ -34,7 +34,7 @@
     "equity_usd": 50013.3126,
     "est_exit_costs_usd": 0,
     "ewma_apr_by_key": {
-     "NVDA:xyz:NVDA->io:NVDA": 39.75
+     "NVDA:xyz:NVDA->io:NVDA": 30.6603
     },
     "free_cash_usd": 0.0,
     "gate_hourly_buckets": {
@@ -325,7 +325,7 @@
      1.0,
      2.0,
      0.725,
-     27.0,
+     3.0,
      1.1798,
      "dev",
      "0173f8d3affc",
@@ -397,7 +397,7 @@
    "equity_usd": 50013.3126,
    "est_exit_costs_usd": 0,
    "ewma_apr_by_key": {
-    "NVDA:xyz:NVDA->io:NVDA": 39.75
+    "NVDA:xyz:NVDA->io:NVDA": 30.6603
    },
    "free_cash_usd": 0.0,
    "gate_hourly_buckets": {
@@ -508,7 +508,7 @@
     "exit_short_limit_px": null,
     "final_net_pnl_usd": 1.1798,
     "funding_pnl_usd": 2.0548,
-    "hours_held": 27.0,
+    "hours_held": 3.0,
     "l2_slip_bps": 2.0,
     "leg_notional_usd": 2500.0,
     "limit_px": null,

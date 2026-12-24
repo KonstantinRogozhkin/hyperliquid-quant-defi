@@ -289,7 +289,9 @@ class StatisticalPolicy(PaperRiskPolicy):
     min_history_days: int = 7
     lookback_days: int = 60
     incubation_weight: float = 0.01
-    # Mean returns shrink toward 0 by n / (n + mean_shrink_days): noisy short tracks earn little weight.
+    # Mean returns shrink toward 0 by n / (n + mean_shrink_days). Every sleeve shares the same n, so the factor
+    # cancels when the scores are normalized: it moves the payback gate's estimate, never the weights.
+    # Weights that depend on the evidence need VolTargetSharpePolicy.evidence_full_t.
     mean_shrink_days: float = 30.0
     max_rebalance_payback_days: float | None = None
     min_rebalance_gain_to_cost_ratio: float | None = None
@@ -422,6 +424,24 @@ def _long_only_tangency(mu: np.ndarray, cov: np.ndarray) -> list[float]:
             break
         active = [i for i, wi in zip(active, w, strict=True) if wi > 0]
     return [float(x) for x in weights]
+
+
+# Annual volatility under which a track is treated as flat: a sleeve that only earns interest on idle cash
+# differs from Tier-0 by rounding, and dividing that by its own near-zero error would read as proof.
+_EVIDENCE_VOL_FLOOR_PCT = 1.0
+
+
+def _excess_t_stats(names: list[str], excess: np.ndarray) -> dict[str, float]:
+    """t-statistic of each sleeve's mean daily excess return (rows are days, columns are sleeves)."""
+    n = int(excess.shape[0])
+    floor = _EVIDENCE_VOL_FLOOR_PCT / 100.0 / math.sqrt(DAYS_PER_YEAR)
+    error = np.maximum(np.std(excess, axis=0, ddof=1), floor) / math.sqrt(n)
+    return {k: float(t) for k, t in zip(names, np.mean(excess, axis=0) / error, strict=True)}
+
+
+def evidence_share(t_stat: float, full_t: float) -> float:
+    """Share of its weight a sleeve has earned: none at t <= 0, all of it from ``full_t`` on."""
+    return max(0.0, min(1.0, t_stat / full_t))
 
 
 def _water_fill(scores: dict[str, float], budget: float, cap: float) -> dict[str, float]:
@@ -625,7 +645,7 @@ class AiDecisionPolicy(PaperRiskPolicy):
 
 @dataclass(frozen=True)
 class VolTargetSharpePolicy(StatisticalPolicy):
-    """Dynamic vol-targeted shrunk-Sharpe + inverse-vol allocator for shadow V4 portfolios."""
+    """Dynamic vol-targeted Sharpe + inverse-vol allocator of the live fund and its shadow variants."""
 
     method: str = "vol_target_sharpe"
     target_ann_vol_pct: float = 6.0
@@ -649,6 +669,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     # Opt-in: hold the volatility target on the coins the XS baskets own now, not only on their past returns.
     # Baskets with unrelated histories can end up in the same trade; their returns show it only afterwards.
     limit_holdings_vol: bool = False
+    # Opt-in, 0 = off: the t-statistic of the mean excess over Tier-0 at which a sleeve earns its whole weight.
+    # Below it the weight falls in proportion, at t <= 0 it is zero, and what is taken away stays in Tier-0.
+    evidence_full_t: float = 0.0
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
@@ -666,6 +689,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
                 out.pop(flag, None)
         if self.target_weight_ewma_alpha is None:
             out.pop("target_weight_ewma_alpha", None)
+        if self.evidence_full_t <= 0.0:
+            out.pop("evidence_full_t", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
@@ -774,6 +799,7 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         est_port_vol_pct = 0.0
         raw_scores: dict[str, float] = {}
         observed_vol_pct: dict[str, float] = {}
+        evidence_t: dict[str, float] = {}
         if estimated and mature_budget > 1e-12:
             dated = {n: _dated_daily_returns(sleeves.get(n) or {}) for n in estimated}
             matrix, n = _aligned_return_matrix(
@@ -799,6 +825,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             combined = blend * tang_n + (1.0 - blend) * inv_vol_n
             raw_scores = {k: float(s) for k, s in zip(estimated, combined, strict=True)}
             w_mat = _water_fill(raw_scores, mature_budget, self.max_sleeve_weight)
+            if self.evidence_full_t > 0.0:
+                evidence_t = _excess_t_stats(estimated, excess)
+                w_mat = {k: w * evidence_share(evidence_t[k], self.evidence_full_t) for k, w in w_mat.items()}
             if self.limit_holdings_vol:
                 # Measure the baskets at the size the XS limit lets through, or carry pays for risk nobody takes.
                 self._cap_xs(w_mat)
@@ -856,6 +885,12 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             record["dvol_vrp_filter"] = vrp_diag
         if holdings_diag is not None:
             record["holdings_vol"] = holdings_diag
+        if self.evidence_full_t > 0.0:
+            record["evidence"] = {
+                "full_t": float(self.evidence_full_t),
+                "excess_t": {k: round(t, 3) for k, t in sorted(evidence_t.items())},
+                "share": {k: round(evidence_share(t, self.evidence_full_t), 4) for k, t in sorted(evidence_t.items())},
+            }
         return out, record
 
     def _cap_xs(self, weights: dict[str, float]) -> None:

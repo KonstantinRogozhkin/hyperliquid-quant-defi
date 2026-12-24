@@ -38,7 +38,7 @@ def main(
 ) -> None:
     _load_dotenv(ROOT / ".env")
     cfg = oea.OnChainEventConfig(top_whales=top_whales)
-    res = oea.run_onchain_event_tick(state_dir=state_dir, cfg=cfg)
+    res = oea.run_onchain_event_tick(state_dir=state_dir, cfg=cfg, defer_alert_state=True)
     md = oea.format_onchain_events_markdown(res)
     _write_text_atomic(state_dir / "report.md", md)
     if report_path is not None:
@@ -56,9 +56,9 @@ def main(
                 rich = oea.format_onchain_events_telegram_rich_html(res)
                 tg = pt.send_telegram_rich_message(rich, bot_token=token, chat_id=chat_id, thread_id=thread_id)
                 typer.echo(f"telegram={json.dumps(tg)}", err=True)
-            except Exception as exc:
+                oea.mark_alerts_sent(state_dir, res)
+            except Exception as exc:  # the alert stays unsent, so the next tick repeats it
                 typer.echo(f"telegram_warn={exc}", err=True)
-
     typer.echo(md)
 
 
