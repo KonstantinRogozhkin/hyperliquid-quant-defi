@@ -1083,6 +1083,14 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
             str(uw_max_tickers()),
         ]
 
+    def _data_backup_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
+        return [
+            py,
+            str(root / "scripts/ops/backup_hl_data.py"),
+            "--data-root",
+            str(data_dir / "paper"),
+        ]
+
     def _risk_probe_cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
         return [
             py,
