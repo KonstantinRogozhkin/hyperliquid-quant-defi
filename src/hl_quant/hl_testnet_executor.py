@@ -2587,6 +2587,18 @@ def extract_hl_order_statuses(resp: Any) -> tuple[list[Any], str | None]:
     return (statuses if isinstance(statuses, list) else []), None
 
 
+def _extract_batch_statuses(resp: Any, n_orders: int) -> tuple[list[Any], str | None]:
+    """:func:`extract_hl_order_statuses` for a batch of ``n_orders``.
+
+    A pre-validation failure returns one error for the whole payload. It belongs to every order: left without a
+    status, the others would look lost in flight on the next boot and block entries for a cycle.
+    """
+    statuses, err_msg = extract_hl_order_statuses(resp)
+    if err_msg is None and len(statuses) == 1 < n_orders and isinstance(statuses[0], dict) and statuses[0].get("error"):
+        return [], str(statuses[0]["error"])
+    return statuses, err_msg
+
+
 class HyperliquidTestnetSDKAdapter:
     """Live Hyperliquid Testnet adapter via ``hyperliquid-python-sdk`` (hard-pinned to Testnet)."""
 
@@ -2745,7 +2757,7 @@ class HyperliquidTestnetSDKAdapter:
                 req["cloid"] = cloid_obj
             reqs.append(req)
         resp = self._exchange.bulk_orders(reqs)
-        statuses, err_msg = extract_hl_order_statuses(resp)
+        statuses, err_msg = _extract_batch_statuses(resp, len(orders))
         out: list[dict[str, Any]] = []
         for idx, o in enumerate(orders):
             if err_msg is not None:
@@ -2768,7 +2780,7 @@ class HyperliquidTestnetSDKAdapter:
                 ord_spec["cloid"] = cloid_obj
             reqs.append({"oid": int(oid), "order": ord_spec})  # type: ignore[arg-type]
         resp = self._exchange.bulk_modify_orders_new(reqs)
-        statuses, err_msg = extract_hl_order_statuses(resp)
+        statuses, err_msg = _extract_batch_statuses(resp, len(modifications))
         out: list[dict[str, Any]] = []
         for idx, (oid, o) in enumerate(modifications):
             if err_msg is not None:
@@ -3283,6 +3295,16 @@ def _is_post_only_cross_rejection(resp: dict[str, Any]) -> bool:
     )
 
 
+def _unknown_status_record(order: PlannedOrder, err: str) -> dict[str, Any]:
+    """Record of a submission that raised: the reply was lost, so the order may still rest on the exchange."""
+    return {
+        "order": order.to_dict(),
+        "status": "err",
+        "status_unknown": True,
+        "response": {"status": "err", "response": err},
+    }
+
+
 def _submit_alo_orders(
     adapter: Any,
     orders: list[PlannedOrder],
@@ -3302,17 +3324,13 @@ def _submit_alo_orders(
                     return resps
             except Exception as exc:
                 err_str = f"{type(exc).__name__}: {exc}"
-                return [
-                    {"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}}
-                    for o in batch
-                ]
+                return [_unknown_status_record(o, err_str) for o in batch]
         out_single: list[dict[str, Any]] = []
         for o in batch:
             try:
                 out_single.append(adapter.place_alo_order(o))
             except Exception as exc:
-                err_str = f"{type(exc).__name__}: {exc}"
-                out_single.append({"order": o.to_dict(), "status": "err", "response": {"status": "err", "response": err_str}})
+                out_single.append(_unknown_status_record(o, f"{type(exc).__name__}: {exc}"))
         return out_single
 
     resps = _submit_once(orders)
@@ -3330,6 +3348,18 @@ def _submit_alo_orders(
             for idx, r_new in zip(retry_indices, retry_resps, strict=False):
                 resps[idx] = r_new
     return resps
+
+
+def _resting_orders_from_replies(orders: list[PlannedOrder], records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``{coin, oid}`` of the orders the exchange confirmed as resting, for a cancel without an account read."""
+    out: list[dict[str, Any]] = []
+    for order, rec in zip(orders, records, strict=False):
+        statuses, _ = extract_hl_order_statuses(rec.get("response") if isinstance(rec, dict) else None)
+        for st in statuses:
+            oid = safe_int(st["resting"].get("oid")) if isinstance(st, dict) and isinstance(st.get("resting"), dict) else None
+            if oid is not None:
+                out.append({"coin": order.coin, "oid": oid})
+    return out
 
 
 def _execute_two_leg_sequential(
@@ -3375,6 +3405,11 @@ def _execute_two_leg_sequential(
     5. If ``leg_a`` had zero fill, skip ``leg_b`` completely (zero residual delta). Otherwise refresh
        & revalidate market data, scale ``leg_b`` proportionally to ``leg_a``'s confirmed filled
        notional, and submit ``leg_b`` pure-ALO.
+
+    A first leg whose submission raised has an unknown status, not a rejection: it is polled and cancelled
+    like a resting one. When a unit fails midway (account or market reads down), its first leg is cancelled
+    by the order ids from the replies and the remaining units are skipped, so the cycle still reaches its
+    audit record and the leg reconciliation.
     """
     foreign = set(foreign_coins or ())
     f_oids = set(foreign_oids or ())
@@ -3580,11 +3615,32 @@ def _execute_two_leg_sequential(
         placed.extend(rem_resps)
 
     ro_coins = {o.coin for o in ro_orders}
-    cur_acct = fetch_account_fn() if ro_orders else account
     timeout_s = max(0.0, float(limits.two_leg_first_leg_timeout_s))
     poll_s = max(0.05, float(poll_interval_s))
+    cur_acct = account
+    acct_is_stale = bool(ro_orders)
+    # First-leg orders of the current unit that may still rest, and whether the status of any is unknown.
+    open_leg_a: list[dict[str, Any]] = []
+    leg_a_outstanding = False
 
-    for unit_idx, (leg_a, leg_b, unit_label) in enumerate(units):
+    def _read_account() -> AccountSnapshot:
+        """``fetch_account_fn`` with spaced retries: a 429 burst outlives the reader's own 0.15 s of retries."""
+        first_try = monotonic_fn()
+        for attempt in range(3):
+            try:
+                return fetch_account_fn()
+            except Exception:
+                # Intentional broad catch: any failed read is retried briefly, then handled by the unit guard below.
+                if attempt == 2 or monotonic_fn() - first_try > 10.0:
+                    raise
+                sleep_fn(poll_s * (attempt + 1))
+        raise RuntimeError("unreachable")
+
+    def _run_unit(unit_idx: int, leg_a: list[PlannedOrder], leg_b: list[PlannedOrder], unit_label: str) -> None:
+        nonlocal cur_acct, acct_is_stale, leg_a_outstanding
+        if acct_is_stale:
+            cur_acct = _read_account()
+            acct_is_stale = False
         leg_a_coins = sorted({o.coin for o in leg_a})
         leg_b_coins = sorted({o.coin for o in leg_b})
         unit_coins = sorted(set(leg_a_coins) | set(leg_b_coins))
@@ -3593,7 +3649,7 @@ def _execute_two_leg_sequential(
         # before starting any subsequent entry unit (or whenever time has elapsed since cycle start).
         unit_elapsed_s = max(0.0, monotonic_fn() - cycle_start_mono)
         if unit_idx > 0 or unit_elapsed_s > 0.0:
-            cur_acct = fetch_account_fn()
+            cur_acct = _read_account()
             eval_now_ms = _current_now_ms()
             if eff_data_root is not None:
                 from hl_quant.hl_circuit_breaker import is_entries_halted
@@ -3610,7 +3666,7 @@ def _execute_two_leg_sequential(
                             "fill_ratio": 0.0,
                         }
                     )
-                    continue
+                    return
 
             repriced_a, val_reasons_a = _refresh_and_validate_orders(leg_a, refresh_market=True)
             repriced_b, val_reasons_b = (
@@ -3630,7 +3686,7 @@ def _execute_two_leg_sequential(
                         "fill_ratio": 0.0,
                     }
                 )
-                continue
+                return
 
             unit_check_bbo = {c: cur_bbo[c] for c in unit_coins if c in cur_bbo}
             unit_check_targets = {
@@ -3658,7 +3714,7 @@ def _execute_two_leg_sequential(
                         "fill_ratio": 0.0,
                     }
                 )
-                continue
+                return
             leg_a = repriced_a
             leg_b = repriced_b
 
@@ -3684,7 +3740,10 @@ def _execute_two_leg_sequential(
         submitted.extend(leg_a)
         placed.extend(resps_a)
         ok_a = sum(1 for r in resps_a if _order_record_succeeded(r))
-        if ok_a == 0 or planned_a_ntl <= 1e-9:
+        unknown_a = any(isinstance(r, dict) and r.get("status_unknown") for r in resps_a)
+        open_leg_a.extend(_resting_orders_from_replies(leg_a, resps_a))
+        leg_a_outstanding = bool(open_leg_a) or unknown_a
+        if (ok_a == 0 and not unknown_a) or planned_a_ntl <= 1e-9:
             events.append(
                 {
                     "unit": unit_label,
@@ -3694,7 +3753,7 @@ def _execute_two_leg_sequential(
                     "fill_ratio": 0.0,
                 }
             )
-            continue
+            return
 
         def _leg_a_fill_ratio(snap: AccountSnapshot) -> float:
             filled_ntl = 0.0
@@ -3720,18 +3779,21 @@ def _execute_two_leg_sequential(
             ]
 
         start_t = monotonic_fn()
-        cur_acct = fetch_account_fn()
+        cur_acct = _read_account()
         fill_ratio = _leg_a_fill_ratio(cur_acct)
+        seen_resting = False
         while fill_ratio < 0.99:
             elapsed = monotonic_fn() - start_t
             resting_a = _resting_entry_orders(cur_acct)
+            seen_resting = seen_resting or bool(resting_a)
             if elapsed >= timeout_s or not resting_a:
                 break
             sleep_fn(min(poll_s, max(0.0, timeout_s - elapsed)))
-            cur_acct = fetch_account_fn()
+            cur_acct = _read_account()
             fill_ratio = _leg_a_fill_ratio(cur_acct)
 
-        cancel_unconfirmed = False
+        # An order with a lost reply that the account never showed may still arrive: leave it to reconciliation.
+        cancel_unconfirmed = unknown_a and not seen_resting and fill_ratio < 0.99
         if fill_ratio < 0.99:
             resting_a = _resting_entry_orders(cur_acct)
             if resting_a:
@@ -3739,10 +3801,14 @@ def _execute_two_leg_sequential(
                     adapter.cancel_all_open_orders(resting_a, fast=True)
                 except Exception:
                     cancel_unconfirmed = True
-                cur_acct = fetch_account_fn()
+                cur_acct = _read_account()
                 fill_ratio = _leg_a_fill_ratio(cur_acct)
                 if _resting_entry_orders(cur_acct):
                     cancel_unconfirmed = True
+
+        # From here on the first leg is filled, cancelled or reported through ``cancel_unconfirmed``.
+        open_leg_a.clear()
+        leg_a_outstanding = False
 
         if fill_ratio <= 1e-6:
             events.append(
@@ -3755,7 +3821,7 @@ def _execute_two_leg_sequential(
                     "first_leg_cancel_unconfirmed": cancel_unconfirmed,
                 }
             )
-            continue
+            return
 
         # Never finalize a partial second-leg hedge while an unfilled remainder of the first leg is
         # still resting uncancelled on the book (otherwise a later fill on the remainder creates
@@ -3772,7 +3838,7 @@ def _execute_two_leg_sequential(
                     "first_leg_cancel_unconfirmed": True,
                 }
             )
-            continue
+            return
 
         # Refresh & revalidate market data before submitting the delayed second leg.
         waited_s = max(0.0, monotonic_fn() - start_t)
@@ -3790,7 +3856,7 @@ def _execute_two_leg_sequential(
                         "first_leg_cancel_unconfirmed": cancel_unconfirmed,
                     }
                 )
-                continue
+                return
             leg_b = validated_b
             planned_b_ntl = sum(_order_ntl(o) for o in leg_b)
 
@@ -3916,7 +3982,7 @@ def _execute_two_leg_sequential(
             if scaled_b:
                 second_timeout_s = max(0.0, float(limits.two_leg_second_leg_timeout_s))
                 mid_shift_bps_cap = max(0.0, float(limits.leg_chase_mid_shift_bps))
-                cur_acct = fetch_account_fn()
+                cur_acct = _read_account()
                 resting_b = [
                     o
                     for o in cur_acct.open_orders
@@ -3959,7 +4025,7 @@ def _execute_two_leg_sequential(
                                 break
                         step_b = min(poll_s if poll_s > 0.0 else 0.1, max(0.01, second_timeout_s - elapsed_b))
                         sleep_fn(step_b)
-                        cur_acct = fetch_account_fn()
+                        cur_acct = _read_account()
                         resting_b = [
                             o
                             for o in cur_acct.open_orders
@@ -3969,7 +4035,7 @@ def _execute_two_leg_sequential(
                         ]
                 elif resting_b and poll_s > 0.0:
                     sleep_fn(min(poll_s, max(0.05, timeout_s * 0.25)))
-                    cur_acct = fetch_account_fn()
+                    cur_acct = _read_account()
 
             def _ioc_passes_stp(ord_cand: PlannedOrder) -> bool:
                 if not sibling_open_orders_by_subaccount:
@@ -4015,7 +4081,7 @@ def _execute_two_leg_sequential(
                             len(resting_b),
                             safe_exc_summary(exc),
                         )
-                    cur_acct = fetch_account_fn()
+                    cur_acct = _read_account()
                     unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
                     still_resting_b = [
                         o
@@ -4132,7 +4198,7 @@ def _execute_two_leg_sequential(
                                     }
                                 )
                     if ioc_submitted:
-                        cur_acct = fetch_account_fn()
+                        cur_acct = _read_account()
                         unhedged_delta_usd = _post_trade_imbalance_usd(cur_acct)
                     # Otherwise (or if completion IOC was rejected/partial), submit canonical reduce_only IOC unwind
                     if abs(unhedged_delta_usd) > 0.015 * slot_notional:
@@ -4200,6 +4266,30 @@ def _execute_two_leg_sequential(
                                         "unhedged_pct_of_slot": round((abs(unhedged_delta_usd) / slot_notional) * 100.0, 4),
                                     }
                                 )
+
+    for unit_idx, (leg_a, leg_b, unit_label) in enumerate(units):
+        try:
+            _run_unit(unit_idx, leg_a, leg_b, unit_label)
+        except Exception as exc:
+            # Intentional broad catch: whatever failed, the first leg must not stay in the book unattended.
+            _logger.warning("two_leg_unit_aborted unit=%s: %s", unit_label, safe_exc_summary(exc))
+            if open_leg_a:
+                try:
+                    adapter.cancel_all_open_orders(list(open_leg_a), fast=True)
+                except Exception as cancel_exc:
+                    _logger.warning("two_leg_abort_cancel_failed: %s", safe_exc_summary(cancel_exc))
+            events.append(
+                {
+                    "unit": unit_label,
+                    "phase": "aborted",
+                    "first_leg_coins": sorted({o.coin for o in leg_a}),
+                    "second_leg_coins": sorted({o.coin for o in leg_b}),
+                    "error": type(exc).__name__,
+                    "skipped_units": len(units) - unit_idx - 1,
+                    "first_leg_cancel_unconfirmed": leg_a_outstanding,
+                }
+            )
+            break
 
     return submitted, placed, {"enabled": True, "units": len(units), "events": events}
 

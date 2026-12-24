@@ -33,6 +33,21 @@ from hl_quant.common.env import env_bool
 from hl_quant.risk.xs_neutrality import Neutrality, load_constraints
 
 
+def resolve_foreign_scope(
+    account: ex.AccountSnapshot, mm_coins: str, mm_audit_log: Path | None
+) -> tuple[set[str], set[int]]:
+    """Coins and order ids on this account that belong to the market maker, not to the rebalance executor."""
+    mm_order_oids = ex.load_logged_order_oids(mm_audit_log)
+    mm_recent_min_ts = int(account.observed_at_ms or time.time() * 1000) - 6 * 3_600_000
+    foreign_coins = (
+        {c.strip() for c in mm_coins.split(",") if c.strip()}
+        | ex.load_logged_order_coins(mm_audit_log, min_ts_ms=mm_recent_min_ts)
+        | {str(o.get("coin") or "") for o in account.open_orders if ex.safe_int(o.get("oid")) in mm_order_oids}
+    )
+    foreign_coins.discard("")
+    return foreign_coins, mm_order_oids
+
+
 @dataclass
 class ExecutorPlan:
     """State handed from target shaping to execution (the locals the second half of ``main()`` read)."""
@@ -491,15 +506,8 @@ def build_executor_plan(
             if max_residual_delta_pct_nav is not None
             else max(0.0, _env_float("HL_TESTNET_MAX_RESIDUAL_DELTA_PCT_NAV", 2.5))
         )
-        mm_order_oids = ex.load_logged_order_oids(mm_audit_log)
-        mm_recent_min_ts = int(account.observed_at_ms or time.time() * 1000) - 6 * 3_600_000
         raw_mm_coins = mm_coins if mm_coins is not None else os.getenv("HL_MM_COINS", "")
-        foreign_coin_set = (
-            {c.strip() for c in raw_mm_coins.split(",") if c.strip()}
-            | ex.load_logged_order_coins(mm_audit_log, min_ts_ms=mm_recent_min_ts)
-            | {str(o.get("coin") or "") for o in account.open_orders if ex.safe_int(o.get("oid")) in mm_order_oids}
-        )
-        foreign_coin_set.discard("")
+        foreign_coin_set, mm_order_oids = resolve_foreign_scope(account, raw_mm_coins, mm_audit_log)
         if foreign_coin_set:
             valid_targets = {c: w for c, w in valid_targets.items() if c not in foreign_coin_set}
             if is_composite_sp_sa:

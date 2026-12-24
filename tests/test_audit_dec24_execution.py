@@ -15,6 +15,9 @@ from hl_quant import hl_post_trade_attribution as pta
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import hl_testnet_risk as risk
 from hl_quant.apps.testnet_executor import core as executor_core
+from hl_quant.apps.testnet_executor.ack_drift import acknowledge_position_drift
+from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
+from scripts.analytics import run_hl_testnet_ack_drift as ack_cli
 from scripts.analytics import run_hl_testnet_executor as runner
 
 PX = {"BTC": 50_000.0, "ETH": 2_000.0}
@@ -252,3 +255,196 @@ def test_misspelled_execution_core_flag_keeps_the_order_ledger(
     monkeypatch.setenv("HL_USE_EXECUTION_CORE", value)
     out = _run_live_cli(tmp_path, monkeypatch, FakeTestnet(HEDGED))
     assert ("execution_core" in out) is uses_core
+
+
+# --------------------------------------------------------------------------- OrderLedger opening balance and drift
+
+
+def _ledger_positions(root: Path) -> dict[str, float]:
+    with OrderLedger(default_order_ledger_path(root), read_only=True) as ledger:
+        return ledger.get_net_positions(venue="testnet_live")
+
+
+def _halted(out: dict[str, Any]) -> bool:
+    return bool(out["execution_core"]["boot_halted"])
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_new_or_quarantined_ledger_takes_the_open_book_as_its_opening_balance(tmp_path: Path, corrupt: bool) -> None:
+    fake = FakeTestnet({"BTC": 0.0010, "ETH": -0.0250})
+    if corrupt:
+        path = default_order_ledger_path(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"garbage" * 1000)
+    first = _core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2})
+    assert first["placed_count"] == 2 and not _halted(first)
+    assert [row["coin"] for row in first["execution_core"]["position_baseline"]] == ["BTC", "ETH"]
+    assert _ledger_positions(tmp_path) == pytest.approx(fake.pos)
+    # The second cycle used to read the pre-ledger position as drift and stop entries for good.
+    second = _core_cycle(fake, tmp_path, {"BTC": 0.1, "ETH": -0.1})
+    assert not _halted(second) and second["execution_core"]["position_baseline"] == []
+    assert not _halted(_core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2}))
+
+
+def test_baseline_leaves_market_maker_coins_alone(tmp_path: Path) -> None:
+    _core_cycle(FakeTestnet({"BTC": 0.0010, "ETH": -0.0250}), tmp_path, {"ETH": -0.0853}, foreign_coins={"BTC"})
+    assert set(_ledger_positions(tmp_path)) == {"ETH"}
+
+
+@pytest.mark.parametrize("flat_ledger", [False, True])
+def test_ledger_with_history_never_accepts_an_unknown_position_by_itself(tmp_path: Path, flat_ledger: bool) -> None:
+    fake = FakeTestnet()
+    _core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2})
+    if flat_ledger:
+        _core_cycle(fake, tmp_path, {"BTC": 0.0, "ETH": 0.0})
+        assert _ledger_positions(tmp_path) == {}
+    fake.pos["BTC"] = 0.0050  # a manual trade
+    for _ in range(2):
+        out = _core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2})
+        assert _halted(out) and out["execution_core"]["position_baseline"] == []
+        assert all(reduce_only for *_x, reduce_only in fake.sent[4 if flat_ledger else 2:])
+
+
+def test_operator_acknowledges_a_drift_that_nothing_else_clears(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, flat, hedged = FakeTestnet(), {"BTC": 0.0, "ETH": 0.0}, {"BTC": 0.2, "ETH": -0.2}
+    _core_cycle(fake, tmp_path, hedged)
+    fake.pos["ETH"] = round(fake.pos["ETH"] + 0.03, 8)  # liquidated / closed by hand: no fill of ours explains it
+    for weights in (hedged, flat, flat, hedged):
+        assert _halted(_core_cycle(fake, tmp_path, weights))  # even the flat account stays blocked
+
+    monkeypatch.setenv("HL_TESTNET_ACCOUNT_ADDRESS", "0x" + "2" * 40)
+    monkeypatch.setattr(ex, "fetch_testnet_account", lambda *_a: fake.account())
+    monkeypatch.setattr(risk, "fetch_testnet_asset_ctxs", lambda _c: {c: risk.AssetCtx(p, p, 0.0) for c, p in PX.items()})
+    cli = CliRunner()
+    before = _ledger_positions(tmp_path)
+    preview = json.loads(cli.invoke(ack_cli.app, ["--data-root", str(tmp_path)]).output)
+    assert preview["status"] == "preview"
+    assert [(d["coin"], d["diff_usd"]) for d in preview["differences"]] == [("ETH", pytest.approx(60.0))]
+    assert cli.invoke(ack_cli.app, ["--data-root", str(tmp_path), "--confirm"]).exit_code != 0  # no reason given
+    assert _ledger_positions(tmp_path) == before and _halted(_core_cycle(fake, tmp_path, hedged))
+
+    res = cli.invoke(ack_cli.app, ["--data-root", str(tmp_path), "--confirm", "--reason", "liquidated on 24 Dec"])
+    done = json.loads(res.output)
+    assert done["status"] == "acknowledged" and done["remaining_breaches"] == []
+    assert done["corrected"][0]["reason"] == "operator_ack: liquidated on 24 Dec"
+    out = _core_cycle(fake, tmp_path, hedged)
+    assert not _halted(out) and out["placed_count"] == 2
+    assert not _halted(_core_cycle(fake, tmp_path, hedged))
+
+
+def test_acknowledgement_counts_a_known_fill_once(tmp_path: Path) -> None:
+    """The fill of a resting own order is ingested as a fill, not written into the correction as well."""
+    fake = FakeTestnet(resting=("ETH",))
+    _core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2})
+    order = fake.open.pop()
+    fake.fill("ETH", "sell", float(order["sz"]), 2000.0, cloid=order["cloid"])
+    fake.pos["BTC"] = 0.0050
+    out = acknowledge_position_drift(
+        data_root=tmp_path, fetch_account_fn=fake.account, asset_ctxs={}, reason="manual BTC trade", confirm=True
+    )
+    assert [row["coin"] for row in out["corrected"]] == ["BTC"]
+    assert _ledger_positions(tmp_path) == pytest.approx(fake.pos)
+    assert not _halted(_core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2}))
+
+
+def test_watchdog_unwind_on_an_unused_ledger_starts_from_the_open_book(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeTestnet({"BTC": 0.0040, "ETH": -0.0586})  # +$83 net: the watchdog sheds the excess
+    _run_live_cli(tmp_path, monkeypatch, fake, extra=("--watchdog-only",))
+    assert fake.sent and all(reduce_only for *_x, reduce_only in fake.sent)
+    assert _ledger_positions(tmp_path) == pytest.approx(fake.pos)
+
+
+# --------------------------------------------------------------------------- unknown order status, failed account reads
+
+TWO_LEG = ex.RiskLimits(
+    max_entry_oracle_dev_pct=1, min_entry_top5_depth_usd=0, min_entry_depth_order_mult=0, max_post_trade_net_delta_pct=0,
+    two_leg_sequential_mode=True, two_leg_first_leg_timeout_s=0.3, two_leg_second_leg_timeout_s=0.1,
+)
+
+
+def _two_leg_cycle(fake: FakeTestnet, root: Path, fetch_account: Any = None) -> dict[str, Any]:
+    return _core_cycle(
+        fake, root, {"BTC": 0.2, "ETH": -0.2}, limits=TWO_LEG, book_depth_usd={"BTC": (1e6, 1e6), "ETH": (5e5, 5e5)},
+        fetch_account_fn=fetch_account or fake.account, fetch_bbo_fn=lambda _c: _bbo(), two_leg_poll_interval_s=0.05,
+        audit_log_path=root / "hl_testnet_audit.jsonl",
+    )
+
+
+class LostReply(FakeTestnet):
+    """The exchange processes the batch (or not, with ``arrives=False``) but the HTTP reply never comes back."""
+
+    arrives = True
+
+    def place_bulk_alo_orders(self, orders: list[Any]) -> list[dict[str, Any]]:
+        if self.arrives:
+            super().place_bulk_alo_orders(orders)
+        raise httpx.ReadTimeout("read timed out")
+
+
+def test_first_leg_with_a_lost_reply_is_found_and_cancelled(tmp_path: Path) -> None:
+    fake = LostReply(resting=("BTC", "ETH"))
+    out = _two_leg_cycle(fake, tmp_path)
+    event = out["two_leg_sequential"]["events"][0]
+    assert event["phase"] == "first_leg_unfilled_cancelled" and event["first_leg_cancel_unconfirmed"] is False
+    assert fake.open == [] and fake.pos == {}
+    assert not _halted(_two_leg_cycle(FakeTestnet(), tmp_path))  # the ledger knows the order was cancelled
+
+
+def test_first_leg_that_never_showed_up_is_reported_as_unconfirmed(tmp_path: Path) -> None:
+    fake = LostReply()
+    fake.arrives = False
+    event = _two_leg_cycle(fake, tmp_path)["two_leg_sequential"]["events"][0]
+    assert event["first_leg_cancel_unconfirmed"] is True and event["first_leg_coins"] == ["ETH"]
+
+
+@pytest.mark.parametrize("fails_for_good", [False, True])
+def test_failed_account_poll_never_leaves_the_first_leg_in_the_book(tmp_path: Path, fails_for_good: bool) -> None:
+    fake, calls = FakeTestnet(resting=("BTC", "ETH")), [0]
+
+    def flaky() -> ex.AccountSnapshot:
+        calls[0] += 1
+        if calls[0] == 4 or (fails_for_good and calls[0] > 4):
+            raise httpx.HTTPStatusError(
+                "429", request=httpx.Request("POST", "http://x"), response=httpx.Response(429)
+            )
+        return fake.account()
+
+    out = _two_leg_cycle(fake, tmp_path, flaky)
+    event = out["two_leg_sequential"]["events"][0]
+    assert fake.open == [] and fake.pos == {}
+    assert event["phase"] == ("aborted" if fails_for_good else "first_leg_unfilled_cancelled")
+    assert event["first_leg_cancel_unconfirmed"] is fails_for_good  # hands the coin over to the leg reconciliation
+    assert (tmp_path / "hl_testnet_audit.jsonl").is_file()
+
+
+def test_single_error_for_a_whole_batch_rejects_every_order(tmp_path: Path) -> None:
+    from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
+
+    class Sdk:
+        base_url = ex.TESTNET_API_URL
+
+        def bulk_orders(self, _reqs: Any) -> dict[str, Any]:
+            status = {"error": "Insufficient margin to place order. asset=3"}
+            return {"status": "ok", "response": {"type": "order", "data": {"statuses": [status]}}}
+
+    sdk = ex.HyperliquidTestnetSDKAdapter.__new__(ex.HyperliquidTestnetSDKAdapter)
+    sdk.api_url, sdk._exchange, sdk.is_agent_wallet = ex.TESTNET_API_URL, Sdk(), True  # type: ignore[assignment]
+    with OrderLedger(tmp_path / "ledger.sqlite3") as ledger:
+        venue = TestnetExecutorVenueAdapter(sdk, ledger=ledger, strategy_id="x")
+        recs = venue.place_bulk_alo_orders([ex.PlannedOrder(c, "buy", p, 50.0 / p, 50.0) for c, p in PX.items()])
+        assert not any(ex._order_record_succeeded(r) for r in recs)
+        assert ledger.get_open_orders() == []
+        assert ledger.reconcile_on_boot([], {}, recent_fills=[], venue="testnet_live", mark_prices={}).ok
+
+
+@pytest.mark.parametrize(("exchange_btc", "ok"), [(0.0, True), (0.001, False)])
+def test_reduce_only_order_dropped_by_the_exchange_is_not_lost_in_flight(
+    tmp_path: Path, exchange_btc: float, ok: bool
+) -> None:
+    with OrderLedger(tmp_path / "ledger.sqlite3") as ledger:
+        ledger.append_event("ORDER_SUBMITTED", cloid="0xabc", venue="testnet_live", strategy_id="x", coin="BTC",
+                            side="sell", reduce_only=True, oid=1, limit_px=50_000.0, order_sz=0.001)
+        rep = ledger.reconcile_on_boot([], {"BTC": exchange_btc}, venue="testnet_live", mark_prices=PX)
+    assert rep.ok is ok and (rep.reconciled_cancelled == ["0xabc"]) is ok
