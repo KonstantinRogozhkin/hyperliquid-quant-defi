@@ -7846,21 +7846,22 @@ tr.deal-row:focus-visible .deal-chevron {
 
   .sc2-table { overflow: visible; gap: 10px; }
   .sc2-head { display: none !important; }
-  .sc2-simple .sc2-row, .sc2-pro .sc2-row {
-    min-width: 0;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 12px 14px;
-    padding: 14px;
-  }
+  /* Name and button on the first line, every metric on the second. */
+  .sc2-simple .sc2-row, .sc2-pro .sc2-row { min-width: 0; align-items: start; gap: 8px 12px; padding: 10px 14px; }
+  .sc2-simple .sc2-row { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr); }
+  .sc2-pro .sc2-row { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.15fr) minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.75fr); }
   .sc2-group .sc2-table { gap: 0; }
-  .sc2-row > .sc2-name { grid-column: 1 / -1; }
-  .sc2-name small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .sc2-row > .sc2-name { grid-column: 1 / -2; grid-row: 1; align-self: center; }
+  .sc2-group .sc2-name small { display: none; } /* the group header above already says it */
+  .sc2-row .sc2-apr-meta { white-space: normal; }
+  .sc2-name small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }
   .sc2-row .sc2-risk, .sc2-featured-grid .sc2-risk { justify-self: start; }
-  .sc2-row > [data-label] { display: grid; gap: 4px; align-content: start; font-size: 14px; }
+  .sc2-row > [data-label] { display: grid; gap: 2px; align-content: start; font-size: 14px; }
   .sc2-row > [data-label]::before { content: attr(data-label); color: var(--muted); font-size: 12px; font-weight: 400; font-family: "HLThinSep", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  .sc2-row > .sc2-action { grid-column: 1 / -1; }
-  .sc2-row > .sc2-action .sc2-btn { width: 100%; }
-  .sc2-trend .mini-spark { width: 84px; }
+  .sc2-row > .sc2-action { grid-column: -2 / -1; grid-row: 1; justify-self: end; }
+  .sc2-row > .sc2-action .sc2-btn { width: auto; padding: 5px 12px; font-size: 13px; }
+  .sc2-row .sc2-trend .mini-spark { width: 64px; height: 24px; }
+  .sc2-row .sc2-cap-bar { display: none; }
   .sc2-group-head { padding: 14px 16px; }
 }
 @media (max-width: 650px) {
@@ -7945,15 +7946,16 @@ tr.deal-row:focus-visible .deal-chevron {
   .sc2-featured-grid > div > span:last-child { font-size: 11.5px; }
   .sc2-featured-grid .sc2-trend .mini-spark { width: 64px; height: 26px; }
   .sc2-table { gap: 6px; }
-  .sc2-simple .sc2-row, .sc2-pro .sc2-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; padding: 10px 12px; }
+  .sc2-simple .sc2-row, .sc2-pro .sc2-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 9px 12px; }
   .sc2-name b { font-size: 14.5px; }
   .sc2-name small { -webkit-line-clamp: 1; font-size: 12px; }
   .sc2-row > [data-label] { gap: 2px; font-size: 13px; }
   .sc2-row > [data-label]::before { font-size: 11px; }
-  .sc2-trend .mini-spark { width: 64px; height: 26px; }
   .sc2-trend { gap: 4px; flex-wrap: wrap; }
+  .sc2-row .sc2-trend .mini-spark { width: 44px; height: 20px; }
+  .sc2-row .sc2-trend-chip { padding: 1px 4px; font-size: 11px; }
+  .sc2-row .sc2-cap small:not(.warn) { display: none; }
   .sc2-risk { padding: 2px 8px; font-size: 11.5px; }
-  .sc2-row > .sc2-action .sc2-btn { padding: 6px 10px; font-size: 13px; }
   .sc2-group-head { padding: 10px 12px; }
   .sc2-group-head h3 { font-size: 15px; }
   .sc2-group-head p { display: none; }
@@ -7965,9 +7967,7 @@ tr.deal-row:focus-visible .deal-chevron {
   .sc2-heading .controls > * { flex: none; }
   .sc2-featured-grid .sc2-apr { white-space: nowrap; font-size: 15px; }
   .sc2-featured-actions .sc2-btn { padding: 7px 10px; font-size: 13.5px; }
-  .sc2-simple .sc2-row > .sc2-name, .sc2-pro .sc2-row > .sc2-name { grid-column: 1 / 3; grid-row: 1; }
-  .sc2-simple .sc2-row > .sc2-action, .sc2-pro .sc2-row > .sc2-action { grid-column: 3; grid-row: 1; justify-self: end; align-self: start; }
-  .sc2-row > .sc2-action .sc2-btn { width: auto; padding: 5px 10px; font-size: 12.5px; }
+  .sc2-row > .sc2-action .sc2-btn { padding: 5px 10px; font-size: 12.5px; }
   .sc2-row .sc2-apr { white-space: nowrap; }
 }
 @media (max-width: 650px) {
