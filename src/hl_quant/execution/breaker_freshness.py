@@ -24,6 +24,12 @@ def evaluation_is_stale(latch: Mapping[str, Any], now_ms: int | None) -> bool:
     return ts_ms - as_float(latch.get("evaluated_at_ms")) > MAX_EVALUATION_AGE_MS
 
 
+def tripped_only_by(latch: Mapping[str, Any], codes: frozenset[str]) -> bool:
+    """Whether every recorded reason of a trip is one of ``codes`` (a trip without reasons never is)."""
+    reasons = latch.get("reasons") or []
+    return bool(codes and reasons) and all(isinstance(r, dict) and r.get("code") in codes for r in reasons)
+
+
 def refresh_circuit_breaker(data_root: Path) -> None:
     """Evaluate the breaker without any network read, so a Testnet outage cannot freeze the other signals.
 

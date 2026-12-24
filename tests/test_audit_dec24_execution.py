@@ -532,3 +532,29 @@ def test_stale_circuit_breaker_evaluation_stops_entries(tmp_path: Path) -> None:
     assert check(runner_like, t0 + 50 * 60_000)[0] is True  # type: ignore[arg-type]  # the unchanged file is not cached for good
     cb.evaluate_global_circuit_breaker(tmp_path, now_ms=t0 + 50 * 60_000)
     assert cb.is_entries_halted(tmp_path, now_ms=t0 + 51 * 60_000) == (False, "")
+
+
+def test_testnet_drift_stops_testnet_but_not_the_fund(tmp_path: Path) -> None:
+    """Owner's decision of 2026-12-24: a Testnet position drift must not hold back the fund's rebalancing."""
+    import inspect
+    import json
+
+    from hl_quant.autopilot import tick as autopilot_tick
+    from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker, is_entries_halted
+
+    now = 1_798_128_000_000
+    fund = frozenset({"reconciliation_drift"})
+    assert 'ignore=frozenset({"reconciliation_drift"})' in inspect.getsource(autopilot_tick)
+
+    (tmp_path / "hl_reconciliation").mkdir()
+    (tmp_path / "hl_reconciliation" / "latest.json").write_text(json.dumps({"ok": False, "breaches": ["pos_drift:ETH"]}))
+    evaluate_global_circuit_breaker(tmp_path, now_ms=now)
+    assert is_entries_halted(tmp_path, now_ms=now) == (True, "reconciliation_drift")
+    assert is_entries_halted(tmp_path, now_ms=now, ignore=fund) == (False, "")
+    # An old evaluation still halts the fund, and so does any other reason next to the drift.
+    assert is_entries_halted(tmp_path, now_ms=now + 3_600_000, ignore=fund)[0]
+    (tmp_path / "hl_testnet_risk").mkdir()
+    (tmp_path / "hl_testnet_risk" / "latest.json").write_text(json.dumps({"drawdown_pct": 11.0, "kill_switch_drawdown_pct": 5.0}))
+    evaluate_global_circuit_breaker(tmp_path, now_ms=now)
+    halted, codes = is_entries_halted(tmp_path, now_ms=now, ignore=fund)
+    assert halted and "drawdown_kill_switch" in codes

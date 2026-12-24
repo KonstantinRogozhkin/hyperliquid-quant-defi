@@ -171,7 +171,8 @@ def _run_autopilot_tick_locked(
 
     from hl_quant.hl_circuit_breaker import is_entries_halted
 
-    cb_halted, cb_halt_reason = is_entries_halted(data_root, now_ms=ts_ms)
+    # The reconciliation compares orders of the separate Testnet account: its drift stops Testnet, not the fund.
+    cb_halted, cb_halt_reason = is_entries_halted(data_root, now_ms=ts_ms, ignore=frozenset({"reconciliation_drift"}))
 
     ctx = TickContext(
         data_root=data_root,
