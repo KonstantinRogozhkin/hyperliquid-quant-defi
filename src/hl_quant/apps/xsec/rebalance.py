@@ -20,7 +20,7 @@ from hl_quant.alpha.xsec.features import _compute_coin_liquidity_cap, _compute_o
 from hl_quant.alpha.xsec.projection import _clamp_directional_exposure_targets
 from hl_quant.alpha.xsec.risk import _normalize_dvol_snapshot, _project_post_deadband_targets, _suppress_dust_resizes
 from hl_quant.apps.xsec.signals import DATA_GAP_REASONS
-from hl_quant.apps.xsec.stops import StopDecisions
+from hl_quant.apps.xsec.stops import StopDecisions, soft_trim_limits_usd
 from hl_quant.apps.xsec.valuation import Valuation
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, opt_finite_float
@@ -193,6 +193,7 @@ def plan_targets(
         eff_gross = 0.0
         linear_latent: dict[str, float] | None = None
         ema_prev_weights: dict[str, float] = {}
+        trim_limits = soft_trim_limits_usd(valuation.positions, ctxs, stops.soft_trimmed_coins)
         dvol_guard_active = False
         if valuation.dd_cur >= cfg.dd_halt_entries_pct:
             target_weights: dict[str, float] = {}
@@ -297,6 +298,7 @@ def plan_targets(
                 cooldown_coins=stops.active_stop_excluded,
                 state_dir=state_dir,
                 data_gap_betas=_data_gap_betas(state, valuation.positions, ema_prev_weights, ts_ms=ts_ms),
+                coin_weight_limits={c: v / valuation.mid_equity for c, v in trim_limits.items()},
             )
             _record_data_gaps(state, valuation.positions, rebalance.sig_meta, ts_ms=ts_ms)
             linear_latent = rebalance.sig_meta.pop("latent_weights", None)
@@ -402,8 +404,7 @@ def plan_targets(
                     continue
                 if coin in stops.soft_trimmed_coins and valuation.positions.get(coin) is not None:
                     cur_signed_st = as_float(valuation.positions[coin].get("signed_notional_usd"), 0.0)
-                    st_frac = float(stops.soft_trimmed_coins[coin].get("trim_frac", cfg.soft_trim_fraction))
-                    st_cap_abs = abs(cur_signed_st) * (1.0 - st_frac)
+                    st_cap_abs = trim_limits[coin]
                     if (raw_t * cur_signed_st) > 0.0 and abs(raw_t) > st_cap_abs:
                         raw_t = math.copysign(st_cap_abs, cur_signed_st)
                     if abs(raw_t) < cfg.min_position_notional_usd:
@@ -422,9 +423,11 @@ def plan_targets(
                     planned_targets_map[coin] = raw_t
                     spread_capped_coins[coin] = abs(raw_t)
                     continue
-                raw_targets_map[coin] = raw_t
                 cur_pos = valuation.positions.get(coin)
                 cur_signed_ntl = as_float(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
+                if coin in trim_limits and raw_t * cur_signed_ntl > 0.0:
+                    raw_t = math.copysign(min(abs(raw_t), trim_limits[coin]), raw_t)
+                raw_targets_map[coin] = raw_t
                 delta_ntl = raw_t - cur_signed_ntl
                 is_closing = raw_t == 0.0 and cur_pos is not None
                 is_opening = raw_t != 0.0 and cur_pos is None
@@ -547,6 +550,8 @@ def plan_targets(
                     cap_c = cap_c_w_p * valuation.mid_equity
                     if c in spread_capped_coins:
                         cap_c = min(cap_c, spread_capped_coins[c])
+                    if c in trim_limits:
+                        cap_c = min(cap_c, trim_limits[c])
                     imp_bps_p = opt_finite_float(c_ctx_p.get("impact_spread_bps"))
                     if imp_bps_p is None or imp_bps_p < 0.0 or imp_bps_p > cfg.max_impact_spread_bps:
                         # Universally cap every exit-only / wide-spread leg (including deadband-held legs)

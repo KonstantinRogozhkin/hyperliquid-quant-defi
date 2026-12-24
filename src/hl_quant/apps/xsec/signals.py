@@ -53,6 +53,7 @@ def compute_xsec_target_weights(
     cooldown_coins: set[str] | frozenset[str] | None = None,
     state_dir: Path | None = None,
     data_gap_betas: Mapping[str, float] | None = None,
+    coin_weight_limits: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute strictly causal cross-sectional target weights and diagnostic metadata.
 
@@ -61,6 +62,7 @@ def compute_xsec_target_weights(
 
     ``data_gap_betas`` (coin -> last known BTC beta) lists the held coins that may outlive a failed history
     load: they keep their ``prev_weights`` entry, get no fresh signal and are named in ``data_gap_held``.
+    ``coin_weight_limits`` tightens the weight cap of single coins (soft-trimmed legs).
     """
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
     cd_set = {str(c).strip().upper() for c in (cooldown_coins or ()) if str(c).strip()}
@@ -527,6 +529,8 @@ def compute_xsec_target_weights(
         v24_d = vols_24h_daily.get(c, 0.0)
         if cfg.max_coin_daily_vol_risk_pct > 0.0 and v24_d > 1e-6:
             cap_c_w = min(cap_c_w, float(cfg.max_coin_daily_vol_risk_pct) / v24_d)
+        if coin_weight_limits and c in coin_weight_limits:
+            cap_c_w = min(cap_c_w, coin_weight_limits[c])
         per_coin_caps[c] = cap_c_w
     eff_max_single_w = (
         min(cfg.max_single_coin_weight, cfg.max_effective_coin_weight) if n_elig >= 15 else cfg.max_single_coin_weight

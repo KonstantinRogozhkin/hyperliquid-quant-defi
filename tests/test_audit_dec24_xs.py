@@ -215,3 +215,87 @@ def test_combiner_keeps_the_leg_in_every_book(tmp_path: Path) -> None:
     for sid in held:
         assert after[sid]["positions"]["SOL"]["qty"] == before[sid]["positions"]["SOL"]["qty"]
         assert after[sid]["post_fill_neutrality"]["ok"]
+
+
+# --------------------------------------------------------------------------------------- soft trim
+
+
+def _move_against(market: Market, state: dict[str, Any], coin: str, sigmas: float, cfg: xsec.XSecAlphaConfig) -> None:
+    """Mark ``coin`` at a loss of ``sigmas`` of its stop horizon (3 trims the leg, 4.5 closes it)."""
+    from hl_quant.alpha.xsec.risk import _estimate_coin_horizon_sigma_bps
+
+    pos = state["positions"][coin]
+    sigma = _estimate_coin_horizon_sigma_bps(
+        coin, pos, candles_by_coin=market[1], sig_meta=None, now_ms=int(market[1][coin][-1]["T"]) + 1, cfg=cfg
+    )
+    assert sigma is not None
+    btc_ret = market[0]["BTC"]["mark_px"] / pos["entry_btc_px"] - 1.0
+    side = 1.0 if pos["qty"] > 0 else -1.0
+    market[0][coin]["mark_px"] = pos["entry_px"] * (1.0 + pos["btc_beta"] * btc_ret - side * sigmas * sigma / 1e4)
+
+
+def _trim_config(sid: str) -> xsec.XSecAlphaConfig:
+    # The synthetic coins hardly move, so only the vol-scaled thresholds are left to act.
+    return replace(CFGS[sid], soft_trim_min_bps=1.0, hard_stop_min_bps=1.0)
+
+
+@pytest.mark.parametrize("sid", ["xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper"])
+def test_soft_trim_cuts_in_full_on_a_rebalance_and_is_not_bought_back(tmp_path: Path, sid: str) -> None:
+    cfg = _trim_config(sid)
+    before, coin = _build_book(tmp_path, cfg)
+    market = _market(_slot(3, cfg))
+    _move_against(market, before, coin, 3.5, cfg)
+    res = _tick(tmp_path, cfg, _slot(3, cfg), market)
+    trims = [t for t in res["trades"] if t["coin"] == coin]
+    assert [t["exit_reason"] for t in trims] == ["per_coin_soft_trim"]
+    kept = abs(res["state"]["positions"][coin]["qty"])
+    assert kept <= 0.5 * abs(before["positions"][coin]["qty"]) * 1.001
+    assert res["state"]["post_fill_neutrality"]["ok"]
+
+    gross = res["state"]["gross_leverage"]
+    state = res["state"]
+    for tick in (4, 5, 6):
+        market = _market(_slot(tick, cfg))
+        _move_against(market, state, coin, 2.0, cfg)  # still losing: the unchanged signal must not refill the leg
+        state = _tick(tmp_path, cfg, _slot(tick, cfg), market)["state"]
+        assert abs(state["positions"][coin]["qty"]) <= kept * (1.0 + 1e-9)
+        limit = kept * market[0][coin]["mark_px"] / state["equity_usd"]
+        assert abs(state["latent_target_weights"][coin]) <= limit * 1.01
+        assert state["post_fill_neutrality"]["ok"]
+        assert state["gross_leverage"] > 0.8 * gross  # one smaller cap does not shrink the whole book
+
+
+def test_soft_trim_limit_ends_at_break_even(tmp_path: Path) -> None:
+    cfg = _trim_config("xs_funding_shock_paper")
+    before, coin = _build_book(tmp_path, cfg)
+    market = _market(_slot(3, cfg))
+    _move_against(market, before, coin, 3.5, cfg)
+    state = _tick(tmp_path, cfg, _slot(3, cfg), market)["state"]
+    kept = abs(state["positions"][coin]["qty"])
+    assert state["positions"][coin]["soft_trim_applied"] is True
+
+    market = _market(_slot(4, cfg))
+    _move_against(market, state, coin, -3.0, cfg)  # back in profit
+    pos = _tick(tmp_path, cfg, _slot(4, cfg), market)["state"]["positions"][coin]
+    assert "soft_trim_applied" not in pos and "soft_trim_max_qty" not in pos
+    for tick in range(5, 12):
+        market = _market(_slot(tick, cfg))
+        _move_against(market, {"positions": {coin: pos}}, coin, -3.0, cfg)
+        pos = _tick(tmp_path, cfg, _slot(tick, cfg), market)["state"]["positions"][coin]
+    assert abs(pos["qty"]) > kept
+
+
+def test_soft_trim_between_rebalances_holds_too(tmp_path: Path) -> None:
+    cfg = _trim_config("xs_funding_shock_paper")
+    before, coin = _build_book(tmp_path, cfg)
+    late = _slot(2, cfg) + 25 * 60_000
+    market = _market(late)
+    _move_against(market, before, coin, 3.5, cfg)
+    trimmed_px = market[0][coin]["mark_px"]
+    state = _tick(tmp_path, cfg, late, market, exit_only=True)["state"]
+    kept = abs(state["positions"][coin]["qty"])
+    assert kept == pytest.approx(0.5 * abs(before["positions"][coin]["qty"]), rel=1e-6)
+    market = _market(_slot(3, cfg))
+    market[0][coin]["mark_px"] = trimmed_px
+    state = _tick(tmp_path, cfg, _slot(3, cfg), market)["state"]
+    assert abs(state["positions"][coin]["qty"]) <= kept * (1.0 + 1e-9)

@@ -301,6 +301,7 @@ def _resize_position(
         )
         if coin in batch.soft_trimmed_coins:
             cur_pos["soft_trim_applied"] = True
+            cur_pos["soft_trim_max_qty"] = new_abs_qty
             cur_pos["soft_trim_ts_ms"] = batch.ts_ms
             batch.state["soft_trim_triggers_count"] = int(batch.state.get("soft_trim_triggers_count") or 0) + 1
         try:
