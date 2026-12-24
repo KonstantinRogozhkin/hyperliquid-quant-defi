@@ -37,6 +37,13 @@ from hl_quant.apps.crowdcent.v5_gpu_models import (
     compute_v5_xgb_ndcg_blend,
     fit_predict_xgb_ndcg,
 )
+from hl_quant.apps.crowdcent.v6_grandmaster import (
+    compute_v6_grandmaster_blend,
+    compute_v6_max_unique_blend,
+    fit_predict_crypto_regime,
+    fit_predict_neural_set_and_tabm,
+    fit_predict_uncrowded_drop,
+)
 from hl_quant.apps.crowdcent.models import (
     CHAMPION_HEAD_WEIGHTS,
     NEURAL_LINEAR_HEAD_WEIGHTS,
@@ -527,13 +534,13 @@ def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool =
         {
             "slot": primary_slot,
             "is_experimental": False,
-            "preset": "v5_champion",
+            "preset": "v6_grandmaster",
             "neutralization": 0.0,
             "cross_horizon": 0.15,
             "hl_weight": 0.0,
             "notes": (
-                "hl_quant v5 CHAMPION: 85% TrackA(LGB-Rank+Reg+HGB+v2) "
-                "+ 15% CBOE/DVOL-Macro, ch=0.15 (OOS 0.11084 vs v4 0.10788)"
+                "hl_quant v6 GRANDMASTER: 70% v5 + 15% CryptoRegime(DeFiLlama+F&G) "
+                "+ 8% SetTransformer + 7% TabM-K16, ch=0.15 (OOS 0.11395, 4/4 folds > v5)"
             ),
         }
     ]
@@ -560,22 +567,22 @@ def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool =
             {
                 "slot": 4,
                 "is_experimental": True,
-                "preset": "v4_champion",
+                "preset": "v5_champion",
                 "neutralization": 0.0,
                 "cross_horizon": 0.15,
                 "hl_weight": 0.0,
-                "notes": "hl_quant v4 control: 50% TrackA + 35% Macro + 15% MetaResid, ch=0.15",
+                "notes": "hl_quant v5 control: 85% TrackA + 15% CBOE/DVOL-Macro, ch=0.15 (OOS 0.11114)",
             },
             {
                 "slot": 5,
                 "is_experimental": True,
-                "preset": "v5_xgb_ndcg",
+                "preset": "v6_max_unique",
                 "neutralization": 0.0,
                 "cross_horizon": 0.15,
                 "hl_weight": 0.0,
                 "notes": (
-                    "hl_quant v5-exp XGB-CUDA: 65% TrackA + 20% CBOE/DVOL-Macro "
-                    "+ 15% XGBRanker(rank:ndcg), ch=0.15 (OOS 0.11057)"
+                    "hl_quant v6-exp MAX-UNIQUE: 40% v5 + 20% Uncrowded156 + 15% CryptoRegime "
+                    "+ 13% SetTransformer + 12% TabM-K16, ch=0.15 (OOS 0.11583, +11.2% vs v2)"
                 ),
             },
         ]
@@ -609,8 +616,11 @@ def train_and_predict_slot_specs(
     inf_date = pd.Timestamp(inf_df["date"].max()).tz_localize(None).normalize()
     inf_feat_mat = np.nan_to_num(inf_df[base_cols].to_numpy(dtype=np.float64), nan=0.5)
 
+    need_v6 = any(sp["preset"] in ("v6_grandmaster", "v6_max_unique") for sp in pending_specs)
+    need_uncrowded = any(sp["preset"] == "v6_max_unique" for sp in pending_specs)
     need_v4 = any(
-        sp["preset"] in ("v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique") for sp in pending_specs
+        sp["preset"] in ("v6_grandmaster", "v6_max_unique", "v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique")
+        for sp in pending_specs
     )
     need_resid = any(sp["preset"] in ("v4_champion", "v4_high_unique") for sp in pending_specs)
     need_xgb = any(sp["preset"] == "v5_xgb_ndcg" for sp in pending_specs)
@@ -631,6 +641,9 @@ def train_and_predict_slot_specs(
     macro_v4: dict[str, np.ndarray] = {}
     resid_v4: dict[str, np.ndarray] = {}
     xgb_out: dict[str, Any] = {"used_xgboost": False, "device": "none"}
+    regime_out: dict[str, Any] = {}
+    uncrowded_out: dict[str, Any] = {"used_uncrowded": False}
+    neural_out: dict[str, Any] = {"used_torch": False, "device": "none"}
     macro_refresh_status: dict[str, bool] = {}
 
     if need_v4:
@@ -652,6 +665,16 @@ def train_and_predict_slot_specs(
             resid_v4 = {"10d": track_a_v4["pred_10d"], "30d": track_a_v4["pred_30d"]}
         if need_v2:
             v2_preds = {"10d": track_a_v4["v2_10d"], "30d": track_a_v4["v2_30d"]}
+
+    if need_v6:
+        _emit("Fitting Crypto Regime (DeFiLlama + Fear&Greed + CBOE/DVOL)")
+        regime_out = fit_predict_crypto_regime(train_df, inf_df, base_cols, cfg, n_jobs=n_jobs)
+        _emit("Fitting PyTorch Set-Transformer + TabM-K16")
+        neural_out = fit_predict_neural_set_and_tabm(train_df, inf_df, base_cols, cfg)
+        if need_uncrowded:
+            meta_df_u = _load_meta_model(meta_path) if (meta_path is not None and meta_path.is_file()) else None
+            _emit("Fitting Uncrowded-156 LightGBM")
+            uncrowded_out = fit_predict_uncrowded_drop(train_df, meta_df_u, inf_df, base_cols, cfg, n_jobs=n_jobs)
 
     if need_xgb:
         _emit("Fitting XGBRanker (rank:ndcg)")
@@ -701,7 +724,36 @@ def train_and_predict_slot_specs(
         ch_w = float(sp["cross_horizon"])
         w_hl = float(sp["hl_weight"])
 
-        if preset == "v5_champion":
+        if preset == "v6_grandmaster":
+            v5_10, v5_30 = compute_v5_champion_blend(
+                track_a_v4["pred_10d"], track_a_v4["pred_30d"], macro_v4["10d"], macro_v4["30d"], cross_horizon=0.15
+            )
+            if bool(neural_out.get("used_torch", False)) and regime_out:
+                p10, p30 = compute_v6_grandmaster_blend(
+                    v5_10, v5_30,
+                    regime_out["10d"], regime_out["30d"],
+                    neural_out["set_10d"], neural_out["set_30d"],
+                    neural_out["tabm_10d"], neural_out["tabm_30d"],
+                    cross_horizon=ch_w,
+                )
+            else:
+                p10, p30 = v5_10, v5_30
+        elif preset == "v6_max_unique":
+            v5_10, v5_30 = compute_v5_champion_blend(
+                track_a_v4["pred_10d"], track_a_v4["pred_30d"], macro_v4["10d"], macro_v4["30d"], cross_horizon=0.15
+            )
+            if bool(neural_out.get("used_torch", False)) and regime_out and bool(uncrowded_out.get("used_uncrowded", False)):
+                p10, p30 = compute_v6_max_unique_blend(
+                    v5_10, v5_30,
+                    uncrowded_out["10d"], uncrowded_out["30d"],
+                    regime_out["10d"], regime_out["30d"],
+                    neural_out["set_10d"], neural_out["set_30d"],
+                    neural_out["tabm_10d"], neural_out["tabm_30d"],
+                    cross_horizon=ch_w,
+                )
+            else:
+                p10, p30 = v5_10, v5_30
+        elif preset == "v5_champion":
             p10, p30 = compute_v5_champion_blend(
                 track_a_v4["pred_10d"],
                 track_a_v4["pred_30d"],
@@ -757,7 +809,7 @@ def train_and_predict_slot_specs(
             p10 = _blend_heads(gm_heads["10d"], w_map, d_inf)
             p30 = _blend_heads(gm_heads["30d"], w_map, d_inf)
 
-        if preset not in ("v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique") and ch_w > 0.0:
+        if preset not in ("v6_grandmaster", "v6_max_unique", "v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique") and ch_w > 0.0:
             p10_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p10) + ch_w * rank_normalize_01(p30))
             p30_mix = rank_normalize_01((1.0 - ch_w) * rank_normalize_01(p30) + ch_w * rank_normalize_01(p10))
             p10, p30 = p10_mix, p30_mix
@@ -802,6 +854,10 @@ def train_and_predict_slot_specs(
         "used_lightgbm": bool(track_a_v4.get("used_lightgbm", False)),
         "used_xgboost": bool(xgb_out.get("used_xgboost", False)),
         "xgb_device": str(xgb_out.get("device", "none")),
+        "used_torch": bool(neural_out.get("used_torch", False)),
+        "torch_device": str(neural_out.get("device", "none")),
+        "used_uncrowded": bool(uncrowded_out.get("used_uncrowded", False)),
+        "n_crypto_regime_cols": int(regime_out.get("n_crypto_cols", 0)),
         "macro_refresh_status": macro_refresh_status,
         "slots": slot_outputs,
     }

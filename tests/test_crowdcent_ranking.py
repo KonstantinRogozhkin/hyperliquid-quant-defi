@@ -29,8 +29,13 @@ from hl_quant.apps.crowdcent import (
     compute_v4_high_unique_blend,
     compute_v5_champion_blend,
     compute_v5_xgb_ndcg_blend,
+    compute_v6_grandmaster_blend,
+    compute_v6_max_unique_blend,
     evaluate_predictions,
+    fit_predict_crypto_regime,
+    fit_predict_neural_set_and_tabm,
     fit_predict_track_a_v4,
+    fit_predict_uncrowded_drop,
     fit_predict_xgb_ndcg,
     make_purged_walkforward_folds,
     merge_macro_features,
@@ -908,3 +913,40 @@ def test_colab_smart_gpu_allocation_only_requests_gpu_for_gpu_batch(
     vm2_cmd = next(c for s, c in new_cmds.items() if "-2-" in s)
     assert "--gpu" in vm1_cmd and "T4" in vm1_cmd
     assert "--gpu" not in vm2_cmd
+
+
+def test_v6_grandmaster_and_max_unique_blends_and_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.apps.crowdcent import v6_grandmaster
+
+    rng = np.random.default_rng(321)
+    n = 40
+    arrs = [rng.uniform(size=n) for _ in range(10)]
+    gm10, gm30 = compute_v6_grandmaster_blend(*arrs[:8])
+    mu10, mu30 = compute_v6_max_unique_blend(*arrs)
+    for arr in (gm10, gm30, mu10, mu30):
+        assert len(arr) == n
+        assert np.all((arr > 0.0) & (arr < 1.0))
+
+    df = pd.DataFrame(
+        {
+            "id": ["BTC", "ETH", "SOL"],
+            "date": [pd.Timestamp("2026-01-01")] * 3,
+            "feature_0_lag0": [0.2, 0.5, 0.8],
+            "target_10d": [0.2, 0.5, 0.8],
+            "target_30d": [0.3, 0.5, 0.7],
+        }
+    )
+    monkeypatch.setattr(v6_grandmaster, "has_torch", lambda: False)
+    res_t = fit_predict_neural_set_and_tabm(df, df, ["feature_0_lag0"], CrowdCentConfig())
+    assert res_t["used_torch"] is False
+    assert res_t["device"] == "none"
+
+    res_u = fit_predict_uncrowded_drop(df, None, df, ["feature_0_lag0"], CrowdCentConfig())
+    assert res_u["used_uncrowded"] is False
+
+    empty_cr = (pd.DataFrame(), [])
+    monkeypatch.setattr(v6_grandmaster, "_has_lightgbm", lambda: False)
+    res_cr = fit_predict_crypto_regime(df, df, ["feature_0_lag0"], CrowdCentConfig(), crypto_panel=empty_cr)
+    assert res_cr["n_crypto_cols"] == 0
+    assert len(res_cr["10d"]) == 3
+    assert np.all((res_cr["10d"] > 0.0) & (res_cr["10d"] < 1.0))

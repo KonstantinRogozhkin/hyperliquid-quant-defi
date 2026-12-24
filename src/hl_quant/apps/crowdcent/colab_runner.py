@@ -42,8 +42,8 @@ __all__ = [
 ]
 
 DEFAULT_COLAB_BIN = "/Users/konstantin/.local/bin/colab"
-_V4_PRESETS = frozenset({"v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique", "v2"})
-_GPU_PRESETS = frozenset({"v5_xgb_ndcg"})
+_V4_PRESETS = frozenset({"v6_grandmaster", "v6_max_unique", "v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique", "v2"})
+_GPU_PRESETS = frozenset({"v6_grandmaster", "v6_max_unique", "v5_xgb_ndcg"})
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 _REMOTE_WORKER_SOURCE = '''\
@@ -141,7 +141,12 @@ def main() -> None:
     hw = _probe_hardware()
     _log(f"Hardware: {hw}")
     spec = json.loads((CONTENT_DIR / "job_spec.json").read_text(encoding="utf-8"))
-    extra = [("xgboost", "xgboost")] if any(sp.get("preset") == "v5_xgb_ndcg" for sp in spec.get("slots", [])) else []
+    slots = spec.get("slots", [])
+    extra: list[tuple[str, str]] = []
+    if any(sp.get("preset") == "v5_xgb_ndcg" for sp in slots):
+        extra.append(("xgboost", "xgboost"))
+    if any(sp.get("preset") in ("v6_grandmaster", "v6_max_unique") for sp in slots):
+        extra.append(("torch", "torch"))
     installed = _ensure_deps(extra)
 
     if REPO_DIR.exists():
@@ -440,6 +445,10 @@ def _run_single_vm_batch(
             "used_lightgbm": bool(worker_out.get("used_lightgbm", False)),
             "used_xgboost": bool(worker_out.get("used_xgboost", False)),
             "xgb_device": str(worker_out.get("xgb_device", "none")),
+            "used_torch": bool(worker_out.get("used_torch", False)),
+            "torch_device": str(worker_out.get("torch_device", "none")),
+            "used_uncrowded": bool(worker_out.get("used_uncrowded", False)),
+            "n_crypto_regime_cols": int(worker_out.get("n_crypto_regime_cols", 0)),
             "slots": local_slots,
         }
     finally:
@@ -565,7 +574,10 @@ def run_daily_multi_slot_colab(
 
         used_lgb = any(bool(vr.get("used_lightgbm", False)) for vr in vm_runs)
         used_xgb = any(bool(vr.get("used_xgboost", False)) for vr in vm_runs)
+        used_torch = any(bool(vr.get("used_torch", False)) for vr in vm_runs)
+        used_uncr = any(bool(vr.get("used_uncrowded", False)) for vr in vm_runs)
         xgb_devices = [str(vr.get("xgb_device", "none")) for vr in vm_runs if vr.get("used_xgboost")]
+        torch_devices = [str(vr.get("torch_device", "none")) for vr in vm_runs if vr.get("used_torch")]
         return {
             "skipped": False,
             "compute_backend": "colab",
@@ -576,6 +588,9 @@ def run_daily_multi_slot_colab(
             "used_lightgbm": used_lgb,
             "used_xgboost": used_xgb,
             "xgb_device": xgb_devices[0] if xgb_devices else "none",
+            "used_torch": used_torch,
+            "torch_device": torch_devices[0] if torch_devices else "none",
+            "used_uncrowded": used_uncr,
             "total_wall_seconds": round(time.monotonic() - t0, 2),
             "vm_runs": [
                 {
@@ -587,6 +602,10 @@ def run_daily_multi_slot_colab(
                     "used_lightgbm": vr["used_lightgbm"],
                     "used_xgboost": vr.get("used_xgboost", False),
                     "xgb_device": vr.get("xgb_device", "none"),
+                    "used_torch": vr.get("used_torch", False),
+                    "torch_device": vr.get("torch_device", "none"),
+                    "used_uncrowded": vr.get("used_uncrowded", False),
+                    "n_crypto_regime_cols": vr.get("n_crypto_regime_cols", 0),
                     "slots": [int(s["slot"]) for s in vr["slots"]],
                 }
                 for vr in vm_runs
