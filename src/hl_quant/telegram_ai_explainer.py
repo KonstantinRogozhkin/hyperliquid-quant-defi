@@ -658,7 +658,7 @@ def _summarize_h5_group(rows: list[tuple[str, str]]) -> tuple[list[str], str]:
 
 def _describe_h6_row(obj_cell: str, metric_cell: str) -> tuple[str, str]:
     coin = obj_cell.split("(", 1)[0].strip() or obj_cell
-    # The report prints one unit for both numbers: "Mid–Mark +45.0 · Mark–Orc -12.3 б.п.".
+    # Older reports print one unit for both numbers: "Mid–Mark +45.0 · Mark–Orc -12.3 б.п.".
     clean_m = convert_bps_in_text(re.sub(r"(Mid[–-]Mark\s*[+\-−]?\d+(?:\.\d+)?)(?=\s*·)", r"\1 б.п.", metric_cell))
     m_orc = re.search(r"Mark[–-]Orc\s*([+\-−]?\d+(?:\.\d+)?%)", clean_m)
     m_mid = re.search(r"Mid[–-]Mark\s*([+\-−]?\d+(?:\.\d+)?%)", clean_m)

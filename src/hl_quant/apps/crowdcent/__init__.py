@@ -41,9 +41,16 @@ from hl_quant.apps.crowdcent.macro import (
     merge_macro_features,
     refresh_macro_caches,
 )
+from hl_quant.apps.crowdcent.colab_runner import (
+    ColabRuntimeConfig,
+    partition_slots_for_colab_vms,
+    run_daily_multi_slot_colab,
+)
 from hl_quant.apps.crowdcent.v3_pipeline import (
+    build_daily_slot_specs,
     run_daily_multi_slot,
     run_v3_ablation,
+    train_and_predict_slot_specs,
 )
 from hl_quant.apps.crowdcent.v4_ensemble import (
     build_meta_residual_targets,
@@ -81,6 +88,7 @@ __all__ = [
     "HYPERCORE_FEATURE_COLS",
     "MACRO_REGIME_COLS",
     "NEURAL_LINEAR_HEAD_WEIGHTS",
+    "ColabRuntimeConfig",
     "CrowdCentAPIError",
     "CrowdCentAuthError",
     "CrowdCentClient",
@@ -89,6 +97,7 @@ __all__ = [
     "GrandmasterEnsemble",
     "RankerEnsemble",
     "augment_v3_lag_features",
+    "build_daily_slot_specs",
     "build_hypercore_feature_panel",
     "build_macro_regime_panel",
     "build_meta_residual_targets",
@@ -112,16 +121,19 @@ __all__ = [
     "ndcg_at_k",
     "neutralize_predictions",
     "orthogonalize_against_meta",
+    "partition_slots_for_colab_vms",
     "rank_normalize_01",
     "rank_normalize_feature_panel",
     "refresh_macro_caches",
     "run_benchmark",
     "run_daily_multi_slot",
+    "run_daily_multi_slot_colab",
     "run_meta_model_fund_study",
     "run_predict_or_submit",
     "run_v3_ablation",
     "simulate_rebalanced_ls_portfolio",
     "spearman_rank_corr",
     "top_bottom_spread",
+    "train_and_predict_slot_specs",
     "validate_submission_df",
 ]

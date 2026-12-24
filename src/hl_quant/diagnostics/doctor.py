@@ -34,6 +34,7 @@ from hl_quant.diagnostics.health_sla import (
     compute_job_phase_sla as compute_job_phase_sla,
 )
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.sleeve_trades import TAIL_SWEEP_TRIGGER
 
 
 def _make_invariant(
@@ -200,7 +201,12 @@ def evaluate_system_invariants(
         if (norm_window == "since_deploy" and cutoff_ms > 0)
         else ap_cutoff_24h_ms
     )
-    rebal_24h = [r for r in rebalances if int(_f(r.get("ts_ms"))) >= eff_inv02_cutoff_ms]
+    # Tail sweeps are not rotations, and their cost is already in ``overlay_cost_24h`` below.
+    rebal_24h = [
+        r
+        for r in rebalances
+        if int(_f(r.get("ts_ms"))) >= eff_inv02_cutoff_ms and r.get("trigger_reason") != TAIL_SWEEP_TRIGGER
+    ]
     ap_nav = max(_f(ap_state.get("gross_equity_usd"), _f(ap_state.get("starting_capital_usd"), 250_000.0)), 1.0)
     turnover_24h_usd = round(sum(max(0.0, _f(r.get("turnover_usd"))) for r in rebal_24h), 2)
     rebal_cost_from_log = sum(abs(_f(r.get("cost_usd"))) for r in rebal_24h)

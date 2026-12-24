@@ -219,7 +219,7 @@ def test_scheduler_runs_exit_only_tick_on_live_breach(tmp_path: Path) -> None:
     assert calls[0][-1] == "--exit-only"
     assert calls[0].count("--exit-only") == 1
     assert str(worker.paper_dir / "hl_xs_funding_shock_paper") in calls[0]
-    assert worker._state[job.name]["last_trigger"] == RUN_TRIGGER_LIVE_STOP
+    assert worker._state[job.name]["partial_runs"]["exit-only"]["last_trigger"] == RUN_TRIGGER_LIVE_STOP
 
     # Same breach a minute later: the per-book cooldown holds it.
     assert worker.check_live_stops_once(now_ms=now_ms + 60_000) == []
@@ -296,7 +296,11 @@ def test_combiner_books_are_watched_without_jobs_of_their_own(tmp_path: Path, mo
     assert all(Path(c[1]).name == "run_hl_xs_sleeve_exit_only_tick.py" and Path(c[1]).is_file() for c in calls)
     batch = next(j for j in worker.jobs if j.name == "xs_meta_combiner").build_command(Path("/r"), Path("/d"), False)
     assert "--realistic-alo-fill" in batch and all("--realistic-alo-fill" in c for c in calls)
-    assert worker._state["xs_meta_combiner"]["last_trigger"] == RUN_TRIGGER_LIVE_STOP
+    runs = worker._state["xs_meta_combiner"]["partial_runs"]
+    assert {label: run["last_trigger"] for label, run in runs.items()} == {
+        "exit-only xs_funding_shock_paper": RUN_TRIGGER_LIVE_STOP,
+        "exit-only xs_funding_vr_paper": RUN_TRIGGER_LIVE_STOP,
+    }
     assert worker.check_live_stops_once(now_ms=now_ms + 60_000) == []
 
 

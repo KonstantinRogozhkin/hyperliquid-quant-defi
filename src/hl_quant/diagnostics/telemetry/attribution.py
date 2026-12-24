@@ -47,6 +47,7 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
 )
 from hl_quant.diagnostics.window_pnl import window_sleeve_pnl
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.sleeve_trades import TAIL_SWEEP_TRIGGER
 
 
 LEGACY_PRE_SCHEMA_SLEEVE_KEY = "legacy_pre_schema_sleeves"
@@ -482,7 +483,8 @@ def build_autopilot_attribution_payload(
                 continue
             raw_r = _clean_str(rec.get("reason"), default="weight_drift")
             norm_r = normalize_rebalance_reason(raw_r)
-            rebalance_reasons[norm_r] = rebalance_reasons.get(norm_r, 0) + 1
+            if rec.get("trigger_reason") != TAIL_SWEEP_TRIGGER:
+                rebalance_reasons[norm_r] = rebalance_reasons.get(norm_r, 0) + 1
             cost_u = cost_u_all
             cum_rebal_cost += cost_u
             turn_u = _opt_f(rec.get("turnover_usd"))

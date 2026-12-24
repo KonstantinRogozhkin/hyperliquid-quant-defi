@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from hl_quant.alpha.carry.spot_perp.sizing import _pos_net_equity
-from hl_quant.apps.spot_perp.context import SpotMarket, SpotTick
+from hl_quant.apps.spot_perp.context import SpotTick
 from hl_quant.apps.spot_perp.valuation import NavDecision, SpotBook
 from hl_quant.common.num import as_float
 from hl_quant.autopilot.treasury import apply_treasury_auto_sweep_to_state, compute_treasury_auto_sweep
 
 
-def sweep_idle_cash(*, tick: SpotTick, market: SpotMarket, book: SpotBook, nav: NavDecision) -> None:
+def sweep_idle_cash(*, tick: SpotTick, book: SpotBook, nav: NavDecision) -> None:
     # 5b. Smart Idle-Cash HLP Auto-Sweep (zero entry fee; respects hot margin buffer & 4-day lockup cap)
     if tick.cfg.enable_idle_hlp_sweep and not book.nav_guard_triggered:
         post_deployed_eq = sum(
@@ -40,7 +40,7 @@ def sweep_idle_cash(*, tick: SpotTick, market: SpotMarket, book: SpotBook, nav: 
                 tick.state["in_centralized_treasury"] = False
                 tick.state["capital_pullback_on_signal"] = any(t["action"] == "OPEN" for t in book.trade_rows)
                 tick.state["capital_pulled_back_usd"] = round(book.swept_prev, 4) if book.swept_prev > 0 else 0.0
-                tick.state["treasury_lending_apr_pct"] = round(max(0.0, float(market.tier0_apr_eff)), 2)
+                tick.state["treasury_lending_apr_pct"] = round(max(0.0, float(book.reserve_apr_pct)), 2)
                 if book.tick_idle_yield_usd > 0.0:
                     prev_idle_yield = max(0.0, as_float(tick.state.get("cum_idle_yield_usd")))
                     new_idle_yield = round(prev_idle_yield + book.tick_idle_yield_usd, 4)
@@ -66,7 +66,7 @@ def sweep_idle_cash(*, tick: SpotTick, market: SpotMarket, book: SpotBook, nav: 
                     margin_buffer_share=eff_sweep_buf_share,
                     prev_swept_treasury_usd=book.swept_prev,
                     hlp_reserve_usd=book.hlp_usd,
-                    lending_apr_pct=market.tier0_apr_eff,
+                    lending_apr_pct=book.reserve_apr_pct,
                     dt_hours=0.0,
                     accrue_yield=False,
                     signal_triggered=any(t["action"] == "OPEN" for t in book.trade_rows),

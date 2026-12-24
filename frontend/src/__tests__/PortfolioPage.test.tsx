@@ -335,6 +335,7 @@ describe("portfolio page helpers", () => {
     expect(limitRows({ defensive_drawdown: 0.01, sleeve_dd_scale: 2, name: "fixed_v1" }, "en", t).map((r) => r.value)).toEqual(["1%", "×2"]);
     expect(rebalanceReason("deadband_l1_drift(17.541%)", "en")).toBe("Total drift past the band · 17.5%");
     expect(rebalanceReason("something_new", "en")).toBe("something new");
+    expect(rebalanceReason("tail_sweep", "ru")).toBe("Нулевая цель");
     expect(rebalanceReason(null, "en")).toBe("—");
   });
 });

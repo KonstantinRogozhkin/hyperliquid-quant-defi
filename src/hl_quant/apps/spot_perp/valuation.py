@@ -21,6 +21,7 @@ from hl_quant.apps.spot_perp.market import _resolve_khype_loop_rates, load_local
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.autopilot.treasury import accrue_treasury_yield
+from hl_quant.hl_payback import reserve_yield_blocked
 from hl_quant.hl_telemetry_diagnostics import update_position_excursion
 from hl_quant.portfolio.accounting import TickPnl
 
@@ -48,6 +49,9 @@ class SpotBook:
     nav_guard_reason: str
     hlp_apr: float
     swept_prev: float
+    # What the swept cash earns: the live Tier-0 rate, or 0 while the fund's reserve guard refuses it. The entry and
+    # exit hurdles keep ``market.tier0_apr_eff``.
+    reserve_apr_pct: float
     tick_idle_yield_usd: float
     free_cash: float
     hlp_usd: float
@@ -154,8 +158,9 @@ def prepare_book(*, tick: SpotTick, sources: SpotSources, market: SpotMarket) ->
     swept_prev = max(
         0.0, as_float(tick.state.get("swept_treasury_usd"), as_float(tick.state.get("pooled_treasury_usd"), 0.0))
     )
+    reserve_apr_pct = 0.0 if reserve_yield_blocked(market.eff_data_root, tick.ts_ms) else market.tier0_apr_eff
     tick_idle_yield_usd = (
-        accrue_treasury_yield(swept_prev, market.tier0_apr_eff, idle_dt_hours)
+        accrue_treasury_yield(swept_prev, reserve_apr_pct, idle_dt_hours)
         if (
             (tick.cfg.enable_treasury_auto_sweep or tick.cfg.enable_idle_hlp_sweep)
             and idle_dt_hours > 0.0
@@ -191,6 +196,7 @@ def prepare_book(*, tick: SpotTick, sources: SpotSources, market: SpotMarket) ->
         nav_guard_reason=nav_guard_reason,
         hlp_apr=hlp_apr,
         swept_prev=swept_prev,
+        reserve_apr_pct=reserve_apr_pct,
         tick_idle_yield_usd=tick_idle_yield_usd,
         free_cash=free_cash,
         hlp_usd=hlp_usd,

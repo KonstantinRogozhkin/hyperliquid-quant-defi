@@ -199,6 +199,8 @@ def fit_predict_track_a_v4(
     inf_df: pd.DataFrame,
     base_cols: list[str],
     cfg: CrowdCentConfig,
+    *,
+    n_jobs: int = 4,
 ) -> dict[str, Any]:
     """Fit Track A ensemble (LightGBM LambdaRank + Reg when installed, else pure sklearn).
 
@@ -284,7 +286,7 @@ def fit_predict_track_a_v4(
                     subsample_freq=1,
                     reg_lambda=25.0,
                     min_child_samples=80,
-                    n_jobs=4,
+                    n_jobs=int(n_jobs),
                     random_state=int(cfg.random_seed) + s_off,
                     verbose=-1,
                 )
@@ -310,7 +312,7 @@ def fit_predict_track_a_v4(
                     subsample_freq=1,
                     reg_lambda=25.0,
                     min_child_samples=80,
-                    n_jobs=4,
+                    n_jobs=int(n_jobs),
                     random_state=int(cfg.random_seed) + 10 + s_off,
                     verbose=-1,
                 )

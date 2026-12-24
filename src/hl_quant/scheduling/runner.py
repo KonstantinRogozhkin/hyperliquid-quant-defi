@@ -392,13 +392,14 @@ class WorkerScheduler(
             start_dt = datetime.now(tz=timezone.utc)
             t0 = time.monotonic()
             with self._status_lock:
-                entry = self._state[job.name]
+                entry = self._run_entry(job)
                 prev_failed = entry.get("state") == "failed"
                 entry.pop("deferred_for", None)
                 entry["state"] = "running"
                 entry["last_started_at_utc"] = start_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
                 entry["last_trigger"] = trigger
-                self._last_started_dt[job.name] = start_dt
+                # A partial run has a key of its own: it must not pass for the scheduled tick of this slot.
+                self._last_started_dt[job.run_key] = start_dt
 
             exit_code = 1
             attempts_used = 0
@@ -450,8 +451,8 @@ class WorkerScheduler(
             degraded_retained = job.name == "settlement_study" and exit_code == 2 and not interrupted
             healthy_finish = exit_code == 0 or degraded_retained
             with self._status_lock:
-                entry = self._state[job.name]
-                was_failed = (job.name in self._alerted_failed_jobs) or prev_failed
+                entry = self._run_entry(job)
+                was_failed = (job.run_key in self._alerted_failed_jobs) or prev_failed
                 entry["state"] = "ok" if healthy_finish else ("interrupted" if interrupted else "failed")
                 entry["last_finished_at_utc"] = end_utc_str
                 entry["last_exit_code"] = exit_code
@@ -466,17 +467,18 @@ class WorkerScheduler(
                     entry["last_error"] = last_err or f"exit_code={exit_code}"
                 if healthy_finish:
                     # A healthy run seeded the artifact: dependents need not wait for the bootstrap.
-                    self._bootstrap_reserved.discard(job.name)
+                    if not job.partial:
+                        self._bootstrap_reserved.discard(job.name)
                     entry["runs_ok"] = int(entry["runs_ok"]) + 1
                     if not self.telegram_enabled:
-                        self._alerted_failed_jobs.discard(job.name)
+                        self._alerted_failed_jobs.discard(job.run_key)
                         entry["alerted_failed"] = False
                 elif not interrupted:
                     entry["runs_failed"] = int(entry["runs_failed"]) + 1
-                    entry["alerted_failed"] = job.name in self._alerted_failed_jobs
+                    entry["alerted_failed"] = job.run_key in self._alerted_failed_jobs
                 else:
                     # Preserve prior failure-alert memory across a shutdown interruption.
-                    entry["alerted_failed"] = job.name in self._alerted_failed_jobs
+                    entry["alerted_failed"] = job.run_key in self._alerted_failed_jobs
                 final_err = entry["last_error"]
             print(f"[hl-worker] finished {job.name} rc={exit_code} in {duration:.1f}s", flush=True)
             self._append_run_record(
@@ -484,6 +486,7 @@ class WorkerScheduler(
                     "ts_ms": int(end_dt.timestamp() * 1000),
                     "finished_at_utc": end_utc_str,
                     "job": job.name,
+                    **({"partial": job.partial} if job.partial else {}),
                     "state": "degraded" if degraded_retained else ("ok" if exit_code == 0 else ("interrupted" if interrupted else "failed")),
                     "exit_code": exit_code,
                     "duration_s": duration,

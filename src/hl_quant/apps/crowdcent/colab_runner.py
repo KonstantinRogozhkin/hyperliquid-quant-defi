@@ -1,0 +1,585 @@
+"""Parallel Google Colab GPU/High-RAM offload runner for CrowdCent daily submissions.
+
+Security & hygiene invariants:
+- ``CROWDCENT_API_KEY`` NEVER leaves the local Mac: Colab VMs receive only temporary
+  presigned S3 GET URLs in ``job_spec.json``.
+- Each parallel Colab VM uses an isolated ``--config <tmp_json>`` state file so concurrent
+  ``colab new/exec/download/stop`` calls never race on ``~/.config/colab-cli/sessions.json``.
+- Every provisioned VM is stopped in ``finally:`` so zero idle VMs leak compute units.
+- Local validation (``validate_submission_df``) and CrowdCent POST submission run on the Mac.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import time
+from typing import Any
+import uuid
+
+import pandas as pd
+
+from hl_quant.apps.crowdcent.client import CrowdCentClient
+from hl_quant.apps.crowdcent.config import CrowdCentConfig
+from hl_quant.apps.crowdcent.pipeline import validate_submission_df
+from hl_quant.apps.crowdcent.v3_pipeline import (
+    _submitted_slots_for_current_period,
+    build_daily_slot_specs,
+)
+from hl_quant.common.degradation import note_degraded
+from hl_quant.common.io import write_json_atomic
+
+__all__ = [
+    "DEFAULT_COLAB_BIN",
+    "ColabRuntimeConfig",
+    "partition_slots_for_colab_vms",
+    "run_daily_multi_slot_colab",
+]
+
+DEFAULT_COLAB_BIN = "/Users/konstantin/.local/bin/colab"
+_V4_PRESETS = frozenset({"v4_champion", "v4_high_unique", "v2"})
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+_REMOTE_WORKER_SOURCE = '''\
+"""Self-contained Colab VM worker for CrowdCent training and prediction generation."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+
+CONTENT_DIR = Path("/content")
+REPO_DIR = CONTENT_DIR / "repo"
+WORK_DIR = CONTENT_DIR / "work"
+CACHE_DIR = WORK_DIR / "cache"
+
+
+def _log(msg: str) -> None:
+    print(f"[colab] {msg}", flush=True)
+
+
+def _probe_hardware() -> dict[str, object]:
+    info: dict[str, object] = {"cpu_count": os.cpu_count() or 1, "gpu": None, "ram_gb": None}
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        for line in meminfo.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    info["ram_gb"] = round(int(parts[1]) / (1024 * 1024), 1)
+                break
+    nvsmi = shutil.which("nvidia-smi")
+    if nvsmi:
+        proc = subprocess.run(
+            [nvsmi, "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            info["gpu"] = proc.stdout.strip().splitlines()[0]
+    return info
+
+
+def _ensure_deps() -> list[str]:
+    required = [
+        ("httpx", "httpx"),
+        ("lightgbm", "lightgbm"),
+        ("pyarrow", "pyarrow"),
+        ("sklearn", "scikit-learn"),
+        ("pandas", "pandas"),
+        ("numpy", "numpy"),
+    ]
+    missing = [pkg for mod, pkg in required if importlib.util.find_spec(mod) is None]
+    if missing:
+        _log(f"Installing missing packages: {missing}")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", *missing])
+    return missing
+
+
+def _is_valid_parquet(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size < 8:
+        return False
+    with path.open("rb") as fh:
+        head = fh.read(4)
+        fh.seek(-4, os.SEEK_END)
+        tail = fh.read(4)
+    return head == b"PAR1" and tail == b"PAR1"
+
+
+def _download(url: str, dest: Path, label: str) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "hl-quant-colab-worker/1.0"})
+    with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as fh:
+        shutil.copyfileobj(resp, fh, length=1 << 16)
+    if dest.suffix.lower() == ".parquet" and not _is_valid_parquet(tmp):
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"Downloaded {label} is not a valid parquet file")
+    tmp.replace(dest)
+    _log(f"Downloaded {label}: {dest.stat().st_size / (1024 * 1024):.2f} MiB")
+    return dest
+
+
+def main() -> None:
+    t0 = time.monotonic()
+    hw = _probe_hardware()
+    _log(f"Hardware: {hw}")
+    installed = _ensure_deps()
+
+    if REPO_DIR.exists():
+        shutil.rmtree(REPO_DIR)
+    REPO_DIR.mkdir(parents=True, exist_ok=True)
+    archive = CONTENT_DIR / "hl_quant_src.tar.gz"
+    with tarfile.open(archive, "r:gz") as tf:
+        tf.extractall(REPO_DIR)
+
+    src_path = str(REPO_DIR / "src")
+    if src_path not in sys.path:
+        sys.path.insert(0, src_path)
+
+    spec = json.loads((CONTENT_DIR / "job_spec.json").read_text(encoding="utf-8"))
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    urls = spec["urls"]
+    train_path = _download(urls["training"], CACHE_DIR / f"training_data_{spec['training_version']}.parquet", "training")
+    inf_path = _download(urls["inference"], CACHE_DIR / "inference_current.parquet", "inference")
+    meta_path: Path | None = None
+    if urls.get("meta_model"):
+        try:
+            meta_path = _download(urls["meta_model"], CACHE_DIR / "meta_model.parquet", "meta_model")
+        except Exception as exc:
+            _log(f"meta_model download skipped: {type(exc).__name__}: {exc}")
+
+    from hl_quant.apps.crowdcent.config import CrowdCentConfig
+    from hl_quant.apps.crowdcent.v3_pipeline import train_and_predict_slot_specs
+
+    cfg_params = spec["config"]
+    cfg = CrowdCentConfig(
+        cache_dir=CACHE_DIR,
+        hypercore_cache_dir=CACHE_DIR / "hypercore",
+        training_version=str(spec["training_version"]),
+        slot=int(cfg_params["slot"]),
+        ridge_alpha=float(cfg_params["ridge_alpha"]),
+        hgb_max_iter=int(cfg_params["hgb_max_iter"]),
+        hgb_max_depth=int(cfg_params["hgb_max_depth"]),
+        hgb_learning_rate=float(cfg_params["hgb_learning_rate"]),
+        hgb_min_samples_leaf=int(cfg_params["hgb_min_samples_leaf"]),
+        ridge_weight=float(cfg_params["ridge_weight"]),
+        random_seed=int(cfg_params["random_seed"]),
+        recency_half_life_days=float(cfg_params["recency_half_life_days"]),
+        ndcg_tail_power=float(cfg_params["ndcg_tail_power"]),
+        neutralization_components=int(cfg_params["neutralization_components"]),
+        cross_horizon_blend=float(cfg_params["cross_horizon_blend"]),
+        queue_next=bool(cfg_params["queue_next"]),
+    )
+
+    out = train_and_predict_slot_specs(
+        cfg,
+        list(spec["slots"]),
+        train_path=train_path,
+        meta_path=meta_path,
+        inf_path=inf_path,
+        n_jobs=-1,
+        progress=_log,
+    )
+    out["hardware"] = hw
+    out["installed_packages"] = installed
+    out["wall_seconds"] = round(time.monotonic() - t0, 2)
+    result_path = WORK_DIR / "worker_result.json"
+    result_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    _log(f"Finished batch in {out['wall_seconds']}s (used_lightgbm={out['used_lightgbm']})")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+@dataclass(frozen=True)
+class ColabRuntimeConfig:
+    """Configuration for offloading CrowdCent training to Google Colab VMs."""
+
+    gpu: str = "T4"
+    high_mem: bool = True
+    parallel_vms: int = 2
+    colab_bin: str | None = None
+    provision_timeout_s: float = 60.0
+    exec_timeout_s: float = 2400.0
+    gpu_fallbacks: tuple[str, ...] = ("T4", "CPU")
+
+
+def _resolve_colab_bin(explicit: str | None = None) -> str:
+    if explicit:
+        return explicit
+    found = shutil.which("colab")
+    if found:
+        return found
+    return DEFAULT_COLAB_BIN
+
+
+def partition_slots_for_colab_vms(
+    pending_specs: list[dict[str, Any]],
+    *,
+    parallel_vms: int = 2,
+) -> list[list[dict[str, Any]]]:
+    """Partition slots across VMs by shared model family so zero models are trained twice."""
+    if parallel_vms <= 1 or len(pending_specs) <= 1:
+        return [list(pending_specs)] if pending_specs else []
+    v4_group = [sp for sp in pending_specs if str(sp.get("preset")) in _V4_PRESETS]
+    v3_group = [sp for sp in pending_specs if str(sp.get("preset")) not in _V4_PRESETS]
+    return [g for g in (v4_group, v3_group) if g]
+
+
+def _build_src_archive(repo_root: Path, dest_tar_gz: Path) -> Path:
+    src_pkg = repo_root / "src" / "hl_quant"
+    if not src_pkg.is_dir():
+        raise FileNotFoundError(f"Package directory not found: {src_pkg}")
+    dest_tar_gz.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(dest_tar_gz, "w:gz") as tf:
+        for path in sorted(src_pkg.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(repo_root)
+            if any(part == "__pycache__" for part in rel.parts):
+                continue
+            if path.suffix in (".pyc", ".pyo") or path.name == ".DS_Store":
+                continue
+            tf.add(path, arcname=rel.as_posix())
+    return dest_tar_gz
+
+
+def _run_colab_cmd(
+    colab_bin: str,
+    config_path: Path,
+    args: list[str],
+    *,
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    cmd = [colab_bin, "--config", str(config_path), *args]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _gpu_candidates(preferred_gpu: str, fallbacks: tuple[str, ...]) -> list[str]:
+    ordered: list[str] = []
+    for raw in (preferred_gpu, *fallbacks):
+        cand = str(raw or "").strip().upper()
+        if cand and cand not in ordered:
+            ordered.append(cand)
+    return ordered or ["CPU"]
+
+
+def _provision_colab_vm(
+    colab_bin: str,
+    config_path: Path,
+    session_name: str,
+    *,
+    preferred_gpu: str,
+    high_mem: bool,
+    fallbacks: tuple[str, ...],
+    timeout_s: float = 60.0,
+) -> str:
+    errors: list[str] = []
+    for cand in _gpu_candidates(preferred_gpu, fallbacks):
+        args = ["new", "-s", session_name]
+        if cand != "CPU":
+            args.extend(["--gpu", cand])
+        if high_mem and cand != "L4":
+            args.append("--high-mem")
+        try:
+            proc = _run_colab_cmd(colab_bin, config_path, args, timeout=float(timeout_s))
+        except subprocess.TimeoutExpired:
+            _stop_colab_vm(colab_bin, config_path, session_name)
+            errors.append(f"{cand}: timed out after {timeout_s:.0f}s")
+            continue
+        if proc.returncode == 0:
+            return cand
+        detail = (proc.stderr or proc.stdout or "").strip().replace("\n", " ")[:220]
+        errors.append(f"{cand}: rc={proc.returncode} ({detail})")
+    raise RuntimeError(f"Failed to provision Colab VM {session_name}: " + " | ".join(errors))
+
+
+def _stop_colab_vm(colab_bin: str, config_path: Path, session_name: str) -> None:
+    try:
+        proc = _run_colab_cmd(colab_bin, config_path, ["stop", "-s", session_name], timeout=90.0)
+        if proc.returncode != 0:
+            note_degraded(__name__, "stop_colab_vm", RuntimeError(f"rc={proc.returncode}: {proc.stderr[:200]}"))
+    except Exception as exc:
+        note_degraded(__name__, "stop_colab_vm", exc)
+
+
+def _run_single_vm_batch(
+    *,
+    batch_idx: int,
+    slots: list[dict[str, Any]],
+    cfg: CrowdCentConfig,
+    runtime: ColabRuntimeConfig,
+    colab_bin: str,
+    archive_path: Path,
+    urls: dict[str, str | None],
+) -> dict[str, Any]:
+    token = uuid.uuid4().hex[:8]
+    session_name = f"hlcc-{batch_idx}-{token}"
+    config_path = cfg.cache_dir / f".colab_session_{session_name}.json"
+    spec_path = cfg.cache_dir / f".colab_spec_{session_name}.json"
+    worker_path = cfg.cache_dir / f".colab_worker_{session_name}.py"
+    result_local = cfg.cache_dir / f".colab_result_{session_name}.json"
+
+    job_spec = {
+        "training_version": cfg.training_version,
+        "urls": urls,
+        "slots": slots,
+        "config": {
+            "slot": int(cfg.slot),
+            "ridge_alpha": float(cfg.ridge_alpha),
+            "hgb_max_iter": int(cfg.hgb_max_iter),
+            "hgb_max_depth": int(cfg.hgb_max_depth),
+            "hgb_learning_rate": float(cfg.hgb_learning_rate),
+            "hgb_min_samples_leaf": int(cfg.hgb_min_samples_leaf),
+            "ridge_weight": float(cfg.ridge_weight),
+            "random_seed": int(cfg.random_seed),
+            "recency_half_life_days": float(cfg.recency_half_life_days),
+            "ndcg_tail_power": float(cfg.ndcg_tail_power),
+            "neutralization_components": int(cfg.neutralization_components),
+            "cross_horizon_blend": float(cfg.cross_horizon_blend),
+            "queue_next": bool(cfg.queue_next),
+        },
+    }
+    write_json_atomic(spec_path, job_spec)
+    worker_path.write_text(_REMOTE_WORKER_SOURCE, encoding="utf-8")
+
+    started = time.monotonic()
+    allocated_tier: str | None = None
+    try:
+        allocated_tier = _provision_colab_vm(
+            colab_bin,
+            config_path,
+            session_name,
+            preferred_gpu=runtime.gpu,
+            high_mem=runtime.high_mem,
+            fallbacks=runtime.gpu_fallbacks,
+            timeout_s=runtime.provision_timeout_s,
+        )
+
+        for local_f, remote_f in (
+            (archive_path, "/content/hl_quant_src.tar.gz"),
+            (spec_path, "/content/job_spec.json"),
+        ):
+            up = _run_colab_cmd(colab_bin, config_path, ["upload", str(local_f), remote_f], timeout=120.0)
+            if up.returncode != 0:
+                detail = (up.stderr or up.stdout or "").strip()[:240]
+                raise RuntimeError(f"Colab upload failed for {remote_f}: {detail}")
+
+        ex = _run_colab_cmd(
+            colab_bin,
+            config_path,
+            ["exec", "-s", session_name, "-f", str(worker_path), "--timeout", "0"],
+            timeout=float(runtime.exec_timeout_s),
+        )
+        if ex.returncode != 0:
+            detail = (ex.stderr or ex.stdout or "").strip()[-400:]
+            raise RuntimeError(f"Colab exec failed on {session_name}: rc={ex.returncode} ({detail})")
+
+        dl_res = _run_colab_cmd(
+            colab_bin,
+            config_path,
+            ["download", "-s", session_name, "/content/work/worker_result.json", str(result_local)],
+            timeout=120.0,
+        )
+        if dl_res.returncode != 0:
+            detail = (dl_res.stderr or dl_res.stdout or "").strip()[:240]
+            raise RuntimeError(f"Colab download failed for worker_result.json: {detail}")
+        worker_out = json.loads(result_local.read_text(encoding="utf-8"))
+
+        local_slots: list[dict[str, Any]] = []
+        for out in worker_out["slots"]:
+            slot_num = int(out["slot"])
+            remote_pq = f"/content/work/cache/submission_slot{slot_num}.parquet"
+            local_pq = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
+            dl_pq = _run_colab_cmd(
+                colab_bin,
+                config_path,
+                ["download", "-s", session_name, remote_pq, str(local_pq)],
+                timeout=120.0,
+            )
+            if dl_pq.returncode != 0:
+                detail = (dl_pq.stderr or dl_pq.stdout or "").strip()[:240]
+                raise RuntimeError(f"Colab download failed for {remote_pq}: {detail}")
+            updated = dict(out)
+            updated["submission_path"] = str(local_pq)
+            local_slots.append(updated)
+
+        return {
+            "session_name": session_name,
+            "gpu_tier": allocated_tier,
+            "hardware": worker_out.get("hardware"),
+            "installed_packages": worker_out.get("installed_packages", []),
+            "remote_wall_seconds": worker_out.get("wall_seconds"),
+            "total_wall_seconds": round(time.monotonic() - started, 2),
+            "inference_date": worker_out["inference_date"],
+            "n_rows": int(worker_out["n_rows"]),
+            "expected_ids": list(worker_out["expected_ids"]),
+            "used_lightgbm": bool(worker_out.get("used_lightgbm", False)),
+            "slots": local_slots,
+        }
+    finally:
+        if allocated_tier is not None:
+            _stop_colab_vm(colab_bin, config_path, session_name)
+        for tmp_file in (
+            config_path,
+            config_path.with_name(f"{config_path.name}.lock"),
+            spec_path,
+            worker_path,
+            result_local,
+        ):
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except OSError as exc:
+                note_degraded(__name__, "cleanup_colab_tmp", exc)
+
+
+def run_daily_multi_slot_colab(
+    cfg: CrowdCentConfig,
+    *,
+    force: bool = False,
+    include_experimental: bool = True,
+    predict_only: bool = False,
+    runtime: ColabRuntimeConfig | None = None,
+    cc_client: CrowdCentClient | None = None,
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
+    """Train CrowdCent slots in parallel on Google Colab VMs, validate & submit from Mac."""
+    rt = runtime if runtime is not None else ColabRuntimeConfig()
+    colab_bin = _resolve_colab_bin(rt.colab_bin)
+    root = repo_root if repo_root is not None else _REPO_ROOT
+    owns_cc = cc_client is None
+    client = cc_client if cc_client is not None else CrowdCentClient(cfg.challenge_slug, base_url=cfg.base_url)
+
+    try:
+        already = _submitted_slots_for_current_period(client, cfg.cache_dir) if (not force and not predict_only) else set()
+        primary_slot = max(1, int(cfg.slot))
+        slot_specs = build_daily_slot_specs(cfg, include_experimental=include_experimental)
+        pending_specs = [sp for sp in slot_specs if int(sp["slot"]) not in already]
+        if not pending_specs:
+            return {
+                "skipped": True,
+                "reason": "all_slots_already_submitted_for_current_period",
+                "already_submitted_slots": sorted(already),
+                "compute_backend": "colab",
+            }
+
+        cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+        train_url = client.resolve_training_download_url(cfg.training_version)
+        inf_url, inf_source = client.resolve_inference_download_url("current")
+        meta_url: str | None = None
+        try:
+            meta_url = client.resolve_meta_model_download_url()
+        except Exception as exc:
+            note_degraded(__name__, "resolve_meta_model_url", exc)
+
+        urls: dict[str, str | None] = {
+            "training": train_url,
+            "inference": inf_url,
+            "meta_model": meta_url,
+        }
+
+        archive_path = cfg.cache_dir / f".colab_src_{uuid.uuid4().hex[:8]}.tar.gz"
+        _build_src_archive(root, archive_path)
+        batches = partition_slots_for_colab_vms(pending_specs, parallel_vms=rt.parallel_vms)
+
+        t0 = time.monotonic()
+        vm_runs: list[dict[str, Any]] = []
+        try:
+            with ThreadPoolExecutor(max_workers=len(batches)) as pool:
+                futures = [
+                    pool.submit(
+                        _run_single_vm_batch,
+                        batch_idx=idx,
+                        slots=batch,
+                        cfg=cfg,
+                        runtime=rt,
+                        colab_bin=colab_bin,
+                        archive_path=archive_path,
+                        urls=urls,
+                    )
+                    for idx, batch in enumerate(batches, start=1)
+                ]
+                for fut in as_completed(futures):
+                    vm_runs.append(fut.result())
+        finally:
+            try:
+                archive_path.unlink(missing_ok=True)
+            except OSError as exc:
+                note_degraded(__name__, "cleanup_src_archive", exc)
+
+        vm_runs.sort(key=lambda r: str(r["session_name"]))
+        all_slots: list[dict[str, Any]] = []
+        for vr in vm_runs:
+            expected_ids = list(vr["expected_ids"])
+            for out in vr["slots"]:
+                slot_path = Path(str(out["submission_path"]))
+                sub_df = pd.read_parquet(slot_path)
+                validate_submission_df(sub_df, expected_ids)
+                if int(out["slot"]) == primary_slot:
+                    sub_df.to_parquet(cfg.cache_dir / "submission_latest.parquet", index=False)
+                all_slots.append(out)
+        all_slots.sort(key=lambda s: int(s["slot"]))
+
+        slot_results: list[dict[str, Any]] = []
+        for out in all_slots:
+            entry = {k: v for k, v in out.items() if k != "notes"}
+            if not predict_only:
+                slot_num = int(out["slot"])
+                receipt = client.submit_predictions(
+                    Path(str(out["submission_path"])),
+                    slot=slot_num,
+                    queue_next=cfg.queue_next,
+                    is_experimental=bool(out["is_experimental"]),
+                    notes=str(out["notes"]),
+                )
+                entry["receipt"] = receipt
+                write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
+                if slot_num == primary_slot:
+                    write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
+            slot_results.append(entry)
+
+        used_lgb = any(bool(vr.get("used_lightgbm", False)) for vr in vm_runs)
+        return {
+            "skipped": False,
+            "compute_backend": "colab",
+            "predict_only": bool(predict_only),
+            "inference_source": inf_source,
+            "inference_date": vm_runs[0]["inference_date"],
+            "n_rows": int(vm_runs[0]["n_rows"]),
+            "used_lightgbm": used_lgb,
+            "total_wall_seconds": round(time.monotonic() - t0, 2),
+            "vm_runs": [
+                {
+                    "session_name": vr["session_name"],
+                    "gpu_tier": vr["gpu_tier"],
+                    "hardware": vr["hardware"],
+                    "remote_wall_seconds": vr["remote_wall_seconds"],
+                    "total_wall_seconds": vr["total_wall_seconds"],
+                    "used_lightgbm": vr["used_lightgbm"],
+                    "slots": [int(s["slot"]) for s in vr["slots"]],
+                }
+                for vr in vm_runs
+            ],
+            "already_submitted_slots": sorted(already),
+            "submitted_slots": slot_results,
+        }
+    finally:
+        if owns_cc:
+            client.close()

@@ -140,7 +140,7 @@ def build_macro_regime_panel(
     shift_n = max(1, int(lag_days))
     panel = panel[list(MACRO_REGIME_COLS)].shift(shift_n).reset_index()
     panel = panel.rename(columns={"index": "date"})
-    panel["date"] = pd.to_datetime(panel["date"]).dt.tz_localize(None).dt.normalize()
+    panel["date"] = pd.to_datetime(panel["date"]).dt.tz_localize(None).dt.normalize().astype("datetime64[ns]")
     return panel
 
 
@@ -158,11 +158,13 @@ def merge_macro_features(
     The rows keep the order and the index of ``df``: callers pair the predictions with ids by position.
     """
     out = df.copy()
-    out["date"] = pd.to_datetime(out["date"]).dt.tz_localize(None).dt.normalize()
+    out["date"] = pd.to_datetime(out["date"]).dt.tz_localize(None).dt.normalize().astype("datetime64[ns]")
     if macro_panel.empty:
         return out, []
 
-    mp = macro_panel.sort_values("date").reset_index(drop=True)
+    mp = macro_panel.copy()
+    mp["date"] = pd.to_datetime(mp["date"]).dt.tz_localize(None).dt.normalize().astype("datetime64[ns]")
+    mp = mp.sort_values("date").reset_index(drop=True)
     # merge_asof needs sorted dates and drops the index, so carry the row position through it.
     out[_ROW_POS] = np.arange(len(out))
     merged = pd.merge_asof(

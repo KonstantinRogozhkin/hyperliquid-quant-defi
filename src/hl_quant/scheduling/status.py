@@ -14,7 +14,7 @@ from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.jsonl_log import has_torn_tail
 from hl_quant.common.run_triggers import RUN_TRIGGERS
 from hl_quant.scheduling.base import SchedulerBase
-from hl_quant.scheduling.specs import _canonical_job_order, _testnet_exec_enabled
+from hl_quant.scheduling.specs import JobSpec, _canonical_job_order, _testnet_exec_enabled
 from hl_quant.common.degradation import warn_degraded
 
 
@@ -152,6 +152,21 @@ class StatusMixin(SchedulerBase):
             }
             if job.name == "autopilot_allocator" and prev.get("deferred_for"):
                 self._state[job.name]["deferred_for"] = prev["deferred_for"]
+
+            prev_partial = prev.get("partial_runs")
+            if isinstance(prev_partial, dict):
+                self._state[job.name]["partial_runs"] = prev_partial
+                for label, run in prev_partial.items():
+                    if isinstance(run, dict) and run.get("alerted_failed"):
+                        self._alerted_failed_jobs.add(f"{job.name}:{label}")
+
+    def _run_entry(self, job: JobSpec) -> dict[str, Any]:
+        """Where a run of ``job`` is recorded (``_status_lock`` held): the job's entry, or its partial run's own."""
+        entry = self._state[job.name]
+        if not job.partial:
+            return entry
+        runs = entry.setdefault("partial_runs", {})
+        return runs.setdefault(job.partial, {"runs_ok": 0, "runs_failed": 0, "alerted_failed": False})
 
     RUNS_LOG_MAX_BYTES = 2_000_000
     RUNS_LOG_KEEP_LINES = 5_000

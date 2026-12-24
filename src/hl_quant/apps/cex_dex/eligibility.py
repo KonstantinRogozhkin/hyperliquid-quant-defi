@@ -9,6 +9,7 @@ from hl_quant.alpha.carry.cex_dex.models import CEX_VENUES
 from hl_quant.alpha.carry.cex_dex.spreads import _hours_to_upcoming_cex_settlement
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.history import SpreadHistory
+from hl_quant.apps.cex_dex.market import fetch_binance_open_interest_usd
 from hl_quant.apps.carry_entry import resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct
 from hl_quant.apps.cex_dex.valuation import PairBook
 from hl_quant.common.num import as_float, as_int
@@ -106,6 +107,8 @@ def screen_spread(
         float(getattr(hl_cand_q, "oi_usd", 0.0) or 0.0) if hl_cand_q is not None else as_float(r.get("hl_oi_usd"))
     )
     oth_oi_usd = as_float(r.get("other_oi_usd"))
+    cex_cand_q = (market.cex_maps.get(v) or {}).get(coin)
+    oth_oi_missing = cex_cand_q is not None and cex_cand_q.oi_missing
     pre_mark_basis = (
         (r["hl_mark_px"] - r["cex_mark_px"]) / r["cex_mark_px"] * 1e4
         if cand_short_hl
@@ -116,6 +119,7 @@ def screen_spread(
         and apr_cand >= tick.cfg.fast_track_min_live_apr_pct
         and pre_mark_basis >= tick.cfg.fast_track_min_basis_bps
         and (hl_oi_usd <= 0.0 or hl_oi_usd >= tick.cfg.fast_track_min_oi_usd)
+        and not oth_oi_missing
         and (oth_oi_usd <= 0.0 or oth_oi_usd >= tick.cfg.fast_track_min_oi_usd)
     )
     persistent_8h_squeeze_used = False
@@ -381,6 +385,28 @@ def screen_spread(
             failed_gates=pre_failed,
         )
         return None
+
+    # Binance serves open interest one symbol at a time, so a quote may come without it: an unknown OI
+    # must not pass the floor and the OI share cap as if it were large.
+    if cex_cand_q is not None and oth_oi_missing and (venue_min_oi > 0.0 or tick.cfg.max_leg_oi_share > 0.0):
+        if market.http_client is not None and v == "binance":
+            oth_oi_usd = fetch_binance_open_interest_usd(market.http_client, cex_cand_q)
+        if oth_oi_usd <= 0.0 or oth_oi_usd < venue_min_oi:
+            record_gate_rejection(
+                tick.state,
+                ts_ms=tick.ts_ms,
+                symbol=coin,
+                venue=v,
+                apr_pct=apr_cand,
+                reason="min_other_oi_usd",
+                detail=(
+                    f"min_other_oi_usd:{oth_oi_usd:.0f}<{venue_min_oi:.0f}" if oth_oi_usd > 0.0 else "other_oi_unknown"
+                ),
+                direction=cand_dir,
+                short_hl=cand_short_hl,
+                failed_gates=pre_failed,
+            )
+            return None
 
     return SpreadSignal(
         apr_cand=apr_cand,

@@ -15,6 +15,7 @@ from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.cex_dex.models import CEX_VENUES
 from hl_quant.apps.cex_dex.context import PairMarket, PairTick
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.num import as_float
 from hl_quant.data.fx_usdt_usdc import (
     USDT_QUOTED_CEX_VENUES,
@@ -108,6 +109,17 @@ def fetch_hyperliquid_quotes_with_bus(
         return from_bus
     assert client is not None
     return cds.fetch_hyperliquid_quotes(client)
+
+
+def fetch_binance_open_interest_usd(client: httpx.Client, quote: cds.DexMarketQuote) -> float:
+    """USD open interest of one Binance perp; ``0.0`` when it could not be read."""
+    try:
+        resp = client.get(f"{cex.BINANCE_FAPI}/fapi/v1/openInterest", params={"symbol": quote.raw_symbol}, timeout=1.5)
+        resp.raise_for_status()
+        return round(max(0.0, as_float(resp.json().get("openInterest"))) * quote.mark_px, 2)
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        note_degraded(__name__, "binance.open_interest", exc)
+        return 0.0
 
 
 def rank_candidates(*, tick: PairTick, market: PairMarket) -> list[dict[str, Any]]:

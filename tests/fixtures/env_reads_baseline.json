@@ -19,7 +19,7 @@
  "hl_testnet_executor.py": 2,
  "live_stop_watch.py": 1,
  "paper_tracker.py": 7,
- "scheduling/commands.py": 65,
+ "scheduling/commands.py": 64,
  "scheduling/runner.py": 5,
  "scheduling/specs.py": 4,
  "storage/ledger_sqlite.py": 4,

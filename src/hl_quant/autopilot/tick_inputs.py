@@ -36,6 +36,7 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.portfolio.coin_risk import CoinRisk, held_symbols, load_coin_risk, refresh_coin_closes
+from hl_quant.portfolio.sleeve_trades import without_tail_sweeps
 
 # Registry order also defines the stable order of floating-point sums in the rebalance plan.
 _ALPHA_SLEEVES = (
@@ -69,7 +70,7 @@ def _backfill_tick_history(
         )
     ):
         try:
-            _rdf = pd.read_parquet(rebal_path)
+            _rdf = without_tail_sweeps(pd.read_parquet(rebal_path))
             if not _rdf.empty:
                 _recs = _rdf.to_dict(orient="records")
                 if as_float(state.get("cum_turnover_usd")) <= 0.0:
