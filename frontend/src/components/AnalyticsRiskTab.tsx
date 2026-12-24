@@ -614,7 +614,7 @@ export function AnalyticsRiskTab({
           <KpiLabel k="kpiAutopilotLev" />
           <div className="kpi-value">{fmtLeverage(autopilot?.risk_telemetry?.gross_leverage)}</div>
           <div className="kpi-sub">
-            CTA {fmtPct(autopilot?.risk_telemetry?.directional_sleeve_pct, 1, false)} (≤5%) · {t("Drift", "Отклонение")}{" "}
+            CTA {fmtPct(autopilot?.risk_telemetry?.directional_sleeve_pct, 1, false)} (≤2%) · {t("Drift", "Отклонение")}{" "}
             {fmtPct(autopilot?.risk_telemetry?.max_weight_drift_pct, 2, false)}
           </div>
         </div>
