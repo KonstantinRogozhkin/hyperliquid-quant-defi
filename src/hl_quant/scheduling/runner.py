@@ -631,6 +631,9 @@ class WorkerScheduler(
             threading.Thread(
                 target=self._watch_paper_risk, args=(allocator,), name="hl-paper-risk", daemon=True
             ).start()
+            threading.Thread(
+                target=self._watch_issuer_prices, args=(allocator,), name="hl-issuer-prices", daemon=True
+            ).start()
         from hl_quant.live_stop_watch import live_stop_watch_enabled
 
         if live_stop_watch_enabled() and self.live_stop_jobs():

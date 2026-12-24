@@ -40,6 +40,23 @@ class WatchersMixin(SchedulerBase):
                     print(f"[hl-worker] reserve quote failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
 
+    def _watch_issuer_prices(self, allocator: JobSpec) -> None:
+        """Read the stablecoins behind the held PTs every ten minutes; a broken one wakes the risk watch at once."""
+        from hl_quant.apps.issuer_watch import sample_issuer_prices
+        from hl_quant.common.http import make_client
+        from hl_quant.portfolio.issuer_peg import SAMPLE_INTERVAL_MS
+
+        with make_client(timeout=20.0, retries=1) as client:
+            while not self._stop_event.is_set():
+                started = time.monotonic()
+                try:
+                    if allocator.is_enabled()[0] and (due := sample_issuer_prices(self.paper_dir, client)):
+                        print(f"[hl-worker] depeg stop due for {','.join(due)}; ticking the fund", flush=True)
+                        self._risk_wakeup.set()
+                except Exception as exc:
+                    print(f"[hl-worker] issuer prices failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                self._stop_event.wait(max(1.0, SAMPLE_INTERVAL_MS / 1000.0 - (time.monotonic() - started)))
+
     def _virtual_portfolio_specs(self) -> list[Any]:
         from hl_quant.autopilot.portfolios.spec import watched_portfolio_specs
 

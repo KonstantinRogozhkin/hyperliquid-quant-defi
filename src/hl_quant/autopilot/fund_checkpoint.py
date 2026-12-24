@@ -17,6 +17,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import compute_yield_collateral_layer
 from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
+from hl_quant.portfolio.issuer_peg import IssuerPegs, without_new_money
 
 
 def _record_portfolio(
@@ -40,6 +41,7 @@ def _record_portfolio(
     state = ctx.state
     nav_guard_triggered = book.nav_guard_triggered
     actual_weights = gross.actual_weights
+    pegs = (ctx.sleeves.get("tier0_lending_reserve") or {}).get("yield_stack_pegs") or IssuerPegs()
     state.update(
         {
             "gross_equity_usd": gross.gross_equity,
@@ -119,7 +121,12 @@ def _record_portfolio(
                         {}
                         if as_float(gross.alloc_usd.get("hyperevm_yield_stack")) <= 0.0
                         else (
-                            dict(book.ys_mix.fractions)
+                            without_new_money(
+                                book.ys_mix.fractions,
+                                pegs.no_buy,
+                                before_usd=as_float(book.alloc_usd.get("hyperevm_yield_stack")),
+                                after_usd=as_float(gross.alloc_usd.get("hyperevm_yield_stack")),
+                            )
                             if book.ys_mix is not None
                             else dict_or_empty(state.get("yield_stack_held_mix"))
                         )
@@ -133,6 +140,17 @@ def _record_portfolio(
                             if book.ys_mix is not None
                             else dict_or_empty(state.get("yield_stack_held_lots"))
                         )
+                    ),
+                    # When a broken issuer was sold: it is not bought back for a week (``portfolio.issuer_peg``).
+                    **(
+                        {
+                            "yield_stack_stops": {
+                                **dict_or_empty(state.get("yield_stack_stops")),
+                                **dict.fromkeys(book.ys_mix.stopped, ctx.ts_ms),
+                            }
+                        }
+                        if book.ys_mix is not None and book.ys_mix.stopped
+                        else {}
                     ),
                     "cum_yield_stack_switch_cost_usd": round(
                         as_float(state.get("cum_yield_stack_switch_cost_usd"), 0.0)

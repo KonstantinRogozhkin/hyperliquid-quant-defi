@@ -18,6 +18,7 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, load_coin_risk
+from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE, IssuerPegs, held_issuers
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 
 DAY_MS = 86_400_000
@@ -732,8 +733,11 @@ def check_paper_book(
         or overlay_weight > policy.portable_alpha_overlay_cap + 1e-4
         or limits.overlay_scale(held, overlay_weights, tolerance=0.02) < 1.0 - 1e-6
     )
+    issuer_prices = read_json_safe(root / ISSUER_PRICE_FILE)
+    issuer_stops = IssuerPegs.read(issuer_prices, stopped={}, now_ms=now_ms).due_stops(held_issuers(state))
     urgent = (
         not prior
+        or bool(issuer_stops)
         or (bool(last_guard) and guard.blocked != last_guard.get("blocked"))
         or budget["mode"] != prior.get("mode")
         or limits.needs_reduction(held)
@@ -754,6 +758,7 @@ def check_paper_book(
             "quotes_required": len(required),
             "quotes_received": sum(as_float(mids.get(symbol)) > 0 for symbol in required),
             "missing_books": missing_books,
+            **({"issuer_stops": issuer_stops} if issuer_stops else {}),
             "price_checkpoints": checkpoints,
         },
     )

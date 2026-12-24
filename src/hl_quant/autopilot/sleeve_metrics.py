@@ -20,6 +20,7 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.mm_universe import last_mm_universe
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
+from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.portfolio.tick_spacing import spaced_ticks
 from hl_quant.portfolio.yield_stack_feed import pt_marks
 from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
@@ -985,6 +986,8 @@ def collect_desk_sleeve_metrics(
         ys_feed["yield_stack_quotes_ms"] = as_int(ys_inputs.get("observed_at_ms"))
     if ys_inputs.get("pendle_pt_marks"):
         ys_feed["yield_stack_pt_marks"] = [asdict(m) for m in pt_marks(ys_inputs["pendle_pt_marks"])]
+    if issuer_prices := read_json_safe(data_root / ISSUER_PRICE_FILE):
+        ys_feed["yield_stack_issuer_prices"] = issuer_prices
 
     out["tier0_lending_reserve"] = {
         "active": True,
