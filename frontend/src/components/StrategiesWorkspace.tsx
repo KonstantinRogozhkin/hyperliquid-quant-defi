@@ -1089,7 +1089,7 @@ export function StrategiesWorkspace({
                         <td>
                           <strong>{pos.coin}</strong>
                         </td>
-                        <td className={`num ${signCls(pos.hl_weight)}`}>{fmtPct(pos.hl_weight * 100, 2)}</td>
+                        <td className={`num ${signCls(pos.hl_weight * 100)}`}>{fmtPct(pos.hl_weight * 100, 2)}</td>
                         <td>
                           {pos.cex_venue ? (
                             <span className="badge badge-cyan">{pos.cex_venue}</span>

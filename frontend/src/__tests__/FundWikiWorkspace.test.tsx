@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FundWikiWorkspace } from "../components/FundWikiWorkspace";
 import { BLUEPRINT_EDGES, BLUEPRINT_NODES } from "../fundGuideData";
 import policy from "../fundPolicy.json";
@@ -25,10 +25,32 @@ const sleeve = (name: string, actual: number, target = actual) => ({
   target_weight_pct: target,
 });
 
+const NOW_MS = Date.UTC(2026, 11, 22, 17, 39);
+const TICK_MS = Date.UTC(2026, 11, 22, 16, 40);
+
+/** A risk check made a minute ago for the current fund tick. */
+const riskWatch = (mode: string, over: Record<string, unknown> = {}) => ({
+  ts_ms: NOW_MS - 60_000,
+  base_tick_ms: TICK_MS,
+  estimated_net_usd: 251_200,
+  budget: { mode, day_utc: Math.floor(NOW_MS / 86_400_000), daily_pnl_usd: -34 },
+  next_loss_buffer_usd: 1390.74,
+  reserve_guard: { blocked: false },
+  ...over,
+});
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW_MS });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 function livePayload(overrides: Record<string, unknown> = {}): OverviewPayload {
   return {
     generated_at_utc: "2026-12-22 17:38 UTC",
     autopilot: {
+      last_tick_ms: TICK_MS,
       net_equity_usd: 251_234,
       observed_at_utc: "2026-12-22 16:40 UTC",
       sleeves: [
@@ -42,11 +64,7 @@ function livePayload(overrides: Record<string, unknown> = {}): OverviewPayload {
       ],
       risk_telemetry: { evidence_allocation: { portfolio_allocator: policy.policy_id } },
     },
-    autopilot_watch: {
-      budget: { mode: "normal" },
-      next_loss_buffer_usd: 1390.74,
-      reserve_guard: { blocked: false },
-    },
+    autopilot_watch: riskWatch("normal"),
     circuit_breaker: { tripped: false, severity: "ok" },
     worker_status: {
       heartbeat_utc: "2026-12-22 17:38:18 UTC",
@@ -120,7 +138,7 @@ describe("FundWikiWorkspace", () => {
   });
 
   it("starts the simulator in the live mode and applies the defensive cut to live shares", () => {
-    renderWiki(livePayload({ autopilot_watch: { budget: { mode: "freeze" } } }));
+    renderWiki(livePayload({ autopilot_watch: riskWatch("freeze") }));
     expect(screen.getByTestId("fw-scenario-freeze")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("fw-scenario-freeze")).toHaveTextContent("now");
 
@@ -152,16 +170,31 @@ describe("fund wiki model", () => {
   });
 
   it("ranks the breaker over the loss budget and the budget over the reserve", () => {
-    const watch = { budget: { mode: "defensive" }, reserve_guard: { blocked: true } };
+    const blocked = { reserve_guard: { blocked: true } };
+    const watch = riskWatch("defensive", blocked);
     expect(liveScenario(null)).toBeNull();
     expect(liveScenario(livePayload())).toBe("normal");
     expect(liveScenario(livePayload({ autopilot_watch: watch }))).toBe("defensive");
     expect(
-      liveScenario(livePayload({ autopilot_watch: { ...watch, budget: { mode: "normal" } } })),
+      liveScenario(livePayload({ autopilot_watch: riskWatch("normal", blocked) })),
     ).toBe("reserve_blocked");
     expect(
       liveScenario(livePayload({ autopilot_watch: watch, circuit_breaker: { tripped: true, severity: "degraded" } })),
     ).toBe("circuit_breaker");
+  });
+
+  it("does not call a stale risk check the current mode", () => {
+    const threeDaysOld = livePayload({ autopilot_watch: riskWatch("normal", { ts_ms: NOW_MS - 3 * 86_400_000 }) });
+    expect(liveScenario(threeDaysOld)).toBeNull();
+    renderWiki(threeDaysOld);
+    expect(screen.getByTestId("fw-scenario-normal")).not.toHaveTextContent("now");
+    expect(screen.getByTestId("fund-wiki-workspace")).not.toHaveTextContent("$1 391");
+  });
+
+  it("does not claim that the breaker stops the demo books", () => {
+    expect(BLUEPRINT_EDGES.some((e) => e.from === "circuit_breaker" && e.to === "child_books")).toBe(false);
+    const breaker = BLUEPRINT_NODES.find((n) => n.id === "circuit_breaker")!;
+    expect(breaker.summary.en).toContain("demo books of the strategies do not read it");
   });
 
   it("reads the tick interval from cron", () => {

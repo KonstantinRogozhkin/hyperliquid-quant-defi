@@ -8,7 +8,7 @@
 .overview .sidebar-collapse-btn { display: none; }
 .overview .sidebar-backdrop { background: #030912a6; }
 .overview .sidebar-brand { border-bottom-color: var(--rule); }
-.overview .sidebar-status-btn { color: var(--mint) !important; }
+.overview .sidebar-status-btn:is([data-state="online"], [data-state="external"]) { color: var(--mint) !important; }
 .history-tools, .fund-strip strong, .history-tools [role=group] {
   display: flex;
   align-items: center;
