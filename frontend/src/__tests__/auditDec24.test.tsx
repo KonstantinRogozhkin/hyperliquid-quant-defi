@@ -107,7 +107,7 @@ describe("strategy catalog APR", () => {
     const cell = container.querySelector("td")!;
     expect(cell.querySelector("strong")).toHaveTextContent("-3%");
     expect(cell.querySelector("strong")).toHaveClass("neg");
-    expect(cell).toHaveTextContent("loss over 40d · est. +12%");
+    expect(cell).toHaveTextContent(/loss over 40d\s*est\. \+12%/);
     // The 15% target is an annual rate, the loss is not
     expect(cell).not.toHaveTextContent("/ 15%");
 

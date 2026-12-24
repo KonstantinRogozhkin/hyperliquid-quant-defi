@@ -15,16 +15,18 @@ function AprNote({ row }: { row: CatalogStrategyItem }) {
   if (row.displayAprKind === "rate") return <span className="sc-sub-mono muted">{t("live rate", "ставка")}</span>;
   if (row.displayAprKind === "loss") {
     return (
-      <span
-        className="sc-sub-mono muted"
-        title={t(
-          "Net result since the start, not annualized: a loss has no annual rate",
-          "Чистый результат с начала, не в годовых: убыток в годовые не пересчитывается",
-        )}
-      >
-        {lossPeriodLabel(row.daysTracked, t)}
-        {forecast && <> · {forecast}</>}
-      </span>
+      <>
+        <span
+          className="sc-sub-mono muted"
+          title={t(
+            "Net result since the start, not annualized: a loss has no annual rate",
+            "Чистый результат с начала, не в годовых: убыток в годовые не пересчитывается",
+          )}
+        >
+          {lossPeriodLabel(row.daysTracked, t)}
+        </span>
+        {forecast && <span className="sc-sub-mono">{forecast}</span>}
+      </>
     );
   }
   if (
