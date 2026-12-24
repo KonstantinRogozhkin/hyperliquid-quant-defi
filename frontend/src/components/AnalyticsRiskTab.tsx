@@ -1,15 +1,37 @@
+import {
+  getLeaderboardHorizons,
+  LEADERBOARD_DEFAULT_DIR,
+  LIVE_RISK_DEFAULT_DIR,
+  OLS_DEFAULT_DIR,
+  SCANNER_DEFAULT_DIR,
+  SLEEVE_DEFAULT_DIR,
+  sortLeaderboardRows,
+  sortLiveRiskRows,
+  sortOlsRows,
+  sortScannerRows,
+  sortSleeveRows,
+  toggleTableSort,
+  type LeaderboardSortKey,
+  type LiveRiskSortKey,
+  type OlsSortKey,
+  type ScannerSortKey,
+  type SleeveSortKey,
+  type TableSortState,
+} from "../analyticsTableSort";
+import { AnalyticsLeaderboardTable } from "./AnalyticsLeaderboardTable";
 import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
 import { FundRiskWatch } from "./FundRiskWatch";
+import { GlossarySortTh } from "./SortTh";
 import { PerformanceOverview } from "./PerformanceOverview";
 import { useMemo, useState } from "react";
 import { MultiSeriesChart, OlsScatterChart, type SeriesLine } from "./Charts";
 import { StrategyDetailModal } from "./StrategyDetailModal";
 import { KpiLabel, SectionTitle, Th } from "./Tooltip";
 import { RebalanceSummary } from "./RebalanceSummary";
-import { fmtBeta, fmtBps, fmtDuration, fmtGrouped, fmtInt, fmtLeverage, fmtPct, fmtPriceUsd, fmtScore, fmtSignedUsd, fmtUsd, fx, signCls as sharedSignCls } from "../helpers";
+import { fmtBeta, fmtBps, fmtDuration, fmtGrouped, fmtInt, fmtLeverage, fmtPct, fmtSignedUsd, fmtUsd, signCls as sharedSignCls } from "../helpers";
 import { useLang } from "../i18n";
 import { humanSleeveName } from "../strategyGuideMeta";
-import type { AnalyticsPayload, HorizonMetrics, LeaderboardRow, OverviewPayload } from "../types";
+import type { AnalyticsPayload, OverviewPayload } from "../types";
 
 const SERIES_COLORS = [
   "#10b981",
@@ -96,6 +118,11 @@ export function AnalyticsRiskTab({
   const [showExperimentsOnChart, setShowExperimentsOnChart] = useState<boolean>(false);
   const [showMethodology, setShowMethodology] = useState<boolean>(false);
   const [detailStrategyId, setDetailStrategyId] = useState<string | null>(null);
+  const [leaderboardSort, setLeaderboardSort] = useState<TableSortState<LeaderboardSortKey>>(null);
+  const [olsSort, setOlsSort] = useState<TableSortState<OlsSortKey>>(null);
+  const [liveRiskSort, setLiveRiskSort] = useState<TableSortState<LiveRiskSortKey>>(null);
+  const [sleeveSort, setSleeveSort] = useState<TableSortState<SleeveSortKey>>(null);
+  const [scannerSort, setScannerSort] = useState<TableSortState<ScannerSortKey>>(null);
 
   const factors = useMemo(() => Object.keys(analytics?.market_exposure ?? {}), [analytics]);
   const [selectedFactor, setSelectedFactor] = useState<string>("BTC");
@@ -265,13 +292,6 @@ export function AnalyticsRiskTab({
     return { chartLines: lines, chartDates: longestDates };
   }, [analytics, overview, feeMode, periodDays, rebaseWindow, hiddenSeries, showExperimentsOnChart, hasCoreOrBenchCurve]);
 
-  const getHorizons = (r: LeaderboardRow): HorizonMetrics => {
-    if (feeMode === "gross") {
-      return showMode === "returns" ? r.gross_returns : r.gross_apy;
-    }
-    return showMode === "returns" ? r.net_returns : r.net_apy;
-  };
-
   const csvCell = (val: unknown): string => {
     if (val === null || val === undefined) return "";
     if (typeof val === "number") return Number.isFinite(val) ? String(val) : "";
@@ -303,8 +323,8 @@ export function AnalyticsRiskTab({
       `WinLossStreak_${feeTag}`,
       `SharePx_${feeTag}`,
     ];
-    const lines = filteredLeaderboard.map((r) => {
-      const h = getHorizons(r);
+    const lines = [...sortedCoreLeaderboard, ...sortedExpLeaderboard].map((r) => {
+      const h = getLeaderboardHorizons(r, feeMode, showMode);
       const sh = feeMode === "gross" ? r.sharpe_gross : r.sharpe_net;
       const so = feeMode === "gross" ? r.sortino_gross : r.sortino_net;
       const dd = feeMode === "gross" ? r.max_dd_gross_pct : r.max_dd_net_pct;
@@ -411,147 +431,63 @@ export function AnalyticsRiskTab({
     return raw.replace(/_/g, " ");
   };
 
-  const renderLeaderboardTable = (rows: LeaderboardRow[], emptyText?: string) => (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <Th k="colStratBench" />
-            <Th k="colCategory" />
-            <Th k="colReadiness" />
-            <Th k="colCapacity" />
-            <Th k="col7d" num />
-            <Th k="col30d" num />
-            <Th k="colYtd" num />
-            <Th k="colAllTime" num />
-            <Th k="colSharpe" num />
-            <Th k="colSortino" num />
-            <Th k="colMaxDd" num />
-            <Th k="colDdRecov" num />
-            <Th k="colPosDays" num />
-            <Th k="colWinLoss" num />
-            <Th k="colSharePx" num />
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const h = getHorizons(r);
-            const sh = feeMode === "gross" ? r.sharpe_gross : r.sharpe_net;
-            const so = feeMode === "gross" ? r.sortino_gross : r.sortino_net;
-            const dd = feeMode === "gross" ? r.max_dd_gross_pct : r.max_dd_net_pct;
-            const ddRec =
-              feeMode === "gross"
-                ? r.dd_recovery_days
-                : (r.dd_recovery_net_days !== undefined ? r.dd_recovery_net_days : r.dd_recovery_days);
-            const ddUnder =
-              feeMode === "gross"
-                ? (r.current_underwater_days ?? 0)
-                : (r.current_underwater_net_days ?? r.current_underwater_days ?? 0);
-            const posDays = feeMode === "net" ? (r.positive_days_net_pct ?? r.positive_days_pct) : r.positive_days_pct;
-            const winStreak =
-              feeMode === "net" ? (r.longest_win_streak_net ?? r.longest_win_streak) : r.longest_win_streak;
-            const lossStreak =
-              feeMode === "net" ? (r.longest_loss_streak_net ?? r.longest_loss_streak) : r.longest_loss_streak;
-            const sp = r.is_benchmark ? r.spot_price_usd : feeMode === "gross" ? r.share_price_gross : r.share_price_net;
-            return (
-              <tr key={r.id}>
-                <td>
-                  {r.is_benchmark ? (
-                    <strong>{r.name}</strong>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ padding: "2px 8px", textAlign: "left" }}
-                      onClick={() => setDetailStrategyId(r.id)}
-                    >
-                      <strong>{r.name}</strong>
-                    </button>
-                  )}
-                  <div className="section-sub">{feeLabel(r.fee_schedule)}</div>
-                </td>
-                <td>
-                  <span className={`badge ${r.is_benchmark ? "badge-warn" : "badge-cyan"}`}>{catLabel(r.category)}</span>
-                </td>
-                <td>
-                  {r.is_benchmark || !r.readiness ? (
-                    <span className="muted">—</span>
-                  ) : (
-                    <div
-                      title={`Sharpe ${r.readiness.axes.sharpe} · DD ${r.readiness.axes.drawdown} · Neutral ${r.readiness.axes.neutrality} · Exec ${r.readiness.axes.execution} · Payback ${r.readiness.axes.payback} · Track ${r.readiness.axes.track_record}`}
-                    >
-                      <span
-                        className={`badge ${
-                          r.readiness.tier === "Curated Core"
-                            ? "badge-ok"
-                            : r.readiness.tier === "Sandbox"
-                              ? "badge-warn"
-                              : ""
-                        }`}
-                      >
-                        {r.readiness.tier === "Curated Core"
-                          ? t("Curated Core", "Ядро (Curated)")
-                          : r.readiness.tier === "Sandbox"
-                            ? t("Sandbox", "Песочница")
-                            : t("Observation", "Наблюдение")}
-                      </span>{" "}
-                      <span className="section-sub">{fmtScore(r.readiness.score_pct, 100)}</span>
-                    </div>
-                  )}
-                </td>
-                <td>
-                  {r.is_benchmark || !r.capacity ? (
-                    <span className="muted">—</span>
-                  ) : (
-                    <div title={r.capacity.bottleneck_note}>
-                      <div className={r.capacity.utilization_pct >= 80 ? "neg" : ""}>
-                        {fmtUsd(r.capacity.allocated_usd, 0)} / {fmtUsd(r.capacity.capacity_cap_usd, 0)}
-                      </div>
-                      <div className="section-sub">{fmtPct(r.capacity.utilization_pct, 0, false)}</div>
-                    </div>
-                  )}
-                </td>
-                {(["7d", "30d", "ytd", "all_time"] as const).map((k) => {
-                  const val = h[k];
-                  const cls = val === null || val === undefined ? "muted" : signCls(val, 2);
-                  return (
-                    <td key={k} className={`num ${cls}`}>
-                      {fmtPct(val, 2, true)}
-                    </td>
-                  );
-                })}
-                <td className="num">{fx(sh, 2)}</td>
-                <td className="num">{fx(so, 2)}</td>
-                <td className={`num ${dd > 5 ? "neg" : ""}`}>{fmtPct(dd, 2, false)}</td>
-                <td className="num">
-                  {fmtDuration(ddRec, dayUnit, 1)}
-                  {ddUnder > 0 ? (
-                    <div className="section-sub neg">
-                      {t("underwater", "под водой")} {fmtDuration(ddUnder, dayUnit, 1)}
-                    </div>
-                  ) : null}
-                </td>
-                <td className="num">{fmtPct(posDays, 1, false)}</td>
-                <td className="num">
-                  {winStreak !== undefined && lossStreak !== undefined && Number.isFinite(winStreak) && Number.isFinite(lossStreak)
-                    ? `${fmtDuration(winStreak, dayUnit, 0)} / ${fmtDuration(lossStreak, dayUnit, 0)}`
-                    : "—"}
-                </td>
-                <td className="num">{fmtPriceUsd(sp)}</td>
-              </tr>
-            );
-          })}
-          {rows.length === 0 && emptyText && (
-            <tr>
-              <td colSpan={15} className="muted">
-                {emptyText}
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
+  const handleLeaderboardSort = (key: LeaderboardSortKey) =>
+    setLeaderboardSort((prev) => toggleTableSort(prev, key, LEADERBOARD_DEFAULT_DIR[key]));
+  const handleOlsSort = (key: OlsSortKey) =>
+    setOlsSort((prev) => toggleTableSort(prev, key, OLS_DEFAULT_DIR[key]));
+  const handleLiveRiskSort = (key: LiveRiskSortKey) =>
+    setLiveRiskSort((prev) => toggleTableSort(prev, key, LIVE_RISK_DEFAULT_DIR[key]));
+  const handleSleeveSort = (key: SleeveSortKey) =>
+    setSleeveSort((prev) => toggleTableSort(prev, key, SLEEVE_DEFAULT_DIR[key]));
+  const handleScannerSort = (key: ScannerSortKey) =>
+    setScannerSort((prev) => toggleTableSort(prev, key, SCANNER_DEFAULT_DIR[key]));
+
+  const sortedCoreLeaderboard = useMemo(
+    () => sortLeaderboardRows(coreLeaderboard, leaderboardSort, { feeMode, showMode, lang, catLabel }),
+    [coreLeaderboard, leaderboardSort, feeMode, showMode, lang],
   );
+  const sortedExpLeaderboard = useMemo(
+    () => sortLeaderboardRows(expLeaderboard, leaderboardSort, { feeMode, showMode, lang, catLabel }),
+    [expLeaderboard, leaderboardSort, feeMode, showMode, lang],
+  );
+  const sortedOlsRows = useMemo(
+    () => sortOlsRows(factorBlock?.rows ?? [], olsSort, lang),
+    [factorBlock, olsSort, lang],
+  );
+  const sortedLiveRiskRows = useMemo(
+    () => sortLiveRiskRows(risk?.leverage_by_strategy ?? [], liveRiskSort, lang),
+    [risk, liveRiskSort, lang],
+  );
+  const sortedSleeves = useMemo(
+    () =>
+      sortSleeveRows(autopilot?.sleeves ?? [], sleeveSort, {
+        lang,
+        catLabel,
+        lastRebalanceDeltas: autopilot?.last_rebalance_deltas,
+        rebalanceContributions: autopilot?.risk_telemetry?.rebalance_contributions,
+      }),
+    [autopilot, sleeveSort, lang],
+  );
+  const sortedScannerOpps = useMemo(
+    () =>
+      sortScannerRows(spotPerpScan?.opportunities ?? [], scannerSort, {
+        lang,
+        venueTierLabel,
+        rejectReasonLabel,
+      }),
+    [spotPerpScan, scannerSort, lang],
+  );
+
+  const sortProps = <K extends string>(
+    sort: TableSortState<K>,
+    defaults: Record<K, "asc" | "desc">,
+    onSort: (key: K) => void,
+    key: K,
+  ) => ({
+    active: sort?.key === key,
+    dir: sort?.key === key ? sort.dir : defaults[key],
+    onSort: () => onSort(key),
+  });
 
   return (
     <div className="stack">
@@ -746,23 +682,32 @@ export function AnalyticsRiskTab({
           </div>
         )}
 
-        {renderLeaderboardTable(
-          coreLeaderboard,
-          expLeaderboard.length > 0
-            ? t(
-                "Only experimental sleeves match the selected category — see Experiments & R&D Sandbox below.",
-                "По выбранной категории есть только экспериментальные рукава — см. блок «Эксперименты и Песочница» ниже.",
-              )
-            : analyticsError && !analytics
+        <AnalyticsLeaderboardTable
+          rows={sortedCoreLeaderboard}
+          feeMode={feeMode}
+          showMode={showMode}
+          sort={leaderboardSort}
+          onSort={handleLeaderboardSort}
+          catLabel={catLabel}
+          feeLabel={feeLabel}
+          onSelectStrategy={setDetailStrategyId}
+          emptyText={
+            expLeaderboard.length > 0
               ? t(
-                  "Analytics endpoint unavailable — check the error banner above.",
-                  "Эндпоинт аналитики недоступен — проверьте сообщение об ошибке выше.",
+                  "Only experimental sleeves match the selected category — see Experiments & R&D Sandbox below.",
+                  "По выбранной категории есть только экспериментальные рукава — см. блок «Эксперименты и Песочница» ниже.",
                 )
-              : t(
-                  "No strategy ticks persisted yet. Run Spot+Perp or Autopilot ticks to populate analytics.",
-                  "Тиков стратегий пока нет. Запустите тики Spot+Perp или Autopilot, чтобы заполнить аналитику.",
-                ),
-        )}
+              : analyticsError && !analytics
+                ? t(
+                    "Analytics endpoint unavailable — check the error banner above.",
+                    "Эндпоинт аналитики недоступен — проверьте сообщение об ошибке выше.",
+                  )
+                : t(
+                    "No strategy ticks persisted yet. Run Spot+Perp or Autopilot ticks to populate analytics.",
+                    "Тиков стратегий пока нет. Запустите тики Spot+Perp или Autopilot, чтобы заполнить аналитику.",
+                  )
+          }
+        />
       </section>
 
       {/* 2B. Experiments & R&D Sandbox Leaderboard */}
@@ -788,7 +733,16 @@ export function AnalyticsRiskTab({
               {t("0% Autopilot Weight · Sandbox", "0% в Автопилоте · Песочница")}
             </span>
           </div>
-          {renderLeaderboardTable(expLeaderboard)}
+          <AnalyticsLeaderboardTable
+            rows={sortedExpLeaderboard}
+            feeMode={feeMode}
+            showMode={showMode}
+            sort={leaderboardSort}
+            onSort={handleLeaderboardSort}
+            catLabel={catLabel}
+            feeLabel={feeLabel}
+            onSelectStrategy={setDetailStrategyId}
+          />
         </section>
       )}
 
@@ -864,7 +818,7 @@ export function AnalyticsRiskTab({
             const off = isCurveHidden(c.id, c.is_experimental);
             const isExp = isExpAnalytics(c.id, c.is_experimental, overview);
             const color = SERIES_COLORS[idx % SERIES_COLORS.length];
-            return (
+  return (
               <button
                 key={c.id}
                 type="button"
@@ -911,7 +865,7 @@ export function AnalyticsRiskTab({
                     <Th k="colCorrStrategy" />
                     {corr.ids.map((id) => {
                       const fullLabel = corr.labels?.[id] ?? id;
-                      return (
+  return (
                         <Th
                           key={id}
                           num
@@ -934,7 +888,7 @@ export function AnalyticsRiskTab({
                       {corr.ids.map((colId, j) => {
                         const val = corr.matrix[i]?.[j] ?? null;
                         const style = corrCellStyle(val);
-                        return (
+  return (
                           <td key={colId} className="num" style={style}>
                             {val === null ? "" : fmtGrouped(val, 2)}
                           </td>
@@ -984,17 +938,17 @@ export function AnalyticsRiskTab({
                 <table>
                   <thead>
                     <tr>
-                      <Th k="colOlsStrategy" />
-                      <Th k="colBeta" num label={`β ${t("to", "к")} ${activeFactor}`} />
-                      <Th k="colR2" num />
-                      <Th k="colAlpha" num />
-                      <Th k="colDays" num />
+                      <GlossarySortTh k="colOlsStrategy" {...sortProps(olsSort, OLS_DEFAULT_DIR, handleOlsSort, "name")} />
+                      <GlossarySortTh k="colBeta" num label={`β ${t("to", "к")} ${activeFactor}`} {...sortProps(olsSort, OLS_DEFAULT_DIR, handleOlsSort, "beta")} />
+                      <GlossarySortTh k="colR2" num {...sortProps(olsSort, OLS_DEFAULT_DIR, handleOlsSort, "r2_pct")} />
+                      <GlossarySortTh k="colAlpha" num {...sortProps(olsSort, OLS_DEFAULT_DIR, handleOlsSort, "alpha_ann_pct")} />
+                      <GlossarySortTh k="colDays" num {...sortProps(olsSort, OLS_DEFAULT_DIR, handleOlsSort, "days")} />
                     </tr>
                   </thead>
                   <tbody>
-                    {factorBlock.rows.map((r) => {
+                    {sortedOlsRows.map((r) => {
                       const active = activeOlsRow?.id === r.id;
-                      return (
+  return (
                         <tr
                           key={r.id}
                           className="row-interactive"
@@ -1098,7 +1052,7 @@ export function AnalyticsRiskTab({
                     {MONTHS.map((m) => {
                       const v = yr.months[m];
                       const partial = v !== undefined && yr.partial_first_month === m;
-                      return (
+  return (
                         <td
                           key={m}
                           className={`num ${v === undefined ? "muted" : signCls(v)}`}
@@ -1149,16 +1103,16 @@ export function AnalyticsRiskTab({
             <table>
               <thead>
                 <tr>
-                  <Th k="colRiskStrategy" />
-                  <Th k="colLevCur" num />
-                  <Th k="colLev30Avg" num />
-                  <Th k="colLev30Max" num />
-                  <Th k="colNetExp" num />
-                  <Th k="colNavGuard" num />
+                  <GlossarySortTh k="colRiskStrategy" {...sortProps(liveRiskSort, LIVE_RISK_DEFAULT_DIR, handleLiveRiskSort, "strategy")} />
+                  <GlossarySortTh k="colLevCur" num {...sortProps(liveRiskSort, LIVE_RISK_DEFAULT_DIR, handleLiveRiskSort, "current_leverage")} />
+                  <GlossarySortTh k="colLev30Avg" num {...sortProps(liveRiskSort, LIVE_RISK_DEFAULT_DIR, handleLiveRiskSort, "leverage_30d_avg")} />
+                  <GlossarySortTh k="colLev30Max" num {...sortProps(liveRiskSort, LIVE_RISK_DEFAULT_DIR, handleLiveRiskSort, "leverage_30d_max")} />
+                  <GlossarySortTh k="colNetExp" num {...sortProps(liveRiskSort, LIVE_RISK_DEFAULT_DIR, handleLiveRiskSort, "net_exposure_pct")} />
+                  <GlossarySortTh k="colNavGuard" num {...sortProps(liveRiskSort, LIVE_RISK_DEFAULT_DIR, handleLiveRiskSort, "nav_guard_triggers")} />
                 </tr>
               </thead>
               <tbody>
-                {(risk?.leverage_by_strategy ?? []).map((row) => (
+                {sortedLiveRiskRows.map((row) => (
                   <tr key={row.id ?? row.strategy}>
                     <td>
                       <strong>{isExpAnalytics(row.id, undefined, overview) ? `🧪 ${row.strategy}` : row.strategy}</strong>
@@ -1232,22 +1186,20 @@ export function AnalyticsRiskTab({
             <table>
               <thead>
                 <tr>
-                  <Th k="colSleeve" />
-                  <Th k="colSleeveCategory" />
-                  <Th k="colTarget" num />
-                  <Th k="colActual" num />
-                  <Th k="colDriftPct" num />
-                  <Th k="colAllocation" num />
+                  <GlossarySortTh k="colSleeve" {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "name")} />
+                  <GlossarySortTh k="colSleeveCategory" {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "category")} />
+                  <GlossarySortTh k="colTarget" num {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "target_weight_pct")} />
+                  <GlossarySortTh k="colActual" num {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "actual_weight_pct")} />
+                  <GlossarySortTh k="colDriftPct" num {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "drift_pct")} />
+                  <GlossarySortTh k="colAllocation" num {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "allocation_usd")} />
                   {autopilot?.risk_telemetry?.rebalanced_this_tick && (
-                    <th className="num">{t("Executed Δ weight", "Изменение веса")}</th>
+                    <GlossarySortTh num label={t("Executed Δ weight", "Изменение веса")} {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "executed_delta")} />
                   )}
-                  <th className="num" title={t("Marginal daily carry from the proposed transfer", "Вклад планируемого изменения веса в дневной доход")}>
-                    {t("Plan Δ/day", "План Δ/день")}
-                  </th>
+                  <GlossarySortTh num label={t("Plan Δ/day", "План Δ/день")} tip={t("Marginal daily carry from the proposed transfer", "Вклад планируемого изменения веса в дневной доход")} {...sortProps(sleeveSort, SLEEVE_DEFAULT_DIR, handleSleeveSort, "plan_delta")} />
                 </tr>
               </thead>
               <tbody>
-                {(autopilot?.sleeves ?? []).map((s) => (
+                {sortedSleeves.map((s) => (
                   <tr key={s.name}>
                     <td>
                       <strong>{s.name}</strong>
@@ -1289,17 +1241,17 @@ export function AnalyticsRiskTab({
                 <table>
                   <thead>
                     <tr>
-                      <Th k="colPair" />
-                      <Th k="colTier" />
-                      <Th k="colPerpApr" num />
-                      <Th k="colNetDepApr" num />
-                      <Th k="colExecBasis" num />
-                      <Th k="colL2Slip" num />
-                      <Th k="colScanStatus" />
+                      <GlossarySortTh k="colPair" {...sortProps(scannerSort, SCANNER_DEFAULT_DIR, handleScannerSort, "pair")} />
+                      <GlossarySortTh k="colTier" {...sortProps(scannerSort, SCANNER_DEFAULT_DIR, handleScannerSort, "tier")} />
+                      <GlossarySortTh k="colPerpApr" num {...sortProps(scannerSort, SCANNER_DEFAULT_DIR, handleScannerSort, "funding_apr_pct")} />
+                      <GlossarySortTh k="colNetDepApr" num {...sortProps(scannerSort, SCANNER_DEFAULT_DIR, handleScannerSort, "net_deposit_apr_pct")} />
+                      <GlossarySortTh k="colExecBasis" num {...sortProps(scannerSort, SCANNER_DEFAULT_DIR, handleScannerSort, "exec_basis_bps")} />
+                      <GlossarySortTh k="colL2Slip" num {...sortProps(scannerSort, SCANNER_DEFAULT_DIR, handleScannerSort, "entry_l2_slip_bps")} />
+                      <GlossarySortTh k="colScanStatus" {...sortProps(scannerSort, SCANNER_DEFAULT_DIR, handleScannerSort, "status")} />
                     </tr>
                   </thead>
                   <tbody>
-                    {spotPerpScan.opportunities.slice(0, 8).map((o) => (
+                    {sortedScannerOpps.slice(0, 8).map((o) => (
                       <tr key={o.base_symbol}>
                         <td>
                           <strong>
