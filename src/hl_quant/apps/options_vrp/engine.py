@@ -26,8 +26,44 @@ from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 
 
+# Source of ``perp_hedges[*].mark_px``: HL spot (see run_options_vrp_paper_tick). Older hedges have no ``px_src``.
+HEDGE_PX_SRC = "hl"
+
+
 def _utc_label(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _option_fee_usd(cfg: OptionsVrpConfig, qty: float, spot: float, option_px: float) -> float:
+    """Deribit trade fee: a share of the underlying, never above ``option_fee_cap_frac`` of the option's price."""
+    per_unit = min(spot * (cfg.option_fee_bps / 1e4), max(0.0, option_px) * cfg.option_fee_cap_frac)
+    return abs(qty) * per_unit
+
+
+def _is_tradable(q: OptionQuote, cfg: OptionsVrpConfig) -> bool:
+    """Two-sided quote with a spread within ``max_bid_ask_spread_ratio`` of mark; only such legs are opened."""
+    bid, ask = q.bid_price_usd or 0.0, q.ask_price_usd or 0.0
+    if bid <= 0.0 or ask <= 0.0 or q.mark_price_usd <= 0.0:
+        return False
+    return (ask - bid) / q.mark_price_usd <= cfg.max_bid_ask_spread_ratio
+
+
+def _front_expiry_quotes(quotes: list[OptionQuote], cfg: OptionsVrpConfig) -> list[OptionQuote]:
+    """Quotes of the single 1-7 DTE expiry this tick trades.
+
+    Daily expiries differ by many vol points (cheap weekends), so the gates must read IV and skew from the
+    expiry that is sold, never from a mix. It is the nearest one an Iron Condor (else a straddle) can be built from.
+    """
+    by_expiry: dict[int, list[OptionQuote]] = {}
+    for q in quotes:
+        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days:
+            by_expiry.setdefault(q.expiry_ms, []).append(q)
+    chains = [by_expiry[exp_ms] for exp_ms in sorted(by_expiry)]
+    for select in (_select_iron_condor, _select_atm_straddle):
+        for chain in chains:
+            if select(chain, cfg) is not None:
+                return chain
+    return chains[0] if chains else []
 
 
 def _select_iron_condor(
@@ -37,7 +73,9 @@ def _select_iron_condor(
     """Pick the best 1-7 DTE winged Iron Condor (~0.22Δ shorts + ~0.05Δ protective wings)."""
     elig = [
         q for q in quotes
-        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days and q.open_interest >= cfg.min_open_interest
+        if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
+        and q.open_interest >= cfg.min_open_interest
+        and _is_tradable(q, cfg)
     ]
     if not elig:
         return None
@@ -68,7 +106,7 @@ def _select_atm_straddle(
         if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
         and q.open_interest >= cfg.min_open_interest
         and q.underlying_price > 0.0
-        and ((q.ask_price_usd or 0.0) > 0.0 or q.mark_price_usd > 0.0)
+        and _is_tradable(q, cfg)
     ]
     if not elig:
         return None
@@ -116,6 +154,7 @@ def _select_skew_credit_spread(
         if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
         and q.open_interest >= cfg.min_open_interest
         and q.underlying_price > 0.0
+        and _is_tradable(q, cfg)
     ]
     for exp_ms in sorted({q.expiry_ms for q in elig}):
         chain = [q for q in elig if q.expiry_ms == exp_ms]
@@ -165,7 +204,7 @@ def _select_calendar_spread(
         if cfg.min_dte_days <= q.dte_days <= cfg.max_dte_days
         and q.open_interest >= cfg.min_open_interest
         and q.underlying_price > 0.0
-        and ((q.bid_price_usd or 0.0) > 0.0 or q.mark_price_usd > 0.0)
+        and _is_tradable(q, cfg)
     ]
     backs = [
         q
@@ -173,7 +212,7 @@ def _select_calendar_spread(
         if cfg.calendar_back_min_dte_days <= q.dte_days <= cfg.calendar_back_max_dte_days
         and q.open_interest >= cfg.min_open_interest
         and q.underlying_price > 0.0
-        and ((q.ask_price_usd or 0.0) > 0.0 or q.mark_price_usd > 0.0)
+        and _is_tradable(q, cfg)
     ]
     if not fronts or not backs:
         return None
@@ -372,6 +411,7 @@ def run_options_vrp_paper_tick(
     state = read_json_safe(state_path)
     if not isinstance(state, dict) or not state.get("starting_capital_usd"):
         state = _init_state(eff_cfg, ts_ms)
+        prev_ms = ts_ms
         dt_hours = 0.0
     else:
         prev_ms = int(as_float(state.get("last_tick_ms"), float(ts_ms)))
@@ -383,6 +423,7 @@ def run_options_vrp_paper_tick(
     quotes_map: dict[str, list[OptionQuote]] = {}
     quote_by_name: dict[str, OptionQuote] = {}
     spot_by_coin: dict[str, float] = {}
+    legacy_spot_by_coin: dict[str, float] = {}
     rv_by_coin: dict[str, float | None] = {}
     for coin in eff_cfg.underlyings:
         u = coin.upper()
@@ -396,7 +437,7 @@ def run_options_vrp_paper_tick(
         for q in q_list:
             quote_by_name[q.instrument_name] = q
             if q.underlying_price > 0.0:
-                spot_by_coin[u] = q.underlying_price
+                legacy_spot_by_coin[u] = q.underlying_price
         if closes_by_coin is not None:
             c_list = list(closes_by_coin.get(u, ()))
         elif client is not None:
@@ -404,8 +445,13 @@ def run_options_vrp_paper_tick(
         else:
             c_list = []
         rv_by_coin[u] = compute_realized_vol_pct(c_list)
-        if u not in spot_by_coin and c_list:
+        # Expiry settles on spot and the hedges are HL perps, so the HL price comes first. ``underlying_price`` is the
+        # forward of that series: far ones carry several percent of basis, only the nearest may stand in for spot.
+        nearest = min((q for q in q_list if q.underlying_price > 0.0), key=lambda q: q.expiry_ms, default=None)
+        if c_list and c_list[-1] > 0.0:
             spot_by_coin[u] = c_list[-1]
+        elif nearest is not None:
+            spot_by_coin[u] = nearest.underlying_price
 
     cash = as_float(state.get("cash_usd"), eff_cfg.starting_capital_usd)
     cum_premium = as_float(state.get("cum_premium_usd"), 0.0)
@@ -441,13 +487,24 @@ def run_options_vrp_paper_tick(
             continue
         qty = as_float(h.get("qty"), 0.0)
         mark_px = as_float(h.get("mark_px"), spot)
-        pnl = qty * (spot - mark_px)
-        fund_h = eff_funding.get(coin.upper(), 0.0)
-        # Long perp (qty > 0) pays positive funding; short perp (qty < 0) receives positive funding
-        funding_pnl = -qty * spot * fund_h * dt_hours if dt_hours > 0.0 else 0.0
+        # A hedge marked before Dec 24 sits on the forward of the chain's last series. Book this tick on that same
+        # series and re-anchor to spot, so the change of source is not booked as P&L.
+        mark_to = spot if h.get("px_src") == HEDGE_PX_SRC else legacy_spot_by_coin.get(coin, mark_px)
+        pnl = qty * (mark_to - mark_px)
+        # Long perp (qty > 0) pays positive funding; short perp (qty < 0) receives positive funding.
+        # Without a rate the hours stay due and accrue on the next tick that has one.
+        fund_h = eff_funding.get(coin.upper())
+        funding_pnl = 0.0
+        if fund_h is not None:
+            fund_hours = max(0.0, (ts_ms - as_float(h.get("last_funding_ms"), float(prev_ms))) / 3_600_000.0)
+            funding_pnl = -qty * spot * fund_h * fund_hours
+            h["last_funding_ms"] = ts_ms
+        elif h.get("last_funding_ms") is None:
+            h["last_funding_ms"] = prev_ms
         cash += pnl + funding_pnl
         cum_hedge_pnl += pnl + funding_pnl
         h["mark_px"] = round(spot, 4)
+        h["px_src"] = HEDGE_PX_SRC
 
     # 3. Mark and expire option legs (with paired closeout for calendar_spread back legs)
     expired_calendar_coins: set[str] = set()
@@ -520,7 +577,7 @@ def run_options_vrp_paper_tick(
                 q = quote_by_name.get(name)
                 spot = _resolve_pos_spot(pos, q, spot_by_coin, hedges)
                 exit_px = (q.bid_price_usd or q.mark_price_usd) if q is not None else as_float(pos.get("mark_price_usd"), 0.0)
-                fee = abs(qty) * spot * (eff_cfg.option_fee_bps / 1e4)
+                fee = _option_fee_usd(eff_cfg, qty, spot, exit_px)
                 cash += qty * exit_px - fee
                 cum_costs += fee
                 if sid not in closed_structure_ids:
@@ -578,7 +635,7 @@ def run_options_vrp_paper_tick(
                 if und in close_coins:
                     px = as_float(pos.get("mark_price_usd"), 0.0)
                     spot = _resolve_pos_spot(pos, quote_by_name.get(str(pos.get("instrument_name") or "")), spot_by_coin, hedges)
-                    fee = abs(qty) * spot * (eff_cfg.option_fee_bps / 1e4)
+                    fee = _option_fee_usd(eff_cfg, qty, spot, px)
                     cash += qty * px - fee
                     cum_costs += fee
                     if sid not in closed_structure_ids:
@@ -602,7 +659,7 @@ def run_options_vrp_paper_tick(
             qty = as_float(pos.get("qty"), 0.0)
             px = as_float(pos.get("mark_price_usd"), 0.0)
             spot = _resolve_pos_spot(pos, quote_by_name.get(str(pos.get("instrument_name") or "")), spot_by_coin, hedges)
-            fee = abs(qty) * spot * (eff_cfg.option_fee_bps / 1e4)
+            fee = _option_fee_usd(eff_cfg, qty, spot, px)
             cash += qty * px - fee
             cum_costs += fee
         kept_positions = []
@@ -624,9 +681,14 @@ def run_options_vrp_paper_tick(
     max_per_coin_cal_debit = (equity * eff_cfg.calendar_max_debit_nav_share) / max(1, len(eff_cfg.underlyings))
     for coin in eff_cfg.underlyings:
         u = coin.upper()
-        iv_atm = _atm_iv_pct(quotes_map.get(u, []), eff_cfg)
+        # Every gate below reads the same expiry the structure is opened in.
+        front_quotes = _front_expiry_quotes(quotes_map.get(u, []), eff_cfg)
+        iv_atm = _atm_iv_pct(front_quotes, eff_cfg)
+        cal = _select_calendar_spread(
+            front_quotes + [q for q in quotes_map.get(u, []) if q.dte_days > eff_cfg.max_dte_days], eff_cfg
+        )
         back_iv_atm = _atm_iv_pct(
-            quotes_map.get(u, []),
+            [q for q in quotes_map.get(u, []) if cal is None or q.expiry_ms == cal["long_back"].expiry_ms],
             eff_cfg,
             min_dte_days=eff_cfg.calendar_back_min_dte_days,
             max_dte_days=eff_cfg.calendar_back_max_dte_days,
@@ -635,7 +697,7 @@ def run_options_vrp_paper_tick(
         spread = round(iv_atm - rv_3d, 2) if (iv_atm is not None and rv_3d is not None) else None
         ratio = round(iv_atm / max(rv_3d, 0.1), 3) if (iv_atm is not None and rv_3d is not None) else None
         term_spread = round(iv_atm - back_iv_atm, 2) if (iv_atm is not None and back_iv_atm is not None) else None
-        rr25 = _rr25_skew_pct(quotes_map.get(u, []), eff_cfg)
+        rr25 = _rr25_skew_pct(front_quotes, eff_cfg)
         backwardation_blocked = term_spread is not None and term_spread > eff_cfg.backwardation_block_vol_pts
         gate_ok = (
             not halted
@@ -693,7 +755,7 @@ def run_options_vrp_paper_tick(
         if has_open:
             continue
         if gate_ok:
-            condor = _select_iron_condor(quotes_map.get(u, []), eff_cfg)
+            condor = _select_iron_condor(front_quotes, eff_cfg)
             if condor is None:
                 continue
             call_width = max(1.0, condor["long_c"].strike - condor["short_c"].strike)
@@ -715,7 +777,7 @@ def run_options_vrp_paper_tick(
             structure_id = f"{u}:short_vrp:{ts_ms}"
             for leg_key, q_leg, fill_px in legs:
                 oq = condor[leg_key]
-                fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                fee = _option_fee_usd(eff_cfg, q_leg, oq.underlying_price, fill_px)
                 cash += (-q_leg * fill_px) - fee
                 cum_costs += fee
                 if q_leg < 0:
@@ -740,7 +802,7 @@ def run_options_vrp_paper_tick(
                 net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
             vrp_snapshot[u]["active_regime"] = "short_vrp"
         elif long_gamma_gate_ok:
-            straddle = _select_atm_straddle(quotes_map.get(u, []), eff_cfg)
+            straddle = _select_atm_straddle(front_quotes, eff_cfg)
             if straddle is None:
                 continue
             ask_c = straddle["long_c"].ask_price_usd or straddle["long_c"].mark_price_usd
@@ -753,7 +815,7 @@ def run_options_vrp_paper_tick(
                 continue
             structure_id = f"{u}:long_gamma:{ts_ms}"
             for oq, fill_px in ((straddle["long_c"], ask_c), (straddle["long_p"], ask_p)):
-                fee = qty_abs * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                fee = _option_fee_usd(eff_cfg, qty_abs, oq.underlying_price, fill_px)
                 cash -= (qty_abs * fill_px) + fee
                 cum_costs += fee
                 kept_positions.append({
@@ -776,7 +838,6 @@ def run_options_vrp_paper_tick(
                 net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + qty_abs * oq.delta
             vrp_snapshot[u]["active_regime"] = "long_gamma"
         elif calendar_gate_ok:
-            cal = _select_calendar_spread(quotes_map.get(u, []), eff_cfg)
             if cal is None:
                 continue
             fq = cal["short_front"]
@@ -792,7 +853,7 @@ def run_options_vrp_paper_tick(
                 continue
             structure_id = f"{u}:calendar_spread:{ts_ms}"
             for oq, q_leg, fill_px in ((fq, -qty_abs, front_bid), (bq, +qty_abs, back_ask)):
-                fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                fee = _option_fee_usd(eff_cfg, q_leg, oq.underlying_price, fill_px)
                 cash += (-q_leg * fill_px) - fee
                 cum_costs += fee
                 if q_leg < 0.0:
@@ -817,7 +878,7 @@ def run_options_vrp_paper_tick(
                 net_delta_by_coin[u] = net_delta_by_coin.get(u, 0.0) + q_leg * oq.delta
             vrp_snapshot[u]["active_regime"] = "calendar_spread"
         elif skew_gate_ok and rr25 is not None:
-            sk = _select_skew_credit_spread(quotes_map.get(u, []), eff_cfg, rr25=rr25)
+            sk = _select_skew_credit_spread(front_quotes, eff_cfg, rr25=rr25)
             if sk is None:
                 continue
             sl_q, lg_q = sk["short_leg"], sk["long_leg"]
@@ -830,7 +891,7 @@ def run_options_vrp_paper_tick(
                 continue
             structure_id = f"{u}:skew_harvest:{ts_ms}"
             for oq, q_leg, fill_px in ((sl_q, -qty_abs, s_px), (lg_q, +qty_abs, l_px)):
-                fee = abs(q_leg) * oq.underlying_price * (eff_cfg.option_fee_bps / 1e4)
+                fee = _option_fee_usd(eff_cfg, q_leg, oq.underlying_price, fill_px)
                 cash += (-q_leg * fill_px) - fee
                 cum_costs += fee
                 if q_leg < 0.0:
@@ -872,7 +933,12 @@ def run_options_vrp_paper_tick(
                 if abs(target_hedge_qty) < 1e-6:
                     hedges.pop(u, None)
                 else:
-                    hedges[u] = {"qty": round(target_hedge_qty, 6), "mark_px": round(spot, 4)}
+                    hedges[u] = {
+                        "qty": round(target_hedge_qty, 6),
+                        "mark_px": round(spot, 4),
+                        "px_src": HEDGE_PX_SRC,
+                        "last_funding_ms": int(as_float((hedges.get(u) or {}).get("last_funding_ms"), float(ts_ms))),
+                    }
 
     option_mtm_usd = sum(as_float(p.get("qty"), 0.0) * as_float(p.get("mark_price_usd"), 0.0) for p in kept_positions)
     equity = round(cash + option_mtm_usd, 4)

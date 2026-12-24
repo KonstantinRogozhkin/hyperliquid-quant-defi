@@ -190,7 +190,7 @@ def test_options_vrp_long_gamma_delta_hedge_captures_gamma_swing(tmp_path: Path)
         cfg=cfg,
         now_ms=t0 + 3_600_000,
         chains_by_coin={"BTC": up_chain},
-        closes_by_coin={"BTC": _volatile_closes()},
+        closes_by_coin={"BTC": [*_volatile_closes(), 51_000.0]},
     )
     assert res_up["state"]["perp_hedges"]["BTC"]["qty"] < 0.0
     # Spot drops back to 50,000 -> short perp hedge locks in positive hedge PnL
