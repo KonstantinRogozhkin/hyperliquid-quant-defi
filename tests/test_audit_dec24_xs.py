@@ -15,6 +15,7 @@ import pytest
 from hl_quant import hl_xs_meta_combiner as xmc
 from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.alpha.xsec.config import DATA_GAP_HOLD_HOURS
+from hl_quant.apps.xsec.netting import allocate_netted_costs, execute_netted_batches
 from hl_quant.hl_diagnostics_doctor import compute_config_hash
 from hl_quant.scheduler import WorkerScheduler
 from tests.synthetic_xs import make_synthetic_market
@@ -342,7 +343,7 @@ def test_combiner_charges_a_stop_as_taker() -> None:
     for urgency in ("batch_hourly", "immediate"):
         intents = [intent(sid, -5_000.0, urgency=urgency)]
         batch = pn.execute_pretrade_netted_batch(intents, mid_prices={"SOL": 100.0})
-        overrides, naive, external = xmc._allocate_netted_costs(intents, batch, ctxs=ctxs, cfgs=CFGS)
+        overrides, naive, external = allocate_netted_costs(intents, batch, ctxs=ctxs, cfgs=CFGS)
         costs[urgency] = overrides[sid]["SOL"]["cost_usd"]
         assert naive == pytest.approx(external) == pytest.approx(costs[urgency], abs=1e-3)
     assert costs["immediate"] == pytest.approx(_taker_cost(CFGS[sid], 5_000.0, 4.0))
@@ -361,7 +362,7 @@ def test_live_sleeve_gets_no_discount_from_a_sleeve_the_fund_does_not_hold(tmp_p
 
     def costs(deltas: dict[str, float]) -> tuple[dict[str, float], dict[str, Any], float]:
         intents = [pn.SleeveOrderIntent("i", sid, "hypercore", "ETH", d, 0.0, d) for sid, d in deltas.items()]
-        batch, overrides, _naive, external = xmc._execute_netted_batches(
+        batch, overrides, _naive, external = execute_netted_batches(
             intents,
             mid_prices={"ETH": 2_000.0},
             batch_id="xs_meta:1",
