@@ -105,13 +105,12 @@ _REGIME_FAMILY_MULTIPLIERS: dict[str, dict[str, float]] = {
 
 @dataclass(frozen=True, slots=True)
 class RegimeFeatures:
-    """Observable market volatility, funding, and liquidation features."""
+    """Observable market volatility and funding features."""
 
     btc_dvol: float = 55.0
     median_funding_apr_pct: float = 8.0
     funding_dispersion_apr_pct: float = 12.0
     cross_sectional_vol_pct: float = 45.0
-    liquidation_impulse_z: float = 0.0
 
     def to_dict(self) -> dict[str, float]:
         return {
@@ -119,7 +118,6 @@ class RegimeFeatures:
             "median_funding_apr_pct": float(self.median_funding_apr_pct),
             "funding_dispersion_apr_pct": float(self.funding_dispersion_apr_pct),
             "cross_sectional_vol_pct": float(self.cross_sectional_vol_pct),
-            "liquidation_impulse_z": float(self.liquidation_impulse_z),
         }
 
 
@@ -149,13 +147,12 @@ def _compute_regime_logits(features: RegimeFeatures) -> np.ndarray:
     funding = as_float(features.median_funding_apr_pct, 8.0)
     disp = max(0.0, as_float(features.funding_dispersion_apr_pct, 12.0))
     xvol = max(0.0, as_float(features.cross_sectional_vol_pct, 45.0))
-    liq_z = max(-4.0, min(8.0, as_float(features.liquidation_impulse_z, 0.0)))
 
     dvol_z = (dvol - 55.0) / 15.0
     fund_z = (funding - 6.0) / 10.0
     disp_z = (disp - 10.0) / 8.0
     # Crypto cross-sectional vol baseline (~60% +/- 20%) clipped to [-3.0, 2.0] so normal altcoin
-    # volatility in a calm market (liq_z=0, calm BTC DVOL) never forces vol_shock_deleveraging.
+    # volatility in a calm market (calm BTC DVOL) never forces vol_shock_deleveraging.
     xvol_z = min(max((xvol - 60.0) / 20.0, -3.0), 2.0)
     # Separate low-vol-chop anchor (~45% +/- 15%) so healthy 45%-60% crypto vol stays calm_positive_carry.
     xvol_low_z = min(max((xvol - 45.0) / 15.0, -3.0), 2.0)
@@ -165,24 +162,16 @@ def _compute_regime_logits(features: RegimeFeatures) -> np.ndarray:
         + 0.45 * min(disp_z, 2.5)
         - 0.85 * max(0.0, dvol_z)
         - 0.35 * max(0.0, xvol_z)
-        - 1.10 * max(0.0, liq_z)
         + 0.60
     )
     logit_neg_squeeze = (
         -1.35 * ((funding + 4.0) / 10.0)
         + 0.40 * min(max(0.0, disp_z), 3.0)
-        + 0.35 * max(0.0, liq_z)
-        - 0.35 * max(0.0, liq_z - 2.0)
         - 0.25 * max(0.0, dvol_z - 1.5)
     )
-    healthy_pos_carry_damp = (
-        0.55 * min(max(0.0, (funding - 5.0) / 5.0), 1.5)
-        if liq_z <= 0.0
-        else 0.0
-    )
+    healthy_pos_carry_damp = 0.55 * min(max(0.0, (funding - 5.0) / 5.0), 1.5)
     logit_vol_shock = (
         1.25 * max(0.0, dvol_z)
-        + 1.35 * max(0.0, liq_z)
         + 0.45 * max(0.0, xvol_z)
         - healthy_pos_carry_damp
         - 0.90
@@ -192,7 +181,6 @@ def _compute_regime_logits(features: RegimeFeatures) -> np.ndarray:
         - 0.75 * xvol_low_z
         - 0.60 * disp_z
         - 0.55 * (abs(funding) / 8.0)
-        - 0.90 * max(0.0, liq_z)
         + 0.40
     )
     return np.array(
@@ -228,11 +216,7 @@ def classify_market_regime(
         probabilities[dominant_regime] = max(0.0, min(1.0, probabilities[dominant_regime] + residual))
 
     funding_v = as_float(features.median_funding_apr_pct, 8.0)
-    liq_z_v = max(-4.0, min(8.0, as_float(features.liquidation_impulse_z, 0.0)))
-    healthy_carry_relief = (
-        max(0.0, min(1.0, (funding_v - 3.0) / 4.0))
-        * max(0.0, min(1.0, 1.0 - max(0.0, liq_z_v)))
-    )
+    healthy_carry_relief = max(0.0, min(1.0, (funding_v - 3.0) / 4.0))
     vol_shock_carry_mult = (
         _REGIME_FAMILY_MULTIPLIERS["vol_shock_deleveraging"]["carry"]
         + 0.50 * healthy_carry_relief
@@ -582,29 +566,9 @@ def extract_canonical_regime_features(
         if v is not None and v > 0.0:
             xvol_pct = v
 
-    # 4. Liquidation impulse z-score from hl_liq_funding_alpha/snapshot.json
-    liq_z: float | None = None
-    liq_snap = _read_json_mapping_safe(root / "hl_liq_funding_alpha" / "snapshot.json")
-    if liq_snap is not None:
-        summary_sub = summary_raw if isinstance(summary_raw := liq_snap.get("summary"), Mapping) else {}
-        for cand in (
-            liq_snap.get("liquidation_impulse_z"),
-            liq_snap.get("liq_impulse_z"),
-            liq_snap.get("impulse_z"),
-            liq_snap.get("cascade_z"),
-            liq_snap.get("z_score"),
-            summary_sub.get("liquidation_impulse_z"),
-            summary_sub.get("liq_impulse_z"),
-        ):
-            v = _opt_finite(cand)
-            if v is not None:
-                liq_z = v
-                break
-
     return RegimeFeatures(
         btc_dvol=btc_dvol if btc_dvol is not None else defaults.btc_dvol,
         median_funding_apr_pct=median_funding,
         funding_dispersion_apr_pct=funding_disp,
         cross_sectional_vol_pct=xvol_pct if xvol_pct is not None else defaults.cross_sectional_vol_pct,
-        liquidation_impulse_z=liq_z if liq_z is not None else defaults.liquidation_impulse_z,
     )

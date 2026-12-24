@@ -45,7 +45,8 @@ class OptionsVrpConfig:
     max_dd_stop_pct: float = 5.0
     delta_hedge_band_usd: float = 500.0
     option_fee_bps: float = 3.0
-    option_fee_cap_frac: float = 0.125  # Deribit: a trade fee never exceeds 12.5% of the option's price
+    option_fee_cap_frac: float = 0.125  # Deribit: neither fee ever exceeds 12.5% of the option's price
+    option_delivery_fee_bps: float = 1.5
     perp_fee_bps: float = 1.5
     tier0_idle_apr_pct: float = 4.5
     min_open_interest: float = 5.0
