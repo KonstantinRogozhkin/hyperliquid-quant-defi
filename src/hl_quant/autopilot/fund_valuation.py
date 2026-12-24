@@ -274,14 +274,7 @@ def _mark_portfolio(
                             str(p): max(0.0, as_float(f))
                             for p, f in dict_or_empty(state.get("yield_stack_held_mix")).items()
                         },
-                        policy=YieldStackSwitchPolicy(
-                            cost_bps=ys_cfg.yield_stack_switch_cost_bps,
-                            payback_days=ys_cfg.yield_stack_switch_payback_days,
-                            cap_tolerance=ys_cfg.yield_stack_cap_tolerance,
-                            floating_cost_bps=ys_cfg.yield_stack_floating_cost_bps,
-                            cross_chain_cost_bps=ys_cfg.yield_stack_cross_chain_cost_bps,
-                            pt_cost_bps=ys_cfg.yield_stack_pt_cost_bps,
-                        ),
+                        policy=YieldStackSwitchPolicy.from_config(ys_cfg),
                         quotes={
                             str(k): InstrumentQuote(**q)
                             for k, q in dict_or_empty(ys_t0.get("yield_stack_instrument_quotes")).items()
@@ -300,6 +293,9 @@ def _mark_portfolio(
                         marks=held_pt_marks(ys_t0),
                         unquoted=ys_t0.get("yield_stack_unquoted") or (),
                         pegs=pegs,
+                        # The last tick held a mix, and nothing of it is left: every lot matured or was sold.
+                        in_cash=isinstance(prev_rt_net.get("yield_stack_mix"), dict),
+                        entries_open=not ctx.cb_halted,
                     )
                 else:
                     staged_ys_mix = target_mix(ys_apr, ys_frac, "disabled", accrual_hours=accrual_hours)
