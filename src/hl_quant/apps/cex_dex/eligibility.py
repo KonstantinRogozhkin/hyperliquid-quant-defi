@@ -35,6 +35,7 @@ class SpreadSignal:
     hl_oi_usd: float
     next_cex_ms_cand: int
     oth_oi_usd: float
+    per_leg_leverage: float  # the usual one until ``pair_leverage`` lowers it for a coin close to liquidation
     persistent_8h_squeeze_used: bool
     pre_mark_basis: float
     s_key: str
@@ -423,6 +424,7 @@ def screen_spread(
         hl_oi_usd=hl_oi_usd,
         next_cex_ms_cand=next_cex_ms_cand,
         oth_oi_usd=oth_oi_usd,
+        per_leg_leverage=max(tick.cfg.per_leg_leverage, 1.0),
         persistent_8h_squeeze_used=persistent_8h_squeeze_used,
         pre_mark_basis=pre_mark_basis,
         s_key=s_key,

@@ -221,7 +221,7 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "cex_dex_paper",
         [
-            ("max_leverage", "3.0x per leg"),
+            ("max_leverage", "3.0x per leg, 2.0x on coins close to their liquidation at 3x"),
             ("max_dd_pct", "5.0%"),
             ("venue_caps", "<=25% margin per single CEX (OKX / Bybit / Binance)"),
             ("redemption_window_en", "T+1h multi-venue unwind"),

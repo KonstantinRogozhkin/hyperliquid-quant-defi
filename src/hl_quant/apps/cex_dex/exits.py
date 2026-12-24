@@ -177,10 +177,8 @@ def evaluate_exits(*, tick: PairTick, market: PairMarket, book: PairBook) -> Non
 
                 # Passive underwater ROE exit (evaluated uniformly across live_apr regimes; always resets streak on nonqualifying ticks)
                 if not exit_reason and tick.cfg.enable_underwater_roe_exit:
-                    locked_cap_uw = max(
-                        1.0,
-                        as_float(pos.get("margin_locked_usd"), 2.0 * leg_ntl_chk / max(tick.cfg.per_leg_leverage, 1.0)),
-                    )
+                    pos_lev = max(as_float(pos.get("per_leg_leverage"), tick.cfg.per_leg_leverage), 1.0)
+                    locked_cap_uw = max(1.0, as_float(pos.get("margin_locked_usd"), 2.0 * leg_ntl_chk / pos_lev))
                     live_roe_uw = lc.locked_roe_apr_pct(
                         lc.underwater_carry_apr_pct(
                             profile=EXIT_PROFILE,

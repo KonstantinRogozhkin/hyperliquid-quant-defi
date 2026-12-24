@@ -226,10 +226,10 @@ def mark_pairs(
         pos["last_cex_px"] = cur_cex_px
         new_hl_ntl = round(max(1.0, hl_ntl * (cur_hl_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
         new_cex_ntl = round(max(1.0, cex_ntl * (cur_cex_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
+        pos_lev = max(as_float(pos.get("per_leg_leverage"), tick.cfg.per_leg_leverage), 1.0)
         fallback_pair_m = as_float(
             pos.get("margin_locked_usd"),
-            2.0
-            * (as_float(pos.get("leg_notional_usd"), tick.cfg.slot_notional_usd) / max(tick.cfg.per_leg_leverage, 1.0)),
+            2.0 * as_float(pos.get("leg_notional_usd"), tick.cfg.slot_notional_usd) / pos_lev,
         )
         prev_cex_m = as_float(pos.get("cex_margin_usd")) if "cex_margin_usd" in pos else 0.5 * fallback_pair_m
         prev_hl_m = as_float(pos.get("hl_margin_usd")) if "hl_margin_usd" in pos else (fallback_pair_m - prev_cex_m)
