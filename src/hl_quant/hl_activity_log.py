@@ -24,6 +24,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import clean_text
@@ -207,9 +209,18 @@ def _event(
 # --------------------------------------------------------------------------- executor audit
 
 
-def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
+def _audit_tail(
+    tail_fn: TailFn, data_root: Path, rel_path: str, hidden: Counter[str]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Newest ``_PER_SOURCE_TAIL`` records; one more is read to learn that older ones were cut."""
+    records = _tail_records(tail_fn, data_root / rel_path, _PER_SOURCE_TAIL + 1)
+    hidden[rel_path] += max(0, len(records) - _PER_SOURCE_TAIL)
+    return records[-_PER_SOURCE_TAIL:]
+
+
+def _testnet_audit_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for raw, rec in _tail_records(tail_fn, data_root / TESTNET_AUDIT_FILE, _PER_SOURCE_TAIL):
+    for raw, rec in _audit_tail(tail_fn, data_root, TESTNET_AUDIT_FILE, hidden):
         ts_ms = _i(rec.get("ts_ms"))
         if ts_ms <= 0:
             continue
@@ -320,9 +331,11 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, An
     return events
 
 
-def _mm_audit_events(data_root: Path, tail_fn: TailFn, rel_path: str = MM_AUDIT_FILE) -> list[dict[str, Any]]:
+def _mm_audit_events(
+    data_root: Path, tail_fn: TailFn, hidden: Counter[str], rel_path: str = MM_AUDIT_FILE
+) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for raw, rec in _tail_records(tail_fn, data_root / rel_path, _PER_SOURCE_TAIL):
+    for raw, rec in _audit_tail(tail_fn, data_root, rel_path, hidden):
         ts_ms = _i(rec.get("ts_ms"))
         if ts_ms <= 0:
             continue
@@ -480,7 +493,7 @@ def _job_level(state: str) -> str:
     return "info"
 
 
-def _scheduler_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
+def _scheduler_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     all_runs = _tail_records(tail_fn, data_root / WORKER_RUNS_FILE, _WORKER_RUNS_SCAN_LIMIT)
     if all_runs:
@@ -495,6 +508,7 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn) -> list[dict[str, Any]]:
             runs = preserved_non_ok + recent_tail
         else:
             runs = all_runs
+        hidden[WORKER_RUNS_FILE] += len(all_runs) - len(runs)
     else:
         runs = []
     if runs:
@@ -588,11 +602,12 @@ def _row_ts(row: dict[str, Any]) -> int:
     return _i(row.get("ts_ms")) or _i(row.get("tick_ms"))
 
 
-def _rebalance_events(data_root: Path) -> list[dict[str, Any]]:
+def _rebalance_events(data_root: Path, hidden: Counter[str]) -> list[dict[str, Any]]:
     df = _read_parquet_cached(portfolio_store(data_root).rebalances)
     if df is None or df.empty:
         return []
     events: list[dict[str, Any]] = []
+    hidden["hl_autopilot/rebalances.parquet"] += max(0, len(df) - _TRADES_TAIL)
     for row in string_records(df.tail(_TRADES_TAIL)):
         ts_ms = _row_ts(row)
         if ts_ms <= 0:
@@ -618,13 +633,28 @@ def _rebalance_events(data_root: Path) -> list[dict[str, Any]]:
     return events
 
 
-def _trade_events(data_root: Path) -> list[dict[str, Any]]:
+def _recent_trade_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """The newest rows plus the newest closes and stops: hourly rebalance rows must not push a stop out."""
+    closing = pd.Series(False, index=range(len(df)))
+    if "action" in df.columns:
+        actions = df["action"].astype(str).str.upper().reset_index(drop=True)
+        closing |= actions.str.startswith(("CLOSE", "SETTLEMENT_CLOSE", "EXIT", "UNWIND"))
+    for col in ("exit_reason", "reason"):
+        if col in df.columns:
+            closing |= df[col].astype(str).str.lower().str.contains("stop", regex=False).reset_index(drop=True)
+    keep = set(range(max(0, len(df) - _TRADES_TAIL), len(df))) | set(closing.index[closing][-_TRADES_TAIL:])
+    return df.iloc[sorted(keep)]
+
+
+def _trade_events(data_root: Path, hidden: Counter[str]) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     for sid, rel in TRADE_LEDGERS:
         df = _read_parquet_cached(data_root / rel)
         if df is None or df.empty:
             continue
-        for row in string_records(df.tail(_TRADES_TAIL)):
+        recent = _recent_trade_rows(df)
+        hidden[rel] += len(df) - len(recent)
+        for row in string_records(recent):
             ts_ms = _row_ts(row)
             if ts_ms <= 0:
                 continue
@@ -702,14 +732,15 @@ def build_activity_log_payload(
 ) -> dict[str, Any]:
     """Return the newest ``limit`` system events (all sources merged, newest first) plus facet counts."""
     eff_limit = min(max(int(limit or DEFAULT_LIMIT), 1), MAX_LIMIT)
+    hidden: Counter[str] = Counter()  # records each source holds beyond its own tail
     collectors: list[tuple[str, str, Callable[[], list[dict[str, Any]]]]] = [
-        (TESTNET_AUDIT_FILE, "execution", lambda: _testnet_audit_events(data_root, tail_fn)),
-        (MM_AUDIT_FILE, "mm", lambda: _mm_audit_events(data_root, tail_fn)),
-        (MM_LIVE_AUDIT_FILE, "mm", lambda: _mm_audit_events(data_root, tail_fn, MM_LIVE_AUDIT_FILE)),
+        (TESTNET_AUDIT_FILE, "execution", lambda: _testnet_audit_events(data_root, tail_fn, hidden)),
+        (MM_AUDIT_FILE, "mm", lambda: _mm_audit_events(data_root, tail_fn, hidden)),
+        (MM_LIVE_AUDIT_FILE, "mm", lambda: _mm_audit_events(data_root, tail_fn, hidden, MM_LIVE_AUDIT_FILE)),
         ("circuit_breaker.json + hl_testnet_risk", "risk", lambda: _risk_events(data_root)),
-        (WORKER_RUNS_FILE, "scheduler", lambda: _scheduler_events(data_root, tail_fn)),
-        ("hl_autopilot/rebalances.parquet", "rebalance", lambda: _rebalance_events(data_root)),
-        ("paper trades.parquet", "trade", lambda: _trade_events(data_root)),
+        (WORKER_RUNS_FILE, "scheduler", lambda: _scheduler_events(data_root, tail_fn, hidden)),
+        ("hl_autopilot/rebalances.parquet", "rebalance", lambda: _rebalance_events(data_root, hidden)),
+        ("paper trades.parquet", "trade", lambda: _trade_events(data_root, hidden)),
         ("build-info.json", "deploy", lambda: _deploy_events(build_info)),
     ]
     events: list[dict[str, Any]] = []
@@ -733,13 +764,13 @@ def build_activity_log_payload(
         seen[e["id"]] += 1
         if seen[e["id"]] > 1:
             e["id"] = f"{e['id']}#{seen[e['id']]}"
-    total = len(events)
+    total = len(events) + sum(hidden.values())
     events = events[:eff_limit]
     return {
         "generated_at_ms": int(now_ms if now_ms is not None else datetime.now(tz=timezone.utc).timestamp() * 1000),
         "limit": eff_limit,
         "total_available": total,
-        "truncated": total > eff_limit,
+        "truncated": total > len(events),
         "events": events,
         "counts": {
             "level": dict(Counter(e["level"] for e in events)),

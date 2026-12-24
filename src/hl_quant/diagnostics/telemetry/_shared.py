@@ -222,6 +222,7 @@ def _normalize_gate_token(s: str) -> str:
         return "ewma_gate"
     if (
         "post_settlement" in s
+        or "earnings_blackout" in s
         or "entry_window" in s
         or "timing" in s
         or "z_hook" in s
@@ -231,7 +232,7 @@ def _normalize_gate_token(s: str) -> str:
         or "funding_interval_mismatch" in s
     ):
         return "timing_gate"
-    if "beta_hedge" in s or "hedge" in s or "residual_vol" in s:
+    if "beta_hedge" in s or "hedge" in s or "residual_vol" in s or "hard_to_borrow" in s:
         return "hedge_gate"
     if "cooldown" in s or "blacklist" in s or "blocked_coin" in s:
         return "cooldown"

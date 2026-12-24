@@ -358,6 +358,14 @@ def build_live_reconciliation_bridge_payload(
             "has_window_fills": fills > 0,
             "has_testnet_risk": bool(tn_risk),
             "windowed_paper_components_available": windowed_paper_components_available,
+            # A component without its source field is 0 in the waterfall and sits in unattributed_bps.
+            "adverse_markout_measured": _opt_f(components.get("price_slippage_bps" if win_slice is not None else "price_slippage")) is not None,
+            "fees_and_funding_measured": (
+                windowed_paper_components_available
+                if win_slice is not None
+                else _opt_f(te.get("fees")) is not None and _opt_f(te.get("funding")) is not None
+            ),
+            "partial_alo_measured": _opt_f(components.get("partial_alo_unhedged_delta_bps")) is not None,
         },
     }
 

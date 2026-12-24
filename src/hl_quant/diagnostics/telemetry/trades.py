@@ -27,6 +27,7 @@ from hl_quant.diagnostics.telemetry._shared import (
     _read_json,
     make_trade_id,
 )
+from hl_quant.diagnostics.telemetry.open_trade_rows import position_trade_pair
 from hl_quant.diagnostics.telemetry.recording import _apply_partial_trims_to_snapshots, _load_lifecycle_partial_trims
 from hl_quant.diagnostics.telemetry.trade_extraction import (
     _disambiguate_trade_ids,
@@ -362,7 +363,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                     tl_qual = _clean_str(pos.get("sleeve"), book_sleeve, "h2_bounce", default="") or None
                 cand_id = make_trade_id(
                     canon_sid,
-                    pair,
+                    position_trade_pair(strat, pos, pair),
                     open_ms if open_ms > 0 else None,
                     fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
                     qualifier=tl_qual,

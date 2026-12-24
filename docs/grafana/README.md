@@ -58,5 +58,6 @@ Warning alerts covered (12):
 - `HLArtifactStale`, `HLDailyArtifactStale` (`mm_calibration` / `settlement_study` > 1620 min or missing), `HLSettlementStudyDegraded`, `HLTestnetALOFillRateLow`
 - `HLTestnetDrawdownWarning`, `HLTestnetOrphanPositions`, `HLTestnetMarkOracleDislocation`, `HLTestnetCoinMarkOracleDislocation`
 - `HLTestnetRiskProbeStale`, `HLTestnetAttributionStale`, `HLTestnetExecutorStale` (audit log > 300 min), `HLOnchainEventsStale` (> 45 min)
+- `HLMarketDataFeedDown` (live price WebSocket closed or its snapshot older than 2 min, for 10 min)
 
 > **Note on Telegram delivery in Grafana:** Ensure either Grafana's built-in **Contact points** has a Telegram bot token + `chat_id`, or fix `telegram_configs[].chat_id` on external `Alertmanager Telegram` (`http://host.docker.internal:19093`).

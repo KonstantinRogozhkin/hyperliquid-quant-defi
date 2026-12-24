@@ -7,6 +7,7 @@ run exited 0. Off-slot runs by design now carry ``last_trigger`` and are not pha
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -31,6 +32,10 @@ from hl_quant.scheduler import (
 )
 
 PROD_OFF_SLOT_START = "2026-12-17 14:54:10 UTC"
+
+
+# Before the next 16:40 slot: later the job would also be overdue.
+SOON_AFTER_START = datetime(2026, 12, 17, 15, 0, tzinfo=timezone.utc)
 
 
 def _allocator_job(**overrides: object) -> dict[str, object]:
@@ -162,7 +167,7 @@ def test_trigger_vocabulary_is_stable() -> None:
     "trigger", [RUN_TRIGGER_RISK_WATCH, RUN_TRIGGER_DEFERRED_RETRY, RUN_TRIGGER_BOOTSTRAP, RUN_TRIGGER_MANUAL]
 )
 def test_event_triggered_off_slot_run_keeps_lag_but_is_not_violated(trigger: str) -> None:
-    res = compute_job_phase_sla(_allocator_job(last_trigger=trigger))
+    res = compute_job_phase_sla(_allocator_job(last_trigger=trigger), now_utc=SOON_AFTER_START)
     assert res["domain_sla_status"] == "ok"
     assert res["phase_check_exempt"] is True
     assert res["last_trigger"] == trigger
@@ -173,7 +178,7 @@ def test_event_triggered_off_slot_run_keeps_lag_but_is_not_violated(trigger: str
 @pytest.mark.parametrize("trigger", [RUN_TRIGGER_CRON, None])
 def test_cron_or_legacy_off_slot_run_is_still_violated(trigger: str | None) -> None:
     job = _allocator_job(last_trigger=trigger) if trigger else _allocator_job()
-    res = compute_job_phase_sla(job)
+    res = compute_job_phase_sla(job, now_utc=SOON_AFTER_START)
     assert res["domain_sla_status"] == "violated"
     assert res["phase_check_exempt"] is False
     assert res["last_trigger"] == trigger
@@ -192,11 +197,15 @@ def test_event_trigger_does_not_hide_failure_or_stale_artifact() -> None:
 
 
 def test_scheduler_status_api_and_metrics_skip_exempt_phase_lag(tmp_path: Path) -> None:
+    # Started a minute ago, half an hour away from the job's hourly slot.
+    started = datetime.now(tz=timezone.utc) - timedelta(minutes=1)
+    slot_minute = (started.minute + 30) % 60
+    recent = {"last_started_at_utc": started.strftime("%Y-%m-%d %H:%M:%S UTC"), "last_finished_at_utc": None}
     (tmp_path / "hl_worker_status.json").write_text(
         json.dumps(
             {
                 "jobs": [
-                    _allocator_job(last_trigger=RUN_TRIGGER_RISK_WATCH),
+                    _allocator_job(last_trigger=RUN_TRIGGER_RISK_WATCH, cron_expr=f"{slot_minute} * * * *", **recent),
                     {
                         "name": "micro_alpha_paper",
                         "enabled": True,
@@ -215,7 +224,7 @@ def test_scheduler_status_api_and_metrics_skip_exempt_phase_lag(tmp_path: Path) 
     alloc = jobs["autopilot_allocator"]
     assert alloc["last_trigger"] == RUN_TRIGGER_RISK_WATCH
     assert alloc["phase_check_exempt"] is True
-    assert alloc["phase_lag_sec"] == pytest.approx(-6350.0, abs=0.1)
+    assert abs(alloc["phase_lag_sec"]) == pytest.approx(1_800.0, abs=60.0)
     assert alloc["last_exit_code"] == 0
     assert jobs["micro_alpha_paper"]["phase_check_exempt"] is False
     assert jobs["micro_alpha_paper"]["domain_sla_status"] == "violated"

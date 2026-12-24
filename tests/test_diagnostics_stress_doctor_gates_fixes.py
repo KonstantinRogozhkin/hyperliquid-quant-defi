@@ -693,7 +693,8 @@ def test_m6_h11_doctor_artifact_keys_and_cron_expr_priority() -> None:
             "state": "ok",
             "cron_expr": "40 * * * *",
             "last_started_at_utc": "2026-12-08T13:40:10Z",  # odd hour 13 -> would be 3610s lag under 4h spec!
-        }
+        },
+        now_utc=datetime(2026, 12, 8, 13, 45, tzinfo=timezone.utc),
     )
     assert res_hourly["phase_lag_sec"] == pytest.approx(10.0, abs=0.1)
     assert res_hourly["domain_sla_status"] == "ok"
@@ -706,7 +707,8 @@ def test_m6_h11_doctor_artifact_keys_and_cron_expr_priority() -> None:
             "state": "ok",
             "cron_expr": "5-35/15 2-6/2,13 * * *",
             "last_started_at_utc": "2026-12-08T13:20:05Z",
-        }
+        },
+        now_utc=datetime(2026, 12, 8, 13, 25, tzinfo=timezone.utc),
     )
     assert res_complex["phase_lag_sec"] == pytest.approx(5.0, abs=0.1)
     assert res_complex["domain_sla_status"] == "ok"

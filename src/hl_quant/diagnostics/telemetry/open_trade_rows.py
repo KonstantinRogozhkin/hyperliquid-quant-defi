@@ -31,6 +31,12 @@ def _compute_min_payback_hours(notional: float, rt_cost_usd: float, entry_apr_pc
     return round(rt_cost_usd / hourly_earn, 2)
 
 
+def position_trade_pair(strategy: str, pos: dict[str, Any], pair: str) -> str:
+    """The pair a closed trade carries in its ID (``ENA@bitget``), so the ID survives the close."""
+    venue = _clean_str(pos.get({"cex_dex_paper": "cex_venue", "cross_dex_paper": "other_dex"}.get(strategy, "")), default="")
+    return f"{pair}@{venue}" if venue and "@" not in pair else pair
+
+
 def _open_trade_rows(
     strategy: str, st: dict[str, Any], tier0_apr: float, history: Any
 ) -> list[dict[str, Any]]:
@@ -129,7 +135,7 @@ def _open_trade_rows(
                 open_qual = sleeve_tag
             open_trade_id = make_trade_id(
                 canon_sid,
-                pair,
+                position_trade_pair(strategy, pos, pair),
                 open_ms if open_ms > 0 else None,
                 fallback_ts_ms=int(_f(st.get("last_tick_ms"))),
                 qualifier=open_qual,

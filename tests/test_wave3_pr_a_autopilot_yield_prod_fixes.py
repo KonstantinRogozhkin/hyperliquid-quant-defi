@@ -286,9 +286,9 @@ def test_wave3_doctor_inv02_inv04_micro_alpha_bridge_and_sla(tmp_path: Path) -> 
     now_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000)
 
     # 1. micro_alpha SLA accepts :01:05 and :05:10 when scheduled as 1,5,15,56, but still violates :03:13
-    s01 = compute_job_phase_sla({"name": "micro_alpha_paper", "enabled": True, "state": "ok", "cron_expr": "1,5,15,56 * * * *", "last_started_at_utc": "2026-12-05 14:01:05 UTC"})
-    s05 = compute_job_phase_sla({"name": "micro_alpha_paper", "enabled": True, "state": "ok", "cron_expr": "1,5,15,56 * * * *", "last_started_at_utc": "2026-12-05 14:05:10 UTC"})
-    s03 = compute_job_phase_sla({"name": "micro_alpha_paper", "enabled": True, "state": "ok", "cron_expr": "1,5,15,56 * * * *", "last_started_at_utc": "2026-12-05 14:03:13 UTC"})
+    s01 = compute_job_phase_sla({"name": "micro_alpha_paper", "enabled": True, "state": "ok", "cron_expr": "1,5,15,56 * * * *", "last_started_at_utc": "2026-12-05 14:01:05 UTC"}, now_utc=datetime(2026, 12, 5, 14, 10, tzinfo=timezone.utc))
+    s05 = compute_job_phase_sla({"name": "micro_alpha_paper", "enabled": True, "state": "ok", "cron_expr": "1,5,15,56 * * * *", "last_started_at_utc": "2026-12-05 14:05:10 UTC"}, now_utc=datetime(2026, 12, 5, 14, 10, tzinfo=timezone.utc))
+    s03 = compute_job_phase_sla({"name": "micro_alpha_paper", "enabled": True, "state": "ok", "cron_expr": "1,5,15,56 * * * *", "last_started_at_utc": "2026-12-05 14:03:13 UTC"}, now_utc=datetime(2026, 12, 5, 14, 10, tzinfo=timezone.utc))
     assert s01["domain_sla_status"] == "ok"
     assert s05["domain_sla_status"] == "ok"
     assert s03["domain_sla_status"] == "violated"

@@ -15,8 +15,8 @@ Only books whose positions carry a quantity and the mark they were last valued a
 the cross-sectional books (``xsec`` engine, valued as ``qty * (mark - last_mark)``, exactly what the
 next tick books) and the Crisis-CTA sleeve. Carry, pairs and hedged event books keep their tick
 values (``pnl_basis = "tick"``). Every fund portfolio (the Autopilot and each virtual ``pf_*``
-portfolio of ``config/portfolios``) gets an estimate scaled from its own sleeve allocations plus the
-live move of the Crisis-CTA legs it holds itself.
+portfolio of ``config/portfolios``) gets an estimate scaled from its own sleeve allocations, measured
+from the sleeve equity it accepted on its last tick, plus the live move of the Crisis-CTA legs it holds.
 A price that is not live is never used: the row keeps its tick values and is flagged.
 """
 

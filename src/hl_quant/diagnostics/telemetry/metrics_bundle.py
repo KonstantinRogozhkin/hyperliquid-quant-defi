@@ -12,6 +12,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.analytics._shared import is_dry_run_audit_rec
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.hl_diagnostics_doctor import (
     build_doctor_diagnostics_payload,
@@ -39,6 +40,10 @@ from hl_quant.diagnostics.telemetry.risk_stress import _compute_venue_margin_hea
 from hl_quant.common.portfolio_store import portfolio_store
 
 
+# Executor cycles plus the 15-minute watchdog rows of one week, with room for retries.
+_AUDIT_WEEK_ROWS = 3_000
+
+
 def compute_execution_funnel_and_te(
     data_root: Path,
     overview: dict[str, Any] | None = None,
@@ -55,22 +60,28 @@ def compute_execution_funnel_and_te(
     ack_latencies_ms: dict[str, list[float]] = {}
     ack_p95_override: dict[str, float] = {}
 
-    # 1. Testnet executor audit JSONL
+    # 1. Testnet executor audit JSONL, over the same 7 days as the attribution's fill count
+    attr = ov["testnet_attribution"] if isinstance(ov.get("testnet_attribution"), dict) else _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
+    week = dict_or_empty(dict_or_empty((attr or {}).get("windowed_attribution")).get("7d"))
+    week_fills = _opt_f(week.get("fills_count"))
+    week_start_ms = _f(week.get("cutoff_ms")) if week_fills is not None else 0.0
     audit_path = data_root / "hl_testnet_audit.jsonl"
     saw_filled_count = False
     if audit_path.is_file():
         counts = exec_orders.setdefault("hl_testnet", {})
         try:
-            for line in audit_path.read_text(encoding="utf-8").splitlines()[-500:]:
+            tail = _AUDIT_WEEK_ROWS if week_start_ms > 0.0 else 500
+            for line in audit_path.read_text(encoding="utf-8").splitlines()[-tail:]:
                 if not line.strip():
                     continue
                 rec = json.loads(line)
-                if not isinstance(rec, dict):
+                if not isinstance(rec, dict) or is_dry_run_audit_rec(rec) or _f(rec.get("ts_ms")) < week_start_ms:
                     continue
+                # ``placed_count`` holds only the accepted orders.
                 placed = int(_f(rec.get("placed_count")))
                 rejected = int(_f(rec.get("rejected_count")))
                 cancelled = int(_f(rec.get("cancelled_count")))
-                counts["submitted"] = counts.get("submitted", 0) + placed
+                counts["submitted"] = counts.get("submitted", 0) + placed + rejected
                 counts["alo_rejected_cross"] = counts.get("alo_rejected_cross", 0) + rejected
                 counts["canceled_stale"] = counts.get("canceled_stale", 0) + cancelled
                 if rec.get("filled_count") is not None:
@@ -89,10 +100,9 @@ def compute_execution_funnel_and_te(
 
     # 2. Tracking error decomposition from testnet_attribution
     te_components: dict[str, float] = {}
-    attr = ov["testnet_attribution"] if isinstance(ov.get("testnet_attribution"), dict) else _read_json(data_root / "hl_testnet_attribution" / "attribution.json")
     if isinstance(attr, dict):
         if not saw_filled_count:
-            attr_fills = _opt_f(attr.get("fills_count") or attr.get("total_fills"))
+            attr_fills = week_fills if week_fills is not None else _opt_f(attr.get("fills_count") or attr.get("total_fills"))
             if attr_fills is None and (_opt_f(attr.get("maker_fills")) is not None or _opt_f(attr.get("taker_fills")) is not None):
                 attr_fills = _f(attr.get("maker_fills")) + _f(attr.get("taker_fills"))
             if attr_fills is not None:

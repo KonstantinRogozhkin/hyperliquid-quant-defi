@@ -991,7 +991,8 @@ def test_scheduler_domain_sla_and_prometheus_metrics(tmp_path: Path) -> None:
             "state": "ok",
             "last_started_at_utc": "2026-12-02 08:57:00 UTC",
             "cron_expr": "56 * * * *",
-        }
+        },
+        now_utc=datetime(2026, 12, 2, 9, 0, tzinfo=timezone.utc),
     )
     assert ok_sla["domain_sla_status"] == "ok"
     assert ok_sla["phase_lag_sec"] == 0.0
