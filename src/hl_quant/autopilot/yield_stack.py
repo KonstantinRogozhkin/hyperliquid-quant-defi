@@ -4,10 +4,12 @@ Extracted verbatim from ``hl_quant.hl_autopilot`` (now a re-export facade)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from hl_quant.common.num import as_float
 from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, stack_leg_cost_bps
 
 
 def _yield_stack_qualifying_protocols(cfg: AutopilotConfig, t0_info: dict[str, Any]) -> list[tuple[str, float]]:
@@ -24,6 +26,24 @@ def _yield_stack_qualifying_protocols(cfg: AutopilotConfig, t0_info: dict[str, A
     ]
     qual.sort(key=lambda kv: (-kv[1], kv[0]))
     return qual
+
+
+def yield_stack_switch_policy(cfg: AutopilotConfig) -> YieldStackSwitchPolicy:
+    return YieldStackSwitchPolicy(
+        cost_bps=cfg.yield_stack_switch_cost_bps,
+        payback_days=cfg.yield_stack_switch_payback_days,
+        cap_tolerance=cfg.yield_stack_cap_tolerance,
+        floating_cost_bps=cfg.yield_stack_floating_cost_bps,
+        cross_chain_cost_bps=cfg.yield_stack_cross_chain_cost_bps,
+        pt_cost_bps=cfg.yield_stack_pt_cost_bps,
+    )
+
+
+def yield_stack_rebalance_bps(cfg: AutopilotConfig, fractions: Mapping[str, Any], lots: Mapping[str, Any]) -> float:
+    """One-way cost of moving the whole stack: what its lots measured, the flat setting before that (0 = free)."""
+    flat = max(0.0, float(cfg.yield_stack_rebalance_cost_bps))
+    measured = stack_leg_cost_bps(fractions, lots, yield_stack_switch_policy(cfg)) if flat else None
+    return flat if measured is None else measured
 
 
 # Credit-backed issuers hold less than the general single-protocol cap.

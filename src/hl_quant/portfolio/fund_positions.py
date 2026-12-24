@@ -16,6 +16,7 @@ from typing import Any
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.domain.positions import PositionSnapshot, position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY, engine_of
+from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, stack_leg_cost_bps
 
 __all__ = [
     "SleeveBook",
@@ -191,6 +192,8 @@ def yield_stack_rows(
 ) -> list[dict[str, Any]]:
     """One row per lot the stack holds; the part no lot takes earns Tier-0 inside the sleeve.
 
+    Each lot leaves at its own measured cost; ``exit_cost_bps`` is for a stack no lot of which was measured yet.
+
     The fund books the stack's P&L per sleeve, not per lot, so a lot's P&L and payback stay unknown.
     """
     held = {
@@ -204,10 +207,14 @@ def yield_stack_rows(
         held = {str(p): as_float(w) / stack_w for p, w in by_nav.items() if as_float(w) > 1e-9} if stack_w > 0.0 else {}
     lots = fund_state.get("yield_stack_held_lots") or {}
 
-    def _row(symbol: str, usd: float, apr_pct: float, maturity_ms: Any = None) -> dict[str, Any]:
+    policy = YieldStackSwitchPolicy()
+    measured = stack_leg_cost_bps(held, lots, policy) is not None
+
+    def _row(symbol: str, usd: float, apr_pct: float, maturity_ms: Any = None, cost_bps: float = 0.0) -> dict[str, Any]:
+        bps = cost_bps if measured else exit_cost_bps
         return {
             **_reserve_row(symbol, "HyperEVM Yield Stack Reserve", usd, 0.0 if blocked else apr_pct, None),
-            "entry_plus_exit_cost_usd": usd * max(0.0, exit_cost_bps) / 1e4,
+            "entry_plus_exit_cost_usd": usd * max(0.0, bps) / 1e4,
             "basis_mtm_usd": None,
             "payback_pct": None,
             "carry_payback_pct": None,
@@ -225,7 +232,8 @@ def yield_stack_rows(
         raw_lot = lots.get(protocol)
         lot: Mapping[str, Any] = raw_lot if isinstance(raw_lot, Mapping) else {}
         apr = as_float(lot.get("mark_apr_pct"), stack_apr_pct)
-        row = _row(str(lot.get("instrument") or protocol), alloc_usd * fraction, apr, lot.get("maturity_ms"))
+        name = str(lot.get("instrument") or protocol)
+        row = _row(name, alloc_usd * fraction, apr, lot.get("maturity_ms"), policy.leg_cost_bps(lot))
         if lot.get("asset_px"):
             price = as_float(lot["asset_px"])
             row |= {"status_en": f"Stablecoin at ${price:.3f}", "status_ru": f"Стейблкоин по ${price:.3f}"}
