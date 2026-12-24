@@ -207,6 +207,37 @@ def _eval_gates(params: Mapping[str, Any], regime_df: pd.DataFrame, cutoff_day: 
     return True
 
 
+def _scale_book(raw: dict[str, float], *, gross_target: float) -> dict[str, float]:
+    """Scale a pair book down to ``gross_target`` with one factor for all legs, never up.
+
+    A cap per leg would undo the volatility hedge, and scaling a small book up would undo its size.
+    """
+    gross = sum(abs(v) for v in raw.values())
+    k = min(1.0, gross_target / gross) if gross > 1e-12 else 0.0
+    return {s: round(v * k, 6) for s, v in raw.items() if abs(v * k) > _ZERO_WEIGHT_EPS}
+
+
+def _hedged_spread(ra: pd.Series, rb: pd.Series, *, hedge: str | None, win: int) -> tuple[pd.Series, float]:
+    """Cumulative return of leg A against leg B, hedged with yesterday's ratio, and the ratio to trade today."""
+    if hedge == "beta":
+        cov = ra.rolling(win, min_periods=max(20, win // 2)).cov(rb)
+        ratio = (cov / rb.rolling(win, min_periods=max(20, win // 2)).var().replace(0.0, np.nan)).clip(0.1, 4.0)
+    elif hedge == "vol":
+        sd_b = rb.rolling(win, min_periods=max(15, win // 2)).std(ddof=1).replace(0.0, np.nan)
+        ratio = (ra.rolling(win, min_periods=max(15, win // 2)).std(ddof=1) / sd_b).clip(0.2, 5.0)
+    else:
+        ratio = pd.Series(1.0, index=ra.index)
+    spread = (ra - ratio.shift(1).fillna(1.0) * rb).fillna(0.0).cumsum()
+    return spread, float(ratio.fillna(1.0).iloc[-1])
+
+
+def _trend_strength(spread: pd.Series, *, fast: int, slow: int, win: int) -> float:
+    """``tanh`` of the EMA gap measured in its own deviations."""
+    gap = spread.ewm(span=fast, adjust=False).mean() - spread.ewm(span=slow, adjust=False).mean()
+    sd = float(gap.rolling(win, min_periods=max(15, win // 2)).std(ddof=1).iloc[-1])
+    return math.tanh(float(gap.iloc[-1]) / sd / 1.5) if math.isfinite(sd) and sd > 1e-12 else 0.0
+
+
 def _pair_leg_weights(
     sa: pd.Series,
     sb: pd.Series,
@@ -243,7 +274,7 @@ def _kernel_vol_hedged_pair(
     vol_win = int(p.get("vol_win", 30 if is_crypto else 60))
     lb = int(p.get("lookback", 60))
     gross = float(p.get("gross_target", 1.0))
-    max_w = float(p.get("max_weight", 0.50))
+    hedge = p.get("hedge")
 
     if mode == "mr_cross_proxy":
         yf_c = _pivot_yf(snapshot.yf_daily, "close", cutoff_day)
@@ -254,21 +285,18 @@ def _kernel_vol_hedged_pair(
         short_hl = list(p.get("short_hl") or ["SOL", "BTC"])
         if any(t not in yf_c.columns for t in long_yf) or any(c not in hl_c.columns for c in short_hl):
             return None
-        sa = pd.Series(np.log(yf_c[long_yf].mean(axis=1).where(yf_c[long_yf].mean(axis=1) > 0)), index=yf_c.index)
-        sb = pd.Series(np.log(hl_c[short_hl].mean(axis=1).where(hl_c[short_hl].mean(axis=1) > 0)), index=hl_c.index)
-        sp = pd.concat([sa.rename("a"), sb.rename("b")], axis=1).ffill(limit=3).dropna()
-        if len(sp) < lb + 5:
+        legs = pd.concat([yf_c[long_yf], hl_c[short_hl]], axis=1).dropna()  # days on which both markets traded
+        if len(legs) < lb + 5:
             return None
-        diff_s = sp["a"] - sp["b"]
-        sd = float(diff_s.rolling(lb).std(ddof=1).iloc[-1])
+        ret = legs.pct_change(fill_method=None).apply(np.log1p)
+        spread, ratio = _hedged_spread(ret[long_yf].mean(axis=1), ret[short_hl].mean(axis=1), hedge=hedge, win=60)
+        sd = float(spread.tail(lb).std(ddof=1))
         if not math.isfinite(sd) or sd < 1e-12:
             return {}
-        z = float((diff_s.iloc[-1] - diff_s.rolling(lb).mean().iloc[-1]) / sd)
-        pos = float(-math.tanh(z / 2.0))
-        out = {f"yf:{t}": pos * 0.5 / len(long_yf) for t in long_yf}
-        for c in short_hl:
-            out[c] = -pos * 0.5 / len(short_hl)
-        return _clip_scale_weights(out, gross_target=gross, max_weight=max_w)
+        pos = float(-math.tanh(float(spread.iloc[-1] - spread.tail(lb).mean()) / sd / 2.0))
+        out = {f"yf:{t}": pos / (1.0 + ratio) / len(long_yf) for t in long_yf}
+        out |= {c: -pos * ratio / (1.0 + ratio) / len(short_hl) for c in short_hl}
+        return _scale_book(out, gross_target=gross)
 
     close = _combined_crypto_daily(snapshot, cutoff_day)[0] if is_crypto else _pivot_yf(snapshot.yf_daily, "close", cutoff_day)
     if close.empty:
@@ -280,16 +308,14 @@ def _kernel_vol_hedged_pair(
         short_leg = [t for t in (p.get("short_leg") or []) if t in close.columns]
         if not long_leg or not short_leg:
             return None
-        la = close[long_leg].pct_change(fill_method=None).mean(axis=1)
-        sb = close[short_leg].pct_change(fill_method=None).mean(axis=1)
+        ratio = 1.0
         if mode == "ema_basket":
-            fast = int(p.get("fast", 20))
             slow = int(p.get("slow", 60))
-            cum = pd.Series((1.0 + (la - sb).fillna(0.0)).cumprod(), index=close.index)
-            if len(cum) < slow + 2:
+            ret = close[[*long_leg, *short_leg]].dropna().pct_change(fill_method=None).apply(np.log1p)
+            if len(ret) < slow + 2:
                 return None
-            sig = float(cum.ewm(span=fast).mean().iloc[-1] - cum.ewm(span=slow).mean().iloc[-1])
-            pos = 1.0 if sig > 0.0 else -1.0
+            spread, ratio = _hedged_spread(ret[long_leg].mean(axis=1), ret[short_leg].mean(axis=1), hedge=hedge, win=vol_win)
+            pos = _trend_strength(spread, fast=int(p.get("fast", 20)), slow=slow, win=vol_win)
         else:
             px_l = close[long_leg].mean(axis=1)
             dd = float((px_l.iloc[-1] / px_l.rolling(lb, min_periods=15).max().iloc[-1]) - 1.0)
@@ -298,10 +324,10 @@ def _kernel_vol_hedged_pair(
             return {}
         out: dict[str, float] = {}
         for t in long_leg:
-            out[f"{prefix}{t}"] = pos * 0.5 / len(long_leg)
+            out[f"{prefix}{t}"] = pos / (1.0 + ratio) / len(long_leg)
         for t in short_leg:
-            out[f"{prefix}{t}"] = -pos * 0.5 / len(short_leg)
-        return _clip_scale_weights(out, gross_target=gross, max_weight=max_w)
+            out[f"{prefix}{t}"] = -pos * ratio / (1.0 + ratio) / len(short_leg)
+        return _scale_book(out, gross_target=gross)
 
     pairs = p.get("pairs") or []
     if not pairs:
@@ -331,13 +357,18 @@ def _kernel_vol_hedged_pair(
         if mode in ("hmr_pair", "hmr_basket", "hmom_pair"):
             mu = spread.rolling(lb, min_periods=max(20, lb // 2)).mean()
             sd = spread.rolling(lb, min_periods=max(20, lb // 2)).std(ddof=1).replace(0.0, np.nan)
-            z_s = ((spread - mu) / sd).dropna().tail(120)
+            z_s = (spread - mu) / sd
+            if p.get("score") == "tstat":  # move over the window in its own deviations, not distance from the mean
+                z_s = spread.diff(lb) / (spread.diff().rolling(lb, min_periods=max(20, lb // 2)).std(ddof=1) * math.sqrt(lb))
+            z_s = z_s.replace([np.inf, -np.inf], np.nan).dropna().tail(120)
             pos = _hysteresis_pos_from_z(
                 z_s.to_numpy(dtype=float),
                 entry_z=float(p.get("entry_z", 1.25)),
                 exit_z=float(p.get("exit_z", 0.25)),
                 mode="mom" if mode == "hmom_pair" else "mr",
             )
+            if is_crypto and pos != 0.0:  # crypto pairs shrink as the spread converges, stock pairs keep full size
+                pos *= min(1.0, max(0.0, -pos * float(z_s.iloc[-1]) / 2.0))
         elif mode == "mr_z" or mode == "mr_basket":
             mu = spread.rolling(lb, min_periods=max(20, lb // 2)).mean().iloc[-1]
             sd = spread.rolling(lb, min_periods=max(20, lb // 2)).std(ddof=1).iloc[-1]
@@ -345,15 +376,19 @@ def _kernel_vol_hedged_pair(
                 pos = 0.0
             else:
                 z_val = float((spread.iloc[-1] - mu) / sd)
-                pos = float(-np.clip(z_val / 2.0, -1.0, 1.0))
+                pos = float(-np.clip(z_val / float(p.get("z_cap", 2.0)), -1.0, 1.0))
         elif mode == "tsmom_pair":
             ret_lb = spread.diff(lb).dropna()
             if len(ret_lb) < 5:
                 pos = 0.0
             elif "hyst_days" in p:
                 pos = _hysteresis_sign(ret_lb.tail(60).to_numpy(dtype=float), confirm_days=int(p["hyst_days"]))
+                rv = float(ratio.pct_change(fill_method=None).tail(vol_win).std(ddof=1)) * math.sqrt(252.0)
+                pos *= min(float(p.get("max_scale", 1.5)), float(p.get("vol_target", 0.10)) / rv) if rv > 1e-4 else 0.0
             else:
-                pos = 1.0 if float(ret_lb.iloc[-1]) > 0.0 else -1.0
+                step_sd = float(spread.diff().tail(vol_win).std(ddof=1)) * math.sqrt(lb)
+                z_mom = float(ret_lb.iloc[-1]) / step_sd if step_sd > 1e-12 else 0.0
+                pos = float(np.clip(z_mom / 2.0, -1.0, 1.0)) if abs(z_mom) >= 0.35 else 0.0
         else:
             pos = 0.0
 
@@ -364,7 +399,7 @@ def _kernel_vol_hedged_pair(
             key_b=f"{prefix}{b}",
             pos=pos,
             vol_win=vol_win,
-            scale=1.0 / max(1, len(pairs)),
+            scale=1.0 / float(p.get("pair_budget", len(pairs))),
         )
         for k, v in pair_w.items():
             agg[k] = agg.get(k, 0.0) + v
@@ -373,7 +408,7 @@ def _kernel_vol_hedged_pair(
         return None
     if not agg:
         return {}
-    return _clip_scale_weights(agg, gross_target=gross, max_weight=max_w)
+    return _scale_book(agg, gross_target=gross)
 
 
 def _kernel_basket_trend_carry(
@@ -644,7 +679,7 @@ def _kernel_cs_crypto_1d_factor(
         vol_rank = qvol[cols].tail(30).mean().sort_values(ascending=False)
         lo = int(p.get("rank_lo", 0))
         hi = int(p.get("rank_hi", len(vol_rank)))
-        cols = list(vol_rank.index[lo:hi]) if len(vol_rank) > lo else list(vol_rank.index)
+        cols = list(vol_rank.index[lo:hi])  # nothing left of the slice: no signal, never the whole list
     if len(cols) < 5:
         return None
 

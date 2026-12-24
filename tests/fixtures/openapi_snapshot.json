@@ -1294,6 +1294,11 @@
               ],
               "title": "Research Sharpe"
             },
+            "signal_version": {
+              "default": 1,
+              "title": "Signal Version",
+              "type": "integer"
+            },
             "status": {
               "default": "pending",
               "title": "Status",
@@ -7333,6 +7338,11 @@
                 }
               ],
               "title": "Research Sharpe"
+            },
+            "signal_version": {
+              "default": 1,
+              "title": "Signal Version",
+              "type": "integer"
             },
             "status": {
               "default": "pending",

@@ -985,7 +985,6 @@
           "P1_CALM_TREND"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "tsmom_pair",
         "is_crypto": true,
         "pairs": [
@@ -998,7 +997,8 @@
         "entry_z": 0.0,
         "exit_z": 0.0,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A03__w6p_crv_pendle_hmr60_p2",
@@ -1027,7 +1027,6 @@
           "P2_HIGHVOL_CHOP"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -1040,7 +1039,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A07__s111_155_rc7_28_p2",
@@ -1050,8 +1050,8 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "vol_compression",
-      "label_en": "Long range-compressed coils (7d/28d) in HL #66–155 (P2)",
-      "label_ru": "Крипто HL #66–155: сжатие диапазона 7/28д (Фаза P2 (волатильный боковик))",
+      "label_en": "Long range-compressed coils (7d/28d) in HL #111–155 (P2)",
+      "label_ru": "Крипто HL #111–155: сжатие диапазона 7/28д (Фаза P2 (волатильный боковик))",
       "venues": [
         "hyperliquid"
       ],
@@ -1072,11 +1072,12 @@
         "max_weight": 0.12,
         "mode": "range_compression",
         "universe": "hl_150",
-        "rank_lo": 110,
-        "rank_hi": 155,
+        "rank_lo": 45,
+        "rank_hi": 90,
         "fast": 7,
         "slow": 28
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A03__w6p_kas_algo_hmr120",
@@ -1105,7 +1106,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -1118,7 +1118,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A03__pair_neo_iota_hmr90",
@@ -1147,7 +1148,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -1160,7 +1160,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A03__pair_init_hemi_tm90",
@@ -1189,7 +1190,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "tsmom_pair",
         "is_crypto": true,
         "pairs": [
@@ -1202,7 +1202,8 @@
         "entry_z": 0.0,
         "exit_z": 0.0,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W1_W1_A02__venue_breadth_dir_majors",
@@ -1379,7 +1380,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "tsmom_pair",
         "is_crypto": true,
         "pairs": [
@@ -1392,7 +1392,8 @@
         "entry_z": 0.0,
         "exit_z": 0.0,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A08__vg08_rkurt_low_p2_bn",
@@ -1658,7 +1659,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "tsmom_pair",
         "is_crypto": false,
         "pairs": [
@@ -1673,7 +1673,8 @@
         "hyst_days": 5,
         "vol_target": 0.1,
         "max_scale": 1.5
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W3_W3_A10__earn_pre_opt_surge_cyc",
@@ -1738,7 +1739,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_basket",
         "is_crypto": false,
         "pairs": [
@@ -1779,8 +1779,10 @@
         "entry_z": 1.5,
         "exit_z": 0.25,
         "vol_win": 60,
-        "hyst_days": 3
-      }
+        "hyst_days": 3,
+        "pair_budget": 4
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A03__w6p_cfx_iota_hmr60_p1",
@@ -1809,7 +1811,6 @@
           "P1_CALM_TREND"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -1822,7 +1823,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A03__pair_stx_rune_hmr120",
@@ -1851,7 +1853,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -1864,7 +1865,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W1_W1_A01__fts_bn_carry_voladj_1d",
@@ -2037,7 +2039,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -2050,7 +2051,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W4_W4_A05__hl_bn_vol_share_p1",
@@ -2189,7 +2191,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -2202,7 +2203,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A02__w5_spgi_mco_mr120",
@@ -2231,7 +2233,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -2245,7 +2246,8 @@
         "exit_z": 0.25,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A03__w6p_spx_pengu_hmr90_p1p4",
@@ -2275,7 +2277,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -2288,7 +2289,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A08__h155_vov_pk45_p3",
@@ -2384,7 +2386,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmom_pair",
         "is_crypto": false,
         "pairs": [
@@ -2398,7 +2399,8 @@
         "exit_z": 0.25,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W3_W3_A03__f1_commod_eq_phys_comp5_vh",
@@ -2427,7 +2429,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "mr_basket",
         "is_crypto": false,
         "pairs": [
@@ -2453,8 +2454,10 @@
           ]
         ],
         "lookback": 60,
-        "vol_win": 60
-      }
+        "vol_win": 60,
+        "z_cap": 2.5
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W3_W3_A10__hip3_borrow_chg_10d",
@@ -3044,7 +3047,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -3058,7 +3060,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A02__w5_dvn_fang_mom90_p4",
@@ -3087,7 +3090,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmom_pair",
         "is_crypto": false,
         "pairs": [
@@ -3100,8 +3102,10 @@
         "entry_z": 0.5,
         "exit_z": 0.1,
         "vol_win": 60,
-        "hyst_days": 3
-      }
+        "hyst_days": 3,
+        "score": "tstat"
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W4_W4_A09__earn_est_cycle_pre_mom",
@@ -3201,7 +3205,6 @@
           "ALL"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -3214,7 +3217,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W3_W3_A10__earn_post_dp_ask_pead",
@@ -3315,7 +3319,6 @@
           "P2_HIGHVOL_CHOP"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -3328,7 +3331,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W2_W2_A07__cmd_metals_energy_p2p3_trend",
@@ -3358,7 +3362,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "ema_basket",
         "is_crypto": false,
         "long_leg": [
@@ -3371,8 +3374,10 @@
         ],
         "fast": 20,
         "slow": 60,
-        "vol_win": 60
-      }
+        "vol_win": 60,
+        "hedge": "vol"
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A03__w6p_avax_dot_hmr90_p2p3",
@@ -3402,7 +3407,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": true,
         "pairs": [
@@ -3415,7 +3419,8 @@
         "entry_z": 1.0,
         "exit_z": 0.25,
         "vol_win": 30
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_ups_csx_hmr120_p3",
@@ -3444,7 +3449,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -3458,7 +3462,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A02__p3_dow_lyb_mr120_h3",
@@ -3487,7 +3492,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "mr_z",
         "is_crypto": false,
         "pairs": [
@@ -3499,8 +3503,10 @@
         "lookback": 120,
         "vol_win": 60,
         "hyst_days": 3,
-        "deadband": 0.05
-      }
+        "deadband": 0.05,
+        "z_cap": 1.5
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A01__RBD_low_dbeta_180d_p1p3",
@@ -3566,7 +3572,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "mr_cross_proxy",
         "is_crypto": false,
         "long_yf": [
@@ -3577,8 +3582,10 @@
           "BTC"
         ],
         "lookback": 20,
-        "vol_win": 30
-      }
+        "vol_win": 30,
+        "hedge": "beta"
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A02__p3_amd_intc_mr120_h3",
@@ -3607,7 +3614,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "mr_z",
         "is_crypto": false,
         "pairs": [
@@ -3619,8 +3625,10 @@
         "lookback": 120,
         "vol_win": 60,
         "hyst_days": 3,
-        "deadband": 0.05
-      }
+        "deadband": 0.05,
+        "z_cap": 1.5
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_stld_vale_hmr120_p3",
@@ -3649,7 +3657,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -3663,7 +3670,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W4_W4_A02__sap_infy_mom120_p3",
@@ -3692,7 +3700,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmom_pair",
         "is_crypto": false,
         "pairs": [
@@ -3705,8 +3712,10 @@
         "entry_z": 0.5,
         "exit_z": 0.1,
         "vol_win": 60,
-        "hyst_days": 3
-      }
+        "hyst_days": 3,
+        "score": "tstat"
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W4_W4_A02__pld_psa_mr120_p3",
@@ -3735,7 +3744,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -3749,7 +3757,8 @@
         "exit_z": 0.25,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A02__w5_uri_gww_mr120_p3",
@@ -3778,7 +3787,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -3792,7 +3800,8 @@
         "exit_z": 0.25,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W2_W2_A01__p3_crisis_rebound_hb",
@@ -3821,7 +3830,6 @@
           "P3_MACRO_CRISIS"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "dd_rebound_basket",
         "is_crypto": false,
         "long_leg": [
@@ -3836,7 +3844,8 @@
         ],
         "lookback": 60,
         "vol_win": 60
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_dri_mcd_hmr120_p1p2",
@@ -3866,7 +3875,6 @@
           "P2_HIGHVOL_CHOP"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -3880,7 +3888,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A05__p1_crypto22_resid_sharpe_90d",
@@ -4019,7 +4028,6 @@
           "P2_HIGHVOL_CHOP"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4033,7 +4041,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_syy_kr_hmr120_p4",
@@ -4062,7 +4071,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4076,7 +4084,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W4_W4_A04__p1_ls_metals_vs_gas_fx",
@@ -4149,7 +4158,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "ema_basket",
         "is_crypto": false,
         "long_leg": [
@@ -4160,8 +4168,10 @@
         ],
         "fast": 20,
         "slow": 60,
-        "vol_win": 60
-      }
+        "vol_win": 60,
+        "hedge": "beta"
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_pru_aig_hmr120_p4",
@@ -4190,7 +4200,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4204,7 +4213,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_pld_o_hmr120_p4",
@@ -4233,7 +4243,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4247,7 +4256,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A10__val_intl_234y_bn_p1",
@@ -4344,7 +4354,6 @@
           "P2_HIGHVOL_CHOP"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4358,7 +4367,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W2_W2_A02__p4_resid_mom_spec",
@@ -4523,7 +4533,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4537,7 +4546,8 @@
         "exit_z": 0.25,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W5_W5_A02__w5_ulta_deck_mom90_p4",
@@ -4566,7 +4576,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmom_pair",
         "is_crypto": false,
         "pairs": [
@@ -4579,8 +4588,10 @@
         "entry_z": 0.5,
         "exit_z": 0.1,
         "vol_win": 60,
-        "hyst_days": 3
-      }
+        "hyst_days": 3,
+        "score": "tstat"
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_v_cof_hmr120_p4",
@@ -4609,7 +4620,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4623,7 +4633,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_mufg_gs_hmr120_p4",
@@ -4652,7 +4663,6 @@
           "P4_SPEC_ROTATION"
         ],
         "gross_target": 1.0,
-        "max_weight": 0.25,
         "mode": "hmr_pair",
         "is_crypto": false,
         "pairs": [
@@ -4666,7 +4676,8 @@
         "exit_z": 0.35,
         "vol_win": 60,
         "hyst_days": 3
-      }
+      },
+      "signal_version": 2
     }
   ]
 }

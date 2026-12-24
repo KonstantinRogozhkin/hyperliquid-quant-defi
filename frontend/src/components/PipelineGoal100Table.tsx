@@ -348,6 +348,7 @@ export function PipelineGoal100Table({
                         <code>{c.candidate_id}</code>
                         <span className={`pipe-tier-pill ${tierCls}`}>{tierCode}</span>
                         {c.group === "super_alpha_2" && <span className="pipe-tier-pill pipe-tier-sa2">SA2</span>}
+                        {(c.signal_version ?? 1) > 1 && <span>{t(`track v${fmtInt(c.signal_version)}`, `трек v${fmtInt(c.signal_version)}`)}</span>}
                       </div>
                     </td>
                     <td className="muted" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>{divLbl}</td>
