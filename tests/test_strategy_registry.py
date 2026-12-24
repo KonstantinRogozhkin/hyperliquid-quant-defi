@@ -398,12 +398,12 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "options_vrp_paper",
         [
-            ("max_leverage", "0.5x max NAV margin util (defined-risk wings)"),
+            ("max_leverage", "8% of NAV at risk across condors (defined-risk wings, short legs ~2.6x NAV)"),
             ("max_dd_pct", "5.0% hard trailing DD stop"),
             ("venue_caps", "Deribit 1-7 DTE Options + Hyperliquid Perp Delta Hedge"),
             ("redemption_window_en", "Daily mark-to-market / T+1 flatten"),
             ("redemption_window_ru", "Ежедневная переоценка / T+1 закрытие"),
-            ("fee_structure", "Paper (3 bps option notional + 1.5 bps perp hedge)"),
+            ("fee_structure", "Paper (3 bps option notional, 1.5 bps Friday delivery + 1.5 bps perp hedge)"),
         ],
     ),
     (

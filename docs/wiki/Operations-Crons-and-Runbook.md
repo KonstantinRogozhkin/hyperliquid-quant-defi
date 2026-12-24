@@ -43,7 +43,7 @@
 |  | `listing_short_paper` | `38 * * * *` | Шорт новых листингов |
 |  | `mm_paper_queue` | `11-59/15 * * * *` | Пассивный MM, очередь L2 |
 | **Исследовательские книги, 0% фонда** | `metamodel_paper` | `5 */4 * * *` | Метамодель (`HL_ENABLE_METAMODEL_PAPER`) |
-|  | `options_vrp_paper` | `21 * * * *` | Премия за волатильность опционов BTC/ETH |
+|  | `options_vrp_paper` | `21 * * * *` | Премия за волатильность опционов BTC/ETH; кондоры рискуют не более 8% капитала книги |
 |  | `hip3_tradfi_mm_paper` | `28 * * * *` | MM на акциях HIP-3 |
 |  | `hip3_equity_rv_paper` | `33 * * * *` | Относительная стоимость акций HIP-3 |
 |  | `cex_dex_basis_paper` | `36 * * * *` | Возврат базиса CEX и Hyperliquid |
