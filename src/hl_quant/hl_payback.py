@@ -19,6 +19,8 @@ import pandas as pd
 from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, is_metamodel_disabled, metamodel_churn_row, resolve_hlp_reserve_earned_usd
 from hl_quant.common.num import strict_float
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
+from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation, _parse_utc_ms, _post_bootstrap_cost_usd, _sleeve_churn_cost_usd, _ticks_observed_days
+from hl_quant.portfolio.fund_positions import SleeveBook, build_fund_positions, is_resting_order, yield_stack_rows
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
 from hl_quant.hl_funding_survival import (
     HORIZONS_H as SURVIVAL_HORIZONS_H,
@@ -255,6 +257,19 @@ def evaluate_carry_survival_ev(
     )
 
 
+def reserve_yield_blocked(data_root: Path | None, now_ms: int) -> bool:
+    """True while the fund's reserve guard refuses Tier-0 yield (USDT0 off peg, stale quote or protocol data).
+
+    The fund books 0 on its own reserve then, and it also takes the books' return, so their idle cash must
+    not keep earning a rate nobody observed. A data root without the worker's peg quote has no guard.
+    """
+    from hl_quant.autopilot.reserve_guard import QUOTE_FILE, reserve_guard
+
+    if data_root is None or not (data_root / QUOTE_FILE).is_file():
+        return False
+    return reserve_guard(data_root, now_ms).blocked
+
+
 def accrue_idle_cash_reserve_yield(
     state: dict[str, Any],
     *,
@@ -272,12 +287,15 @@ def accrue_idle_cash_reserve_yield(
     """Compute idempotent Tier-0 reserve yield accrual on unallocated sleeve cash.
 
     Resolves live Tier-0 stablecoin lending APR via ``resolve_live_reserve_benchmark_apr`` when
-    ``reserve_apr_pct`` is ``None``. Never double-accrues when ``now_ms <= last_idle_accrual_ms``.
+    ``reserve_apr_pct`` is ``None``; a blocked reserve guard makes that live rate 0, as in the fund.
+    Never double-accrues when ``now_ms <= last_idle_accrual_ms``.
     """
     if not enabled:
         eff_apr = 0.0
     elif reserve_apr_pct is not None:
         eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0))
+    elif reserve_yield_blocked(data_root, now_ms):
+        eff_apr = 0.0
     else:
         eff_apr = max(0.0, resolve_live_reserve_benchmark_apr(data_root)[0])
 
@@ -416,19 +434,6 @@ def format_spot_leg_label(sym: str, pos: dict[str, Any]) -> str:
     return raw_pair or f"{spot_tok or sym}/USDC"
 
 
-def _parse_utc_ms(raw: Any) -> int:
-    if not raw:
-        return 0
-    s = str(raw).strip()
-    for fmt in ("%Y-%m-%d %H:%M:%S UTC", "%Y-%m-%d %H:%M UTC", "%Y-%m-%dT%H:%M:%SZ"):
-        try:
-            dt = datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
-            return int(dt.timestamp() * 1000)
-        except ValueError:
-            continue
-    return 0
-
-
 def _live_hours_held(pos: dict[str, Any], now_ms: int) -> float:
     stored = max(0.0, _sf(pos.get("hours_held"), 0.0))
     opened_ms = int(_sf(pos.get("opened_ms"), 0.0))
@@ -452,78 +457,6 @@ def _extract_positions_list(raw_positions: Any) -> list[tuple[str, dict[str, Any
                 sym = str(item.get("base_symbol") or item.get("coin") or "UNKNOWN")
                 out.append((sym, item))
     return out
-
-
-_TS_COL_CANDIDATES: tuple[str, ...] = ("tick_ms", "ts_ms", "tick_hour_ms", "hour_ms", "observed_at_ms")
-
-
-def _ticks_observed_days(df: pd.DataFrame | None) -> float:
-    if df is None or df.empty:
-        return 1.0
-    ts_col = next((c for c in _TS_COL_CANDIDATES if c in df.columns), None)
-    if ts_col is None:
-        return max(1.0 / 24.0, len(df) / 24.0)
-    vals = pd.to_numeric(df[ts_col], errors="coerce").dropna()
-    if len(vals) < 2:
-        return 1.0 / 24.0
-    span_days = (float(vals.max()) - float(vals.min())) / 86_400_000.0
-    return max(1.0 / 24.0, span_days)
-
-
-def _post_bootstrap_cost_usd(df: pd.DataFrame | None, cost_col: str, fallback_total_cost: float) -> float:
-    """Exclude tick-0 cold-start initial portfolio build fee when >= 2 ticks exist."""
-    if df is None or df.empty or cost_col not in df.columns or len(df) < 2:
-        return max(0.0, fallback_total_cost)
-    ts_col = next((c for c in _TS_COL_CANDIDATES if c in df.columns), None)
-    ordered = df.sort_values(ts_col) if ts_col is not None else df
-    vals = pd.to_numeric(ordered[cost_col], errors="coerce").fillna(0.0).abs()
-    return float(vals.iloc[1:].sum())
-
-
-def _observed_rotation(ticks: pd.DataFrame | None, daily_cost: float) -> float:
-    """One cumulative snapshot cannot distinguish opening costs from recurring turnover."""
-    if ticks is None or len(ticks) < 2:
-        return 0.0
-    ts_col = next((key for key in _TS_COL_CANDIDATES if key in ticks.columns), None)
-    if ts_col is None or pd.to_numeric(ticks[ts_col], errors="coerce").nunique() < 2:
-        return 0.0
-    return daily_cost
-
-
-def _sleeve_churn_cost_usd(
-    df: pd.DataFrame | None,
-    cost_col: str,
-    *,
-    total_costs_usd: float,
-    open_entry_costs_usd: float,
-    open_positions: list[tuple[str, dict[str, Any]]] | None = None,
-) -> float:
-    """Compute ongoing rotation/churn costs without double-subtracting open entry fees.
-
-    - When ``df`` lacks ``cost_col`` or has ``< 2`` ticks, returns ``max(0, total_costs_usd - open_entry_costs_usd)``
-      so ``open_entry_costs_usd`` is never subtracted twice from the fallback.
-    - When slicing ``df.iloc[1:]`` (excluding tick-0 cold-start fees), subtracts ONLY entry fees of
-      currently open positions opened strictly after tick-0 (``opened_ms > tick0_ts``), because positions
-      opened at/before tick-0 already had their entry costs excluded by ``iloc[1:]``.
-    """
-    if df is None or df.empty or cost_col not in df.columns or len(df) < 2:
-        return max(0.0, total_costs_usd - open_entry_costs_usd)
-    ts_col = next((c for c in _TS_COL_CANDIDATES if c in df.columns), None)
-    ordered = df.sort_values(ts_col) if ts_col is not None else df
-    post_costs = _post_bootstrap_cost_usd(ordered, cost_col, 0.0)
-    tick0_ts = _sf(ordered[ts_col].iloc[0], 0.0) if ts_col is not None else 0.0
-    if open_positions is not None and tick0_ts > 0.0:
-        post_tick0_open_entry = 0.0
-        for _sym, pos in open_positions:
-            if not isinstance(pos, dict):
-                continue
-            opened_ms = int(_sf(pos.get("opened_ms"), 0.0))
-            if opened_ms <= 0:
-                opened_ms = _parse_utc_ms(pos.get("opened_at_utc"))
-            if opened_ms > tick0_ts:
-                post_tick0_open_entry += abs(_sf(pos.get("cum_cost_usd"), _sf(pos.get("entry_cost_usd"), 0.0)))
-        return max(0.0, post_costs - post_tick0_open_entry)
-    return max(0.0, post_costs)
 
 
 def _testnet_open_lot_stats(fills_df: pd.DataFrame | None, now_ms: int) -> dict[str, tuple[float | None, float]]:
@@ -1295,13 +1228,17 @@ def _build_go_live_gate(
     rolling_paper_deals: list[dict[str, Any]] | None = None,
     rolling_window_days: float = 14.0,
     rolling_max_deals: int = 20,
+    now_ms: int | None = None,
     excluded_strategy_ids: set[str] | frozenset[str] | None = None,
     cohort_cutoff_ms: int = 0,
     testnet_risk: dict[str, Any] | None = None,
     autopilot_max_dd_pct: float | None = None,
     reconciliation_bridge: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate objective readiness gates before enabling Mainnet real-capital execution."""
+    """Evaluate objective readiness gates before enabling Mainnet real-capital execution.
+
+    The rolling window of closed deals ends at ``now_ms`` (at the newest deal when no time is given).
+    """
     ap_churn = next((c for c in churn_detectors if c.get("strategy_id") == "autopilot"), None) or {}
     ap = next((s for s in strategies if s.get("strategy_id") == "autopilot"), strategies[0] if strategies else {})
     ap_days = _sf(ap_churn.get("days_observed"), _sf(ap.get("days_observed"), 0.0))
@@ -1357,18 +1294,20 @@ def _build_go_live_gate(
         ]
         ordered_deals = sorted(
             eligible_deals,
-            key=lambda r: (int(r.get("_ts_ms") or 0), 1 if r.get("paid_back") else 0),
+            # Of deals closed at the same instant, the losing ones come first: the cut must not favour a pass.
+            key=lambda r: (int(r.get("_ts_ms") or 0), 0 if r.get("paid_back") else 1),
             reverse=True,
         )
         max_deal_ts = max((int(r.get("_ts_ms") or 0) for r in ordered_deals), default=0)
         if max_deal_ts > 0 and rolling_window_days > 0.0:
-            cutoff_ms = max_deal_ts - int(rolling_window_days * 86_400_000)
+            window_end_ms = max_deal_ts if now_ms is None else now_ms
+            cutoff_ms = window_end_ms - int(rolling_window_days * 86_400_000)
             window_deals = [r for r in ordered_deals if int(r.get("_ts_ms") or 0) >= cutoff_ms][: max(1, rolling_max_deals)]
         else:
             window_deals = ordered_deals[: max(1, rolling_max_deals)]
         tot_closed = len(window_deals)
         tot_paid = sum(1 for r in window_deals if bool(r.get("paid_back")))
-        if cohort_cutoff_ms <= 0 and all_closed > len(eligible_deals) and tot_closed == 0:
+        if cohort_cutoff_ms <= 0 and all_closed > 0 and not eligible_deals:
             tot_closed, tot_paid = all_closed, all_paid
     else:
         tot_closed = all_closed
@@ -1730,7 +1669,7 @@ def format_payback_telegram_digest(
             f"<p><b>Автопилот (${ap_start:,.0f}):</b> <b>${ap_eq:,.2f}</b> · "
             + (f"до нуля <b>+${ap_gap:,.2f}</b>" if ap_gap > 0.01 else f"плюс <b>+${_sf(ap.get('profit_above_start_usd'), 0.0):,.2f}</b>")
             + f"<br><b>Чистая скорость:</b> <b>{_fmt_signed_usd(ap_pace)}/день</b> · {_html.escape(ap_status)}"
-            + f"<br><b>Резерв HLP:</b> ${ap_res:,.0f} · <b>Окупаемость закрытых пар:</b> {hit_str}</p>"
+            + f"<br><b>Резервы:</b> ${ap_res:,.0f} · <b>Окупаемость закрытых пар:</b> {hit_str}</p>"
         ),
     ]
     rows = [
@@ -2580,6 +2519,29 @@ def build_payback_payload(
     sleeve_alpha_price_pnl: dict[str, float] = {}
     if sa_row is not None:
         sleeve_alpha_price_pnl["stat_arb_paper"] = sa_price_pnl
+
+    def _book_deal_rows(strategy_id: str) -> list[dict[str, Any]]:
+        return [row for row in open_positions_rows if row["strategy_id"] == strategy_id]
+
+    # The same books for ``fund_positions`` (Spot+Perp lists its own reserves among its rows).
+    fund_books: dict[str, SleeveBook] = {}
+    fund_books["spot_perp_paper"] = SleeveBook(sp_eq, _book_deal_rows("spot_perp_paper"))
+    fund_books["cross_dex_paper"] = SleeveBook(
+        cd_eq, _book_deal_rows("cross_dex_paper"), idle_usd=cd_swept, idle_apr_pct=cd_res_apr, idle_yield_usd=cd_idle_yield
+    )
+    fund_books["hip3_paper"] = SleeveBook(
+        h3_eq, _book_deal_rows("hip3_paper"), idle_usd=h3_swept, idle_apr_pct=h3_res_apr, idle_yield_usd=h3_idle_yield
+    )
+    fund_books["metamodel_paper"] = SleeveBook(mm_eq, _book_deal_rows("metamodel_paper"))
+    if cx_row is not None:
+        fund_books["cex_dex_paper"] = SleeveBook(
+            cx_eq, _book_deal_rows("cex_dex_paper"), idle_usd=cx_swept, idle_apr_pct=cx_res_apr, idle_yield_usd=cx_idle_yield
+        )
+    if sa_row is not None:
+        fund_books["stat_arb_paper"] = SleeveBook(
+            sa_eq, _book_deal_rows("stat_arb_paper"), idle_usd=sa_swept, idle_apr_pct=max(0.0, sa_t0_apr), idle_yield_usd=sa_idle_yield
+        )
+    fund_own_rows: dict[str, list[dict[str, Any]]] = {}
     _fallback_t0_apr_pb = resolve_live_reserve_benchmark_apr(data_root)[0]
     for _es_id, _es_folder, _es_default_start, _es_exit_rate in _extra_sleeve_specs:
         _es_state = read_json_safe(data_root / _es_folder / "state.json")
@@ -2599,6 +2561,8 @@ def build_payback_payload(
         _es_res_daily = _es_swept * (max(0.0, _es_t0_apr) / 100.0) / 365.0
         _es_pos_list = _extract_positions_list(_es_state.get("positions"))
         if _es_id == "micro_alpha_paper":
+            # A resting ALO quote is not a position yet: no notional, no exit cost, no open-deal count.
+            _es_pos_list = [(s, p) for s, p in _es_pos_list if not is_resting_order(p)]
             _es_pos_list.extend(_extract_positions_list(_es_state.get("settlement_positions")))
         _es_active_ntl = 0.0
         _es_open_entry_c = 0.0
@@ -2642,6 +2606,10 @@ def build_payback_payload(
             len(_es_pos_list),
             _observed_rotation(_es_ticks_df, _es_rotation),
         )
+        fund_books[_es_id] = SleeveBook(
+            _es_eq, state=_es_state, exit_cost_rate=_es_exit_rate,
+            idle_usd=_es_swept, idle_apr_pct=max(0.0, _es_t0_apr), idle_yield_usd=_es_idle_yield,
+        )
     ap_cx_ratio = 0.0
     ap_rotation_daily = 0.0
     ap_gross_daily = 0.0
@@ -2671,6 +2639,7 @@ def build_payback_payload(
     eff_tier0_apr_ap = max(0.0, _sf(ap_rt_pb_top.get("tier0_lending_apr_pct"), 5.0))
     reserve_blocked = dict_or_empty(ap_rt_pb_top.get("reserve_guard")).get("blocked") is True
     _ap_attributed_cum_sleeves: set[str] = set()
+    fund_positions: list[dict[str, Any]] = []
     if ap_sleeves:
         for sl in ap_sleeves:
             if not isinstance(sl, dict):
@@ -2736,6 +2705,7 @@ def build_payback_payload(
                         "status_ru": "Резерв лендинга (0% комиссий)",
                     },
                 )
+                fund_own_rows[s_name] = [open_positions_rows[0]]
             elif s_name == "hlp_savings_reserve":
                 _ap_attributed_cum_sleeves.add(s_name)
                 hlp_dir_daily = alloc_usd * (eff_hlp_apr / 100.0) / 365.0
@@ -2767,7 +2737,9 @@ def build_payback_payload(
                         "status_ru": "Доход хранилища без комиссий",
                     },
                 )
+                fund_own_rows[s_name] = [open_positions_rows[0]]
             elif s_name == "hyperevm_yield_stack":
+                from hl_quant.autopilot.config import AutopilotConfig
                 from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy; _ap_attributed_cum_sleeves.add(s_name)
 
                 ys_blended_ap = _sf((autopilot or {}).get("yield_stack_apr_pct"), 0.0)
@@ -2800,6 +2772,13 @@ def build_payback_payload(
                 ap_gross_daily += ys_dir_daily
                 ap_earned_carry += ys_dir_earned
                 ap_reserve_ntl += alloc_usd
+                # Unlike Tier-0, leaving the stack is not free: the fund pays this on every withdrawal.
+                ys_exit_bps = max(0.0, AutopilotConfig().yield_stack_rebalance_cost_bps)
+                ap_exit_cost += alloc_usd * ys_exit_bps / 1e4
+                fund_own_rows[s_name] = yield_stack_rows(
+                    autopilot or {}, alloc_usd, stack_apr_pct=max(0.0, ys_eff_apr), tier0_apr_pct=eff_tier0_apr_ap,
+                    exit_cost_bps=ys_exit_bps, blocked=reserve_blocked,
+                )
             elif s_name == "crisis_cta":
                 from hl_quant.hl_autopilot import _load_local_funding_apr_map; _ap_attributed_cum_sleeves.add(s_name)
 
@@ -2879,6 +2858,9 @@ def build_payback_payload(
                             "status_ru": "Защитный CTA-рукав",
                         }
                     )
+                    fund_own_rows.setdefault(s_name, []).append(
+                        {**open_positions_rows[-1], "category": "cta", "side": "long" if w_val > 0 else "short", "payback_pct": None}
+                    )
                 ap_gross_daily += cta_collat_daily + cta_funding_daily
         # Add disjoint yield-bearing perp margin collateral + standing cross-sleeve margin netting recycle
         # (both strictly disjoint from Tier-0 idle sweep, as enforced in hl_capital_efficiency.py).
@@ -2933,6 +2915,16 @@ def build_payback_payload(
                 ap_exit_cost += b_exit * ov_ratio
                 ap_active_ntl += b_act * ov_ratio
                 ap_reserve_ntl = max(0.0, ap_reserve_ntl - ov_m_u)
+        from hl_quant.autopilot.market_data import _load_local_funding_apr_map as _fund_leg_funding_apr
+
+        fund_positions = build_fund_positions(
+            ap_sleeves,
+            books=fund_books,
+            fund_rows=fund_own_rows,
+            overlay_usd=dict_or_empty(ap_pa_pb.get("overlay_usd")) if ap_pa_pb.get("enabled") else None,
+            funding_apr_by_coin=_fund_leg_funding_apr(data_root),
+            now_ms=now_ms,
+        )
         _ex_c, _ex_a = attribute_remaining_autopilot_pnl(autopilot, ap_sleeve_cum_pnl, _ap_attributed_cum_sleeves, ap_alpha_price_pnl_by_sleeve)
         ap_earned_carry += _ex_c; ap_alpha_price_pnl += _ex_a
         # When crisis_cta is at 0% allocation, sleeve_cum_pnl_usd["crisis_cta"] is NET of cta_cum_cost
@@ -3739,6 +3731,7 @@ def build_payback_payload(
         churn_detectors,
         ov,
         rolling_paper_deals=paper_closed_rows,
+        now_ms=now_ms,
         excluded_strategy_ids=excluded_for_hit_rate,
         testnet_risk=tn_risk,
         autopilot_max_dd_pct=ap_ticks_mdd,
@@ -3765,6 +3758,7 @@ def build_payback_payload(
         "primary_strategy_id": "autopilot",
         "strategies": strategies,
         "open_positions": open_positions_rows,
+        "fund_positions": fund_positions,
         "churn_detectors": churn_detectors,
         "closed_summary": closed_summary,
         "recent_closed_deals": recent_closed_deals,

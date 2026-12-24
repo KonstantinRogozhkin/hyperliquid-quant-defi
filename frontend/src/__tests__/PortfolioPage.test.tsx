@@ -202,6 +202,18 @@ describe("PortfolioPage", () => {
     expect(onOpenStrategy).toHaveBeenCalledWith("cex_dex_paper");
   });
 
+  it("shows the change over the visible ticks, not since the start of the portfolio", async () => {
+    const tick = Date.now() - 600_000;
+    const ticks = Array.from({ length: 200 }, (_, i) => ({ tick_ms: tick - (199 - i) * 3_600_000, net_equity_usd: 251_500 - i * 5 }));
+    mockDetail(200, makePayload({ ticks }));
+    renderPage();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Equity by tick" }));
+    // $251 500 -> $250 505; against the $250k start the same line would read +0.2%
+    expect(screen.getByTestId("portfolio-chart")).toHaveTextContent("-0.4%");
+    expect(screen.getByTestId("portfolio-chart")).not.toHaveTextContent("+0.2%");
+    expect(screen.getByTestId("portfolio-risk-watch")).toHaveTextContent("Drawdown from peak");
+  });
+
   it("marks the live fund as the Promotion Gate baseline", async () => {
     mockDetail(200, makePayload({ id: "autopilot", portfolio_id: "autopilot", is_primary: true, row: makeRow({ id: "autopilot", promotion: undefined }) }));
     renderPage("autopilot");

@@ -40,8 +40,23 @@ const RULES: Rule[] = [
   },
   {
     re: /^l2_slip>([\d.]+)bps$/,
-    en: (v) => [`Perp slippage > ${v} bps`, `Filling the clip on the perp order book would move the price by more than ${v} bps and eat the income.`],
-    ru: (v) => [`Проскальзывание перпа > ${v} б.п.`, `Заход клипом по стакану перпа сдвинет цену больше чем на ${v} б.п. и съест доход.`],
+    en: (v) => [`Slippage on both legs > ${v} bps`, `Filling the clip through the spot and perp order books costs more than ${v} bps in total and eats the income.`],
+    ru: (v) => [`Проскальзывание двух ног > ${v} б.п.`, `Заход клипом по стаканам спота и перпа обойдётся суммарно дороже ${v} б.п. и съест доход.`],
+  },
+  {
+    re: /^alo_cost>([\d.]+)bps$/,
+    en: (v) => [`Maker entry cost > ${v} bps`, `Even with passive maker orders, getting into both legs would cost more than ${v} bps.`],
+    ru: (v) => [`Вход лимитками > ${v} б.п.`, `Даже пассивными лимитными заявками вход в обе ноги обойдётся дороже ${v} б.п.`],
+  },
+  {
+    re: /^live_borrow_blocked:(.+)$/,
+    en: (v) => ["Borrow unavailable", `Reverse carry has to borrow the coin, and the lending market does not allow it now (${v}).`],
+    ru: (v) => ["Заём недоступен", `Для обратного кэрри монету нужно занять, а рынок займов сейчас этого не позволяет (${v}).`],
+  },
+  {
+    re: /^unverified_live_borrow:(.+)$/,
+    en: (v) => ["Borrow rate not confirmed", `There is no fresh confirmed borrow rate for the coin, so the income of reverse carry cannot be trusted (${v}).`],
+    ru: (v) => ["Ставка займа не подтверждена", `Нет свежей подтверждённой ставки займа монеты, поэтому доход обратного кэрри посчитать нельзя (${v}).`],
   },
   {
     re: /^spot_l2_rt_slip>([\d.]+)bps$/,

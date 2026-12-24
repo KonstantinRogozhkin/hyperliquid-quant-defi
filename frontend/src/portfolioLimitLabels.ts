@@ -1,5 +1,10 @@
 /** Names and units of a portfolio's limits, as `/api/v1/portfolios/{id}` lists them. */
-export type LimitKind = "frac" | "days" | "mult" | "bool";
+import { fmtGrouped, fmtInt, fmtPct, fmtUsd, fx } from "./helpers";
+
+type Translate = (en: string, ru: string) => string;
+
+/** `frac` is a share of capital (0.05 = 5%), `pct` is already in percent, `num` is a plain number or a name. */
+export type LimitKind = "frac" | "pct" | "days" | "hours" | "usd" | "mult" | "num" | "bool";
 export const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitKind }> = {
   freeze_loss: { en: "Daily loss that freezes new risk", ru: "Дневной убыток, при котором риск не наращивается", kind: "frac" },
   defensive_loss: { en: "Daily loss that turns on defensive mode", ru: "Дневной убыток для защитного режима", kind: "frac" },
@@ -18,7 +23,68 @@ export const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitK
   mean_shrink_days: { en: "Mean shrinkage horizon", ru: "Горизонт сжатия средней", kind: "days" },
   override_config_caps: { en: "Policy caps override the config", ru: "Лимиты политики важнее конфига", kind: "bool" },
   limit_holdings_vol: { en: "Volatility target checks the coins held now", ru: "Цель по волатильности сверяется с текущими монетами", kind: "bool" },
+  coin_cap_headroom: { en: "Share of the coin and XS caps in use", ru: "Используемая доля лимитов на монету и XS", kind: "frac" },
+  portable_alpha_overlay_cap: { en: "Overlay above the fund's capital", ru: "Оверлей сверх капитала фонда", kind: "frac" },
+  reserve_floor: { en: "Reserve floor", ru: "Минимум в резерве", kind: "frac" },
+  target_ann_vol_pct: { en: "Target volatility a year", ru: "Цель по годовой волатильности", kind: "pct" },
+  vol_floor_pct: { en: "Lowest sleeve volatility assumed", ru: "Минимальная волатильность рукава в расчёте", kind: "pct" },
+  min_vol_scale: { en: "Deepest cut by the volatility target", ru: "Предел сокращения по цели волатильности", kind: "mult" },
+  sharpe_blend: { en: "Share of the Sharpe signal in weights", ru: "Доля сигнала Шарпа в весах", kind: "frac" },
+  max_rebalance_payback_days: { en: "Rebalance must pay back within", ru: "Ребаланс должен окупиться за", kind: "days" },
+  min_rebalance_gain_to_cost_ratio: { en: "Min rebalance gain to cost", ru: "Мин. выгода ребаланса к его цене", kind: "mult" },
+  target_weight_ewma_alpha: { en: "Step towards the new weights", ru: "Шаг к новым весам", kind: "frac" },
+  enable_regime_shift_guard: { en: "Regime-shift guard", ru: "Защита при смене режима", kind: "bool" },
+  enable_xs_payback_alignment: { en: "XS payback uses the allocator's own history", ru: "Окупаемость XS считается по истории аллокатора", kind: "bool" },
+  freeze_allows_carry_swaps: { en: "Carry may replace risk during a freeze", ru: "Кэри может заменять риск при заморозке", kind: "bool" },
+  enable_dvol_vrp_filter: { en: "Implied-volatility premium filter", ru: "Фильтр по премии волатильности", kind: "bool" },
+  dvol_vrp_threshold_pct: { en: "Volatility premium threshold", ru: "Порог премии волатильности", kind: "pct" },
+  dvol_vrp_negative_scale: { en: "Risk scale below that threshold", ru: "Масштаб риска ниже этого порога", kind: "mult" },
+  allow_shadow_sleeves: { en: "Shadow sleeves allowed", ru: "Теневые рукава разрешены", kind: "bool" },
+  own_sleeve_caps: { en: "Only its own cap limits a sleeve", ru: "Рукава ограничены только собственным лимитом портфеля", kind: "bool" },
+  allocator: { en: "Allocator", ru: "Аллокатор", kind: "num" },
+  min_evidence_days: { en: "Min days of results", ru: "Мин. дней результатов", kind: "days" },
+  min_t_stat: { en: "Min t-statistic for a full weight", ru: "Мин. t-статистика для полного веса", kind: "num" },
+  max_loss_t_stat: { en: "t-statistic that closes a sleeve", ru: "t-статистика, при которой рукав закрывается", kind: "num" },
+  max_incubation_total: { en: "Total incubation weight", ru: "Суммарная доля на инкубации", kind: "frac" },
+  strategy_kind: { en: "AI strategy type", ru: "Тип ИИ-стратегии", kind: "num" },
+  model_id: { en: "AI model", ru: "ИИ-модель", kind: "num" },
+  cadence_hours: { en: "AI decides every", ru: "ИИ решает каждые", kind: "hours" },
+  decision_ttl_hours: { en: "AI decision stays valid for", ru: "Решение ИИ действует", kind: "hours" },
+  bounded_tilt_max: { en: "Max AI shift from the formula weights", ru: "Макс. отклонение ИИ от весов формулы", kind: "frac" },
+  champion_min_days: { en: "Champion: min history", ru: "Чемпион: мин. история", kind: "days" },
+  champion_max_drawdown_pct: { en: "Champion: max drawdown", ru: "Чемпион: макс. просадка", kind: "pct" },
+  champion_hysteresis_usd: { en: "Champion: lead needed to switch", ru: "Чемпион: отрыв для смены", kind: "usd" },
+  champion_cooldown_hours: { en: "Champion: pause between switches", ru: "Чемпион: пауза между сменами", kind: "hours" },
+  champion_confirm_ticks: { en: "Champion: ticks to confirm", ru: "Чемпион: тиков для подтверждения", kind: "num" },
   cta_below_reserve_exit: { en: "CTA exits below the reserve", ru: "CTA выходит ниже резерва", kind: "bool" },
 };
 /** Keys that name the policy rather than limit it. */
-export const LIMIT_META_KEYS = new Set(["name", "method"]);
+export const LIMIT_META_KEYS = new Set(["name", "method", "portfolio_id"]);
+
+function limitValue(value: number | boolean | string, kind: LimitKind | null, t: Translate): string {
+  if (typeof value === "boolean") return value ? t("yes", "да") : t("no", "нет");
+  if (typeof value === "string") return value;
+  if (kind === "frac") return fmtPct(value * 100, 2, false);
+  if (kind === "days") return fmtInt(value, t(" d", " дн"));
+  if (kind === "pct") return fmtPct(value, 2, false);
+  if (kind === "hours") return fmtInt(value, t(" h", " ч"));
+  if (kind === "usd") return fmtUsd(value);
+  if (kind === "mult") return `×${fx(value, 2)}`;
+  return fmtGrouped(value);
+}
+
+export function limitRows(limits: Record<string, number | boolean | string> | null | undefined, lang: "en" | "ru", t: Translate) {
+  if (!limits) return [];
+  return Object.entries(limits)
+    .filter(([key]) => !LIMIT_META_KEYS.has(key))
+    .map(([key, value]) => {
+      const meta = LIMIT_LABELS[key];
+      return {
+        key,
+        label: meta ? (lang === "ru" ? meta.ru : meta.en) : key.replace(/_/g, " "),
+        value: limitValue(value, meta?.kind ?? null, t),
+        known: Boolean(meta),
+      };
+    })
+    .sort((a, b) => Number(b.known) - Number(a.known));
+}

@@ -458,7 +458,8 @@ class PaybackResponse(_FlexibleModel):
     generated_at_utc: str
     primary_strategy_id: str
     strategies: list[PaybackStrategyRowModel]
-    open_positions: list[dict[str, Any]]
+    open_positions: list[dict[str, Any]]  # the paper books, each in its own dollars
+    fund_positions: list[dict[str, Any]] | None = None  # what the fund holds, in fund dollars
     churn_detectors: list[dict[str, Any]]
     closed_summary: list[dict[str, Any]] | None = None
     recent_closed_deals: list[dict[str, Any]] | None = None

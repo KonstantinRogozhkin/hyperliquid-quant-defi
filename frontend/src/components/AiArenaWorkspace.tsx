@@ -145,7 +145,8 @@ export function AiArenaWorkspace({
   }, [participants]);
 
   const excludedCount = useMemo(
-    () => participants.filter((p) => p.leader_eligible === false && Boolean(p.leader_block_reason)).length,
+    // "collecting" and "no_decisions" only mean that the period has just started, not that an arm failed
+    () => participants.filter((p) => p.leader_eligible === false && /fallback|provider/.test(p.leader_block_reason ?? "")).length,
     [participants],
   );
 
@@ -360,7 +361,9 @@ export function AiArenaWorkspace({
                       >
                         <td className="arena-col-participant">
                           <span className="pf-dot" style={{ background: rowColor }} aria-hidden="true" />
-                          <b>{p.arm}</b> {p.name}
+                          <button type="button" className="pf-link" aria-pressed={isSelected}>
+                            <b>{p.arm}</b> {p.name}
+                          </button>
                           {p.id === arena.leader_id && (
                             <span className="badge badge-ok trial-live">{t("leader", "лидер")}</span>
                           )}

@@ -226,7 +226,7 @@
        "fallback_reason": null,
        "formula": "linear_0_to_2",
        "is_fallback": false,
-       "raw_value": 2352.13,
+       "raw_value": 2513.93,
        "score": 100.0
       },
       "track_record": {
@@ -246,8 +246,8 @@
     },
     "share_price_gross": 1.161,
     "share_price_net": 1.1284,
-    "sharpe_gross": 742728.48,
-    "sharpe_net": 2352.13,
+    "sharpe_gross": 737124.09,
+    "sharpe_net": 2513.93,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "spot_perp_paper",
@@ -334,7 +334,7 @@
       "fallback_reason": null,
       "formula": "linear_0_to_2",
       "is_fallback": false,
-      "raw_value": 2352.13,
+      "raw_value": 2513.93,
       "score": 100.0
      },
      "track_record": {

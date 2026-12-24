@@ -9,38 +9,17 @@ import { useLang } from "../i18n";
 import { getStrategyGuide, STRATEGY_GUIDE_GROUPS } from "../strategyGuides";
 import type { AnalyticsPayload, OverviewPayload, StrategyDetailPayload } from "../types";
 import { buildCatalogRows } from "../strategyCatalog";
-import { PnlWaterfall, PositionsTable, ScoreBar, tierLabel, underwaterSeries } from "./StrategyDetailModal";
+import { strategyChartPoints, type ChartMode, type FeeMode, type Range } from "../strategyChart";
+import { PnlWaterfall, PositionsTable, ScoreBar, tierLabel } from "./StrategyDetailModal";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
 import { MonthlyTable, ReserveStrategyPage, StrategyNotFoundPage } from "./StrategyPageFallback";
 
 type Tab = "performance" | "about" | "risk" | "pnl" | "positions" | "terms";
-type FeeMode = "net" | "gross";
-type ChartMode = "return" | "drawdown";
-type Range = 7 | 30 | 90 | 0;
 
 const DAY_MS = 86_400_000;
 const NEAR_FULL_CAPACITY = 85;
 
-/** Dated chart points for a share-price series: cumulative return or drawdown from peak, in %. */
-export function strategyChartPoints(
-  series: StrategyDetailPayload["series"],
-  fee: FeeMode,
-  mode: ChartMode,
-  rangeDays: Range,
-): Array<{ ts: number; value: number }> {
-  const priced = series
-    .map((p) => ({ ts: Date.parse(`${p.date}T00:00:00Z`), price: fee === "net" ? p.net_share_price : p.gross_share_price }))
-    .filter((p): p is { ts: number; price: number } => Number.isFinite(p.ts) && typeof p.price === "number" && p.price > 0);
-  if (priced.length === 0) return [];
-  const end = priced[priced.length - 1].ts;
-  const inRange = rangeDays === 0 ? priced : priced.filter((p) => p.ts >= end - rangeDays * DAY_MS);
-  if (mode === "drawdown") {
-    const dd = underwaterSeries(inRange.map((p) => p.price));
-    return inRange.map((p, i) => ({ ts: p.ts, value: dd[i] ?? 0 }));
-  }
-  const base = inRange[0].price;
-  return inRange.map((p) => ({ ts: p.ts, value: (p.price / base - 1) * 100 }));
-}
+export { strategyChartPoints };
 
 function PerformanceChart({ points, mode }: { points: Array<{ ts: number; value: number }>; mode: ChartMode }) {
   const { t, lang } = useLang();
@@ -98,7 +77,11 @@ function PerformanceChart({ points, mode }: { points: Array<{ ts: number; value:
       </div>
       <div className="sp-chart-axis mono" aria-hidden="true">
         {labels.map((ts) => (
-          <span key={ts}>{new Date(ts).toLocaleDateString(lang, { day: "numeric", month: "short", timeZone: "UTC" })}</span>
+          <span key={ts}>
+            {span < 2 * DAY_MS
+              ? new Date(ts).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })
+              : new Date(ts).toLocaleDateString(lang, { day: "numeric", month: "short", timeZone: "UTC" })}
+          </span>
         ))}
       </div>
     </div>

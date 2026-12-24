@@ -138,6 +138,34 @@ export function humanizeModelName(raw: string): string {
     .replace(/\bV(\d+)\b/g, "v$1");
 }
 
+/** Days of the live forward hold a model has passed; historical backtests (`hl_90d_*`, `multi_era_*`) are not one. */
+export function forwardHoldDays(stageVerified: string): number {
+  const days = /^forward_(\d+)d_passed$/.exec(stageVerified)?.[1];
+  return days ? Number(days) : 0;
+}
+
+export interface VerificationCounts {
+  oos1d: number;
+  oos7d: number;
+  oos14d: number;
+  /** Models admitted on a historical backtest, with no forward checkpoint passed yet. */
+  backtestOnly: number;
+}
+
+export function countVerificationStages(models: readonly PromotedAlphaPoolModel[]): VerificationCounts {
+  const counts: VerificationCounts = { oos1d: 0, oos7d: 0, oos14d: 0, backtestOnly: 0 };
+  for (const m of models) {
+    if (m.status === "retired") continue;
+    const days = forwardHoldDays(m.stage_verified);
+    if (days >= 1) counts.oos1d += 1;
+    if (days >= 7) counts.oos7d += 1;
+    if (days >= 14) counts.oos14d += 1;
+    if (days === 0 && oosStageRank(m.stage_verified) > 0) counts.backtestOnly += 1;
+  }
+  return counts;
+}
+
+/** Sort order of the verification column; not a count of forward checkpoints (see `forwardHoldDays`). */
 export function oosStageRank(stageVerified: string): number {
   if (
     stageVerified === "multi_era_833d_hl_oou_passed" ||

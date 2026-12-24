@@ -70,7 +70,7 @@ export function PipelineDailyStatsTable({
             <tr>
               <th>{t("Date (UTC)", "Дата (UTC)")}</th>
               <th className="num">{t("Created", "Создано")}</th>
-              <th className="num">{t("OOS Passed", "Прошли OOS")}</th>
+              <th className="num">{t("Forward 1d+", "Форвард 1д+")}</th>
               <th className="num">{t("In Check (Shadow)", "На проверке (Shadow)")}</th>
               <th className="num">{t("Graduated (SB / Core)", "Прошли (SB / Core)")}</th>
               <th className="num">{t("Active in Pool", "В работе")}</th>

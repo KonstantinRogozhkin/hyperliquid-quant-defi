@@ -207,6 +207,19 @@ describe("useWalletSession", () => {
     expect(result.current.session?.authenticated).toBe(false);
   });
 
+  it("logout keeps the session and says so when the server refuses: its HttpOnly cookies are still there", async () => {
+    stubFetch({
+      session: () => new Response(JSON.stringify(SIGNED_IN), { status: 200 }),
+      logout: () => new Response("Bad gateway", { status: 502 }),
+    });
+    const { result } = renderHook(() => useWalletSession(), { wrapper: withProvider });
+    await waitFor(() => expect(result.current.session?.authenticated).toBe(true));
+    await act(async () => {
+      await expect(result.current.logout()).rejects.toThrow(/still signed in|ещё в сессии/);
+    });
+    expect(result.current.session?.authenticated).toBe(true);
+  });
+
   it("error: verify failure rejects with the backend detail and leaves the session signed out", async () => {
     stubFetch({ verify: () => new Response(JSON.stringify({ detail: "SIWE nonce expired" }), { status: 401 }) });
     stubWallet();
