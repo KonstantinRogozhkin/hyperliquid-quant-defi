@@ -1,0 +1,217 @@
+"""Regressions for the XS findings of the audit of 24 December 2026."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hl_quant import hl_xs_meta_combiner as xmc
+from hl_quant import hl_xsec_alpha_paper as xsec
+from hl_quant.alpha.xsec.config import DATA_GAP_HOLD_HOURS
+from tests.synthetic_xs import make_synthetic_market
+
+HOUR_MS = 3_600_000
+T0 = (1_796_500_000_000 // HOUR_MS) * HOUR_MS
+SLOT_MS = 5 * 60_000  # the combiner's :05 slot
+_CTXS, _CANDLES, _FUNDING = make_synthetic_market(T0 + 40 * HOUR_MS, n_hours=840)
+
+Market = tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]
+
+
+def _live_configs() -> dict[str, xsec.XSecAlphaConfig]:
+    """The configs the combiner runs on prod, without the reserve yield (it is read from other artifacts)."""
+    cfgs = xmc._build_sleeve_configs(None, realistic_alo_fill=True)
+    return {sid: replace(cfg, idle_cash_lending_apr_pct=0.0) for sid, cfg in cfgs.items()}
+
+
+CFGS = _live_configs()
+
+
+def _market(now_ms: int) -> Market:
+    """One continuous market as it is known at ``now_ms``."""
+    candles = {c: [r for r in rows if r["t"] + HOUR_MS <= now_ms] for c, rows in _CANDLES.items()}
+    funding = {c: [r for r in rows if r["time"] <= now_ms] for c, rows in _FUNDING.items()}
+    ctxs = {
+        c: {**ctx, "mark_px": float(candles[c][-1]["c"]), "funding_hourly": 0.0, "impact_spread_bps": 4.0}
+        for c, ctx in _CTXS.items()
+    }
+    return ctxs, candles, funding
+
+
+def _tick(state_dir: Path, cfg: xsec.XSecAlphaConfig, now_ms: int, market: Market, **kwargs: Any) -> dict[str, Any]:
+    ctxs, candles, funding = market
+    return xsec.run_xsec_alpha_paper_tick(
+        state_dir=state_dir,
+        cfg=cfg,
+        now_ms=now_ms,
+        live_ctxs=ctxs,
+        candles_by_coin=candles,
+        funding_by_coin=funding,
+        btc_dvol_snap={"ok": False},
+        **kwargs,
+    )
+
+
+def _slot(tick: int, cfg: xsec.XSecAlphaConfig) -> int:
+    return T0 + SLOT_MS + int(tick * cfg.rebalance_interval_hours * HOUR_MS)
+
+
+def _signed(state: dict[str, Any], coin: str) -> float:
+    return float((state["positions"].get(coin) or {}).get("signed_notional_usd", 0.0))
+
+
+def _build_book(state_dir: Path, cfg: xsec.XSecAlphaConfig, *, ticks: int = 3) -> tuple[dict[str, Any], str]:
+    """Run a few ordinary ticks; return the state and its largest leg other than the BTC hedge."""
+    state: dict[str, Any] = {}
+    for tick in range(ticks):
+        now = _slot(tick, cfg)
+        state = _tick(state_dir, cfg, now, _market(now))["state"]
+    victim = max((c for c in state["positions"] if c != "BTC"), key=lambda c: abs(_signed(state, c)))
+    return state, victim
+
+
+# --------------------------------------------------------------------- held coin, failed history load
+
+
+def _lose_history(market: Market, coin: str, how: str) -> None:
+    _, candles, _ = market
+    if how == "last_bar":  # HTTP 429: the disk cache without the last closed bar
+        candles[coin] = candles[coin][:-1]
+    elif how == "nothing":  # no cache either
+        candles.pop(coin)
+    else:
+        candles[coin] = [r for i, r in enumerate(candles[coin]) if i % 2]
+
+
+@pytest.mark.parametrize("how", ["last_bar", "nothing", "gaps"])
+@pytest.mark.parametrize("sid", sorted(CFGS))
+def test_failed_history_load_does_not_close_a_held_leg(tmp_path: Path, sid: str, how: str) -> None:
+    cfg = CFGS[sid]
+    before, victim = _build_book(tmp_path / "book", cfg)
+    _build_book(tmp_path / "control", cfg)
+    now = _slot(3, cfg)
+    market = _market(now)
+    _lose_history(market, victim, how)
+    res = _tick(tmp_path / "book", cfg, now, market)
+    control = _tick(tmp_path / "control", cfg, now, _market(now))
+
+    state = res["state"]
+    assert res["tick"]["did_rebalance"] is True
+    assert not [t for t in res["trades"] if t["coin"] == victim]
+    assert _signed(state, victim) * _signed(before, victim) > 0
+    assert state["last_signal_meta"]["data_gap_held"] == [victim]
+    assert victim in state["last_signal_meta"]["rejected"]
+    assert state["post_fill_neutrality"]["ok"], state["post_fill_neutrality"]
+    # The EMA keeps the coin: once the history is back the leg is where it would have been anyway.
+    latent = state["latent_target_weights"][victim]
+    assert latent == pytest.approx(before["latent_target_weights"][victim], rel=0.25)
+    after = _tick(tmp_path / "book", cfg, _slot(4, cfg), _market(_slot(4, cfg)))["state"]
+    usual = _tick(tmp_path / "control", cfg, _slot(4, cfg), _market(_slot(4, cfg)))["state"]
+    assert control["state"]["positions"].keys() >= {victim}
+    assert _signed(after, victim) == pytest.approx(_signed(usual, victim), rel=0.35)
+    assert "data_gap_since_ms" not in after
+
+
+def test_held_leg_without_history_closes_after_the_limit(tmp_path: Path) -> None:
+    cfg = CFGS["xs_funding_vr_paper"]
+    _, victim = _build_book(tmp_path, cfg)
+    held_hours = 0
+    for tick in range(3, 3 + int(DATA_GAP_HOLD_HOURS) + 3):
+        now = _slot(tick, cfg)
+        market = _market(now)
+        market[1].pop(victim)
+        res = _tick(tmp_path, cfg, now, market)
+        assert res["state"]["post_fill_neutrality"]["ok"]
+        if any(t["coin"] == victim for t in res["trades"]):
+            break
+        held_hours += 1
+    assert held_hours == int(DATA_GAP_HOLD_HOURS)
+    assert victim not in res["state"]["latent_target_weights"]
+
+
+@pytest.mark.parametrize("field, value", [("oi_usd", 1e6), ("day_vol_usd", 1e6), ("impact_spread_bps", 500.0)])
+def test_real_universe_exit_still_closes_a_leg_without_history(tmp_path: Path, field: str, value: float) -> None:
+    cfg = CFGS["xs_funding_shock_paper"]
+    _, victim = _build_book(tmp_path, cfg)
+    now = _slot(3, cfg)
+    market = _market(now)
+    market[1].pop(victim)
+    market[0][victim][field] = value
+    state = _tick(tmp_path, cfg, now, market)["state"]
+    assert victim not in state["latent_target_weights"]
+    assert "data_gap_held" not in state["last_signal_meta"]
+
+
+def test_hard_stop_and_drawdown_cut_still_apply_to_a_leg_without_history(tmp_path: Path) -> None:
+    cfg = CFGS["xs_funding_shock_paper"]
+    before, victim = _build_book(tmp_path / "stop", cfg)
+    now = _slot(3, cfg)
+    market = _market(now)
+    market[1].pop(victim)
+    market[0][victim]["mark_px"] *= 0.8 if _signed(before, victim) > 0 else 1.2
+    stopped = _tick(tmp_path / "stop", cfg, now, market)
+    assert victim not in stopped["state"]["positions"]
+    assert [t["exit_reason"] for t in stopped["trades"] if t["coin"] == victim] == ["per_coin_stop_loss"]
+
+    _build_book(tmp_path / "dd", cfg)
+    path = tmp_path / "dd" / "state.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["hwm_equity_usd"] = doc["equity_usd"] / (1.0 - (cfg.dd_half_leverage_pct + 1.0) / 100.0)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    market = _market(now)
+    market[1].pop(victim)
+    cut = _tick(tmp_path / "dd", cfg, now, market)["state"]
+    assert abs(_signed(cut, victim)) < 0.75 * abs(_signed(before, victim))
+    assert cut["post_fill_neutrality"]["ok"]
+
+
+def test_new_entry_without_history_is_still_refused() -> None:
+    cfg = CFGS["xs_funding_shock_paper"]
+    now = _slot(0, cfg)
+    market = _market(now)
+    market[1]["SOL"] = market[1]["SOL"][:-1]
+    weights, meta = xsec.compute_xsec_target_weights(
+        live_ctxs=market[0],
+        candles_by_coin=market[1],
+        funding_by_coin=market[2],
+        now_ms=now,
+        cfg=cfg,
+        prev_weights={"SOL": 0.05, "ETH": -0.05},
+    )
+    assert weights and "SOL" not in weights
+    assert meta["rejected"]["SOL"] == "stale_candle_endpoint"
+
+
+def test_combiner_keeps_the_leg_in_every_book(tmp_path: Path) -> None:
+    def run(tick: int, lost: str | None = None) -> dict[str, dict[str, Any]]:
+        now = T0 + SLOT_MS + tick * HOUR_MS
+        ctxs, candles, funding = market = _market(now)
+        if lost:
+            _lose_history(market, lost, "last_bar")
+        xmc.run_xs_meta_combiner_tick(
+            data_root=tmp_path,
+            now_ms=now,
+            sleeve_configs=CFGS,
+            live_ctxs=ctxs,
+            candles_by_coin=candles,
+            funding_by_coin=funding,
+            btc_dvol_snap={"ok": False},
+        )
+        return {
+            sid: json.loads((tmp_path / folder / "state.json").read_text(encoding="utf-8"))
+            for sid, folder, _ in xmc.XS_SLEEVE_SPECS
+        }
+
+    for tick in range(3):
+        before = run(tick)
+    after = run(3, lost="SOL")
+    hourly = [sid for sid, cfg in CFGS.items() if cfg.rebalance_interval_hours == 1.0]
+    held = [sid for sid in hourly if abs(_signed(before[sid], "SOL")) > 0]
+    assert held
+    for sid in held:
+        assert after[sid]["positions"]["SOL"]["qty"] == before[sid]["positions"]["SOL"]["qty"]
+        assert after[sid]["post_fill_neutrality"]["ok"]

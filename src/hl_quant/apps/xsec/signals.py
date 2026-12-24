@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,19 @@ from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.hl_promoted_alpha_pool import PromotedAlphaPoolSnapshot, evaluate_promoted_alpha_pool_snapshot
 from hl_quant.hl_rl_alpha_ensemble import RLAlphaEnsembleConfig, compute_rl_alpha_ensemble_snapshot
 
+# These rejections say that a history failed to load, not that the coin left the universe: its live price, OI,
+# volume and spread have already passed.
+DATA_GAP_REASONS: frozenset[str] = frozenset(
+    {
+        "short_history",
+        "gappy_candles",
+        "insufficient_btc_overlap",
+        "stale_candle_endpoint",
+        "gappy_signal_window",
+        "unaligned_btc_window",
+    }
+)
+
 
 def compute_xsec_target_weights(
     *,
@@ -38,11 +52,15 @@ def compute_xsec_target_weights(
     precomputed_betas: dict[str, float] | None = None,
     cooldown_coins: set[str] | frozenset[str] | None = None,
     state_dir: Path | None = None,
+    data_gap_betas: Mapping[str, float] | None = None,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Compute strictly causal cross-sectional target weights and diagnostic metadata.
 
     With ``LinearEmaXSecConfig`` the metadata also carries ``latent_weights``: the EMA before
     projection. Pass it back as ``prev_weights`` on the next tick instead of the returned targets.
+
+    ``data_gap_betas`` (coin -> last known BTC beta) lists the held coins that may outlive a failed history
+    load: they keep their ``prev_weights`` entry, get no fresh signal and are named in ``data_gap_held``.
     """
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
     cd_set = {str(c).strip().upper() for c in (cooldown_coins or ()) if str(c).strip()}
@@ -367,6 +385,13 @@ def compute_xsec_target_weights(
                     if vr_terms:
                         var_ratio_raw[coin] = float(np.mean(vr_terms))
 
+    data_gap_held: dict[str, float] = {}
+    for coin, beta_held in (data_gap_betas or {}).items():
+        prev_held = float((prev_weights or {}).get(coin, 0.0))
+        if rejected.get(coin) in DATA_GAP_REASONS and abs(prev_held) > 1e-8:
+            data_gap_held[coin] = prev_held
+            betas.setdefault(coin, float(beta_held))
+
     # Exclude BTC from alpha-signal ranking when BTC acts as dedicated beta hedge (keep if < min_active_coins)
     alpha_coins = [c for c in eligible_coins if c != "BTC"]
     btc_eligible = "BTC" in eligible_coins
@@ -489,9 +514,10 @@ def compute_xsec_target_weights(
         scores_by_coin[c] = round(score, 6)
         raw_w[c] = score / max(vols.get(c, 0.01), 0.002)
 
-    n_elig = len(eligible_coins)
+    book_coins = [*eligible_coins, *data_gap_held]
+    n_elig = len(book_coins)
     per_coin_caps: dict[str, float] = {}
-    for c in eligible_coins:
+    for c in book_coins:
         cap_c_w = _compute_coin_liquidity_cap(
             live_ctxs.get(c),
             cfg=cfg,
@@ -514,7 +540,7 @@ def compute_xsec_target_weights(
         if alt_betas:
             extra_neutral_loadings["alt_index_beta"] = alt_betas
     if cfg.vol_parity_legs:
-        extra_neutral_loadings["leg_vol_parity"] = {c: float(vols.get(c, 0.01)) for c in eligible_coins}
+        extra_neutral_loadings["leg_vol_parity"] = {c: float(vols.get(c, 0.01)) for c in book_coins}
     short_side_caps: dict[str, float] = {}
     if cfg.max_short_coin_vol_24h_daily > 0.0:
         for c in alpha_coins:
@@ -619,14 +645,18 @@ def compute_xsec_target_weights(
     alpha = max(0.01, min(1.0, float(cfg.weight_ema_alpha)))
     prev_w = dict(prev_weights or {})
     latent_weights = dict(fresh_weights)
-    if prev_w and alpha < 1.0:
+    use_prev = bool(prev_w) and (alpha < 1.0 or bool(data_gap_held))
+    if use_prev:
         blended: dict[str, float] = {}
         for c in set(fresh_weights.keys()) | set(prev_w.keys()):
+            if c in data_gap_held:
+                blended[c] = data_gap_held[c]
+                continue
             if c not in eligible_coins:
                 continue  # dropped from liquid universe -> exit cleanly to 0
             blended[c] = alpha * fresh_weights.get(c, 0.0) + (1.0 - alpha) * prev_w.get(c, 0.0)
         latent_weights = blended
-    if linear_ema or (prev_w and alpha < 1.0):
+    if linear_ema or use_prev:
         # Re-project to preserve neutrality and gross leverage after EMA blend. The linear EMA is held to
         # its own gross (sum |w| before the neutrality step) instead of being scaled up to target_gross:
         # books that disagree over time cancel out and the sleeve holds less.
@@ -687,13 +717,17 @@ def compute_xsec_target_weights(
         },
         "impact_bps": {c: round(float(impact_by_coin.get(c, 0.0)), 2) for c in target_weights},
         "scores": {c: scores_by_coin[c] for c in target_weights if c in scores_by_coin},
-        "vols": {c: round(float(vols.get(c, 0.01)), 6) for c in target_weights},
+        "vols": {
+            c: round(float(vols.get(c, 0.01)), 6) for c in target_weights if c in vols or c not in data_gap_held
+        },
         "vols_24h_daily": {
             c: round(float(vols_24h_daily.get(c, 0.05)), 6)
             for c in (set(target_weights.keys()) | (set(held_coins or ()) & set(vols_24h_daily.keys())))
         },
         "rejected": rejected,
     }
+    if data_gap_held:
+        meta["data_gap_held"] = sorted(data_gap_held)
     if linear_ema:
         meta["latent_weights"] = latent_weights
         if not target_weights:  # the averaged books cancelled out: close the basket, do not freeze it

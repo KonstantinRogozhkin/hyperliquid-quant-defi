@@ -9,10 +9,17 @@ from typing import Any
 import httpx
 from hl_quant.common.http import make_client
 
-from hl_quant.alpha.xsec.config import MS_PER_HOUR, LinearEmaXSecConfig, XSecAlphaConfig, _int_safe
+from hl_quant.alpha.xsec.config import (
+    DATA_GAP_HOLD_HOURS,
+    MS_PER_HOUR,
+    LinearEmaXSecConfig,
+    XSecAlphaConfig,
+    _int_safe,
+)
 from hl_quant.alpha.xsec.features import _compute_coin_liquidity_cap, _compute_one_way_cost_bps
 from hl_quant.alpha.xsec.projection import _clamp_directional_exposure_targets
 from hl_quant.alpha.xsec.risk import _normalize_dvol_snapshot, _project_post_deadband_targets, _suppress_dust_resizes
+from hl_quant.apps.xsec.signals import DATA_GAP_REASONS
 from hl_quant.apps.xsec.stops import StopDecisions
 from hl_quant.apps.xsec.valuation import Valuation
 from hl_quant.common.io import dict_or_empty
@@ -112,6 +119,37 @@ def schedule_rebalance(
     )
 
 
+def _data_gap_betas(
+    state: dict[str, Any], positions: dict[str, dict[str, Any]], latent: dict[str, float], *, ts_ms: int
+) -> dict[str, float]:
+    """Held coins that may keep their leg through a failed history load, with their last known beta.
+
+    A leg whose latent weight is gone or points the other way was already on its way out; it is not held.
+    """
+    since = dict_or_empty(state.get("data_gap_since_ms"))
+    return {
+        coin: as_float(pos.get("btc_beta"), 1.0)
+        for coin, pos in positions.items()
+        if latent.get(coin, 0.0) * as_float(pos.get("signed_notional_usd"), 0.0) > 0.0
+        and ts_ms - _int_safe(since.get(coin), ts_ms) < DATA_GAP_HOLD_HOURS * MS_PER_HOUR
+    }
+
+
+def _record_data_gaps(
+    state: dict[str, Any], positions: dict[str, dict[str, Any]], sig_meta: dict[str, Any], *, ts_ms: int
+) -> None:
+    """Remember since when each held coin has no usable history."""
+    if sig_meta.get("reason") == "btc_history_unavailable":
+        return  # no coin was checked on this tick
+    since = dict_or_empty(state.get("data_gap_since_ms"))
+    rejected = dict_or_empty(sig_meta.get("rejected"))
+    gaps = {c: _int_safe(since.get(c), ts_ms) for c in positions if rejected.get(c) in DATA_GAP_REASONS}
+    if gaps:
+        state["data_gap_since_ms"] = gaps
+    else:
+        state.pop("data_gap_since_ms", None)
+
+
 def plan_targets(
     *,
     ts_ms: int,
@@ -154,6 +192,7 @@ def plan_targets(
         # Drawdown brake: halve leverage above dd_half_leverage_pct, flatten above dd_halt_entries_pct
         eff_gross = 0.0
         linear_latent: dict[str, float] | None = None
+        ema_prev_weights: dict[str, float] = {}
         dvol_guard_active = False
         if valuation.dd_cur >= cfg.dd_halt_entries_pct:
             target_weights: dict[str, float] = {}
@@ -257,7 +296,9 @@ def plan_targets(
                 precomputed_betas=precomputed_betas,
                 cooldown_coins=stops.active_stop_excluded,
                 state_dir=state_dir,
+                data_gap_betas=_data_gap_betas(state, valuation.positions, ema_prev_weights, ts_ms=ts_ms),
             )
+            _record_data_gaps(state, valuation.positions, rebalance.sig_meta, ts_ms=ts_ms)
             linear_latent = rebalance.sig_meta.pop("latent_weights", None)
             if linear_latent is not None:
                 # Linear EMA: the unprojected average is the state; the projected target is only its output.
@@ -306,6 +347,17 @@ def plan_targets(
                     raw_abs = abs(w_chk * valuation.mid_equity)
                     if c_oi_chk > 0.0 and raw_abs > c_oi_chk * cfg.max_coin_oi_share:
                         oi_scale = min(oi_scale, (c_oi_chk * cfg.max_coin_oi_share) / raw_abs)
+            defensive_gross_cut = bool(dvol_guard_active or valuation.dd_cur >= cfg.dd_half_leverage_pct)
+            # A leg without fresh history is not traded on the signal, but stops, soft trims and the defensive
+            # gross cut need only its live price and still apply.
+            gap_held = set() if intentional_flatten else set(rebalance.sig_meta.get("data_gap_held") or ())
+            frozen_gap_coins = {
+                c
+                for c in gap_held - stops.stopped_coins.keys() - stops.soft_trimmed_coins.keys()
+                if not defensive_gross_cut
+                or abs(target_weights.get(c, 0.0) * oi_scale * valuation.mid_equity)
+                >= abs(as_float((valuation.positions.get(c) or {}).get("signed_notional_usd"), 0.0))
+            }
             if linear_latent is not None:
                 pass  # already stored above, unprojected
             elif intentional_flatten and not target_weights:
@@ -315,9 +367,8 @@ def plan_targets(
                     c: round(float(w) * oi_scale, 8)
                     for c, w in target_weights.items()
                     if abs(float(w) * oi_scale) > 1e-8
-                }
+                } | {c: ema_prev_weights[c] for c in frozen_gap_coins}
             all_coins = sorted(set(valuation.positions.keys()) | set(target_weights.keys()))
-            defensive_gross_cut = bool(dvol_guard_active or valuation.dd_cur >= cfg.dd_half_leverage_pct)
             # Phase A: compute initial post-dust & post-deadband planned target notionals
             raw_targets_map: dict[str, float] = {}
             planned_targets_map: dict[str, float] = {}
@@ -328,7 +379,11 @@ def plan_targets(
             frozen_net_beta_usd = 0.0
             for coin in all_coins:
                 c_ctx = ctxs.get(coin)
-                if not isinstance(c_ctx, dict) or as_float(c_ctx.get("mark_px"), 0.0) <= 0.0:
+                if (
+                    coin in frozen_gap_coins
+                    or not isinstance(c_ctx, dict)
+                    or as_float(c_ctx.get("mark_px"), 0.0) <= 0.0
+                ):
                     cur_unpriced = valuation.positions.get(coin)
                     if cur_unpriced is not None:
                         u_ntl = as_float(cur_unpriced.get("signed_notional_usd"), 0.0)
@@ -359,6 +414,14 @@ def plan_targets(
                     continue
                 if abs(raw_t) < cfg.min_position_notional_usd:
                     raw_t = 0.0
+                if coin in gap_held:
+                    # Defensive cut of a leg without fresh history: reduce it, never flip or expand it.
+                    if raw_t * as_float((valuation.positions.get(coin) or {}).get("signed_notional_usd"), 0.0) <= 0.0:
+                        raw_t = 0.0
+                    raw_targets_map[coin] = raw_t
+                    planned_targets_map[coin] = raw_t
+                    spread_capped_coins[coin] = abs(raw_t)
+                    continue
                 raw_targets_map[coin] = raw_t
                 cur_pos = valuation.positions.get(coin)
                 cur_signed_ntl = as_float(cur_pos.get("signed_notional_usd"), 0.0) if cur_pos else 0.0
