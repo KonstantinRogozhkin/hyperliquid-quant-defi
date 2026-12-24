@@ -36,6 +36,7 @@ from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import DAY_MS, QUARANTINE, RESERVE, XS, PaperRiskPolicy, coin_weights
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine
 from hl_quant.portfolio.coin_risk import CoinRisk
+from hl_quant.portfolio.cboe_skew_filter import evaluate_cboe_skew_scale
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
 from hl_quant.portfolio.projection import ledoit_wolf_shrink_cov
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES
@@ -661,6 +662,9 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     enable_dvol_vrp_filter: bool = False
     dvol_vrp_threshold_pct: float = 0.0
     dvol_vrp_negative_scale: float = 0.50
+    enable_cboe_skew_filter: bool = False
+    cboe_skew_threshold: float = 145.0
+    cboe_skew_high_scale: float = 0.60
     # Opt-in: align the payback gate's XS view (shrunk winsorized mean over full_returns[-lookback_days:])
     # with this allocator's own history and shrinkage so weights and payback never disagree.
     enable_xs_payback_alignment: bool = False
@@ -687,6 +691,10 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         for flag in ("enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
             if not getattr(self, flag):
                 out.pop(flag, None)
+        if not self.enable_cboe_skew_filter:
+            out.pop("enable_cboe_skew_filter", None)
+            out.pop("cboe_skew_threshold", None)
+            out.pop("cboe_skew_high_scale", None)
         if self.target_weight_ewma_alpha is None:
             out.pop("target_weight_ewma_alpha", None)
         if self.evidence_full_t <= 0.0:
@@ -751,6 +759,7 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         tier0_apr_pct: float,
         min_tier0_weight: float = 0.0,
         btc_dvol: float | None = None,
+        cboe_skew: float | None = None,
         daily_closes: Mapping[str, Sequence[float]] | None = None,
         xs_exposures: dict[str, dict[str, float]] | None = None,
         coin_risk: CoinRisk | None = None,
@@ -865,6 +874,17 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             if vrp_scale < 1.0:
                 for key in active:
                     out[key] *= vrp_scale
+        skew_diag: dict[str, Any] | None = None
+        if self.enable_cboe_skew_filter:
+            skew_diag = evaluate_cboe_skew_scale(
+                cboe_skew=cboe_skew,
+                skew_threshold=self.cboe_skew_threshold,
+                high_skew_scale=self.cboe_skew_high_scale,
+            )
+            skew_scale = float(skew_diag["scale"])
+            if skew_scale < 1.0:
+                for key in active:
+                    out[key] *= skew_scale
         out[RESERVE] = max(0.0, 1.0 - sum(v for k, v in out.items() if k != RESERVE))
         record = {
             "allocator": self.method,
@@ -883,6 +903,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         }
         if vrp_diag is not None:
             record["dvol_vrp_filter"] = vrp_diag
+        if skew_diag is not None:
+            record["cboe_skew_filter"] = skew_diag
         if holdings_diag is not None:
             record["holdings_vol"] = holdings_diag
         if self.evidence_full_t > 0.0:

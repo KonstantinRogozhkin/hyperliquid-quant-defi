@@ -493,8 +493,14 @@ def fit_predict_neural_set_and_tabm(
     d_tr = pd.to_datetime(train_df["date"]).dt.tz_localize(None).dt.normalize().to_numpy()
     sc = StandardScaler()
     xp, yp, mp, mpf, _ = _pack_3d(np.asarray(sc.fit_transform(x_tr_raw), dtype=np.float32), y10, y30, d_tr)
-    x_inf_t = torch.tensor(np.asarray(sc.transform(x_inf_raw), dtype=np.float32), device=device).unsqueeze(0)
-    m_inf_t = torch.ones((1, len(x_inf_raw)), dtype=torch.bool, device=device)
+    x_inf_scaled = np.asarray(sc.transform(x_inf_raw), dtype=np.float32)
+    inf_groups: list[np.ndarray] = []
+    if "date" in inf_df.columns:
+        d_inf = pd.to_datetime(inf_df["date"]).dt.tz_localize(None).dt.normalize().to_numpy()
+        for _dt, idx in pd.Series(d_inf).groupby(d_inf, sort=True).groups.items():
+            inf_groups.append(np.asarray(idx, dtype=np.int64))
+    else:
+        inf_groups = [np.arange(len(x_inf_raw), dtype=np.int64)]
 
     def _fit_family(cls: Any, lr: float, seed_base: int) -> tuple[np.ndarray, np.ndarray]:
         a10 = np.zeros(len(x_inf_raw), dtype=np.float64)
@@ -525,13 +531,20 @@ def fit_predict_neural_set_and_tabm(
                     opt.step()
                 sched.step()
             model.eval()
+            p10_seed = np.zeros(len(x_inf_raw), dtype=np.float64)
+            p30_seed = np.zeros(len(x_inf_raw), dtype=np.float64)
             with torch.no_grad():
-                pred = model(x_inf_t, m_inf_t)
-                if pred.ndim == 4:
-                    pred = pred.mean(dim=0)
-                arr = pred[0].cpu().numpy()
-                a10 += rank_normalize_01(arr[:, 0])
-                a30 += rank_normalize_01(arr[:, 1])
+                for pos in inf_groups:
+                    xb_i = torch.tensor(x_inf_scaled[pos], device=device).unsqueeze(0)
+                    mb_i = torch.ones((1, len(pos)), dtype=torch.bool, device=device)
+                    pred = model(xb_i, mb_i)
+                    if pred.ndim == 4:
+                        pred = pred.mean(dim=0)
+                    arr = pred[0].cpu().numpy()
+                    p10_seed[pos] = rank_normalize_01(arr[:, 0])
+                    p30_seed[pos] = rank_normalize_01(arr[:, 1])
+            a10 += p10_seed
+            a30 += p30_seed
         return rank_normalize_01(a10 / 2.0), rank_normalize_01(a30 / 2.0)
 
     s10, s30 = _fit_family(SetTransformerMT, lr=8e-4, seed_base=int(cfg.random_seed))

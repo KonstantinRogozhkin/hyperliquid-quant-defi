@@ -387,6 +387,9 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "enable_dvol_vrp_filter",
             "dvol_vrp_threshold_pct",
             "dvol_vrp_negative_scale",
+            "enable_cboe_skew_filter",
+            "cboe_skew_threshold",
+            "cboe_skew_high_scale",
             "enable_xs_payback_alignment",
             "freeze_allows_carry_swaps",
             "limit_holdings_vol",
@@ -396,7 +399,13 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
-        for flag in ("enable_dvol_vrp_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
+        for flag in (
+            "enable_dvol_vrp_filter",
+            "enable_cboe_skew_filter",
+            "enable_xs_payback_alignment",
+            "freeze_allows_carry_swaps",
+            "limit_holdings_vol",
+        ):
             if flag in vts and not isinstance(vts[flag], bool):
                 raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
         if "evidence_full_t" in vts:
@@ -421,6 +430,25 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
                     f"{where}: allocator.params.dvol_vrp_negative_scale must be a finite number in [0, 1]"
                 )
             vts["dvol_vrp_negative_scale"] = float(raw_sc)
+        if "cboe_skew_threshold" in vts:
+            raw_sk_thr = vts["cboe_skew_threshold"]
+            if isinstance(raw_sk_thr, bool) or not isinstance(raw_sk_thr, (int, float)) or not math.isfinite(raw_sk_thr) or float(raw_sk_thr) <= 0.0:
+                raise PortfolioConfigError(
+                    f"{where}: allocator.params.cboe_skew_threshold must be a positive finite number"
+                )
+            vts["cboe_skew_threshold"] = float(raw_sk_thr)
+        if "cboe_skew_high_scale" in vts:
+            raw_sk_sc = vts["cboe_skew_high_scale"]
+            if (
+                isinstance(raw_sk_sc, bool)
+                or not isinstance(raw_sk_sc, (int, float))
+                or not math.isfinite(raw_sk_sc)
+                or not (0.0 <= float(raw_sk_sc) <= 1.0)
+            ):
+                raise PortfolioConfigError(
+                    f"{where}: allocator.params.cboe_skew_high_scale must be a finite number in [0, 1]"
+                )
+            vts["cboe_skew_high_scale"] = float(raw_sk_sc)
         _validate_stat_params(vts, where, allow_shadow=allow_shadow)
         vts["prior_weights"] = _sleeve_weights(
             vts.get("prior_weights"), f"{where}: allocator.params.prior_weights", allow_shadow=allow_shadow
