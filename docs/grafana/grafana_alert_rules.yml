@@ -308,6 +308,26 @@ groups:
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
+      - uid: hl-crit-issuer-depeg
+        title: "CRITICAL: Yield Stack Stablecoin Below 0.97 USD"
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Stablecoin of Yield Stack issuer {{ $labels.issuer }} is below $0.97; a held lot is sold after a second such reading, inspect YIELD_STACK_ISSUER_PEG in /api/v1/diagnostics/doctor"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "min by (issuer) (hl_yield_stack_issuer_price_usd)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [0.97] } }], refId: C }
+
   - orgId: 1
     name: hl-quant-warning
     folder: Hyperliquid Quant DeFi
@@ -908,3 +928,43 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-issuer-peg-weak
+        title: "WARNING: Yield Stack Stablecoin Below 0.99 USD"
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Stablecoin of Yield Stack issuer {{ $labels.issuer }} is below $0.99; the fund buys nothing of this issuer"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: "min by (issuer) (hl_yield_stack_issuer_price_usd)", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [0.99] } }], refId: C }
+
+      - uid: hl-warn-issuer-prices-stale
+        title: "WARNING: Yield Stack Stablecoin Prices Stale (> 1h)"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Yield Stack stablecoin prices are over an hour old: no Pendle PT purchases and no depeg stop; check the hl-worker log"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: '(time() - max(hl_yield_stack_issuer_prices_observed_ms) / 1000) and on() hl_artifact_enabled{artifact="autopilot"} == 1', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [3600] } }], refId: C }

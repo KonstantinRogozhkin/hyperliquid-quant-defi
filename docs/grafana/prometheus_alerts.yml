@@ -160,6 +160,16 @@ groups:
           summary: "{{ $value }} CRITICAL quantitative system invariant(s) failed (INV-01..INV-12)"
           description: "Inspect GET /api/v1/diagnostics/doctor invariants and GET /api/v1/overview active_anomalies immediately."
 
+      - alert: HLYieldStackIssuerDepegCritical
+        expr: hl_yield_stack_issuer_price_usd < 0.97
+        for: 2m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "CRITICAL: stablecoin of Yield Stack issuer {{ $labels.issuer }} is at ${{ $value | printf \"%.3f\" }} (< $0.97)"
+          description: "Two sources confirm the price. If the fund holds a PT lot of this issuer, it sells the lot at the quoted price after a second such reading ten minutes later. Check the YIELD_STACK_ISSUER_PEG check of GET /api/v1/diagnostics/doctor."
+
   - name: hyperliquid-quant-defi-warning
     interval: 60s
     rules:
@@ -481,3 +491,25 @@ groups:
         annotations:
           summary: "Live price WebSocket is down for 10m"
           description: "The market-data daemon has no exchange connection or stopped writing hl_live_marks/snapshot.json. Live XS stops do not see prices until the hourly tick. Check the market-data container logs."
+
+      - alert: HLYieldStackIssuerPegWeak
+        expr: hl_yield_stack_issuer_price_usd < 0.99
+        for: 15m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Stablecoin of Yield Stack issuer {{ $labels.issuer }} is at ${{ $value | printf \"%.3f\" }} (< $0.99)"
+          description: "The fund buys nothing of this issuer while its stablecoin is below $0.99 and sells a held lot below $0.97. An unconfirmed price has no sample here: the doctor check YIELD_STACK_ISSUER_PEG covers it."
+
+      - alert: HLYieldStackIssuerPricesStale
+        expr: >-
+          time() - hl_yield_stack_issuer_prices_observed_ms / 1000 > 3600
+          and on() hl_artifact_enabled{artifact="autopilot"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Yield Stack stablecoin prices are {{ $value | humanizeDuration }} old"
+          description: "The worker reads them every ten minutes. Past an hour the fund stops buying Pendle PTs and the depeg stop does not work. Check the hl-worker log for 'issuer prices failed' and the age of the Yield Stack snapshot."

@@ -8573,6 +8573,157 @@
         "overrides": []
       },
       "description": "Сколько секунд назад портфель последний раз зафиксировал тик; больше 3 ч — портфель завис."
+    },
+    {
+      "id": 130,
+      "type": "row",
+      "title": "13. Yield Stack — стейблкоины эмитентов",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 231
+      }
+    },
+    {
+      "id": 131,
+      "type": "timeseries",
+      "title": "Цена стейблкоина по эмитентам ($)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 18,
+        "x": 0,
+        "y": 232
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min by (issuer) (hl_yield_stack_issuer_price_usd)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "legendFormat": "{{issuer}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          },
+          "decimals": 3,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.97
+              },
+              {
+                "color": "green",
+                "value": 0.99
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Цена, подтверждённая двумя источниками. Ниже $0.99 фонд не докупает эмитента, ниже $0.97 на двух замерах подряд продаёт лот. Пока источники расходятся, подтверждённой цены нет и новых точек тоже."
+    },
+    {
+      "id": 132,
+      "type": "stat",
+      "title": "Возраст замеров стейблкоинов",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 232
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - max(hl_yield_stack_issuer_prices_observed_ms) / 1000",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1500
+              },
+              {
+                "color": "red",
+                "value": 3600
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Воркер замеряет цены раз в 10 минут. Через час без замеров фонд не докупает PT, а стоп при обесценивании не работает."
     }
   ]
 }

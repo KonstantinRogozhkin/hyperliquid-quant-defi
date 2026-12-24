@@ -2077,6 +2077,38 @@ def build_dashboard() -> dict[str, Any]:
         )
     )
 
+    peg_y = max(p["gridPos"]["y"] + p["gridPos"]["h"] for p in panels)
+    panels.append(_row(next_id(), "13. Yield Stack — стейблкоины эмитентов", peg_y))
+    panels.append(
+        _timeseries(
+            next_id(),
+            "Цена стейблкоина по эмитентам ($)",
+            [_target("A", "min by (issuer) (hl_yield_stack_issuer_price_usd)", legend="{{issuer}}")],
+            0,
+            peg_y + 1,
+            18,
+            8,
+            decimals=3,
+            description="Цена, подтверждённая двумя источниками. Ниже $0.99 фонд не докупает эмитента, ниже $0.97 на двух замерах подряд продаёт лот. Пока источники расходятся, подтверждённой цены нет и новых точек тоже.",
+            thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 0.97}, {"color": "green", "value": 0.99}],
+        )
+    )
+    panels.append(
+        _stat(
+            next_id(),
+            "Возраст замеров стейблкоинов",
+            "time() - max(hl_yield_stack_issuer_prices_observed_ms) / 1000",
+            18,
+            peg_y + 1,
+            6,
+            8,
+            unit="s",
+            decimals=0,
+            description="Воркер замеряет цены раз в 10 минут. Через час без замеров фонд не докупает PT, а стоп при обесценивании не работает.",
+            thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1500}, {"color": "red", "value": 3600}],
+        )
+    )
+
     for _p in panels:
         if _p.get("type") != "row":
             _ru = PANEL_RU_DESCRIPTIONS.get(str(_p.get("title") or ""))
