@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import inspect
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
 import pytest
 
+from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
+from hl_quant.hl_autopilot_scenarios import _roll_coin_closes
 from hl_quant.hl_counterfactual import evaluate_counterfactuals
 from hl_quant.hl_payback import accrue_idle_cash_reserve_yield, build_payback_payload, format_payback_telegram_digest
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
+from hl_quant.portfolio.coin_risk import COIN_CLOSES, load_coin_risk
 
 H = 3_600_000
 DAY = 86_400_000
@@ -261,3 +267,35 @@ def test_counterfactual_keeps_the_verdict_of_a_pair_that_stayed_listed(tmp_path:
     result = _run_hip3_counterfactual(tmp_path, [90.0] * 49)
     gate = next(iter(result["rejected_gates"].values()))
     assert gate["verdict"] == "true_missed_alpha" and gate["coverage_quality"] == "full" and gate["avg_apr_24h_pct"] == 90.0
+
+
+def test_simulated_days_reach_the_coin_risk_history(tmp_path: Path) -> None:
+    start = NOW.date()
+    base_root, path_root = tmp_path / "frozen", tmp_path / "path"
+    closes = {
+        coin: [{"date": str(start - timedelta(days=n)), "close": 100.0 * (1.0 + 0.02 * (n % 2))} for n in range(95, 0, -1)]
+        for coin in ("BTC", "ZEC")
+    }
+    _write(base_root / COIN_CLOSES, {"closes": closes})
+    _write(path_root / COIN_CLOSES, {"closes": closes})
+    base = SimpleNamespace(start_ms=NOW_MS, data_root=base_root)
+    # BTC is simulated (a 10% crash on the last day), ZEC is not.
+    world = SimpleNamespace(day_closes={"BTC": [100.0] * 9 + [90.0]})
+    later = NOW_MS + 10 * DAY
+    assert set(load_coin_risk(path_root, later).returns) == set()  # the audit's bug: every coin is unknown
+    _roll_coin_closes(base, world, path_root, 10)  # type: ignore[arg-type]
+    risk = load_coin_risk(path_root, later)
+    assert set(risk.returns) == {"BTC", "ZEC"}
+    assert risk.returns["BTC"][-1] == pytest.approx(-0.1)
+    assert risk.daily_vol("ZEC") == pytest.approx(load_coin_risk(base_root, NOW_MS).daily_vol("ZEC"))
+
+
+def test_scenario_cli_defaults_to_the_live_funds_policy() -> None:
+    path = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_autopilot_scenarios.py"
+    spec = importlib.util.spec_from_file_location("scen_cli_default", path)
+    assert spec and spec.loader
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    default = inspect.signature(cli.main).parameters["profile"].default.default
+    live = next(s for s in load_portfolio_specs(Path(cli.ROOT) / "config") if s.is_primary)
+    assert default == live.id and cli._portfolio_policy(default) == live.policy

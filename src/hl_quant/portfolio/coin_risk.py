@@ -75,7 +75,7 @@ def _last_day(rows: Any) -> str:
     return str(last.get("date") or "") if isinstance(last, dict) else ""
 
 
-def _stored_closes(root: Path) -> dict[str, Any]:
+def stored_closes(root: Path) -> dict[str, Any]:
     """Coin closes plus the benchmark ones; for a coin in both files the fresher history wins."""
     out = dict(dict_or_empty(dict_or_empty(read_json_safe(root / BENCHMARK_CLOSES)).get("benchmarks")))
     for symbol, rows in dict_or_empty(dict_or_empty(read_json_safe(root / COIN_CLOSES)).get("closes")).items():
@@ -86,7 +86,7 @@ def _stored_closes(root: Path) -> dict[str, Any]:
 
 def load_coin_risk(root: Path, now_ms: int) -> CoinRisk:
     """Read the stored closes. A coin with a short, broken or stale history is left out (so it counts as unknown)."""
-    stored = _stored_closes(root)
+    stored = stored_closes(root)
     today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
     size = max(WINDOWS_DAYS)
     out: dict[str, np.ndarray] = {}
@@ -137,7 +137,7 @@ def refresh_coin_closes(
     own = dict_or_empty(doc.get("closes"))
     tried = {str(s): as_float(ms) for s, ms in dict_or_empty(doc.get("tried_ms")).items()}
     today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
-    stored = _stored_closes(root)
+    stored = stored_closes(root)
     stale = [s for s in dict.fromkeys(symbols) if _last_day(stored.get(s)) < str(today - timedelta(days=1))]
     if not stale:
         return
