@@ -90,6 +90,15 @@ def _write_meta(meta_path: Path, now_utc: datetime, extra: dict[str, Any]) -> No
     write_json_atomic(meta_path, payload)
 
 
+def _fresh_symbols(df: pd.DataFrame, key: str, wanted: Sequence[str], now_utc: datetime, *, max_age_days: int) -> int:
+    """Number of ``wanted`` symbols with at least five daily bars and the last one no older than ``max_age_days``."""
+    if df.empty:
+        return 0
+    per_symbol = df.groupby(key)["day"].agg(["nunique", "max"]).reindex(list(wanted))
+    oldest = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=max_age_days)
+    return int(((per_symbol["nunique"] >= 5) & (per_symbol["max"] >= oldest)).sum())
+
+
 def _extract_yf_marks(df: pd.DataFrame) -> dict[str, float]:
     if df.empty or not {"day", "ticker", "close"}.issubset(df.columns):
         return {}
@@ -104,6 +113,27 @@ def _extract_yf_marks(df: pd.DataFrame) -> dict[str, float]:
         if px > 0.0:
             out[f"yf:{tk}"] = px
     return out
+
+
+# Yahoo re-adjusts the whole history on a split or a dividend; a bar that moved more than this was re-adjusted.
+_YF_READJUST_TOL = 1e-5
+
+
+def _fetch_yf_consistent(client: Any, ticker: str, *, cold: bool, cached: pd.Series | None) -> tuple[list[dict[str, Any]], bool]:
+    """Return ``(rows, full_history)`` for one ticker on a single price adjustment.
+
+    The warm request covers ten days only. When its completed bars disagree with the cached ones (split, dividend) or
+    do not overlap them, the cached tail belongs to another adjustment, and mixing both would leave a false jump in
+    the series. The full history is loaded instead and replaces the cached one.
+    """
+    rows = _fetch_one_yf(client, ticker, cold=cold)
+    if cold or not rows or cached is None:
+        return rows, cold
+    # The newest cached bar may have been written while the market was open: it changes without any adjustment.
+    overlap = [(float(r["close"]), float(cached[r["day"]])) for r in rows if r["day"] in cached.index[:-1]]
+    if overlap and all(abs(new / old - 1.0) <= _YF_READJUST_TOL for new, old in overlap):
+        return rows, False
+    return _fetch_one_yf(client, ticker, cold=True), True
 
 
 def _fetch_one_yf(client: Any, ticker: str, *, cold: bool) -> list[dict[str, Any]]:
@@ -195,7 +225,12 @@ def fetch_yf_daily_cached(
     # Fetch missing/cold tickers first, then warm refresh for the rest within wall-clock budget.
     cold_set = {t for t in wanted if int(counts.get(t, 0)) < 120}
     ordered = sorted(wanted, key=lambda t: (0 if t in cold_set else 1, t))
+    history = {
+        str(t): g.set_index("day")["close"].astype(float)
+        for t, g in cached_df.dropna(subset=["day"]).drop_duplicates(["day", "ticker"], keep="last").sort_values("day").groupby("ticker")
+    }
     new_rows: list[dict[str, Any]] = []
+    reloaded: set[str] = set()
     ok_n = 0
     err_n = 0
     last_err: str | None = None
@@ -204,16 +239,19 @@ def fetch_yf_daily_cached(
         pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
         timed_out = False
         futs: dict[Any, str] = {
-            pool.submit(_fetch_one_yf, client, tk, cold=(tk in cold_set)): tk for tk in ordered
+            pool.submit(_fetch_yf_consistent, client, tk, cold=(tk in cold_set), cached=history.get(tk)): tk
+            for tk in ordered
         }
         try:
             for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
                 tk = futs[fut]
                 try:
-                    rows = fut.result()
+                    rows, full_history = fut.result()
                     if rows:
                         new_rows.extend(rows)
                         ok_n += 1
+                        if full_history:
+                            reloaded.add(tk)
                 except Exception as exc:
                     err_n += 1
                     code = getattr(getattr(exc, "response", None), "status_code", None)
@@ -231,7 +269,8 @@ def fetch_yf_daily_cached(
     if new_rows:
         fresh = pd.DataFrame(new_rows, columns=_YF_COLS)
         fresh["day"] = pd.to_datetime(fresh["day"], utc=True, errors="coerce").dt.floor("D")
-        combined = pd.concat([cached_df, fresh], ignore_index=True) if not cached_df.empty else fresh
+        kept_df = cached_df[~cached_df["ticker"].isin(reloaded)]
+        combined = pd.concat([kept_df, fresh], ignore_index=True) if not kept_df.empty else fresh
         combined = combined.drop_duplicates(subset=["day", "ticker"], keep="last").sort_values(["day", "ticker"])
         keep_from = pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=760)
         combined = combined[combined["day"] >= keep_from].reset_index(drop=True)
@@ -242,9 +281,11 @@ def fetch_yf_daily_cached(
     else:
         combined = cached_df
 
-    new_counts = combined.groupby("ticker")["day"].nunique().to_dict() if not combined.empty else {}
-    total_ok = sum(1 for t in wanted if int(new_counts.get(t, 0)) >= 5)
-    complete = bool(wanted) and (total_ok / len(wanted)) >= 0.85 and len(ordered) == ok_n + err_n
+    # A long history in the cache says nothing about this refresh: count tickers whose last bar is recent, and mark
+    # the refresh as done only when the download itself went through, otherwise the next tick retries.
+    # Five days cover a weekend with a holiday next to it.
+    total_ok = _fresh_symbols(combined, "ticker", wanted, now_utc, max_age_days=5)
+    complete = bool(wanted) and not timed_out and (ok_n / len(wanted)) >= 0.85 and (total_ok / len(wanted)) >= 0.85
     if complete:
         _write_meta(meta_path, now_utc, {"tickers_ok": total_ok, "tickers_total": len(wanted)})
 
@@ -336,7 +377,9 @@ def fetch_hl_ext_daily_cached(
     cold_start_ms = int((now_utc.timestamp() - cold_days * 86400.0) * 1000.0)
     warm_start_ms = int((now_utc.timestamp() - warm_days * 86400.0) * 1000.0)
     cold_set = {c for c in wanted if int(counts.get(c, 0)) < 60}
-    ordered = sorted(wanted, key=lambda c: (0 if c in cold_set else 1, c))
+    # Oldest bars first: a refresh cut by the time budget or by 429 resumes where the last one stopped.
+    last_day = cached_df.groupby("coin")["day"].max().to_dict() if not cached_df.empty else {}
+    ordered = sorted(wanted, key=lambda c: (0 if c in cold_set else 1, last_day.get(c, pd.Timestamp.min.tz_localize("UTC")), c))
     new_rows: list[dict[str, Any]] = []
     ok_n = 0
     err_n = 0
@@ -389,9 +432,11 @@ def fetch_hl_ext_daily_cached(
     else:
         combined = cached_df
 
-    new_counts = combined.groupby("coin")["day"].nunique().to_dict() if not combined.empty else {}
-    total_ok = sum(1 for c in wanted if int(new_counts.get(c, 0)) >= 5)
-    if wanted and total_ok / len(wanted) >= 0.70:
+    # Perps trade around the clock, so a refreshed coin has today's bar. The refresh is done when most coins have it;
+    # a failed download must not reset the clock on the strength of the cached history.
+    total_ok = _fresh_symbols(combined, "coin", wanted, now_utc, max_age_days=1)
+    refreshed = _fresh_symbols(combined, "coin", wanted, now_utc, max_age_days=0)
+    if wanted and ok_n > 0 and refreshed / len(wanted) >= 0.70:
         _write_meta(meta_path, now_utc, {"coins_ok": total_ok, "coins_total": len(wanted)})
 
     status = "ok" if (wanted and total_ok / len(wanted) >= 0.70) else ("degraded" if total_ok > 0 else "down")
