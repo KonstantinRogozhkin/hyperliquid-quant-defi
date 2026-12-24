@@ -1,12 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "../apiClient";
-import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtPx, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { PortfolioCompareRow, PortfolioComparePayload, PortfolioLivePayload, PortfolioPosition } from "../types";
+import {
+  ago,
+  applyLive,
+  basisBadge,
+  BOOK_GROUPS,
+  bookGroup,
+  bookGroupTitle,
+  exposureByCoin,
+  groupLabel,
+  isFundPortfolio,
+  liveStatus,
+  portfolioSortValue,
+  promotionCell,
+  statusBadge,
+  type CoinExposure,
+  type PortfolioSortKey,
+  type T,
+} from "../portfoliosHelpers";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
+import type { PortfolioCompareRow, PortfolioComparePayload, PortfolioLivePayload } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
 import { AiArenaBoard } from "./AiArenaBoard";
 import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
 import { MultiSeriesChart, type SeriesLine } from "./Charts";
+import { PortfolioPositionsTable } from "./PortfolioPositionsTable";
+import { GlossarySortTh } from "./SortTh";
+
+export { ago, applyLive, basisBadge, groupLabel, isFundPortfolio, liveStatus, PortfolioPositionsTable, statusBadge, type T };
 
 const REFRESH_MS = 60_000;
 /** Live prices between ticks: the backend recomputes at most every 2 s. */
@@ -30,61 +53,6 @@ const BENCH_COLORS: Record<string, string> = { bench_tier0: "#94a3b8", bench_btc
 
 /** Filter of the strategy-books table; fund portfolios have their own table above it. */
 type GroupFilter = "all" | "book" | "live" | "sandbox";
-/** Order of the strategy-book subgroups: books, the fund's own CTA sleeve, Testnet, Sandbox. */
-const BOOK_GROUPS = ["book", "fund_sleeve", "live", "sandbox"] as const;
-type SortKey =
-  | "name"
-  | "equity_usd"
-  | "pnl_usd"
-  | "return_pct"
-  | "excess_vs_tier0_pct"
-  | "return_7d_pct"
-  | "sharpe"
-  | "max_drawdown_pct"
-  | "fund_weight_pct"
-  | "positions_count"
-  | "gross_exposure_usd"
-  | "open_pnl_usd";
-
-export type T = (en: string, ru: string) => string;
-
-export function groupLabel(group: string, t: T): string {
-  switch (group) {
-    case "fund":
-      return t("Fund", "Фонд");
-    case "fund_sleeve":
-      return t("Fund sleeve", "Рукав фонда");
-    case "live":
-      return t("Testnet", "Testnet");
-    case "sandbox":
-      return t("Sandbox", "Песочница");
-    default:
-      return t("Book", "Книга");
-  }
-}
-
-export function statusBadge(status: string, t: T): { cls: string; text: string } {
-  switch (status) {
-    case "running":
-      return { cls: "badge-ok", text: t("running", "работает") };
-    case "paused":
-      return { cls: "badge-warn", text: t("paused", "на паузе") };
-    case "stale":
-      return { cls: "badge-danger", text: t("no updates", "нет обновлений") };
-    default:
-      return { cls: "", text: "—" };
-  }
-}
-
-/** Fund portfolios: the live fund `autopilot` and its virtual copies `pf_<id>`. Everything else is a strategy book. */
-export function isFundPortfolio(row: Pick<PortfolioCompareRow, "group">): boolean {
-  return row.group === "fund";
-}
-
-/** Subgroup of a strategy book; unknown groups fall in with the books. */
-function bookGroup(row: PortfolioCompareRow): (typeof BOOK_GROUPS)[number] {
-  return (BOOK_GROUPS as readonly string[]).includes(row.group) ? (row.group as (typeof BOOK_GROUPS)[number]) : "book";
-}
 
 function matchesGroup(row: PortfolioCompareRow, filter: GroupFilter): boolean {
   if (filter === "all") return true;
@@ -92,42 +60,13 @@ function matchesGroup(row: PortfolioCompareRow, filter: GroupFilter): boolean {
   return bookGroup(row) === filter;
 }
 
-function bookGroupTitle(group: (typeof BOOK_GROUPS)[number], t: T): string {
-  switch (group) {
-    case "fund_sleeve":
-      return t("Fund sleeves", "Рукава фонда");
-    case "live":
-      return t("Testnet", "Testnet");
-    case "sandbox":
-      return t("Sandbox: research only, outside the fund", "Песочница: только исследования, вне фонда");
-    default:
-      return t("Books", "Книги");
-  }
-}
-
-function promotionCell(row: PortfolioCompareRow, t: T): { cls: string; text: string; title: string } {
-  const p = row.promotion;
-  if (!p) {
-    return row.id === "autopilot"
-      ? { cls: "", text: t("baseline", "база"), title: t("The live fund: the baseline of every Promotion Gate", "Живой фонд: база для каждого Promotion Gate") }
-      : { cls: "", text: "—", title: "" };
-  }
-  if (p.ready) return { cls: "badge-ok", text: t("ready", "готов"), title: t("Passed the Promotion Gate", "Прошёл Promotion Gate") };
-  return {
-    cls: "badge-warn",
-    text: `${fmtInt(p.days)} / ${fmtInt(p.min_days)} ${t("d", "дн")}`,
-    title: t("Days compared with the live fund / days required", "Дней в сравнении с живым фондом / нужно дней"),
-  };
-}
-
-export function ago(ms: number | null, nowMs: number, t: T): string {
-  if (!ms) return "—";
-  const min = Math.max(0, Math.round((nowMs - ms) / 60_000));
-  if (min < 60) return t(`${min} min ago`, `${min} мин назад`);
-  const h = Math.round(min / 60);
-  if (h < 48) return t(`${h} h ago`, `${h} ч назад`);
-  return t(`${Math.round(h / 24)} d ago`, `${Math.round(h / 24)} дн назад`);
-}
+const COIN_SORT_SPEC: Record<string, ColumnAccessor<CoinExposure>> = {
+  coin: { value: (c) => c.coin, defaultDir: "asc" },
+  long: (c) => c.long,
+  short: (c) => c.short,
+  net: (c) => c.net,
+  books: (c) => c.books.length,
+};
 
 function defaultSelection(rows: PortfolioCompareRow[]): string[] {
   const picked = rows.filter((r) => r.group === "fund" || r.group === "fund_sleeve").map((r) => r.id);
@@ -139,208 +78,6 @@ function defaultSelection(rows: PortfolioCompareRow[]): string[] {
     picked.push(r.id);
   }
   return picked;
-}
-
-/** Put live P&L, equity and position prices from `/api/v1/portfolios/live` over the tick payload. */
-export function applyLive(rows: PortfolioCompareRow[], live: PortfolioLivePayload | null): PortfolioCompareRow[] {
-  if (!live || !live.portfolios || Array.isArray(live.portfolios)) return rows;
-  return rows.map((row) => {
-    const o = live.portfolios[row.id];
-    if (!o) return row;
-    const byLabel = new Map(o.positions.map((p) => [p.label, p]));
-    return {
-      ...row,
-      pnl_basis: o.pnl_basis,
-      equity_usd: o.equity_usd,
-      net_equity_usd: o.net_equity_usd,
-      pnl_usd: o.pnl_usd,
-      open_pnl_usd: o.open_pnl_usd,
-      return_pct: o.return_pct,
-      positions: row.positions.map((p) => {
-        const lp = byLabel.get(p.label);
-        if (!lp) return p;
-        return lp.live ? { ...p, mark_px: lp.mark_px, pnl_usd: lp.pnl_usd, live: true } : { ...p, live: false };
-      }),
-    };
-  });
-}
-
-export function basisBadge(basis: string | null | undefined, t: T): { cls: string; text: string; title: string } | null {
-  switch (basis) {
-    case "live":
-      return { cls: "badge-ok", text: t("live", "живые цены"), title: t("Open positions revalued at live prices", "Открытые позиции пересчитаны по живым ценам") };
-    case "partial":
-      return {
-        cls: "badge-warn",
-        text: t("partly live", "частично живые"),
-        title: t("Some positions have no live price and keep the last tick's value", "У части позиций нет живой цены, для них значение последнего тика"),
-      };
-    case "estimate":
-      return {
-        cls: "badge-warn",
-        text: t("live estimate", "оценка по живым"),
-        title: t("The fund's move is estimated from its sleeves' live moves", "Движение фонда оценено по живому движению его рукавов"),
-      };
-    default:
-      return null;
-  }
-}
-
-export function liveStatus(live: PortfolioLivePayload | null, t: T): { cls: string; text: string; title: string } {
-  const m = live?.marks;
-  if (m?.live) {
-    const age = m.snapshot_age_s === null ? "" : ` · ${fx(m.snapshot_age_s, 0, t(" s", " с"))}`;
-    return {
-      cls: "badge-ok",
-      text: `${t("Live prices", "Живые цены")}${age}`,
-      title: t("Open P&L and equity follow live prices, refreshed every 5 seconds", "PnL открытых позиций и капитал идут по живым ценам, обновление каждые 5 секунд"),
-    };
-  }
-  const reason =
-    m?.state === "stale"
-      ? t("the price feed has not updated", "поток цен не обновлялся")
-      : m?.state === "disconnected"
-        ? t("the price feed is disconnected", "поток цен отключён")
-        : t("no live price feed", "нет потока живых цен");
-  return {
-    cls: "badge-warn",
-    text: t("Prices not live", "Цены не живые"),
-    title: t(`Showing the last tick's values: ${reason}`, `Показаны значения последнего тика: ${reason}`),
-  };
-}
-
-function sortValue(row: PortfolioCompareRow, key: SortKey): number | string | null {
-  if (key === "name") return row.name.toLowerCase();
-  if (key === "equity_usd") return row.net_equity_usd ?? row.equity_usd;
-  return num(row[key]);
-}
-
-const POSITION_COLUMNS: Array<{ key: keyof PortfolioPosition; en: string; ru: string; kind: "text" | "usd" | "signed" | "px" | "pct" | "h" | "w" }> = [
-  { key: "label", en: "Asset", ru: "Актив", kind: "text" },
-  { key: "side", en: "Side", ru: "Сторона", kind: "text" },
-  { key: "venue", en: "Venue", ru: "Площадка", kind: "text" },
-  { key: "notional_usd", en: "Notional", ru: "Объём", kind: "usd" },
-  { key: "weight_pct", en: "Weight", ru: "Доля", kind: "w" },
-  { key: "entry_px", en: "Entry", ru: "Вход", kind: "px" },
-  { key: "mark_px", en: "Mark", ru: "Цена", kind: "px" },
-  { key: "pnl_usd", en: "P&L", ru: "PnL", kind: "signed" },
-  { key: "apr_pct", en: "APR", ru: "APR", kind: "pct" },
-  { key: "hours_held", en: "Held", ru: "В сделке", kind: "h" },
-];
-
-function sideText(side: string | null, t: T): string {
-  if (!side) return "—";
-  const s = side.toLowerCase();
-  if (s === "long") return t("long", "лонг");
-  if (s === "short") return t("short", "шорт");
-  return side;
-}
-
-export function PortfolioPositionsTable({ rows, truncated }: { rows: PortfolioPosition[]; truncated?: boolean }) {
-  const { t, lang } = useLang();
-  if (!rows.length) {
-    return <div className="muted">{t("No open positions right now.", "Сейчас открытых позиций нет.")}</div>;
-  }
-  const cols = POSITION_COLUMNS.filter((c) => rows.some((r) => r[c.key] !== null && r[c.key] !== undefined));
-  return (
-    <div className="table-wrap">
-      <table className="pf-positions" data-testid="portfolio-positions">
-        <thead>
-          <tr>
-            {cols.map((c) => (
-              <th key={c.key} className={c.kind === "text" ? undefined : "num"}>
-                {lang === "ru" ? c.ru : c.en}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={`${r.label}-${i}`}>
-              {cols.map((c) => {
-                const v = r[c.key];
-                if (c.kind === "text") {
-                  const text = c.key === "side" ? sideText(r.side, t) : v === null || v === undefined ? "—" : String(v);
-                  const cls = c.key === "side" ? (r.side === "long" ? "pos" : r.side === "short" ? "neg" : "") : "mono";
-                  return (
-                    <td key={c.key} className={cls}>
-                      {text}
-                    </td>
-                  );
-                }
-                const n = num(v);
-                const tickOnly = r.live === false && (c.key === "mark_px" || c.key === "pnl_usd");
-                const text =
-                  c.kind === "usd"
-                    ? fmtUsd(n, 0)
-                    : c.kind === "signed"
-                      ? fmtSignedUsd(n)
-                      : c.kind === "px"
-                        ? fmtPx(n)
-                        : c.kind === "pct"
-                          ? fmtPct(n, 1)
-                          : c.kind === "w"
-                            ? fmtPct(n, 2, false)
-                            : n === null
-                              ? "—"
-                              : fx(n, n >= 10 ? 0 : 1, t("h", "ч"));
-                return (
-                  <td
-                    key={c.key}
-                    className={`num ${c.kind === "signed" ? signCls(n) : ""} ${tickOnly ? "muted" : ""}`}
-                    title={tickOnly ? t("Last tick's price, not live", "Цена последнего тика, не живая") : undefined}
-                  >
-                    {text}
-                    {tickOnly ? "*" : ""}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {truncated && <small className="muted">{t("Largest positions shown.", "Показаны крупнейшие позиции.")}</small>}
-      {rows.some((r) => r.live === false) && (
-        <small className="muted" data-testid="positions-tick-note">
-          {" "}
-          {t("* last tick's price: no live price for this asset right now.", "* цена последнего тика: живой цены по этому активу сейчас нет.")}
-        </small>
-      )}
-    </div>
-  );
-}
-
-interface CoinExposure {
-  coin: string;
-  long: number;
-  short: number;
-  net: number;
-  books: string[];
-}
-
-/** Sum of signed position notionals by asset across the books (the fund's own rows are sleeves, not assets). */
-function exposureByCoin(rows: PortfolioCompareRow[]): CoinExposure[] {
-  const map = new Map<string, CoinExposure>();
-  for (const row of rows) {
-    if (row.group === "fund") continue;
-    for (const p of row.positions) {
-      let signed = num(p.signed_notional_usd);
-      if (signed === null) {
-        const n = num(p.notional_usd);
-        if (n === null || !p.side) continue;
-        const side = p.side.toLowerCase();
-        if (side !== "long" && side !== "short") continue;
-        signed = side === "long" ? n : -n;
-      }
-      const hit = map.get(p.label) ?? { coin: p.label, long: 0, short: 0, net: 0, books: [] };
-      if (signed >= 0) hit.long += signed;
-      else hit.short += signed;
-      hit.net += signed;
-      if (!hit.books.includes(row.name)) hit.books.push(row.name);
-      map.set(p.label, hit);
-    }
-  }
-  return [...map.values()].sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
 }
 
 export function PortfoliosWorkspace({
@@ -359,7 +96,7 @@ export function PortfoliosWorkspace({
   const [group, setGroup] = useState<GroupFilter>("all");
   const [runningOnly, setRunningOnly] = useState(false);
   const [bench, setBench] = useState<Record<string, boolean>>({ bench_tier0: true, bench_btc: false });
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "return_pct", desc: true });
+  const [sort, setSort] = useState<{ key: PortfolioSortKey; desc: boolean }>({ key: "return_pct", desc: true });
   const [showAllCoins, setShowAllCoins] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [live, setLive] = useState<PortfolioLivePayload | null>(null);
@@ -428,8 +165,8 @@ export function PortfoliosWorkspace({
     const list = rows.filter((r) => !runningOnly || r.status === "running");
     const dir = sort.desc ? -1 : 1;
     return [...list].sort((a, b) => {
-      const va = sortValue(a, sort.key);
-      const vb = sortValue(b, sort.key);
+      const va = portfolioSortValue(a, sort.key);
+      const vb = portfolioSortValue(b, sort.key);
       if (va === null && vb === null) return 0;
       if (va === null) return 1;
       if (vb === null) return -1;
@@ -462,6 +199,7 @@ export function PortfoliosWorkspace({
 
   const focus = rows.find((r) => r.id === focusId) ?? null;
   const coins = useMemo(() => exposureByCoin(rows.filter((r) => r.status === "running")), [rows]);
+  const coinSort = useColumnSort(coins, COIN_SORT_SPEC, { lang });
 
   const toggle = (id: string) => {
     const cur = new Set(chosen);
@@ -469,20 +207,23 @@ export function PortfoliosWorkspace({
     else cur.add(id);
     setSelected([...cur]);
   };
-  const sortBy = (key: SortKey) => setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: key !== "name" && key !== "max_drawdown_pct" }));
-  const th = (key: SortKey, en: string, ru: string, title?: string) => (
-    <th className={key === "name" ? undefined : "num"} aria-sort={sort.key === key ? (sort.desc ? "descending" : "ascending") : "none"} title={title}>
-      <button type="button" className="pf-sort" onClick={() => sortBy(key)}>
-        {lang === "ru" ? ru : en}
-        {sort.key === key ? (sort.desc ? " ↓" : " ↑") : ""}
-      </button>
-    </th>
+  const sortBy = (key: PortfolioSortKey) => setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: key !== "name" && key !== "max_drawdown_pct" }));
+  const th = (key: PortfolioSortKey, en: string, ru: string, title?: string) => (
+    <GlossarySortTh
+      label={lang === "ru" ? ru : en}
+      tip={title}
+      num={key !== "name"}
+      active={sort.key === key}
+      dir={sort.key === key ? (sort.desc ? "desc" : "asc") : key !== "name" && key !== "max_drawdown_pct" ? "desc" : "asc"}
+      onSort={() => sortBy(key)}
+    />
   );
 
   const headRow = (variant: "fund" | "book") => (
     <tr>
       <th aria-label={t("On chart", "На графике")} />
       {th("name", "Portfolio", "Портфель")}
+      {th("days_tracked", "Days live", "Дней в работе", t("Days the portfolio has been running", "Сколько дней портфель находится в работе"))}
       {variant === "fund" ? th("equity_usd", "Net equity", "Капитал нетто") : th("equity_usd", "Equity", "Капитал")}
       {th("pnl_usd", "P&L", "Результат")}
       {th("return_pct", "Return", "Доходность", t("After the fund's fee model", "С учётом модели комиссий фонда"))}
@@ -490,13 +231,9 @@ export function PortfoliosWorkspace({
       {th("return_7d_pct", "7d", "7 дн")}
       {th("sharpe", "Sharpe", "Шарп")}
       {th("max_drawdown_pct", "Max DD", "Макс. просадка")}
-      {variant === "fund" ? (
-        <th className="num" title={t("Promotion Gate against the live fund", "Promotion Gate против живого фонда")}>
-          {t("Promotion", "Продвижение")}
-        </th>
-      ) : (
-        th("fund_weight_pct", "In fund", "Доля в фонде")
-      )}
+      {variant === "fund"
+        ? th("promotion", "Promotion", "Продвижение", t("Promotion Gate against the live fund", "Promotion Gate против живого фонда"))
+        : th("fund_weight_pct", "In fund", "Доля в фонде")}
       {th("positions_count", "Positions", "Позиций")}
       {th("gross_exposure_usd", "Exposure", "Экспозиция")}
       {th("open_pnl_usd", "Open P&L", "PnL открытых")}
@@ -550,11 +287,9 @@ export function PortfoliosWorkspace({
                 {basis.text}
               </span>
             )}
-            <small className="muted">
-              {fmtInt(r.days_tracked)} {t("d", "дн")}
-            </small>
           </div>
         </td>
+        <td className="num">{r.days_tracked === null || r.days_tracked === undefined ? "—" : fmtInt(r.days_tracked)}</td>
         <td className="num">{fmtUsd(r.net_equity_usd ?? r.equity_usd, 0)}</td>
         <td className={`num ${signCls(r.pnl_usd)}`}>{fmtSignedUsd(r.pnl_usd)}</td>
         <td className={`num ${signCls(r.return_pct)}`}>{fmtPct(r.return_pct)}</td>
@@ -746,7 +481,7 @@ export function PortfoliosWorkspace({
                   {bookSections.map((sec) => (
                     <tbody key={sec.group} data-testid={`portfolios-books-${sec.group}`}>
                       <tr className="pf-group-row">
-                        <th colSpan={13} scope="colgroup">
+                        <th colSpan={14} scope="colgroup">
                           {bookGroupTitle(sec.group, t)} <span className="muted">({fmtInt(sec.rows.length)})</span>
                         </th>
                       </tr>
@@ -842,15 +577,15 @@ export function PortfoliosWorkspace({
                 <table className="pf-table">
                   <thead>
                     <tr>
-                      <th>{t("Asset", "Актив")}</th>
-                      <th className="num">{t("Long", "Лонг")}</th>
-                      <th className="num">{t("Short", "Шорт")}</th>
-                      <th className="num">{t("Net", "Нетто")}</th>
-                      <th>{t("Portfolios", "Портфели")}</th>
+                      <GlossarySortTh label={t("Asset", "Актив")} {...coinSort.thProps("coin")} />
+                      <GlossarySortTh label={t("Long", "Лонг")} {...coinSort.thProps("long", true)} />
+                      <GlossarySortTh label={t("Short", "Шорт")} {...coinSort.thProps("short", true)} />
+                      <GlossarySortTh label={t("Net", "Нетто")} {...coinSort.thProps("net", true)} />
+                      <GlossarySortTh label={t("Portfolios", "Портфели")} {...coinSort.thProps("books")} />
                     </tr>
                   </thead>
                   <tbody>
-                    {(showAllCoins ? coins : coins.slice(0, 12)).map((c) => (
+                    {(showAllCoins ? coinSort.sorted : coinSort.sorted.slice(0, 12)).map((c) => (
                       <tr key={c.coin}>
                         <td className="mono">{c.coin}</td>
                         <td className="num pos">{fmtUsd(c.long, 0)}</td>

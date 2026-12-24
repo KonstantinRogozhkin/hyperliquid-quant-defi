@@ -1,6 +1,12 @@
 import { useMemo, useState } from "react";
 import { PaybackFanChart } from "./Charts";
-import { KpiLabel, SectionTitle, Th } from "./Tooltip";
+import {
+  PaybackBorosLocksTable,
+  PaybackClosedDealsTable,
+  PaybackOpenDealsTable,
+  PaybackStrategiesTable,
+} from "./CapitalPaybackTables";
+import { KpiLabel, SectionTitle } from "./Tooltip";
 import { churnVerdictBadge } from "../churnVerdict";
 import { fmtCostUsd, fmtDuration, fmtPct, fmtSignedUsd, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -534,23 +540,7 @@ export function CapitalPaybackTab({
             {t("Click a row to plot its forecast fan above", "Нажмите на строку, чтобы построить её прогноз выше")}
           </span>
         </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <Th k="colStratBench" />
-                <Th k="colPbCapital" num />
-                <Th k="colPbFeeBudget" num />
-                <Th k="colPbEarnedCarry" num />
-                <Th k="colBasisMtm" num />
-                <Th k="colPbProgress" />
-                <Th k="colPbVelocity" num />
-                <Th k="colPbEtaStatus" />
-              </tr>
-            </thead>
-            <tbody>{coreStrategies.map((row) => renderStrategyRow(row))}</tbody>
-          </table>
-        </div>
+        <PaybackStrategiesTable rows={coreStrategies} renderRow={renderStrategyRow} />
       </section>
 
       {/* 3B. Open Deals & Reserve Payback Anatomy (Core Portfolio) */}
@@ -583,37 +573,14 @@ export function CapitalPaybackTab({
             </div>
           )}
         </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <Th k="colCoin" />
-                <Th k="colStratBench" />
-                <Th k="colDirection" />
-                <Th k="colNotional" num />
-                <Th k="colPbFeeBudget" num />
-                <Th k="colPbEarnedCarry" num />
-                <Th k="colBasisMtm" num />
-                <Th k="colPbProgress" />
-                <Th k="colPbVelocity" num />
-                <Th k="colPbEtaStatus" />
-              </tr>
-            </thead>
-            <tbody>
-              {openDeals.map((d, idx) => renderOpenDealRow(d, idx))}
-              {openDeals.length === 0 && (
-                <tr>
-                  <td colSpan={10} className="muted">
-                    {t(
-                      "No open positions in the selected portfolio — waiting in cash for clean entry spreads.",
-                      "В выбранном портфеле сейчас нет открытых позиций — ожидание устойчивого спреда в кэше.",
-                    )}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        <PaybackOpenDealsTable
+          rows={openDeals}
+          renderRow={renderOpenDealRow}
+          emptyText={t(
+            "No open positions in the selected portfolio — waiting in cash for clean entry spreads.",
+            "В выбранном портфеле сейчас нет открытых позиций — ожидание устойчивого спреда в кэше.",
+          )}
+        />
       </section>
 
       {/* 3C. Closed Deals & Payback Hit-Rate */}
@@ -678,50 +645,7 @@ export function CapitalPaybackTab({
             })}
           </div>
 
-          {closedDeals.length > 0 && (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{t("Coin", "Монета")}</th>
-                    <th>{t("Portfolio", "Портфель")}</th>
-                    <th>{t("Closed UTC", "Закрыта (UTC)")}</th>
-                    <th className="num">{t("Hold", "Удержание")}</th>
-                    <th className="num">{t("Round-Trip Fees", "Комиссии круга")}</th>
-                    <th className="num">{t("Realized Net PnL", "Чистый итог")}</th>
-                    <th>{t("Payback", "Окупаемость")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {closedDeals.map((cd, idx) => (
-                    <tr key={`${cd.strategy_id}-${cd.symbol}-${cd.closed_at_utc}-${idx}`}>
-                      <td>
-                        <strong>{cd.symbol}</strong>
-                      </td>
-                      <td>{isRu ? cd.strategy_label_ru : cd.strategy_label_en}</td>
-                      <td className="mono muted">
-                        {cd.closed_at_utc === "Closed" ? t("Closed", "Закрыта") : cd.closed_at_utc}
-                      </td>
-                      <td className="num mono">
-                        {typeof cd.hours_held === "number" ? fmtDuration(cd.hours_held, ` ${t("h", "ч")}`) : "—"}
-                      </td>
-                      <td className="num warn">{fmtCostUsd(cd.round_trip_cost_usd)}</td>
-                      <td className={`num ${signCls(cd.net_pnl_usd)}`}>
-                        {cd.net_pnl_usd !== null ? fmtSignedUsd(cd.net_pnl_usd) : "—"}
-                      </td>
-                      <td>
-                        <span className={`badge ${cd.paid_back ? "badge-ok" : "badge-warn"}`}>
-                          {cd.paid_back
-                            ? t("Paid back", "Окупилась")
-                            : t("Exited early", "Выход до нуля")}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          {closedDeals.length > 0 && <PaybackClosedDealsTable rows={closedDeals} />}
         </section>
       )}
 
@@ -747,45 +671,7 @@ export function CapitalPaybackTab({
               {borosLocks.length} {t("fixed-rate markets", "рынков фикс. ставки")}
             </span>
           </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>{t("Underlying", "Актив")}</th>
-                  <th>{t("Boros Market", "Рынок Boros")}</th>
-                  <th className="num">{t("Maturity", "До экспирации")}</th>
-                  <th className="num">{t("Fixed Bid APR", "Фикс. Bid APR")}</th>
-                  <th className="num">{t("Floating APR", "Плавающий APR")}</th>
-                  <th className="num">{t("Lock Edge", "Премия фиксации")}</th>
-                  <th>{t("Hedge Note", "Комментарий")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {borosLocks.map((bl) => (
-                  <tr key={bl.market_id}>
-                    <td>
-                      <strong>{bl.underlying}</strong>{" "}
-                      {bl.held_in_spot_perp && (
-                        <span className="badge badge-ok" style={{ marginLeft: 4 }}>
-                          {t("Held in Spot+Perp", "В портфеле Spot+Perp")}
-                        </span>
-                      )}
-                    </td>
-                    <td className="mono">{bl.symbol}</td>
-                    <td className="num mono">
-                      {fmtDuration(bl.days_to_maturity, ` ${t("d", "дн.")}`)}
-                    </td>
-                    <td className="num pos">
-                      <strong>{fmtPct(bl.fixed_bid_apr_pct, 2)}</strong>
-                    </td>
-                    <td className={`num ${signCls(bl.floating_apr_pct)}`}>{fmtPct(bl.floating_apr_pct, 2)}</td>
-                    <td className={`num ${signCls(bl.lock_edge_pct)}`}>{fmtPct(bl.lock_edge_pct, 2)}</td>
-                    <td className="muted">{isRu ? bl.note_ru : bl.note_en}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <PaybackBorosLocksTable rows={borosLocks} />
         </section>
       )}
 
@@ -829,22 +715,8 @@ export function CapitalPaybackTab({
           </div>
 
           {expStrategies.length > 0 && (
-            <div className="table-wrap" style={{ marginBottom: expChurnRows.length > 0 || expOpenDeals.length > 0 ? 14 : 0 }}>
-              <table>
-                <thead>
-                  <tr>
-                    <Th k="colStratBench" />
-                    <Th k="colPbCapital" num />
-                    <Th k="colPbFeeBudget" num />
-                    <Th k="colPbEarnedCarry" num />
-                    <Th k="colBasisMtm" num />
-                    <Th k="colPbProgress" />
-                    <Th k="colPbVelocity" num />
-                    <Th k="colPbEtaStatus" />
-                  </tr>
-                </thead>
-                <tbody>{expStrategies.map((row) => renderStrategyRow(row))}</tbody>
-              </table>
+            <div style={{ marginBottom: expChurnRows.length > 0 || expOpenDeals.length > 0 ? 14 : 0 }}>
+              <PaybackStrategiesTable rows={expStrategies} renderRow={renderStrategyRow} />
             </div>
           )}
 
@@ -873,24 +745,8 @@ export function CapitalPaybackTab({
                     )}
               </button>
               {showExpPositions && (
-                <div className="table-wrap" style={{ marginTop: 10 }}>
-                  <table>
-                    <thead>
-                      <tr>
-                        <Th k="colCoin" />
-                        <Th k="colStratBench" />
-                        <Th k="colDirection" />
-                        <Th k="colNotional" num />
-                        <Th k="colPbFeeBudget" num />
-                        <Th k="colPbEarnedCarry" num />
-                        <Th k="colBasisMtm" num />
-                        <Th k="colPbProgress" />
-                        <Th k="colPbVelocity" num />
-                        <Th k="colPbEtaStatus" />
-                      </tr>
-                    </thead>
-                    <tbody>{expOpenDeals.map((d, idx) => renderOpenDealRow(d, idx))}</tbody>
-                  </table>
+                <div style={{ marginTop: 10 }}>
+                  <PaybackOpenDealsTable rows={expOpenDeals} renderRow={renderOpenDealRow} />
                 </div>
               )}
             </div>
