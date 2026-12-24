@@ -46,6 +46,7 @@ class BootstrapMixin(SchedulerBase):
             "listing_short_paper": self.paper_dir / "hl_listing_short_paper" / "state.json",
             "promoted_alpha_pool_paper": self.paper_dir / "hl_promoted_alpha_pool_paper" / "state.json",
             "xs_meta_combiner": self.paper_dir / "hl_xs_meta_combiner" / "state.json",
+            "data_backup": self.paper_dir / "hl_data_backup" / "latest.json",
         }
         return sentinels.get(job_name)
 
@@ -116,7 +117,7 @@ class BootstrapMixin(SchedulerBase):
 
     def run_bootstrap_readonly(self) -> None:
         """Seed missing or degraded read-only snapshots on startup so every dashboard tab is healthy."""
-        slow_studies = {"mm_calibration", "settlement_study"}
+        slow_studies = {"mm_calibration", "settlement_study", "data_backup"}
         fast_jobs: list[JobSpec] = []
         heavy_jobs: list[JobSpec] = []
         for job in self.jobs:

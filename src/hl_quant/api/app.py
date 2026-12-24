@@ -260,6 +260,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         ("forward_paper", "hl_forward_paper/state.json"),
         ("uw_feed", "hl_uw_feed/snapshot.json"),
         ("ai_council_tick", "hl_ai_council/last_run.json"),
+        ("data_backup", "hl_data_backup/latest.json"),
     ]
 )
 
@@ -480,6 +481,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "ai_council_tick": 420,
     "forward_paper": 360,
     "uw_feed": 1800,
+    "data_backup": 1800,
 }
 
 ARTIFACT_TO_JOB_NAME: dict[str, str] = {

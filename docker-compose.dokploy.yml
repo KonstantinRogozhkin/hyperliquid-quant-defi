@@ -60,6 +60,10 @@ services:
       HL_DATA_ROOT: /app/data/paper
       HL_BUILD_SHA: ${DEPLOY_SHA}
       HL_WORKER_BOOTSTRAP_READONLY: ${HL_WORKER_BOOTSTRAP_READONLY:-true}
+      # Daily copy of the fund's data (job data_backup) on its own volume, mounted only here.
+      HL_BACKUP_DIR: /app/backups
+      HL_BACKUP_MAX_TOTAL_GB: ${HL_BACKUP_MAX_TOTAL_GB:-10}
+      HL_BACKUP_MIN_FREE_GB: ${HL_BACKUP_MIN_FREE_GB:-5}
       HL_CEX_DEX_CANARY_DRY: ${HL_CEX_DEX_CANARY_DRY:-true}
       HL_WORKER_STARTUP_CATCHUP_MIN: ${HL_WORKER_STARTUP_CATCHUP_MIN:-20}
       HL_TELEGRAM_ENABLED: ${HL_TELEGRAM_ENABLED:-true}
@@ -150,6 +154,7 @@ services:
       NUMEXPR_NUM_THREADS: "1"
     volumes:
       - hl-data:/app/data:rw
+      - hl-backups:/app/backups:rw
       - hl-gemini-auth:/home/appuser/.gemini:rw
     stop_grace_period: 30s
     restart: unless-stopped
@@ -194,4 +199,5 @@ services:
 
 volumes:
   hl-data:
+  hl-backups:
   hl-gemini-auth:
