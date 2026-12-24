@@ -53,9 +53,12 @@ from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 
 TRIAL_COHORT = "forward_trial"
 AI_ARENA_COHORT = "ai_arena"
-# Reset AI Arena leaderboard after unifying rebalance execution rules across all 12 arms.
-AI_ARENA_COHORT_RESET_UTC = "2026-12-22T18:00:00Z"
-AI_ARENA_COHORT_RESET_MS = 1_797_962_400_000
+# Starts of the AI Arena's comparison periods, oldest first. A start takes effect with the first tick after it;
+# until then the period before it goes on, so a reset can be merged ahead of time.
+AI_ARENA_COHORT_RESETS_MS = (
+    1_797_962_400_000,  # 2026-12-22T18:00:00Z: one set of rebalance execution rules for all 12 arms
+    1_798_178_400_000,  # 2026-12-25T06:00:00Z: models decide on their own book (PR #448), the 12 h arm included
+)
 BENCHMARK = "tier0_compounded_365"
 SUMMARY_VERSION = 2
 # Code revisions kept in the summary's log; older ones only count.
@@ -385,6 +388,8 @@ def write_ai_arena_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> d
         return None
     path = cohort_summary_path(data_root, AI_ARENA_COHORT)
     previous = read_json_safe(path)
+    states = [portfolio_store(data_root, spec.id).read_state() or {} for spec in arms.values()]
+    last_ms = max(as_int(state.get("last_tick_ms")) for state in states)
     arena_comparisons = tuple((arm, "A") for arm in arms if arm != "A" and "A" in arms)
     summary = trial_summary(
         data_root,
@@ -393,7 +398,7 @@ def write_ai_arena_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> d
         revision=economic_revision(),
         cohort_id=AI_ARENA_COHORT,
         comparisons=arena_comparisons,
-        min_ts_ms=AI_ARENA_COHORT_RESET_MS,
+        min_ts_ms=max((ms for ms in AI_ARENA_COHORT_RESETS_MS if ms <= last_ms), default=None),
     )
     if summary is not None:
         write_json_atomic(path, summary)
@@ -402,8 +407,7 @@ def write_ai_arena_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> d
 
 __all__ = [
     "AI_ARENA_COHORT",
-    "AI_ARENA_COHORT_RESET_MS",
-    "AI_ARENA_COHORT_RESET_UTC",
+    "AI_ARENA_COHORT_RESETS_MS",
     "BENCHMARK",
     "MAX_LOGGED_REVISIONS",
     "TRIAL_COHORT",
