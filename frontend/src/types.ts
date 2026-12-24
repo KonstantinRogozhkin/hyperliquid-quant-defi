@@ -136,6 +136,8 @@ export interface WorkerJobStatus {
   runs_failed: number;
   alerted_failed?: boolean;
   last_failure_alert_utc?: string | null;
+  /** Runs of only a part of the job (one book's stops, one portfolio), by label; they never change the fields above. */
+  partial_runs?: Record<string, Partial<WorkerJobStatus>>;
   next_run_utc: string;
 }
 
@@ -1656,6 +1658,10 @@ export interface LiveAccountPayload {
   account_mode: string;
   is_unified_account: boolean;
   degraded_sections?: string[];
+  /** HIP-3 builder dexes that hold money or a position; their equity is in `summary.hip3_account_value_usd`. */
+  hip3_active_dexes?: string[];
+  /** Number of builder dexes past the scan limit: they are not read at all. */
+  hip3_dexes_skipped?: number;
   cache_hit: boolean;
   cache_age_s: number;
   cache_ttl_s: number;
@@ -1663,6 +1669,7 @@ export interface LiveAccountPayload {
     total_net_worth_usd: number | null;
     perp_equity_usd: number | null;
     raw_perp_account_value_usd: number;
+    hip3_account_value_usd?: number | null;
     free_margin_usd: number;
     withdrawable_usd: number;
     margin_used_usd: number;

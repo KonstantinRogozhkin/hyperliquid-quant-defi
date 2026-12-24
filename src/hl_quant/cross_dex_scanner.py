@@ -14,7 +14,7 @@ for ``$10k`` and ``$50k`` clip sizes plus bridge/rebalancing drag.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import math
 import threading
 import time
@@ -384,10 +384,13 @@ def fetch_aster_quotes(
         cached_ts, cached_map = _ASTER_FUNDING_INFO_CACHE.get(cache_key, (0.0, {}))
         cache_fresh = bool(cached_map) and (now_mono - cached_ts) < _ASTER_FUNDING_INFO_TTL_S
         interval_map: dict[str, float] = dict(cached_map)
+    # Without the endpoint's answer the 8h default is a guess (same rule as ``fetch_binance_live_quotes``).
+    intervals_known = bool(interval_map)
     if not cache_fresh:
         try:
             fi_r = client.get(f"{ASTER_FAPI}/fapi/v1/fundingInfo")
             if fi_r.status_code == 200 and isinstance(fi_r.json(), list):
+                intervals_known = True
                 fresh_map: dict[str, float] = {}
                 for row in fi_r.json():
                     if isinstance(row, dict) and row.get("symbol"):
@@ -441,7 +444,8 @@ def fetch_aster_quotes(
         mark = as_float(item.get("markPrice"), 0.0)
         if mark <= 0.0:
             continue
-        interval_h = max(1.0, interval_map.get(raw_sym) or as_float(item.get("fundingIntervalHours"), 0.0) or 8.0)
+        item_iv_h = as_float(item.get("fundingIntervalHours"), 0.0)
+        interval_h = max(1.0, interval_map.get(raw_sym) or item_iv_h or 8.0)
         rate_raw = as_float(item.get("lastFundingRate"), 0.0)
         rate_h = rate_raw / interval_h
         next_ms = int(as_float(item.get("nextFundingTime"), 0.0)) or None
@@ -460,6 +464,7 @@ def fetch_aster_quotes(
             funding_interval_h=interval_h,
             next_funding_ms=next_ms,
             vol_missing=not vol_ok,
+            interval_verified=intervals_known or item_iv_h > 0.0,
             oi_missing=True,
         )
 
@@ -572,22 +577,7 @@ def fetch_aster_quotes(
                     pool.shutdown(wait=False, cancel_futures=True)
 
         for coin_k, (q, oi_val) in resolved_oi.items():
-            out[coin_k] = DexMarketQuote(
-                dex=q.dex,
-                coin=q.coin,
-                raw_symbol=q.raw_symbol,
-                mark_px=q.mark_px,
-                funding_rate_h=q.funding_rate_h,
-                funding_apr_pct=q.funding_apr_pct,
-                day_vol_usd=q.day_vol_usd,
-                oi_usd=oi_val,
-                spread_bps=q.spread_bps,
-                oracle_px=q.oracle_px,
-                funding_interval_h=q.funding_interval_h,
-                next_funding_ms=q.next_funding_ms,
-                vol_missing=q.vol_missing,
-                oi_missing=False,
-            )
+            out[coin_k] = replace(q, oi_usd=oi_val, oi_missing=False)
         if updated_oi:
             with _ASTER_OI_LOCK:
                 if len(_ASTER_OI_CACHE) > 64 and cache_key not in _ASTER_OI_CACHE:

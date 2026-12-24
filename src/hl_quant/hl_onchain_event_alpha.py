@@ -37,6 +37,7 @@ import pandas as pd
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import hl_liquidation_and_funding_alpha as liq
 from hl_quant.common.parquet import append_parquet_bounded as _append_parquet, write_parquet_atomic as _write_parquet_atomic
+from hl_quant.data.whale_walls import walls_to_publish
 
 
 @dataclass(frozen=True, slots=True)
@@ -682,11 +683,7 @@ def run_onchain_event_tick(
     live_task_count = int(need_markets) + int(need_evm) + int(need_hlp) + int(need_liq)
 
     def _run_liq_scan() -> liq.LiquidationAndFundingAlphaSnapshot:
-        shared_cache = (
-            (state_dir.parent / "whales_cache.json")
-            if state_dir.parent.exists()
-            else (state_dir / "whales_cache.json")
-        )
+        shared_cache = (state_dir.parent if state_dir.parent.exists() else state_dir) / "whales_cache.json"
         return asyncio.run(
             liq.run_liquidation_and_funding_alpha_scan(
                 top_whales=cfg.top_whales,
@@ -781,7 +778,10 @@ def run_onchain_event_tick(
     graded_h6 = grade_forward_outcomes(h6_path, marks, now_ms=ts_ms)
 
     # 2. Extract current tick events + HLP MM PnL Inversion regime
-    h2_rows = extract_h2_liq_events(liq_snap.clusters, ts_ms=ts_ms, cfg=cfg)
+    h2_rows = walls_to_publish(
+        extract_h2_liq_events(liq_snap.clusters, ts_ms=ts_ms, cfg=cfg), prev_snapshot,
+        whales_failed=liq_snap.whales_failed, whales_scanned=liq_snap.whales_scanned, now_ms=ts_ms,
+    )
     h4_rows = extract_h4_evm_dislocations(evm_snap, ts_ms=ts_ms, cfg=cfg)
     h5_rows = extract_h5_hlp_inventory_skew(child_states, marks, hlp_tvl_usd=tvl_val, ts_ms=ts_ms, cfg=cfg)
     h6_rows = extract_h6_book_mark_oracle_dislocations(perps, ts_ms=ts_ms, cfg=cfg)
@@ -789,7 +789,7 @@ def run_onchain_event_tick(
         child_states, mark_prices=marks, prev_snapshot=prev_snapshot, hlp_cum_pnl_usd=cum_pnl_val
     )
 
-    h2_df = _append_parquet(h2_path, h2_rows)
+    h2_df = _append_parquet(h2_path, [r for r in h2_rows if r["ts_ms"] == ts_ms])
     h4_df = _append_parquet(h4_path, h4_rows)
     h5_df = _append_parquet(h5_path, h5_rows)
     h6_df = _append_parquet(h6_path, h6_rows)
@@ -974,7 +974,7 @@ def format_onchain_events_telegram_rich_html(res: dict[str, Any]) -> str:
             "<tr>"
             '<td align="left"><b>H6 Стресс</b></td>'
             f'<td align="left">{html.escape(str(r["coin"]))} ({html.escape(str(r["stress_type"]))})</td>'
-            f'<td align="right">Mid–Mark {r["mid_vs_mark_bps"]:+.1f} · Mark–Orc <b>{r["mark_vs_oracle_bps"]:+.1f} б.п.</b></td>'
+            f'<td align="right">Mid–Mark {r["mid_vs_mark_bps"]:+.1f} б.п. · Mark–Orc <b>{r["mark_vs_oracle_bps"]:+.1f} б.п.</b></td>'
             "</tr>"
         )
     mm_pnl = res.get("hlp_mm_pnl") or {}

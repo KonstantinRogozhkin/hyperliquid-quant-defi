@@ -86,6 +86,7 @@ const REASON_LABELS: Record<string, { en: string; ru: string }> = {
   cap_breach: { en: "Cap breach", ru: "Превышен лимит доли" },
   full_target: { en: "Full move to target", ru: "Полный переход к цели" },
   zero_target_tail_sweep: { en: "Closing leftover sleeves", ru: "Закрытие остатков в рукавах" },
+  tail_sweep: { en: "Zero target", ru: "Нулевая цель" },
   drift_band_breach: { en: "Drift band breach", ru: "Выход за полосу отклонения" },
   regime_shift: { en: "Regime shift", ru: "Смена режима" },
 };
@@ -95,8 +96,7 @@ export function rebalanceReason(code: string | null | undefined, lang: "en" | "r
   if (!code) return "—";
   const m = /^([a-z0-9_]+)(?:\(([-\d.]+)%?\))?$/.exec(code.trim());
   if (!m) return code;
-  const meta = REASON_LABELS[m[1]];
-  const label = meta ? (lang === "ru" ? meta.ru : meta.en) : m[1].replace(/_/g, " ");
+  const label = REASON_LABELS[m[1]]?.[lang] ?? m[1].replace(/_/g, " ");
   return m[2] !== undefined ? `${label} · ${fmtPct(Number(m[2]), 2, false)}` : label;
 }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import time
 from typing import Any
@@ -19,6 +20,7 @@ from hl_quant.data.market_data_bus import (
     extract_mids_and_ctxs_from_bus,
     load_fresh_bus_snapshot,
 )
+from hl_quant.data.ticker_order import hl_priority_coins, ticker_order
 
 
 def settled_funding_by_position(
@@ -135,11 +137,28 @@ def fetch_aster_open_interest_usd(client: httpx.Client, quote: cds.DexMarketQuot
         return 0.0
 
 
-def _hl_priority_coins(hl_q: dict[str, cds.DexMarketQuote]) -> list[str]:
-    """Hyperliquid's 15 largest |funding| (>= 18% APR), then its 20 most traded coins."""
-    by_apr = sorted(hl_q, key=lambda c: -abs(float(hl_q[c].funding_apr_pct or 0.0)))[:15]
-    by_vol = sorted(hl_q, key=lambda c: -float(hl_q[c].day_vol_usd or 0.0))[:20]
-    return list(dict.fromkeys([*(c for c in by_apr if abs(float(hl_q[c].funding_apr_pct or 0.0)) >= 18.0), *by_vol]))
+def with_held_intervals(
+    quotes: dict[str, cds.DexMarketQuote], positions: dict[str, dict[str, Any]], dex: str
+) -> dict[str, cds.DexMarketQuote]:
+    """``quotes`` of ``dex`` where a held pair keeps its own funding interval while the venue's is unknown.
+
+    The settlement rate is live, but it was spread over an assumed 8h because the interval endpoint failed.
+    """
+    out = dict(quotes)
+    for coin, pos in positions.items():
+        q = out.get(coin)
+        if q is None or q.interval_verified or not isinstance(pos, dict) or str(pos.get("other_dex") or "").lower() != dex:
+            continue
+        held_h = as_float(pos.get("other_funding_interval_hours"), 0.0)
+        if held_h > 0.0 and q.funding_interval_h:
+            scale = q.funding_interval_h / held_h
+            out[coin] = replace(
+                q,
+                funding_interval_h=held_h,
+                funding_rate_h=q.funding_rate_h * scale,
+                funding_apr_pct=q.funding_apr_pct * scale,
+            )
+    return out
 
 
 def load_venue_quotes(
@@ -205,7 +224,7 @@ def load_venue_quotes(
         aster_q = aster_quotes
     elif cfg.enable_aster and lighter_quotes is None:
         try:
-            hl_prio = _hl_priority_coins(hl_q)
+            hl_prio = hl_priority_coins(hl_q)
             try:
                 aster_q = cds.fetch_aster_quotes(
                     client,
@@ -221,6 +240,7 @@ def load_venue_quotes(
             aster_q = {}
     else:
         aster_q = {}
+    aster_q = with_held_intervals(aster_q, state.get("positions") or {}, "aster")
     if variational_quotes is not None:
         var_q = variational_quotes
     elif cfg.enable_variational and lighter_quotes is None:
@@ -239,10 +259,7 @@ def load_venue_quotes(
                 for c, p in (state.get("positions") or {}).items()
                 if isinstance(p, dict) and str(p.get("other_dex") or "").lower() == "grvt"
             ]
-            by_volume = sorted(hl_q, key=lambda c: -float(hl_q[c].day_vol_usd or 0.0))
-            # GRVT quotes a bounded number of tickers in this order: a held pair must never drop out.
-            order = dict.fromkeys([*held, *_hl_priority_coins(hl_q), *by_volume])
-            grvt_q = cds.fetch_grvt_quotes(client, hl_coins=[c for c in order if c in hl_q])
+            grvt_q = cds.fetch_grvt_quotes(client, hl_coins=ticker_order(hl_q, held))
         except Exception:
             grvt_q = {}
     else:

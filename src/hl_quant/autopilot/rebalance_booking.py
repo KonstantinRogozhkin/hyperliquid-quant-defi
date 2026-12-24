@@ -21,7 +21,13 @@ from hl_quant.portfolio.projection import (
     _allocate_exact_usd,
     _project_capped_simplex_weights,
 )
-from hl_quant.portfolio.sleeve_trades import book_sleeve_trades, is_regime_shift, rotation_shift_pct, traded_within
+from hl_quant.portfolio.sleeve_trades import (
+    TAIL_SWEEP_TRIGGER,
+    book_sleeve_trades,
+    is_regime_shift,
+    rotation_shift_pct,
+    traded_within,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,10 +518,37 @@ def _book_residuals(
                     as_float(alloc_usd.get("tier0_lending_reserve")) + to_tier0, 2
                 )
             tot_after_tail = sum(max(0.0, as_float(v)) for v in alloc_usd.values())
+            before_weights = dict(actual_weights)
             if tot_after_tail > 0.0:
                 actual_weights = {k: round(max(0.0, as_float(v)) / tot_after_tail, 4) for k, v in alloc_usd.items()}
             tail_sweep_usd = round(swept_total_usd, 2)
             rebal_reason = "zero_target_tail_sweep"
+            from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+
+            turnover_usd = round(sum(dv_f for _, dv_f in dust_keys), 2)
+            _append_parquet(
+                ctx.rebal_path,
+                [
+                    {
+                        "tick_ms": ctx.ts_ms,
+                        "observed_at_utc": ctx.obs_utc,
+                        "reason": rebal_reason,
+                        "trigger_reason": TAIL_SWEEP_TRIGGER,
+                        "max_drift_pct": rotation.bands.max_drift_pct,
+                        "policy_floor_cold_start_payback_override": False,
+                        "hlp_lockup_remaining_hours": holdings.pre_rebal_hlp_lockup_remaining_h,
+                        "hlp_locked_weight_before": round(holdings.locked_hlp_weight, 6),
+                        "turnover_pct": round(turnover_usd / max(gross_before_rebal, 1.0) * 100.0, 2),
+                        "turnover_usd": turnover_usd,
+                        "cost_usd": rebal_cost_usd,
+                        "gross_equity_usd": round(tot_after_tail, 2),
+                        "build_sha": current_build_sha(),
+                        "config_hash": compute_config_hash(ctx.epoch_config),
+                        "before_weights_json": json.dumps(before_weights, sort_keys=True),
+                        "after_weights_json": json.dumps(actual_weights, sort_keys=True),
+                    }
+                ],
+            )
     return BookedTransfers(
         alloc_usd=alloc_usd,
         actual_weights=actual_weights,

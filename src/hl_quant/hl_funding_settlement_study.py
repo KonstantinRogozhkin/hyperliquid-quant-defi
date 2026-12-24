@@ -40,7 +40,7 @@ FIVE_MIN_MS = 300_000
 FIFTEEN_MIN_MS = 900_000
 DEFAULT_CHECKPOINT_TTL_HOURS = 12.0
 DEFAULT_FUNDING_CACHE_FRESH_TTL_MS = 10 * 60 * 1000
-_SHARED_FUNDING_CACHE_RETENTION_DAYS = 35
+_SHARED_FUNDING_CACHE_RETENTION_DAYS = 40  # as ``apps.xsec.market.HISTORY_CACHE_HOURS``
 
 
 @dataclass(frozen=True, slots=True)
@@ -730,7 +730,7 @@ def _save_shared_funding_cache(
     fetched_end_ms: int,
     now_ms: int,
 ) -> None:
-    """Write back 35d funding history window to shared ``xsec_funding_cache/<coin>.json``."""
+    """Write back 40d funding history window to shared ``xsec_funding_cache/<coin>.json``."""
     retention_floor = max(0, int(now_ms) - _SHARED_FUNDING_CACHE_RETENTION_DAYS * 24 * HOUR_MS)
     rows = [by_ts[t] for t in sorted(by_ts.keys()) if t >= retention_floor]
     if not rows:

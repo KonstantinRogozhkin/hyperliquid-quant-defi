@@ -23,6 +23,7 @@ import httpx
 
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
+from hl_quant.data.ticker_order import ticker_order
 
 # Log records keep the historical ``hl_quant.live_desk`` logger name (operators' log filters).
 logger = logging.getLogger("hl_quant.live_desk")
@@ -285,8 +286,18 @@ class LiveDeskServiceBase:
                 )
             return self._shared_client
 
-    @staticmethod
-    def _venue_fetchers() -> dict[str, Callable[[httpx.Client], dict[str, cds.DexMarketQuote]]]:
+    def _fetch_grvt_quotes(self, client: httpx.Client) -> dict[str, cds.DexMarketQuote]:
+        """GRVT takes one request per ticker, so it quotes a bounded number: the ones that matter on Hyperliquid.
+
+        They are ranked by the last Hyperliquid quotes; the first poll after a start has none and goes by name.
+        """
+        with self._cache_lock:
+            hl_hit = self._venue_cache.get("hyperliquid")
+        if hl_hit is None:
+            return cds.fetch_grvt_quotes(client)
+        return cds.fetch_grvt_quotes(client, hl_coins=ticker_order(hl_hit[1]))
+
+    def _venue_fetchers(self) -> dict[str, Callable[[httpx.Client], dict[str, cds.DexMarketQuote]]]:
         return {
             "hyperliquid": cds.fetch_hyperliquid_quotes,
             "binance": cex.fetch_binance_live_quotes,
@@ -304,7 +315,7 @@ class LiveDeskServiceBase:
             "dydx": cds.fetch_dydx_quotes,
             "paradex": cds.fetch_paradex_quotes,
             "variational": cds.fetch_variational_quotes,
-            "grvt": cds.fetch_grvt_quotes,
+            "grvt": self._fetch_grvt_quotes,
         }
 
     def _cache_get(self, key: str, ttl_s: float, now_mono: float) -> tuple[bool, Any, float]:

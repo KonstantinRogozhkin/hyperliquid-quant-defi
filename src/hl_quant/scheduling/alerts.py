@@ -28,7 +28,8 @@ def format_worker_alert_rich_html(
 ) -> str:
     """Format a concise Telegram Rich HTML operational alert for worker job failure or recovery."""
     icon = "🟢" if recovered else "🚨"
-    title = f"hl-worker: восстановлен {job.name}" if recovered else f"hl-worker: сбой {job.name}"
+    label = f"{job.name} ({job.partial})" if job.partial else job.name
+    title = f"hl-worker: восстановлен {label}" if recovered else f"hl-worker: сбой {label}"
     err_html = (
         f"<p><b>Ошибка:</b> <code>{html.escape(last_error[:240])}</code></p>"
         if (not recovered and last_error)
@@ -78,13 +79,13 @@ class AlertsMixin(SchedulerBase):
         recovered = False
         with self._status_lock:
             if exit_code != 0:
-                last_mono = self._last_failure_alert_mono.get(job.name)
-                last_dt = self._last_failure_alert_dt.get(job.name)
+                last_mono = self._last_failure_alert_mono.get(job.run_key)
+                last_dt = self._last_failure_alert_dt.get(job.run_key)
                 mono_ok = last_mono is None or (now_mono - last_mono) >= self.alert_cooldown_s
                 wall_ok = last_dt is None or (now_dt - last_dt).total_seconds() >= self.alert_cooldown_s
                 if mono_ok and wall_ok:
                     should_send = True
-            elif was_failed and job.name in self._alerted_failed_jobs:
+            elif was_failed and job.run_key in self._alerted_failed_jobs:
                 should_send = True
                 recovered = True
         if not should_send:
@@ -112,18 +113,18 @@ class AlertsMixin(SchedulerBase):
             return
         # Mutate alert state ONLY after _dispatch_alert_html succeeds so failed deliveries retry cleanly!
         with self._status_lock:
-            entry = self._state.get(job.name)
+            entry = self._run_entry(job) if job.name in self._state else None
             if not recovered:
-                self._last_failure_alert_mono[job.name] = now_mono
-                self._last_failure_alert_dt[job.name] = now_dt
-                self._alerted_failed_jobs.add(job.name)
+                self._last_failure_alert_mono[job.run_key] = now_mono
+                self._last_failure_alert_dt[job.run_key] = now_dt
+                self._alerted_failed_jobs.add(job.run_key)
                 if entry is not None:
                     entry["alerted_failed"] = True
                     entry["last_failure_alert_utc"] = now_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
             else:
-                self._alerted_failed_jobs.discard(job.name)
-                self._last_failure_alert_mono.pop(job.name, None)
-                self._last_failure_alert_dt.pop(job.name, None)
+                self._alerted_failed_jobs.discard(job.run_key)
+                self._last_failure_alert_mono.pop(job.run_key, None)
+                self._last_failure_alert_dt.pop(job.run_key, None)
                 if entry is not None:
                     entry["alerted_failed"] = False
                     entry["last_failure_alert_utc"] = None

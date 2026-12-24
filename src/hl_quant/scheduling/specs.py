@@ -16,6 +16,7 @@ from hl_quant.common.env import (
     crowdcent_daily_enabled,
     env_bool_strict,
     env_str,
+    mm_testnet_session_sec,
     testnet_execution_enabled,
     uw_api_key,
     uw_feed_enabled,
@@ -50,6 +51,10 @@ def _load_scheduler_env_profile(
     return profile_name, doc
 
 
+# Start-up, the final cancel / flatten and the ledger update around the quoting time of a live MM session.
+MM_SESSION_TIMEOUT_MARGIN_S = 180
+
+
 @dataclass(frozen=True)
 class JobSpec:
     name: str
@@ -68,6 +73,13 @@ class JobSpec:
     minute_max_catchup_lag_s: tuple[tuple[int, int], ...] = ()
     ledger_lock_name: str | None = None
     plane: str = "batch"
+    # Set on a variant that ticks only a part of the job (one book's stops, one portfolio). Its outcome says
+    # nothing about the scheduled tick, so it is kept in ``partial_runs[<partial>]`` of the job's status entry.
+    partial: str = ""
+
+    @property
+    def run_key(self) -> str:
+        return f"{self.name}:{self.partial}" if self.partial else self.name
 
     def second_for_minute(self, minute: int) -> int:
         for m, sec in self.minute_seconds:
@@ -322,7 +334,7 @@ def build_job_specs() -> list[JobSpec]:
             cron_expr="8,23,38,53 * * * *",
             minutes=(8, 23, 38, 53),
             hours=None,
-            timeout_s=780,
+            timeout_s=mm_testnet_session_sec() + MM_SESSION_TIMEOUT_MARGIN_S,
             readonly=False,
             bootstrap_eligible=False,
             build_command=cmds._mm_testnet_live_cmd,
