@@ -14,7 +14,7 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from hl_quant.autopilot.caps import _evaluate_promoted_pool_for_autopilot
+from hl_quant.autopilot.caps import _compute_sleeve_hard_cap, _evaluate_promoted_pool_for_autopilot, fixed_sleeve_cap
 from hl_quant.autopilot.config import (
     SLEEVE_REBALANCE_COST_BPS,
     AutopilotConfig,
@@ -169,6 +169,8 @@ class SleeveStateRow(BaseModel):
     coin_exposures: dict[str, float] = Field(default_factory=dict)
     net_delta_frac: float = 0.0
     issuer_exposures: dict[str, float] = Field(default_factory=dict)
+    # Set only while the drawdown brake holds this sleeve below ``max_active_sleeve_weight``.
+    max_weight: float | None = None
 
 
 class CrossSleeveStructure(BaseModel):
@@ -487,6 +489,13 @@ def build_fund_state_packet(
             else {}
         )
         net_frac = sum(parsed_coin_exp.values()) if sleeve_exposures is not None else as_float(info.get("net_delta_frac"))
+        own_cap = fixed_sleeve_cap(name, cfg)
+        braked_cap: float | None = None
+        if own_cap is not None:
+            hard_cap = _compute_sleeve_hard_cap(
+                name, sleeves_dict, cfg=cfg, internal_hlp_share=0.0, sa_confirmed=False, ma_confirmed=False
+            )
+            braked_cap = round(hard_cap, 6) if hard_cap < own_cap - 1e-9 else None
         issuer_exp = info.get("issuer_exposures")
         parsed_issuer_exp = (
             {str(c): round(as_float(v), 6) for c, v in issuer_exp.items()}
@@ -523,6 +532,7 @@ def build_fund_state_packet(
                 coin_exposures=parsed_coin_exp,
                 net_delta_frac=round(net_frac, 6),
                 issuer_exposures=parsed_issuer_exp,
+                max_weight=braked_cap,
             )
         )
 

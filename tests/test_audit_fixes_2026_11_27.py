@@ -481,7 +481,7 @@ def test_cross_dex_and_hip3_paper_mtm_uses_fixed_coin_qty_round_trip(tmp_path: P
             spread_bps=1.0,
         )
 
-    t0 = 1_795_700_000_000
+    t0 = 1_795_095_200_000  # a regular Thursday (Nov 26 is Thanksgiving)
     cd_dir = tmp_path / "cd"
     cfg_cd = cdp.CrossDexPaperConfig(slot_notional_usd=5_000.0, min_persistence_ticks=1, entry_apr_pct=15.0)
     with httpx.Client() as client:
