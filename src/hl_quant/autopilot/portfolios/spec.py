@@ -390,6 +390,7 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "enable_xs_payback_alignment",
             "freeze_allows_carry_swaps",
             "limit_holdings_vol",
+            "evidence_full_t",
         }
         unknown = set(params) - vts_params
         if unknown:
@@ -398,6 +399,11 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         for flag in ("enable_dvol_vrp_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
             if flag in vts and not isinstance(vts[flag], bool):
                 raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
+        if "evidence_full_t" in vts:
+            raw_t = vts["evidence_full_t"]
+            if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)) or not 0.0 <= float(raw_t) <= 10.0:
+                raise PortfolioConfigError(f"{where}: allocator.params.evidence_full_t must be within [0, 10]")
+            vts["evidence_full_t"] = float(raw_t)
         if "dvol_vrp_threshold_pct" in vts:
             raw_thr = vts["dvol_vrp_threshold_pct"]
             if isinstance(raw_thr, bool) or not isinstance(raw_thr, (int, float)) or not math.isfinite(raw_thr):
