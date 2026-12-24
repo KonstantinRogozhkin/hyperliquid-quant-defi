@@ -209,6 +209,15 @@ class SleeveSelection:
         return None
 
 
+def _own_sleeve_caps(names: Sequence[str], cap: float) -> tuple[tuple[str, float], ...]:
+    """``fixed_sleeve_caps`` that let a portfolio's own allocator size its sleeves up to ``cap``.
+
+    Without them the shared tick also applies the caps of the live fund's model (CLV 0%, unproven Micro-Alpha 3%,
+    the promoted pool by stage), which neither the allocator nor the AI packet knows about.
+    """
+    return tuple((name, float(cap)) for name in sorted(set(names)) if name not in PASSIVE and name not in QUARANTINE)
+
+
 @dataclass(frozen=True)
 class EvidencePortfolioPolicy(EvidencePolicy):
     """The evidence engine (profile D) restricted to the portfolio's sleeves."""
@@ -218,23 +227,29 @@ class EvidencePortfolioPolicy(EvidencePolicy):
     max_rebalance_payback_days: float | None = None
     min_rebalance_gain_to_cost_ratio: float | None = None
     target_weight_ewma_alpha: float | None = None
+    # The allocator's own ``max_sleeve_weight`` is the only cap on its sleeves (see ``_own_sleeve_caps``).
+    own_sleeve_caps: bool = False
 
     def epoch_fields(self) -> dict[str, Any]:
         out = super().epoch_fields()
         for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
             if getattr(self, key) is None:
                 out.pop(key, None)
+        if not self.own_sleeve_caps:
+            out.pop("own_sleeve_caps", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
-        updates: dict[str, float] = {}
+        updates: dict[str, Any] = {}
         if self.max_rebalance_payback_days is not None:
             updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
         if self.min_rebalance_gain_to_cost_ratio is not None:
             updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
         if self.target_weight_ewma_alpha is not None:
             updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        if self.own_sleeve_caps:
+            updates["fixed_sleeve_caps"] = _own_sleeve_caps(self.selection.allowed, self.max_sleeve_weight)
         return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
@@ -279,23 +294,29 @@ class StatisticalPolicy(PaperRiskPolicy):
     max_rebalance_payback_days: float | None = None
     min_rebalance_gain_to_cost_ratio: float | None = None
     target_weight_ewma_alpha: float | None = None
+    # The allocator's own ``max_sleeve_weight`` is the only cap on its sleeves (see ``_own_sleeve_caps``).
+    own_sleeve_caps: bool = False
 
     def epoch_fields(self) -> dict[str, Any]:
         out = super().epoch_fields()
         for key in ("max_rebalance_payback_days", "min_rebalance_gain_to_cost_ratio", "target_weight_ewma_alpha"):
             if getattr(self, key) is None:
                 out.pop(key, None)
+        if not self.own_sleeve_caps:
+            out.pop("own_sleeve_caps", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
         base_cfg = super().configure(cfg)
-        updates: dict[str, float] = {}
+        updates: dict[str, Any] = {}
         if self.max_rebalance_payback_days is not None:
             updates["max_rebalance_payback_days"] = float(self.max_rebalance_payback_days)
         if self.min_rebalance_gain_to_cost_ratio is not None:
             updates["min_rebalance_gain_to_cost_ratio"] = float(self.min_rebalance_gain_to_cost_ratio)
         if self.target_weight_ewma_alpha is not None:
             updates["target_weight_ewma_alpha"] = float(self.target_weight_ewma_alpha)
+        if self.own_sleeve_caps:
+            updates["fixed_sleeve_caps"] = _own_sleeve_caps(self.selection.allowed, self.max_sleeve_weight)
         return replace(base_cfg, **updates) if updates else base_cfg
 
     def allocate(
@@ -448,16 +469,22 @@ class AiDecisionPolicy(PaperRiskPolicy):
             max_rebalance_payback_days=0.0,
             min_rebalance_gain_to_cost_ratio=0.0,
         )
-        if not self.base_weights or self.bounded_tilt_max is None:
-            return cfg
         from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT
 
+        if not self.base_weights or self.bounded_tilt_max is None:
+            # The model may size every sleeve it is shown up to the ceiling its packet states.
+            names = self.selection.allowed or tuple(key for key, _ in self.base_weights)
+            return replace(cfg, fixed_sleeve_caps=_own_sleeve_caps(names, MAX_ACTIVE_SLEEVE_WEIGHT))
         base_map = {key: float(weight) for key, weight in self.base_weights}
         tilt = max(0.0, float(self.bounded_tilt_max))
         fixed_caps = tuple(
             (key, round(min(MAX_ACTIVE_SLEEVE_WEIGHT, max(0.0, weight + tilt)), 6))
             for key, weight in self.base_weights
             if key not in PASSIVE
+        )
+        # A sleeve outside the anchor starts from 0, so the tilt alone bounds it.
+        fixed_caps += _own_sleeve_caps(
+            [name for name in self.selection.allowed if name not in base_map], min(MAX_ACTIVE_SLEEVE_WEIGHT, tilt)
         )
         ys_base = base_map.get("hyperevm_yield_stack", 0.0)
         ys_cap = (
