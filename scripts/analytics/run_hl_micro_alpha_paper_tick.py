@@ -29,6 +29,7 @@ from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 from hl_quant.common.http import make_client  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
+_API_NAMES: dict[str, str] = {}  # ledger key (upper case) -> listed name: the API is case-sensitive (``kPEPE``)
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
@@ -59,6 +60,7 @@ def _fetch_live_hl_market_context() -> tuple[dict[str, float], dict[str, float],
                     coin = str(u.get("name") or "").strip().upper()
                     if not coin:
                         continue
+                    _API_NAMES[coin] = str(u["name"]).strip()
                     mk = 0.0
                     try:
                         mk = float(ctx.get("markPx") or 0.0)
@@ -229,7 +231,7 @@ def _resolve_live_l1_bbo_spreads(
                         try:
                             resp = client.post(
                                 "https://api.hyperliquid.xyz/info",
-                                json={"type": "l2Book", "coin": coin},
+                                json={"type": "l2Book", "coin": _API_NAMES.get(coin, coin)},
                             )
                             if resp.status_code != 200:
                                 continue
@@ -316,7 +318,7 @@ def _fetch_live_settlement_micro_rows(
                         "https://api.hyperliquid.xyz/info",
                         json={
                             "type": "candleSnapshot",
-                            "req": {"coin": coin, "interval": "1m", "startTime": start_ms, "endTime": now_ms},
+                            "req": {"coin": _API_NAMES.get(coin, coin), "interval": "1m", "startTime": start_ms, "endTime": now_ms},
                         },
                     )
                     if c_resp.status_code != 200 or not isinstance(c_resp.json(), list):
@@ -324,7 +326,7 @@ def _fetch_live_settlement_micro_rows(
                     candles_1m = c_resp.json()
                     f_resp = client.post(
                         "https://api.hyperliquid.xyz/info",
-                        json={"type": "fundingHistory", "coin": coin, "startTime": start_ms, "endTime": now_ms},
+                        json={"type": "fundingHistory", "coin": _API_NAMES.get(coin, coin), "startTime": start_ms, "endTime": now_ms},
                     )
                     if f_resp.status_code != 200 or not isinstance(f_resp.json(), list):
                         continue
@@ -357,7 +359,7 @@ def _fetch_settled_funding_bps_for_open_positions(
     now_ms: int,
     default_hedge_coin: str = "BTC",
 ) -> dict[str, float]:
-    """Fetch realized HyperCore ``fundingHistory`` rate sums (in bps) across crossed ``:00`` boundaries."""
+    """Sum realized HyperCore ``fundingHistory`` rates (in bps) settled after entry (stamped a few ms past ``:00``)."""
     state_path = state_dir / "state.json"
     if not state_path.is_file():
         return {}
@@ -376,23 +378,21 @@ def _fetch_settled_funding_bps_for_open_positions(
         opened_ms = int(spos.get("opened_ms") or 0)
         if opened_ms <= 0 or now_hour <= (opened_ms // 3_600_000):
             continue
-        start_bucket_ms = ((opened_ms // 3_600_000) * 3_600_000) + 1
         c_u = str(spos.get("coin") or coin_k).strip().upper()
         if c_u:
-            coins_by_start_ms.setdefault(start_bucket_ms, set()).add(c_u)
+            coins_by_start_ms.setdefault(opened_ms + 1, set()).add(c_u)
         if bool(spos.get("beta_hedged", False)):
             h_u = str(spos.get("hedge_coin") or default_hedge_coin).strip().upper()
             if h_u:
-                coins_by_start_ms.setdefault(start_bucket_ms, set()).add(h_u)
+                coins_by_start_ms.setdefault(opened_ms + 1, set()).add(h_u)
     if not coins_by_start_ms:
         return {}
     settled_bps: dict[str, float] = {}
     try:
         with make_client(timeout=8.0, retries=2) as client:
             for start_ms, coins in coins_by_start_ms.items():
-                rates = sparb.fetch_settled_funding_sum(client, sorted(coins), start_ms, now_ms)
-                for c_sym, rate_dec in rates.items():
-                    settled_bps[str(c_sym).strip().upper()] = float(rate_dec) * 1e4
+                rates = sparb.fetch_settled_funding_sum(client, {_API_NAMES.get(c, c) for c in coins}, start_ms, now_ms)
+                settled_bps.update({str(c).strip().upper(): float(rate) * 1e4 for c, rate in rates.items()})
     except Exception:
         pass
     return settled_bps
@@ -416,7 +416,7 @@ def _extract_snapshot_coins(state_dir: Path, snapshot_path: Path | None) -> list
 def _fetch_candle_returns(client: httpx.Client, coin: str, start_ms: int, end_ms: int) -> dict[int, float]:
     resp = client.post(
         "https://api.hyperliquid.xyz/info",
-        json={"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": start_ms, "endTime": end_ms}},
+        json={"type": "candleSnapshot", "req": {"coin": _API_NAMES.get(coin, coin), "interval": "1h", "startTime": start_ms, "endTime": end_ms}},
     )
     if resp.status_code != 200 or not isinstance(resp.json(), list):
         return {}
@@ -542,7 +542,7 @@ def _fetch_resting_bounce_candle_ranges(
                         "https://api.hyperliquid.xyz/info",
                         json={
                             "type": "candleSnapshot",
-                            "req": {"coin": coin, "interval": "1m", "startTime": start_ms, "endTime": now_ms},
+                            "req": {"coin": _API_NAMES.get(coin.upper(), coin), "interval": "1m", "startTime": start_ms, "endTime": now_ms},
                         },
                     )
                     if resp.status_code != 200:

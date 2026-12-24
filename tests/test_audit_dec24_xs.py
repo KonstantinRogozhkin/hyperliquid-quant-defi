@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -489,3 +490,79 @@ def test_stop_or_hold_measures_the_stops_of_an_hourly_book(tmp_path: Path, minut
         report = _tick(tmp_path, cfg, now, _market(now))["state"]["stop_forward"]
     # Later stops of other legs may still be pending; none of them lost its series.
     assert (report["completed"], report["censored"]) == (1, 0)
+
+
+# --------------------------------------------------------------------------------------------- micro alpha
+
+
+class _InfoApi:
+    """Hyperliquid ``/info`` with case-sensitive coins and settlements stamped 76 ms past the hour."""
+
+    def __init__(self, listed: str, settle_ms: list[int]) -> None:
+        self.listed = listed
+        self.settle_ms = settle_ms
+        self.asked: list[str] = []
+
+    def __enter__(self) -> _InfoApi:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def post(self, _url: str, json: dict[str, Any], **_kwargs: Any) -> Any:
+        body: Any = []
+        if json["type"] == "metaAndAssetCtxs":
+            ctx = {"markPx": "0.01", "funding": "0.0008", "openInterest": "9e9", "impactPxs": ["0.00999", "0.01001"]}
+            body = [{"universe": [{"name": self.listed}]}, [ctx]]
+        else:
+            req = json.get("req", json)
+            self.asked.append(req["coin"])
+            if req["coin"] == self.listed and json["type"] == "fundingHistory":
+                body = [
+                    {"coin": self.listed, "fundingRate": "0.0008", "time": t}
+                    for t in self.settle_ms
+                    if req["startTime"] <= t <= req["endTime"]
+                ]
+            elif req["coin"] == self.listed and json["type"] == "candleSnapshot":
+                body = [{"t": req["startTime"] + i * HOUR_MS, "c": 1.0 + 0.01 * (i % 3)} for i in range(30)]
+        return SimpleNamespace(status_code=200, json=lambda: body)
+
+
+@pytest.fixture
+def micro_cli(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from scripts.analytics import run_hl_micro_alpha_paper_tick as cli
+
+    monkeypatch.setattr(cli, "_API_NAMES", {})
+    return cli
+
+
+def test_micro_alpha_counts_only_settlements_after_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, micro_cli: Any
+) -> None:
+    api = _InfoApi("PENDLE", [T0 + h * HOUR_MS + 76 for h in range(-3, 1)])
+    monkeypatch.setattr(micro_cli, "make_client", lambda **_kwargs: api)
+    entry = {"coin": "PENDLE", "opened_ms": T0 - 210_000, "beta_hedged": False}  # :56:30, one settlement ahead
+    (tmp_path / "state.json").write_text(json.dumps({"settlement_positions": {"PENDLE": entry}}), encoding="utf-8")
+    settled = micro_cli._fetch_settled_funding_bps_for_open_positions(tmp_path, T0 + 15 * 60_000)
+    assert settled == pytest.approx({"PENDLE": 8.0})
+
+
+def test_micro_alpha_asks_the_api_for_the_listed_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, micro_cli: Any
+) -> None:
+    api = _InfoApi("kPEPE", [T0 + 76])
+    monkeypatch.setattr(micro_cli, "make_client", lambda **_kwargs: api)
+    marks, funding_bps, oi_usd, _impact = micro_cli._fetch_live_hl_market_context()
+    assert set(marks) == set(funding_bps) == {"KPEPE"}  # the ledger key stays upper case
+    micro_cli._resolve_live_l1_bbo_spreads(
+        data_root=tmp_path, live_funding_bps=funding_bps, live_oi_usd=oi_usd, impact_spread_bps={}, http_client=api
+    )
+    micro_cli._fetch_live_settlement_micro_rows(
+        marks, funding_bps, oi_usd, now_ms=T0, min_abs_apr_pct=50.0, min_oi_usd=1e6
+    )
+    assert micro_cli._fetch_candle_returns(api, "KPEPE", T0 - 30 * HOUR_MS, T0)
+    entry = {"coin": "KPEPE", "opened_ms": T0 - 210_000, "beta_hedged": False}
+    (tmp_path / "state.json").write_text(json.dumps({"settlement_positions": {"KPEPE": entry}}), encoding="utf-8")
+    settled = micro_cli._fetch_settled_funding_bps_for_open_positions(tmp_path, T0 + 15 * 60_000)
+    assert settled == pytest.approx({"KPEPE": 8.0})
+    assert len(api.asked) >= 5 and set(api.asked) == {"kPEPE"}
