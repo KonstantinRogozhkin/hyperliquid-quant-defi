@@ -146,6 +146,7 @@ SAFE_BUILTIN_NAMES: tuple[str, ...] = (
 )
 
 DEFAULT_EXECUTION_TIMEOUT_SEC = 60.0
+LIVE_WINDOW_HOURS = 696  # history the promoted pool replays on every live tick
 
 _SUBPROCESS_BOOTSTRAP = """
 import json
@@ -723,11 +724,8 @@ def _write_wide_market_npz(target_npz: Path, market: af.WideMarket) -> None:
     hold ``*_ret_next``/``*_fund_next`` or the unshifted closes they can be computed from.
     """
     view = WideMarketView(market)
-    np.savez(
-        target_npz,
-        hours=np.asarray(market.hours, dtype=np.int64),
-        **{name: view.shifted_frame(name).to_numpy(dtype=np.float64) for name in VIEW_FIELDS},
-    )
+    arrays: dict[str, Any] = {name: view.shifted_frame(name).to_numpy(dtype=np.float64) for name in VIEW_FIELDS}
+    np.savez(target_npz, hours=np.asarray(market.hours, dtype=np.int64), **arrays)
 
 
 @contextmanager
@@ -1183,6 +1181,22 @@ def evaluate_strategy_full(
                 anti_leakage_ok = False
                 break
 
+    # The mirror check: the live pool replays a short window, so a model whose book depends on where the history
+    # starts trades something else than the research run. Reported only (0 = same book, 2 = nothing in common).
+    live_window_l1_gap: float | None = None
+    if deep_gates is not None and total_hours >= LIVE_WINDOW_HOURS + 24:
+        live_market = slice_market(market, total_hours, start_idx=total_hours - LIVE_WINDOW_HOURS)
+        raw_live, _ = _run_strategy_subprocess(source, live_market, cfg, timeout_seconds=timeout_seconds)
+        w_live = _normalize_weights(
+            raw_live,
+            live_market,
+            active_mode=active_mode,
+            enforce_liquid_mask=enforce_liquid_mask,
+        )
+        books = [w.iloc[-1].to_numpy(dtype=float) for w in (weights, w_live)]
+        unit = [b / max(float(np.abs(b).sum()), 1e-9) for b in books]
+        live_window_l1_gap = round(float(np.abs(unit[0] - unit[1]).sum()), 4)
+
     neutrality_ok, neutrality_violations = check_neutrality_invariants(weights, mode=active_mode, limits=limits)
 
     base_bps = costs.hl_base_bps if active_mode == "hl_single_venue" else costs.cross_venue_base_bps
@@ -1270,6 +1284,7 @@ def evaluate_strategy_full(
             "positive_months": int(sum(1 for m in m_srs if m > 0.0)),
             "min_month_sharpe": round(float(min(m_srs)), 4),
             "ex_top1_return": round(float(ex_top1_stressed_metrics["total_return"]), 4),
+            "live_window_l1_gap": live_window_l1_gap,
             "loco_min_sharpe": loco_min_sr,
             "loco_worst_coin": loco_worst,
         }

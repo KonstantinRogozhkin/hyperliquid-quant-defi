@@ -17,11 +17,30 @@ if TYPE_CHECKING:
     from hl_quant.hl_promoted_alpha_pool import PromotedAlphaEntry
 
 
+MS_PER_HOUR = 3_600_000
+HISTORY_ANCHOR_HOURS = 168
+MIN_HISTORY_HOURS = 672  # the longest model lookback fits in it
+
+
 @dataclass(frozen=True, slots=True)
 class SignalResult:
     weights: dict[str, float] = field(default_factory=dict)
     error: str | None = None
     deferred: str | None = None
+
+
+def anchor_history(market: WideMarket) -> WideMarket:
+    """Start the history on a fixed weekly boundary (UTC epoch weeks) when enough hours remain after it.
+
+    Models with memory (previous portfolio with an EMA or a deadband) begin from flat at the first row. A window that
+    slides every hour hands them another "previous portfolio" every hour, and the live book churns for no reason.
+    """
+    week_ms = HISTORY_ANCHOR_HOURS * MS_PER_HOUR
+    anchor_ms = -(-int(market.hours[0]) // week_ms) * week_ms
+    start = int(np.searchsorted(np.asarray(market.hours), anchor_ms))
+    if start == 0 or len(market.hours) - start < MIN_HISTORY_HOURS:
+        return market
+    return ss.slice_market(market, len(market.hours), start_idx=start)
 
 
 def evaluate_signals(
@@ -39,6 +58,7 @@ def evaluate_signals(
             yield SignalResult(deferred="market")
         return
 
+    market = anchor_history(market)
     valid = np.array([prices.get(c, 0.0) > 0.0 for c in market.coins], dtype=bool)
     deadline = time.monotonic() + budget
 
