@@ -39,6 +39,19 @@ class ReserveGuard:
             "usdt0_per_usdc_deviation_bps": self.deviation_bps,
         }
 
+    @classmethod
+    def from_snapshot(cls, market: dict[str, Any] | None, now_ms: int) -> ReserveGuard | None:
+        """The fund tick's own verdict for ``now_ms``, published with its market snapshot; ``None`` without one.
+
+        The portfolio job may run on that snapshot up to three hours later. The minute quotes of that moment are gone
+        by then, and the protocol snapshots may be newer than it.
+        """
+        doc = dict_or_empty((market or {}).get("reserve_guard"))
+        if as_int(doc.get("as_of_ms")) != now_ms or not doc.get("reason"):
+            return None
+        deviation = as_float(doc.get("usdt0_per_usdc_deviation_bps"), math.nan)
+        return cls(str(doc["reason"]), as_int(doc.get("observed_ms")), deviation if math.isfinite(deviation) else None)
+
 
 def sample_peg(root: Path, client: httpx.Client, now_ms: int | None = None) -> None:
     """A failed RPC must never turn into a new observation at par."""
@@ -84,7 +97,11 @@ def _peg_history(quote: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def reserve_guard(root: Path, now_ms: int) -> ReserveGuard:
-    """Use the worker's minute quote and separate, slower protocol health signals."""
+    """Use the worker's minute quote and the slower HyperEVM scan (its own peg reading and both snapshots' age).
+
+    Nothing here watches an LTV or a protocol outage: no scan measures them, so there is no signal to read. Looped
+    lots are kept in check by their borrow rate instead (``portfolio.yield_stack_mix``).
+    """
     quote = read_json_safe(root / QUOTE_FILE) or {}
     stamp = as_int(quote.get("observed_ms"))
     if stamp > now_ms:
@@ -105,17 +122,11 @@ def reserve_guard(root: Path, now_ms: int) -> ReserveGuard:
         return ReserveGuard("confirm_recovery", stamp, deviation)
     evm = read_json_safe(root / "hl_hyperevm_defi/snapshot.json") or {}
     stack = read_json_safe(root / "hl_hyperevm_yield_stack/snapshot.json") or {}
-    frontier = read_json_safe(root / "hl_frontier_history/latest_summary.json") or {}
     for doc in (evm, dict_or_empty(stack.get("inputs"))):
         observed = as_int(doc.get("observed_at_ms"))
         if observed <= 0 or not 0 <= now_ms - observed <= SNAPSHOT_TTL_MS:
             return ReserveGuard("protocol_data_stale", stamp, deviation)
     chain = dict_or_empty(evm.get("chain")) or evm
     if abs(as_float(chain.get("usdt0_peg_discount_bps"))) > PEG_LIMIT_BPS:
-        return ReserveGuard("protocol_alert", stamp, deviation)
-    if any(
-        doc.get("peg_healthy") is False or doc.get("evm_healthy") is False or doc.get("ltv_breach") is True
-        for doc in (frontier, evm, chain, stack)
-    ):
         return ReserveGuard("protocol_alert", stamp, deviation)
     return ReserveGuard("ok", stamp, deviation)

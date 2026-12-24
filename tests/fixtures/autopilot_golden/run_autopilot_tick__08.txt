@@ -882,6 +882,14 @@
     "sleeve_pnl_backfill_v1": true,
     "sleeve_pnl_backfill_v2": true,
     "sleeve_pnl_backfill_v3": true,
+    "sleeve_trade_ms": {
+     "hyperevm_yield_stack": {
+      "buy": 1796814400000
+     },
+     "xs_clv_pressure_paper": {
+      "trim": 1796814400000
+     }
+    },
     "sleeves": [
      {
       "actual_weight_pct": 0.0,
@@ -2139,6 +2147,14 @@
    "sleeve_pnl_backfill_v1": true,
    "sleeve_pnl_backfill_v2": true,
    "sleeve_pnl_backfill_v3": true,
+   "sleeve_trade_ms": {
+    "hyperevm_yield_stack": {
+     "buy": 1796814400000
+    },
+    "xs_clv_pressure_paper": {
+     "trim": 1796814400000
+    }
+   },
    "sleeves": [
     {
      "actual_weight_pct": 0.0,

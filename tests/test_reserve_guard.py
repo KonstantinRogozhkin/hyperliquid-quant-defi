@@ -26,7 +26,9 @@ def test_guard_refuses_stale_future_and_protocol_alerts(tmp_path):
     assert guard.reserve_guard(tmp_path, T - 1).blocked
     assert not guard.reserve_guard(tmp_path, T).blocked
     assert guard.reserve_guard(tmp_path, T + guard.PEG_TTL_MS + 1).blocked
-    write_json_atomic(tmp_path / "hl_frontier_history/latest_summary.json", {"ltv_breach": True})
+    write_json_atomic(
+        tmp_path / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": T, "chain": {"usdt0_peg_discount_bps": 60.0}}
+    )
     assert guard.reserve_guard(tmp_path, T).reason == "protocol_alert"
     now = T + guard.SNAPSHOT_TTL_MS + 1
     write_json_atomic(tmp_path / guard.QUOTE_FILE, {"observed_ms": now, "deviation_bps": 2})
