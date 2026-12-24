@@ -135,6 +135,7 @@ from hl_quant.apps.mm_as.books import (
 )
 from hl_quant.apps.mm_as.lead_lag import (
     CrossVenueLeadLagGuard as CrossVenueLeadLagGuard,
+    BASIS_MAX_AGE_HALF_LIVES as BASIS_MAX_AGE_HALF_LIVES,
     LeadLagEstimator as LeadLagEstimator,
     compute_funding_settlement_overlay_bps as compute_funding_settlement_overlay_bps,
 )
@@ -2739,7 +2740,7 @@ async def run_mm_paper_ws_loop(
                     eng.monitor = p_mon
                     eng._last_decay_snap = eng.monitor.snapshot()
             wp = tkan_warmup_map.get(coin)
-            if wp and len(eng.monitor._pairs) < eng.monitor.min_samples:
+            if wp and not eng.monitor._pairs:
                 for p_v, r_v in wp:
                     eng.monitor.update(p_v, r_v)
                 eng._last_decay_snap = eng.monitor.snapshot()

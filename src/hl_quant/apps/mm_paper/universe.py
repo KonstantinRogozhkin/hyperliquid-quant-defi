@@ -19,6 +19,9 @@ from hl_quant import hl_mm_avellaneda_stoikov as mm
 # Repository root (four levels above this file), the same directory the CLI script resolves as ``ROOT``.
 ROOT = Path(__file__).resolve().parents[4]
 
+# 50 non-overlapping 5-second windows (``CalibrationToxicityConfig.min_windows_ok``) plus the start-up.
+MIN_CALIBRATION_SEC = 270.0
+
 
 def load_liq_cascade_biases(data_root: Path) -> dict[str, float]:
     """Read H2 liquidation cluster walls from ``hl_liq_funding/latest.json`` (or ``hl_liq_funding_alpha/snapshot.json``)."""
@@ -184,8 +187,18 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
     hip3_growth_mode: bool,
     now_ms: int | None = None,
 ) -> list[str]:
-    """Run on-demand bootstrap WS calibration for newly rotated or stale active_universe coins."""
-    if not coins:
+    """Run on-demand bootstrap WS calibration for newly rotated or stale active_universe coins.
+
+    Off unless ``HL_MM_BOOTSTRAP_CALIBRATION_SEC`` allows a recording that can pass: a shorter one always ends in
+    ``insufficient_windows`` and only replaces the coin's row with a rejected one. The recording runs inside the
+    tick, so the job timeout (180 s) must be raised with it. The scheduled calibration (every 2 h, 300 s) covers
+    new coins.
+    """
+    try:
+        dur_sec = float(os.environ.get("HL_MM_BOOTSTRAP_CALIBRATION_SEC", "").strip() or 0.0)
+    except ValueError:
+        dur_sec = 0.0
+    if not coins or dur_sec < MIN_CALIBRATION_SEC:
         return []
     cal_path = data_root / "hl_mm_calibration" / "calibration.json"
     cal_doc: dict[str, Any] = {}
@@ -214,7 +227,6 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
     cal_script = ROOT / "scripts" / "analytics" / "run_hl_mm_calibration.py"
     if not cal_script.is_file():
         return []
-    dur_sec = os.environ.get("HL_MM_BOOTSTRAP_CALIBRATION_SEC", "75").strip() or "75"
     adv_sec = os.environ.get("HL_MM_CALIBRATION_ADVERSE_HORIZON_SEC", "30.0").strip() or "30.0"
     cmd = [
         sys.executable,
@@ -222,7 +234,7 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
         "--coins",
         ",".join(need_bootstrap[:4]),
         "--duration-sec",
-        dur_sec,
+        str(dur_sec),
         "--horizon-sec",
         "5.0",
         "--adverse-horizon-sec",
@@ -237,7 +249,7 @@ def _maybe_bootstrap_missing_or_stale_calibrations(
         "--no-sync-paper-universe",
     ]
     try:
-        subprocess.run(cmd, timeout=110, check=False, capture_output=True, text=True)
+        subprocess.run(cmd, timeout=dur_sec + 35.0, check=False, capture_output=True, text=True)
     except Exception:
         return []
     return need_bootstrap[:4]

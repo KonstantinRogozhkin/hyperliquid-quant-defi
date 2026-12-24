@@ -6,6 +6,9 @@ import math
 from typing import Any
 
 
+BASIS_MAX_AGE_HALF_LIVES = 3.0
+
+
 class LeadLagEstimator:
     """Tracks cross-exchange CEX (Binance Futures) lead-lag impulse net of slow structural basis."""
 
@@ -35,12 +38,14 @@ class LeadLagEstimator:
         # Ignore insane stale/mismatched symbols (> 5%)
         if abs(raw_bps) > 500.0:
             return 0.0
-        if self._basis_bps is None:
+        dt_sec = max(0.0, (ts_ms - (self._last_update_ms if self._last_update_ms is not None else ts_ms)) / 1000.0)
+        # After a gap (15-minute paper cadence, a CEX disconnect) the old basis says nothing: the difference to it
+        # is basis drift, not a CEX move. Start from the current one.
+        if self._basis_bps is None or dt_sec > BASIS_MAX_AGE_HALF_LIVES * self.basis_half_life_sec:
             self._basis_bps = raw_bps
             self._last_update_ms = int(ts_ms)
             return 0.0
         impulse = raw_bps - self._basis_bps
-        dt_sec = max(0.0, (ts_ms - (self._last_update_ms if self._last_update_ms is not None else ts_ms)) / 1000.0)
         alpha = 1.0 - math.exp(-math.log(2.0) * dt_sec / self.basis_half_life_sec)
         self._basis_bps = (1.0 - alpha) * self._basis_bps + alpha * raw_bps
         self._last_update_ms = int(ts_ms)

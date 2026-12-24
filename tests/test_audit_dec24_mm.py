@@ -13,12 +13,14 @@ import time
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import mm_testnet_ledger as mtl
 from hl_quant.execution import mm_session
+from hl_quant.hl_lob_tkan import TemporalKANSplineForecaster
 
 ADDR = "0x" + "a" * 40
 SRC = Path(mm.__file__).resolve().parents[1]
@@ -255,3 +257,71 @@ def test_accumulated_60s_markouts_are_set_aside_once(tmp_path: Path) -> None:
     assert out["net_pnl_usd"] == pytest.approx(2.84)  # P&L history is not touched
     again = _tick(tmp_path, 180.0, T0 + 400)
     assert again["realized_60s_superseded"] == out["realized_60s_superseded"]
+
+
+def test_tkan_warmup_pairs_are_counted_once(tmp_path: Path) -> None:
+    """Ten holdout pairs fed on every tick used to pass the 20-observation gate as twenty."""
+    rng = np.random.default_rng(3)
+    model = TemporalKANSplineForecaster(n_knots=5, lags=(0, 1, 3), ridge_alpha=120.0, max_pred_bps=2.5, lag_grid_sec=1.0)
+    model.fit(rng.normal(size=(300, 12)), rng.normal(size=300))
+    _seed(tmp_path, QUOTED)
+    pairs = [[float(p), float(r)] for p, r in rng.normal(size=(10, 2))]
+    models = tmp_path / "hl_mm_calibration" / "tkan_models.json"
+    models.write_text(json.dumps({COIN: {**model.to_dict(), "warmup_ic_pairs": pairs}}))
+    for i in range(4):
+        row = _tick(tmp_path, 180.0, T0 + i * 400)
+        assert len(row["tkan_state"]["monitor"]["pairs"]) == 10
+        assert row["tkan_warmup_pct"] == 50.0 and row["tkan_confidence_scale"] == 0.0 and row["tkan_tilt_bps"] == 0.0
+
+
+def test_lead_lag_basis_restarts_after_a_gap() -> None:
+    est = mm.LeadLagEstimator()
+    est.update_cex(0, 100.0)
+    assert est.impulse_bps(0, 100.0) == 0.0
+    est.update_cex(400, 100.04)
+    assert est.impulse_bps(400, 100.0) == pytest.approx(4.0)  # a live CEX move is still an impulse
+    est.clear_cex()  # Binance is down for ten minutes while the basis drifts by 4 bps
+    est.update_cex(600_400, 100.08)
+    assert est.impulse_bps(600_400, 100.0) == 0.0
+    est.update_cex(600_800, 100.12)
+    assert est.impulse_bps(600_800, 100.0) == pytest.approx(4.0)
+
+
+def test_idle_paper_tick_still_marks_and_unwinds_held_inventory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.apps.mm_paper import idle
+    from hl_quant.apps.mm_paper import tick as paper_tick
+
+    now = int(time.time() * 1000)
+    row = {"inventory_usd": 90.0, "last_mid_px": 180.0, "net_pnl_usd": 0.0, "tkan_alpha_ic": -0.3}
+    _seed(tmp_path, row, observed_ms=now - 6 * 3_600_000)
+    # A freshly calibrated coin that failed the quality gates must not be quoted instead.
+    cal_path = tmp_path / "hl_mm_calibration" / "calibration.json"
+    cal = json.loads(cal_path.read_text())[COIN]
+    cal_path.write_text(json.dumps({"xyz:TSLA": {**cal, "coin": "xyz:TSLA", "observed_at_ms": now}}))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body == {"type": "l2Book", "coin": COIN}
+        return httpx.Response(200, json={"levels": [[{"px": "181.6", "sz": "9"}], [{"px": "182.0", "sz": "9"}]]})
+
+    monkeypatch.setattr(paper_tick, "_fetch_hip3_markets_safe", lambda *_a, **_k: [])
+    monkeypatch.setattr(paper_tick.mm, "discover_mm_target_coins", lambda *_a, **_k: ())
+    monkeypatch.setattr(paper_tick, "make_client", lambda **_k: httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(idle, "fetch_mm_funding_apr_by_coin", lambda *_a, **_k: {COIN: 10.0})
+    paper_tick.run_mm_paper_tick(
+        data_root=tmp_path, out_subdir=QUEUE, coins="AUTO", hip3_growth_mode=True, maker_fee_bps=1.5, hip3_growth_only=None,
+        min_book_spread_bps=1.2, exclude_compressed_majors=None, max_calibration_age_hours=3.0,
+        require_fresh_calibration=True, max_quoting_half_spread_book_mult=6.0, max_quoting_half_spread_hard_cap_bps=20.0,
+        refresh_cycles=1, refresh_interval_sec=0.05, persistent_ws=False, ws_duration_sec=1.0, quote_refresh_ms=350.0,
+        state_flush_sec=5.0, adverse_pause_cooldown_min=60.0, us_open_toxicity_mult=2.5, mm_v31_hip3_growth=True,
+        pause_on_us_open_equities=True, pause_on_weekend_equities=False, require_book_half_spread_ge_calibrated=False,
+        enable_btc_dvol_guard=False, asset_vol_warn_sigma_1s_bps=10.0, asset_vol_halt_sigma_1s_bps=18.0,
+        asia_toxicity_mult=1.5, weekend_spread_mult=1.0, max_quote_age_sec=2.0, bootstrap_missing_calibration=False,
+        gamma=0.14, fast_scratch_age_sec=12.0,
+    )
+    doc = json.loads((tmp_path / QUEUE / "summary.json").read_text())
+    held = doc["summaries"][COIN]
+    assert held["inventory_usd"] == 0.0 and held["last_mid_px"] == pytest.approx(181.8)
+    assert held["cum_inventory_mtm_usd"] == pytest.approx(0.9, abs=0.01)  # +1% on $90
+    assert list(doc["summaries"]) == [COIN] and doc["active_universe"] == []
+    assert doc["idle_reason"] == "no_eligible_coins"

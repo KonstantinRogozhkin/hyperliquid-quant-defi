@@ -21,6 +21,7 @@ from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_onchain_event_alpha as onchain
 from hl_quant.mm_paper_corrections import apply_mm_paper_corrections
 from hl_quant.common.io import write_json_atomic
+from hl_quant.apps.mm_paper.idle import settle_held_inventory
 from hl_quant.apps.mm_paper.refs import (
     CEX_REF_MAX_AGE_SEC,
     CEX_REF_REFRESH_SEC,
@@ -42,6 +43,15 @@ from hl_quant.apps.mm_paper.universe import (
 from hl_quant.apps.mm_paper.warmup import (
     warm_up_tkan_micro_burst,
 )
+
+
+def _hip3_fee_maps(hip3_markets: Sequence[Any] | None) -> tuple[dict[str, bool], dict[str, float]]:
+    """``({coin: growth_mode}, {coin: deployer_fee_scale})`` of the fetched HIP-3 markets."""
+    named = [(str(getattr(m, "full_symbol", "")), m) for m in (hip3_markets or ()) if str(getattr(m, "full_symbol", ""))]
+    return (
+        {coin: bool(getattr(m, "growth_mode", False)) for coin, m in named},
+        {coin: float(m.deployer_fee_scale) for coin, m in named if getattr(m, "deployer_fee_scale", None) is not None},
+    )
 
 
 def run_mm_paper_tick(
@@ -267,6 +277,16 @@ def run_mm_paper_tick(
             # Restate known phantom history even when no coin is quoted: the MM tick functions that
             # also call this are never reached on this path.
             apply_mm_paper_corrections(data_root / out_subdir)
+            growth_map, fee_scale_map = _hip3_fee_maps(hip3_markets)
+            settle_held_inventory(
+                data_root,
+                client,
+                out_subdir=out_subdir,
+                params=params,
+                hip3_markets=hip3_markets,
+                growth_mode_by_coin=growth_map or None,
+                deployer_fee_scale_by_coin=fee_scale_map or None,
+            )
             prev_eq = 10_000.0
             sum_path = data_root / out_subdir / "summary.json"
             if sum_path.is_file():
@@ -322,16 +342,7 @@ def run_mm_paper_tick(
         btc_dvol, btc_dvol_24h_ratio = (
             mm.fetch_deribit_btc_dvol(client) if enable_btc_dvol_guard else (None, None)
         )
-        live_growth_mode_map: dict[str, bool] = {
-            str(getattr(m, "full_symbol", "")): bool(getattr(m, "growth_mode", False))
-            for m in (hip3_markets or ())
-            if str(getattr(m, "full_symbol", ""))
-        }
-        live_fee_scale_map: dict[str, float] = {
-            str(getattr(m, "full_symbol", "")): float(getattr(m, "deployer_fee_scale", 1.0))
-            for m in (hip3_markets or ())
-            if str(getattr(m, "full_symbol", "")) and getattr(m, "deployer_fee_scale", None) is not None
-        }
+        live_growth_mode_map, live_fee_scale_map = _hip3_fee_maps(hip3_markets)
         if persistent_ws:
             guard = mm.CrossVenueLeadLagGuard(pull_threshold_bps=params.lead_pull_bps)
             now_ms = int(time.time() * 1000)
