@@ -5207,6 +5207,7 @@ def execute_rebalance_cycle(
             "leverage_updates": leverage_updates,
             "blocked_isolated_coins": sorted(blocked_isolated_coins),
             "blocked_leverage_coins": sorted(blocked_leverage_coins),
+            "entry_blocked_coins": sorted(blocked),
             "skipped_unquoted_coins": skipped_unquoted,
             "orphan_positions": orphan_positions,
             "foreign_coins": sorted(foreign),
@@ -5894,6 +5895,7 @@ def reconcile_unhedged_leg_imbalance(
     initial_bbo: dict[str, tuple[float, float, int]] | None = None,
     pair_groups: Sequence[dict[str, float]] | None = None,
     cancel_unconfirmed_coins: set[str] | None = None,
+    blocked_entry_coins: set[str] | None = None,
     sibling_open_orders_by_subaccount: dict[str, list[dict[str, Any]]] | None = None,
     own_subaccount: str | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -5901,12 +5903,16 @@ def reconcile_unhedged_leg_imbalance(
 ) -> dict[str, Any]:
     """Wait up to ``leg_chase_timeout_s`` for paired ALO legs to balance; chase or unwind if unhedged.
 
+    ``blocked_entry_coins`` are the coins the rebalance cycle refused to open (H6 stress, toxic funding,
+    liquidity): neither the leg chase nor the beta fallback may buy them; reduce-only unwinds stay allowed.
+
     Never mixes IOC orders into ``place_bulk_alo_orders``: any leg-chase, tight-spread
     reduce-only unwind, or residual beta fallback hedge uses a separate ``adapter.place_ioc_order(...)``
     call, while wide-spread unwinds fall back to passive oracle-collared ``adapter.place_alo_order(...)``.
     """
     eff_limits = limits or RiskLimits()
     foreign = set(foreign_coins or ())
+    entry_blocked_upper = {str(c).strip().upper() for c in (blocked_entry_coins or ()) if str(c).strip()}
 
     def _reconcile_ioc_passes_stp(ord_cand: PlannedOrder) -> bool:
         if not sibling_open_orders_by_subaccount:
@@ -6123,13 +6129,19 @@ def reconcile_unhedged_leg_imbalance(
             "actions": actions,
         }
 
-    # 1) Try chasing the missing opposing leg with a separate IOC order if spread & oracle dev pass gates.
-    for c, w in sorted(target_weights.items()):
+    # 1) Try chasing the missing opposing leg with separate IOC orders if spread & oracle dev pass gates.
+    # A coin gets a further child only while its size is cut by ``max_child_usd`` and the last fill is visible.
+    chase_done: set[str] = set()
+    for c, w in (cw for cw in sorted(target_weights.items()) for _ in range(max(1, int(max_fallback_children)))):
         if not allow_entry_orders:
             break
+        if c in chase_done:
+            continue
         if abs(imbalance_usd) <= _eff_max_imbalance(perp_eq):
             break
         if c in foreign or c in preserved_pair_coins or c in pending_cancel_coins or c not in meta or c not in bbo_snap:
+            continue
+        if c.upper() in entry_blocked_upper:
             continue
         bid, ask, _ = bbo_snap[c]
         mid = 0.5 * (bid + ask)
@@ -6142,6 +6154,9 @@ def reconcile_unhedged_leg_imbalance(
         if delta_usd * imbalance_usd >= 0.0:
             continue
         chase_usd = min(abs(delta_usd), abs(imbalance_usd))
+        is_sliced = 0.0 < float(eff_limits.max_child_usd) < chase_usd
+        if is_sliced:
+            chase_usd = float(eff_limits.max_child_usd)
         if chase_usd < eff_limits.min_order_usd:
             continue
         spread_bps = (ask - bid) / mid * 10_000.0
@@ -6192,6 +6207,7 @@ def reconcile_unhedged_leg_imbalance(
             continue
         resp = adapter.place_ioc_order(ord_ioc)
         actions.append({"action": "chase_ioc", "order": ord_ioc.to_dict(), "response": resp})
+        chase_done.add(c)
         if _order_record_succeeded(resp):
             acct_after = fetch_account_fn()
             refreshed_imb, refreshed_eq = _compute_imbalance(acct_after, bbo_snap)
@@ -6199,6 +6215,8 @@ def reconcile_unhedged_leg_imbalance(
                 acct = acct_after
                 imbalance_usd = refreshed_imb
                 perp_eq = refreshed_eq
+                if is_sliced:
+                    chase_done.discard(c)
             else:
                 confirmed_sz, has_statuses = _extract_ioc_filled_sz(resp)
                 if has_statuses:
@@ -6367,7 +6385,7 @@ def reconcile_unhedged_leg_imbalance(
     }
     blocked_entry_upper = {
         str(x).strip().upper() for x in (eff_limits.blocked_coins or ()) if str(x).strip()
-    }
+    } | entry_blocked_upper
 
     def _next_fallback_order(cur_imbalance: float) -> PlannedOrder | None:
         for fb_coin in residual_hedge_fallback_coins:

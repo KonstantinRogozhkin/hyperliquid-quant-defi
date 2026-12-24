@@ -502,6 +502,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     initial_bbo=bbo,
                     pair_groups=sa_final_pairs if uses_stat_arb else None,
                     cancel_unconfirmed_coins=unconfirmed_first_leg_coins or None,
+                    blocked_entry_coins=set(result.get("entry_blocked_coins") or ()) or None,
                 )
             if watchdog_only and eff_audit_log is not None and leg_reconciliation and leg_reconciliation.get("actions"):
                 wd_log_path = eff_audit_log.with_name("hl_testnet_watchdog.jsonl")

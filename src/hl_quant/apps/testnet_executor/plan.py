@@ -29,6 +29,7 @@ from hl_quant.apps.testnet_executor.config import (
     _load_h6_stressed_coins,
     _load_targets,
 )
+from hl_quant.common.env import env_bool
 from hl_quant.risk.xs_neutrality import Neutrality, load_constraints
 
 
@@ -416,7 +417,8 @@ def build_executor_plan(
     eff_use_execution_core = bool(use_execution_core)
     raw_use_core = os.getenv("HL_USE_EXECUTION_CORE")
     if eff_use_execution_core and raw_use_core is not None and raw_use_core.strip():
-        eff_use_execution_core = _env_flag("HL_USE_EXECUTION_CORE", True)
+        # Off only on an explicit 0/false/no/off: here "off" is the less safe side (no OrderLedger, no drift gate).
+        eff_use_execution_core = env_bool("HL_USE_EXECUTION_CORE", True)
     default_hwm = repo_root / "data/paper/hl_testnet_hwm.json"
     if eff_audit_log is not None:
         ledger_data_root = eff_audit_log.parent
@@ -930,7 +932,10 @@ def build_executor_plan(
                 sa_final_pairs = _scale_sa_pairs_to_final(sa_valid_pairs, sa_component_weights, valid_targets)
 
     dropped_active_coins: list[str] = []
-    if limits.max_active_coins > 0:
+    # Without Mainnet volumes the top-N ranking is Testnet noise and would close held coins; entries are
+    # already blocked for every coin in this case, so the cap has nothing to limit.
+    ranking_unavailable = targets is None and asset_ctxs_fetch_failed and liquidity_floors_on
+    if limits.max_active_coins > 0 and not ranking_unavailable:
         valid_targets, dropped_active_coins = ex.cap_targets_to_top_liquid_coins(
             valid_targets,
             max_active_coins=limits.max_active_coins,
