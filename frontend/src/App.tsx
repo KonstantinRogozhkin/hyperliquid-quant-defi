@@ -36,6 +36,7 @@ import {
 } from "./dataScope";
 import { apiFetch, type ApiRequestInit } from "./apiClient";
 import { consumeEarlyOverviewFetch } from "./earlyOverview";
+import { breakerScope } from "./fundBreaker";
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
 import { getStrategyGuide } from "./strategyGuides";
@@ -953,10 +954,8 @@ function Desk() {
                   `Глобальный стоп-кран (${data.circuit_breaker.severity.toUpperCase()}):`,
                 )}
               </strong>{" "}
-              {t(
-                "New risk-increasing entries are halted until manual operator acknowledgment (reduce-only exits remain active).",
-                "Новые рисковые входы остановлены до ручного сброса оператором (закрытие позиций reduce-only продолжает работать).",
-              )}{" "}
+              {breakerScope(data.circuit_breaker)[lang]}{" "}
+              {t("Testnet stays halted until manual operator acknowledgment.", "Testnet стоит до ручного сброса оператором.")}{" "}
               {formatCircuitBreakerReasons(data.circuit_breaker.reasons)}
             </div>
           )}

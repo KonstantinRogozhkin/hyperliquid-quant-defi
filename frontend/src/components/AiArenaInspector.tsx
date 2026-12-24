@@ -1,6 +1,9 @@
+import { useMemo } from "react";
 import { fmtBps, fmtCostUsd, fmtDuration, fmtInt, fmtPct, signCls } from "../helpers";
 import { useLang } from "../i18n";
-import type { AiArenaParticipant } from "../types";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
+import type { AiArenaParticipant, AiArenaRecentDecision } from "../types";
+import { GlossarySortTh } from "./SortTh";
 
 function fmtUtc(ms?: number | null): string {
   if (!ms || ms <= 0) return "—";
@@ -58,11 +61,28 @@ export function AiArenaInspector({
   participant: AiArenaParticipant;
   onOpenPortfolio?: (rowId: string) => void;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const ld = participant.latest_decision;
   const label = modelLabelFor(participant);
   const weightsSorted = Object.entries(ld?.weights ?? {}).sort((a, b) => b[1] - a[1]);
-  const recent = participant.recent_decisions ?? [];
+  const recent = useMemo(() => participant.recent_decisions ?? [], [participant]);
+  const recentSpec = useMemo<Record<string, ColumnAccessor<AiArenaRecentDecision>>>(
+    () => ({
+      utc: (r) => r.generated_at_ms ?? null,
+      models: { value: (r) => (r.models.length ? r.models.join(" → ") : label), defaultDir: "asc" },
+      action: { value: (r) => r.action, defaultDir: "asc" },
+      gain_7d: (r) => r.expected_net_gain_bps_7d,
+      tools: (r) => r.tool_calls_total,
+      tokens: (r) => r.total_tokens,
+      cost: (r) => r.total_cost_usd,
+      status: {
+        value: (r) => r.fallback_reason || (r.safety_passed ? t("OK", "OK") : t("Safety", "Лимит")),
+        defaultDir: "asc",
+      },
+    }),
+    [label, t],
+  );
+  const recentSort = useColumnSort(recent, recentSpec, { lang });
 
   return (
     <section className="card stack" data-testid="ai-arena-inspector">
@@ -303,18 +323,18 @@ export function AiArenaInspector({
             <table className="trial-board-table">
               <thead>
                 <tr>
-                  <th>{t("UTC", "UTC")}</th>
-                  <th>{t("Models", "Модели")}</th>
-                  <th>{t("Action", "Решение")}</th>
-                  <th className="num">{t("7d gain", "Выгода 7д")}</th>
-                  <th className="num">{t("Tools", "Инстр.")}</th>
-                  <th className="num">{t("Tokens", "Токены")}</th>
-                  <th className="num">{t("Cost", "Цена")}</th>
-                  <th>{t("Status", "Статус")}</th>
+                  <GlossarySortTh label={t("UTC", "UTC")} {...recentSort.thProps("utc", true)} />
+                  <GlossarySortTh label={t("Models", "Модели")} {...recentSort.thProps("models")} />
+                  <GlossarySortTh label={t("Action", "Решение")} {...recentSort.thProps("action")} />
+                  <GlossarySortTh label={t("7d gain", "Выгода 7д")} {...recentSort.thProps("gain_7d", true)} />
+                  <GlossarySortTh label={t("Tools", "Инстр.")} {...recentSort.thProps("tools", true)} />
+                  <GlossarySortTh label={t("Tokens", "Токены")} {...recentSort.thProps("tokens", true)} />
+                  <GlossarySortTh label={t("Cost", "Цена")} {...recentSort.thProps("cost", true)} />
+                  <GlossarySortTh label={t("Status", "Статус")} {...recentSort.thProps("status")} />
                 </tr>
               </thead>
               <tbody>
-                {recent.map((r, ri) => (
+                {recentSort.sorted.map((r, ri) => (
                   <tr key={`${r.generated_at_ms ?? ri}-${ri}`}>
                     <td className="muted" style={{ whiteSpace: "nowrap" }}>{fmtUtc(r.generated_at_ms)}</td>
                     <td><code style={{ fontSize: 11 }}>{r.models.length ? r.models.join(" → ") : label}</code></td>

@@ -191,7 +191,7 @@ class CexDexPaperConfig:
     max_kraken_futures_venue_share: float = 0.15  # Counterparty cap: <= 15% equity on Kraken Futures
     max_deribit_usdc_venue_share: float = 0.25  # Counterparty cap: <= 25% equity on Deribit USDC
     max_phemex_venue_share: float = 0.20  # Counterparty cap: <= 20% equity on Phemex
-    kraken_futures_entry_apr_pct: float = 22.0  # Calibrated hurdle for Kraken 1h funding dispersion
+    kraken_futures_entry_apr_pct: float = 22.0  # Kraken 1h funding; applies only above entry_apr_pct
     kraken_futures_min_persistence_ticks: int = 2  # Calibrated 2-tick persistence for 1h-aligned Kraken
     kraken_futures_min_oi_usd: float = 1_000_000.0  # Calibrated Kraken OI floor (paired with 2.5% OI sizing cap)
     max_leg_oi_share: float = 0.025  # Dynamic cap: leg_notional <= 2.5% of min(HL, CEX) OI when OI > 0

@@ -1,24 +1,71 @@
 from __future__ import annotations
 
+import math
+from dataclasses import replace
 from typing import Any
 
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.depth import size_from_books
-from hl_quant.apps.cex_dex.eligibility import screen_spread
+from hl_quant.apps.cex_dex.eligibility import SpreadSignal, screen_spread
 from hl_quant.apps.cex_dex.fills import open_pair
 from hl_quant.apps.cex_dex.history import SpreadHistory
 from hl_quant.apps.cex_dex.pricing import quote_entry
 from hl_quant.apps.cex_dex.rotation import check_payback_and_rotate
 from hl_quant.apps.cex_dex.state import _resolve_canonical_blacklist
 from hl_quant.apps.cex_dex.valuation import PairBook
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.common.num import as_float
+from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
+
+# A leg whose maintenance margin takes this share of its initial margin (1 / leverage) is opened next to its
+# liquidation. On Hyperliquid that is a leg at the coin's own maximum leverage: 3x at maxLeverage 3.
+MAX_MMR_SHARE_OF_INITIAL_MARGIN = 0.5
+# 2x fits every maintenance rate below 25% (Hyperliquid's highest is 16.7%). Above that the venue itself allows about
+# 2x, and at 1x a pair would lock twice its notional: such a coin is refused.
+MIN_REDUCED_LEVERAGE = 2
+
+
+def pair_leverage(*, r: dict[str, Any], tick: PairTick, market: PairMarket, signal: SpreadSignal) -> float | None:
+    """The usual leverage, or the largest whole one below it that keeps both legs away from their liquidation.
+
+    ``None`` (with a recorded rejection) when even ``MIN_REDUCED_LEVERAGE`` does not.
+    """
+    venue_mmr = market.margin_tiers.rate(
+        signal.venue,
+        r["cex_raw_symbol"],
+        coin=signal.coin,
+        mark_px=market.cex_maps[signal.venue][signal.coin].mark_px,
+        notional_usd=tick.cfg.slot_notional_usd,
+    )
+    if venue_mmr is None and market.margin_tiers.should_know(signal.venue):
+        detail = f"mmr_unknown:{signal.venue}"  # a failed source must not let a pair in
+    else:
+        hl_mmr = lc.leg_maintenance_margin_rate(signal.hl_cand_q.max_leverage if signal.hl_cand_q else None)
+        mmr, venue = max((hl_mmr, "hyperliquid"), (venue_mmr or lc.FALLBACK_LEG_MMR, signal.venue))
+        usual = max(tick.cfg.per_leg_leverage, 1.0)
+        for leverage in (usual, *range(math.ceil(usual) - 1, MIN_REDUCED_LEVERAGE - 1, -1)):
+            if mmr * leverage < MAX_MMR_SHARE_OF_INITIAL_MARGIN - 1e-9:
+                return float(leverage)
+        detail = f"mmr:{venue}:{mmr * 100:.1f}%"
+    record_gate_rejection(
+        tick.state,
+        ts_ms=tick.ts_ms,
+        symbol=signal.coin,
+        venue=signal.venue,
+        apr_pct=signal.apr_cand,
+        reason="margin_cap",
+        detail=detail,
+        direction=signal.cand_dir,
+        short_hl=signal.cand_short_hl,
+    )
+    return None
 
 
 def allocate_pairs(
     *, candidates: list[dict[str, Any]], tick: PairTick, market: PairMarket, book: PairBook, history: SpreadHistory
 ) -> None:
-    if book.nav_guard_triggered:
+    if stop_entries(tick.state, tick.state_dir, tick.ts_ms) or book.nav_guard_triggered:
         return
     cur_eq_pre = round(
         book.free_cash + sum(as_float(p.get("margin_locked_usd")) for p in book.positions.values()),
@@ -81,6 +128,10 @@ def allocate_pairs(
         signal = screen_spread(r=r, tick=tick, market=market, book=book, history=history, budget=budget)
         if signal is None:
             continue
+        leverage = pair_leverage(r=r, tick=tick, market=market, signal=signal)
+        if leverage is None:
+            continue
+        signal = replace(signal, per_leg_leverage=leverage)
         depth = size_from_books(r=r, tick=tick, market=market, book=book, signal=signal)
         if depth is None:
             continue

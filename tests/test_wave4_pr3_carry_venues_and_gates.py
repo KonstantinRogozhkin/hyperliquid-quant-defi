@@ -791,7 +791,7 @@ def test_live_desk_api_and_scheduler_wave4_pr3_parity(tmp_path: Path, monkeypatc
     assert "--enable-variational" in cd_cmd and "--enable-grvt" in cd_cmd and "--no-enable-dydx" in cd_cmd
     assert "--max-leg-oi-share" in cd_cmd and "0.025" in cd_cmd
     assert "--streak-decay-hysteresis" in cx_cmd
-    assert "--kraken-entry-apr-pct" in cx_cmd and "14.0" in cx_cmd
+    assert "--kraken-entry-apr-pct" not in cx_cmd  # Kraken enters at the common hurdle
     assert "--kraken-min-persistence-ticks" in cx_cmd and "2" in cx_cmd
     venues_arg = cx_cmd[cx_cmd.index("--enabled-cex-venues") + 1]
     assert "deribit_usdc" in venues_arg and "phemex" in venues_arg

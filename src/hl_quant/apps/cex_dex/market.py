@@ -15,6 +15,7 @@ from hl_quant import cex_perp_public as cex
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.cex_dex.models import CEX_VENUES
 from hl_quant.apps.cex_dex.context import PairMarket, PairTick
+from hl_quant.apps.cex_dex.margin_tiers import CexMarginTiers
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.num import as_float
 from hl_quant.data.fx_usdt_usdc import (
@@ -407,4 +408,10 @@ def load_pair_market(
         split_book=split_book,
         compute_passive_execution_quote=compute_passive_execution_quote,
         fx_quote=fx_quote,
+        # Injected quotes mean a replay: it reads the cached tiers but asks no venue.
+        margin_tiers=CexMarginTiers(
+            http_client if cex_quotes_by_venue is None else None,
+            tick.state_dir / "margin_tiers.json",
+            now_ms=tick.ts_ms,
+        ),
     )

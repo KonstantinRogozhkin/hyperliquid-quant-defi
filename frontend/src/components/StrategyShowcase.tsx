@@ -3,13 +3,8 @@ import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { STRATEGY_GUIDE_GROUPS, type StrategyGuideGroup } from "../strategyGuides";
 import type { AnalyticsPayload, OverviewPayload } from "../types";
-import {
-  buildCatalogRows,
-  strategyRisk,
-  trailing30d,
-  type CatalogStrategyItem,
-  type RiskLevel,
-} from "../strategyCatalog";
+import { buildCatalogRows, strategyRisk, trailing30d, type CatalogStrategyItem, type RiskLevel } from "../strategyCatalog";
+import { EntryHaltNotice } from "./EntryHaltNotice";
 import type { ModalTab } from "./StrategyDetailModal";
 import { aprLabel, AprMeta, MasterAprMeta, RiskBadge, Trend30 } from "./StrategyShowcaseParts";
 
@@ -73,7 +68,12 @@ function matchesQuery(item: CatalogStrategyItem, q: string): boolean {
 }
 
 export function StrategyShowcase(props: Props) {
-  return props.proMode ? <ProShowcase {...props} /> : <SimpleShowcase {...props} />;
+  return (
+    <>
+      <EntryHaltNotice data={props.data} />
+      {props.proMode ? <ProShowcase {...props} /> : <SimpleShowcase {...props} />}
+    </>
+  );
 }
 
 function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {

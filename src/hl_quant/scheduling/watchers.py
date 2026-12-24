@@ -41,8 +41,12 @@ class WatchersMixin(SchedulerBase):
                 self._stop_event.wait(max(1.0, 60.0 - (time.monotonic() - started)))
 
     def _watch_issuer_prices(self, allocator: JobSpec) -> None:
-        """Read the stablecoins behind the held PTs every ten minutes; a broken one wakes the risk watch at once."""
+        """Read the stablecoins behind the held PTs every ten minutes; a broken one wakes the risk watch at once.
+
+        Each round also refreshes the swap cost of one PT series, after the prices: a stop never waits for it.
+        """
         from hl_quant.apps.issuer_watch import sample_issuer_prices
+        from hl_quant.apps.pt_quotes import sample_pt_series
         from hl_quant.common.http import make_client
         from hl_quant.portfolio.issuer_peg import SAMPLE_INTERVAL_MS
 
@@ -55,6 +59,11 @@ class WatchersMixin(SchedulerBase):
                         self._risk_wakeup.set()
                 except Exception as exc:
                     print(f"[hl-worker] issuer prices failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                try:
+                    if allocator.is_enabled()[0]:
+                        sample_pt_series(self.paper_dir, client)
+                except Exception as exc:
+                    print(f"[hl-worker] PT quotes failed ({type(exc).__name__})", file=sys.stderr, flush=True)
                 self._stop_event.wait(max(1.0, SAMPLE_INTERVAL_MS / 1000.0 - (time.monotonic() - started)))
 
     def _virtual_portfolio_specs(self) -> list[Any]:

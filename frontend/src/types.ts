@@ -21,6 +21,13 @@ export interface CircuitBreakerReason {
   detail?: string;
 }
 
+export interface FundBreakerState {
+  tripped: boolean;
+  reasons?: CircuitBreakerReason[];
+  tripped_at_ms?: number;
+  cooldown_until_ms?: number;
+}
+
 export interface CircuitBreakerState {
   tripped: boolean;
   severity: "ok" | "degraded" | "halted" | string;
@@ -30,6 +37,8 @@ export interface CircuitBreakerState {
   cooldown_until_ms?: number;
   market_cooldown_until_ms?: number;
   market_cooldown_reasons?: CircuitBreakerReason[];
+  /** The same trip without the reasons of the Testnet account; absent in payloads before Dec 24, 2026. */
+  fund?: FundBreakerState;
   evaluated_at_ms?: number;
   evaluated_at_utc?: string;
   config_hash?: string;

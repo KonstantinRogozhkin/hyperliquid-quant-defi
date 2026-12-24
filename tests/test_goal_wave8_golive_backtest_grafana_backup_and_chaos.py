@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-import sys
 import tarfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,12 +11,7 @@ import pandas as pd
 from hl_quant import hl_payback as pb
 from hl_quant import hl_spot_perp_arb as spa
 from hl_quant import hl_spot_perp_backtest as bt
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "scripts" / "ops") not in sys.path:
-    sys.path.insert(0, str(ROOT / "scripts" / "ops"))
-
-import backup_hl_data  # noqa: E402
+from hl_quant.storage.data_backup import create_data_backup, list_archives
 
 
 def _flat_book(
@@ -160,29 +154,30 @@ def test_historical_60d_backtest_wave7_improves_hit_rate_and_hlp_yield():
     assert w7["payback_hit_rate_pct"] >= base["payback_hit_rate_pct"]
 
 
-def test_backup_hl_data_creates_archive_excludes_tmp_and_rotates(tmp_path: Path):
-    """backup_hl_data packs state/parquet files, ignores .tmp/locks/backups, and keeps N archives."""
+def test_backup_hl_data_creates_archive_excludes_tmp_and_rotates(tmp_path: Path, tmp_path_factory):
+    """The backup packs state/parquet files, ignores .tmp/locks, and keeps the newest copy of a day."""
     (tmp_path / "hl_autopilot").mkdir(parents=True)
     (tmp_path / "hl_autopilot" / "state.json").write_text('{"equity_usd": 250000}', encoding="utf-8")
     (tmp_path / "hl_autopilot" / "state.tmp.json").write_text("ignore", encoding="utf-8")
     (tmp_path / ".locks").mkdir()
     (tmp_path / ".locks" / "worker.lock").write_text("1", encoding="utf-8")
 
-    bdir = tmp_path / "backups"
+    bdir = tmp_path_factory.mktemp("backups")
     base_t = datetime(2026, 11, 29, 0, 0, tzinfo=timezone.utc)
-    for i in range(5):
-        res = backup_hl_data.create_data_backup(
+    for i in range(3):
+        res = create_data_backup(
             tmp_path,
-            backup_dir=bdir,
-            keep=3,
+            bdir,
             now_utc=base_t + timedelta(minutes=i),
+            max_total_bytes=10**9,
+            min_free_bytes=0,
         )
         assert res["status"] == "ok"
         assert res["files_count"] == 1
 
-    archives = sorted(bdir.glob("hl_data_*.tar.gz"))
-    assert len(archives) == 3
-    with tarfile.open(archives[-1], "r:gz") as tf:
+    archives = list_archives(bdir)
+    assert [a.name for a in archives] == ["hl_data_20261129_000200.tar.gz"]
+    with tarfile.open(archives[0], "r:gz") as tf:
         names = tf.getnames()
         assert "hl_autopilot/state.json" in names
         assert not any("tmp" in n or "lock" in n for n in names)

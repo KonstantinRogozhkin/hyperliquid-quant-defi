@@ -168,6 +168,7 @@ describe("NotificationCenter", () => {
     expect(within(dialog).getByText("Авто-снятие")).toBeInTheDocument();
     expect(within(dialog).getByText("Защитная пауза новых входов")).toBeInTheDocument();
     expect(within(dialog).getByText(/ручных действий не требуется/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/книги стратегий и Testnet не открывают новых позиций/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Стресс уже прошёл/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/~1[56] мин/)).toBeInTheDocument();
     expect(within(dialog).getByText(/h6_critical_stress \(coins=ZEC stress_type=CRASH_BOOK_STRESS\)/)).toBeInTheDocument();
@@ -194,6 +195,7 @@ describe("NotificationCenter", () => {
           },
         ],
         evaluated_at_utc: "2026-12-03 16:24 UTC",
+        fund: { tripped: false, reasons: [] },
       },
     });
     mockOverviewFetch(overview);
@@ -202,6 +204,7 @@ describe("NotificationCenter", () => {
     render(<App />);
 
     const banner = await screen.findByRole("alert");
+    expect(banner).toHaveTextContent("Only the Testnet account is stopped");
     expect(banner).toHaveTextContent("Global Circuit Breaker (HALTED):");
     expect(banner).toHaveTextContent("manual operator acknowledgment");
     expect(banner).toHaveTextContent("drawdown_kill_switch (dd=11.20% >= 10.00%)");
@@ -212,6 +215,7 @@ describe("NotificationCenter", () => {
     await user.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "Desk notifications" });
     expect(within(dialog).getByText("Manual ack required")).toBeInTheDocument();
+    expect(within(dialog).getByText("Testnet circuit breaker")).toBeInTheDocument();
     expect(within(dialog).getByText(/clear_circuit_breaker in hl-worker/)).toBeInTheDocument();
   });
 
