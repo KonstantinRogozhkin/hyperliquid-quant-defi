@@ -188,7 +188,7 @@ def close_pair(*, close_coin: str, reason: str, tick: PairTick, market: PairMark
                         mid_px=cex_mid_e if cex_mid_e > 0.0 else None,
                         notional_usd=leg_ntl,
                         max_inventory_usd=max(leg_ntl, 10_000.0),
-                        maker_fee_bps=tick.cfg.cex_maker_fee_bps,
+                        maker_fee_bps=tick.cfg.cex_maker_fee_bps_for(cv),
                         urgency=tick.cfg.passive_urgency,
                         horizon_sec=tick.cfg.passive_horizon_sec,
                         reduce_only=True,

@@ -39,7 +39,7 @@
     "capital_pullback_on_signal": true,
     "capital_pulled_back_usd": 12250.5163,
     "closed_pairs_count": 0,
-    "config_hash": "4347f17a5233",
+    "config_hash": "e04aecf13100",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 0.5737,
     "cum_funding_usd": 0.0,
@@ -90,7 +90,7 @@
       "concave_child_clip_usd": 2500.0,
       "concave_exec_sec": 0.0,
       "concave_slice_count": 1,
-      "config_hash": "4347f17a5233",
+      "config_hash": "e04aecf13100",
       "cum_basis_mtm_usd": 0.0,
       "cum_cost_usd": 0.5737,
       "cum_funding_usd": 0.0,
@@ -251,7 +251,7 @@
      1.0,
      0.0,
      "dev",
-     "4347f17a5233"
+     "e04aecf13100"
     ]
    ]
   },
@@ -305,7 +305,7 @@
      false,
      "streak=1",
      "dev",
-     "4347f17a5233"
+     "e04aecf13100"
     ]
    ]
   }
@@ -316,7 +316,7 @@
    "capital_pullback_on_signal": true,
    "capital_pulled_back_usd": 12250.5163,
    "closed_pairs_count": 0,
-   "config_hash": "4347f17a5233",
+   "config_hash": "e04aecf13100",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 0.5737,
    "cum_funding_usd": 0.0,
@@ -367,7 +367,7 @@
      "concave_child_clip_usd": 2500.0,
      "concave_exec_sec": 0.0,
      "concave_slice_count": 1,
-     "config_hash": "4347f17a5233",
+     "config_hash": "e04aecf13100",
      "cum_basis_mtm_usd": 0.0,
      "cum_cost_usd": 0.5737,
      "cum_funding_usd": 0.0,
@@ -492,7 +492,7 @@
     "build_sha": "dev",
     "cex_venue": "okx",
     "coin": "SOL",
-    "config_hash": "4347f17a5233",
+    "config_hash": "e04aecf13100",
     "cost_usd": 0.5737,
     "direction": "Long OKX / Short HL",
     "entry_cex_limit_px": 99.97703412057437,

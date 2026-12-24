@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from hl_quant.alpha.carry.cex_dex.models import CexDexPaperConfig
+
 STRATEGY_ID = "cex_dex_basis_paper"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 DEFAULT_CEX_VENUES: tuple[str, ...] = (
@@ -17,6 +19,9 @@ DEFAULT_CEX_VENUES: tuple[str, ...] = (
     "deribit_usdc",
     "phemex",
 )
+
+# One tariff table for both CEX sleeves.
+_TARIFFS = CexDexPaperConfig()
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +42,9 @@ class CexDexBasisConfig:
     carry_extend_min_apr_pct: float = 18.0
     min_hl_oi_usd: float = 5_000_000.0
     min_cex_vol_usd: float = 5_000_000.0
-    round_trip_fee_bps: float = 5.0
+    # None: Hyperliquid maker plus CEX taker at the venue's base tariff. The sleeve enters at the mark and
+    # reads no order book, so it cannot claim that both legs rest until they are filled.
+    round_trip_fee_bps: float | None = None
     slippage_bps: float = 2.0
     max_dd_stop_pct: float = 5.0
     tier0_idle_apr_pct: float = 4.5
@@ -55,3 +62,10 @@ class CexDexBasisConfig:
     min_aligned_funding_apr_pct: float = 15.0
     enabled_venues: tuple[str, ...] = DEFAULT_CEX_VENUES
     strategy_id: str = STRATEGY_ID
+
+    def round_trip_cost_bps(self, venue: str) -> float:
+        """All-in cost of opening and closing one pair, in bps of one leg's notional."""
+        fee = self.round_trip_fee_bps
+        if fee is None:
+            fee = 2.0 * (_TARIFFS.hl_maker_fee_bps + _TARIFFS.cex_taker_fee_bps_for(venue))
+        return float(fee) + self.slippage_bps

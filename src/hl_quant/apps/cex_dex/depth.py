@@ -418,7 +418,7 @@ def size_from_books(
                 adv_basis_dyn = min(0.0, float(signal.pre_mark_basis))
                 rt_bps_dyn = max(
                     1.0,
-                    2.0 * tick.cfg.one_way_total_bps + 2.0 * eff_slip_dyn - max(-50.0, adv_basis_dyn),
+                    2.0 * tick.cfg.one_way_total_bps_for(signal.venue) + 2.0 * eff_slip_dyn - max(-50.0, adv_basis_dyn),
                 )
                 pb_h_dyn = rt_bps_dyn / hourly_bps_dyn
                 eff_dyn_pb_cap = (

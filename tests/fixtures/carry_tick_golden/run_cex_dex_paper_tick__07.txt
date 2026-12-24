@@ -39,7 +39,7 @@
     "capital_pullback_on_signal": false,
     "capital_pulled_back_usd": 0.0,
     "closed_pairs_count": 1,
-    "config_hash": "2da930d95956",
+    "config_hash": "11ea0492938a",
     "cum_basis_mtm_usd": 0.0,
     "cum_costs_usd": 10.0,
     "cum_funding_usd": 0.0396,
@@ -139,7 +139,7 @@
      1.0,
      0.0,
      "dev",
-     "2da930d95956"
+     "11ea0492938a"
     ]
    ]
   },
@@ -234,7 +234,7 @@
      true,
      "underwater_roe_exit(+4.3%<6.8%)",
      "dev",
-     "2da930d95956"
+     "11ea0492938a"
     ]
    ]
   }
@@ -245,7 +245,7 @@
    "capital_pullback_on_signal": false,
    "capital_pulled_back_usd": 0.0,
    "closed_pairs_count": 1,
-   "config_hash": "2da930d95956",
+   "config_hash": "11ea0492938a",
    "cum_basis_mtm_usd": 0.0,
    "cum_costs_usd": 10.0,
    "cum_funding_usd": 0.0396,
@@ -310,7 +310,7 @@
     "build_sha": "dev",
     "cex_venue": "binance",
     "coin": "ETH",
-    "config_hash": "2da930d95956",
+    "config_hash": "11ea0492938a",
     "cost_usd": 10.0,
     "direction": "short_hl_long_binance",
     "entry_spread_apr_pct": 25.0,
