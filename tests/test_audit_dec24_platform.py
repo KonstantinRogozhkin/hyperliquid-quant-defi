@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
+import importlib.util
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import signal
+import subprocess
+import sys
+import tarfile
 import time
 from typing import Any
 
@@ -14,6 +21,7 @@ from eth_account.messages import encode_defunct
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+import yaml
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_allocation_archive as arc
@@ -550,3 +558,213 @@ def test_onchain_alert_counts_as_sent_only_after_delivery(tmp_path: Path) -> Non
     assert retry["should_notify"] is True
     oea.mark_alerts_sent(tmp_path, retry)
     assert tick(30)["suppressed_alert_keys"] == ["H6:BTC"]
+
+
+# --------------------------------------------------------------------------- infrastructure
+
+
+def _ops_module(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(f"{name}_dec24", ROOT / "scripts" / "ops" / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_compose_defaults_match_the_yaml_defaults() -> None:
+    """Compose always sets the variable, so a different default there silently overrides the YAML in production."""
+    worker = yaml.safe_load((ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))["services"]["worker"]
+    compose: dict[str, str] = {}
+    for name, raw in worker["environment"].items():
+        match = re.fullmatch(r"\$\{[A-Z0-9_]+:-(.*)\}", str(raw))
+        if match:
+            compose[name] = match.group(1)
+    expected: dict[str, str] = {}
+    jobs = yaml.safe_load((ROOT / "config/strategies/scheduler_defaults.yaml").read_text(encoding="utf-8"))["jobs"]
+    for section in jobs.values():
+        expected.update({k: str(v) for k, v in section.items()})
+    autopilot = yaml.safe_load((ROOT / "config/strategies/autopilot.yaml").read_text(encoding="utf-8"))
+    for group in ("value_flags", "bool_flags"):
+        for spec in autopilot[group].values():
+            if spec.get("env"):
+                expected[spec["env"]] = str(spec["default"])
+    shared = sorted(set(compose) & set(expected))
+    assert "HL_LIQ_TOP_FUNDING_COINS" in shared
+    diff = {k: (compose[k], expected[k]) for k in shared if compose[k].lower() != expected[k].lower()}
+    assert not diff, f"compose default != YAML default: {diff}"
+
+
+def _git(repo: Path, *args: str) -> str:
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    return subprocess.run(["git", *ident, *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_drift_check_accepts_a_docs_commit_on_top_of_the_deployable_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    drift = _ops_module("check_prod_drift")
+    _git(tmp_path, "init", "-q")
+    shas: list[str] = []
+    for path in ("src/old.py", "src/new.py", "docs/note.md"):
+        target = tmp_path / path
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(path, encoding="utf-8")
+        _git(tmp_path, "add", path)
+        _git(tmp_path, "commit", "-q", "-m", path)
+        shas.append(_git(tmp_path, "rev-parse", "HEAD"))
+    monkeypatch.setattr(drift, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(drift.time, "time", lambda: 4_000_000_000.0)  # far past the grace period
+
+    def run(running: str | None) -> int:
+        monkeypatch.setattr(drift, "prod_sha", lambda _url: running)
+        return drift.main(["--url", "https://example.com"])
+
+    old, expected, docs_tip = shas
+    assert run(docs_tip) == 0
+    assert run(expected) == 0
+    assert run(old) == 1
+    assert run("f" * 40) == 1  # not a commit of main
+    assert run("HEAD") == 1
+    assert run(None) == 1
+    capsys.readouterr()
+
+
+def test_ci_runs_python_tests_for_every_file_they_read() -> None:
+    raw = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(raw)["jobs"]["changes"]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "changes")
+    match = re.search(r"grep -Eq '([^']+)'; then\s+echo \"run_py=true\"", script)
+    assert match
+    run_py = re.compile(match.group(1))
+    for path in (
+        "frontend/src/fundPolicy.json",
+        "README.md",
+        "AGENTS.md",
+        "docs/wiki/Home.md",
+        "docs/DEPLOYMENT_DOKPLOY.md",
+        "docs/threat-model.md",
+        ".agents/skills/hl-mm-and-microstructure/SKILL.md",
+        ".env.example",
+        ".github/workflows/prod-drift.yml",
+    ):
+        assert run_py.search(path), path
+    assert not run_py.search("frontend/src/App.tsx")
+    # With rename detection ``git mv src/x.py docs/x.py`` lists only the new path.
+    assert raw.count("git diff --no-renames --name-only") == raw.count("git diff ") == 6
+
+
+class _Dokploy:
+    """Fake API: the new release fails, the rollback deployment succeeds."""
+
+    def __init__(self) -> None:
+        self.env = f"DEPLOY_SHA={'1' * 40}\n"
+        self.rows = [{"deploymentId": "old", "status": "done"}]
+
+    def get_compose(self, compose_id: str) -> dict[str, Any]:
+        return {"composeId": compose_id, "autoDeploy": False, "env": self.env}
+
+    def update_compose_env(self, _compose_id: str, env_text: str) -> None:
+        self.env = env_text
+
+    def list_deployments(self, _compose_id: str) -> list[dict[str, Any]]:
+        return list(self.rows)
+
+    def trigger_deploy(self, _compose_id: str, title: str = "") -> None:
+        status = "done" if title.startswith("Rollback") else "error"
+        self.rows.append({"deploymentId": f"dep-{len(self.rows)}", "status": status})
+
+
+@pytest.mark.parametrize("rollback_alive", [True, False])
+def test_rollback_is_reported_clean_only_after_live_verification(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], rollback_alive: bool
+) -> None:
+    deploy = _ops_module("deploy_dokploy")
+    checked: list[str] = []
+
+    def verify(url: str, *, expected_sha: str, **_kw: Any) -> dict[str, Any]:
+        checked.append(expected_sha)
+        if not rollback_alive:
+            raise RuntimeError("Post-deploy verification failed")
+        return {}
+
+    monkeypatch.setattr(deploy, "verify_live_probes", verify)
+    with pytest.raises(RuntimeError, match="status='error'"):
+        deploy.deploy_sha_to_dokploy(
+            _Dokploy(), compose_id="c", sha="2" * 40, public_url="https://hl.example.com", poll_interval_s=0.01
+        )
+    assert checked == ["1" * 40]
+    out = capsys.readouterr().out
+    assert ("redeployed previous" in out) is rollback_alive
+    assert ("failed to roll back" in out) is not rollback_alive
+
+
+def test_ci_deploy_without_a_public_url_stops_before_touching_dokploy(monkeypatch: pytest.MonkeyPatch) -> None:
+    deploy = _ops_module("deploy_dokploy")
+    for name in ("DOKPLOY_API_URL", "DOKPLOY_API_KEY", "DOKPLOY_COMPOSE_ID"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("DOKPLOY_PUBLIC_URL", "")
+    monkeypatch.setattr(deploy, "deploy_sha_to_dokploy", lambda *_a, **_k: pytest.fail("deployed without verification"))
+    with pytest.raises(RuntimeError, match="DOKPLOY_PUBLIC_URL"):
+        deploy.main(["deploy_dokploy.py", "a" * 40])
+
+
+def test_backup_keeps_rotated_ledgers_and_skips_only_the_unreadable_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backup = _ops_module("backup_hl_data")
+    data = tmp_path / "data"
+    data.mkdir()
+    kept = ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2", "ledger.db.archive.1798000000", "book.csv", "w.npz"]
+    for name in (*kept, "broken.json", ".state.json.12.tmp", "x.parquet.1.2.tmp", "run.lock", "tick.log"):
+        (data / name).write_text(name, encoding="utf-8")
+    real_copy = shutil.copy2
+
+    def copy(src: Any, dst: Any) -> Any:
+        if Path(src).name == "broken.json":
+            raise OSError("unexpected end of data")
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(backup.shutil, "copy2", copy)
+    monkeypatch.setattr(backup.time, "sleep", lambda _s: None)
+    res = backup.create_data_backup(data, backup_dir=tmp_path / "out")
+    assert res["status"] == "partial" and res["skipped"] == ["broken.json"]
+    with tarfile.open(res["archive_path"], "r:gz") as tf:
+        assert sorted(tf.getnames()) == sorted(kept)
+
+
+def test_backup_survives_a_corrupt_sqlite_file(tmp_path: Path) -> None:
+    backup = _ops_module("backup_hl_data")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "bad.db").write_bytes(b"not a database, just bytes" * 100)
+    (data / "state.json").write_text("{}", encoding="utf-8")
+    res = backup.create_data_backup(data, backup_dir=tmp_path / "out")
+    assert res["status"] == "partial" and res["skipped"] == ["bad.db"] and res["files_count"] == 1
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not available in minimal environment")
+def test_manual_autopilot_tick_uses_the_worker_parameters(tmp_path: Path) -> None:
+    """Обёртка и ``make run-autopilot`` берут параметры из config/strategies/autopilot.yaml, как воркер."""
+    fake = tmp_path / "python"
+    fake.write_text(
+        f'#!/bin/sh\nif [ "$1" = "-c" ]; then exec "{sys.executable}" "$@"; fi\nprintf "%s\\n" "$@"\n', encoding="utf-8"
+    )
+    fake.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HL_")}
+    env.update(
+        PYTHON_BIN=str(fake), HL_OPS_LOCK_HELD="1", BACKTESTER_LOG_DIR=str(tmp_path / "logs"),
+        HL_DATA_ROOT=str(tmp_path / "paper"), HL_AUTOPILOT_TELEGRAM="0",
+    )
+    wrapper = tmp_path / "scripts/ops/run_hl_autopilot_tick.sh"  # no .venv next to it, so PYTHON_BIN is honoured
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text((ROOT / "scripts/ops/run_hl_autopilot_tick.sh").read_text(encoding="utf-8"), encoding="utf-8")
+    proc = subprocess.run(["zsh", str(wrapper), "--extra"], env=env, capture_output=True, text=True, check=True)
+    argv = proc.stdout.splitlines()
+    assert argv[1:3] == ["--data-root", str(tmp_path / "paper")]
+    assert argv[3:] == [*build_autopilot_cli_args_from_config(environ={}), "--extra"]
+
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    recipe = makefile.partition("\nrun-autopilot:\n")[2].partition("\n\n")[0]
+    assert "-m hl_quant.scheduler --run-once autopilot_allocator" in recipe

@@ -347,7 +347,7 @@ jobs:
       DOKPLOY_API_URL: ${{ secrets.DOKPLOY_API_URL }}
       DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
       DOKPLOY_COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
-      DOKPLOY_PUBLIC_URL: ${{ vars.DOKPLOY_PUBLIC_URL }}
+      DOKPLOY_PUBLIC_URL: ${{ vars.DOKPLOY_PUBLIC_URL || 'https://hl.rogozhkin.com' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
