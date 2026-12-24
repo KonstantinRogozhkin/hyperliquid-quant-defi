@@ -568,10 +568,10 @@ export function ApiWorkspace({
 
   const handleLogout = useCallback(async () => {
     setErrorMsg(null);
-    await logout();
-    setIssuedToken(null);
-    setVerifyResult(null);
-    setShowToken(false);
+    await logout().then(
+      () => { setIssuedToken(null); setVerifyResult(null); setShowToken(false); },
+      (err: unknown) => setErrorMsg(err instanceof Error ? err.message : String(err)),
+    );
   }, [logout]);
 
   const handleCopyToken = useCallback(async () => {

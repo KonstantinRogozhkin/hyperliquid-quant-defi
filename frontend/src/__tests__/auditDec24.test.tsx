@@ -7,6 +7,7 @@ import { CapitalPaybackTab } from "../components/CapitalPaybackTab";
 import { CatalogAprCell } from "../components/CatalogAprCell";
 import { HomeActiveEngines } from "../components/HomeActiveEngines";
 import { HomeWorkspace } from "../components/HomeWorkspace";
+import { LiveAccountTab } from "../components/LiveAccountTab";
 import { NotificationCenter } from "../components/NotificationCenter";
 import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
 import { AprMeta, aprLabel } from "../components/StrategyShowcaseParts";
@@ -408,5 +409,58 @@ describe("pipeline forward checkpoints", () => {
     expect(countVerificationStages(models)).toEqual({ oos1d: 2, oos7d: 1, oos14d: 1, backtestOnly: 2 });
     expect(["multi_era_540d_oou_passed", "hl_90d_bybit85_passed", ""].map(forwardHoldDays)).toEqual([0, 0, 0]);
     expect(buildPipelineDailyStats(models.slice(0, 3)).totals.oosPassed).toBe(1);
+  });
+});
+
+describe("wallet and spread scanner", () => {
+  const WALLET = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F";
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+  it("shows a section Hyperliquid did not return as unknown, not as empty", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/auth/session")) {
+        return json({ authenticated: true, address: WALLET, is_admin: false, admin_lock_enabled: false, available_accounts: [] });
+      }
+      if (url.includes("/live/account")) {
+        return json({
+          network: "mainnet",
+          account_address: WALLET,
+          degraded_sections: ["open_orders", "recent_fills"],
+          summary: { total_net_worth_usd: 1_000, open_positions_count: 0, open_orders_count: null },
+          positions: [], open_orders: [], spot_balances: [], vaults: [], subaccounts: [], recent_fills: [],
+        });
+      }
+      return json({});
+    });
+    render(en(<LiveAccountTab viewMode="wallet" />));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Active Orders (—)" }));
+    expect(screen.getByText(/Hyperliquid did not return this section/)).toBeInTheDocument();
+    expect(screen.queryByText(/No active resting orders/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Trade History (—)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Spot & HLP (0)" })).toBeInTheDocument();
+  });
+
+  it("keeps the APR filter and its label in step with the presets, and sorts from the keyboard", async () => {
+    const row = (coin: string, apr: number) => ({
+      coin, venue: "bybit", venue_type: "CEX", short_hl: true, direction: "Short HL / Long Bybit", spread_apr_pct: apr,
+      quality_score: 80, breakeven_hours: 5, hl_vol_m: 5, venue_vol_m: 5, hl_oi_m: 1, risk_flags: [],
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      json(String(input).includes("arb-spreads") ? { observed_at_utc: "x", venues_ok: [], rows: [row("AAA", 20), row("BBB", 60)] } : {}),
+    );
+    render(en(<LiveAccountTab viewMode="spreads" />));
+    const user = userEvent.setup();
+    const apr = screen.getByLabelText("Minimum spread APR") as HTMLSelectElement;
+    await user.click(screen.getByRole("button", { name: /Best Clean/ }));
+    expect(apr.selectedOptions[0]).toHaveTextContent("Min 15% APR");
+    // The API never sends pairs below $250k a day, so the widest choice says so
+    expect(within(screen.getByLabelText("Minimum 24h liquidity")).getAllByRole("option")[0]).toHaveTextContent("all from $250k");
+
+    const header = await screen.findByRole("button", { name: "Gross Spread APR" });
+    header.focus();
+    await user.keyboard("{Enter}");
+    expect(header.closest("th")).toHaveAttribute("aria-sort", "descending");
   });
 });
