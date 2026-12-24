@@ -25,7 +25,11 @@ from hl_quant import hl_onchain_event_alpha as oea
 from hl_quant import hl_spot_perp_arb as spa
 from hl_quant import hl_stat_arb_paper as sa
 from hl_quant.apps.xsec.market import HISTORY_CACHE_HOURS
+from hl_quant.autopilot.ai_council.packet import FundStatePacket, record_episode_snapshot
+from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks
+from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT, cohort_arms
 from hl_quant.autopilot.portfolios.worker import tick_urgent_portfolios
+from hl_quant.common.io import write_json_atomic
 from hl_quant.diagnostics.doctor import evaluate_system_invariants
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 from hl_quant.data.ticker_order import ticker_order
@@ -475,3 +479,26 @@ def test_mm_session_timeout_follows_the_session_length(
     cmd = job.build_command(ROOT, Path("/d"), False)
     assert cmd[cmd.index("--duration-sec") + 1] == str(session_sec)
     assert job.timeout_s == session_sec + 180
+
+
+# --------------------------------------------------------------------------------- AI Arena episodes
+
+
+def test_repeated_portfolio_run_keeps_the_packet_the_models_answered(tmp_path: Path) -> None:
+    now_ms = 1_765_021_600_000
+    market = {"closes": {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}}
+    write_json_atomic(
+        tmp_path / "hl_autopilot" / "state.json",
+        {"net_equity_usd": 250_000.0, "actual_weights": {"tier0_lending_reserve": 1.0}},
+    )
+    arms = list(cohort_arms(load_portfolio_specs(ROOT / "config"), AI_ARENA_COHORT).values())[:2]
+    run_portfolio_ticks(tmp_path, ap.AutopilotConfig(), market, arms, now_ms=now_ms)
+    [episode] = (tmp_path / "hl_ai_council" / "episodes").rglob("*.json")
+    doc = json.loads(episode.read_text(encoding="utf-8"))
+    packet = FundStatePacket.model_validate(doc["packet"])
+
+    # The council replaces the packet at :48 with the one it sends to the models; the job repeats at :55.
+    asked = packet.model_copy(update={"packet_hash": "asked-at-48"})
+    assert record_episode_snapshot(tmp_path, asked, ts_ms=now_ms) == episode
+    run_portfolio_ticks(tmp_path, ap.AutopilotConfig(), market, arms, now_ms=now_ms)
+    assert json.loads(episode.read_text(encoding="utf-8"))["packet"]["packet_hash"] == "asked-at-48"

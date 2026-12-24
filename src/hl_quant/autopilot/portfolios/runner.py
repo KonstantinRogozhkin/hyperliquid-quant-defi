@@ -211,7 +211,9 @@ def run_portfolio_ticks(
                 btc_dvol=market.get("btc_dvol") if isinstance(market, dict) else None,
                 daily_closes=(market.get("closes") or market.get("closes_map")) if isinstance(market, dict) else None,
             )
-            record_episode_snapshot(data_root, pkt, ts_ms=now_ms)
+            # The :55 repeat of this snapshot reads the books later than the tick did, and by then the file may hold
+            # the packet the models answered.
+            record_episode_snapshot(data_root, pkt, ts_ms=now_ms, overwrite=False)
         except Exception as exc:  # noqa: BLE001 - episode archiving must never break portfolio ticks
             logger.warning("ai arena episode recording failed: %s", safe_exc_summary(exc))
     return results

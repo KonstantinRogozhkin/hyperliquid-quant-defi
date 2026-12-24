@@ -696,10 +696,12 @@ def assert_anonymized_clean(payload: Any) -> None:
         raise ValueError(f"Anonymization leak: asset ticker {ticker_hit.group(0)!r}")
 
 
-def record_episode_snapshot(data_root: Path, packet: FundStatePacket, *, ts_ms: int) -> Path:
+def record_episode_snapshot(data_root: Path, packet: FundStatePacket, *, ts_ms: int, overwrite: bool = True) -> Path:
     """Atomically archive a live packet and its anonymized twin (without reverse ID map)."""
     day_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
     out_path = Path(data_root) / "hl_ai_council" / "episodes" / day_str / f"{int(ts_ms)}.json"
+    if not overwrite and out_path.exists():
+        return out_path
     anon_pkt, _ = anonymize_packet(packet)
     assert_anonymized_clean(anon_pkt)
     write_json_atomic(
