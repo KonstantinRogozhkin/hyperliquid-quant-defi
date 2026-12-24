@@ -504,12 +504,12 @@ groups:
 
       - alert: HLYieldStackIssuerPricesStale
         expr: >-
-          time() - hl_yield_stack_issuer_prices_observed_ms / 1000 > 3600
+          time() - (max(hl_yield_stack_issuer_prices_observed_ms) or vector(0)) / 1000 > 3600
           and on() hl_artifact_enabled{artifact="autopilot"} == 1
         for: 5m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Yield Stack stablecoin prices are {{ $value | humanizeDuration }} old"
+          summary: "Yield Stack stablecoin prices are over an hour old or missing"
           description: "The worker reads them every ten minutes. Past an hour the fund stops buying Pendle PTs and the depeg stop does not work. Check the hl-worker log for 'issuer prices failed' and the age of the Yield Stack snapshot."

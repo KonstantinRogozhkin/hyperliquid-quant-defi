@@ -455,6 +455,7 @@ def test_issuer_price_alerts_use_the_funds_own_thresholds():
     # A paused fund takes no readings, so an old one is not a fault then.
     for expr in (alerts["HLYieldStackIssuerPricesStale"][1]["expr"], rules["hl-warn-issuer-prices-stale"][1]["data"][0]["model"]["expr"]):
         assert expr.endswith('and on() hl_artifact_enabled{artifact="autopilot"} == 1')
+        assert "or vector(0)" in expr  # a watch that never wrote a reading has no metric to be old
     # Grafana expands $NAME in the titles of provisioned rules, so "$0.97" there would lose its zero.
     assert not [r["title"] for _, r in rules.values() if re.search(r"\$\w", r["title"])]
 
