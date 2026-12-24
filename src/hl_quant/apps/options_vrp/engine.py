@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import math
 import os
 from pathlib import Path
 import threading
@@ -24,10 +25,13 @@ from hl_quant.apps.options_vrp.pricing import (
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
+from hl_quant.diagnostics.standards import compute_config_hash
 
 
 # Source of ``perp_hedges[*].mark_px``: HL spot (see run_options_vrp_paper_tick). Older hedges have no ``px_src``.
 HEDGE_PX_SRC = "hl"
+# ``config_hash`` of legs and ticks written before the sleeve recorded one (condors of 16x NAV).
+LEGACY_CONFIG_HASH = "before_config_hash"
 
 
 def _utc_label(ts_ms: int) -> str:
@@ -38,6 +42,12 @@ def _option_fee_usd(cfg: OptionsVrpConfig, qty: float, spot: float, option_px: f
     """Deribit trade fee: a share of the underlying, never above ``option_fee_cap_frac`` of the option's price."""
     per_unit = min(spot * (cfg.option_fee_bps / 1e4), max(0.0, option_px) * cfg.option_fee_cap_frac)
     return abs(qty) * per_unit
+
+
+def _lot_qty(cfg: OptionsVrpConfig, coin: str, qty: float) -> float:
+    """``qty`` cut down to whole Deribit lots; 0 when the budget does not buy a single one."""
+    lot = dict(cfg.option_lots).get(coin, 0.0)
+    return round(math.floor(qty / lot + 1e-9) * lot, 4) if lot > 0.0 else round(qty, 4)
 
 
 def _delivery_fee_usd(cfg: OptionsVrpConfig, qty: float, spot: float, intrinsic: float, expiry_ms: int) -> float:
@@ -261,6 +271,8 @@ def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
     if ticks_path.is_file():
         try:
             old_df = pd.read_parquet(ticks_path)
+            if "config_hash" not in old_df.columns:
+                old_df["config_hash"] = LEGACY_CONFIG_HASH
             df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
         except Exception as exc:
             corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
@@ -387,8 +399,12 @@ def _resolve_pos_spot(
 
 
 def _init_state(cfg: OptionsVrpConfig, ts_ms: int) -> dict[str, Any]:
+    cfg_hash = compute_config_hash(cfg)
     return {
         "strategy_id": cfg.strategy_id,
+        "config_hash": cfg_hash,
+        "track": {"config_hash": cfg_hash, "started_ms": ts_ms, "start_equity_usd": cfg.starting_capital_usd},
+        "closed_tracks": [],
         "starting_capital_usd": cfg.starting_capital_usd,
         "equity_usd": cfg.starting_capital_usd,
         "hwm_equity_usd": cfg.starting_capital_usd,
@@ -408,6 +424,40 @@ def _init_state(cfg: OptionsVrpConfig, ts_ms: int) -> dict[str, Any]:
         "observed_at_utc": _utc_label(ts_ms),
         "vrp_snapshot": {},
     }
+
+
+def _advance_track(
+    state: dict[str, Any],
+    cfg_hash: str,
+    positions: list[dict[str, Any]],
+    *,
+    ts_ms: int,
+    equity_before_entries: float,
+    equity: float,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Result since the current rules took over, and the closed results of the rules before them.
+
+    Books of different size must not pass for one track. New rules take over once no leg opened under the old ones is
+    left. ``equity_usd``, ``return_pct`` and the DD stop go on from the first day. Readers of ``ticks.parquet`` split
+    it by the same ``config_hash``.
+    """
+    closed = list(state.get("closed_tracks") or [])
+    track = state.get("track") or {
+        "config_hash": LEGACY_CONFIG_HASH,
+        "started_ms": None,
+        "start_equity_usd": as_float(state.get("starting_capital_usd"), equity),
+    }
+    if track["config_hash"] != cfg_hash and all(p["config_hash"] == cfg_hash for p in positions):
+        end = round(equity_before_entries, 4)
+        closed.append(
+            {**track, "ended_ms": ts_ms, "end_equity_usd": end, "return_pct": _return_pct(end, track["start_equity_usd"])}
+        )
+        track = {"config_hash": cfg_hash, "started_ms": ts_ms, "start_equity_usd": end}
+    return {**track, "return_pct": _return_pct(equity, track["start_equity_usd"])}, closed
+
+
+def _return_pct(equity: float, start: float) -> float:
+    return round((equity / max(start, 1.0) - 1.0) * 100.0, 4)
 
 
 def run_options_vrp_paper_tick(
@@ -480,6 +530,9 @@ def run_options_vrp_paper_tick(
     closed_cnt = int(as_float(state.get("closed_condors_count"), 0.0))
 
     prev_positions: list[dict[str, Any]] = list(state.get("positions") or [])
+    prev_hash = str(state.get("config_hash") or LEGACY_CONFIG_HASH)
+    for pos in prev_positions:
+        pos.setdefault("config_hash", prev_hash)
     hedges: dict[str, dict[str, Any]] = dict(state.get("perp_hedges") or {})
     if funding_rates_by_coin is not None:
         eff_funding = {str(k).upper(): as_float(v, 0.0) for k, v in funding_rates_by_coin.items()}
@@ -697,6 +750,8 @@ def run_options_vrp_paper_tick(
         option_mtm_usd = 0.0
         equity = cash
 
+    equity_before_entries = equity
+
     # 5. Open winged Iron Condors (Short VRP), ATM straddles (Long Gamma), or Calendar spreads
     vrp_snapshot: dict[str, Any] = {}
     max_per_coin_margin = (equity * eff_cfg.max_nav_margin_util) / max(1, len(eff_cfg.underlyings))
@@ -784,8 +839,9 @@ def run_options_vrp_paper_tick(
             call_width = max(1.0, condor["long_c"].strike - condor["short_c"].strike)
             put_width = max(1.0, condor["short_p"].strike - condor["long_p"].strike)
             max_wing_loss = max(call_width, put_width)
-            qty_abs = round(max_per_coin_margin / max_wing_loss, 4)
+            qty_abs = _lot_qty(eff_cfg, u, max_per_coin_margin / max_wing_loss)
             if qty_abs <= 0.0:
+                vrp_snapshot[u]["below_min_size"] = True
                 continue
             # Sell short legs at bid (fallback mark), buy long wings at ask (fallback mark)
             legs = [
@@ -833,8 +889,9 @@ def run_options_vrp_paper_tick(
             unit_cost = ask_c + ask_p
             if unit_cost <= 0.0:
                 continue
-            qty_abs = round(max_per_coin_long_prem / unit_cost, 4)
+            qty_abs = _lot_qty(eff_cfg, u, max_per_coin_long_prem / unit_cost)
             if qty_abs <= 0.0:
+                vrp_snapshot[u]["below_min_size"] = True
                 continue
             structure_id = f"{u}:long_gamma:{ts_ms}"
             for oq, fill_px in ((straddle["long_c"], ask_c), (straddle["long_p"], ask_p)):
@@ -871,8 +928,9 @@ def run_options_vrp_paper_tick(
             if net_debit <= 0.0:
                 continue
             unit_risk = max(net_debit, 0.25 * back_ask)
-            qty_abs = round(max_per_coin_cal_debit / unit_risk, 4)
+            qty_abs = _lot_qty(eff_cfg, u, max_per_coin_cal_debit / unit_risk)
             if qty_abs <= 0.0:
+                vrp_snapshot[u]["below_min_size"] = True
                 continue
             structure_id = f"{u}:calendar_spread:{ts_ms}"
             for oq, q_leg, fill_px in ((fq, -qty_abs, front_bid), (bq, +qty_abs, back_ask)):
@@ -907,9 +965,11 @@ def run_options_vrp_paper_tick(
             sl_q, lg_q = sk["short_leg"], sk["long_leg"]
             width = max(1.0, abs(sl_q.strike - lg_q.strike))
             max_skew_margin = (equity * eff_cfg.skew_max_margin_nav_share) / max(1, len(eff_cfg.underlyings))
-            qty_abs = round(max_skew_margin / width, 4)
+            qty_abs = _lot_qty(eff_cfg, u, max_skew_margin / width)
             s_px = sl_q.bid_price_usd or sl_q.mark_price_usd
             l_px = lg_q.ask_price_usd or lg_q.mark_price_usd
+            if qty_abs <= 0.0:
+                vrp_snapshot[u]["below_min_size"] = True
             if qty_abs <= 0.0 or s_px <= l_px:
                 continue
             structure_id = f"{u}:skew_harvest:{ts_ms}"
@@ -963,14 +1023,23 @@ def run_options_vrp_paper_tick(
                         "last_funding_ms": int(as_float((hedges.get(u) or {}).get("last_funding_ms"), float(ts_ms))),
                     }
 
+    cfg_hash = compute_config_hash(eff_cfg)
+    for pos in kept_positions:
+        pos.setdefault("config_hash", cfg_hash)
     option_mtm_usd = sum(as_float(p.get("qty"), 0.0) * as_float(p.get("mark_price_usd"), 0.0) for p in kept_positions)
     equity = round(cash + option_mtm_usd, 4)
     start_eq = as_float(state.get("starting_capital_usd"), eff_cfg.starting_capital_usd)
     ret_pct = round((equity / max(start_eq, 1.0) - 1.0) * 100.0, 4)
     hwm = max(hwm, equity)
+    track, closed_tracks = _advance_track(
+        state, cfg_hash, kept_positions, ts_ms=ts_ms, equity_before_entries=equity_before_entries, equity=equity
+    )
 
     new_state = {
         "strategy_id": eff_cfg.strategy_id,
+        "config_hash": track["config_hash"],
+        "track": track,
+        "closed_tracks": closed_tracks,
         "starting_capital_usd": start_eq,
         "equity_usd": equity,
         "hwm_equity_usd": round(hwm, 4),
@@ -995,6 +1064,7 @@ def run_options_vrp_paper_tick(
         ticks_path,
         {
             "tick_ms": ts_ms,
+            "config_hash": track["config_hash"],
             "equity_usd": equity,
             "return_pct": ret_pct,
             "max_drawdown_pct": round(max_dd, 4),
