@@ -2,27 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
 
 from hl_quant.common.num import as_float as _sf
+from hl_quant.domain.share_history import _to_utc_dt
 
 _TS_COL_CANDIDATES: tuple[str, ...] = ("tick_ms", "ts_ms", "tick_hour_ms", "hour_ms", "observed_at_ms")
 
 
 def _parse_utc_ms(raw: Any) -> int:
-    if not raw:
-        return 0
-    s = str(raw).strip()
-    for fmt in ("%Y-%m-%d %H:%M:%S UTC", "%Y-%m-%d %H:%M UTC", "%Y-%m-%dT%H:%M:%SZ"):
-        try:
-            dt = datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
-            return int(dt.timestamp() * 1000)
-        except ValueError:
-            continue
-    return 0
+    dt = _to_utc_dt(str(raw or ""))
+    return int(dt.timestamp() * 1000) if dt is not None else 0
 
 
 def _ticks_observed_days(df: pd.DataFrame | None) -> float:

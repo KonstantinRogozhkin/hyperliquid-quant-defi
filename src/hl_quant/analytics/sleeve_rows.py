@@ -33,9 +33,6 @@ from hl_quant.analytics.lookthrough import (
     extract_sleeve_cash_and_sweep,
 )
 
-# Books that earn on price moves rather than on funding carry.
-_PRICE_PNL_ENGINES = DIRECTIONAL_OR_RV_ENGINES | EVENT_ALPHA_ENGINES
-
 
 def _compute_row_idle_cash_and_capital_eff(
     data_root: Path,
@@ -189,7 +186,7 @@ def _compute_row_pnl_bridge(
         non_funding_mtm = cta_pnl
         for sl_k, sl_v in sleeve_cum_pnl.items():
             # Books that earn on price: their result must not land in the funding remainder below.
-            if engine_of(str(sl_k or "")) in _PRICE_PNL_ENGINES:
+            if engine_of(str(sl_k or "")) in DIRECTIONAL_OR_RV_ENGINES | EVENT_ALPHA_ENGINES:
                 non_funding_mtm += _f(sl_v)
         gross_basis_mtm = non_funding_mtm
         raw_gross_gain = (gross_eq - sc) + rebal_cost
