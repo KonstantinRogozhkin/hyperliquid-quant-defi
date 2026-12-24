@@ -307,7 +307,7 @@ def test_golden_snapshot_is_portable_and_secret_free() -> None:
     assert str(sched.ROOT_DIR) not in text
     assert sys.executable not in text
     snapshot = _expand(json.loads(text))
-    assert len(snapshot[BASELINE]["jobs"]) == 46
+    assert len(snapshot[BASELINE]["jobs"]) == 47
     for scenario in snapshot.values():
         for job in scenario["jobs"]:
             for token in job["command"] + (job["command_telegram"] or []):

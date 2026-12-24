@@ -170,7 +170,8 @@ def test_ci_release_and_prod_drift_workflows_hardened() -> None:
 
 
 def test_backup_hl_data_tolerates_vanished_file_during_rotation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    backup_mod = _load_ops_module("backup_hl_data_audit", "scripts/ops/backup_hl_data.py")
+    from hl_quant.storage import data_backup as backup_mod
+
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     keep_file = data_dir / "state.json"
@@ -190,10 +191,12 @@ def test_backup_hl_data_tolerates_vanished_file_during_rotation(tmp_path: Path, 
         data_dir,
         backup_dir=tmp_path / "backups",
         now_utc=datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc),
+        max_total_bytes=10**9,
+        min_free_bytes=0,
     )
     assert res["status"] == "ok"
     assert res["files_count"] == 1
-    with tarfile.open(res["archive_path"], "r:gz") as tf:
+    with tarfile.open(tmp_path / "backups" / res["archive"], "r:gz") as tf:
         assert tf.getnames() == ["state.json"]
 
 

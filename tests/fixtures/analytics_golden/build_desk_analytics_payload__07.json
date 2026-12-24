@@ -55,7 +55,7 @@
     "apy_min_days": 14.0,
     "capacity": {
      "allocated_usd": 99970.76,
-     "bottleneck_note": "HL x OKX/Bybit/Binance L2 (<=25%/CEX)",
+     "bottleneck_note": "HL x 1 CEX: L2 depth only, <=25%/CEX needs 4+ venues",
      "capacity_cap_usd": 2000000.0,
      "deployed_notional_usd": 79976.61,
      "deployed_utilization_pct": 4.0,
@@ -399,7 +399,7 @@
      "payback_zero",
      "underwater_since_inception"
     ],
-    "bottleneck_note": "HL x OKX/Bybit/Binance L2 (<=25%/CEX)",
+    "bottleneck_note": "HL x 1 CEX: L2 depth only, <=25%/CEX needs 4+ venues",
     "capacity_cap_usd": 2000000.0,
     "deployed_notional_usd": 79976.61,
     "deployed_utilization_pct": 4.0,

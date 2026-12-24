@@ -54,7 +54,7 @@
  "scripts/analytics/run_hl_xs_session_vol_paper_tick.py": 99,
  "scripts/analytics/run_hl_xsec_alpha_paper_tick.py": 195,
  "scripts/analytics/validate_rl_alpha_candidate.py": 131,
- "scripts/ops/backup_hl_data.py": 182,
+ "scripts/ops/backup_hl_data.py": 70,
  "scripts/ops/build_grafana_dashboard.py": 2127,
  "scripts/ops/check_openapi_ts_contract.py": 657,
  "scripts/ops/check_prod_drift.py": 95,

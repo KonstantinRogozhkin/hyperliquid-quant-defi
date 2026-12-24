@@ -10,6 +10,7 @@ from typing import Any
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+from hl_quant.diagnostics.data_backup import data_backup_checks
 from hl_quant.diagnostics.data_gaps import describe_data_gaps, find_data_gaps
 from hl_quant.diagnostics.issuer_peg import issuer_peg_checks
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
@@ -653,7 +654,7 @@ def build_doctor_diagnostics_payload(
         )
     )
 
-    checks.extend(issuer_peg_checks(data_root, now_ms=now_ms))  # 7b. YIELD_STACK_ISSUER_PEG
+    checks.extend(issuer_peg_checks(data_root, now_ms=now_ms) + data_backup_checks(data_root, now_ms=now_ms))  # 7b
     # 8. ALO_ASYMMETRIC_LEG_DRIFT
     tn_risk = ov["testnet_risk"] if isinstance(ov.get("testnet_risk"), dict) else (_read_json(data_root / "hl_testnet_risk" / "latest.json") or {})
     raw_delta = extract_testnet_net_delta_pct(tn_risk)
@@ -863,8 +864,7 @@ def build_doctor_diagnostics_payload(
 
     # Conditional Unusual Whales immutable vintage integrity check (omitted when feed is absent
     # so legacy golden snapshots with 10 baseline checks stay byte-identical).
-    uw_snap_path = data_root / "hl_uw_feed" / "snapshot.json"
-    if uw_snap_path.is_file():
+    if (data_root / "hl_uw_feed" / "snapshot.json").is_file():
         from hl_quant.data.uw_feed import build_uw_feed_view
 
         uw_view = build_uw_feed_view(data_root)

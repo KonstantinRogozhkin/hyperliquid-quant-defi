@@ -1050,8 +1050,8 @@
       "pipeline_route": "pap_hypercore",
       "target_phase": "P2_HIGHVOL_CHOP",
       "family": "vol_compression",
-      "label_en": "Long range-compressed coils (7d/28d) in HL #111–155 (P2)",
-      "label_ru": "Крипто HL #111–155: сжатие диапазона 7/28д (Фаза P2 (волатильный боковик))",
+      "label_en": "Long range-compressed coils (7d/28d) in HL #66–155 (P2)",
+      "label_ru": "Крипто HL #66–155: сжатие диапазона 7/28д (Фаза P2 (волатильный боковик))",
       "venues": [
         "hyperliquid"
       ],

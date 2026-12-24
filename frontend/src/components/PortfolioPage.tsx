@@ -5,7 +5,6 @@ import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCl
 import { useLang } from "../i18n";
 import { rowReturnPct } from "../portfolioHistory";
 import { limitRows } from "../portfolioLimitLabels";
-import { sleeveDisplayName } from "../strategyGuides";
 import type {
   PaperRiskWatch,
   PortfolioDetailPayload,
@@ -18,14 +17,13 @@ import { startVisiblePolling } from "../visibilityPolling";
 import { EquityCurveChart } from "./Charts";
 import { isRiskWatchUsable, lossBudgetLeft, NEAR_LIMIT_SHARE } from "./FundRiskWatch";
 import { PortfolioDailyAndCorrelation, PortfolioEquity } from "./PerformanceHistory";
+import { PortfolioWeightsCard, PortfolioRebalancesCard } from "./PortfolioPageTables";
 import { ago, applyLive, basisBadge, liveStatus, PortfolioPositionsTable, statusBadge, type T } from "./PortfoliosWorkspace";
-import { RebalanceSummary } from "./RebalanceSummary";
 
 export { limitRows };
 
 const REFRESH_MS = 60_000;
 const LIVE_REFRESH_MS = 5_000;
-const REBALANCES_SHOWN = 10;
 /** Weights below this share of equity (in %) are treated as an empty sleeve. */
 const MIN_WEIGHT_PCT = 0.005;
 
@@ -314,7 +312,6 @@ export function PortfolioPage({
   const [live, setLive] = useState<PortfolioLivePayload | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [chartView, setChartView] = useState<ChartView>("daily");
-  const [allRebalances, setAllRebalances] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const liveAbortRef = useRef<AbortController | null>(null);
 
@@ -440,7 +437,6 @@ export function PortfolioPage({
   const state = payload.state;
   const policyName = typeof spec?.limits?.name === "string" ? spec.limits.name : null;
   const curve = row.curve;
-  const shownRebalances = allRebalances ? rebalances : rebalances.slice(0, REBALANCES_SHOWN);
 
   return (
     <div className="stack" data-testid="portfolio-page">
@@ -559,50 +555,7 @@ export function PortfolioPage({
 
       <div className="pf-page-grid">
         <div className="stack">
-          <section className="card" data-testid="portfolio-weights">
-            <div className="section-header">
-              <div>
-                <h3 className="section-title">{t("Strategies inside", "Состав: стратегии и веса")}</h3>
-                <RebalanceSummary risk={state?.risk_telemetry} />
-              </div>
-            </div>
-            {weights.length ? (
-              <div className="table-wrap">
-                <table className="pf-table">
-                  <thead>
-                    <tr>
-                      <th>{t("Strategy", "Стратегия")}</th>
-                      <th className="num">{t("Target", "Цель")}</th>
-                      <th className="num">{t("Actual", "Факт")}</th>
-                      <th className="num">{t("Drift", "Отклонение")}</th>
-                      <th className="num">{t("Allocation", "Капитал")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {weights.map((w) => (
-                      <tr key={w.name} data-testid={`portfolio-weight-${w.name}`}>
-                        <td>
-                          {onOpenStrategy ? (
-                            <button type="button" className="pf-link" onClick={() => onOpenStrategy(w.name)}>
-                              {sleeveDisplayName(w.name, lang)}
-                            </button>
-                          ) : (
-                            sleeveDisplayName(w.name, lang)
-                          )}
-                        </td>
-                        <td className="num">{fmtPct(w.target_pct, 2, false)}</td>
-                        <td className="num">{fmtPct(w.actual_pct, 2, false)}</td>
-                        <td className="num">{fmtPct(w.drift_pct)}</td>
-                        <td className="num">{fmtUsd(w.allocation_usd, 0)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="muted">{t("No sleeve weights yet: the portfolio has not ticked.", "Весов пока нет: портфель ещё не делал тик.")}</div>
-            )}
-          </section>
+          <PortfolioWeightsCard weights={weights} state={state} onOpenStrategy={onOpenStrategy} />
           <PortfolioDailyAndCorrelation curve={curve} returnPct={rowReturnPct(row)} capitalUsd={row.starting_capital_usd} weights={holdings} />
         </div>
 
@@ -654,55 +607,7 @@ export function PortfolioPage({
         <PortfolioPositionsTable rows={row.positions} truncated={row.positions_truncated} />
       </section>
 
-      <section className="card" data-testid="portfolio-rebalances">
-        <div className="section-header">
-          <div>
-            <h3 className="section-title">
-              {t("Recent rebalances", "Последние ребалансы")} <span className="muted">({fmtInt(state?.rebalances_count ?? rebalances.length)})</span>
-            </h3>
-            <div className="section-sub">{t("Newest first.", "Сначала новые.")}</div>
-          </div>
-        </div>
-        {rebalances.length ? (
-          <>
-            <div className="table-wrap">
-              <table className="pf-table">
-                <thead>
-                  <tr>
-                    <th>{t("Time", "Время")}</th>
-                    <th>{t("Reason", "Причина")}</th>
-                    <th>{t("Trigger", "Триггер")}</th>
-                    <th className="num">{t("Turnover", "Оборот")}</th>
-                    <th className="num">{t("Max drift", "Макс. отклонение")}</th>
-                    <th className="num">{t("Cost", "Затраты")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shownRebalances.map((r, i) => (
-                    <tr key={`${r.tick_ms ?? i}-${i}`}>
-                      <td className="mono">{rebalanceTime(r)}</td>
-                      <td>{rebalanceReason(r.reason, lang)}</td>
-                      <td className="muted">{rebalanceReason(r.trigger_reason, lang)}</td>
-                      <td className="num">
-                        {fmtUsd(r.turnover_usd, 0)} · {fmtPct(r.turnover_pct, 2, false)}
-                      </td>
-                      <td className="num">{fmtPct(r.max_drift_pct, 2, false)}</td>
-                      <td className="num">{fmtUsd(r.cost_usd)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {rebalances.length > REBALANCES_SHOWN && (
-              <button type="button" className="btn btn-sm" onClick={() => setAllRebalances((v) => !v)}>
-                {allRebalances ? t("Show fewer", "Свернуть") : t(`Show all ${fmtInt(rebalances.length)}`, `Показать все ${fmtInt(rebalances.length)}`)}
-              </button>
-            )}
-          </>
-        ) : (
-          <div className="muted">{t("No rebalances yet.", "Ребалансов пока не было.")}</div>
-        )}
-      </section>
+      <PortfolioRebalancesCard rebalances={rebalances} totalCount={state?.rebalances_count} rebalanceTime={rebalanceTime} rebalanceReason={rebalanceReason} />
     </div>
   );
 }

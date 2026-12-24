@@ -271,7 +271,7 @@ def quote_entry(
         else 0.0
     )
 
-    leg_margin = depth.eff_clip_usd / max(tick.cfg.per_leg_leverage, 1.0)
+    leg_margin = depth.eff_clip_usd / signal.per_leg_leverage
     pair_margin = 2.0 * leg_margin
     cur_streak_cand = streak_count(book.spread_streaks.get(signal.s_key))
     cand_streak_confirmed = cur_streak_cand >= 2 and (not signal.soft_persistence_starter_used)
@@ -404,7 +404,7 @@ def quote_entry(
             exec_slip_bps = round(base_alo_slip + (1.0 - p_fill_cx) * max(1.0, 0.50 * float(depth.l2_slip)), 4)
             min_fill_clip = min(depth.eff_clip_usd, max(500.0, float(depth.eff_min_adaptive_clip) * 0.5))
             depth.eff_clip_usd = round(max(min_fill_clip, depth.eff_clip_usd * p_fill_cx), 2)
-            leg_margin = depth.eff_clip_usd / max(tick.cfg.per_leg_leverage, 1.0)
+            leg_margin = depth.eff_clip_usd / signal.per_leg_leverage
             pair_margin = 2.0 * leg_margin
         else:
             exec_slip_bps = 0.0 if (tick.cfg.hl_alo_active and tick.cfg.cex_alo_active) else 0.5 * float(depth.l2_slip)

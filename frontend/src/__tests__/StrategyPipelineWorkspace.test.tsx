@@ -300,8 +300,9 @@ it("separates fund policy, stage cap, retirement and actual admission checks", a
   const list = screen.getByTestId("pipeline-readiness-checklist");
   expect(list.querySelectorAll(".pipe-ready-pass")).toHaveLength(4);
   expect(list).toHaveTextContent("Largest model share");
-  await user.click(screen.getByRole("button", { name: /Retired/ }));
-  const rosterRows = within(screen.getByTestId("pipeline-model-roster")).getAllByRole("row");
+  const roster = screen.getByTestId("pipeline-model-roster");
+  await user.click(within(roster).getByRole("button", { name: /Retired/ }));
+  const rosterRows = within(roster).getAllByRole("row");
   expect(rosterRows).toHaveLength(2);
   expect(screen.getByTestId("pipeline-model-row-retired_one")).toHaveTextContent("Retired");
 });

@@ -69,7 +69,6 @@ def _seed_overnight_workspace(data_root: Path, now_ms: int) -> dict[Path, str]:
         },
         data_root / "hl_liq_funding_alpha" / "snapshot.json": {
             "observed_at_ms": now_ms,
-            "liquidation_impulse_z": 1.2,
             "funding_micro": [
                 {
                     "coin": "kPEPE",

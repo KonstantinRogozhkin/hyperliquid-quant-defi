@@ -12,7 +12,7 @@ quote of the PT itself decides (``confirmed_price``). Pure logic: ``apps.issuer_
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 from typing import Any
 
@@ -103,13 +103,14 @@ class IssuerPegs:
 
     ``marks``: stablecoin price per issuer, 1.0 at par. ``exits``: what a dollar of the stablecoin's face sells for,
     only for issuers to be sold now. ``settled``: issuers whose price passed the stop's two readings, so the NAV
-    guard need not wait an hour for a second look.
+    guard need not wait an hour for a second look. ``discounted``: issuers in ``no_buy`` for the price of their PT.
     """
 
     marks: dict[str, float] = field(default_factory=dict)
     no_buy: frozenset[str] = frozenset()
     exits: dict[str, float] = field(default_factory=dict)
     settled: frozenset[str] = frozenset()
+    discounted: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, doc: Mapping[str, Any] | None, *, stopped: Mapping[str, Any], now_ms: int) -> IssuerPegs:
@@ -152,13 +153,16 @@ def held_issuers(state: Mapping[str, Any]) -> list[str]:
 def with_issuer_pegs(state: Mapping[str, Any], t0_info: dict[str, Any], *, now_ms: int) -> dict[str, Any]:
     """``t0_info`` with ``yield_stack_pegs``, and without the offers of weak issuers the stack does not hold.
 
-    A held issuer keeps its quotes: they price its lot, and an issuer that is not quoted is sold as gone.
+    A held issuer keeps its quotes: they price its lot, and an issuer that is not quoted is sold as gone. An issuer
+    whose PT trades far below its usual price (``portfolio.pt_series``) is weak too, whatever its stablecoin does.
     """
     stopped = dict_or_empty(state.get("yield_stack_stops"))
     doc = t0_info.get("yield_stack_issuer_prices")
-    if not doc and not stopped:
+    discounted = frozenset(t0_info.get("yield_stack_pt_discounted") or ())
+    if not doc and not stopped and not discounted:
         return t0_info
     pegs = IssuerPegs.read(doc, stopped=stopped, now_ms=now_ms)
+    pegs = replace(pegs, no_buy=pegs.no_buy | discounted, discounted=discounted - pegs.no_buy)
     out = {**t0_info, "yield_stack_pegs": pegs}
     aprs = dict_or_empty(t0_info.get("yield_stack_protocol_aprs"))
     closed = (pegs.no_buy & set(aprs)) - set(held_issuers(state))

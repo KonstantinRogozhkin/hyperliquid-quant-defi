@@ -99,7 +99,6 @@ def test_p0b_regime_classifier_resists_extreme_dispersion_when_crypto_funding_po
             median_funding_apr_pct=10.95,
             funding_dispersion_apr_pct=270.0,
             cross_sectional_vol_pct=42.0,
-            liquidation_impulse_z=0.0,
         )
     )
     assert posterior.dominant_regime == "calm_positive_carry"

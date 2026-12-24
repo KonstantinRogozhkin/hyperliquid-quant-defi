@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
+from hl_quant.portfolio.pt_series import PT_SERIES_FILE
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 
@@ -79,7 +80,7 @@ def economic_revision() -> str:
 
 
 def _inventory(root: Path) -> dict[Path, tuple[int, int, int]]:
-    paths = {Path("circuit_breaker.json"), Path("hl_autopilot/reserve_peg.json"), Path(ISSUER_PRICE_FILE)}
+    paths = {Path("circuit_breaker.json"), Path("hl_autopilot/reserve_peg.json"), Path(ISSUER_PRICE_FILE), Path(PT_SERIES_FILE)}
     paths.update(
         Path(folder) / name
         for folder in _FOLDERS | set(telemetry_sleeve_folders().values()) | set(SHADOW_ORTHOGONAL_SLEEVE_FOLDERS.values())

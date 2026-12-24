@@ -341,10 +341,15 @@ def soft_exit_economics_for(
     )
 
 
+# Stand-in for a maintenance margin the venue does not publish. At the fund's $12k slot the real rates are mostly
+# 0.3-1% and reach 5% on a few thin coins (24 Dec 2026), so it errs towards an early liquidation for most coins.
+FALLBACK_LEG_MMR = 0.025
+
+
 def leg_maintenance_margin_rate(max_leverage: float | None) -> float:
     """Maintenance margin of a leg as a share of its notional: half the initial margin at the coin's maximum
-    leverage (Hyperliquid's rule), a flat 2.5% when the venue does not report that leverage."""
-    return 0.5 / max(1.0, float(max_leverage)) if max_leverage else 0.025
+    leverage (Hyperliquid's rule), ``FALLBACK_LEG_MMR`` when the venue does not report that leverage."""
+    return 0.5 / max(1.0, float(max_leverage)) if max_leverage else FALLBACK_LEG_MMR
 
 
 def estimate_payback_hours(*, round_trip_cost_usd: float, notional_usd: float, carry_apr_pct: float) -> float | None:

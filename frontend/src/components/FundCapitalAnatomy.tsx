@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import policy from "../fundPolicy.json";
 import { bookRows, CASH, POOL, share, TIER0, xsWeight, YIELD_STACK, type FundBook } from "../fundWikiModel";
 import { fmtUsd } from "../helpers";
@@ -5,7 +6,9 @@ import { useLang } from "../i18n";
 import { freshRiskWatch } from "../riskWatch";
 import { STRATEGY_SUB_PREFIX } from "../routes";
 import { getStrategyGuideMeta, humanSleeveName } from "../strategyGuideMeta";
+import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { OverviewPayload, WorkspaceId } from "../types";
+import { GlossarySortTh } from "./SortTh";
 
 interface Props {
   data: OverviewPayload | null;
@@ -38,6 +41,17 @@ export function FundCapitalAnatomy({ data, book, onNavigate }: Props) {
     return "—";
   };
 
+  const spec = useMemo<Record<string, ColumnAccessor<(typeof rows)[number]>>>(
+    () => ({
+      part: { value: (row) => name(row.id), defaultDir: "asc" },
+      now: (row) => row.weight,
+      target: (row) => book.target[row.id] ?? 0,
+      rule: { value: (row) => rule(row.id), defaultDir: "asc" },
+    }),
+    [book.target, lang], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const sort = useColumnSort(rows, spec, { lang });
+
   return (
     <section className="fw-section" id="fw-capital" aria-labelledby="fw-capital-heading">
       <h2 id="fw-capital-heading" className="fw-section-title">
@@ -66,14 +80,14 @@ export function FundCapitalAnatomy({ data, book, onNavigate }: Props) {
       <table className="fw-book" data-testid="fw-capital-table">
         <thead>
           <tr>
-            <th scope="col">{t("Part of the fund", "Часть фонда")}</th>
-            <th scope="col" className="num">{book.live ? t("Now", "Сейчас") : t("Start", "Старт")}</th>
-            {book.live && <th scope="col" className="num target">{t("Target", "Цель")}</th>}
-            <th scope="col">{t("Rule", "Правило")}</th>
+            <GlossarySortTh label={t("Part of the fund", "Часть фонда")} {...sort.thProps("part")} />
+            <GlossarySortTh label={book.live ? t("Now", "Сейчас") : t("Start", "Старт")} {...sort.thProps("now", true)} />
+            {book.live && <GlossarySortTh label={t("Target", "Цель")} className="target" {...sort.thProps("target", true)} />}
+            <GlossarySortTh label={t("Rule", "Правило")} {...sort.thProps("rule")} />
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {sort.sorted.map((row) => (
             <tr key={row.id} className={row.weight > 0 ? "" : "empty"}>
               <th scope="row">
                 <span className="fw-book-part">
