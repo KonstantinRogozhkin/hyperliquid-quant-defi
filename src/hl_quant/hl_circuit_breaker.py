@@ -19,7 +19,8 @@ from hl_quant.common.io import read_json_safe as _read_json, write_json_atomic a
 from hl_quant.common.num import as_float as _f
 from hl_quant.common.state_io import exclusive_directory, read_state
 from hl_quant.common.portfolio_store import portfolio_store
-from hl_quant.execution.breaker_freshness import evaluation_is_stale, tripped_only_by
+from hl_quant.execution.breaker_freshness import STALE_EVALUATION, evaluation_is_stale, tripped_only_by
+from hl_quant.execution.fund_halt import fund_section, fund_view
 from hl_quant.risk.violations import merge_halt_reasons, parse_drawdown_pct_or_halt
 
 
@@ -167,6 +168,7 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
             breaches = ", ".join(str(b) for b in (rec.get("breaches") or [])[:3])
             reasons.append({"source": "reconciliation", "code": "reconciliation_drift", "detail": breaches or "ledger drift"})
 
+    observed = reasons
     # Latch manual-ack halts until explicitly cleared; preserve prior halt reasons when concurrent events appear
     if prev.get("tripped") and (prev.get("manual_ack_required") or prev.get("severity") in ("halted", "halt")) and severity != "halted":
         severity = "halted"
@@ -176,11 +178,8 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
     tripped = severity in ("degraded", "halted")
     cooldown_ms = int(cfg.degraded_cooldown_minutes * 60_000)
     same_cfg = prev.get("config_hash") == cfg.config_hash()
-    raw_reasons = prev.get("reasons")
-    prev_reasons = raw_reasons if isinstance(raw_reasons, list) else []
-    only_recon_prev = bool(prev_reasons) and all(
-        isinstance(r, dict) and r.get("code") == "reconciliation_drift" for r in prev_reasons
-    )
+    prev_reasons = prev.get("reasons") or []
+    only_recon_prev = tripped_only_by(prev, frozenset({"reconciliation_drift"}))
     if not same_cfg:
         prev_mkt_cd = 0
         prev_mkt_reasons: list[dict[str, str]] = []
@@ -231,6 +230,7 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
         "cooldown_until_ms": cooldown_until,
         "market_cooldown_until_ms": market_cooldown_until,
         "market_cooldown_reasons": market_cooldown_reasons,
+        "fund": fund_section(prev, observed, ts_ms=ts_ms, cooldown_ms=cooldown_ms, same_cfg=same_cfg),
         "evaluated_at_ms": ts_ms,
         "evaluated_at_utc": obs_utc,
         "config_hash": cfg.config_hash(),
@@ -239,12 +239,11 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
     return payload
 
 
-def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None, ignore: frozenset[str] = frozenset()) -> tuple[bool, str]:
+def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None, fund: bool = False) -> tuple[bool, str]:
     """Fast read-only check whether new risk-increasing entries are halted.
-
     Only ``evaluate_global_circuit_breaker`` (after observing clean underlying signals AND
-    ``ts_ms >= cooldown_until_ms``) or ``clear_circuit_breaker`` clears a tripped latch. A stale evaluation halts too. A trip
-    whose every reason is in ``ignore`` does not halt this caller."""
+    ``ts_ms >= cooldown_until_ms``) or ``clear_circuit_breaker`` clears a tripped latch. A stale evaluation halts too.
+    ``fund=True`` is the answer for the live paper fund and its books (``execution.fund_halt``)."""
     if data_root is None:
         return False, ""
     cb_path = data_root / "circuit_breaker.json"
@@ -252,8 +251,9 @@ def is_entries_halted(data_root: Path | None, *, now_ms: int | None = None, igno
         cb = _read_latch(cb_path)
     except (OSError, ValueError, RecursionError):
         return True, "corrupt_circuit_breaker_state"
-    if cb is None or not cb["tripped"] or tripped_only_by(cb, ignore):
-        return (True, "stale_circuit_breaker_evaluation") if cb and evaluation_is_stale(cb, now_ms) else (False, "")
+    cb = fund_view(cb) if cb is not None and fund else cb
+    if cb is None or not cb["tripped"]:
+        return (True, STALE_EVALUATION) if cb and evaluation_is_stale(cb, now_ms) else (False, "")
     reasons = cb.get("reasons") or []
     codes = ",".join(str(r.get("code") or "tripped") for r in reasons if isinstance(r, dict)) or str(cb.get("severity") or "halted")
     return True, codes

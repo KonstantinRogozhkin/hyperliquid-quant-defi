@@ -12,13 +12,14 @@ from hl_quant.apps.cex_dex.pricing import quote_entry
 from hl_quant.apps.cex_dex.rotation import check_payback_and_rotate
 from hl_quant.apps.cex_dex.state import _resolve_canonical_blacklist
 from hl_quant.apps.cex_dex.valuation import PairBook
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.common.num import as_float
 
 
 def allocate_pairs(
     *, candidates: list[dict[str, Any]], tick: PairTick, market: PairMarket, book: PairBook, history: SpreadHistory
 ) -> None:
-    if book.nav_guard_triggered:
+    if stop_entries(tick.state, tick.state_dir, tick.ts_ms) or book.nav_guard_triggered:
         return
     cur_eq_pre = round(
         book.free_cash + sum(as_float(p.get("margin_locked_usd")) for p in book.positions.values()),

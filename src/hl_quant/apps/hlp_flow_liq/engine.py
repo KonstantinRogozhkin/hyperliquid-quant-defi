@@ -23,10 +23,12 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from hl_quant.apps.entry_halt import halt_note
 from hl_quant.apps.hlp_flow_liq.config import HL_INFO_URL, HlpFlowLiqConfig
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, opt_finite_float
+from hl_quant.execution.fund_halt import fund_entry_halt
 
 HOURS_PER_YEAR = 8760.0
 
@@ -463,7 +465,10 @@ def run_hlp_flow_liq_paper_tick(
     if feed_gap:
         signal_meta = {**signal_meta, "feed_gap": True}
 
-    if not halted and not feed_gap and (rebal_due or force_standdown):
+    # A rebalance that may only sell would tilt the book, so the breaker holds the legs; the stand-down, which
+    # has no targets at all, still closes them.
+    entry_halt = fund_entry_halt(state_dir.parent, ts_ms)
+    if not halted and not feed_gap and ((rebal_due and not entry_halt) or force_standdown):
         all_coins = set(positions_map) | set(targets)
         traded_any = False
         for coin in sorted(all_coins):
@@ -531,6 +536,7 @@ def run_hlp_flow_liq_paper_tick(
         "last_tick_ms": ts_ms,
         "observed_at_utc": _utc_label(ts_ms),
         "signal_snapshot": signal_meta,
+        **halt_note(state, entry_halt, ts_ms),
     }
     write_json_atomic(state_path, new_state)
     _append_tick(

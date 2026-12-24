@@ -17,9 +17,11 @@ import pandas as pd
 
 from hl_quant import cex_perp_public as cpp
 from hl_quant.apps.cex_dex_basis.config import HL_INFO_URL, CexDexBasisConfig
+from hl_quant.apps.entry_halt import halt_note
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
+from hl_quant.execution.fund_halt import fund_entry_halt
 from hl_quant.portfolio.accounting import cost_from_bps
 
 HOURS_PER_YEAR = 8760.0
@@ -454,7 +456,8 @@ def run_cex_dex_basis_paper_tick(
     candidates.sort(key=lambda c: (-c["effective_score_bps"], -abs(c["basis_bps"]), -c["hl_oi_usd"]))
 
     max_per_venue_slots = max(1, int(math.ceil(eff_cfg.max_slots * eff_cfg.max_single_cex_venue_share)))
-    if not halted:
+    entry_halt = fund_entry_halt(state_dir.parent, ts_ms)
+    if not halted and not entry_halt:
         venue_counts: dict[str, int] = {}
         for p in kept_positions:
             v = str(p.get("cex_venue") or "")
@@ -533,6 +536,7 @@ def run_cex_dex_basis_paper_tick(
             "top_basis_bps": round(abs(candidates[0]["basis_bps"]), 2) if candidates else 0.0,
             "top_score_bps": round(candidates[0]["effective_score_bps"], 2) if candidates else 0.0,
         },
+        **halt_note(state, entry_halt, ts_ms),
     }
     write_json_atomic(state_path, new_state)
     _append_tick(

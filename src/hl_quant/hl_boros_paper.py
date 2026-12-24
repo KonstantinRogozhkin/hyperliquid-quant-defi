@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from hl_quant.alpha.carry.entry_economics import CarryAdmission, net_locked_roe
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.storage.paper_ledger import (
     commit_paper_tick,
     read_paper_state,
@@ -1038,13 +1039,10 @@ def run_boros_paper_tick(
             "trades": [],
         }
 
+    exit_only = stop_entries(state, state_dir, ts_ms) or exit_only
     eff_data_root = data_root if data_root is not None else state_dir.parent
     live_tier0_apr, _live_hlp_apr, _live_bench = resolve_live_reserve_benchmark_apr(eff_data_root)
-    tier0_hurdle_apr_pct = (
-        float(cfg.reserve_tier0_apr_pct)
-        if cfg.reserve_tier0_apr_pct is not None
-        else float(live_tier0_apr)
-    )
+    tier0_hurdle_apr_pct = float(live_tier0_apr if cfg.reserve_tier0_apr_pct is None else cfg.reserve_tier0_apr_pct)
 
     snap_obs_ms, markets = _load_snapshot(snapshot, snapshot_path, state_dir)
     prev_snap_obs_ms = as_int(state.get("snapshot_observed_at_ms"), 0)

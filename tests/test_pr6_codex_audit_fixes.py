@@ -321,7 +321,7 @@ def test_p2_7_p2_8_p2_10_p2_11_autopilot_fixes(tmp_path: Path):
 
     # P2 #7: cb_halted blocks initial deployment into trading sleeves
     (tmp_path / "circuit_breaker.json").write_text(
-        json.dumps({"tripped": True, "severity": "halted", "reasons": [{"code": "drawdown_kill_switch"}]}),
+        json.dumps({"tripped": True, "severity": "halted", "reasons": [{"code": "h6_critical_stress"}]}),
         encoding="utf-8",
     )
     closes = {"BTC": [80_000.0 + i * 200.0 for i in range(60)], "ETH": [2_500.0 + i * 10.0 for i in range(60)]}

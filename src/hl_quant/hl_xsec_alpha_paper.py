@@ -62,6 +62,7 @@ from hl_quant.alpha.xsec.risk import _estimate_coin_horizon_sigma_bps as _estima
 from hl_quant.alpha.xsec.risk import _normalize_dvol_snapshot as _normalize_dvol_snapshot
 from hl_quant.alpha.xsec.risk import _project_post_deadband_targets as _project_post_deadband_targets
 from hl_quant.alpha.xsec.risk import _suppress_dust_resizes as _suppress_dust_resizes
+from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.apps.xsec.intents import build_intents
 from hl_quant.apps.xsec.market import _candle_row_ts_ms as _candle_row_ts_ms
 from hl_quant.apps.xsec.market import _fetch_paginated_funding_history as _fetch_paginated_funding_history
@@ -123,15 +124,8 @@ def plan_xsec_alpha_tick_intents(
         and (ts_ms - prev_ms) < cfg.min_tick_interval_ms
         and not force_rebalance
     ):
-        return {
-            "skipped": True,
-            "reason": "min_tick_interval",
-            "state": state,
-            "summary": build_summary(state),
-            "tick": None,
-            "trades": [],
-            "intents": [],
-        }
+        skip = {"skipped": True, "reason": "min_tick_interval", "summary": build_summary(state)}
+        return {**skip, "state": state, "tick": None, "trades": [], "intents": []}
 
     if live_ctxs is None or candles_by_coin is None:
         stop_funding = StopFunding(ts_ms)
@@ -176,6 +170,9 @@ def plan_xsec_alpha_tick_intents(
     state["build_sha"] = build_sha
     state["config_hash"] = cfg_hash
 
+    # A halted basket keeps its legs: buying is barred, and selling alone would tilt it. Stops, trims and the
+    # drawdown exit still run, and drift is re-centred by reductions only.
+    entries_halted = stop_entries(state, state_dir, ts_ms)
     dt_cap_h = 168.0 if state.get("nav_guard_pending_ms") else 24.0
     dt_hours = max(0.0, min(dt_cap_h, (ts_ms - prev_ms) / 3_600_000.0)) if prev_ms > 0 else 0.0
 
@@ -204,6 +201,7 @@ def plan_xsec_alpha_tick_intents(
         ts_ms=ts_ms,
         state=state,
         exit_only=exit_only,
+        entries_halted=entries_halted,
         cfg=cfg,
         candles=candles,
         config_epoch_changed=config_epoch_changed,
@@ -227,8 +225,9 @@ def plan_xsec_alpha_tick_intents(
         stops=stops,
         rebalance=rebalance,
     )
-    trim_after_stops(ctxs=ctxs, exit_only=exit_only, cfg=cfg, valuation=valuation, stops=stops, rebalance=rebalance)
-    recenter_drift(ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance)
+    reduce_only = exit_only or entries_halted
+    trim_after_stops(ctxs=ctxs, exit_only=reduce_only, cfg=cfg, valuation=valuation, stops=stops, rebalance=rebalance)
+    recenter_drift(ctxs=ctxs, reduce_only=reduce_only, cfg=cfg, valuation=valuation, rebalance=rebalance)
     intents = build_intents(ts_ms=ts_ms, ctxs=ctxs, cfg=cfg, valuation=valuation, rebalance=rebalance, stopped=stops.stopped_coins, soft_trimmed=stops.soft_trimmed_coins)
 
     return {

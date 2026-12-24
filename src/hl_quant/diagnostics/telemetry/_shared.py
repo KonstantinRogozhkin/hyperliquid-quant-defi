@@ -50,6 +50,7 @@ _STRATEGY_ALIASES: dict[str, str] = {
 
 CANONICAL_GATE_REASONS = frozenset(
     {
+        "circuit_breaker",
         "l2_slippage",
         "lvr_gate",
         "persistence",
