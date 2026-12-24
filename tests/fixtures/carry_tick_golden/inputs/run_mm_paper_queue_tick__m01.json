@@ -1,0 +1,168 @@
+{
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "call": "run_mm_paper_queue_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_MM_FAST_SCRATCH_SEC": "0",
+  "HL_MM_TOXIC_EVICTION_ENABLED": "true",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "hl_mm_calibration/calibration.json": {
+   "__text__": "{\"xyz:PLTR\": {\"calibration_ok\": true, \"r2_fit\": 0.9, \"implied_min_half_spread_bps\": -1.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 6.0, \"kappa_per_bp\": 1.0, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true}, \"xyz:TSLA\": {\"calibration_ok\": true, \"r2_fit\": -1.2, \"implied_min_half_spread_bps\": 2.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 4.0, \"kappa_per_bp\": 0.5, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true, \"paused\": true, \"pause_reason\": \"adverse_markout_pause\"}, \"xyz:NVDA\": {\"calibration_ok\": true, \"r2_fit\": 0.9, \"implied_min_half_spread_bps\": 2.5, \"adverse_term_bps\": 2.0, \"empirical_sigma_tau_bps\": 6.0, \"kappa_per_bp\": 0.5, \"observed_at_ms\": 1796650000000, \"is_growth_mode\": true}}"
+  },
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{\"observed_at_ms\": 1796650000000, \"active_universe\": [\"xyz:PLTR\", \"xyz:TSLA\", \"xyz:NVDA\"], \"summaries\": {\"xyz:NVDA\": {\"coin\": \"xyz:NVDA\", \"fills_count\": 3, \"vw_markout_1s_bps\": -0.4, \"vw_markout_5s_bps\": 1.0, \"vw_markout_15s_bps\": -4.388, \"vw_markout_30s_bps\": -17.377, \"vw_markout_60s_bps\": 3.0, \"synthetic_vw_markout_60s_bps\": -29.54, \"realized_60s_fills_count\": 0, \"markout_60s_source\": \"synthetic_sqrt_fallback\", \"last_mid_px\": 130.0, \"observed_at_ms\": 1796649940000, \"inventory_usd\": -250.0, \"adverse_fills_count\": 3, \"realized_vw_markout_60s_bps\": -2.5}}}"
+  }
+ },
+ "kwargs": {
+  "btc_dvol": 95.0,
+  "client": {
+   "__http_info__": {
+    "{\"coin\": \"ENA\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "ENA",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "129.98",
+         "sz": "20.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "130.02",
+         "sz": "20.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"PENDLE\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "PENDLE",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "129.98",
+         "sz": "20.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "130.02",
+         "sz": "20.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"WIF\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "WIF",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "129.98",
+         "sz": "20.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "130.02",
+         "sz": "20.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"xyz:NVDA\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "xyz:NVDA",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "129.98",
+         "sz": "20.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "130.02",
+         "sz": "20.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"xyz:PLTR\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "xyz:PLTR",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "178.27023881999997",
+         "sz": "20.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "178.44178122",
+         "sz": "20.0"
+        }
+       ]
+      ]
+     }
+    },
+    "{\"coin\": \"xyz:TSLA\", \"type\": \"l2Book\"}": {
+     "json": {
+      "coin": "xyz:TSLA",
+      "levels": [
+       [
+        {
+         "n": 1,
+         "px": "363.9",
+         "sz": "20.0"
+        }
+       ],
+       [
+        {
+         "n": 1,
+         "px": "364.1",
+         "sz": "20.0"
+        }
+       ]
+      ]
+     }
+    }
+   }
+  },
+  "funding_apr_by_coin": {
+   "xyz:NVDA": -40.0,
+   "xyz:PLTR": 0.0,
+   "xyz:TSLA": -40.0
+  },
+  "now_ms": 1796650000000,
+  "out_subdir": "hl_mm_paper_queue",
+  "signed_vpin_by_coin": {
+   "xyz:NVDA": 0.0,
+   "xyz:PLTR": "bad",
+   "xyz:TSLA": 0.0
+  }
+ },
+ "now_ms": 1796650000000
+}
