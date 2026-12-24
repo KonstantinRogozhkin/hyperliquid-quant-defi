@@ -59,6 +59,7 @@ class _EligibleCandidate:
     double_cost_excess_usd: float
     max_drawdown_pct: float
     days: int
+    from_last_good: bool = False
 
 
 def _state_path(data_root: Path, portfolio_id: str) -> Path:
@@ -85,6 +86,10 @@ def _base_weights(policy: AiDecisionPolicy) -> dict[str, float]:
     if policy.base_weights:
         return _normalize_weights(dict(policy.base_weights))
     return {"tier0_lending_reserve": 1.0}
+
+
+# How long an incumbent without a usable decision (provider error, expired answer) keeps its place.
+INCUMBENT_OUTAGE_GRACE_MS = 48 * 3_600_000
 
 
 CRITICAL_SAFETY_VIOLATION_TOKENS: tuple[str, ...] = (
@@ -190,8 +195,13 @@ def _evaluate_candidate(
     base_excess_usd: float | None,
     base_double_cost_usd: float | None,
     now_ms: int,
+    last_good: dict[str, Any] | None = None,
 ) -> tuple[_EligibleCandidate | None, bool]:
-    """Return ``(candidate_or_none, had_min_days)`` for one arena arm."""
+    """Return ``(candidate_or_none, had_min_days)`` for one arena arm.
+
+    ``last_good`` (the incumbent only) is its last usable decision. It stands in while the arm has no fresh one:
+    a timeout says nothing about the arm's results and must not cost it the title.
+    """
     if (
         spec.cohort != AI_ARENA_COHORT
         or spec.allocator != "ai_decision"
@@ -222,23 +232,27 @@ def _evaluate_candidate(
     ):
         return None, True
 
-    if base_excess_usd is not None and base_double_cost_usd is not None:
-        if not (excess_usd > base_excess_usd and double_cost > base_double_cost_usd):
-            return None, True
+    # Without the baseline nobody can be shown to beat it.
+    if base_excess_usd is None or base_double_cost_usd is None:
+        return None, True
+    if not (excess_usd > base_excess_usd and double_cost > base_double_cost_usd):
+        return None, True
 
     if _count_safety_violations(data_root, spec.id) > 0:
         return None, True
 
-    doc = read_json_safe(_decision_path(data_root, spec.id))
-    if not isinstance(doc, dict):
+    raw_doc = read_json_safe(_decision_path(data_root, spec.id))
+    doc: dict[str, Any] = raw_doc if isinstance(raw_doc, dict) else {}
+    # The weights of a provider-error HOLD are not the arm's own decision.
+    usable = bool(doc) and not str(doc.get("fallback_reason") or "").startswith("provider_error")
+    if usable and not bool(doc.get("safety_passed", False)):
         return None, True
-    if not bool(doc.get("safety_passed", False)):
-        return None, True
-    if str(doc.get("fallback_reason") or "").startswith("provider_error"):
-        return None, True  # its weights are a provider-error HOLD, not the arm's own decision
-    valid_until = as_int(doc.get("valid_until_ms"), 0)
-    if now_ms > 0 and valid_until <= now_ms:
-        return None, True
+    if now_ms > 0 and as_int(doc.get("valid_until_ms"), 0) <= now_ms:
+        usable = False
+    if not usable:
+        if last_good is None:
+            return None, True
+        doc = {**last_good, "action": "HOLD"}
     weights = _parse_candidate_weights(doc.get("weights"))
     if weights is None:
         return None, True
@@ -249,13 +263,14 @@ def _evaluate_candidate(
         _EligibleCandidate(
             portfolio_id=spec.id,
             arm=arm,
-            model_label=_candidate_model_label(spec, doc),
+            model_label=str(doc.get("model_label") or "") if not usable else _candidate_model_label(spec, doc),
             weights=weights,
             action=action,
             excess_usd=excess_usd,
             double_cost_excess_usd=double_cost,
             max_drawdown_pct=max_dd,
             days=days,
+            from_last_good=not usable,
         ),
         True,
     )
@@ -284,6 +299,10 @@ def select_arena_champion(
     prev_switched_at_ms = as_int(prev.get("switched_at_ms"), 0)
     prev_pending_id = str(prev.get("pending_challenger_id") or "") or None
     prev_pending_count = max(0, as_int(prev.get("pending_confirm_count"), 0))
+    raw_last_good = prev.get("incumbent_last_good")
+    last_good = raw_last_good if isinstance(raw_last_good, dict) else None
+    if last_good is not None and now_ms - as_int(last_good.get("ts_ms"), 0) > INCUMBENT_OUTAGE_GRACE_MS:
+        last_good = None
 
     eligible: list[_EligibleCandidate] = []
     any_met_min_days = False
@@ -297,6 +316,7 @@ def select_arena_champion(
             base_excess_usd=base_excess_usd,
             base_double_cost_usd=base_double_cost_usd,
             now_ms=now_ms,
+            last_good=last_good if spec.id == prev_incumbent_id else None,
         )
         if had_min_days:
             any_met_min_days = True
@@ -361,6 +381,12 @@ def select_arena_champion(
         "last_reason": reason,
         "updated_at_ms": int(now_ms),
     }
+    if selected is not None:
+        state["incumbent_last_good"] = (
+            last_good
+            if selected.from_last_good
+            else {"ts_ms": int(now_ms), "weights": dict(selected.weights), "model_label": selected.model_label}
+        )
     write_json_atomic(_state_path(data_root, portfolio_id), state)
 
     if selected is None:
