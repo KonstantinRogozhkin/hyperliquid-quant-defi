@@ -144,26 +144,35 @@ def build_macro_regime_panel(
     return panel
 
 
+_ROW_POS = "__row_pos"
+
+
 def merge_macro_features(
     df: pd.DataFrame,
     macro_panel: pd.DataFrame,
     *,
     interaction_cols: Sequence[str] = DEFAULT_INTERACTION_COLS,
 ) -> tuple[pd.DataFrame, list[str]]:
-    """Attach lagged macro regime columns + regime-conditioned feature interactions to ``df``."""
+    """Attach lagged macro regime columns + regime-conditioned feature interactions to ``df``.
+
+    The rows keep the order and the index of ``df``: callers pair the predictions with ids by position.
+    """
     out = df.copy()
     out["date"] = pd.to_datetime(out["date"]).dt.tz_localize(None).dt.normalize()
     if macro_panel.empty:
         return out, []
 
     mp = macro_panel.sort_values("date").reset_index(drop=True)
+    # merge_asof needs sorted dates and drops the index, so carry the row position through it.
+    out[_ROW_POS] = np.arange(len(out))
     merged = pd.merge_asof(
-        out.sort_values("date"),
+        out.sort_values("date", kind="stable"),
         mp,
         on="date",
         direction="backward",
     )
-    # Restore original row order cleanly via index merge
+    merged = merged.sort_values(_ROW_POS, kind="stable").drop(columns=_ROW_POS)
+    merged.index = df.index
     added: list[str] = list(MACRO_REGIME_COLS)
     for col in MACRO_REGIME_COLS:
         merged[col] = merged[col].fillna(0.0).astype(np.float64)

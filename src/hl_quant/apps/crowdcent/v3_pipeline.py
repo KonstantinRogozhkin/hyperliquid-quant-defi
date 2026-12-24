@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
+from pathlib import Path
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -53,7 +56,7 @@ from hl_quant.apps.crowdcent.pipeline import (
     validate_submission_df,
 )
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.io import write_json_atomic
+from hl_quant.common.io import read_json_safe, write_json_atomic
 
 __all__ = [
     "run_daily_multi_slot",
@@ -458,13 +461,56 @@ def _fit_hl_live_preds(
     return out, len(hl_cols)
 
 
-def _submitted_slots_for_current_period(client: CrowdCentClient) -> set[int]:
+def _is_auto_queued_submission(sub: Mapping[str, Any]) -> bool:
+    """Return True if a submission record is an unrefreshed auto-queued rollover."""
+    status = str(sub.get("status") or "").strip().lower()
+    if status == "queued":
+        return True
+    pred_file = str(sub.get("prediction_file") or "").strip()
+    if not pred_file:
+        return False
+    basename = Path(urlparse(pred_file).path).name.lower()
+    return basename.startswith("queued_")
+
+
+def _submitted_slots_for_current_period(client: CrowdCentClient, cache_dir: Path) -> set[int]:
+    """Slots that already hold a submission made from the current period's data.
+
+    Every submission is also queued for the next period, so on the next day all slots look taken by copies of
+    yesterday's predictions. Such a copy does not count when either the CrowdCent record itself is queued
+    (``status == "queued"`` or ``prediction_file`` basename ``queued_*``) or the receipt of our own last
+    submission in that slot names an older period. A non-queued slot without a receipt was filled elsewhere
+    and is left alone.
+    """
     try:
         subs = client.list_submissions(period="current")
     except Exception as exc:
         note_degraded(__name__, "list_current_submissions", exc)
         return set()
-    return {int(s["slot"]) for s in subs if isinstance(s, dict) and s.get("slot") is not None}
+    taken: dict[int, dict[str, Any]] = {}
+    for sub in subs:
+        if not isinstance(sub, dict) or sub.get("slot") is None:
+            continue
+        if _is_auto_queued_submission(sub):
+            continue
+        taken[int(sub["slot"])] = sub
+    if not taken:
+        return set()
+    try:
+        release = str(client.get_inference_data("current").get("release_date") or "")[:10]
+    except Exception as exc:
+        note_degraded(__name__, "current_period_release_date", exc)
+        release = ""
+    fresh: set[int] = set()
+    for slot, sub in taken.items():
+        period = release or str(sub.get("inference_data_release_date") or "")[:10]
+        entry = read_json_safe(cache_dir / f"last_submission_slot{slot}.json")
+        receipt = entry.get("receipt") if isinstance(entry, dict) else None
+        own = str((receipt or {}).get("inference_data_release_date") or "")[:10]
+        if own and period and own < period:
+            continue
+        fresh.add(slot)
+    return fresh
 
 
 def run_daily_multi_slot(
@@ -479,7 +525,7 @@ def run_daily_multi_slot(
     owns_cc = cc_client is None
     client = cc_client if cc_client is not None else CrowdCentClient(cfg.challenge_slug, base_url=cfg.base_url)
     try:
-        already = _submitted_slots_for_current_period(client) if not force else set()
+        already = _submitted_slots_for_current_period(client, cfg.cache_dir) if not force else set()
         primary_slot = max(1, int(cfg.slot))
 
         slot_specs: list[dict[str, Any]] = [
