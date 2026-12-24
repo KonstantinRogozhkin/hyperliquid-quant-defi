@@ -304,6 +304,37 @@ def _external_flow_since_snapshot(
     return (float(flow) if flow is not None else 0.0), "applied"
 
 
+def _own_fills_since_snapshot(data_root: Path, fills: list[dict[str, Any]] | None) -> dict[str, list[tuple[float, float, float]]]:
+    """``{coin: [(signed_sz, px, fee_usd)]}`` of our own fills after the risk-probe snapshot.
+
+    The snapshot is about 7 minutes older than the exchange state it is compared with, so an ordinary fill of
+    a resting ALO order looks like a ledger drift and halts entries across the whole fund. Only fills of orders
+    in the ``OrderLedger`` count: a manual trade or a liquidation has no such order and stays a drift.
+    """
+    snap = read_json_safe(data_root / "hl_testnet_risk" / "latest.json") or {}
+    snap_ms = int(_f(snap.get("observed_at_ms")))
+    recent = [f for f in fills or [] if isinstance(f, dict) and int(_f(f.get("time"))) > snap_ms]
+    if snap_ms <= 0 or not recent:
+        return {}
+    from hl_quant.order_ledger import OrderLedger, default_order_ledger_path
+
+    ledger_path = default_order_ledger_path(data_root)
+    if not ledger_path.is_file():
+        return {}
+    out: dict[str, list[tuple[float, float, float]]] = {}
+    try:
+        with OrderLedger(ledger_path, read_only=True) as ledger:
+            for fill in recent:
+                sz, px = _f(fill.get("sz")), _f(fill.get("px"))
+                oid = int(_f(fill.get("oid"))) or None
+                if sz > 0.0 and px > 0.0 and ledger.tracks_order(cloid=fill.get("cloid"), oid=oid):
+                    signed = sz if str(fill.get("side") or "").upper() in {"B", "BUY"} else -sz
+                    out.setdefault(str(fill.get("coin") or ""), []).append((signed, px, _f(fill.get("fee"))))
+    except (sqlite3.Error, OSError):
+        return {}
+    return out
+
+
 def run_reconciliation_tick(
     client: httpx.Client | None = None,
     *,
@@ -325,6 +356,7 @@ def run_reconciliation_tick(
     ex_marks: dict[str, float] = {}
     flow_adj_usd = 0.0
     flow_adj_status = "not_applied"
+    own_fills: dict[str, list[tuple[float, float, float]]] = {}
     if clearinghouse_state is None:
         if not account_address:
             raise ValueError("account_address is required when clearinghouse_state is not provided")
@@ -339,6 +371,7 @@ def run_reconciliation_tick(
             for c_k, sz_v in acct.positions_sz.items():
                 if abs(float(sz_v)) > 1e-12 and c_k in acct.position_notional_usd:
                     ex_marks[str(c_k)] = abs(float(acct.position_notional_usd[c_k])) / abs(float(sz_v))
+            own_fills = _own_fills_since_snapshot(data_root, acct.recent_fills)
             if local_equity_usd is None:
                 flow_adj_usd, flow_adj_status = _external_flow_since_snapshot(
                     http_client, data_root=data_root, account_address=account_address
@@ -361,11 +394,20 @@ def run_reconciliation_tick(
             rows_iter = [(str(r["coin"]), r) for r in per_coin if isinstance(r, dict) and r.get("coin")]
         elif isinstance(per_coin, dict):
             rows_iter = [(str(c), r) for c, r in per_coin.items() if isinstance(r, dict)]
+        snapshot_coins = {c for c, _ in rows_iter}
+        rows_iter.extend((c, {"szi": 0.0}) for c in sorted(own_fills) if c not in snapshot_coins)
         for c_name, row in rows_iter:
             has_szi = row.get("szi") is not None
             szi_loc = _f(row.get("szi"))
             mark_loc = _f(row.get("mark_px"))
-            if has_szi and c_name in ex_marks and ex_marks[c_name] > 0.0:
+            if has_szi and c_name in own_fills:
+                # A position closed since the snapshot has no exchange mark left: its last fill is the price.
+                mark_now = ex_marks.get(c_name) or own_fills[c_name][-1][1]
+                loc_p[c_name] = (szi_loc + sum(sz for sz, _, _ in own_fills[c_name])) * mark_now
+                eq_mtm_adj += sum(sz * (mark_now - px) - fee for sz, px, fee in own_fills[c_name])
+                if mark_loc > 0.0:
+                    eq_mtm_adj += szi_loc * (mark_now - mark_loc)
+            elif has_szi and c_name in ex_marks and ex_marks[c_name] > 0.0:
                 # Re-price local base quantity szi at contemporaneous exchange mark so 7-minute
                 # market moves never trigger false pos_drift / equity_drift halts.
                 loc_p[c_name] = szi_loc * ex_marks[c_name]
@@ -398,6 +440,7 @@ def run_reconciliation_tick(
             report["ok"] = len(report["breaches"]) == 0
     report["local_equity_flow_adjust_usd"] = round(flow_adj_usd, 2)
     report["local_equity_flow_adjust_status"] = flow_adj_status
+    report["own_fills_since_snapshot"] = sum(len(rows) for rows in own_fills.values())
     report["observed_at_ms"] = ts_ms
     report["observed_at_utc"] = obs_utc
     write_json_atomic(data_root / "hl_reconciliation" / "latest.json", report)

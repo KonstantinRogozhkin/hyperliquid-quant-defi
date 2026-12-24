@@ -681,6 +681,15 @@ class OrderLedger:
             return None
         return _fold_rows(rows)
 
+    def tracks_order(self, *, cloid: str | None, oid: int | None) -> bool:
+        """Whether an order with this ``cloid`` or exchange ``oid`` was sent through this ledger."""
+        with self._file_lock(shared=True):
+            row = self._require_conn().execute(
+                "SELECT 1 FROM order_events WHERE (cloid = ? OR oid = ?) AND event_type NOT IN (?, ?) LIMIT 1",
+                (str(cloid or ""), oid, *sorted(_UNTRACKED_EVENT_TYPES)),
+            ).fetchone()
+        return row is not None
+
     def _get_all_orders(
         self,
         *,

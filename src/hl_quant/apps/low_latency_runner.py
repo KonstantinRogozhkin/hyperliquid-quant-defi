@@ -265,7 +265,7 @@ class LowLatencyExecutionRunner:
             tuple[tuple[int, int, bool, float, float, float, int], AssetSpec, ASParams, float, float],
         ] = {}
         self._decision_cache: dict[str, tuple[tuple[Any, ...], MMQuoteDecision]] = {}
-        self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str]] | None = None
+        self._cb_stat_cache: tuple[tuple[int, int, int] | None, tuple[bool, str], int] | None = None
         self._calibration_file_stat_cache: tuple[int, int, int] | None = None
         self._calibration_loaded_once: bool = False
         self._calibration_version: int = 0
@@ -722,11 +722,12 @@ class LowLatencyExecutionRunner:
         except OSError:
             return True, "corrupt_circuit_breaker_state"
         cached = self._cb_stat_cache
-        if cached is not None and cached[0] == sig:
+        # An unchanged file still ages: re-read it once a minute so a stale evaluation is noticed.
+        if cached is not None and cached[0] == sig and 0 <= ts_ms - cached[2] < 60_000:
             return cached[1]
         res = is_entries_halted(self.data_root, now_ms=ts_ms)
         if res[1] != "corrupt_circuit_breaker_state":
-            self._cb_stat_cache = (sig, res)
+            self._cb_stat_cache = (sig, res, ts_ms)
         return res
 
     def on_snapshot(

@@ -36,7 +36,7 @@ def test_transient_read_error_preserves_manual_stop(tmp_path, monkeypatch):
     assert path.read_bytes() == before
     assert cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0 + 2)["manual_ack_required"]
     cb.clear_circuit_breaker(tmp_path, now_ms=T0 + 3)
-    assert not cb.is_entries_halted(tmp_path)[0]
+    assert not cb.is_entries_halted(tmp_path, now_ms=T0 + 4)[0]
 
 
 @pytest.mark.parametrize("text", ["{", "null", "[]", "{}", '{"tripped":0}', '{"tripped":false,"manual_ack_required":true}'])

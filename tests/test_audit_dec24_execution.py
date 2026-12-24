@@ -5,20 +5,26 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
+from hl_quant import hl_circuit_breaker as cb
 from hl_quant import hl_post_trade_attribution as pta
+from hl_quant import hl_reconciliation as rec
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import hl_testnet_risk as risk
+from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner
 from hl_quant.apps.testnet_executor import core as executor_core
 from hl_quant.apps.testnet_executor.ack_drift import acknowledge_position_drift
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
+from scripts.analytics import run_hl_reconciliation_tick as recon_cli
 from scripts.analytics import run_hl_testnet_ack_drift as ack_cli
 from scripts.analytics import run_hl_testnet_executor as runner
+from scripts.analytics import run_hl_testnet_risk_probe as probe_cli
 
 PX = {"BTC": 50_000.0, "ETH": 2_000.0}
 META = {"BTC": ex.AssetSpec("BTC", 5, 40), "ETH": ex.AssetSpec("ETH", 4, 25), "AAVE": ex.AssetSpec("AAVE", 2, 10)}
@@ -448,3 +454,81 @@ def test_reduce_only_order_dropped_by_the_exchange_is_not_lost_in_flight(
                             side="sell", reduce_only=True, oid=1, limit_px=50_000.0, order_sz=0.001)
         rep = ledger.reconcile_on_boot([], {"BTC": exchange_btc}, venue="testnet_live", mark_prices=PX)
     assert rep.ok is ok and (rep.reconciled_cancelled == ["0xabc"]) is ok
+
+
+# --------------------------------------------------------------------------- reconciliation and circuit breaker
+
+
+def _probe(root: Path, fake: FakeTestnet, now_ms: int) -> None:
+    snap = risk.build_risk_snapshot(
+        fake.account(), high_water_mark_usd=586.0, asset_ctxs={c: risk.AssetCtx(p, p, 5.0) for c, p in PX.items()},
+        book_sides={c: "two_sided" for c in fake.pos}, now_ms=now_ms,
+    )
+    path = root / "hl_testnet_risk" / "latest.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({**snap, "observed_at_ms": now_ms}))
+
+
+def _reconcile(root: Path, fake: FakeTestnet, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setattr(ex, "fetch_testnet_account", lambda *_a, **_k: fake.account())
+    monkeypatch.setattr(pta, "fetch_all_user_ledger_updates", lambda *_a, **_k: [])
+    with httpx.Client() as client:
+        return rec.run_reconciliation_tick(client, data_root=root, account_address="0x" + "1" * 40)
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_own_fill_after_the_snapshot_is_not_a_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: bool) -> None:
+    fake = FakeTestnet(resting=("ETH",))
+    _core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2})  # BTC filled, the ETH ALO order rests
+    _probe(tmp_path, fake, _now() - 7 * 60_000)
+    fake.fills.clear()
+    order = fake.open.pop()
+    fake.fill("ETH", "sell", float(order["sz"]), 2000.0, cloid=order["cloid"] if own else None)
+    report = _reconcile(tmp_path, fake, monkeypatch)
+    assert report["ok"] is own and report["own_fills_since_snapshot"] == int(own)
+    cb.evaluate_global_circuit_breaker(tmp_path)
+    assert cb.is_entries_halted(tmp_path)[0] is not own
+
+
+def test_watchdog_close_after_the_snapshot_is_not_a_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeTestnet()
+    _core_cycle(fake, tmp_path, {"BTC": 0.2, "ETH": -0.2})
+    _probe(tmp_path, fake, _now() - 7 * 60_000)
+    fake.fills.clear()
+    _core_cycle(fake, tmp_path, {"BTC": 0.0, "ETH": 0.0})
+    assert not any(fake.pos.values())
+    report = _reconcile(tmp_path, fake, monkeypatch)
+    assert report["ok"] is True and report["own_fills_since_snapshot"] == 2
+
+
+def test_circuit_breaker_is_evaluated_while_testnet_is_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def down(*_a: Any, **_k: Any) -> Any:
+        raise httpx.ConnectError("testnet down")
+
+    monkeypatch.setattr(ex, "fetch_testnet_account", down)
+    monkeypatch.setattr(probe_cli, "_load_dotenv", lambda _p: None)
+    events = tmp_path / "hl_onchain_events" / "latest_snapshot.json"
+    events.parent.mkdir()
+    probe_args = ["--hwm-state", str(tmp_path / "hwm.json"), "--output-json", str(tmp_path / "hl_testnet_risk/latest.json")]
+    jobs = ((recon_cli.app, ["--data-root", str(tmp_path)]), (probe_cli.app, probe_args))
+    for address in ("0x" + "2" * 40, ""):
+        monkeypatch.setenv("HL_TESTNET_ACCOUNT_ADDRESS", address)
+        for app, args in jobs:
+            events.write_text(json.dumps({"h6_events": []}))
+            cb.clear_circuit_breaker(tmp_path)
+            events.write_text(json.dumps({"h6_events": [{"coin": "BTC", "alert": True, "stress_type": "CRASH_BOOK_STRESS"}]}))
+            CliRunner().invoke(app, args)
+            assert cb.is_entries_halted(tmp_path) == (True, "h6_critical_stress")
+
+
+def test_stale_circuit_breaker_evaluation_stops_entries(tmp_path: Path) -> None:
+    t0 = _now()
+    cb.evaluate_global_circuit_breaker(tmp_path, now_ms=t0)
+    assert cb.is_entries_halted(tmp_path, now_ms=t0 + 40 * 60_000) == (False, "")
+    assert cb.is_entries_halted(tmp_path, now_ms=t0 + 50 * 60_000) == (True, "stale_circuit_breaker_evaluation")
+    runner_like = SimpleNamespace(data_root=tmp_path, _cb_stat_cache=None)
+    check = LowLatencyExecutionRunner._check_circuit_breaker
+    assert check(runner_like, t0) == (False, "")  # type: ignore[arg-type]
+    assert check(runner_like, t0 + 50 * 60_000)[0] is True  # type: ignore[arg-type]  # the unchanged file is not cached for good
+    cb.evaluate_global_circuit_breaker(tmp_path, now_ms=t0 + 50 * 60_000)
+    assert cb.is_entries_halted(tmp_path, now_ms=t0 + 51 * 60_000) == (False, "")
