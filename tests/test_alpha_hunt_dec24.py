@@ -17,7 +17,7 @@ from hl_quant.alpha.multi_class_signals import (
 )
 from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfolio_specs, parse_portfolio
-from hl_quant.portfolio.cboe_skew_filter import evaluate_cboe_skew_scale
+from hl_quant.portfolio.cboe_skew_filter import evaluate_cboe_skew_scale, read_latest_cboe_skew
 
 
 def test_cboe_skew_filter_fail_open_and_thresholds() -> None:
@@ -36,6 +36,22 @@ def test_cboe_skew_filter_fail_open_and_thresholds() -> None:
     assert high["triggered"] is True
     assert high["scale"] == pytest.approx(0.60)
     assert high["reason"] == "high_skew_derisk"
+
+
+def test_read_latest_cboe_skew_fail_open_csv_and_json(tmp_path: Path) -> None:
+    assert read_latest_cboe_skew(None) is None
+    assert read_latest_cboe_skew(tmp_path) is None
+
+    cboe_dir = tmp_path / "cboe"
+    cboe_dir.mkdir()
+    (cboe_dir / "SKEW_History.csv").write_text(
+        "DATE,CLOSE\n2026-12-20,141.2\n2026-12-21,bad\n2026-12-22,149.8\n",
+        encoding="utf-8",
+    )
+    assert read_latest_cboe_skew(tmp_path) == pytest.approx(149.8)
+
+    (tmp_path / "cboe_skew.json").write_text('{"cboe_skew": 153.4}', encoding="utf-8")
+    assert read_latest_cboe_skew(tmp_path) == pytest.approx(153.4)
 
 
 def test_lab_v5_cboe_skew_portfolio_loads_and_scales_active_risk() -> None:

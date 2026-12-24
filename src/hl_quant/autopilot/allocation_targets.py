@@ -140,12 +140,18 @@ def _model_targets(
                 current_weights=prev_w,
             )
         elif isinstance(ctx.risk_policy, VolTargetSharpePolicy):
+            cboe_skew_val: float | None = None
+            if ctx.risk_policy.enable_cboe_skew_filter:
+                from hl_quant.portfolio.cboe_skew_filter import read_latest_cboe_skew
+
+                cboe_skew_val = read_latest_cboe_skew(ctx.data_root)
             target_weights, evidence_allocation = allocate(
                 ctx.sleeves,
                 target_weights,
                 tier0_apr_pct=tier0_apr,
                 min_tier0_weight=eff_cfg.min_tier0_reserve_weight,
                 btc_dvol=cta.eff_btc_dvol,
+                cboe_skew=cboe_skew_val,
                 daily_closes=market.closes_map,
                 xs_exposures=market.xs_exposures,
                 coin_risk=market.coin_risk,

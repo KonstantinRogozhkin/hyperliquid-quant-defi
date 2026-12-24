@@ -9,7 +9,10 @@ Stage 1/2 evidence (812 days, 2024-10..2026-12, strictly causal 1d lag):
 
 from __future__ import annotations
 
+import csv
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 DEFAULT_CBOE_SKEW_THRESHOLD = 145.0
@@ -60,8 +63,49 @@ def evaluate_cboe_skew_scale(
     }
 
 
+def read_latest_cboe_skew(data_root: Path | None) -> float | None:
+    """Read the latest finite Cboe SKEW close from local files only (fail-open, zero network I/O)."""
+    if data_root is None:
+        return None
+    root = Path(data_root)
+    json_path = root / "cboe_skew.json"
+    if json_path.is_file():
+        try:
+            doc = json.loads(json_path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict):
+                raw = doc.get("cboe_skew")
+                if raw is not None and not isinstance(raw, bool):
+                    val = float(raw)
+                    if math.isfinite(val) and val > 0.0:
+                        return val
+        except (OSError, ValueError, TypeError):
+            pass
+
+    csv_path = root / "cboe" / "SKEW_History.csv"
+    if csv_path.is_file():
+        try:
+            latest: float | None = None
+            with csv_path.open("r", encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh)
+                for row in reader:
+                    raw_val = row.get("CLOSE") or row.get("SKEW")
+                    if raw_val is None:
+                        continue
+                    try:
+                        cand = float(raw_val)
+                    except ValueError:
+                        continue
+                    if math.isfinite(cand) and cand > 0.0:
+                        latest = cand
+            return latest
+        except OSError:
+            return None
+    return None
+
+
 __all__ = [
     "DEFAULT_CBOE_SKEW_THRESHOLD",
     "DEFAULT_HIGH_SKEW_SCALE",
     "evaluate_cboe_skew_scale",
+    "read_latest_cboe_skew",
 ]
