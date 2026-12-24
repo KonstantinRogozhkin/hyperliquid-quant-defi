@@ -2,6 +2,7 @@ import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
 import { WalletIcon } from "@phosphor-icons/react/dist/csr/Wallet";
 import { useEffect, useMemo, useState } from "react";
+import { fundHalted } from "../fundBreaker";
 import { fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AuthSessionPayload, OverviewPayload, PaybackStrategyRow, WorkspaceId } from "../types";
@@ -67,7 +68,7 @@ export function SimpleHome({
     const timer = window.setTimeout(() => refresh((n) => n + 1), Math.max(0, riskWatchExpiryMs(live) - Date.now()));
     return () => window.clearTimeout(timer);
   }, [live]);
-  const cbTripped = Boolean(data?.circuit_breaker?.tripped);
+  const cbTripped = fundHalted(data);
   const anyAlert = Boolean(data?.onchain_events?.any_alert);
 
   const mode = live?.budget.mode;
@@ -332,7 +333,7 @@ export function SimpleHome({
 }
 
 function SimpleWalletCard({ session, onNavigate }: { session: AuthSessionPayload | null; onNavigate: Navigate }) {
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const address = session?.authenticated && session.address ? session.address : null;
   const state = useHomeAccount(address);
   const [copied, copy] = useCopied();
@@ -390,9 +391,7 @@ function SimpleWalletCard({ session, onNavigate }: { session: AuthSessionPayload
                   ? waiting
                   : positions === 0
                     ? t("None", "Нет")
-                    : lang === "ru"
-                      ? `Активны (${positions})`
-                      : `Active (${positions})`}
+                    : t(`Active (${positions})`, `Активны (${positions})`)}
               </dd>
             </div>
             <div>

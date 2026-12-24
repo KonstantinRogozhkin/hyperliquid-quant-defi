@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { breakerReasonLabel, breakerScope, onlyTestnetHalted } from "../fundBreaker";
 import { parseUtcTs, shortSha } from "../helpers";
 import { useLang, type Lang } from "../i18n";
 import type {
@@ -71,29 +72,6 @@ export function formatCircuitBreakerReasons(reasons: CircuitBreakerReason[] | un
     .map((r) => (r.code && r.detail ? `${r.code} (${r.detail})` : r.code || r.detail || ""))
     .filter(Boolean)
     .join(", ");
-}
-
-function reasonHeadline(code: string | undefined, lang: Lang): string {
-  switch (code) {
-    case "h6_critical_stress":
-      return lang === "ru"
-        ? "Кратковременный стресс стакана / оракула (H6)"
-        : "Short-term order-book / oracle stress (H6)";
-    case "mark_oracle_divergence":
-      return lang === "ru" ? "Расхождение Mark и Oracle цены" : "Mark vs Oracle price divergence";
-    case "nav_guard_triggered":
-      return lang === "ru" ? "Сработал NAV Guard автопилота" : "Autopilot NAV Guard triggered";
-    case "reconciliation_drift":
-      return lang === "ru" ? "Расхождение локального учёта с биржей" : "Exchange vs ledger reconciliation drift";
-    case "cooldown_active":
-      return lang === "ru" ? "Защитный cooldown после стресса" : "Post-stress protective cooldown";
-    case "drawdown_kill_switch":
-      return lang === "ru" ? "Превышен лимит просадки (kill-switch)" : "Drawdown kill-switch breached";
-    case "capital_floor_breach":
-      return lang === "ru" ? "Нарушен минимальный порог капитала" : "Capital floor breached";
-    default:
-      return code || (lang === "ru" ? "Защитный триггер риска" : "Risk protection trigger");
-  }
 }
 
 /**
@@ -188,7 +166,9 @@ export function buildDeskNotices(params: {
     const rawReasons = formatCircuitBreakerReasons(cb.reasons);
     const primaryCode = cb.reasons?.[0]?.code;
     const primarySource = cb.reasons?.[0]?.source;
-    const headline = reasonHeadline(primaryCode, lang);
+    const headline = breakerReasonLabel(primaryCode)[lang];
+    const scope = breakerScope(cb)[lang];
+    const testnetOnly = onlyTestnetHalted(data);
 
     if (hardHalt) {
       notices.push({
@@ -197,11 +177,13 @@ export function buildDeskNotices(params: {
         badge: String(cb.severity || "halted").toUpperCase(),
         secondaryBadge: tr("Manual ack required", "Нужен ручной сброс"),
         secondaryBadgeKind: "danger",
-        title: tr("Emergency Circuit Breaker", "Аварийный стоп-кран"),
-        summary: tr(
-          "New risk-increasing entries are halted until manual operator acknowledgment (clear_circuit_breaker in hl-worker). Reduce-only exits remain active.",
-          "Новые рисковые входы заблокированы до ручного сброса оператором (clear_circuit_breaker в hl-worker). Ордера на закрытие (reduce-only) продолжают работать.",
-        ),
+        title: testnetOnly
+          ? tr("Testnet circuit breaker", "Стоп-кран Testnet")
+          : tr("Emergency Circuit Breaker", "Аварийный стоп-кран"),
+        summary: `${scope} ${tr(
+          "Testnet stays halted until manual operator acknowledgment (clear_circuit_breaker in hl-worker).",
+          "Testnet стоит до ручного сброса оператором (clear_circuit_breaker в hl-worker).",
+        )}`,
         recovery: cb.evaluated_at_utc
           ? tr(`Last evaluated: ${cb.evaluated_at_utc}`, `Последняя проверка: ${cb.evaluated_at_utc}`)
           : undefined,
@@ -259,11 +241,10 @@ export function buildDeskNotices(params: {
         badge: cleared && cooldownUntilMs > 0 ? "DEGRADED · COOLDOWN" : String(cb.severity || "degraded").toUpperCase(),
         secondaryBadge: tr("Auto-recover", "Авто-снятие"),
         secondaryBadgeKind: "ok",
-        title: tr("Protective pause on new entries", "Защитная пауза новых входов"),
-        summary: tr(
-          "Only new risk-increasing entries are paused. Reduce-only exits, paper strategies, and scanners continue normally — no manual action required.",
-          "Приостановлены только новые рисковые входы. Закрытие позиций (reduce-only), paper-стратегии и сканеры работают штатно — ручных действий не требуется.",
-        ),
+        title: testnetOnly
+          ? tr("Protective pause of Testnet", "Защитная пауза Testnet")
+          : tr("Protective pause on new entries", "Защитная пауза новых входов"),
+        summary: `${scope} ${tr("No manual action is required.", "Ручных действий не требуется.")}`,
         recovery,
         detail: rawReasons ? `${headline} · ${rawReasons}` : headline,
         actionLabel: isOnchain
