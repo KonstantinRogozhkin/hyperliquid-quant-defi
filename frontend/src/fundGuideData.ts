@@ -377,8 +377,8 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
     title: { en: "Reserve watch", ru: "Контроль резерва" },
     subtitle: { en: "Every minute", ru: "Каждую минуту" },
     summary: {
-      en: "Checks that the stablecoin holds its rate and that the HyperEVM protocols holding the reserve are healthy.",
-      ru: "Проверяет, что стейблкоин держит курс, а протоколы HyperEVM, где лежит резерв, в порядке.",
+      en: "Checks that the stablecoin holds its rate and that the data on the HyperEVM protocols holding the reserve is fresh. It does not see an outage of a protocol itself.",
+      ru: "Проверяет, что стейблкоин держит курс, а данные протоколов HyperEVM, где лежит резерв, свежие. Аварию самого протокола не видит.",
     },
     rules: [
       {
@@ -617,8 +617,8 @@ export const RISK_SCENARIOS: RiskScenario[] = [
     tone: "info",
     title: { en: "Reserve blocked", ru: "Резерв заблокирован" },
     trigger: {
-      en: `Stablecoin off by more than ${fmtInt(guards.peg_limit_bps)} bps, stale data or a protocol alert`,
-      ru: `Стейблкоин отклонился больше чем на ${fmtInt(guards.peg_limit_bps)} bps, данные устарели или в протоколе авария`,
+      en: `Stablecoin off by more than ${fmtInt(guards.peg_limit_bps)} bps, or the rate or protocol data is stale`,
+      ru: `Стейблкоин отклонился больше чем на ${fmtInt(guards.peg_limit_bps)} bps, либо устарел курс или данные протоколов`,
     },
     cash: { en: "Cash, not Tier-0", ru: "Кэш, а не Tier-0" },
     recovery: {
@@ -626,8 +626,8 @@ export const RISK_SCENARIOS: RiskScenario[] = [
       ru: "После двух нормальных котировок подряд",
     },
     summary: {
-      en: "Freed money does not go into a troubled protocol and waits as cash. The other strategies keep working.",
-      ru: "Освободившиеся деньги не идут в проблемный протокол и ждут в кэше. Остальные стратегии работают.",
+      en: "Freed money is not placed at a rate that cannot be checked and waits as cash. The other strategies keep working.",
+      ru: "Освободившиеся деньги не размещаются под ставку, которую нельзя проверить, и ждут в кэше. Остальные стратегии работают.",
     },
     riskOn: WORKS,
     yieldStack: NO_BUYS,
