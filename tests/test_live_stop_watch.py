@@ -81,7 +81,7 @@ def test_watched_books_are_scheduler_jobs_with_exit_only_ticks() -> None:
         assert str(Path("/d") / "paper" / subdir) in cmd
         assert "--exit-only" not in cmd
         assert book_config(name).per_coin_stop_loss_bps > 0
-    # The promoted pool's --exit-only flattens every leg, so it must never be watched.
+    # Every tick of the promoted pool evaluates all its models, so it keeps to its scheduled ticks.
     assert not any("promoted" in name for name in LIVE_STOP_BOOKS)
 
 
@@ -292,7 +292,7 @@ def test_combiner_books_are_watched_without_jobs_of_their_own(tmp_path: Path, mo
         ["--sleeve", "xs_funding_shock_paper"],
         ["--sleeve", "xs_funding_vr_paper"],
     ]
-    # Never the batch itself: its exit-only would close every leg of the promoted pool.
+    # Never the batch itself: it would tick all six books, the promoted pool with its models included.
     assert all(Path(c[1]).name == "run_hl_xs_sleeve_exit_only_tick.py" and Path(c[1]).is_file() for c in calls)
     batch = next(j for j in worker.jobs if j.name == "xs_meta_combiner").build_command(Path("/r"), Path("/d"), False)
     assert "--realistic-alo-fill" in batch and all("--realistic-alo-fill" in c for c in calls)

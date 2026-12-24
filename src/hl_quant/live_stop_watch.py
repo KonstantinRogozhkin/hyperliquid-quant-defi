@@ -30,14 +30,15 @@ from hl_quant.common.num import as_float
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.hl_live_marks import LiveMarks
 
-# The promoted pool's ``--exit-only`` closes every leg instead of "stops and soft trims only".
-_FLATTEN_ON_EXIT_ONLY = frozenset({"promoted_alpha_pool_paper"})
+# Every tick of the promoted pool, ``--exit-only`` included, evaluates all its models in the sandbox and would
+# hold the combiner's run lock for that long. Its stops run on its scheduled ticks only.
+_STOPS_ON_SCHEDULED_TICKS = frozenset({"promoted_alpha_pool_paper"})
 # Job name -> state directory under the paper data root: the registry's xsec-engine paper books
 # (their job is named after the strategy id), minus the books above.
 LIVE_STOP_BOOKS: dict[str, str] = {
     spec.id: spec.artifact_dir
     for spec in STRATEGY_REGISTRY
-    if spec.engine == "xsec" and spec.artifact_dir and spec.id not in _FLATTEN_ON_EXIT_ONLY
+    if spec.engine == "xsec" and spec.artifact_dir and spec.id not in _STOPS_ON_SCHEDULED_TICKS
 }
 POLL_SECONDS = 15.0
 # Leave the next scheduled tick alone: it must land outside the 10-minute guard of an exit-only tick.

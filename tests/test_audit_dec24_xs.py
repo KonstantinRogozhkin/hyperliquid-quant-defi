@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -649,3 +650,26 @@ def test_ensemble_leaves_out_a_coin_without_funding() -> None:
     assert late["SOL"] * full["SOL"] > 0
     # BTC stays the beta benchmark even without its own funding.
     assert weights({**funding, "BTC": []}).keys() >= full.keys() - {"BTC"}
+
+
+# ------------------------------------------------------------------------------- promoted pool, --exit-only
+
+
+def test_exit_only_of_the_pool_keeps_legs_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant import hl_promoted_alpha_pool_paper as pap
+    from scripts.analytics import run_hl_promoted_alpha_pool_tick as cli
+
+    ctxs = {c: dict(mark_px=100.0, impact_spread_bps=4.0, oi_usd=5e7, day_vol_usd=5e7) for c in ("ETH", "SOL")}
+    model = {"ETH": 0.08, "SOL": -0.08}, {"betas": {"ETH": 1.0, "SOL": 1.0}}
+    monkeypatch.setattr(xsec, "compute_xsec_target_weights", lambda **_kwargs: model)
+    cfg = pap.default_promoted_alpha_pool_config(idle_cash_lending_apr_pct=0.0)
+
+    def tick(now_ms: int, **kwargs: Any) -> dict[str, Any]:
+        return pap.run_promoted_alpha_pool_paper_tick(
+            state_dir=tmp_path, cfg=cfg, now_ms=now_ms, live_ctxs=ctxs, candles_by_coin={}, **kwargs
+        )["state"]["positions"]
+
+    assert set(tick(T0)) == {"ETH", "SOL"}
+    assert set(tick(T0 + HOUR_MS, exit_only=True)) == {"ETH", "SOL"}
+    help_text = inspect.signature(cli.main).parameters["exit_only"].default.help
+    assert "close all" not in help_text and "keeps open positions" in help_text
