@@ -63,15 +63,8 @@ def _load_yield_benchmarks(
         if isinstance(raw_in, dict):
             ys_inputs = raw_in
 
-        peg_healthy = ys_doc.get("peg_healthy") is not False
-        if isinstance(evm_doc, dict):
-            evm_chain = evm_doc["chain"] if isinstance(evm_doc.get("chain"), dict) else evm_doc
-            if (
-                evm_doc.get("peg_healthy") is False
-                or abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0)) > 50.0
-            ):
-                peg_healthy = False
-        if peg_healthy:
+        evm_chain = evm_doc["chain"] if isinstance(evm_doc, dict) and isinstance(evm_doc.get("chain"), dict) else evm_doc or {}
+        if abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0)) <= 50.0:
             strat_cands = [
                 as_float(s.get("net_deposit_apr_pct"))
                 for s in (ys_doc.get("strategies") or [])
