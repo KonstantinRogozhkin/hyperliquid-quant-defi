@@ -817,7 +817,6 @@
        "btc_dvol": 55.0,
        "cross_sectional_vol_pct": 24.83,
        "funding_dispersion_apr_pct": 12.0,
-       "liquidation_impulse_z": 0.0,
        "median_funding_apr_pct": 8.0
       },
       "regime": {
@@ -2524,7 +2523,6 @@
       "btc_dvol": 55.0,
       "cross_sectional_vol_pct": 24.83,
       "funding_dispersion_apr_pct": 12.0,
-      "liquidation_impulse_z": 0.0,
       "median_funding_apr_pct": 8.0
      },
      "regime": {
