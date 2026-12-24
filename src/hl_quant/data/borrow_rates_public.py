@@ -421,8 +421,12 @@ def fetch_defillama_borrow_rates(
     timeout_s: float = 6.0,
     now_ms: int | None = None,
     url: str = DEFILLAMA_BORROW_POOLS_URL,
+    hyperliquid_only: bool = False,
 ) -> dict[str, BorrowReserveState]:
-    """Optional DeFiLlama public yields fallback for live spot-borrow rates."""
+    """Optional DeFiLlama public yields fallback for live spot-borrow rates.
+
+    ``hyperliquid_only`` drops pools of other chains: their coin cannot be borrowed on HyperCore, at any rate.
+    """
     ts_now = int(now_ms if now_ms is not None else time.time() * 1000)
     proj_set = {p.strip().lower() for p in projects if p.strip()}
     own_client = client is None
@@ -456,6 +460,8 @@ def fetch_defillama_borrow_rates(
                 continue
             supplied_usd = max(0.0, opt_finite_float(pool.get("totalSupplyUsd")) or opt_finite_float(pool.get("tvlUsd")) or 0.0)
             borrowed_usd = max(0.0, opt_finite_float(pool.get("totalBorrowUsd")) or 0.0)
+            if hyperliquid_only and _chain_rank(chain) == 0:
+                continue
             avail_usd = max(0.0, supplied_usd - borrowed_usd)
             util_pct = (borrowed_usd / supplied_usd * 100.0) if supplied_usd > 1e-9 else 0.0
             cand = BorrowReserveState(
@@ -490,13 +496,13 @@ def fetch_live_borrow_reserves(
     now_ms: int | None = None,
     use_cache: bool | None = None,
 ) -> dict[str, BorrowReserveState]:
-    """Fetch HyperCore borrow reserves, falling back to DeFiLlama public yields if empty."""
+    """Fetch HyperCore borrow reserves, falling back to DeFiLlama's Hyperliquid pools if empty."""
     reserves = fetch_hypercore_borrow_reserves(
         client, info_url=info_url, timeout_s=timeout_s, max_age_s=max_age_s, cache_path=cache_path, now_ms=now_ms, use_cache=use_cache
     )
     if reserves or not allow_defillama_fallback:
         return reserves
-    return fetch_defillama_borrow_rates(client, timeout_s=timeout_s, now_ms=now_ms)
+    return fetch_defillama_borrow_rates(client, timeout_s=timeout_s, now_ms=now_ms, hyperliquid_only=True)
 
 
 __all__ = [
