@@ -10,6 +10,7 @@ from pathlib import Path
 import random
 import subprocess
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -18,8 +19,8 @@ import pandas as pd
 import pytest
 
 from hl_quant import alpha_families as af
-from hl_quant import promoted_evaluation as pe
 from hl_quant import strategy_sandbox as ss
+from hl_quant.alpha import history_window as hw
 from hl_quant.alpha.forward_paper import market_feeds as mf
 from hl_quant.alpha.forward_paper import tracker as fp
 from hl_quant.alpha.forward_paper.champion_signals import compute_xfund_spread_24h_weights
@@ -36,6 +37,7 @@ from hl_quant.apps.options_vrp import OptionsVrpConfig, run_options_vrp_paper_ti
 from hl_quant.apps.options_vrp import engine as vrp
 from hl_quant.apps.options_vrp.pricing import OptionQuote, bs_price_and_delta
 from hl_quant.common.deadband import legs_held_by_deadband
+from hl_quant.promoted_evaluation import evaluate_signals
 
 H = 3_600_000
 DAY = 24 * H
@@ -678,18 +680,20 @@ def generate_weights(view, config):
 
 
 def test_pool_history_starts_on_a_fixed_week_and_study_reports_start_dependence() -> None:
-    long = _market(pe.MIN_HISTORY_HOURS + pe.HISTORY_ANCHOR_HOURS + 30)
-    window = pe.MIN_HISTORY_HOURS + pe.HISTORY_ANCHOR_HOURS
+    window = hw.MIN_HISTORY_HOURS + hw.HISTORY_ANCHOR_HOURS
+    long = _market(window + 30)
+    entry = SimpleNamespace(source=_MEMORY_MODEL, config={})
+    prices = {c: 1.0 for c in long.coins}
     books = []
     for end in (window, window + 1, window + 2):
-        live = pe.anchor_history(ss.slice_market(long, end, start_idx=end - window))
-        assert len(live.hours) >= pe.MIN_HISTORY_HOURS
-        books.append((int(live.hours[0]), ss.run_strategy_on_wide_market(_MEMORY_MODEL, live)[0].iloc[-1].to_numpy()))
-    assert len({start for start, _ in books}) == 1
-    np.testing.assert_allclose(books[0][1], books[2][1])
+        live = ss.slice_market(long, end, start_idx=end - window)
+        start = hw.anchored_start(live.hours)
+        assert len(live.hours) - start >= hw.MIN_HISTORY_HOURS
+        assert int(live.hours[start]) % (hw.HISTORY_ANCHOR_HOURS * H) == 0
+        books.append(next(evaluate_signals([entry], live, prices, min_assets=4, timeout=60.0, budget=60.0)).weights)
+    assert books[0] and books[0] == books[1] == books[2]
     # Too little history to cut: the window is left as it is.
-    short = ss.slice_market(long, pe.MIN_HISTORY_HOURS)
-    assert pe.anchor_history(short) is short
+    assert hw.anchored_start(long.hours[: hw.MIN_HISTORY_HOURS]) == 0
 
     report, _, _ = ss.evaluate_strategy_full(_MEMORY_MODEL, long, truncation_hours=0, deep_gates=ss.DeepQualityGates())
     assert report.deep_metrics["live_window_l1_gap"] > 0.5
