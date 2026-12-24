@@ -128,7 +128,7 @@ def check_payback_and_rotate(
         return None
 
     if signal.soft_persistence_starter_used:
-        starter_locked_cap = max(1.0, 2.0 * (depth.eff_clip_usd / max(tick.cfg.per_leg_leverage, 1.0)))
+        starter_locked_cap = max(1.0, 2.0 * depth.eff_clip_usd / signal.per_leg_leverage)
         starter_eff_spread = min(signal.apr_cand, signal.ewma_apr) if signal.ewma_apr > 0.0 else signal.apr_cand
         starter_locked_roe_pct = starter_eff_spread * (depth.eff_clip_usd / starter_locked_cap)
         effective_floor = signal.starter_roe_floor_pct
@@ -291,7 +291,7 @@ def check_payback_and_rotate(
                         and float(signal.ewma_apr) >= max(24.0, float(tick.cfg.entry_apr_pct) * 1.15)
                     ):
                         depth.eff_clip_usd = round(max(min(depth.eff_clip_usd, 750.0), depth.eff_clip_usd * 0.50), 2)
-                        quote.leg_margin = depth.eff_clip_usd / max(tick.cfg.per_leg_leverage, 1.0)
+                        quote.leg_margin = depth.eff_clip_usd / signal.per_leg_leverage
                         quote.pair_margin = 2.0 * quote.leg_margin
                     else:
                         record_gate_rejection(

@@ -117,7 +117,12 @@ def _estimate_strategy_capacity(
                     break
             if by_venue:
                 cap_usd = round(max(25_000.0, venue_capped_total(list(by_venue.values()))), 2)
-                note = "HL x OKX/Bybit/Binance L2 (<=25%/CEX)"
+                note = (
+                    f"HL x {len(by_venue)} CEX L2 (<=25%/CEX)"
+                    if len(by_venue) >= 4
+                    # Three venues at 25% each cannot hold the whole book, so the figure above is the depth alone.
+                    else f"HL x {len(by_venue)} CEX: L2 depth only, <=25%/CEX needs 4+ venues"
+                )
         if cap_usd is None:
             cap_usd = 250_000.0
             note = "Default CEX x DEX multi-venue cap"

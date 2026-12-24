@@ -36,7 +36,16 @@ def test_w2_pr1_cex_dex_paper_l2_capacity_and_fallback(tmp_path: Path):
     )
     cap_live = ar._estimate_strategy_capacity(tmp_path, "cex_dex_paper", 50_000.0)
     assert cap_live["capacity_cap_usd"] == pytest.approx(400_000.0)
-    assert "OKX/Bybit/Binance" in cap_live["bottleneck_note"]
+    # Two venues cannot each stay within 25% of the book: the figure is their depth, and the note says so.
+    assert cap_live["bottleneck_note"] == "HL x 2 CEX: L2 depth only, <=25%/CEX needs 4+ venues"
+
+    four = [
+        {"coin": c, "cex_venue": v, "spread_apr_pct": 18.0, "hl_vol_usd": 1e7, "cex_vol_usd": 1e7}
+        for c, v in (("BTC", "binance"), ("ETH", "bybit"), ("SOL", "okx"), ("TAO", "gate"))
+    ]
+    (cxd_dir / "snapshot.json").write_text(json.dumps({"candidates": four}), encoding="utf-8")
+    cap_four = ar._estimate_strategy_capacity(tmp_path, "cex_dex_paper", 50_000.0)
+    assert (cap_four["capacity_cap_usd"], cap_four["bottleneck_note"]) == (600_000.0, "HL x 4 CEX L2 (<=25%/CEX)")
 
 
 def test_w2_pr1_compute_liquidity_ladder():
