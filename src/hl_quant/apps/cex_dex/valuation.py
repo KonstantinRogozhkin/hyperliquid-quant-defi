@@ -226,10 +226,10 @@ def mark_pairs(
         pos["last_cex_px"] = cur_cex_px
         new_hl_ntl = round(max(1.0, hl_ntl * (cur_hl_px / p0_hl)) if p0_hl > 0 else hl_ntl, 4)
         new_cex_ntl = round(max(1.0, cex_ntl * (cur_cex_px / p0_cex)) if p0_cex > 0 else cex_ntl, 4)
+        pos_lev = max(as_float(pos.get("per_leg_leverage"), tick.cfg.per_leg_leverage), 1.0)
         fallback_pair_m = as_float(
             pos.get("margin_locked_usd"),
-            2.0
-            * (as_float(pos.get("leg_notional_usd"), tick.cfg.slot_notional_usd) / max(tick.cfg.per_leg_leverage, 1.0)),
+            2.0 * as_float(pos.get("leg_notional_usd"), tick.cfg.slot_notional_usd) / pos_lev,
         )
         prev_cex_m = as_float(pos.get("cex_margin_usd")) if "cex_margin_usd" in pos else 0.5 * fallback_pair_m
         prev_hl_m = as_float(pos.get("hl_margin_usd")) if "hl_margin_usd" in pos else (fallback_pair_m - prev_cex_m)
@@ -240,7 +240,12 @@ def mark_pairs(
         if hl_q.max_leverage:
             pos["hl_max_leverage"] = int(hl_q.max_leverage)
         hl_mmr = lc.leg_maintenance_margin_rate(as_float(pos.get("hl_max_leverage"), 0.0))
-        cex_mmr = lc.leg_maintenance_margin_rate(None)
+        venue_mmr = market.margin_tiers.rate(
+            v, str(pos.get("cex_raw_symbol") or ""), coin=coin, mark_px=cq.mark_px, notional_usd=new_cex_ntl
+        )
+        if venue_mmr is not None:
+            pos["cex_mmr"] = venue_mmr  # kept on the pair: a failed source must not bring the fallback back
+        cex_mmr = as_float(pos.get("cex_mmr")) or lc.FALLBACK_LEG_MMR
         pos["split_margin_leg_liquidated"] = bool(
             raw_hl_m <= new_hl_ntl * hl_mmr or raw_cex_m <= new_cex_ntl * cex_mmr
         )
