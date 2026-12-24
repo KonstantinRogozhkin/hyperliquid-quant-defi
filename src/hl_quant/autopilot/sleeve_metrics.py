@@ -103,6 +103,33 @@ def _read_sleeve_tick_returns_with_dt(
     return rets, dts
 
 
+# Shorter intervals say nothing about volatility; ticks this close are read as one.
+_MIN_TICK_SPACING_H = 0.15
+
+
+def _spaced_ticks(ts_ms: np.ndarray) -> list[int]:
+    """Positions of ticks at least ``_MIN_TICK_SPACING_H`` apart, from the first tick to the last one.
+
+    Micro-Alpha ticks 4-5 minutes apart and CEX x DEX 7. Stretching such an interval to the minimum made the track
+    longer than the time it covers (16% and 7%) and its APR as much lower; skipping the tick in between keeps both.
+    """
+    gap = _MIN_TICK_SPACING_H * 3_600_000.0
+    if len(ts_ms) < 3 or float(np.diff(ts_ms).min()) >= gap:
+        return list(range(len(ts_ms)))
+    kept, kept_ms = [0], float(ts_ms[0])
+    for i, ts in enumerate(ts_ms.tolist()):
+        if ts - kept_ms >= gap:
+            kept.append(i)
+            kept_ms = ts
+    last = len(ts_ms) - 1
+    if kept[-1] != last:
+        if len(kept) > 1:
+            kept[-1] = last
+        else:
+            kept.append(last)
+    return kept
+
+
 def _read_sleeve_tick_track(
     ticks_path: Path,
     eq_col: str = "equity_usd",
@@ -137,12 +164,14 @@ def _read_sleeve_tick_track(
         work = work.loc[work["_eq"] > 0]
         if len(work) < 2:
             return [], [], []
+        if ts_col is not None:
+            work = work.iloc[_spaced_ticks(work["_ts"].to_numpy(dtype=float))]
         eq = work["_eq"].to_numpy(dtype=float)
         rets = np.diff(eq) / eq[:-1]
         if ts_col is None:
             return [float(r) for r in rets if math.isfinite(r)], [], []
         ts_arr = work["_ts"].to_numpy(dtype=float)
-        dt_h = np.clip(np.diff(ts_arr) / 3_600_000.0, 0.15, 48.0)
+        dt_h = np.clip(np.diff(ts_arr) / 3_600_000.0, 1e-3, 48.0)
         rows = [
             (float(r), float(d), float(t))
             for r, d, t in zip(rets, dt_h, ts_arr[1:], strict=False)
@@ -892,7 +921,7 @@ def collect_desk_sleeve_metrics(
         if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):
             cross_chain_tier0.append(min(25.0, cand_apy))
 
-    # HyperEVM Yield Stack health & net APR (gated by hl_hyperevm_defi peg & frontier_persistence LTV/health)
+    # HyperEVM Yield Stack health & net APR (gated by the hl_hyperevm_defi peg)
     evm_snap = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
     if not tier0_candidates and evm_snap:
         # Fallback to hl_hyperevm_defi/snapshot.json (matching hl_payback.resolve_live_reserve_benchmark_apr)
@@ -922,12 +951,9 @@ def collect_desk_sleeve_metrics(
         tier0_apr = sum(top_pools) / len(top_pools)
     else:
         tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
-    fh_snap = read_json_safe(data_root / "hl_frontier_history" / "latest_summary.json") or {}
     evm_chain = (evm_snap.get("chain") or {}) if isinstance(evm_snap.get("chain"), dict) else evm_snap
     peg_disc_bps = abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
     peg_healthy = peg_disc_bps <= 50.0
-    if evm_snap.get("peg_healthy") is False or fh_snap.get("peg_healthy") is False or fh_snap.get("evm_healthy") is False or fh_snap.get("ltv_breach") is True:
-        peg_healthy = False
     ys_strategies = [
         s for s in ((ys.get("strategies") or []) if isinstance(ys, dict) else [])
         if isinstance(s, dict)
@@ -1063,7 +1089,6 @@ def collect_desk_sleeve_metrics(
             "positions_count": len(_pos_list),
             "cum_costs_usd": as_float(_st_doc.get("cum_costs_usd")),
             "cum_idle_yield_usd": as_float(_st_doc.get("cum_idle_yield_usd")),
-            "trailing_dd_pct": as_float(_st_doc.get("max_drawdown_pct")),
             "returns": _sh_rets,
             "returns_dt_hours": _sh_dts,
             "venue": _venue,

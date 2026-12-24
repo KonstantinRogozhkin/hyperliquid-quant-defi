@@ -11,6 +11,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.autopilot.allocation_targets import ModelTargets
 from hl_quant.autopilot.config import (
     HOURS_PER_YEAR,
+    NAV_GUARD_CONFIRM_JITTER_MS,
     NAV_GUARD_CONFIRM_MS,
     PORTABLE_ALPHA_ELIGIBLE_SLEEVES,
 )
@@ -447,7 +448,8 @@ def _mark_portfolio(
             (not math.isfinite(raw_ret_pct))
             or (cfg.max_tick_nav_jump_pct > 0.0 and abs(raw_ret_pct) > cfg.max_tick_nav_jump_pct)
         )
-        if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= NAV_GUARD_CONFIRM_MS:
+        confirm_after_ms = NAV_GUARD_CONFIRM_MS - NAV_GUARD_CONFIRM_JITTER_MS
+        if jump_exceeded and nav_guard_pending is not None and ts_ms - nav_guard_pending >= confirm_after_ms:
             confirmed = math.isfinite(raw_ret_pct) and (
                 nav_guard_pending_ret is None
                 or (

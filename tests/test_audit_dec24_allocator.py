@@ -4,24 +4,38 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import copy
+from dataclasses import replace
 from datetime import datetime, timezone
+import importlib.util
 import json
 from pathlib import Path
+import re
+import threading
+import time
 from typing import Any
 
 import httpx
 import numpy as np
+import pandas as pd
 import pytest
 
 from hl_quant import hl_hyperevm_yield_stack as ys
-from hl_quant.autopilot import rebalance_decision, tick as tick_mod
+from hl_quant.autopilot import market_data, rebalance_decision, risk_budget, tick as tick_mod
 from hl_quant.autopilot.config import AutopilotConfig
-from hl_quant.autopilot.portfolios.spec import primary_policy
+from hl_quant.autopilot.evidence_allocation import sleeve_evidence
+from hl_quant.autopilot.expected_returns import realized_track_apr_pct
+from hl_quant.autopilot.portfolios.runner import read_tick_snapshot, write_tick_snapshot
+from hl_quant.autopilot.portfolios.spec import load_portfolio_specs, primary_policy
+from hl_quant.autopilot.portfolios.worker import watch_paper_risk_once
 from hl_quant.autopilot.rebalance_decision import rotation_shift_pct
 from hl_quant.autopilot.rebalance_plan import book_sleeve_trades, recent_sleeve_trades, traded_within
-from hl_quant.autopilot.reserve_guard import ReserveGuard
-from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
+from hl_quant.autopilot.reserve_guard import QUOTE_FILE, ReserveGuard, reserve_guard
+from hl_quant.autopilot.risk_budget import OVERLAY_WATCH_TOLERANCE, AllocationBudget, PaperRiskPolicy
+from hl_quant.autopilot.sleeve_metrics import _spaced_ticks, collect_desk_sleeve_metrics
+from hl_quant.autopilot.tick import run_autopilot_tick
+from hl_quant.autopilot.tick_inputs import _resolve_tick_dvol
 from hl_quant.common.io import write_json_atomic
+from hl_quant.data.borrow_rates_public import evaluate_borrow_gate, fetch_defillama_borrow_rates, fetch_live_borrow_reserves
 from hl_quant.portfolio.pt_loop import build_limusd_loop_row_kwargs
 from hl_quant.portfolio.yield_stack_mix import (
     MISSING_CONFIRM_SNAPSHOTS,
@@ -33,6 +47,7 @@ from hl_quant.portfolio.yield_stack_mix import (
     parse_instrument_quote,
     resolve_held_mix,
 )
+from hl_quant.scheduler import JobSpec, WorkerScheduler, build_job_specs
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_MS = 60_000
@@ -457,3 +472,254 @@ def test_expensive_rotation_waits_a_day_after_the_last_regime_shift(
         st = fund.tick(hour, sleeves(2.0, 40.0))
     assert seen and set(seen) == {"regime_shift"}
     assert st["last_regime_shift_ms"] > 0
+
+
+# --------------------------------------------------------------------------- tick inputs and guards
+
+
+def _write_track(root: Path, folder: str, ts: list[int], equity: list[float], **state: Any) -> None:
+    (root / folder).mkdir(parents=True)
+    pd.DataFrame({"tick_ms": ts, "ts_ms": ts, "equity_usd": equity, "config_hash": "x"}).to_parquet(root / folder / "ticks.parquet")
+    write_json_atomic(root / folder / "state.json", {
+        "equity_usd": equity[-1], "starting_capital_usd": equity[0], "last_tick_ms": ts[-1], "config_hash": "x", "positions": {}, **state,
+    })
+
+
+@pytest.mark.parametrize(
+    "sleeve,minutes",
+    [("micro_alpha_paper", (1, 5, 15, 56.5)), ("cex_dex_paper", (12, 19, 42, 49)), ("xs_clv_pressure_paper", (33,))],
+)
+def test_ticks_minutes_apart_do_not_stretch_the_track(tmp_path: Path, sleeve: str, minutes: tuple[float, ...]) -> None:
+    ts = sorted(int(T0 + h * HOUR_MS + m * MIN_MS) for h in range(20 * 24) for m in minutes)
+    hours = np.diff(ts, prepend=ts[0]) / HOUR_MS
+    equity = [float(v) for v in 100_000.0 * np.cumprod(1.0 + 0.06 / 8760 * hours)]
+    _write_track(tmp_path, f"hl_{sleeve}", ts, equity)
+    info = collect_desk_sleeve_metrics(tmp_path)[sleeve]
+    real_h = (ts[-1] - ts[0]) / HOUR_MS
+    assert sum(info["full_returns_dt_hours"]) == pytest.approx(real_h)
+    assert np.prod(1.0 + np.asarray(info["full_returns"])) == pytest.approx(equity[-1] / equity[0])
+    assert info["full_returns_end_ms"][-1] == ts[-1]
+    track = realized_track_apr_pct(info)
+    assert track is not None and track == pytest.approx((6.01, real_h / 24), abs=0.02)
+    # 6.0% against 5.9%: at most inconclusive. The stretched clock called both books losing.
+    assert sleeve_evidence(info, tier0_apr_pct=5.9)["excess_apr_pct"] == pytest.approx(0.1, abs=0.02)
+
+
+def test_spaced_ticks_keep_both_ends() -> None:
+    at = lambda *m: np.asarray(m, dtype=float) * MIN_MS  # noqa: E731
+    assert _spaced_ticks(at(0, 60, 120)) == [0, 1, 2]
+    assert _spaced_ticks(at(0, 5, 10, 15, 20, 25)) == [0, 2, 5]  # the last tick replaces the one it is too close to
+    assert _spaced_ticks(at(0, 2, 4)) == [0, 2]
+
+
+def test_recovered_shadow_sleeve_is_not_capped_by_its_worst_drawdown(tmp_path: Path) -> None:
+    equity = [float(v) for v in np.concatenate([np.linspace(50_000, 43_400, 200), np.linspace(43_400, 55_000, 400)])]
+    ts = [T0 + i * HOUR_MS for i in range(600)]
+    _write_track(tmp_path, "hl_crowding_fade_paper", ts, equity, max_drawdown_pct=13.2)
+    _write_track(tmp_path, "hl_hlp_flow_liq_paper", ts[:300], equity[:300], max_drawdown_pct=13.2)
+    metrics = collect_desk_sleeve_metrics(tmp_path)
+    assert metrics["crowding_fade_paper"]["trailing_dd_pct"] == 0.0
+    assert metrics["hlp_flow_liq_paper"]["trailing_dd_pct"] == pytest.approx((1 - equity[299] / 50_000) * 100, abs=0.01)
+
+
+def test_unreadable_ledger_of_a_funded_sleeve_stops_the_tick(tmp_path: Path, healthy_reserve: None) -> None:
+    fund = Fund(tmp_path, {**W_NORMAL, "cex_dex_paper": 0.10, "micro_alpha_paper": 0.32}, last_rebalance_h=2.0)
+    ledger = tmp_path / "hl_cex_dex_paper/state.json"
+    write_json_atomic(ledger, {"equity_usd": 100_000.0})
+    assert fund.tick(0, _normal_sleeves(100_000.0))["actual_weights"]["cex_dex_paper"] > 0.09
+    before = (tmp_path / "hl_autopilot/state.json").read_bytes()
+    unread = {k: v for k, v in _normal_sleeves(100_000.0).items() if k != "cex_dex_paper"}  # what read_json_safe leaves
+    ledger.write_text('{"equity_usd": 1000', encoding="utf-8")
+    with pytest.raises(ValueError):
+        fund.tick(1, dict(unread))
+    write_json_atomic(ledger, {"equity_usd": 100_000.0})  # readable again a moment later: still not an empty sleeve
+    with pytest.raises(ValueError, match="cex_dex_paper"):
+        fund.tick(1, dict(unread))
+    assert (tmp_path / "hl_autopilot/state.json").read_bytes() == before
+    st = fund.tick(1, _normal_sleeves(100_000.0))
+    assert st["actual_weights"]["cex_dex_paper"] > 0.09 and st["cum_rebalance_cost_usd"] == 0.0
+
+
+def test_nav_jump_is_confirmed_by_an_hourly_tick_that_starts_a_second_early(tmp_path: Path, healthy_reserve: None) -> None:
+    fund = Fund(tmp_path, {"cex_dex_paper": 0.30, "micro_alpha_paper": 0.25, STACK: 0.40, RESERVE: 0.05}, last_rebalance_h=2.0)
+
+    def sleeves(equity: float) -> dict[str, dict[str, Any]]:
+        return {RESERVE: _reserve(), "cex_dex_paper": _sleeve(14, 4, 1, apr_pct=14.0, equity_usd=equity), "micro_alpha_paper": _sleeve(8, 4, 2)}
+
+    slot = 40 / 60  # the :40 slot
+    fund.tick(slot, sleeves(100_000.0))
+    assert fund.tick(1 + slot, sleeves(80_000.0))["risk_telemetry"]["nav_guard_triggered"] is True
+    st = fund.tick(2 + slot - 1 / 3600, sleeves(80_000.0))
+    assert st["risk_telemetry"]["nav_guard_triggered"] is False
+    assert st["gross_equity_usd"] == pytest.approx(NAV * 0.94, rel=1e-3)
+
+
+def _reserve_inputs(root: Path, now_ms: int, deviation: float = 2.0) -> None:
+    write_json_atomic(root / QUOTE_FILE, {"observed_ms": now_ms, "deviation_bps": deviation})
+    write_json_atomic(root / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": now_ms})
+    write_json_atomic(root / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": now_ms}})
+
+
+def test_late_portfolio_run_uses_the_reserve_verdict_of_the_fund_tick(tmp_path: Path) -> None:
+    market: dict[str, Any] = {}
+
+    def prices(req: httpx.Request) -> httpx.Response:
+        kind = json.loads(req.content)["type"]
+        candles = [{"t": T0 - d * DAY_MS, "T": T0 - (d - 1) * DAY_MS - 1, "c": "100", "o": "100", "h": "100", "l": "100", "v": "1"} for d in range(80, 0, -1)]
+        return httpx.Response(200, json={"candleSnapshot": candles, "allMids": {"BTC": "100"}}.get(kind, []))
+
+    cfg = replace(CFG, cta_universe=("BTC",), enable_cta_hip3_equities=False, enable_cta_regime_gate=False)
+    _reserve_inputs(tmp_path, T0)
+    policy = primary_policy(ROOT / "config")
+    with httpx.Client(transport=httpx.MockTransport(prices)) as client:
+        run_autopilot_tick(client, data_root=tmp_path, cfg=cfg, now_ms=T0, risk_policy=policy, market_snapshot=market, sleeve_snapshot={RESERVE: _reserve()})
+    assert market["closes"]["BTC"] and market["reserve_guard"]["as_of_ms"] == T0 and market["reserve_guard"]["blocked"] is False
+    write_tick_snapshot(tmp_path, ts_ms=T0, market=market, cfg=cfg)
+    # 15 minutes on, the sampler has dropped the quotes of :40 and the scans are newer than the snapshot.
+    _reserve_inputs(tmp_path, T0 + 15 * MIN_MS)
+    assert reserve_guard(tmp_path, T0).reason == "peg_unavailable"
+    snapshot = read_tick_snapshot(tmp_path, now_ms=T0 + 15 * MIN_MS)
+    assert snapshot is not None
+    st = run_autopilot_tick(
+        data_root=tmp_path, state_dir=tmp_path / "arm", cfg=cfg, now_ms=T0, risk_policy=policy, market_snapshot=snapshot[1],
+        sleeve_snapshot={RESERVE: _reserve()},
+    )["state"]
+    assert st["risk_telemetry"]["reserve_guard"]["reason"] == "ok"
+    # A verdict of another moment is not reused.
+    assert ReserveGuard.from_snapshot(snapshot[1], T0 + HOUR_MS) is None
+
+
+def test_reserve_guard_reads_only_signals_that_exist(tmp_path: Path) -> None:
+    _reserve_inputs(tmp_path, T0)
+    assert reserve_guard(tmp_path, T0).reason == "ok"
+    write_json_atomic(tmp_path / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": T0, "chain": {"usdt0_peg_discount_bps": -80.0}})
+    assert reserve_guard(tmp_path, T0).reason == "protocol_alert"
+    # Every flag the guard reads is written by some scan (``ltv_breach`` and ``evm_healthy`` never were).
+    source = (ROOT / "src/hl_quant/autopilot/reserve_guard.py").read_text(encoding="utf-8")
+    assert not {"ltv_breach", "evm_healthy", "peg_healthy"} & set(re.findall(r'\.get\("(\w+)"', source))
+
+
+def test_local_dvol_from_a_stopped_writer_is_not_used(tmp_path: Path) -> None:
+    def write(age_h: float) -> None:
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70, "observed_at_ms": T0 - int(age_h * HOUR_MS)})
+
+    write(1.0)
+    assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) == 70
+    write(30.0)
+    assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) is None
+    write_json_atomic(tmp_path / "hl_xs_session_vol_paper/state.json", {"last_btc_dvol": 65, "last_tick_ms": T0 - HOUR_MS})
+    assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) == 65
+
+
+def test_overlay_noise_inside_the_tolerance_is_left_to_the_hourly_tick() -> None:
+    policy = PaperRiskPolicy(xs_cap=0.55, coin_cap=0.035, net_delta_cap=0.03, override_config_caps=True)
+    held, overlay = {"xs_funding_shock_paper": 0.16, RESERVE: 0.84}, {"xs_funding_shock_paper": 0.12}
+
+    def scales(leg: float) -> tuple[bool, bool]:
+        budget = AllocationBudget(policy, {"xs_funding_shock_paper": {"ONDO": -leg, "BTC": leg}}, "normal", 1)
+        return budget.overlay_scale(held, overlay) < 1.0, budget.overlay_scale(held, overlay, tolerance=OVERLAY_WATCH_TOLERANCE) < 1.0
+
+    at_cap = 0.035 / 0.28
+    assert scales(at_cap * 0.99) == (False, False)
+    assert scales(at_cap * 1.01) == (True, False)  # the tick still trims it
+    assert scales(at_cap * 1.05) == (True, True)
+
+
+# --------------------------------------------------------------------------- the risk watch
+
+
+def _worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: Callable[[list[str]], int], urgent: set[str]) -> tuple[WorkerScheduler, JobSpec]:
+    specs = {j.name: j for j in build_job_specs()}
+    allocator = replace(specs["autopilot_allocator"], retries=0)
+    worker = WorkerScheduler(
+        data_dir=tmp_path, jobs=[allocator, specs["fund_portfolios"]], telegram_enabled=False, dependency_wait_s={},
+        runner=lambda cmd, _env, _timeout: runner(cmd),
+    )
+    virtual = [s for s in load_portfolio_specs(ROOT / "config") if not s.is_primary][:4]
+    monkeypatch.setattr(worker, "_virtual_portfolio_specs", lambda: virtual)
+    monkeypatch.setattr(market_data, "fetch_mid_prices", lambda *_a, **_k: {})
+    monkeypatch.setattr(risk_budget, "check_paper_book", lambda *_a, portfolio_id="autopilot", **_k: portfolio_id in urgent or "all" in urgent)
+    return worker, allocator
+
+
+def _wait(pred: Callable[[], bool], timeout: float = 20.0) -> bool:
+    end = time.monotonic() + timeout
+    while not pred() and time.monotonic() < end:
+        time.sleep(0.01)
+    return pred()
+
+
+def test_urgent_live_fund_ticks_before_every_virtual_portfolio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    def runner(cmd: list[str]) -> int:
+        calls.append("fund" if "run_hl_autopilot_tick.py" in cmd[1] else " ".join(cmd[-3:]) if "--only" in cmd else "all portfolios")
+        return 0
+
+    worker, allocator = _worker(tmp_path, monkeypatch, runner, {"all"})
+    watch_paper_risk_once(worker, allocator, None)
+    # The fund first, then one chained run of every portfolio on its snapshot; no queue of single live ticks.
+    assert _wait(lambda: len(calls) >= 2)
+    assert calls == ["fund", "all portfolios"]
+
+
+def test_queue_of_urgent_portfolios_does_not_hold_up_the_live_fund(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    release = threading.Event()
+
+    def runner(cmd: list[str]) -> int:
+        fund = "run_hl_autopilot_tick.py" in cmd[1]
+        calls.append("fund" if fund else "one" if "--only" in cmd else "all portfolios")
+        if calls[-1] == "one":
+            release.wait(20.0)
+        return 0
+
+    urgent = {s.id for s in load_portfolio_specs(ROOT / "config") if not s.is_primary}
+    worker, allocator = _worker(tmp_path, monkeypatch, runner, urgent)
+    try:
+        watch_paper_risk_once(worker, allocator, None)  # only virtual portfolios are urgent; returns at once
+        assert _wait(lambda: calls == ["one"])
+        urgent.add("autopilot")
+        watch_paper_risk_once(worker, allocator, None)  # a minute later the fund is urgent too
+        assert calls == ["one", "fund"]
+    finally:
+        release.set()
+    # The rest of the queue gives way to the run on the fund's snapshot, which waited for the tick in progress.
+    assert _wait(lambda: "all portfolios" in calls)
+    worker.__dict__["_urgent_portfolio_thread"].join(20.0)
+    assert calls == ["one", "fund", "all portfolios"]
+
+
+# --------------------------------------------------------------------------- borrow and LST references
+
+
+def test_borrow_fallback_ignores_pools_of_other_chains() -> None:
+    pools = [
+        {"project": "aave-v3", "chain": "Ethereum", "symbol": "LINK", "apyBaseBorrow": 0.4, "totalSupplyUsd": 3e8, "totalBorrowUsd": 1e7},
+        {"project": "hyperlend-pooled", "chain": "Hyperliquid L1", "symbol": "HYPE", "apyBaseBorrow": 4.0, "totalSupplyUsd": 3e7, "totalBorrowUsd": 1e7},
+    ]
+    transport = httpx.MockTransport(lambda r: httpx.Response(503) if r.url.path == "/info" else httpx.Response(200, json={"data": pools}))
+    with httpx.Client(transport=transport) as client:
+        reserves = fetch_live_borrow_reserves(client, use_cache=False, now_ms=T0)
+        assert set(reserves) == {"HYPE"}
+        assert evaluate_borrow_gate("LINK", 20_000.0, reserves).blocked is True
+        assert set(fetch_defillama_borrow_rates(client, now_ms=T0)) == {"HYPE", "LINK"}
+
+
+def test_lst_anchor_from_a_one_off_premium_expires() -> None:
+    path = ROOT / "scripts/analytics/run_hl_hyperevm_defi_scan.py"
+    spec = importlib.util.spec_from_file_location("run_hl_hyperevm_defi_scan", path)
+    assert spec and spec.loader
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    pool = lambda px, anchor: [{"pool_price_in_quote": px, "nav_anchor_price": anchor, "onchain_tvl_usd": 2e6, "slippage_25k_bps": 2.0}]  # noqa: E731
+    doc: dict[str, Any] = {"observed_at_ms": T0, "lst_depeg_arb": pool(1.030, 1.045)}  # a snapshot without the anchor's time
+    anchor = scan.previous_lst_anchor(doc, T0 + HOUR_MS)
+    assert anchor == {"ratio": 1.045, "observed_ms": T0}
+    for day in (1, 6):  # a lower price does not renew it: a real depeg still shows as a discount
+        anchor = scan.next_lst_anchor(anchor, pool(1.030, 1.045), T0 + day * DAY_MS)
+        doc = {"observed_at_ms": T0 + day * DAY_MS, "lst_nav_anchor": anchor, "lst_depeg_arb": pool(1.030, 1.045)}
+        anchor = scan.previous_lst_anchor(doc, T0 + day * DAY_MS + HOUR_MS)
+        assert anchor == {"ratio": 1.045, "observed_ms": T0}
+    assert scan.previous_lst_anchor(doc, T0 + 8 * DAY_MS) is None
+    assert scan.next_lst_anchor(None, pool(1.031, 1.031), T0 + 8 * DAY_MS) == {"ratio": 1.031, "observed_ms": T0 + 8 * DAY_MS}

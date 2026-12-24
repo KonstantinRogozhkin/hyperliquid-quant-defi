@@ -33,7 +33,8 @@ from hl_quant.autopilot.risk_budget import (
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
-from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine
+from hl_quant.common.state_io import read_state
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine, telemetry_sleeve_folders
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.portfolio.coin_risk import CoinRisk, held_symbols, load_coin_risk, refresh_coin_closes
 
@@ -262,18 +263,36 @@ def _read_tick_sleeves(
     return sleeves
 
 
+def require_funded_sleeves(data_root: Path, state: dict[str, Any], sleeves: dict[str, dict[str, Any]]) -> None:
+    """Stop the tick when a sleeve that holds capital has a ledger this tick could not read.
+
+    An unread sleeve looks like an empty one: it would be sold outside the cooldown and the payback gate, with the
+    interval's P&L lost. XS baskets already stop the tick the same way (``marked_xs_book``).
+    """
+    funded = dict_or_empty(state.get("sleeve_allocations_usd"))
+    for name, folder in telemetry_sleeve_folders().items():
+        if as_float(funded.get(name)) > 1.0 and name not in sleeves and read_state(data_root / folder / "state.json"):
+            raise ValueError(f"Unusable funded sleeve checkpoint for {name}")
+
+
+# DVOL moves slowly, but a level from a writer that stopped is not a level.
+LOCAL_DVOL_MAX_AGE_MS = 6 * 3_600_000
+
+
 def _resolve_tick_dvol(
     data_root: Path,
     *,
     client: httpx.Client | None,
     now_ms: int,
 ) -> float | None:
-    """Prefer a valid local level. The network fallback only runs for a live price collection."""
-    for path, fields in (
-        ("hl_mm_paper_queue/summary.json", ("btc_dvol",)),
-        ("hl_xs_session_vol_paper/state.json", ("btc_dvol", "last_btc_dvol")),
+    """Prefer a fresh local level. The network fallback only runs for a live price collection."""
+    for path, stamp, fields in (
+        ("hl_mm_paper_queue/summary.json", "observed_at_ms", ("btc_dvol",)),
+        ("hl_xs_session_vol_paper/state.json", "last_tick_ms", ("btc_dvol", "last_btc_dvol")),
     ):
         snapshot = read_json_safe(data_root / path) or {}
+        if abs(now_ms - as_int(snapshot.get(stamp))) > LOCAL_DVOL_MAX_AGE_MS:
+            continue
         for field in fields:
             level = as_float(snapshot.get(field))
             if level > 0:

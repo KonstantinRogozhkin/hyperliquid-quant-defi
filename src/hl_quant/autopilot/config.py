@@ -31,6 +31,8 @@ logger = logging.getLogger("hl_quant.hl_autopilot")
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 NAV_GUARD_CONFIRM_MS = 3_600_000
+# Ticks carry their start time, and an hourly slot may start a little earlier than the one before it.
+NAV_GUARD_CONFIRM_JITTER_MS = 5 * 60_000
 HOURS_PER_YEAR = 8760.0
 SLEEVE_REBALANCE_COST_BPS: dict[str, float] = {
     "spot_perp_paper": 2.0,

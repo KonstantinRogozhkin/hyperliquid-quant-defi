@@ -22,6 +22,9 @@ from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_
 
 DAY_MS = 86_400_000
 WATCH_PRICE_TTL_MS = 300_000
+# A tick sizes the overlay to 99% of its room, so ordinary price noise crosses a limit within minutes. The watch
+# wakes the portfolio only past this relative excess; the hourly tick trims the rest.
+OVERLAY_WATCH_TOLERANCE = 0.02
 RESERVE = "tier0_lending_reserve"
 # Portfolio V1, approved by the fund owner on 2026-12-17 for a market-neutral fund with steady income
 # (the live fund's weights are written in config/portfolios/autopilot.yaml; this copy is the ``v1`` preset
@@ -482,11 +485,12 @@ class AllocationBudget:
             w[key] *= 1.0 - cut
         return False
 
-    def overlay_scale(self, held: dict[str, float], overlay: dict[str, float]) -> float:
+    def overlay_scale(self, held: dict[str, float], overlay: dict[str, float], *, tolerance: float = 0.0) -> float:
         """Largest share of the unfunded overlay that keeps the book's coin, net delta and XS limits.
 
         The overlay adds the same legs as the physical weight, so ``limit`` alone would let it carry the
         book past every cap. One common factor keeps each basket whole and never touches physical weights.
+        ``tolerance`` lets each limit be exceeded by that relative amount before the overlay counts as over it.
         """
         base = coin_weights(held, self.exposures)
         extra = coin_weights(overlay, self.exposures)
@@ -498,7 +502,7 @@ class AllocationBudget:
         )
         scale = 1.0
         for have, add, cap in limits:
-            if abs(add) <= 1e-12 or abs(have + add) <= cap + 1e-10:
+            if abs(add) <= 1e-12 or abs(have + add) <= cap * (1.0 + tolerance) + 1e-10:
                 continue
             # Room on the side the overlay pushes to; none when the physical book already uses it up.
             room = cap - have if add > 0 else cap + have
@@ -727,7 +731,7 @@ def check_paper_book(
         policy.portable_alpha_overlay_cap <= 0.0
         or budget["mode"] != "normal"
         or overlay_weight > policy.portable_alpha_overlay_cap + 1e-4
-        or limits.overlay_scale(held, overlay_weights) < 1.0 - 1e-6
+        or limits.overlay_scale(held, overlay_weights, tolerance=OVERLAY_WATCH_TOLERANCE) < 1.0 - 1e-6
     )
     urgent = (
         not prior
