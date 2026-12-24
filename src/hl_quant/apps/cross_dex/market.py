@@ -19,6 +19,7 @@ from hl_quant.data.market_data_bus import (
     extract_mids_and_ctxs_from_bus,
     load_fresh_bus_snapshot,
 )
+from hl_quant.data.ticker_order import hl_priority_coins, ticker_order
 
 
 def settled_funding_by_position(
@@ -135,13 +136,6 @@ def fetch_aster_open_interest_usd(client: httpx.Client, quote: cds.DexMarketQuot
         return 0.0
 
 
-def _hl_priority_coins(hl_q: dict[str, cds.DexMarketQuote]) -> list[str]:
-    """Hyperliquid's 15 largest |funding| (>= 18% APR), then its 20 most traded coins."""
-    by_apr = sorted(hl_q, key=lambda c: -abs(float(hl_q[c].funding_apr_pct or 0.0)))[:15]
-    by_vol = sorted(hl_q, key=lambda c: -float(hl_q[c].day_vol_usd or 0.0))[:20]
-    return list(dict.fromkeys([*(c for c in by_apr if abs(float(hl_q[c].funding_apr_pct or 0.0)) >= 18.0), *by_vol]))
-
-
 def load_venue_quotes(
     client: httpx.Client,
     *,
@@ -205,7 +199,7 @@ def load_venue_quotes(
         aster_q = aster_quotes
     elif cfg.enable_aster and lighter_quotes is None:
         try:
-            hl_prio = _hl_priority_coins(hl_q)
+            hl_prio = hl_priority_coins(hl_q)
             try:
                 aster_q = cds.fetch_aster_quotes(
                     client,
@@ -239,10 +233,7 @@ def load_venue_quotes(
                 for c, p in (state.get("positions") or {}).items()
                 if isinstance(p, dict) and str(p.get("other_dex") or "").lower() == "grvt"
             ]
-            by_volume = sorted(hl_q, key=lambda c: -float(hl_q[c].day_vol_usd or 0.0))
-            # GRVT quotes a bounded number of tickers in this order: a held pair must never drop out.
-            order = dict.fromkeys([*held, *_hl_priority_coins(hl_q), *by_volume])
-            grvt_q = cds.fetch_grvt_quotes(client, hl_coins=[c for c in order if c in hl_q])
+            grvt_q = cds.fetch_grvt_quotes(client, hl_coins=ticker_order(hl_q, held))
         except Exception:
             grvt_q = {}
     else:

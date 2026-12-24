@@ -11,8 +11,11 @@ from typing import Any
 
 import pandas as pd
 import pytest
+from click.testing import Result
+from typer.testing import CliRunner
 import yaml
 
+from hl_quant import cross_dex_scanner as cds
 from hl_quant import hl_autopilot as ap
 from hl_quant import hl_funding_settlement_study as settlement
 from hl_quant import hl_micro_alpha_paper as ma
@@ -22,9 +25,12 @@ from hl_quant.apps.xsec.market import HISTORY_CACHE_HOURS
 from hl_quant.autopilot.portfolios.worker import tick_urgent_portfolios
 from hl_quant.diagnostics.doctor import evaluate_system_invariants
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
+from hl_quant.data.ticker_order import ticker_order
+from hl_quant.live_desk import LiveDeskService
 from hl_quant.scheduler import WorkerScheduler
 from hl_quant.telemetry.collectors.autopilot import collect_crisis_cta_row
 from hl_quant.telemetry.core import _PromBuilder
+from scripts.analytics import run_cross_dex_arb_scan as scan_script
 from tests.test_audit_0ded5a8_autopilot_statarb import _flat_closes, _seed_reserves
 from tests.test_audit_dec24_payback import NOW_MS, _reserve_inputs
 from tests.test_live_stop_watch import _write_breach
@@ -332,3 +338,65 @@ def test_spot_perp_stack_benchmark_follows_the_scanned_peg(tmp_path: Path, peg_b
         (tmp_path / name / "snapshot.json").write_text(json.dumps(doc), encoding="utf-8")
     cfg = spa.SpotPerpPaperConfig(default_yield_stack_apr_pct=5.0)
     assert spa._load_yield_benchmarks(tmp_path, cfg)[1] == stack_apr
+
+
+# --------------------------------------------------------------------- cross-DEX scan and GRVT tickers
+
+
+def _quote(dex: str, coin: str, *, apr: float = 5.0, vol: float = 1e7) -> cds.DexMarketQuote:
+    return cds.DexMarketQuote(
+        dex=dex, coin=coin, raw_symbol=coin, mark_px=100.0, funding_rate_h=apr / 8_760.0 / 100.0,
+        funding_apr_pct=apr, day_vol_usd=vol, oi_usd=1e7, spread_bps=1.0,
+    )
+
+
+def _scan(monkeypatch: pytest.MonkeyPatch, out: Path, venues: dict[str, Any]) -> Result:
+    monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda _c: {"SOL": _quote("hyperliquid", "SOL")})
+    for name in ("lighter", "extended", "dydx", "paradex"):
+
+        def fetch(_c: Any, name: str = name) -> Any:
+            if name not in venues:
+                raise RuntimeError("HTTP 503")
+            return venues[name]
+
+        monkeypatch.setattr(cds, f"fetch_{name}_quotes", fetch)
+    return CliRunner().invoke(scan_script.app, ["--no-l2-depth", "--output-dir", str(out)])
+
+
+def test_cross_dex_scan_fails_when_every_venue_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parquet = tmp_path / "opportunities.parquet"
+    assert _scan(monkeypatch, tmp_path, {"lighter": {"SOL": _quote("lighter", "SOL", apr=40.0)}}).exit_code == 0
+    assert len(pd.read_parquet(parquet)) == 1
+    # Down (an error or no quotes at all): the job fails and the last good scan stays.
+    before = (parquet.read_bytes(), (tmp_path / "report.md").read_text(encoding="utf-8"))
+    for down in ({}, {"lighter": {}}):
+        assert _scan(monkeypatch, tmp_path, down).exit_code == 1
+        assert (parquet.read_bytes(), (tmp_path / "report.md").read_text(encoding="utf-8")) == before
+    # The venues answered and no pair passed the volume filter: yesterday's pairs do not stay on the page.
+    assert _scan(monkeypatch, tmp_path, {"lighter": {"SOL": _quote("lighter", "SOL", vol=1e3)}}).exit_code == 0
+    assert pd.read_parquet(parquet).empty
+
+
+def test_live_arb_asks_grvt_for_the_coins_that_matter_on_hyperliquid(monkeypatch: pytest.MonkeyPatch) -> None:
+    hl = {c: _quote("hyperliquid", c, vol=v) for c, v in (("AAVE", 1e6), ("ZEC", 9e8), ("SOL", 5e8))}
+    hl["ZRO"] = _quote("hyperliquid", "ZRO", apr=-60.0, vol=1e5)
+    asked: list[Any] = []
+
+    def grvt(_c: Any, hl_coins: Any = None) -> dict[str, cds.DexMarketQuote]:
+        asked.append(hl_coins)
+        return {}
+
+    monkeypatch.setattr(cds, "fetch_grvt_quotes", grvt)
+    svc = LiveDeskService()
+    try:
+        svc._venue_fetchers()["grvt"](None)  # type: ignore[arg-type]
+        svc._venue_cache["hyperliquid"] = (0.0, hl)
+        svc._venue_fetchers()["grvt"](None)  # type: ignore[arg-type]
+    finally:
+        svc.close()
+    assert asked == [None, ["ZRO", "ZEC", "SOL", "AAVE"]]
+
+
+def test_ticker_order_never_drops_a_held_coin() -> None:
+    hl = {f"C{i:03d}": _quote("hyperliquid", f"C{i:03d}", vol=1e9 - i) for i in range(100)}
+    assert ticker_order(hl, held=["C099", "GONE"])[:3] == ["C099", "C000", "C001"]
