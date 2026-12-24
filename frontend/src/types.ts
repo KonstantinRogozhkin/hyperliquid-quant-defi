@@ -939,7 +939,7 @@ export interface PaybackChurnRow {
   daily_carry_usd: number;
   daily_fee_burn_usd: number;
   fee_to_carry_ratio: number | null;
-  verdict: "healthy_carry" | "idle_cash" | "fee_churn_warning" | "thin_book_outlier" | string;
+  verdict: "healthy_carry" | "watch_carry" | "idle_cash" | "fee_churn_warning" | "thin_book_outlier" | "non_carry_sleeve" | string;
   note_en: string;
   note_ru: string;
   worst_coin: string | null;

@@ -27,7 +27,7 @@ export interface WeightItem {
 }
 
 /** Reserves have no daily curve of their own; before launch they earn the average Tier-0 lending rate. */
-const RESERVES: ReadonlySet<string> = new Set(["tier0_lending_reserve", "hyperevm_yield_stack", "hlp_savings_reserve"]);
+export const RESERVES: ReadonlySet<string> = new Set(["tier0_lending_reserve", "hyperevm_yield_stack", "hlp_savings_reserve"]);
 /** Below this share of capital with known results a pre-launch line would mostly be a guess. */
 export const MIN_PRE_LAUNCH_COVERAGE_PCT = 60;
 

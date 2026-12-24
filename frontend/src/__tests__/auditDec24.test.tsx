@@ -1,15 +1,27 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { CapitalPaybackTab } from "../components/CapitalPaybackTab";
 import { CatalogAprCell } from "../components/CatalogAprCell";
+import { HomeActiveEngines } from "../components/HomeActiveEngines";
+import { HomeWorkspace } from "../components/HomeWorkspace";
+import { NotificationCenter } from "../components/NotificationCenter";
 import { PortfolioWorkspace } from "../components/PortfolioWorkspace";
 import { AprMeta, aprLabel } from "../components/StrategyShowcaseParts";
 import { modalDeal } from "../fundDeals";
 import { fmtPx, fmtUsd } from "../helpers";
 import { LangProvider } from "../i18n";
 import { buildCatalogRows } from "../strategyCatalog";
-import type { AnalyticsPayload, FundPositionRow, OverviewPayload, PaybackOpenPositionRow } from "../types";
+import type {
+  AnalyticsPayload,
+  FundPositionRow,
+  OverviewPayload,
+  PaybackOpenPositionRow,
+  PaybackPayload,
+  PaybackStrategyRow,
+} from "../types";
 
 /** Regression tests for the frontend findings of the 24 December audit. */
 
@@ -262,5 +274,118 @@ describe("fund page: open positions", () => {
     await user.click(within(legend).getByRole("button", { name: /Yield Stack/ }));
     expect(bodyRows()).toHaveLength(0);
     expect(screen.getByText("No open positions match the current filter.")).toBeInTheDocument();
+  });
+});
+
+describe("home without data and with unlisted sleeves", () => {
+  const sleeve = (name: string, pct: number) => ({ name, actual_weight_pct: pct, allocation_usd: pct * 2_500 });
+
+  it("calls a sleeve a passive reserve only when it is one, and shows the catalog's APR", () => {
+    const data = {
+      autopilot: { sleeves: [sleeve("tier0_lending_reserve", 40), sleeve("xs_funding_vr_paper", 9), sleeve("cross_dex", 8)] },
+      payback: {
+        strategies: [{ strategy_id: "cross_dex_paper", current_net_apr_pct: 12, net_delta_pct: -3, net_carry_per_day_usd: 30, current_equity_usd: 100_000 }],
+      },
+    } as unknown as OverviewPayload;
+    const analytics = {
+      leaderboard: [{ id: "cross_dex", net_returns: { all_time: -3 }, net_apy: { all_time: null }, days_tracked: 40 }],
+    } as unknown as AnalyticsPayload;
+    render(en(<HomeActiveEngines data={data} analytics={analytics} onNavigate={() => undefined} />));
+    const [reserve, basket, losing] = [...document.querySelectorAll(".home-engine-card")];
+    expect(reserve).toHaveTextContent("Passive reserve / steady yield");
+    expect(basket).not.toHaveTextContent("Passive reserve");
+    expect(losing).toHaveTextContent("-3% over 40d");
+    expect(losing).not.toHaveTextContent("+12%");
+  });
+
+  it("does not report a calm market or a clear breaker before data arrives", () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 500 }));
+    render(en(<HomeWorkspace data={null} analytics={null} proMode walletSession={null} onNavigate={() => undefined} />));
+    const pulse = document.querySelector(".home-pulse-items")!;
+    expect(pulse).toHaveTextContent("Market: no data");
+    expect(pulse).toHaveTextContent("Circuit Breaker: —");
+    expect(pulse.querySelector(".pos")).toBeNull();
+  });
+});
+
+describe("status while the backend is down", () => {
+  const bell = (props: Partial<Parameters<typeof NotificationCenter>[0]>) =>
+    render(
+      en(
+        <NotificationCenter
+          data={null}
+          analyticsError={null}
+          feBuild={null}
+          shaAligned
+          workerState="unknown"
+          onNavigate={() => undefined}
+          {...props}
+        />,
+      ),
+    );
+
+  it("does not say all clear without a snapshot", async () => {
+    bell({});
+    await userEvent.setup().click(screen.getByRole("button", { name: "Notifications (waiting for data)" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("state of the circuit breaker and the worker is unknown");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/All clear|All systems normal|is online/);
+  });
+
+  it("raises a notice when the overview fails, and claims a live worker only when it is online", async () => {
+    const { unmount } = bell({ overviewError: "HTTP 502" });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Notifications (1)" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Backend is not responding");
+    unmount();
+    bell({ data: { generated_at_utc: "2026-12-24 12:00 UTC" } as OverviewPayload, workerState: "external" });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Notifications (all clear)" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("does not report its heartbeat");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("worker is online");
+  });
+
+  it("marks the sidebar and the regime pill as unknown when the API answers 502", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 502 }));
+    render(<App />);
+    await waitFor(() => expect(document.querySelector(".sidebar-status-btn")).toHaveTextContent("API is not responding"));
+    expect(document.querySelector(".pill-inner-btn")).toHaveTextContent("Regime: no data");
+    expect(document.body).not.toHaveTextContent(/System Online|Calm Regime/);
+  });
+});
+
+describe("payback tab", () => {
+  const strategy = {
+    strategy_id: "autopilot",
+    label_en: "Autopilot",
+    label_ru: "Автопилот",
+    starting_capital_usd: 250_000,
+    current_equity_usd: 252_000,
+    net_delta_usd: 2_000,
+    net_delta_pct: 0.8,
+    basis_mtm_usd: -40,
+    alpha_price_pnl_usd: 2_278,
+    open_positions_count: 60,
+    status_code: "in_profit",
+    status_en: "In profit",
+    status_ru: "В плюсе",
+    history: [],
+    forecast_30d: [],
+    forecast_90d: [],
+  } as unknown as PaybackStrategyRow;
+  const churn = (id: string, verdict: string) => ({
+    strategy_id: id, label_en: id, label_ru: id, verdict, daily_carry_usd: 24, daily_fee_burn_usd: 13, note_en: "n", note_ru: "n",
+  });
+
+  it("names the watch and the non-carry verdicts instead of calling both a fee churn", () => {
+    const payback = {
+      primary_strategy_id: "autopilot",
+      strategies: [strategy],
+      open_positions: [],
+      churn_detectors: [churn("spot_perp_paper", "watch_carry"), churn("stat_arb_paper", "non_carry_sleeve"), churn("hip3_paper", "fee_churn_warning")],
+    } as unknown as PaybackPayload;
+    render(en(<CapitalPaybackTab overview={null} payback={payback} />));
+    expect(screen.getByText("Watch: Fees Near Carry")).toBeInTheDocument();
+    expect(screen.getByText("Not a Carry Sleeve")).toBeInTheDocument();
+    expect(screen.getAllByText("Fee Churn > Carry")).toHaveLength(1);
+    // The price result of the baskets is part of the equity change, so the row has to show it
+    expect(screen.getByText(/alpha price PnL/)).toHaveTextContent("+$2 278");
   });
 });

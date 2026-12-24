@@ -1,5 +1,6 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { churnVerdictBadge } from "../churnVerdict";
 import type { GlossaryKey } from "../glossary";
 import { fmtCostUsd, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -58,19 +59,6 @@ function readinessTierLabel(tier: string | null, lang: "en" | "ru"): string {
   if (tier === "Sandbox") return "Песочница";
   if (tier === "Observation") return "Наблюд.";
   return tier;
-}
-
-function churnVerdictText(verdict: string, lang: "en" | "ru"): { cls: string; text: string } {
-  if (verdict === "healthy_carry") {
-    return { cls: "badge-ok", text: lang === "ru" ? "Кэри > комиссий" : "Carry > Fees" };
-  }
-  if (verdict === "idle_cash") {
-    return { cls: "badge-warn", text: lang === "ru" ? "Ожидает входа" : "Idle in Cash" };
-  }
-  if (verdict === "thin_book_outlier") {
-    return { cls: "badge-danger", text: lang === "ru" ? "Прострел стакана" : "Thin-Book Outlier" };
-  }
-  return { cls: "badge-warn", text: lang === "ru" ? "Комиссии > кэри" : "Fee Churn > Carry" };
 }
 
 function MiniSparkline({ values, id }: { values: number[]; id: string }) {
@@ -222,7 +210,7 @@ function StrategyInlineDossier({
   const churn = row.churn;
   const closed = row.closed;
   const pb = row.payback;
-  const churnInfo = churn ? churnVerdictText(churn.verdict, lang) : null;
+  const churnInfo = churn ? churnVerdictBadge(churn.verdict, lang) : null;
 
   const axisItems: Array<{ key: string; label: string; value: number }> = axes
     ? [

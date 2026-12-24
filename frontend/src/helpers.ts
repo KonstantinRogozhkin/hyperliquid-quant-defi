@@ -209,8 +209,8 @@ export function fmtPx(v: unknown): string {
   }
   if (n >= 1) return trimZeros(n.toFixed(3));
   if (n >= 0.1) return trimZeros(n.toFixed(4));
-  // toPrecision switches to exponent notation below 1e-6; keep 4 significant digits as a plain decimal
-  if (n < 1e-6) return trimZeros(n.toFixed(Math.min(100, 3 - Math.floor(Math.log10(n)))));
+  // toPrecision switches to an exponent below 1e-6, where real token prices still live; dust below 1e-9 keeps it
+  if (n >= 1e-9 && n < 1e-6) return trimZeros(n.toFixed(3 - Math.floor(Math.log10(n))));
   return trimZeros(n.toPrecision(4));
 }
 
