@@ -68,6 +68,13 @@ class JobSpec:
     minute_max_catchup_lag_s: tuple[tuple[int, int], ...] = ()
     ledger_lock_name: str | None = None
     plane: str = "batch"
+    # Set on a variant that ticks only a part of the job (one book's stops, one portfolio). Its outcome says
+    # nothing about the scheduled tick, so it is kept in ``partial_runs[<partial>]`` of the job's status entry.
+    partial: str = ""
+
+    @property
+    def run_key(self) -> str:
+        return f"{self.name}:{self.partial}" if self.partial else self.name
 
     def second_for_minute(self, minute: int) -> int:
         for m, sec in self.minute_seconds:

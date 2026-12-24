@@ -68,7 +68,7 @@ def live_portfolio_job(job: Any, portfolio_id: str) -> Any:
     def _cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
         return [*base_cmd(root, data_dir, tg), "--only", portfolio_id, "--live"]
 
-    return replace(job, build_command=_cmd, retries=0)
+    return replace(job, build_command=_cmd, retries=0, partial="urgent portfolio")
 
 
 def tick_urgent_portfolios(scheduler: Any, portfolio_ids: list[str], now_ms: int) -> list[str]:

@@ -17,7 +17,8 @@ from hl_quant.scheduling.specs import _XS_INDIVIDUAL_JOB_NAMES, JobSpec
 # A live-stop tick that failed or never ran executed no stop: try again after this instead of the full cooldown.
 LIVE_STOP_RETRY_MS = 60_000
 # How long after its slot a scheduled tick may still wait for the main loop, which polls every 15 s. An
-# exit-only tick started in that window would pass for the scheduled one and cost the book its whole hour.
+# exit-only tick started in that window holds the job's run lock: the scheduled one would be skipped as
+# overlapping, which costs the book its whole hour.
 SLOT_PICKUP_MS = 60_000
 
 
@@ -68,7 +69,7 @@ class WatchersMixin(SchedulerBase):
             cmd = list(base_cmd(root, data_dir, tg))
             return cmd if "--exit-only" in cmd else [*cmd, "--exit-only"]
 
-        return replace(job, build_command=_cmd, retries=0)
+        return replace(job, build_command=_cmd, retries=0, partial="exit-only")
 
     @staticmethod
     def _combiner_exit_only_job(combiner: JobSpec, book: str) -> JobSpec:
@@ -77,7 +78,7 @@ class WatchersMixin(SchedulerBase):
         def _cmd(root: Path, data_dir: Path, _tg: bool) -> list[str]:
             return xs_sleeve_exit_only_cmd(root, data_dir, book)
 
-        return replace(combiner, build_command=_cmd, retries=0)
+        return replace(combiner, build_command=_cmd, retries=0, partial=f"exit-only {book}")
 
     def live_stop_jobs(self) -> dict[str, tuple[JobSpec, JobSpec]]:
         """Watched book -> (job whose cadence and run lock the book follows, its exit-only job).
@@ -138,9 +139,9 @@ class WatchersMixin(SchedulerBase):
             self._live_stop_last_ms[name] = now
             print(f"[hl-worker] live stop breach in {name}: {breach.summary()}; running exit-only tick", flush=True)
             job = jobs[name][1]
-            last_start = self._last_started_dt.get(job.name)
+            last_start = self._last_started_dt.get(job.run_key)
             rc = self.run_job(job, quiet=True, trigger=RUN_TRIGGER_LIVE_STOP)
-            if rc != 0 or self._last_started_dt.get(job.name) == last_start:
+            if rc != 0 or self._last_started_dt.get(job.run_key) == last_start:
                 # The tick failed, or a busy lock skipped it (rc 0): the stop is still open.
                 self._live_stop_last_ms[name] = now - TRIGGER_COOLDOWN_MS + LIVE_STOP_RETRY_MS
             started.append(name)
