@@ -394,7 +394,7 @@ def run_spot_perp_paper_tick(
         allocate_entries(
             closed_this_tick=closed_this_tick, tick=tick, sources=sources, market=market, book=book, budget=budget
         )
-        sweep_idle_cash(tick=tick, market=market, book=book, nav=nav)
+        sweep_idle_cash(tick=tick, book=book, nav=nav)
         return settle_tick(tick=tick, market=market, book=book, nav=nav, budget=budget)
     finally:
         if own_client and http_client is not None:

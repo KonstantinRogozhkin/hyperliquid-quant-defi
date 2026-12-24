@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -14,12 +15,18 @@ import yaml
 
 from hl_quant import hl_autopilot as ap
 from hl_quant import hl_funding_settlement_study as settlement
+from hl_quant import hl_micro_alpha_paper as ma
+from hl_quant import hl_spot_perp_arb as spa
+from hl_quant import hl_stat_arb_paper as sa
 from hl_quant.apps.xsec.market import HISTORY_CACHE_HOURS
 from hl_quant.autopilot.portfolios.worker import tick_urgent_portfolios
 from hl_quant.diagnostics.doctor import evaluate_system_invariants
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 from hl_quant.scheduler import WorkerScheduler
+from hl_quant.telemetry.collectors.autopilot import collect_crisis_cta_row
+from hl_quant.telemetry.core import _PromBuilder
 from tests.test_audit_0ded5a8_autopilot_statarb import _flat_closes, _seed_reserves
+from tests.test_audit_dec24_payback import NOW_MS, _reserve_inputs
 from tests.test_live_stop_watch import _write_breach
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -258,3 +265,70 @@ def test_tail_sweep_is_journaled_without_counting_as_a_rebalance(tmp_path: Path)
     churn = next(i for i in evaluate_system_invariants(root, now_ms=t0 + 6 * HOUR_MS)[0] if i["id"] == "INV-02")
     assert churn["evidence"]["rebalances_24h_count"] == 1
     assert churn["evidence"]["rebalance_cost_24h_usd"] == pytest.approx(cost, abs=0.01)
+
+
+# ----------------------------------------------------------- Crisis-CTA metric and blocked reserve yield
+
+
+def test_crisis_cta_metric_is_net_of_costs() -> None:
+    b = _PromBuilder()
+    cta = {"cum_pnl_usd": 146.0, "cum_cost_usd": -20.0, "cum_turnover_cost_usd": 50.0, "legacy_net_cost_usd": 0.0}
+    state = {"cta_state": {**cta, "cum_collateral_yield_usd": 0.25}, "sleeve_allocations_usd": {"crisis_cta": 5_166.25}}
+    collect_crisis_cta_row(b, SimpleNamespace(ap_st=state))  # type: ignore[arg-type]
+    got = {m[1]: float(m[2]) for m in re.finditer(r'^(\w+)\{[^}]*strategy="crisis_cta"[^}]*\} (\S+)$', b.render(), re.M)}
+    assert got["hl_strategy_net_pnl_usd"] == 166.25  # 146 + 70 funding + 0.25 collateral - 50 fees
+    assert got["hl_strategy_costs_usd"] == 50.0
+    assert got["hl_strategy_funding_pnl_usd"] == 70.0
+    assert got["hl_strategy_net_return_pct"] == pytest.approx(166.25 / 5_000.0 * 100.0)
+
+
+def _idle_book(tmp_path: Path, book: str, peg_bps: float) -> dict[str, Any]:
+    """One tick, an hour later, of a flat book whose $40k is swept into Tier-0."""
+    root = tmp_path / "paper"
+    _reserve_inputs(root, observed_ms=NOW_MS - HOUR_MS, peg_bps=peg_bps)
+    state_dir = root / f"hl_{book}_paper"
+    if book == "spot_perp":
+        cfg = spa.SpotPerpPaperConfig(hlp_reserve_share=0.0, max_hlp_reserve_share=0.0, enable_idle_hlp_sweep=False)
+
+        def tick(at: int) -> dict[str, Any]:
+            return spa.run_spot_perp_paper_tick(
+                state_dir=state_dir, cfg=cfg, now_ms=at, markets=[], hlp_summary=(10.0, 1e8), boros_rates={}, data_root=root
+            )
+    elif book == "stat_arb":
+
+        def tick(at: int) -> dict[str, Any]:
+            return sa.run_stat_arb_paper_tick(state_dir=state_dir, now_ms=at, pairs=(), candle_closes={}, live_marks={})
+    else:
+
+        def tick(at: int) -> dict[str, Any]:
+            return ma.run_micro_alpha_paper_tick(state_dir=state_dir, now_ms=at, snapshot={}, live_marks={})
+
+    tick(NOW_MS - HOUR_MS)
+    return tick(NOW_MS)["state"]
+
+
+@pytest.mark.parametrize("book", ["micro_alpha", "stat_arb", "spot_perp"])
+def test_idle_cash_earns_nothing_while_the_reserve_is_blocked(tmp_path: Path, book: str) -> None:
+    healthy = _idle_book(tmp_path / "ok", book, 3.0)
+    assert healthy["swept_treasury_usd"] > 0.0 and healthy["cum_idle_yield_usd"] > 0.0
+    blocked = _idle_book(tmp_path / "off_peg", book, -120.0)
+    assert blocked["cum_idle_yield_usd"] == 0.0
+    assert blocked["equity_usd"] == blocked["starting_capital_usd"]
+
+
+def test_spot_perp_hurdle_keeps_the_live_rate_while_the_reserve_is_blocked(tmp_path: Path) -> None:
+    _reserve_inputs(tmp_path, observed_ms=NOW_MS - HOUR_MS, peg_bps=-120.0)
+    assert spa._load_yield_benchmarks(tmp_path, spa.SpotPerpPaperConfig(tier0_lending_apr_pct=3.0))[0] == 5.91
+
+
+@pytest.mark.parametrize(("peg_bps", "stack_apr"), [(10.0, 14.0), (-80.0, 5.0)])
+def test_spot_perp_stack_benchmark_follows_the_scanned_peg(tmp_path: Path, peg_bps: float, stack_apr: float) -> None:
+    stack = {"name": "HyperEVM Yield Stack", "net_deposit_apr_pct": 14.0, "liq_buffer_pct": 35.0}
+    for name, doc in (
+        ("hl_hyperevm_yield_stack", {"inputs": {}, "strategies": [stack]}),
+        ("hl_hyperevm_defi", {"chain": {"usdt0_peg_discount_bps": peg_bps}}),
+    ):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "snapshot.json").write_text(json.dumps(doc), encoding="utf-8")
+    cfg = spa.SpotPerpPaperConfig(default_yield_stack_apr_pct=5.0)
+    assert spa._load_yield_benchmarks(tmp_path, cfg)[1] == stack_apr

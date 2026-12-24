@@ -85,7 +85,7 @@ def settle_tick(
     blended_apr_num = (
         sum(as_float(p.get("perp_notional_usd"), 0.0) * _pos_expected_apr(p) for p in book.positions.values())
         + book.hlp_usd * book.hlp_apr
-        + nav.swept_usd * market.tier0_apr_eff
+        + nav.swept_usd * book.reserve_apr_pct
     )
     blended_portfolio_apr_pct = round(blended_apr_num / max(final_equity, 1.0), 2)
 
@@ -136,7 +136,7 @@ def settle_tick(
             "hlp_tvl_usd": market.scan.hlp_tvl_usd,
             "free_cash_usd": round(book.free_cash, 4),
             "idle_cash_usd": round(nav.swept_usd, 4),
-            "reserve_apr_pct": round(max(0.0, float(market.tier0_apr_eff)), 4),
+            "reserve_apr_pct": round(max(0.0, float(book.reserve_apr_pct)), 4),
             "reserve_yield_usd": cum_idle_total,
             "idle_cash_yield_usd": cum_idle_total,
             "tick_reserve_yield_usd": round(book.tick_idle_yield_usd, 4),

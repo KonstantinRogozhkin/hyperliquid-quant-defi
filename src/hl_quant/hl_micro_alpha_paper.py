@@ -43,7 +43,7 @@ from hl_quant.hl_liquidation_and_funding_alpha import (
     HourlyFundingMicroRow,
     LiquidationAndFundingAlphaSnapshot,
 )
-from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+from hl_quant.hl_payback import reserve_yield_blocked, resolve_live_reserve_benchmark_apr
 from hl_quant.hl_telemetry_diagnostics import finalize_closed_position_timeline, record_gate_rejection
 from hl_quant.common.num import as_float, opt_finite_float
 
@@ -679,9 +679,9 @@ def _load_onchain_h2_clusters(
 
 
 def _resolve_reserve_sweep_config(
-    state_dir: Path, cfg: MicroAlphaPaperConfig, *, has_open_positions: bool = True
+    state_dir: Path, cfg: MicroAlphaPaperConfig, *, now_ms: int, has_open_positions: bool = True
 ) -> tuple[bool, float]:
-    """Resolve Tier-0 idle-cash reserve sweep toggle and live benchmark APR (%)."""
+    """Resolve Tier-0 idle-cash reserve sweep toggle and live benchmark APR (%), 0 while the reserve guard blocks it."""
     enabled = (
         bool(cfg.reserve_sweep_enabled)
         if cfg.reserve_sweep_enabled is not None
@@ -701,10 +701,9 @@ def _resolve_reserve_sweep_config(
             )
             else parent
         )
-        tier0_apr, _hlp_apr, _bench = resolve_live_reserve_benchmark_apr(
-            eff_root,
-            default_tier0_apr_pct=fallback,
-        )
+        if reserve_yield_blocked(parent, now_ms):
+            return True, 0.0
+        tier0_apr = resolve_live_reserve_benchmark_apr(eff_root, default_tier0_apr_pct=fallback)[0]
         return True, round(max(0.0, float(tier0_apr)), 4)
     return True, round(max(0.0, float(fallback)), 4)
 
@@ -1244,7 +1243,7 @@ def run_micro_alpha_paper_tick(
 
     # Tier-0 idle cash reserve sweep accrual (idempotent via last_idle_accrual_ms)
     has_open = bool((state.get("positions") or {}) or (state.get("settlement_positions") or {}))
-    reserve_sweep_enabled, reserve_apr_pct = _resolve_reserve_sweep_config(state_dir, cfg, has_open_positions=has_open)
+    reserve_sweep_enabled, reserve_apr_pct = _resolve_reserve_sweep_config(state_dir, cfg, now_ms=ts_ms, has_open_positions=has_open)
     prev_equity_start = as_float(state.get("equity_usd"), cfg.starting_capital_usd)
     prev_swept = max(0.0, as_float(state.get("swept_treasury_usd"), as_float(state.get("pooled_treasury_usd"), 0.0)))
     locked_start = _compute_locked_margin_usd(positions, settlement_positions, cfg)
