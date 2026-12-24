@@ -94,9 +94,9 @@ def build_intents(
                         target_signed_notional_usd=raw_target_ntl,
                         current_signed_notional_usd=cur_signed_ntl,
                         delta_usd=delta_ntl,
-                        urgency="batch_hourly",
+                        urgency="immediate" if coin in urgent else "batch_hourly",
                         max_slip_bps=cfg.max_impact_spread_bps,
-                        tif="Alo" if cfg.use_maker_alo else "Ioc",
+                        tif="Alo" if cfg.use_maker_alo and coin not in urgent else "Ioc",
                         ts_ms=ts_ms,
                     )
                 )

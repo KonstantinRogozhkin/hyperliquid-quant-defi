@@ -47,10 +47,17 @@ def estimate_passive_alo_fill_probability(imp_bps: float) -> float:
     return round(max(0.35, min(0.85, 0.85 - 0.03 * clean_imp)), 4)
 
 
-def _compute_one_way_cost_bps(cfg: XSecAlphaConfig, imp_bps: float) -> tuple[float, float, float]:
-    """Return ``(fee_bps, slippage_bps, one_way_bps)`` for ALO maker or IOC taker execution."""
-    fee_bps = float(cfg.base_fee_bps)
-    if cfg.use_maker_alo:
+def _compute_one_way_cost_bps(
+    cfg: XSecAlphaConfig, imp_bps: float, *, urgent: bool = False
+) -> tuple[float, float, float]:
+    """Return ``(fee_bps, slippage_bps, one_way_bps)`` for ALO maker or IOC taker execution.
+
+    ``urgent`` exits (hard stops, soft trims) are filled in full at once, so they pay the taker price even in
+    an ALO book.
+    """
+    maker = cfg.use_maker_alo and not urgent
+    fee_bps = float(cfg.maker_fee_bps if maker else cfg.taker_fee_bps)
+    if maker:
         if cfg.enable_realistic_alo_fill_model:
             p_alo = estimate_passive_alo_fill_probability(imp_bps)
             eff_imp = max(0.0, float(imp_bps))

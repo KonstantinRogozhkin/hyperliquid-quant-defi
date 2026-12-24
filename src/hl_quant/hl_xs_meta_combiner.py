@@ -212,9 +212,12 @@ def _allocate_netted_costs(
     """Compute pro-rata external ALO fee & slippage overrides per ``(sleeve_id, coin)``."""
     # Map (sleeve_id, coin) -> signed delta
     intent_deltas: dict[tuple[str, str], float] = {}
+    urgent: set[tuple[str, str]] = set()
     for it in intents:
         key = (str(it.sleeve_id), str(it.coin))
         intent_deltas[key] = intent_deltas.get(key, 0.0) + _f(it.delta_usd)
+        if it.urgency == "immediate":
+            urgent.add(key)
 
     naive_cost_usd = 0.0
     for (sid, coin), d_usd in intent_deltas.items():
@@ -222,7 +225,7 @@ def _allocate_netted_costs(
         c_ctx = ctxs.get(coin) or {}
         imp_opt = opt_finite_float(c_ctx.get("impact_spread_bps"))
         imp_bps = imp_opt if (imp_opt is not None and imp_opt >= 0.0) else cfg_s.max_impact_spread_bps
-        _, _, one_way_bps = xsec._compute_one_way_cost_bps(cfg_s, imp_bps)
+        _, _, one_way_bps = xsec._compute_one_way_cost_bps(cfg_s, imp_bps, urgent=(sid, coin) in urgent)
         naive_cost_usd += abs(d_usd) * (one_way_bps * 1e-4)
 
     fee_overrides: dict[str, dict[str, dict[str, float]]] = {}
@@ -251,7 +254,7 @@ def _allocate_netted_costs(
             d_usd = _f(fill_info.get("filled_usd"), 0.0)
             cfg_s = cfgs.get(sid, ref_cfg)
             imp_bps_s = imp_opt if (imp_opt is not None and imp_opt >= 0.0) else cfg_s.max_impact_spread_bps
-            fee_bps_s, slip_bps_s, _ = xsec._compute_one_way_cost_bps(cfg_s, imp_bps_s)
+            fee_bps_s, slip_bps_s, _ = xsec._compute_one_way_cost_bps(cfg_s, imp_bps_s, urgent=(sid, coin) in urgent)
             is_dominant = (ext_net > 0.0 and d_usd > 0.0) or (ext_net < 0.0 and d_usd < 0.0)
             if is_dominant and ext_abs > 1e-9 and dom_total > 1e-9:
                 share = abs(d_usd) / dom_total

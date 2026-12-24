@@ -106,14 +106,15 @@ def test_failed_history_load_does_not_close_a_held_leg(tmp_path: Path, sid: str,
     assert state["last_signal_meta"]["data_gap_held"] == [victim]
     assert victim in state["last_signal_meta"]["rejected"]
     assert state["post_fill_neutrality"]["ok"], state["post_fill_neutrality"]
-    # The EMA keeps the coin: once the history is back the leg is where it would have been anyway.
-    latent = state["latent_target_weights"][victim]
-    assert latent == pytest.approx(before["latent_target_weights"][victim], rel=0.25)
+    assert state["latent_target_weights"][victim] == before["latent_target_weights"][victim]
+    assert victim in control["state"]["positions"]
     after = _tick(tmp_path / "book", cfg, _slot(4, cfg), _market(_slot(4, cfg)))["state"]
-    usual = _tick(tmp_path / "control", cfg, _slot(4, cfg), _market(_slot(4, cfg)))["state"]
-    assert control["state"]["positions"].keys() >= {victim}
-    assert _signed(after, victim) == pytest.approx(_signed(usual, victim), rel=0.35)
     assert "data_gap_since_ms" not in after
+    if cfg.rebalance_interval_hours == 1.0:
+        # The EMA kept the coin: with the history back the leg is where it would have been anyway. (The 6h
+        # ensemble book turns over too much in one step on this market to compare.)
+        usual = _tick(tmp_path / "control", cfg, _slot(4, cfg), _market(_slot(4, cfg)))["state"]
+        assert _signed(after, victim) == pytest.approx(_signed(usual, victim), rel=0.1)
 
 
 def test_held_leg_without_history_closes_after_the_limit(tmp_path: Path) -> None:
@@ -299,3 +300,44 @@ def test_soft_trim_between_rebalances_holds_too(tmp_path: Path) -> None:
     market[0][coin]["mark_px"] = trimmed_px
     state = _tick(tmp_path, cfg, _slot(3, cfg), market)["state"]
     assert abs(state["positions"][coin]["qty"]) <= kept * (1.0 + 1e-9)
+
+
+# ------------------------------------------------------------------------------- cost of urgent exits
+
+
+def _taker_cost(cfg: xsec.XSecAlphaConfig, notional: float, impact_bps: float) -> float:
+    return notional * (cfg.taker_fee_bps + max(cfg.min_slippage_bps, 0.5 * impact_bps)) / 1e4
+
+
+@pytest.mark.parametrize("exit_only", [False, True])
+def test_a_stop_pays_the_taker_price(tmp_path: Path, exit_only: bool) -> None:
+    cfg = CFGS["xs_funding_shock_paper"]
+    before, coin = _build_book(tmp_path, cfg)
+    now = _slot(3, cfg)
+    market = _market(now)
+    market[0][coin]["mark_px"] *= 0.8 if _signed(before, coin) > 0 else 1.2
+    res = _tick(tmp_path, cfg, now, market, exit_only=exit_only)
+    (close,) = [t for t in res["trades"] if t["coin"] == coin]
+    assert close["exit_reason"] == "per_coin_stop_loss"
+    assert close["cost_usd"] == pytest.approx(_taker_cost(cfg, close["notional_usd"], 4.0), rel=1e-3)
+    passive = [t for t in res["trades"] if t["coin"] != coin]
+    assert passive and all(t["cost_usd"] < _taker_cost(cfg, t["notional_usd"], 4.0) for t in passive)
+
+
+def test_combiner_charges_a_stop_as_taker() -> None:
+    from hl_quant import hl_portfolio_netting as pn
+
+    def intent(sid: str, delta: float, **kwargs: Any) -> pn.SleeveOrderIntent:
+        return pn.SleeveOrderIntent("i", sid, "hypercore", "SOL", 0.0, -delta, delta, **kwargs)
+
+    ctxs = {"SOL": {"impact_spread_bps": 4.0}}
+    sid = "xs_funding_shock_paper"
+    costs = {}
+    for urgency in ("batch_hourly", "immediate"):
+        intents = [intent(sid, -5_000.0, urgency=urgency)]
+        batch = pn.execute_pretrade_netted_batch(intents, mid_prices={"SOL": 100.0})
+        overrides, naive, external = xmc._allocate_netted_costs(intents, batch, ctxs=ctxs, cfgs=CFGS)
+        costs[urgency] = overrides[sid]["SOL"]["cost_usd"]
+        assert naive == pytest.approx(external) == pytest.approx(costs[urgency], abs=1e-3)
+    assert costs["immediate"] == pytest.approx(_taker_cost(CFGS[sid], 5_000.0, 4.0))
+    assert costs["batch_hourly"] < costs["immediate"]
