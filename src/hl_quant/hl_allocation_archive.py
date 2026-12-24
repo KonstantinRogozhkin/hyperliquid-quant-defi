@@ -28,7 +28,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.io import read_json_safe, write_json_atomic
-from hl_quant.common.jsonl_log import has_torn_tail
+from hl_quant.common.jsonl_log import has_torn_tail, read_jsonl_tail
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, telemetry_sleeve_folders, xsec_engine_ids
@@ -129,11 +129,9 @@ def _market(info: InfoFn, archive: Path) -> dict[str, Any]:
     assets: dict[str, Any] = {}
     delisted: list[str] = []
     for meta, ctx in zip(universe, body[1], strict=True):
-        if not isinstance(meta, dict) or not isinstance(ctx, dict):
+        if not isinstance(meta, dict) or not isinstance(ctx, dict) or not meta.get("name"):
             continue
-        name = str(meta.get("name") or "")
-        if not name:
-            continue
+        name = str(meta["name"])
         if meta.get("isDelisted"):
             delisted.append(name)
             continue
@@ -177,18 +175,7 @@ def build_snapshot(data_root: Path, *, now_ms: int, info: InfoFn | None) -> dict
 
 
 def _read_day(archive: Path, day: str) -> list[dict[str, Any]]:
-    path = archive / "snapshots" / f"{day}.jsonl"
-    if not path.is_file():
-        return []
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
+    return read_jsonl_tail(archive / "snapshots" / f"{day}.jsonl", include_rotated=False)
 
 
 def append_snapshot(data_root: Path, snap: dict[str, Any]) -> bool:
@@ -201,9 +188,8 @@ def append_snapshot(data_root: Path, snap: dict[str, Any]) -> bool:
             return False
         line = json.dumps(snap, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str)
         path = archive / "snapshots" / f"{day}.jsonl"
-        prefix = "\n" if has_torn_tail(path) else ""
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(prefix + line + "\n")
+            fh.write(("\n" if has_torn_tail(path) else "") + line + "\n")
     return True
 
 
@@ -228,10 +214,9 @@ def archive_market_day(
     now_ms: int,
     delisted: Container[str] = (),
 ) -> dict[str, Any]:
-    """Store one closed UTC day of 1m candles and funding; publish only when every listed coin succeeded.
+    """Store one closed UTC day of 1m candles and funding; publish only when every coin succeeded.
 
-    A held coin that was ``delisted`` while in a book can never complete: it goes to the manifest's ``missing``
-    instead of blocking the other coins until their 1m candles expire.
+    A ``delisted`` coin can never complete: it goes to ``missing`` instead of blocking the rest of the day.
     """
     out = data_root / ARCHIVE_DIR / "market" / day
     manifest_path = out / "manifest.json"
@@ -243,7 +228,7 @@ def archive_market_day(
     if end >= now_ms:
         return {"day": day, "status": "not_closed"}
     candles, funding, failures = [], [], []
-    missing: list[str] = []
+    missing: list[str] = []  # delisted
     for coin in coins:
         problems = missing if coin in delisted else failures
         try:
@@ -305,9 +290,7 @@ def run_archive(
             if not held and back > 1:
                 continue  # nothing was archived that day, so no held coins to fetch
             coins = held_xs_coins(held or [snap])
-            days.append(
-                archive_market_day(data_root, day=day, coins=coins, client=client, now_ms=now_ms, delisted=delisted)
-            )
+            days.append(archive_market_day(data_root, day=day, coins=coins, client=client, now_ms=now_ms, delisted=delisted))
         summary["market_days"] = days
     write_json_atomic(archive / "latest.json", summary)
     return summary

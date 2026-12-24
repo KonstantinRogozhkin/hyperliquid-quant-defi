@@ -5,12 +5,13 @@ The backend shares its IP, and so the Hyperliquid request budget, with the worke
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from typing import Any
 
 from fastapi import HTTPException, Request
+
+from hl_quant.common.env import env_int
 
 FAILURE_TTL_S = 20.0
 FAILURE_MAX_ENTRIES = 64
@@ -25,12 +26,7 @@ class FanoutRateLimiter:
         self._hits: dict[str, list[float]] = {}
 
     def enforce(self, request: Request) -> None:
-        raw_lim = os.environ.get("HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN", "").strip()
-        try:
-            limit_per_min = max(1, int(raw_lim)) if raw_lim else 30
-        except ValueError:
-            limit_per_min = 30
-        limit_per_min = max(1, limit_per_min // self._cost)
+        limit_per_min = max(1, env_int("HL_LIVE_FANOUT_RATE_LIMIT_PER_MIN", 30, min=1) // self._cost)
         client_ip = (request.client.host if request.client and request.client.host else "unknown")[:64]
         now_m = time.monotonic()
         cutoff_m = now_m - 60.0
