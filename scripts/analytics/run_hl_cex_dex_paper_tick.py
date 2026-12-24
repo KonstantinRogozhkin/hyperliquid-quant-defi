@@ -50,7 +50,7 @@ def main(
     use_maker_fees: bool = typer.Option(True, "--use-maker-fees/--no-use-maker-fees", help="Price both HL and CEX legs at passive ALO maker fees"),
     use_passive_alo: bool = typer.Option(True, "--use-passive-alo/--no-use-passive-alo", help="Route entry and normal exit via Post-Only Maker (ALO)"),
     maker_subslot_lvr_bps: float = typer.Option(0.5, help="Sub-second adverse selection / LVR drag (bps) on passive maker leg"),
-    cex_maker_fee_bps: float = typer.Option(0.10, help="Passive post-only maker fee (bps) on CEX hedge leg"),
+    cex_maker_fee_bps: float = typer.Option(2.0, help="Base-tier maker fee (bps) of Binance/Bybit/OKX/Gate/Bitget; other venues use their own tariff"),
     rebalance_drag_bps: float = typer.Option(0.0, help="Rebalance drag (bps) on post-only ALO pair"),
     child_clip_usd: float = typer.Option(1_750.0, help="Child ALO slice size (USD) for L2 slippage evaluation"),
     min_adaptive_clip_usd: float = typer.Option(1_500.0, help="Minimum adaptive child clip size (USD)"),
@@ -59,7 +59,7 @@ def main(
     enable_maker_first_legging: bool = typer.Option(
         False,
         "--enable-maker-first-legging/--no-enable-maker-first-legging",
-        help="Post passive Maker ALO first leg on HL + immediate CEX market hedge (False uses dual post-only ALO 3.0-3.8 bps RT)",
+        help="Post passive Maker ALO first leg on HL + immediate CEX market hedge (False uses dual post-only ALO ~8.9 bps RT at base-tier fees)",
     ),
     min_roe_excess_over_reserve_apr_pct: float = typer.Option(4.0, help="Required Net ROE excess (%) over max(Tier-0, HLP)"),
     enforce_cex_settlement_clock: bool = typer.Option(True, help="Prefer opens <= 4.0h before 8h CEX settlement and defer soft exits <= 1.5h before"),

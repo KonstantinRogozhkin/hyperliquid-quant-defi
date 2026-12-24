@@ -90,6 +90,7 @@ class CexDexPaperConfig:
     hl_taker_fee_bps: float = 4.5
     cex_taker_fee_bps: float = 5.0
     hl_maker_fee_bps: float = 1.5
+    # Base-tier (VIP 0) maker tariff of Binance, Bybit, OKX, Gate and Bitget; the other venues have their own field.
     cex_maker_fee_bps: float = 2.0
     rebalance_drag_bps: float = 1.0
     maker_subslot_lvr_bps: float = 0.0  # Sub-second adverse selection / LVR drag on passive HL maker leg
@@ -175,6 +176,7 @@ class CexDexPaperConfig:
         "bybit",
         "binance",
     )  # Prod CLI/scheduler enables 7 CEXs incl. gate,bitget,mexc,kraken_futures
+    bybit_taker_fee_bps: float = 5.5
     gate_taker_fee_bps: float = 5.0
     bitget_taker_fee_bps: float = 6.0
     mexc_maker_fee_bps: float = 0.0
@@ -293,6 +295,8 @@ class CexDexPaperConfig:
 
     def cex_taker_fee_bps_for(self, venue: str) -> float:
         v_low = str(venue or "").strip().lower()
+        if v_low == "bybit":
+            return float(self.bybit_taker_fee_bps)
         if v_low == "bitget":
             return float(self.bitget_taker_fee_bps)
         if v_low == "gate":
