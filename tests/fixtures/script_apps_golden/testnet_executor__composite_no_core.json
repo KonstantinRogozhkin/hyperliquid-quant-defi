@@ -42,6 +42,10 @@
     "spot_usdc_usd": 0.0
    },
    "drawdown_pct": 0.0,
+   "entry_blocked_coins": [
+    "BTC",
+    "THIN"
+   ],
    "equity_usd": 10000.0,
    "filtered_isolated_coins": [],
    "foreign_coins": [
