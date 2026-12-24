@@ -38,7 +38,8 @@
   "window": "24h",
   "window_pnl_usd": 0.0,
   "window_sum_sleeve_pnl_usd": null,
-  "window_rebalance_costs_usd": -5.0
+  "window_rebalance_costs_usd": -5.0,
+  "window_unattributed_pnl_usd": null
  },
  "weight_constraints_active": [
   {

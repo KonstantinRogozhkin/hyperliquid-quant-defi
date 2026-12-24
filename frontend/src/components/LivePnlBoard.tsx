@@ -10,6 +10,7 @@ import type {
   TradesPayload,
 } from "../types";
 import { isCtaDeal, isReserveDeal } from "./dealKinds";
+import { PnlBoardFooter } from "./PnlBoardFooter";
 
 export type PnlWindow = "24h" | "7d" | "since_deploy" | "itd";
 type PnlSortKey =
@@ -954,59 +955,7 @@ export function LivePnlBoard({
             )}
           </tbody>
 
-          {rows.length > 0 && (
-            <tfoot>
-              <tr className="pnl-totals-row">
-                <td>
-                  <strong>{t("TOTAL", "ИТОГО")}</strong>{" "}
-                  <span className="muted">({rows.length})</span>
-                </td>
-                <td className="num">
-                  <strong>{fx(totals.actualWeightPct, 1, "%")}</strong>
-                  <span className="muted"> · {fmtUsd(totals.allocationUsd, 0)}</span>
-                </td>
-                <td className={`num ${signCls(totals.fundItdPnlUsd)}`}>
-                  <strong>{fmtSignedUsd(totals.fundItdPnlUsd)}</strong>
-                </td>
-                <td className="num">
-                  <strong>{totals.closedCount}</strong>
-                </td>
-                <td className="num">
-                  {totals.winRatePct !== null ? (
-                    <strong className={totals.winRatePct >= 50 ? "pos" : "warn"}>
-                      {fx(totals.winRatePct, 1, "%")} ({totals.wins}/{totals.sampledClosedCount})
-                    </strong>
-                  ) : (
-                    "—"
-                  )}
-                </td>
-                <td className={`num ${signCls(totals.realizedNetPnlUsd)}`}>
-                  <strong>{fmtSignedUsd(totals.realizedNetPnlUsd)}</strong>
-                </td>
-                <td className="num">
-                  <div className="pnl-dual-num">
-                    <span className={signCls(totals.fundingPnlUsd)}>
-                      {fmtSignedUsd(totals.fundingPnlUsd)}
-                    </span>
-                    <span className="muted">{totals.feesUsd !== null ? fmtCostUsd(totals.feesUsd) : "—"}</span>
-                  </div>
-                </td>
-                <td className="num">
-                  <div className="pnl-dual-num">
-                    <strong>{totals.openCount}</strong>
-                    <span className={signCls(totals.openNetPnlUsd)}>
-                      {fmtSignedUsd(totals.openNetPnlUsd)}
-                    </span>
-                  </div>
-                </td>
-                {proMode && (
-                  <td className="num muted">
-                    {totals.avgHoldHours !== null ? fx(totals.avgHoldHours, 1, t("h", "ч")) : "—"}
-                  </td>
-                )}
-              </tr>
-            </tfoot>
-          )}
+          {rows.length > 0 && <PnlBoardFooter totals={totals} rowCount={rows.length} fundItdPnlUsd={apItdPnl} proMode={proMode} />}
         </table>
       </div>
 

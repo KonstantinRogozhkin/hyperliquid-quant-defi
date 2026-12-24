@@ -44,6 +44,7 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
     _sleeve_daily_returns,
     _sleeve_intraday_nav_move_24h_pct,
 )
+from hl_quant.diagnostics.window_pnl import window_sleeve_pnl
 from hl_quant.common.portfolio_store import portfolio_store
 
 
@@ -896,36 +897,20 @@ def build_autopilot_attribution_payload(
                 if not in_rc.empty:
                     ticks_win_rc = float(in_rc["rebalance_cost_usd"].fillna(0.0).abs().sum())
                     window_rebalance_cost_usd = round(max(window_rebalance_cost_usd, ticks_win_rc), 2)
-        # Slice per-sleeve P&L over [cutoff_ms, end_ms] when sleeve tick history exists,
-        # and reflect window-scoped totals inside reconciliation without breaking ITD fields.
-        win_sleeve_sum = 0.0
-        any_win_sleeve = False
+        # Per-sleeve P&L on the capital each sleeve held at the time, not on today's allocation.
+        win_by_sleeve = window_sleeve_pnl(
+            data_root,
+            ap_ticks_df,
+            rebal_df,
+            cutoff_ms=float(cutoff_ms),
+            allocations_now={str(r.get("sleeve") or ""): _f(r.get("allocation_usd")) for r in sleeve_rows},
+            parse_weights=_parse_weight_json,
+            yield_stack_apr_pct=_f(rt_ap.get("yield_stack_apr_pct")),
+        )
         for s_row in sleeve_rows:
-            sn = str(s_row.get("sleeve") or "")
-            alloc_u = _f(s_row.get("allocation_usd"))
-            win_pnl_s: float | None = None
-            if sn in _STRATEGY_FOLDERS and alloc_u > 0.01:
-                sdf_w = _read_parquet_cached(data_root / _STRATEGY_FOLDERS[sn] / "ticks.parquet")
-                if sdf_w is not None and not sdf_w.empty:
-                    ts_cw = next((c for c in ("tick_ms", "ts_ms") if c in sdf_w.columns), None)
-                    eq_cw = next((c for c in ("equity_usd", "gross_equity_usd", "share_price") if c in sdf_w.columns), None)
-                    if ts_cw and eq_cw:
-                        ww = sdf_w[[ts_cw, eq_cw]].dropna().copy()
-                        ww[ts_cw] = pd.to_numeric(ww[ts_cw], errors="coerce")
-                        ww[eq_cw] = pd.to_numeric(ww[eq_cw], errors="coerce")
-                        ww = ww.dropna().sort_values(ts_cw)
-                        bef_w = ww[ww[ts_cw] < float(cutoff_ms)]
-                        in_w = ww[ww[ts_cw] >= float(cutoff_ms)]
-                        seg_w = pd.concat([bef_w.tail(1), in_w], ignore_index=True) if (not bef_w.empty and not in_w.empty) else in_w
-                        if len(seg_w) >= 2 and float(seg_w[eq_cw].iloc[0]) > 0.0:
-                            r_w = (float(seg_w[eq_cw].iloc[-1]) / float(seg_w[eq_cw].iloc[0])) - 1.0
-                            win_pnl_s = round(alloc_u * (r_w / (1.0 + r_w)) if (1.0 + r_w) > 1e-6 else 0.0, 2)
-            if win_pnl_s is not None:
-                s_row["pnl_window_usd"] = win_pnl_s
-                win_sleeve_sum += win_pnl_s
-                any_win_sleeve = True
-            else:
-                s_row["pnl_window_usd"] = None
+            s_row["pnl_window_usd"] = win_by_sleeve.get(str(s_row.get("sleeve") or ""))
+        any_win_sleeve = bool(win_by_sleeve)
+        win_sleeve_sum = sum(win_by_sleeve.values())
         if any_win_sleeve or window_rebalance_cost_usd > 0.0 or window_pnl_usd != 0.0:
             reconciliation = {
                 **reconciliation,
@@ -933,6 +918,10 @@ def build_autopilot_attribution_payload(
                 "window_pnl_usd": window_pnl_usd,
                 "window_sum_sleeve_pnl_usd": round(win_sleeve_sum, 2) if any_win_sleeve else None,
                 "window_rebalance_costs_usd": round(-abs(window_rebalance_cost_usd), 2) if window_rebalance_cost_usd > 0 else 0.0,
+                # Fund fees, overlay legs and marks between sleeve ticks: what the rebuilt sleeve P&L does not cover.
+                "window_unattributed_pnl_usd": (
+                    round(window_pnl_usd - win_sleeve_sum + abs(window_rebalance_cost_usd), 2) if any_win_sleeve else None
+                ),
             }
 
     return {

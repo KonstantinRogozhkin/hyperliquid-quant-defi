@@ -210,6 +210,11 @@ describe("LivePnlBoard", () => {
     // Totals row closed count = 3, realized net = +$1 043
     expect(table.textContent).toContain("TOTAL");
     expect(table.textContent).toContain("+$1\u202F043");
+    // The visible rows add up to +$1 046 of ITD, the fund itself made +$66: the total is the fund's number and
+    // one line names the difference, so hidden losses cannot turn the total around.
+    const totalRow = within(table).getAllByRole("row").at(-1);
+    expect(totalRow?.textContent).toContain("+$66");
+    expect(screen.getByTestId("pnl-outside-row").textContent).toContain("-$980");
 
     // Top winners, losers, and exit reasons strip
     const insights = screen.getByTestId("live-pnl-insights");

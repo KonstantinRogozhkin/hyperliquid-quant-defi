@@ -344,6 +344,7 @@ def test_pr123_watchdog_only_never_opens_entries_and_unwinds_naked_position(
         observed_at_ms=now_ms,
     )
     adp1 = _StatefulSeqAdapter()
+    adp1.api_url = ex.TESTNET_API_URL  # leg unwinds go through the ledger adapter, which refuses anything unpinned
     monkeypatch.setattr(ex, "fetch_testnet_account", lambda _c, _a: flat_acct)
     monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_kw: adp1)
     res1 = cli.invoke(

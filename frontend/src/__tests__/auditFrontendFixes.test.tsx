@@ -79,7 +79,7 @@ describe("auditFrontendFixes", () => {
       </LangProvider>,
     );
 
-    await waitFor(() => expect(screen.getByText(/\+\$420/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText(/\+\$420/).length).toBeGreaterThan(0));
     expect(screen.queryByTestId("pnl-refresh-stale")).toBeNull();
 
     fail = true;
@@ -90,7 +90,7 @@ describe("auditFrontendFixes", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("pnl-refresh-stale")).toBeInTheDocument());
-    expect(screen.getByText(/\+\$420/)).toBeInTheDocument();
+    expect(screen.getAllByText(/\+\$420/).length).toBeGreaterThan(0);
   });
 
   it("AnalyticsRiskTab formats beta/bps via shared Zero-Noise helpers and reacts to overview allocation changes", () => {

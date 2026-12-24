@@ -37,8 +37,9 @@
   },
   "window": "24h",
   "window_pnl_usd": 142.96,
-  "window_sum_sleeve_pnl_usd": 40.24,
-  "window_rebalance_costs_usd": -0.68
+  "window_sum_sleeve_pnl_usd": 4.98,
+  "window_rebalance_costs_usd": -0.68,
+  "window_unattributed_pnl_usd": 138.66
  },
  "weight_constraints_active": [],
  "cum_turnover_usd": 48806.86,
@@ -58,7 +59,7 @@
    "actual_weight_pct": 62.26,
    "allocation_usd": 155711.33,
    "pnl_itd_usd": 130.59,
-   "pnl_window_usd": null
+   "pnl_window_usd": 0.0
   },
   {
    "sleeve": "hlp_savings_reserve",
@@ -80,7 +81,7 @@
    "actual_weight_pct": 1.25,
    "allocation_usd": 3126.23,
    "pnl_itd_usd": 32.46,
-   "pnl_window_usd": null
+   "pnl_window_usd": 0.0
   },
   {
    "sleeve": "stat_arb_paper",
@@ -91,7 +92,7 @@
    "actual_weight_pct": 16.17,
    "allocation_usd": 40440.93,
    "pnl_itd_usd": 4.98,
-   "pnl_window_usd": 40.24
+   "pnl_window_usd": 4.98
   },
   {
    "sleeve": "spot_perp_paper",
@@ -146,7 +147,7 @@
    "actual_weight_pct": 0.0,
    "allocation_usd": 0.0,
    "pnl_itd_usd": 0.0,
-   "pnl_window_usd": null
+   "pnl_window_usd": 0.0
   },
   {
    "sleeve": "legacy_pre_schema_sleeves",
