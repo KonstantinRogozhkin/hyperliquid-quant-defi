@@ -29,6 +29,10 @@ from hl_quant.api.live_service_base import (
 )
 
 
+# Must exceed the pairs of one "all pairs" scan: a smaller cap evicts each pair before its next tick.
+MAX_SPREAD_HISTORY_PAIRS = 10_000
+
+
 class LiveArbService(LiveDeskServiceBase):
     """Cross-venue live arb spreads, depth and history on top of the shared pools and cache."""
 
@@ -45,13 +49,13 @@ class LiveArbService(LiveDeskServiceBase):
         key = (coin, venue_key)
         tick_ts = int(ts_ms if ts_ms is not None else time.time() * 1000)
         with self._history_lock:
-            dq = self._spread_history.get(key)
+            dq = self._spread_history.pop(key, None)
             if dq is None:
-                if len(self._spread_history) >= 2000:
+                if len(self._spread_history) >= MAX_SPREAD_HISTORY_PAIRS:
                     oldest_key = next(iter(self._spread_history))
                     self._spread_history.pop(oldest_key, None)
                 dq = deque(maxlen=60)
-                self._spread_history[key] = dq
+            self._spread_history[key] = dq  # re-inserted last: eviction drops the least recently seen pair
             dq.append((short_hl, abs_apr, tick_ts, basis_bps))
             streak = 0
             for prev_short, prev_apr, _, _ in reversed(dq):
@@ -237,8 +241,13 @@ class LiveArbService(LiveDeskServiceBase):
         include_cross_venue: bool = False,
         force: bool = False,
         now_s: float | None = None,
+        background: bool = False,
     ) -> dict[str, Any]:
-        """Fetch live Hyperliquid vs CEX + 5-DEX funding & basis spreads (cached 4–5s under single universe key)."""
+        """Fetch live Hyperliquid vs CEX + 5-DEX funding & basis spreads (cached 4–5s under single universe key).
+
+        ``background`` marks the SWR refresh: it bypasses the cache like ``force`` but does not wait for venues
+        on their slow-venue cooldown, otherwise one slow venue delays every refresh by the full deadline.
+        """
         ttl_s = max(4.0, cache_ttl_s())
         eff_ttl = min(2.0, ttl_s) if force else ttl_s
         now_mono = time.monotonic()
@@ -289,6 +298,7 @@ class LiveArbService(LiveDeskServiceBase):
                                 limit=limit,
                                 include_cross_venue=include_cross_venue,
                                 force=True,
+                                background=True,
                             )
                         except Exception:
                             logger.debug("background arb_spreads SWR refresh failed", exc_info=True)
@@ -367,7 +377,8 @@ class LiveArbService(LiveDeskServiceBase):
             cooldown_reasons: dict[str, str] = {}
             with self._inflight_lock:
                 for v_name, fn in venue_fetchers.items():
-                    slow_entry = None if (force or v_name == "hyperliquid") else self._venue_slow_until.get(v_name)
+                    skip_cooldown = (force and not background) or v_name == "hyperliquid"
+                    slow_entry = None if skip_cooldown else self._venue_slow_until.get(v_name)
                     in_cooldown = slow_entry is not None and slow_entry[0] > now_mono
                     existing = self._inflight_venues.get(v_name)
                     if existing is not None and not existing.done():
@@ -396,7 +407,7 @@ class LiveArbService(LiveDeskServiceBase):
                         with self._inflight_lock:
                             if self._inflight_venues.get(name) is done_fut:
                                 self._inflight_venues.pop(name, None)
-                            self._venue_fetch_started.pop(done_fut, None)
+                            started = self._venue_fetch_started.pop(done_fut, None)
                         if done_fut.cancelled():
                             return
                         try:
@@ -405,8 +416,11 @@ class LiveArbService(LiveDeskServiceBase):
                             return
                         if late_quotes:
                             fin_mono = time.monotonic()
-                            with self._inflight_lock:
-                                self._venue_slow_until.pop(name, None)
+                            # A fetch that outlasted the poll deadline proves the venue is still slow: only an
+                            # answer within the deadline ends the cooldown early.
+                            if started and fin_mono - started[0] <= self._arb_deadline_s:
+                                with self._inflight_lock:
+                                    self._venue_slow_until.pop(name, None)
                             with self._cache_lock:
                                 prev_hit = self._venue_cache.get(name)
                                 if prev_hit is None or fin_mono >= prev_hit[0]:

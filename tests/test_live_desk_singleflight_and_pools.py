@@ -249,9 +249,9 @@ def test_queued_venue_futures_are_not_marked_slow(monkeypatch: pytest.MonkeyPatc
 
         gate.set()
         assert _wait_until(lambda: not svc._inflight_venues and not svc._venue_fetch_started)
-        # Late completions clear the cooldown and populate the per-venue cache.
+        # Late completions populate the per-venue cache but keep the cooldown: the venue is still slow.
         with svc._inflight_lock:
-            assert svc._venue_slow_until == {}
+            assert set(svc._venue_slow_until) == {"binance", "bybit"}
         assert {"binance", "bybit", "okx", "hyperliquid"} <= set(svc._venue_cache)
     finally:
         gate.set()
