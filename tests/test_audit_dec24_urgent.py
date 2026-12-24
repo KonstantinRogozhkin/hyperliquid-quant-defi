@@ -21,6 +21,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfolio_specs, parse_portfolio
 from hl_quant.autopilot.risk_budget import MAX_ACTIVE_SLEEVE_WEIGHT
 from hl_quant.domain.instruments import (
+    KRX_HOLIDAYS,
     classify_ny_tradfi_session,
     is_hip3_underlying_off_hours,
     nyse_early_closes,
@@ -44,7 +45,10 @@ def test_nyse_holidays_match_the_published_2026_2028_calendar() -> None:
         date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3), date(2026, 5, 25),
         date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7), date(2026, 11, 26), date(2026, 12, 25),
     ]  # fmt: skip
-    assert {date(2027, 3, 26), date(2027, 5, 31), date(2027, 6, 18), date(2027, 12, 24)} <= nyse_holidays(2027)
+    assert sorted(nyse_holidays(2027)) == [
+        date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26), date(2027, 5, 31),
+        date(2027, 6, 18), date(2027, 7, 5), date(2027, 9, 6), date(2027, 11, 25), date(2027, 12, 24),
+    ]  # fmt: skip
     assert date(2027, 12, 31) not in nyse_holidays(2027) | nyse_holidays(2028)  # Jan 1, 2028 is a Saturday
     assert nyse_early_closes(2026) == {date(2026, 11, 27), date(2026, 12, 24)}
     assert nyse_early_closes(2027) == {date(2027, 11, 26)}
@@ -77,6 +81,18 @@ def test_holiday_blocks_entries_on_us_and_krx_underlyings() -> None:
     for day in ((2026, 12, 25), (2026, 12, 31)):
         assert is_hip3_underlying_off_hours("xyz:SKHX", _ms(*day, 2, 0))  # 11:00 KST
     assert not is_hip3_underlying_off_hours("xyz:SKHX", _ms(2026, 12, 30, 2, 0))
+
+
+def test_krx_holidays_match_the_published_2027_calendar() -> None:
+    # https://global.krx.co.kr/contents/GLB/05/0501/0501110000/GLB0501110000.jsp
+    published = [
+        "Fri 01-01", "Mon 02-08", "Tue 02-09", "Mon 03-01", "Mon 05-03", "Wed 05-05", "Thu 05-13", "Mon 07-19",
+        "Mon 08-16", "Tue 09-14", "Wed 09-15", "Thu 09-16", "Mon 10-04", "Mon 10-11", "Mon 12-27", "Fri 12-31",
+    ]  # fmt: skip
+    assert [d.strftime("%a %m-%d") for d in sorted(KRX_HOLIDAYS) if d.year == 2027] == published
+    seollal, day_after = _ms(2027, 2, 9, 2, 0), _ms(2027, 2, 10, 2, 0)  # 11:00 KST
+    assert is_hip3_underlying_off_hours("xyz:SKHX", seollal)
+    assert not is_hip3_underlying_off_hours("xyz:SKHX", day_after)
 
 
 # ------------------------------------------------------------------ CrowdCent
