@@ -759,7 +759,7 @@ hl_strategy_starting_capital_usd{strategy="xsec_alpha_paper",category="Market Ne
 hl_strategy_starting_capital_usd{strategy="xs_funding_shock_paper",category="Market Neutral",mode="paper"} 50000
 hl_strategy_starting_capital_usd{strategy="promoted_alpha_pool_paper",category="Market Neutral",mode="paper"} 20000
 hl_strategy_starting_capital_usd{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 152000000
-hl_strategy_starting_capital_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 12250
+hl_strategy_starting_capital_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 12251.25
 # HELP hl_strategy_return_pct Cumulative gross return %
 # TYPE hl_strategy_return_pct gauge
 hl_strategy_return_pct{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0.08
@@ -777,7 +777,7 @@ hl_strategy_return_pct{strategy="xsec_alpha_paper",category="Market Neutral",mod
 hl_strategy_return_pct{strategy="xs_funding_shock_paper",category="Market Neutral",mode="paper"} -2
 hl_strategy_return_pct{strategy="promoted_alpha_pool_paper",category="Market Neutral",mode="paper"} 0.5
 hl_strategy_return_pct{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
-hl_strategy_return_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 2.0408
+hl_strategy_return_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 2.0304
 # HELP hl_strategy_net_return_pct Cumulative net HWM return %
 # TYPE hl_strategy_net_return_pct gauge
 hl_strategy_net_return_pct{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0.06
@@ -795,7 +795,7 @@ hl_strategy_net_return_pct{strategy="xsec_alpha_paper",category="Market Neutral"
 hl_strategy_net_return_pct{strategy="xs_funding_shock_paper",category="Market Neutral",mode="paper"} -2
 hl_strategy_net_return_pct{strategy="promoted_alpha_pool_paper",category="Market Neutral",mode="paper"} 0.5
 hl_strategy_net_return_pct{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
-hl_strategy_net_return_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 2.0408
+hl_strategy_net_return_pct{strategy="crisis_cta",category="Directional CTA",mode="paper"} 2.0304
 # HELP hl_strategy_net_pnl_usd Cumulative net PnL USD
 # TYPE hl_strategy_net_pnl_usd gauge
 hl_strategy_net_pnl_usd{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 150
@@ -813,7 +813,7 @@ hl_strategy_net_pnl_usd{strategy="xsec_alpha_paper",category="Market Neutral",mo
 hl_strategy_net_pnl_usd{strategy="xs_funding_shock_paper",category="Market Neutral",mode="paper"} -1000
 hl_strategy_net_pnl_usd{strategy="promoted_alpha_pool_paper",category="Market Neutral",mode="paper"} 100
 hl_strategy_net_pnl_usd{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 0
-hl_strategy_net_pnl_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 250
+hl_strategy_net_pnl_usd{strategy="crisis_cta",category="Directional CTA",mode="paper"} 248.75
 # HELP hl_strategy_funding_pnl_usd Cumulative funding / yield PnL USD
 # TYPE hl_strategy_funding_pnl_usd gauge
 hl_strategy_funding_pnl_usd{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 0
@@ -945,7 +945,7 @@ hl_strategy_share_price{strategy="xsec_alpha_paper",category="Market Neutral",mo
 hl_strategy_share_price{strategy="xs_funding_shock_paper",category="Market Neutral",mode="paper"} 0.98
 hl_strategy_share_price{strategy="promoted_alpha_pool_paper",category="Market Neutral",mode="paper"} 1.005
 hl_strategy_share_price{strategy="hlp_benchmark",category="Benchmark",mode="mainnet"} 1
-hl_strategy_share_price{strategy="crisis_cta",category="Directional CTA",mode="paper"} 1.020408
+hl_strategy_share_price{strategy="crisis_cta",category="Directional CTA",mode="paper"} 1.020304
 # HELP hl_strategy_sharpe_90d Trailing 90D Sharpe ratio (>=5 calendar days)
 # TYPE hl_strategy_sharpe_90d gauge
 hl_strategy_sharpe_90d{strategy="neutral_autopilot",category="Master Vault",mode="paper"} 2

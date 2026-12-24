@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.domain.sleeve_pnl import read_cta_pnl
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.telemetry.collectors.leaderboard import leaderboard_lookups
 from hl_quant.telemetry.collectors.strategies import _emit_strategy_row
@@ -220,7 +221,8 @@ def collect_crisis_cta_row(b: _PromBuilder, ctx: MetricsContext) -> None:
     if isinstance(ap_st, dict):
         cta_st = dict_or_empty(ap_st.get("cta_state"))
         cta_alloc = _num((ap_st.get("sleeve_allocations_usd") or {}).get("crisis_cta")) or 0.0
-        cta_pnl = _num(cta_st.get("cum_pnl_usd")) or 0.0
+        ledger = read_cta_pnl(cta_st)
+        cta_pnl = ledger.net_usd
         if cta_alloc > 0.0 or cta_pnl != 0.0:
             cta_eq = round(cta_alloc, 2) if cta_alloc > 0.0 else round(max(0.0, cta_pnl), 2)
             cta_base = max(cta_alloc - cta_pnl, 1.0) if cta_alloc > 0.0 else max(cta_eq, 1.0)
@@ -237,8 +239,8 @@ def collect_crisis_cta_row(b: _PromBuilder, ctx: MetricsContext) -> None:
                 return_pct=cta_ret,
                 net_return_pct=cta_ret,
                 net_pnl_usd=round(cta_pnl, 2),
-                funding_pnl_usd=0.0,
-                costs_usd=_num(cta_st.get("cum_cost_usd")) or 0.0,
+                funding_pnl_usd=round(ledger.funding_usd, 2),
+                costs_usd=round(ledger.fees_usd, 2),
                 live_apr_pct=0.0,
                 open_positions=sum(1 for v in cta_w.values() if abs(_num(v) or 0.0) > 1e-6),
                 leverage=round(sum(abs(_num(v) or 0.0) for v in cta_w.values()), 3),
