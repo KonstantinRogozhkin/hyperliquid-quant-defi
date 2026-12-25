@@ -241,6 +241,8 @@
     "equity_usd": "float64",
     "exit_only": "bool",
     "free_cash_usd": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "float64",
     "nav_guard_triggered": "bool",
     "observed_at_utc": "str",
     "open_pairs": "int64",
@@ -268,7 +270,9 @@
      false,
      false,
      "dev",
-     "8fc6e1f0e2ba"
+     "8fc6e1f0e2ba",
+     null,
+     null
     ],
     [
      1796403600000,
@@ -285,7 +289,9 @@
      false,
      false,
      "dev",
-     "8fc6e1f0e2ba"
+     "8fc6e1f0e2ba",
+     null,
+     null
     ],
     [
      1796407200000,
@@ -302,7 +308,9 @@
      false,
      false,
      "dev",
-     "8fc6e1f0e2ba"
+     "8fc6e1f0e2ba",
+     10110.0,
+     0.101
     ]
    ]
   },

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pandas as pd
 
 from hl_quant.common.num import as_float
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine
-from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation
+from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation, _post_bootstrap_cost_usd
 
 _RESERVE_SLEEVES = frozenset(
     {
@@ -40,6 +40,24 @@ def recurring_daily_cost(ticks: pd.DataFrame, cost_col: str, span_days: float) -
     rest = daily[2:]
     one_off = [d for d in daily[:2] if d > 5.0 * sum(rest) / len(rest)] if len(daily) >= 7 else []
     return (sum(daily) - sum(one_off)) / max(span_days - len(one_off), 1.0), sum(one_off)
+
+
+def rebalance_pace(ticks: pd.DataFrame | None, days: float) -> tuple[float, float]:
+    """``(recurring rebalance cost per day, one-off cost)`` of the fund over its last 14 days, the first build excluded."""
+    column = "rebalance_cost_usd"
+    if ticks is None or len(ticks) <= 2 or not {column, "tick_ms"} <= set(ticks.columns):
+        return _post_bootstrap_cost_usd(ticks, column, 0.0) / max(days, 1.0), 0.0
+    after_build = ticks.sort_values("tick_ms").iloc[1:]
+    end_ms = as_float(after_build["tick_ms"].max())
+    window = after_build[after_build["tick_ms"] >= end_ms - 14 * 86_400_000]
+    span_days = (end_ms - as_float(window["tick_ms"].min(), end_ms)) / 86_400_000.0
+    return recurring_daily_cost(window, column, max(min(days, 14.0), span_days, 1.0))
+
+
+def paid_back_count(closed: Sequence[Mapping[str, Any]], closed_count: int, state: Mapping[str, Any] | None) -> int:
+    """Closed trades that ended ahead; the book's own counter is used only for closes the journal misses."""
+    paid = sum(1 for row in closed if row["paid_back"])
+    return paid if len(closed) >= closed_count else max(paid, int(as_float((state or {}).get("payback_achieved_count"))))
 
 
 def is_realized_carry_sleeve(sleeve_name: str) -> bool:

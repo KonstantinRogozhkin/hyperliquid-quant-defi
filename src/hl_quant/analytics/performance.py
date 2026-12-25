@@ -595,8 +595,6 @@ def compute_monthly_returns(
 
 # Minimum overlapping daily log returns before a Pearson rho or OLS beta is reported (3 points is noise).
 MIN_STAT_OVERLAP_DAYS = 10
-# An annualized alpha of fewer full days than this is noise.
-MIN_ALPHA_DAYS = 30
 
 
 def compute_correlation_matrix(
@@ -776,11 +774,12 @@ def compute_ols_market_exposure(
     factor_name: str,
     min_overlap: int = MIN_STAT_OVERLAP_DAYS,
     max_scatter: int = 120,
+    min_alpha_days: int = 30,
 ) -> dict[str, Any]:
     """OLS regression of strategy daily simple returns against a market benchmark factor.
 
     The regression has full days only, so the partial first day of a strategy is not in it. On a short history that one
-    day decides the sign of an annualized alpha; alpha is therefore published from ``MIN_ALPHA_DAYS`` on.
+    day decides the sign of an annualized alpha; alpha is therefore published from ``min_alpha_days`` on.
     """
     f_clean = _consecutive_daily_simple_returns(factor_series)
     rows: list[dict[str, Any]] = []
@@ -836,7 +835,7 @@ def compute_ols_market_exposure(
                 "name": sname,
                 "beta": round(beta, 4),
                 "r2_pct": round(r2 * 100.0, 2),
-                "alpha_ann_pct": round(alpha_d * TRADING_DAYS_PER_YEAR * 100.0, 2) if n >= MIN_ALPHA_DAYS else None,
+                "alpha_ann_pct": round(alpha_d * TRADING_DAYS_PER_YEAR * 100.0, 2) if n >= min_alpha_days else None,
                 "days": n,
                 "scatter": scatter,
             }

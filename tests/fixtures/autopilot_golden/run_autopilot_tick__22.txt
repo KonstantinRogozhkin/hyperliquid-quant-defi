@@ -529,6 +529,41 @@
     "net_return_pct": 1.7213,
     "net_share_price": 1.017213,
     "observed_at_utc": "2023-11-15 00:15 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1700007300000,
+     "sleeves": {
+      "cross_dex_paper": {
+       "idle_share": 1.9078074,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 1.9078074
+      },
+      "spot_perp_paper": {
+       "idle_share": 0.9824393,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.9824393
+      }
+     }
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -1139,6 +1174,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "object",
+    "sleeve_pnl_json": "str",
     "tick_ms": "float64",
     "tier0_lending_apr_pct": "float64",
     "ts_ms": "float64"
@@ -1150,6 +1186,7 @@
      250000.0,
      250000.0,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1204,6 +1241,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1212,6 +1250,7 @@
      250500.25,
      250500.25,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1266,6 +1305,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1274,6 +1314,7 @@
      251001.501,
      251001.501,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1328,6 +1369,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1336,6 +1378,7 @@
      251503.755,
      251503.755,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1390,6 +1433,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1398,6 +1442,7 @@
      252007.014,
      252007.014,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1452,6 +1497,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1460,6 +1506,7 @@
      252511.2801,
      252511.2801,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1514,6 +1561,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1522,6 +1570,7 @@
      253016.5551,
      253016.5551,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1576,6 +1625,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1584,6 +1634,7 @@
      253522.8413,
      253522.8413,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1638,6 +1689,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1646,6 +1698,7 @@
      254030.1405,
      254030.1405,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1700,6 +1753,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1708,6 +1762,7 @@
      254538.4548,
      254538.4548,
      24.0,
+     null,
      null,
      null,
      null,
@@ -1762,6 +1817,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1790,6 +1846,7 @@
      0.0,
      false,
      0.0,
+     "{\"crisis_cta\": -5.8234, \"hlp_savings_reserve\": 0.6283, \"tier0_lending_reserve\": 0.2909}",
      5.0,
      false,
      "dev",
@@ -2235,6 +2292,41 @@
    "net_return_pct": 1.7213,
    "net_share_price": 1.017213,
    "observed_at_utc": "2023-11-15 00:15 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1700007300000,
+    "sleeves": {
+     "cross_dex_paper": {
+      "idle_share": 1.9078074,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 1.9078074
+     },
+     "spot_perp_paper": {
+      "idle_share": 0.9824393,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.9824393
+     }
+    }
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,

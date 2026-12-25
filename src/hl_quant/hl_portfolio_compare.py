@@ -19,7 +19,7 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from hl_quant.portfolio.fund_positions import fill_sleeve_open_pnl
+from hl_quant.portfolio.fund_positions import fill_sleeve_open_pnl, fund_gross_exposure
 from hl_quant.portfolio.compare_equity import tier0_return_between as _tier0_return_between, anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open, testnet_net_flow, tier0_rates
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
@@ -174,7 +174,7 @@ def _tier0_daily_shares(data_root: Path, fallback_apr: float) -> dict[str, float
     df["tick_ms"] = pd.to_numeric(df["tick_ms"], errors="coerce")
     df = df.dropna(subset=["tick_ms"]).sort_values("tick_ms")
     ts = [float(v) for v in df["tick_ms"].tolist()]
-    recorded = df["tier0_lending_apr_pct"].tolist() if "tier0_lending_apr_pct" in df.columns else [None] * len(ts)
+    recorded = df["tier0_lending_apr_pct"] if "tier0_lending_apr_pct" in df.columns else [None] * len(ts)
     rates = tier0_rates(recorded, fallback_apr)
     share = 1.0
     out: dict[str, float] = {}
@@ -406,11 +406,9 @@ def build_portfolio_compare_payload(
         if pid == "autopilot" or own is not None:
             net_equity = opt_finite_float((state or {}).get("net_equity_usd"))
         equity = net_equity if (net_equity is not None and (pid == "autopilot" or own is not None)) else gross_equity
-        pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
-        if pid == "testnet_alo_live":
-            # Money went in and out of this account, so its P&L is not equity times the return.
-            flow = testnet_net_flow(data_root)
-            pnl = equity - flow if equity is not None and flow is not None else None
+        # Money went in and out of the Testnet account: its P&L is over the net deposits, not equity times the return.
+        pnl_basis = (testnet_net_flow(data_root), None) if pid == "testnet_alo_live" else (start_cap, ret_all)
+        pnl = cumulative_pnl(equity, net_equity, *pnl_basis)
         if pid == "crisis_cta":
             cta_state = dict_or_empty((ap_state or {}).get("cta_state"))
             if opt_finite_float(cta_state.get("cum_pnl_usd")) is not None:
@@ -423,10 +421,8 @@ def build_portfolio_compare_payload(
             t0_ret = _tier0_return_between(tier0_shares, curve["dates"][0], curve["dates"][-1])
             excess = None if t0_ret is None else ret_all - t0_ret
         gross_notional: float | None = sum(abs(c.get("notional_usd") or 0.0) for c in open_rows)
-        if pid == "autopilot" or own is not None:
-            # The rows of a fund are its sleeves: their sum is its capital. Its exposure is what the books hold for it.
-            netting = read_json_safe((own["dir"] if own is not None else portfolio_store(data_root).root) / "netting_snapshot.json")
-            gross_notional = opt_finite_float(dict_or_empty(netting).get("gross_order_notional_usd"))
+        if pid == "autopilot" or own is not None:  # The rows are sleeves, their sum is the capital, not the exposure.
+            gross_notional = fund_gross_exposure(own["dir"] if own is not None else portfolio_store(data_root).root)
         signed_vals = [c["signed_notional_usd"] for c in open_rows if c.get("signed_notional_usd") is not None]
         open_pnl_vals = [c["pnl_usd"] for c in open_rows if c.get("pnl_usd") is not None]
         open_pnl = fund_open_pnl if (pid == "autopilot" or own is not None) else (sum(open_pnl_vals) if open_pnl_vals else None)

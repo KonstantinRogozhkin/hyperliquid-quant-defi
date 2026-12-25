@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +107,31 @@ def cash_fields(
         out["idle_cash_usd"] = idle
     if swept is not None:
         out["swept_treasury_usd"] = swept
+    return out
+
+
+def backfill_capital_base(bases: Sequence[float | None]) -> list[float | None]:
+    """Give Testnet audit records written before ``capital_base_usd`` existed the base of the next record that has it.
+
+    Today's total of deposits is not their base: it counts money that came later.
+    """
+    out = list(bases)
+    known: float | None = None
+    for i in range(len(out) - 1, -1, -1):
+        if out[i] is None:
+            out[i] = known
+        else:
+            known = out[i]
+    return out
+
+
+def testnet_daily_equity(records: list[tuple[int, float, float | None]], start: float) -> dict[str, float]:
+    """Last ``(ts_ms, equity, capital base)`` of each UTC day, moved to today's capital: ``start`` plus the P&L so far."""
+    records = sorted(records, key=lambda r: r[0])
+    out: dict[str, float] = {}
+    for (ts_ms, equity, _), base in zip(records, backfill_capital_base([b for _, _, b in records]), strict=True):
+        day = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+        out[day] = start + (equity - base) if base else equity
     return out
 
 

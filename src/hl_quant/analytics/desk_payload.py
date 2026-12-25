@@ -15,13 +15,13 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
 from hl_quant.domain.share_history import (
+    last_tick_upto,
     FUND_MGMT_FEE_PCT,
     FUND_PERF_FEE_PCT,
     _to_utc_dt,
     calculate_share_history,
 )
 from hl_quant.common.portfolio_store import portfolio_store
-from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.portfolio.compare_equity import tier0_rates
 from hl_quant.analytics._shared import (
     MIN_APY_DAYS,
@@ -137,26 +137,12 @@ def _compute_metrics_by_window(
     }
 
 
-def _last_tick_before(
-    ticks: tuple[list[str], list[float], list[float] | None], cutoff_ms: int
-) -> tuple[str, float, float] | None:
-    """``(stamp, gross, net)`` of the last tick up to the cutoff; ``None`` when the ledger starts inside the window."""
-    dates, gross, net = ticks
-    found = None
-    for i, raw in enumerate(dates):
-        dt = _to_utc_dt(str(raw))
-        if dt is None or int(dt.timestamp() * 1000.0) > cutoff_ms:
-            break
-        found = i
-    return None if found is None else (str(dates[found]), gross[found], (net or gross)[found])
-
-
 def _slice_and_rebase_curve(
     curve: dict[str, Any], cutoff_ms: int, start: tuple[str, float, float] | None = None
 ) -> dict[str, Any]:
     """Slice a daily/intraday curve to ``>= cutoff_ms`` and rebase gross/net shares to ``1.0`` at window start.
 
-    ``start`` is the book's last tick up to the cutoff (``_last_tick_before``): the window then starts there, as its
+    ``start`` is the book's last tick up to the cutoff (``last_tick_upto``): the window then starts there, as its
     return does (``FundLedger.bounds``), and not at the close of that UTC day.
     """
     if cutoff_ms <= 0:
@@ -208,43 +194,6 @@ def _slice_and_rebase_curve(
         out["net_shares"] = [round(v / base_n, 6) for v in s_net_raw]
     out["inception_share"] = 1.0
     return out
-
-
-def shadow_book_performance(data_root: Path, strategy_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """``(leaderboard row, curve)`` of a paper book outside the leaderboard (the shadow sleeves of V4 and V5)."""
-    spec = STRATEGY_REGISTRY.by_analytics_id(strategy_id)
-    if spec is None or not spec.state_file:
-        return None
-    state_path = data_root / spec.state_file
-    history = calculate_share_history(
-        _read_parquet_cached(state_path.with_name("ticks.parquet")),
-        _read_json(state_path) or {},
-        net_col=None,
-        mgmt_fee_pct=1.0,
-        perf_fee_pct=20.0,
-        is_autopilot=False,
-        today_utc=datetime.now(tz=timezone.utc).date().isoformat(),
-    )
-    if history is None:
-        return None
-    row = compute_series_performance(
-        strategy_id=strategy_id,
-        name=spec.display_name or strategy_id,
-        category="Shadow book",
-        dates=history.dates,
-        gross_shares=history.gross,
-        net_shares=history.net,
-        equity_usd=history.equity_usd,
-        mgmt_fee_pct=1.0,
-        perf_fee_pct=20.0,
-        is_benchmark=False,
-        inception_share=1.0,
-        intraday_dates=history.tick_dates or None,
-        intraday_gross_shares=history.tick_gross or None,
-        intraday_net_shares=history.tick_net,
-    )
-    dates, gross, net = _with_inception_anchor(history.dates, history.gross, history.net)
-    return row, {"id": strategy_id, "dates": dates, "gross_shares": gross, "net_shares": net, "inception_share": 1.0}
 
 
 def build_desk_analytics_payload(
@@ -947,7 +896,7 @@ def build_desk_analytics_payload(
 
     window_applied = norm_window == "itd"
     if window_cutoff_ms > 0:
-        starts = {cid: _last_tick_before(ticks, window_cutoff_ms) for cid, ticks in window_ticks.items()}
+        starts = {cid: last_tick_upto(ticks, window_cutoff_ms) for cid, ticks in window_ticks.items()}
         curves = {cid: _slice_and_rebase_curve(c_doc, window_cutoff_ms, starts.get(cid)) for cid, c_doc in curves.items()}
         # Slice Tier-0 benchmark and attach windowed return summary on leaderboard rows when
         # window != "itd", keeping window=itd payloads byte-identical for golden tests.

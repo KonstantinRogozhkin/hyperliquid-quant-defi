@@ -11,8 +11,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.domain.positions import PositionSnapshot, position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY, engine_of
@@ -23,6 +25,7 @@ __all__ = [
     "SleeveBook",
     "build_fund_positions",
     "fill_sleeve_open_pnl",
+    "fund_gross_exposure",
     "is_resting_order",
     "yield_stack_rows",
 ]
@@ -318,6 +321,11 @@ def build_fund_positions(
                 }
             )
     return out
+
+
+def fund_gross_exposure(fund_dir: Path) -> float | None:
+    """Notional of the market positions a fund portfolio holds through its books, from its last tick; no reserves."""
+    return opt_finite_float(dict_or_empty(read_json_safe(fund_dir / "netting_snapshot.json")).get("gross_order_notional_usd"))
 
 
 def fill_sleeve_open_pnl(

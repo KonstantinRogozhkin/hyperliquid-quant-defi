@@ -328,6 +328,56 @@
     "net_return_pct": -0.0003,
     "net_share_price": 0.999997,
     "observed_at_utc": "2026-11-26 17:33 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1795714400000,
+     "sleeves": {
+      "cross_dex_paper": {
+       "idle_share": 0.78125,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.78125
+      },
+      "hip3_paper": {
+       "idle_share": 0.5,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.5
+      },
+      "spot_perp_paper": {
+       "idle_share": 0.875,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.875
+      }
+     }
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -935,6 +985,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64"
    },
@@ -962,6 +1013,7 @@
      0.0,
      false,
      0.0,
+     "{\"crisis_cta\": -3.4104, \"hlp_savings_reserve\": 1.6553, \"tier0_lending_reserve\": 1.0616}",
      6.2,
      false,
      "dev",
@@ -1224,6 +1276,56 @@
    "net_return_pct": -0.0003,
    "net_share_price": 0.999997,
    "observed_at_utc": "2026-11-26 17:33 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1795714400000,
+    "sleeves": {
+     "cross_dex_paper": {
+      "idle_share": 0.78125,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.78125
+     },
+     "hip3_paper": {
+      "idle_share": 0.5,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.5
+     },
+     "spot_perp_paper": {
+      "idle_share": 0.875,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.875
+     }
+    }
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,

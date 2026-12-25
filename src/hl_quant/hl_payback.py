@@ -16,12 +16,12 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, is_metamodel_disabled, metamodel_churn_row, observed_daily_income, recurring_daily_cost, resolve_hlp_reserve_earned_usd
+from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, is_metamodel_disabled, metamodel_churn_row, observed_daily_income, paid_back_count, rebalance_pace, resolve_hlp_reserve_earned_usd
 from hl_quant.common.num import strict_float
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation, _parse_utc_ms, _post_bootstrap_cost_usd, _sleeve_churn_cost_usd, _ticks_observed_days
 from hl_quant.portfolio.fund_positions import SleeveBook, build_fund_positions, is_resting_order, yield_stack_rows
-from hl_quant.analytics._shared import backfill_capital_base
+from hl_quant.portfolio.compare_equity import testnet_daily_equity
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
 from hl_quant.hl_funding_survival import (
     HORIZONS_H as SURVIVAL_HORIZONS_H,
@@ -582,11 +582,7 @@ def _build_testnet_usd_history(
                 recs.append((ts_ms, eq, cap_b if cap_b > 0 else None))
         except OSError:
             pass
-    recs.sort(key=lambda r: r[0])
-    by_day: dict[str, float] = {}
-    for (ts_ms, eq, _), base in zip(recs, backfill_capital_base([b for _, _, b in recs]), strict=True):
-        day_s = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
-        by_day[day_s] = starting_capital_usd + (eq - base) if base else eq
+    by_day = testnet_daily_equity(recs, starting_capital_usd)
     if not by_day:
         prev_day = (now_utc - timedelta(days=1)).strftime("%Y-%m-%d")
         return (
@@ -909,9 +905,7 @@ def _build_closed_deals_analytics(
                     }
                 )
     sp_closed_cnt = max(len(sp_closed_rows), int(_sf((sp_state or {}).get("closed_positions_count"), 0.0)))
-    sp_paid_cnt = sum(1 for r in sp_closed_rows if r["paid_back"])
-    if len(sp_closed_rows) < sp_closed_cnt:  # The journal misses closes: only the book's own counter knows them.
-        sp_paid_cnt = max(sp_paid_cnt, int(_sf((sp_state or {}).get("payback_achieved_count"), 0.0)))
+    sp_paid_cnt = paid_back_count(sp_closed_rows, sp_closed_cnt, sp_state)
     sp_has_row_net = any(r["net_pnl_usd"] is not None for r in sp_closed_rows)
     sp_has_missing_row_net = any(r["net_pnl_usd"] is None for r in sp_closed_rows)
     sp_state_has_cum = isinstance(sp_state, dict) and (
@@ -1054,9 +1048,7 @@ def _build_closed_deals_analytics(
                         }
                     )
         closed_cnt = max(len(c_rows), int(_sf((st_doc or {}).get("closed_pairs_count"), 0.0)))
-        paid_cnt = sum(1 for r in c_rows if r["paid_back"])
-        if len(c_rows) < closed_cnt:
-            paid_cnt = max(paid_cnt, int(_sf((st_doc or {}).get("payback_achieved_count"), 0.0)))
+        paid_cnt = paid_back_count(c_rows, closed_cnt, st_doc)
         summaries.append(
             {
                 "strategy_id": st_id,
@@ -2239,8 +2231,7 @@ def build_payback_payload(
         )
         cx_daily_fees = cx_churn_costs / max(cx_days, 1.0)
         cx_rotation = _observed_rotation(cx_ticks_df, cx_daily_fees)
-        # The book opens and closes pairs all day, so what it holds this minute says little: its income is the average
-        # over the same days its rotation cost is.
+        # Pairs open and close all day: the income is the average of the same days as the rotation cost, not of this minute.
         cx_average = observed_daily_income(cx_ticks_df, ("tick_funding_usd", "tick_idle_yield_usd"), cx_days)
         cx_row = _finalize_strategy_row(
             strategy_id="cex_dex_paper",
@@ -2931,8 +2922,7 @@ def build_payback_payload(
         from hl_quant.autopilot.market_data import _load_local_funding_apr_map as _fund_leg_funding_apr
         from hl_quant.autopilot.portfolios.runner import read_tick_snapshot
 
-        # The carry scans quote only the coins they trade; the fund's own tick has the rate of every perp.
-        tick_market = read_tick_snapshot(data_root, now_ms=now_ms)
+        tick_market = read_tick_snapshot(data_root, now_ms=now_ms)  # has every perp; the carry scans quote only their coins
         fund_positions = build_fund_positions(
             ap_sleeves,
             books=fund_books,
@@ -2977,23 +2967,7 @@ def build_payback_payload(
     else:
         eff_mgmt_mult = 1.0
     ap_mgmt_daily = ap_eq * eff_mgmt_mult * 0.01 / 365.0
-    ap_rebal_daily = _post_bootstrap_cost_usd(ap_ticks_df, "rebalance_cost_usd", 0.0) / max(ap_days, 1.0)
-    ap_rebal_one_off = 0.0
-    if (
-        ap_ticks_df is not None
-        and len(ap_ticks_df) > 2
-        and "rebalance_cost_usd" in ap_ticks_df.columns
-        and "tick_ms" in ap_ticks_df.columns
-    ):
-        post_df = ap_ticks_df.sort_values("tick_ms").iloc[1:]
-        max_t_ms = int(_sf(post_df["tick_ms"].max(), 0.0))
-        if max_t_ms > 0:
-            win_df = post_df[post_df["tick_ms"] >= max_t_ms - 14 * 86_400_000]
-            if not win_df.empty:
-                span_d = (max_t_ms - int(_sf(win_df["tick_ms"].min(), max_t_ms))) / 86_400_000.0
-                ap_rebal_daily, ap_rebal_one_off = recurring_daily_cost(
-                    win_df, "rebalance_cost_usd", max(min(ap_days, 14.0), span_d, 1.0)
-                )
+    ap_rebal_daily, ap_rebal_one_off = rebalance_pace(ap_ticks_df, ap_days)
     ap_daily_fee_burn = ap_mgmt_daily + ap_rebal_daily + ap_rotation_daily
     spot_net_daily = ap_gross_daily - ap_daily_fee_burn
     if cx_average is None:

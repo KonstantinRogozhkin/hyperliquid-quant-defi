@@ -14,9 +14,9 @@ from hl_quant.domain.share_history import (
     _to_utc_dt,
 )
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.compare_equity import backfill_capital_base
 from hl_quant.analytics._shared import (
     _read_json,
-    backfill_capital_base,
     is_dry_run_audit_rec,
 )
 
