@@ -52,6 +52,30 @@ function resolveReserveAprPct(
   return null;
 }
 
+/**
+ * Net result since the start, %. The Testnet account takes it from its payback row, whose dollars stand next to
+ * it on screen: the account's NAV curve starts a day later, from another equity.
+ */
+export function sinceStartReturnPct(
+  id: string,
+  payback: PaybackStrategyRow | undefined,
+  leaderboard: LeaderboardRow | undefined,
+): number | null {
+  const curve = num(leaderboard?.net_returns?.all_time);
+  const account = num(payback?.net_delta_pct);
+  return id === "testnet_alo_live" ? account ?? curve : curve ?? account;
+}
+
+/** What the fund's share of a book earns a day: the book's own pace scaled from its account to the allocation. */
+export function fundShareDailyUsd(
+  bookDailyUsd: number | null,
+  allocationUsd: number | null,
+  bookEquityUsd: number | null,
+): number | null {
+  if (bookDailyUsd === null || allocationUsd === null || bookEquityUsd === null || bookEquityUsd <= 0) return bookDailyUsd;
+  return bookDailyUsd * (allocationUsd / bookEquityUsd);
+}
+
 /** Prefer the realized APY, then the realized loss; the live reserve rate and the forecast pace are the fallback. */
 export function resolveDisplayApr({
   id,
@@ -83,7 +107,7 @@ export function resolveDisplayApr({
     return { realizedAprPct, forecastAprPct, displayAprPct: realizedAprPct, displayAprKind: "realized" };
   }
   // `net_apy` is null for any loss, so "no APY" on its own does not mean "no result yet".
-  const netReturnPct = num(leaderboard?.net_returns?.all_time) ?? num(payback?.net_delta_pct);
+  const netReturnPct = sinceStartReturnPct(id, payback, leaderboard);
   if (netReturnPct !== null && netReturnPct <= -LOSS_FLOOR_PCT) {
     return { realizedAprPct, forecastAprPct, displayAprPct: netReturnPct, displayAprKind: "loss" };
   }

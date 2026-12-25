@@ -4,7 +4,7 @@
  * so those components stay well within their size ratchet baselines.
  */
 
-import { resolveDisplayApr, type DisplayAprKind } from "./displayApr";
+import { fundShareDailyUsd, resolveDisplayApr, sinceStartReturnPct, type DisplayAprKind } from "./displayApr";
 import { fmtDuration, num } from "./helpers";
 import { getStrategyGuide, type StrategyGuide, type StrategyGuideGroup } from "./strategyGuides";
 import type {
@@ -70,6 +70,8 @@ export interface CatalogStrategyItem {
   currentAprPct: number | null;
   targetAprPct: number | null;
   dailyCarryUsd: number | null;
+  /** The same pace scaled to what the fund holds in the book. */
+  fundDailyUsd: number | null;
   tickPnlUsd: number | null;
   maxDdPct: number | null;
   currentDdPct: number | null;
@@ -150,6 +152,9 @@ function countSleeveStatePositions(state: AlphaPaperState | Record<string, unkno
 export function countOverviewPositions(data: OverviewPayload | null, id: string): number | null {
   if (!data) return null;
   if (id === "crisis_cta") {
+    // Coins the sleeve holds. `assets` lists the signal's weights, which exist with no money in the sleeve too.
+    const held = data.autopilot?.cta_state?.positions_qty;
+    if (held) return Object.values(held).filter((qty) => (num(qty) ?? 0) !== 0).length;
     const assets = data.autopilot?.cta_state?.assets;
     if (!assets || typeof assets !== "object") return null;
     let active = 0;
@@ -319,7 +324,7 @@ export function buildCatalogRows(
       (isReserve && allocationUsd !== null ? allocationUsd : null);
     const startingCapitalUsd = num(payback?.starting_capital_usd);
     const netDeltaUsd = num(payback?.net_delta_usd) ?? num(lb?.pnl_bridge?.net_total_pnl_usd);
-    const netReturnPct = num(lb?.net_returns?.all_time) ?? num(payback?.net_delta_pct);
+    const netReturnPct = sinceStartReturnPct(id, payback, lb);
 
     const { realizedAprPct, forecastAprPct, displayAprPct, displayAprKind } = resolveDisplayApr({
       id,
@@ -442,6 +447,12 @@ export function buildCatalogRows(
       statusEn = "Observation";
       statusRu = "Наблюдение";
       statusRank = 2;
+    } else if ((openPositionsCount ?? 0) > 0) {
+      statusCode = "active_positions";
+      statusCls = "badge-cyan";
+      statusEn = "Active";
+      statusRu = "Активна";
+      statusRank = 4;
     } else {
       statusCode = "in_cash_waiting";
       statusCls = "sc-badge-reserve";
@@ -489,6 +500,7 @@ export function buildCatalogRows(
       currentAprPct: displayAprPct,
       targetAprPct,
       dailyCarryUsd,
+      fundDailyUsd: fundShareDailyUsd(dailyCarryUsd, allocationUsd, equityUsd),
       tickPnlUsd,
       maxDdPct,
       currentDdPct,

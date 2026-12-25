@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { resolveDisplayApr, type DisplayApr } from "../displayApr";
+import { fundShareDailyUsd, resolveDisplayApr, type DisplayApr } from "../displayApr";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { RESERVES } from "../portfolioHistory";
@@ -53,7 +53,6 @@ export function HomeActiveEngines({
         const lb = aliases.map((k) => lbMap.get(k)).find(Boolean);
         const allocationUsd = num(sl.allocation_usd);
         const standaloneEquity = num(pb?.current_equity_usd) ?? num(pb?.starting_capital_usd);
-        const standaloneDaily = num(pb?.net_carry_per_day_usd);
         const isReserve = RESERVES.has(canonicalId);
         return {
           id: canonicalId,
@@ -73,10 +72,7 @@ export function HomeActiveEngines({
             autopilotPayback: pbMap.get("autopilot"),
           }),
           days: num(lb?.days_tracked) ?? num(pb?.days_observed),
-          dailyUsd:
-            standaloneDaily !== null && allocationUsd !== null && standaloneEquity !== null && standaloneEquity > 0
-              ? standaloneDaily * (allocationUsd / standaloneEquity)
-              : standaloneDaily,
+          dailyUsd: fundShareDailyUsd(num(pb?.net_carry_per_day_usd), allocationUsd, standaloneEquity),
           positions: pb?.open_positions_count ?? null,
           hasDetail: Boolean(guide?.hasDetailModal),
         };

@@ -157,7 +157,7 @@ export function CapitalPaybackTab({
           <strong>{isRu ? row.label_ru : row.label_en}</strong>
           <div className="section-sub">
             {row.open_positions_count} {t("open pos", "откр. поз.")}
-            {safeNum(row.reserve_notional_usd) > 0 ? ` · HLP ${fmtUsd(row.reserve_notional_usd, 0)}` : ""}
+            {safeNum(row.reserve_notional_usd) > 0 ? ` · ${t("Reserve", "Резерв")} ${fmtUsd(row.reserve_notional_usd, 0)}` : ""}
           </div>
         </td>
         <td className="num">
