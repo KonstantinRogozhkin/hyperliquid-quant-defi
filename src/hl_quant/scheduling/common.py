@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 from hl_quant.common.env import env_bool, env_float
+from hl_quant.log_safety import redact_log_text
 
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -23,7 +24,7 @@ def _redact_worker_error(raw: str) -> str:
     s = _WORKER_UW_KEY_RE.sub(r"\1=[REDACTED]", s)
     s = _WORKER_HEX64_RE.sub("0x[REDACTED_KEY]", s)
     s = _WORKER_EVM40_RE.sub(lambda m: f"{m.group(0)[:6]}...{m.group(0)[-4:]}", s)
-    return s
+    return redact_log_text(s)
 
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
