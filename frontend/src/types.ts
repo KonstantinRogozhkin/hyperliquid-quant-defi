@@ -979,6 +979,8 @@ export interface PaybackChurnRow {
   days_observed: number;
   daily_carry_usd: number;
   daily_fee_burn_usd: number;
+  /** The fund only: with the one-off rebalances of the window, as the Go-Live criterion counts it. */
+  daily_fee_burn_all_costs_usd?: number;
   fee_to_carry_ratio: number | null;
   verdict: "healthy_carry" | "watch_carry" | "idle_cash" | "fee_churn_warning" | "thin_book_outlier" | "non_carry_sleeve" | string;
   note_en: string;

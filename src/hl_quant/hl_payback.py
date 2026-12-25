@@ -16,7 +16,7 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, is_metamodel_disabled, metamodel_churn_row, observed_daily_income, paid_back_count, rebalance_pace, resolve_hlp_reserve_earned_usd
+from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, gate_fee_ratio, is_metamodel_disabled, metamodel_churn_row, observed_daily_income, paid_back_count, rebalance_pace, resolve_hlp_reserve_earned_usd
 from hl_quant.common.num import strict_float
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation, _parse_utc_ms, _post_bootstrap_cost_usd, _sleeve_churn_cost_usd, _ticks_observed_days
@@ -1314,8 +1314,7 @@ def _build_go_live_gate(
 
     hit_rate_pct = (tot_paid / tot_closed * 100.0) if tot_closed > 0 else 0.0
 
-    f2c = ap_churn.get("fee_to_carry_ratio")
-    f2c_val = _sf(f2c, 9.99) if f2c is not None else None
+    f2c_val, ap_pace, one_off_en, one_off_ru = gate_fee_ratio(ap_churn, ap_pace)
 
     attr = dict_or_empty(ov.get("attribution"))
     alo_fill = _sf(attr.get("real_alo_fill_rate_pct"), 0.0)
@@ -1474,10 +1473,10 @@ def _build_go_live_gate(
             "target_en": "<= 0.50x & +carry",
             "target_ru": "<= 0.50x и +кэри",
             "actual_en": (
-                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/d)" if f2c_val is not None else f"No carry ({_fmt_signed_usd(ap_pace)}/d)"
+                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/d){one_off_en}" if f2c_val is not None else f"No carry ({_fmt_signed_usd(ap_pace)}/d)"
             ),
             "actual_ru": (
-                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/дн)" if f2c_val is not None else f"Нет кэри ({_fmt_signed_usd(ap_pace)}/дн)"
+                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/дн){one_off_ru}" if f2c_val is not None else f"Нет кэри ({_fmt_signed_usd(ap_pace)}/дн)"
             ),
             "passed": c4_pass,
             "progress_pct": (
@@ -2967,7 +2966,7 @@ def build_payback_payload(
     else:
         eff_mgmt_mult = 1.0
     ap_mgmt_daily = ap_eq * eff_mgmt_mult * 0.01 / 365.0
-    ap_rebal_daily, ap_rebal_one_off = rebalance_pace(ap_ticks_df, ap_days)
+    ap_rebal_daily, ap_rebal_one_off, ap_rebal_all_daily = rebalance_pace(ap_ticks_df, ap_days)
     ap_daily_fee_burn = ap_mgmt_daily + ap_rebal_daily + ap_rotation_daily
     spot_net_daily = ap_gross_daily - ap_daily_fee_burn
     if cx_average is None:
@@ -3386,6 +3385,7 @@ def build_payback_payload(
             "days_observed": round(ap_days, 1),
             "daily_carry_usd": round(ap_gross_daily, 2),
             "daily_fee_burn_usd": round(ap_daily_fee_burn, 2),
+            "daily_fee_burn_all_costs_usd": round(ap_daily_fee_burn - ap_rebal_daily + ap_rebal_all_daily, 2),
             "fee_to_carry_ratio": round(ap_daily_fee_burn / max(ap_gross_daily, 0.01), 2) if ap_gross_daily > 0.01 else None,
             "verdict": ap_verdict,
             "note_en": f"HLP + active sleeves earn {_fmt_signed_usd(ap_gross_daily)}/day vs -${ap_daily_fee_burn:.2f}/day management, rebalancing and sleeve turnover."

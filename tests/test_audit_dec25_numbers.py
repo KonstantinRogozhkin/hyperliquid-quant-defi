@@ -110,6 +110,18 @@ def test_fund_open_pnl_counts_only_what_the_fund_earned_while_it_held_the_leg(tm
     assert ledger["sleeves"][CLV]["legs"]["idle_cash"][2][0] == pytest.approx(2 * 0.1 + 1 * 0.2)
 
 
+def test_funding_rate_of_a_leg_comes_from_the_funds_own_market_snapshot(tmp_path: Path) -> None:
+    """The carry scans quote only their own coins: a leg on any other one had no rate and counted as zero."""
+    _book(tmp_path, _leg(0.0, opened_ms=NOW_MS - DAY), now_ms=NOW_MS)
+    fund = _fund(5_000.0, ms=NOW_MS)
+    assert _shown(tmp_path, fund)[0]["carry_per_day_usd"] is None
+    market = {"closes": {"NEAR": [2.0]}, "funding": {"NEAR": -36.5}}
+    _write(tmp_path / "hl_autopilot" / "tick_snapshot.json", {"version": 1, "ts_ms": NOW_MS - H, "market": market, "cfg": {}})
+    row = _shown(tmp_path, fund)[0]
+    # A short of $500 pays 36.5% a year.
+    assert row["live_apr_pct"] == -36.5 and row["carry_per_day_usd"] == pytest.approx(-0.5)
+
+
 def test_fund_open_pnl_starts_again_after_the_fund_left_the_sleeve(tmp_path: Path) -> None:
     opened = NOW_MS - 20 * DAY
     _book(tmp_path, _leg(900.0, opened_ms=opened), now_ms=NOW_MS - 4 * H)
@@ -231,7 +243,10 @@ def _pace(root: Path, *, rebalance_costs: list[float]) -> dict[str, dict[str, An
     fund = {"starting_capital_usd": 100_000.0, "net_equity_usd": 99_000.0, "risk_telemetry": {"mgmt_fee_base_mult": 0.0},
             "sleeves": [{"name": "cex_dex_paper", "allocation_usd": 50_000.0}]}  # fmt: skip
     payload = build_payback_payload(root, overview={"autopilot": fund, "cex_dex_paper": cex}, now_utc=NOW)
-    return {r["strategy_id"]: r for r in payload["strategies"]} | {"churn": {c["strategy_id"]: c for c in payload["churn_detectors"]}}
+    return {r["strategy_id"]: r for r in payload["strategies"]} | {
+        "churn": {c["strategy_id"]: c for c in payload["churn_detectors"]},
+        "gate": {c["id"]: c for c in payload["go_live_gate"]["criteria"]},
+    }
 
 
 def test_forecast_takes_cex_dex_income_over_the_days_of_its_costs(tmp_path: Path) -> None:
@@ -251,6 +266,22 @@ def test_forecast_leaves_out_a_finished_burst_of_rebalance_costs(tmp_path: Path)
     row = _pace(tmp_path, rebalance_costs=[0.0, 0.0, 60.0] * 5)["autopilot"]
     assert row["rebalance_one_off_cost_14d_usd"] == 0.0
     assert row["net_carry_per_day_usd"] == pytest.approx(5.0 - 300.0 / 14.0, abs=0.1)
+    # So is a lone rebalance when every other day is free: there is nothing to call it a burst against.
+    row = _pace(tmp_path, rebalance_costs=[0.0] * 8 + [70.0] + [0.0] * 6)["autopilot"]
+    assert row["rebalance_one_off_cost_14d_usd"] == 0.0
+    assert row["net_carry_per_day_usd"] == pytest.approx(5.0 - 70.0 / 14.0, abs=0.1)
+
+
+def test_go_live_criterion_still_counts_every_rebalance_cost(tmp_path: Path) -> None:
+    """The one-off days are left out of the forecast only; the gate to real money keeps the rule it had."""
+    rows = _pace(tmp_path, rebalance_costs=[0.1] * 6 + [175.0, 454.0] + [0.1] * 7)
+    assert rows["autopilot"]["net_carry_per_day_usd"] == pytest.approx(5.0, abs=0.2)
+    churn = rows["churn"]["autopilot"]
+    assert churn["daily_fee_burn_all_costs_usd"] == pytest.approx(churn["daily_fee_burn_usd"] + 629.0 / 14.0, abs=0.2)
+    criterion = rows["gate"]["fee_to_carry"]
+    assert criterion["passed"] is False and criterion["progress_pct"] == 0.0
+    assert criterion["actual_en"].startswith(f"{churn['daily_fee_burn_all_costs_usd'] / churn['daily_carry_usd']:.2f}x (-$")
+    assert criterion["actual_ru"].endswith("с разовыми издержками")
 
 
 @pytest.mark.parametrize("pace", [-25.0, 1.0, 100.0])
@@ -445,6 +476,19 @@ def test_window_pnl_sums_what_the_fund_booked_per_tick(tmp_path: Path) -> None:
     )
     # $10 rebuilt for the tick before the journal, then the booked figures.
     assert pnl == {CLV: pytest.approx(10.0 - 140.0, abs=0.1), "crisis_cta": -1.0}
+
+
+def test_window_pnl_rebuilds_the_ticks_old_code_wrote_during_a_rollback(tmp_path: Path) -> None:
+    stamps = [NOW_MS - i * H for i in range(4, -1, -1)]
+    booked = json.dumps({CLV: -5.0})
+    ticks = pd.DataFrame({"tick_ms": stamps, "equity_usd": 250_000.0, "sleeve_pnl_json": [None, booked, None, None, booked]})
+    (tmp_path / f"hl_{CLV}").mkdir()
+    # The book makes $100 an hour, a tenth of it the fund's: two hours are not in the journal.
+    pd.DataFrame({"ts_ms": stamps, "equity_usd": [50_000.0 + 100.0 * i for i in range(5)]}).to_parquet(tmp_path / f"hl_{CLV}" / "ticks.parquet")
+    pnl = window_sleeve_pnl(
+        tmp_path, ticks, None, cutoff_ms=stamps[0], allocations_now={CLV: 5_000.0}, parse_weights=lambda raw: json.loads(raw)
+    )
+    assert pnl == {CLV: pytest.approx(-10.0 + 20.0, abs=0.2)}
 
 
 def test_tear_sheet_names_its_source() -> None:
