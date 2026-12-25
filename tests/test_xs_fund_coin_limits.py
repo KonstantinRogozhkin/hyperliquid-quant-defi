@@ -170,6 +170,21 @@ def test_a_held_leg_is_cut_back_once_it_outgrows_its_limit(tmp_path: Path) -> No
     assert not [t for t in calm["trades"] if t["coin"] == JUMPY]
 
 
+@pytest.mark.parametrize("case", ["breaker", "lost_candles"])
+def test_an_oversized_leg_waits_out_a_halt_and_a_data_gap(tmp_path: Path, case: str) -> None:
+    root = tmp_path / "root"
+    before = _legs(_tick(root, _market()))
+    _fund(root, now_ms=T0 + H)
+    market = _market()
+    if case == "breaker":
+        doc = {"tripped": True, "severity": "halted", "reasons": [{"code": "h6_critical_stress"}], "evaluated_at_ms": T0 + H}
+        write_json_atomic(root / "circuit_breaker.json", doc)
+    else:
+        market[1][JUMPY] = []
+    after = _legs(_tick(root, market, T0 + H))
+    assert after[JUMPY] == pytest.approx(before[JUMPY], rel=1e-3)
+
+
 def test_the_fund_limit_still_cuts_a_basket_that_broke_its_own(tmp_path: Path) -> None:
     _fund(tmp_path)
     budget = _fund_budget(tmp_path, {SHOCK: {JUMPY: 0.10}, VR: {JUMPY: 0.10}, CLV: {JUMPY: 0.10}})

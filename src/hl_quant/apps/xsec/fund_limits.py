@@ -19,8 +19,8 @@ from hl_quant.common.portfolio_store import PRIMARY_ID, portfolio_store
 from hl_quant.hl_portfolio_netting import risk_underlying
 from hl_quant.portfolio.coin_risk import coin_cap, load_coin_risk
 
-# The fund ticks every hour. Without a fresh state nobody knows whether it still holds the basket.
-FUND_STATE_MAX_AGE_MS = 3 * MS_PER_HOUR
+# Longer than the slowest fund schedule (every 4 hours). An older state does not tell what the fund holds now.
+FUND_STATE_MAX_AGE_MS = 6 * MS_PER_HOUR
 # A held leg is cut only once it outgrows its limit by this much, so price noise does not trade it every hour.
 LEG_LIMIT_BAND = 0.05
 
