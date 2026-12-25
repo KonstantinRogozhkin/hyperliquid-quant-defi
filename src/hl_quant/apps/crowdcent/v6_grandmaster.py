@@ -377,7 +377,8 @@ def fit_predict_uncrowded_drop(
 def _rows_with_both_targets(train_df: pd.DataFrame) -> pd.DataFrame:
     """The networks share one loss for both horizons: a single row without an outcome would turn every weight into NaN."""
     targets = train_df[["target_10d", "target_30d"]].to_numpy(dtype=np.float64)
-    return train_df.loc[np.isfinite(targets).all(axis=1)].reset_index(drop=True)
+    known = np.flatnonzero(np.isfinite(targets).all(axis=1))
+    return train_df.iloc[known].reset_index(drop=True)
 
 
 def fit_predict_neural_set_and_tabm(
