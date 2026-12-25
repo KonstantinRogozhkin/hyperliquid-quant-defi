@@ -17,7 +17,6 @@ from hl_quant.analytics.sleeve_rows import _compute_row_neutrality_audit, _compu
 from hl_quant.analytics.sources import _load_testnet_live_series
 from hl_quant.diagnostics.telemetry.trades import build_trades_payload
 from hl_quant.diagnostics.window_pnl import window_sleeve_pnl
-from hl_quant.domain.share_history import last_tick_upto
 from hl_quant.hl_payback import _build_forecast_fan, build_payback_payload
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 from hl_quant.hl_strategy_updates import build_strategy_detail_payload
@@ -457,6 +456,8 @@ def test_tear_sheet_names_its_source() -> None:
 
 
 def test_a_book_without_ticks_in_the_window_has_no_window_result() -> None:
+    from hl_quant.domain.share_history import last_tick_upto
+
     ticks = (["2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z"], [1.0, 1.1], None)
     cutoff = int(datetime(2026, 12, 2, 12, tzinfo=timezone.utc).timestamp() * 1000)
     assert last_tick_upto(ticks, cutoff) is None
