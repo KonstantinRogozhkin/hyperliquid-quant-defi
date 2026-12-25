@@ -292,6 +292,7 @@ class OverviewBuilder:
         cache_lock: threading.Lock | threading.RLock,
         health: Callable[[], tuple[dict[str, Any], list[Any]]],
         clock: Any = time,
+        turn: threading.Lock | None = None,
     ) -> None:
         self._api = api
         self._data_root = data_root
@@ -300,12 +301,15 @@ class OverviewBuilder:
         self._lock = cache_lock
         self._health = health
         self._clock = clock
+        # Background rebuilds of the whole app run one at a time (``BackgroundRefresher.turn``).
+        self._turn = turn if turn is not None else threading.Lock()
         self._base_build_lock = threading.Lock()
         self._build_lock = threading.Lock()
         self._response_build_lock = threading.Lock()
         self._base_cache: dict[str, Any] = {"fp": None, "payload": None}
         self._cache: dict[str, Any] = {"fp": None, "raw": None, "sanitized": None}
-        self.response_cache: dict[str, Any] = {"etag": None, "json_bytes": None, "built_mono": 0.0}
+        # ``parts`` are the inputs of an ``?include=`` answer: stripped document, health flags, anomalies.
+        self.response_cache: dict[str, Any] = {"etag": None, "json_bytes": None, "built_mono": 0.0, "parts": None}
         self._bg_refreshing = False
 
     def _cached(self, fp: Any, sanitized: bool) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -389,10 +393,10 @@ class OverviewBuilder:
             # Drop the engine ring buffers before the recursive redaction pass: they never leave
             # the process, so scanning them first only burned CPU. Everything emitted is still
             # sanitized below; the doctor keeps reading the full sanitized overview.
-            raw_full = self.payload(sanitized=False)
+            stripped = strip_overview_internal_bloat(self.payload(sanitized=False))
             health_flags, active_anomalies = self._health()
             combined = {
-                **self._api.sanitize_json(strip_overview_internal_bloat(raw_full)),
+                **self._api.sanitize_json(stripped),
                 "system_health_flags": health_flags,
                 "active_anomalies": active_anomalies,
             }
@@ -401,6 +405,7 @@ class OverviewBuilder:
                 self.response_cache["etag"] = etag
                 self.response_cache["json_bytes"] = serialized
                 self.response_cache["built_mono"] = self._clock.monotonic()
+                self.response_cache["parts"] = (stripped, health_flags, active_anomalies)
             return serialized
 
     def is_hot(self, etag: str) -> bool:
@@ -416,7 +421,8 @@ class OverviewBuilder:
 
         def _worker() -> None:
             try:
-                self.response_bytes(target_etag)
+                with self._turn:
+                    self.response_bytes(target_etag)
             except Exception:
                 self._api.logger.debug("background overview refresh failed", exc_info=True)
             finally:

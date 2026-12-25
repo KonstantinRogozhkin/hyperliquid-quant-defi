@@ -113,25 +113,50 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
     should_warmup = ctx.should_warmup
     include_bytes_cache: OrderedDict[tuple[str, frozenset[str]], bytes] = OrderedDict()
 
+    def _include_bytes(
+        requested: frozenset[str],
+        source_etag: str,
+        parts: Callable[[], tuple[dict[str, Any], dict[str, Any], list[Any]]],
+    ) -> bytes:
+        """Encoded ``?include=`` subset of the full overview that ``source_etag`` names (built from ``parts``)."""
+        cache_key = (source_etag, requested)
+        with cache_lock:
+            serialized = include_bytes_cache.get(cache_key)
+        if serialized is None:
+            stripped, health_flags, active_anomalies = parts()
+            filtered = select_overview_include(stripped, requested, health_flags, active_anomalies, api.sanitize_json)
+            serialized = json.dumps(filtered, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        with cache_lock:
+            include_bytes_cache[cache_key] = serialized
+            include_bytes_cache.move_to_end(cache_key)
+            while len(include_bytes_cache) > _INCLUDE_BYTES_CACHE_MAX:
+                include_bytes_cache.popitem(last=False)
+        return serialized
+
+    def _build_include_parts() -> tuple[dict[str, Any], dict[str, Any], list[Any]]:
+        health_flags, active_anomalies = ctx.overview_health()
+        stripped = _strip_overview_internal_bloat(_build_overview_payload(sanitized=False))
+        return stripped, health_flags, active_anomalies
+
     # Always returns ready ``Response`` bytes, so ``response_model`` only documents the contract.
     @router.get("/api/v1/overview", response_model=OverviewResponse)
     def overview(request: Request, response: Response, include: str | None = None) -> Any:
         api._no_store(response)
         inc_raw = str(include or "").strip().lower()
         ov_fp = _artifact_fingerprint(id(api.collect_dashboard_payload), ttl_seconds=30, include_ttl_bucket=False)
-        ov_etag = _weak_etag(
-            f"overview:{inc_raw or 'all'}",
-            ov_fp,
-            extra=_freshness_validator(ov_fp, max_age_bucket_s=120),
+        ov_etag = _weak_etag("overview:all", ov_fp, extra=_freshness_validator(ov_fp, max_age_bucket_s=120))
+        full = not inc_raw or inc_raw == "all"
+        not_mod = _maybe_not_modified(
+            request, response, ov_etag if full else _weak_etag(f"overview:{inc_raw}", (ov_etag,))
         )
-        not_mod = _maybe_not_modified(request, response, ov_etag)
         if not_mod is not None:
             return not_mod
-        if not inc_raw or inc_raw == "all":
-            with cache_lock:
-                cached_etag = overview_response_cache["etag"]
-                cached_bytes = overview_response_cache["json_bytes"]
-                cached_age_s = time.monotonic() - float(overview_response_cache["built_mono"] or 0.0)
+        with cache_lock:
+            cached_etag = overview_response_cache["etag"]
+            cached_bytes = overview_response_cache["json_bytes"]
+            cached_parts = overview_response_cache["parts"]
+            cached_age_s = time.monotonic() - float(overview_response_cache["built_mono"] or 0.0)
+        if full:
             if cached_etag == ov_etag and cached_bytes is not None:
                 return Response(
                     content=cached_bytes,
@@ -157,28 +182,22 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
                 headers={"Cache-Control": "no-store", "ETag": ov_etag},
             )
         requested = frozenset(part.strip() for part in inc_raw.split(",") if part.strip())
-        cache_key = (ov_etag, requested)
-        with cache_lock:
-            cached_include = include_bytes_cache.get(cache_key)
-            if cached_include is not None:
-                include_bytes_cache.move_to_end(cache_key)
-        if cached_include is not None:
-            return Response(
-                content=cached_include,
-                media_type="application/json",
-                headers={"Cache-Control": "no-store", "ETag": ov_etag},
-            )
-        health_flags, active_anomalies = ctx.overview_health()
-        stripped = _strip_overview_internal_bloat(_build_overview_payload(sanitized=False))
-        filtered = select_overview_include(stripped, requested, health_flags, active_anomalies, api.sanitize_json)
-        serialized = json.dumps(filtered, allow_nan=False, separators=(",", ":")).encode("utf-8")
-        with cache_lock:
-            include_bytes_cache[cache_key] = serialized
-            include_bytes_cache.move_to_end(cache_key)
-            while len(include_bytes_cache) > _INCLUDE_BYTES_CACHE_MAX:
-                include_bytes_cache.popitem(last=False)
+        source_etag, parts = ov_etag, _build_include_parts
+        if cached_parts is not None and cached_etag:
+            with cache_lock:
+                current_ready = (ov_etag, requested) in include_bytes_cache
+            # The home page asks for a subset: cut it from the last full copy, under the same 120s rule.
+            serve_stale = should_warmup and cached_etag != ov_etag and not current_ready and cached_age_s <= 120.0
+            if serve_stale:
+                _trigger_overview_bg_refresh(ov_etag)
+            if serve_stale or cached_etag == ov_etag:
+                source_etag, parts = str(cached_etag), lambda: cached_parts
+        inc_etag = _weak_etag(f"overview:{inc_raw}", (source_etag,))
+        not_mod = _maybe_not_modified(request, response, inc_etag)
+        if not_mod is not None:
+            return not_mod
         return Response(
-            content=serialized,
+            content=_include_bytes(requested, source_etag, parts),
             media_type="application/json",
-            headers={"Cache-Control": "no-store", "ETag": ov_etag},
+            headers={"Cache-Control": "no-store", "ETag": inc_etag},
         )

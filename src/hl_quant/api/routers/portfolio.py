@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 
+from hl_quant.api.analytics_cache import AnalyticsSnapshot
 from hl_quant.api.context import ApiContext
 from hl_quant.api.responses import prevalidated_json
 from hl_quant.api.schemas import PortfolioCompareResponse, PortfolioDetailResponse, V2ArchitectureResponse
@@ -82,19 +83,22 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         return _cached_subroute("spot_perp", _build)
 
-    @router.get("/api/v1/portfolios", response_model=PortfolioCompareResponse)
-    def portfolios(response: Response) -> Response:
-        """Every running portfolio side by side: results, daily equity curve, open positions."""
+    def _compare_payload(snapshot: AnalyticsSnapshot, *, stale_for: Response | None = None) -> Any:
         from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
-        api._no_store(response)
-        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
-        payload = _cached_subroute(
+        return _cached_subroute(
             "portfolios",
             lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
             source_version=snapshot.version,
+            stale_for=stale_for,
         )
-        return prevalidated_json(payload, response)
+
+    @router.get("/api/v1/portfolios", response_model=PortfolioCompareResponse)
+    def portfolios(response: Response) -> Response:
+        """Every running portfolio side by side: results, daily equity curve, open positions."""
+        api._no_store(response)
+        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
+        return prevalidated_json(_compare_payload(snapshot, stale_for=response), response)
 
     @router.get("/api/v1/portfolios/live")
     def portfolios_live(response: Response) -> dict[str, Any]:
@@ -104,15 +108,10 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         its tick values and ``marks.live`` is false. Recomputed at most every 2 seconds.
         """
         from hl_quant.hl_live_marks import build_live_overlay
-        from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
         api._no_store(response)
         snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
-        base = _cached_subroute(
-            "portfolios",
-            lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
-            source_version=snapshot.version,
-        )
+        base = _compare_payload(snapshot, stale_for=response)
 
         def _build() -> dict[str, Any]:
             return build_live_overlay(resolved_data_root, base if isinstance(base, dict) else {})
@@ -127,25 +126,22 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         watch and the tail of its tick and rebalance ledgers.
         """
         from hl_quant.common.portfolio_store import store_for_row_id
-        from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload, build_portfolio_detail_payload
+        from hl_quant.hl_portfolio_compare import build_portfolio_detail_payload
 
         api._no_store(response)
         if store_for_row_id(resolved_data_root, portfolio_id) is None:
             raise HTTPException(status_code=404, detail="not a fund portfolio")
         snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
-        base = _cached_subroute(
-            "portfolios",
-            lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
-            source_version=snapshot.version,
-        )
+        base = _compare_payload(snapshot, stale_for=response)
         listed = {p.get("id") for p in (base or {}).get("portfolios") or [] if isinstance(p, dict)}
         if portfolio_id not in listed:
             # Checked before caching: an unknown id never gets a cache entry of its own.
             raise HTTPException(status_code=404, detail="portfolio not found")
         out = _cached_subroute(
             f"portfolio_detail:{portfolio_id}",
-            lambda: build_portfolio_detail_payload(resolved_data_root, portfolio_id, base),
+            lambda: build_portfolio_detail_payload(resolved_data_root, portfolio_id, _compare_payload(snapshot)),
             source_version=snapshot.version,
+            stale_for=response,
         )
         if out is None:
             raise HTTPException(status_code=404, detail="portfolio not found")

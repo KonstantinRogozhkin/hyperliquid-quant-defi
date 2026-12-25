@@ -91,7 +91,7 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 epoch_id=e_key,
             )
 
-        return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_key or ''}", _build)
+        return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_key or ''}", _build, stale_for=response)
 
     @router.get("/api/v1/diagnostics/doctor", response_model=DoctorDiagnosticsResponse)
     def diagnostics_doctor(
@@ -116,13 +116,14 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
 
-        checks = ctx.doctor_checks(w_clean, e_key)
+        checks = ctx.doctor_checks(w_clean, e_key, stale_for=response)
         # Epoch comparison always spans the entire ledger, independent of the
         # checks' window. Cache and sanitize it separately from the health summary.
         epochs = _cached_subroute(
             "doctor:deploy_epochs",
             lambda: compute_deploy_epoch_comparison(resolved_data_root, build_sha=resolved_sha),
             include_freshness=True,
+            stale_for=response,
         )
         return {**checks, "deploy_epochs": epochs}
 
@@ -164,4 +165,4 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
             an = _build_analytics_cached(sanitized=True)
             return api.build_risk_stress_payload(resolved_data_root, overview=ov, analytics=an)
 
-        return _cached_subroute("risk_stress", _build)
+        return _cached_subroute("risk_stress", _build, stale_for=response)

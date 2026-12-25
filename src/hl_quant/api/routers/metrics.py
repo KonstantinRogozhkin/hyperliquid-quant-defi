@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import os
 import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -18,6 +19,9 @@ from fastapi.responses import PlainTextResponse
 
 from hl_quant.api.context import ApiContext
 from hl_quant.metrics import AUTOPILOT_WATCH_METRIC_FAMILIES, render_worker_health_metrics
+
+# Oldest slow body a scrape may get while its rebuild runs in the background: two 60s scrape intervals.
+SLOW_BODY_MAX_AGE_S = 120.0
 
 
 def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -38,7 +42,9 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
     metrics_realtime_build_lock = threading.Lock()
 
     metrics_diag_cache: dict[str, Any] = {"fp": None, "bundle": None}
-    metrics_slow_cache: dict[str, Any] = {"fp": None, "body": None, "metric_names": frozenset()}
+    metrics_slow_cache: dict[str, Any] = {
+        "fp": None, "body": None, "metric_names": frozenset(), "scope": None, "built_mono": 0.0,
+    }
     metrics_realtime_cache: dict[str, Any] = {"fp": None, "body": None}
     metrics_response_cache: dict[str, Any] = {"fp": None, "body": None}
 
@@ -148,52 +154,61 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 id(api.build_metrics_diagnostics_bundle),
                 id(api.render_prometheus_metrics),
             )
-            slow_body: str | None = None
-            slow_metric_names: frozenset[str] = frozenset()
-            slow_render_errors = 0
-            with cache_lock:
-                if metrics_slow_cache["fp"] == slow_metrics_fp and metrics_slow_cache["body"] is not None:
-                    slow_body = metrics_slow_cache["body"]
-                    slow_metric_names = metrics_slow_cache["metric_names"]
+            # Only a body built for the same reader (bearer or public), address exposure and epoch may stand in.
+            slow_scope = (*slow_metrics_fp[2:], ctx.serving_scope())
 
-            if slow_body is None:
+            def _build_slow_body() -> tuple[str, frozenset[str], int]:
                 with metrics_build_lock:
                     with cache_lock:
                         if metrics_slow_cache["fp"] == slow_metrics_fp and metrics_slow_cache["body"] is not None:
-                            slow_body = metrics_slow_cache["body"]
-                            slow_metric_names = metrics_slow_cache["metric_names"]
-                    if slow_body is None:
-                        overview_payload, analytics_payload, diagnostics_bundle, slow_render_errors = (
-                            _load_slow_metrics_inputs()
+                            return metrics_slow_cache["body"], metrics_slow_cache["metric_names"], 0
+                    overview_payload, analytics_payload, diagnostics_bundle, errors = _load_slow_metrics_inputs()
+                    try:
+                        built_body = api.render_prometheus_metrics(
+                            overview_payload,
+                            analytics=analytics_payload,
+                            diagnostics=diagnostics_bundle,
+                            v2_architecture=None,
+                            data_root=resolved_data_root,
+                            include_v2_architecture=False,
                         )
-                        try:
-                            slow_body = api.render_prometheus_metrics(
-                                overview_payload,
-                                analytics=analytics_payload,
-                                diagnostics=diagnostics_bundle,
-                                v2_architecture=None,
-                                data_root=resolved_data_root,
-                                include_v2_architecture=False,
+                    except Exception:
+                        if analytics_payload is None and diagnostics_bundle is None:
+                            raise
+                        api.logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
+                        errors += 1
+                        built_body = api.render_prometheus_metrics(
+                            overview_payload,
+                            analytics=None,
+                            diagnostics=None,
+                            v2_architecture=None,
+                            data_root=resolved_data_root,
+                            include_v2_architecture=False,
+                        )
+                    names = api._extract_prometheus_metric_names(built_body)
+                    if errors == 0:
+                        with cache_lock:
+                            metrics_slow_cache.update(
+                                fp=slow_metrics_fp, body=built_body, metric_names=names, scope=slow_scope,
+                                built_mono=time.monotonic(),
                             )
-                        except Exception:
-                            if analytics_payload is None and diagnostics_bundle is None:
-                                raise
-                            api.logger.exception("metrics: analytics-derived rendering failed; emitting overview-only metrics")
-                            slow_render_errors += 1
-                            slow_body = api.render_prometheus_metrics(
-                                overview_payload,
-                                analytics=None,
-                                diagnostics=None,
-                                v2_architecture=None,
-                                data_root=resolved_data_root,
-                                include_v2_architecture=False,
-                            )
-                        slow_metric_names = api._extract_prometheus_metric_names(slow_body)
-                        if slow_render_errors == 0:
-                            with cache_lock:
-                                metrics_slow_cache["fp"] = slow_metrics_fp
-                                metrics_slow_cache["body"] = slow_body
-                                metrics_slow_cache["metric_names"] = slow_metric_names
+                    return built_body, names, errors
+
+            with cache_lock:
+                slow_hit = dict(metrics_slow_cache)
+            if slow_hit["body"] is not None and slow_hit["fp"] == slow_metrics_fp:
+                slow_body, slow_metric_names, slow_render_errors = slow_hit["body"], slow_hit["metric_names"], 0
+            elif (
+                ctx.should_warmup
+                and slow_hit["body"] is not None
+                and slow_hit["scope"] == slow_scope
+                and time.monotonic() - slow_hit["built_mono"] <= SLOW_BODY_MAX_AGE_S
+            ):
+                # A scrape never waits for the rebuild; heartbeat and artifact age are rendered fresh below.
+                ctx.refresher.start("metrics", _build_slow_body)
+                slow_body, slow_metric_names, slow_render_errors = slow_hit["body"], slow_hit["metric_names"], 0
+            else:
+                slow_body, slow_metric_names, slow_render_errors = _build_slow_body()
 
             http_metrics_snap = api_http_telemetry.snapshot()
             http_metrics_key = (

@@ -35,6 +35,7 @@ from fastapi import FastAPI, Request, Response
 
 from hl_quant.common.env import build_sha as env_build_sha, data_root as env_data_root, env_bool
 from hl_quant.api.analytics_cache import AnalyticsCache
+from hl_quant.api.background_refresh import BackgroundRefresher
 from hl_quant.api.freshness import FreshnessEvaluator, maybe_not_modified
 from hl_quant.api.live_account_service import LiveDeskService
 from hl_quant.api.overview_payload import OverviewBuilder, overview_health_flags, strip_overview_internal_bloat
@@ -77,8 +78,8 @@ class ApiContext:
     strip_overview_internal_bloat: Callable[[dict[str, Any]], dict[str, Any]]
     cached_subroute: Callable[..., Any]
     worker_state_signature: Callable[[], tuple[Any, ...]]
-
-
+    refresher: BackgroundRefresher
+    serving_scope: Callable[[], tuple[Any, ...]]
 
 
 def make_lifespan(
@@ -173,31 +174,50 @@ def build_api_context(
     freshness = FreshnessEvaluator(
         api=api, data_root=resolved_data_root, build_sha=resolved_sha, cache_lock=cache_lock, clock=clock
     )
-    subroutes = SubrouteCache(lock=cache_lock, sanitize=lambda raw: api.sanitize_json(raw))
+    refresher = BackgroundRefresher()
+    subroutes = SubrouteCache(
+        lock=cache_lock, sanitize=lambda raw: api.sanitize_json(raw), scope=freshness.serving_scope
+    )
 
     def _cached_subroute(
         route_key: str,
         builder: Any,
         *,
         cache_none: bool = False,
+        stale_for: Response | None = None,
         **fingerprint_opts: Any,
     ) -> Any:
         """Cache a sanitized route payload until its input artifacts change or its time bucket rolls.
 
         ``fingerprint_opts`` are those of :meth:`FreshnessEvaluator.subroute_fingerprint`;
         ``cache_none=True`` also remembers a ``None`` result (a 404) for the same fingerprint.
+        ``stale_for`` is the response of a heavy route: in server mode it gets the previous payload at once
+        while one background rebuild runs, without an ``ETag``, which describes the current files.
         """
         fp = freshness.subroute_fingerprint(route_key, **fingerprint_opts)
+        if stale_for is not None and should_warmup:
+            is_stale, payload = subroutes.last_built(route_key, fp)
+            if is_stale:
+                refresher.start(
+                    f"route:{route_key}",
+                    lambda: _cached_subroute(route_key, builder, cache_none=cache_none, **fingerprint_opts),
+                )
+                del stale_for.headers["ETag"]
+                return payload
         return subroutes.get_or_build(route_key, fp, builder, cache_none=cache_none)
 
     analytics_cache = AnalyticsCache(
         version=freshness.analytics_version,
         build=lambda: api.build_desk_analytics_payload(resolved_data_root),
         sanitize=lambda raw: api.sanitize_json(raw),
+        refresher=refresher,
     )
 
     def _doctor_checks(
-        window: str, epoch_id: str | None, overview: dict[str, Any] | None = None,
+        window: str,
+        epoch_id: str | None,
+        overview: dict[str, Any] | None = None,
+        stale_for: Response | None = None,
     ) -> dict[str, Any]:
         e_key = api._resolve_epoch_cache_key(resolved_data_root, epoch_id, build_sha=resolved_sha)
         return _cached_subroute(
@@ -215,6 +235,7 @@ def build_api_context(
                 include_deploy_epochs=False,
             ),
             include_freshness=True,
+            stale_for=stale_for,
         )
 
     def _overview_health(full: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[Any]]:
@@ -229,6 +250,7 @@ def build_api_context(
         cache_lock=cache_lock,
         health=_overview_health,
         clock=clock,
+        turn=refresher.turn,
     )
 
     def _warm_once() -> None:
@@ -237,8 +259,10 @@ def build_api_context(
             "overview:all", ov_fp, extra=freshness.freshness_validator(ov_fp, max_age_bucket_s=120)
         )
         if not overview_builder.is_hot(ov_etag):
-            overview_builder.response_bytes(ov_etag)
-        analytics_cache.get()
+            with refresher.turn:
+                overview_builder.response_bytes(ov_etag)
+        with refresher.turn:
+            analytics_cache.get()
 
     def _close_owned_live_desk() -> None:
         close = getattr(live_desk, "close", None)
@@ -280,4 +304,6 @@ def build_api_context(
         strip_overview_internal_bloat=strip_overview_internal_bloat,
         cached_subroute=_cached_subroute,
         worker_state_signature=freshness.worker_state_signature,
+        refresher=refresher,
+        serving_scope=freshness.serving_scope,
     )

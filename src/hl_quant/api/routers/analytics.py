@@ -43,6 +43,7 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 epoch_id=None,
             ),
             sanitize=lambda raw: api.sanitize_json(raw),
+            refresher=ctx.refresher,
         )
 
     window_caches: dict[str, AnalyticsCache] = {w: _window_cache(w) for w in _SWR_WINDOWS}
