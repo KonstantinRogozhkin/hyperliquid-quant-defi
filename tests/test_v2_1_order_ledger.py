@@ -493,7 +493,7 @@ def test_reconciliation_integrates_order_ledger_known_coins_and_fails_soft(tmp_p
             OrderEventType.ORDER_ACK_RESTING,
             cloid=cloid,
             oid=3001,
-            venue="testnet",
+            venue="testnet_live",
             strategy_id="exec",
             coin="HYPE",
             side="buy",

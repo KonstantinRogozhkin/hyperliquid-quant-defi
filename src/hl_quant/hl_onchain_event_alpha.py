@@ -37,11 +37,11 @@ import pandas as pd
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import hl_liquidation_and_funding_alpha as liq
 from hl_quant.common.parquet import append_parquet_bounded as _append_parquet, write_parquet_atomic as _write_parquet_atomic
-from hl_quant.data.whale_walls import MAX_KEEP_MS, walls_to_publish
-from hl_quant.hl_circuit_breaker import CircuitBreakerConfig
-
-# The circuit breaker stops the fund on a gap from the oracle in any of these coins.
-_SYSTEMIC_COINS = frozenset(CircuitBreakerConfig().h6_systemic_coins)
+from hl_quant.data.market_stress import (
+    extract_h6_book_mark_oracle_dislocations as extract_h6_book_mark_oracle_dislocations,
+    publish_h6_first,
+)
+from hl_quant.data.whale_walls import hlp_skew_to_publish, walls_to_publish
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,78 +268,6 @@ def extract_h5_hlp_inventory_skew(
         )
     rows.sort(key=lambda r: (-int(r["alert"]), -float(r["hlp_abs_usd"])))
     keep_n = max(int(cfg.h5_top_n), sum(1 for r in rows if r["alert"]))
-    return rows[:keep_n]
-
-
-def extract_h6_book_mark_oracle_dislocations(
-    perps_raw: dict[str, dict[str, Any]],
-    *,
-    ts_ms: int,
-    cfg: OnChainEventConfig,
-) -> list[dict[str, Any]]:
-    """Extract H6 ``BookMid vs Mark vs Oracle`` stress dislocations across liquid HyperCore perps.
-
-    Separates three distinct microstructure regimes:
-    - ``CRASH_BOOK_STRESS``: ``|mid_vs_mark_bps| >= 50`` (acute liquidation book vacuum, highest alert priority).
-    - ``ORACLE_DECOUPLING``: ``|mark_vs_oracle_bps| >= 50`` under normal funding (``|funding APR| < 150%``).
-    - ``CROWDED_FUNDING_BASIS``: ``|mark_vs_oracle_bps| >= 50`` paired with extreme funding
-      (e.g., ``INIT`` at ``-494% APR``) — structural crowded-short discount logged for study without
-      spamming crash alerts unless it exceeds ``h6_crowded_basis_alert_bps`` (200 bps). Never used for the
-      breaker's systemic coins: there a lasting gap causes the extreme funding, not the other way round.
-    """
-    rows: list[dict[str, Any]] = []
-    for coin, info in perps_raw.items():
-        day_vol = _f(info.get("day_vol_usd"))
-        mark_px = _f(info.get("mark_px"))
-        mid_px = _f(info.get("mid_px")) if _f(info.get("mid_px")) > 0 else mark_px
-        oracle_px = _f(info.get("oracle_px")) if _f(info.get("oracle_px")) > 0 else mark_px
-        fund_h = _f(info.get("funding_hourly"))
-        fund_apr = fund_h * 24.0 * 365.0 * 100.0
-        if day_vol < cfg.h6_min_vol_usd or mark_px <= 0 or oracle_px <= 0 or mid_px <= 0:
-            continue
-        mid_vs_mark_bps = (mid_px - mark_px) / mark_px * 1e4
-        mark_vs_oracle_bps = (mark_px - oracle_px) / oracle_px * 1e4
-        max_disloc = max(abs(mid_vs_mark_bps), abs(mark_vs_oracle_bps))
-        if max_disloc < cfg.h6_min_log_bps:
-            continue
-
-        is_book_crash = abs(mid_vs_mark_bps) >= cfg.h6_alert_mid_mark_bps
-        is_crowded_funding = coin.upper() not in _SYSTEMIC_COINS and abs(fund_apr) >= cfg.h6_crowded_funding_apr_pct
-        if is_book_crash:
-            stress_type = "CRASH_BOOK_STRESS"
-            is_alert = True
-        elif abs(mid_vs_mark_bps) >= abs(mark_vs_oracle_bps):
-            stress_type = "BOOK_STRESS"
-            is_alert = False
-        elif is_crowded_funding:
-            stress_type = "CROWDED_FUNDING_BASIS"
-            is_alert = abs(mark_vs_oracle_bps) >= cfg.h6_crowded_basis_alert_bps
-        else:
-            stress_type = "ORACLE_DECOUPLING"
-            is_alert = abs(mark_vs_oracle_bps) >= cfg.h6_alert_mark_oracle_bps
-
-        rows.append(
-            {
-                "ts_ms": ts_ms,
-                "hypothesis": "H6_MARK_ORACLE_STRESS",
-                "coin": coin,
-                "mid_px": mid_px,
-                "mark_px": mark_px,
-                "oracle_px": oracle_px,
-                "mid_vs_mark_bps": round(mid_vs_mark_bps, 2),
-                "mark_vs_oracle_bps": round(mark_vs_oracle_bps, 2),
-                "max_disloc_bps": round(max_disloc, 2),
-                "funding_apr_pct": round(fund_apr, 1),
-                "day_vol_usd": round(day_vol, 2),
-                "stress_type": stress_type,
-                "alert": is_alert,
-                "ret_15m_bps": np.nan,
-                "ret_1h_bps": np.nan,
-                "ret_4h_bps": np.nan,
-            }
-        )
-    rows.sort(key=lambda r: (-int(r["alert"]), -float(r["max_disloc_bps"])))
-    keep_n = max(int(cfg.h6_top_n), sum(1 for r in rows if r["alert"]))
     return rows[:keep_n]
 
 
@@ -643,33 +571,6 @@ def _load_fresh_hyperevm_snapshot(
 # --------------------------------------------------------------------------- Orchestrator
 
 
-def _publish_h6_first(
-    latest_path: Path, prev_snapshot: dict[str, Any] | None, perps: dict[str, dict[str, Any]], *, ts_ms: int, cfg: OnChainEventConfig
-) -> None:
-    """Put the market stress into the last snapshot before the slower sources of the tick answer.
-
-    The circuit breaker lives on H6, which needs nothing but the perp prices: a dead HyperEVM RPC, HLP vault or
-    whale scan must not leave it with old ones. ``ts_ms`` stays old, so the readers of the other parts see their age.
-    """
-    if not perps or not prev_snapshot:
-        return
-    h6_rows = extract_h6_book_mark_oracle_dislocations(perps, ts_ms=ts_ms, cfg=cfg)
-    write_json_atomic(latest_path, {**prev_snapshot, "h6_events": h6_rows, "h6_ts_ms": ts_ms})
-
-
-def _hlp_skew_to_publish(
-    rows: list[dict[str, Any]], prev_snapshot: dict[str, Any] | None, *, inventory_read: bool, now_ms: int
-) -> list[dict[str, Any]]:
-    """``rows`` of this scan, or the previous ``h5_events`` (with their own ``ts_ms``) when a vault did not answer."""
-    if inventory_read:
-        return rows
-    return [
-        r
-        for r in (prev_snapshot or {}).get("h5_events") or []
-        if isinstance(r, dict) and 0 <= now_ms - int(r.get("ts_ms") or 0) <= MAX_KEEP_MS
-    ]
-
-
 def run_onchain_event_tick(
     *,
     state_dir: Path,
@@ -755,7 +656,7 @@ def run_onchain_event_tick(
                     else:
                         perps = dict(perps_raw or {})
                         marks = dict(mark_prices or {})
-                    _publish_h6_first(latest_path, prev_snapshot, perps, ts_ms=ts_ms, cfg=cfg)
+                    publish_h6_first(latest_path, prev_snapshot, perps, ts_ms=ts_ms, cfg=cfg)
 
                     if f_evm is not None:
                         evm_snap = f_evm.result()
@@ -783,7 +684,7 @@ def run_onchain_event_tick(
                 else:
                     perps = dict(perps_raw or {})
                     marks = dict(mark_prices or {})
-                _publish_h6_first(latest_path, prev_snapshot, perps, ts_ms=ts_ms, cfg=cfg)
+                publish_h6_first(latest_path, prev_snapshot, perps, ts_ms=ts_ms, cfg=cfg)
 
                 if need_evm:
                     evm_snap = evm.run_hyperevm_defi_scan()
@@ -817,7 +718,7 @@ def run_onchain_event_tick(
         whales_failed=liq_snap.whales_failed, whales_scanned=liq_snap.whales_scanned, now_ms=ts_ms,
     )
     h4_rows = extract_h4_evm_dislocations(evm_snap, ts_ms=ts_ms, cfg=cfg)
-    h5_rows = _hlp_skew_to_publish(
+    h5_rows = hlp_skew_to_publish(
         extract_h5_hlp_inventory_skew(child_states, marks, hlp_tvl_usd=tvl_val, ts_ms=ts_ms, cfg=cfg), prev_snapshot,
         inventory_read=bool(child_states), now_ms=ts_ms,
     )

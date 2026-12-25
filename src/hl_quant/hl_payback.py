@@ -1321,11 +1321,7 @@ def _build_go_live_gate(
     attr = dict_or_empty(ov.get("attribution"))
     alo_fill = _sf(attr.get("real_alo_fill_rate_pct"), 0.0)
     total_fills = int(_sf(attr.get("total_fills"), 0.0))
-    tn_risk = (
-        testnet_risk
-        if isinstance(testnet_risk, dict)
-        else dict_or_empty(ov.get("testnet_risk"))
-    )
+    tn_risk = testnet_risk if isinstance(testnet_risk, dict) else dict_or_empty(ov.get("testnet_risk"))
     tn_risk_present = bool(
         isinstance(tn_risk, dict)
         and any(
@@ -1371,9 +1367,7 @@ def _build_go_live_gate(
         raw_td = bridge_doc.get("total_tracking_diff_bps")
         if raw_td is not None and math.isfinite(_sf(raw_td, float("nan"))):
             bridge_diff_bps = round(_sf(raw_td, 0.0), 2)
-        bridge_comp = (
-            dict_or_empty(bridge_doc.get("bridge_components_bps"))
-        )
+        bridge_comp = dict_or_empty(bridge_doc.get("bridge_components_bps"))
         raw_um = bridge_doc.get("universe_mismatch_bps")
         if raw_um is None:
             raw_um = bridge_comp.get("universe_mismatch_bps")
@@ -1393,6 +1387,9 @@ def _build_go_live_gate(
         and all(completeness.get(k) is True for k in ("has_paper_comparison", "comparable_sources", "has_window_fills"))
     )
     recon_pass = recon_present and recon_ok and comparable and not bridge_breached
+    not_comparable = ("Insufficient matched fills or returns", "Нет сопоставимых исполнений или доходностей")
+    if "+" in str(attr.get("signal_source") or ""):  # the bridge compares with one book, see its ``comparable``
+        not_comparable = ("Nothing to compare with: the signal mixes several books", "Сравнивать не с чем: сигнал собран из нескольких книг")
 
     c1_pass = ap_days >= 14.0
     c2_pass = tot_closed >= 5 and hit_rate_pct >= 60.0
@@ -1591,7 +1588,7 @@ def _build_go_live_gate(
                     else (
                         f"Bridge diff {bridge_diff_bps:+.0f} bps"
                         if (comparable and bridge_breached and bridge_diff_bps is not None)
-                        else ("Clean" if comparable else "Insufficient matched fills or returns")
+                        else ("Clean" if comparable else not_comparable[0])
                     )
                 )
             ),
@@ -1604,7 +1601,7 @@ def _build_go_live_gate(
                     else (
                         f"Мост {bridge_diff_bps:+.0f} б.п."
                         if (comparable and bridge_breached and bridge_diff_bps is not None)
-                        else ("Чисто" if comparable else "Нет сопоставимых исполнений или доходностей")
+                        else ("Чисто" if comparable else not_comparable[1])
                     )
                 )
             ),

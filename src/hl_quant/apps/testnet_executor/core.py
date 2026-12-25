@@ -24,6 +24,22 @@ from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 
 _logger = logging.getLogger(__name__)
 
+# What opening the ledger raises on a foreign owner, a read-only directory, a busy or a failing file.
+LEDGER_OPEN_ERRORS = (sqlite3.Error, OSError, RuntimeError, ValueError)
+
+
+def _open_writable_ledger(path: Path) -> OrderLedger:
+    """The ledger, checked for writing: a read-only file opens well and fails on the first record."""
+    ledger = OrderLedger(path)
+    try:
+        conn = ledger._require_conn()
+        conn.execute("INSERT INTO order_events SELECT * FROM order_events WHERE 0")  # no row, but it needs write access
+        conn.rollback()
+    except LEDGER_OPEN_ERRORS:
+        ledger.close()
+        raise
+    return ledger
+
 
 def _extract_ctx_value(ctx: Any, keys: tuple[str, ...]) -> tuple[bool, Any]:
     if isinstance(ctx, dict):
@@ -317,8 +333,8 @@ def ledger_tracked_adapter(
     reduce risk, but must not open positions.
     """
     try:
-        ledger = OrderLedger(default_order_ledger_path(data_root))
-    except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
+        ledger = _open_writable_ledger(default_order_ledger_path(data_root))
+    except LEDGER_OPEN_ERRORS as exc:
         _logger.warning("order_ledger_unavailable_for_leg_reconcile: %s", safe_exc_summary(exc))
         yield adapter, False
         return
@@ -350,6 +366,23 @@ def _resolve_boot_recent_fills(
             except Exception:
                 pass
     return None
+
+
+def _protect_without_ledger(
+    *, account: ex.AccountSnapshot, meta: dict[str, ex.AssetSpec], bbo: dict[str, tuple[float, float, int]],
+    adapter: ex.ExchangeAdapter, limits: ex.RiskLimits, now_ms: int, **rebalance_kwargs: Any,
+) -> dict[str, Any]:
+    """One reduce-only cycle past the ledger: the kill switch and the stops must close positions without it.
+
+    The targets are the positions already held, so nothing is traded unless a limit or a stop demands it: an order
+    the ledger does not know halts entries on the next boot, and routine trims are not worth that.
+    """
+    equity = ex.effective_perp_equity_usd(account)
+    held = {c: usd / equity for c, usd in account.position_notional_usd.items() if usd} if equity > 0.0 else {}
+    kwargs = {**rebalance_kwargs, "watchdog_reduce_only": True}
+    result = ex.execute_rebalance_cycle(account, held, meta, bbo, adapter, limits=limits, now_ms=now_ms, **kwargs)
+    result["ledger_unavailable"] = True
+    return result
 
 
 def run_executor_with_v2_core(
@@ -405,7 +438,17 @@ def run_executor_with_v2_core(
         ts_ms=ts_now,
     )
 
-    with OrderLedger(ledger_path) as ledger:
+    try:
+        opened_ledger = _open_writable_ledger(ledger_path)
+    except LEDGER_OPEN_ERRORS as exc:
+        _logger.error("order_ledger_unavailable: reduce-only cycle without it: %s", safe_exc_summary(exc))
+        return _protect_without_ledger(
+            account=account, meta=meta, bbo=bbo, adapter=adapter, limits=limits, now_ms=ts_now, asset_ctxs=asset_ctxs,
+            reference_px=reference_px, foreign_coins=foreign_coins, foreign_order_oids=foreign_order_oids,
+            **({"data_root": circuit_breaker_data_root} if circuit_breaker_data_root is not None else {}),
+            **rebalance_kwargs,
+        )
+    with opened_ledger as ledger:
         venue_adapter = _prepare_v2_venue_adapter(
             adapter,
             execute_testnet=execute_testnet,

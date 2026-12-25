@@ -963,7 +963,9 @@ def build_executor_plan(
         sources = set(paths) if eff_src == "xs_core" else set(eff_src.split("+"))
         xs_constraints = load_constraints([path for key, path in paths.items() if key in sources])
         if xs_constraints is not None and valid_targets:
-            feasible = xs_constraints.trim(valid_targets, {}, 1.0, 1e-4)
+            # A stopped coin goes to zero inside the cycle: without this its hedge would stay as a naked target.
+            kept = {coin: w for coin, w in valid_targets.items() if coin not in pre_sl_active_coins}
+            feasible = xs_constraints.trim(kept, {}, 1.0, 1e-4)
             if feasible is not None:
                 valid_targets = {coin: w for coin, w in feasible.items() if w}
     return ExecutorPlan(

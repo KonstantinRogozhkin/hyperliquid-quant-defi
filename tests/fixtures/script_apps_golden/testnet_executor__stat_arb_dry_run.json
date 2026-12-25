@@ -66,6 +66,10 @@
    "foreign_coins": [],
    "free_margin_usd": 9000.0,
    "high_water_mark_usd": 10000.0,
+   "idle_targets": {
+    "BTC": "below_min_order:$0.05",
+    "THIN": "below_min_order:$0.00"
+   },
    "is_agent_wallet": null,
    "l2_liquidity_rejections": {},
    "leg_reconciliation": null,
@@ -372,7 +376,8 @@
       "coin": "SOL",
       "stress_type": "NONE"
      }
-    ]
+    ],
+    "ts_ms": 1796000000000
    }
   }
  }

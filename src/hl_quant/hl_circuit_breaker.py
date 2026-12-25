@@ -19,14 +19,15 @@ from hl_quant.common.io import read_json_safe as _read_json, write_json_atomic a
 from hl_quant.common.num import as_float as _f
 from hl_quant.common.state_io import exclusive_directory, read_state
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.data.market_stress import SYSTEMIC_COINS
 from hl_quant.execution.breaker_freshness import (
     H6_FEED_STALE,
     STALE_EVALUATION,
     evaluation_is_stale,
-    h6_feed_gap,
     tripped_only_by,
 )
 from hl_quant.execution.fund_halt import fund_section, fund_view
+from hl_quant.execution.market_stress import h6_reason
 from hl_quant.risk.violations import merge_halt_reasons, parse_drawdown_pct_or_halt
 
 
@@ -57,7 +58,7 @@ class CircuitBreakerConfig:
     halt_on_h6_critical: bool = True
     halt_on_autopilot_nav_guard: bool = True
     halt_on_reconciliation_drift: bool = True
-    h6_systemic_coins: tuple[str, ...] = ("BTC", "ETH", "SOL", "HYPE")
+    h6_systemic_coins: tuple[str, ...] = SYSTEMIC_COINS
     h6_min_alt_alerts_for_contagion: int = 3
     h6_systemic_min_day_vol_usd: float = 100_000_000.0
 
@@ -112,60 +113,11 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
 
     # 2. On-Chain H6 Stress Regime (systemic majors/high-vol or >=3 simultaneous alt alerts)
     if cfg.halt_on_h6_critical:
-        oc_path = data_root / "hl_onchain_events" / "latest_snapshot.json"
-        oc = _read_json(oc_path)
-        # No file means the scan has never run here; an old or broken one is a scan that stopped.
-        feed_gap = h6_feed_gap(oc, ts_ms) if oc_path.is_file() else ""
-        if feed_gap:
+        market = h6_reason(data_root / "hl_onchain_events" / "latest_snapshot.json", cfg, ts_ms)
+        if market is not None:
             if severity == "ok":
                 severity = "degraded"
-            reasons.append({"source": "onchain_events", "code": H6_FEED_STALE, "detail": feed_gap})
-        elif isinstance(oc, dict):
-            h6_events = oc.get("h6_events")
-            systemic_hits: list[dict[str, Any]] = []
-            all_critical_hits: list[dict[str, Any]] = []
-            systemic_set = {c.upper() for c in cfg.h6_systemic_coins}
-            if isinstance(h6_events, list):
-                for ev in h6_events:
-                    if not isinstance(ev, dict):
-                        continue
-                    st_type = str(ev.get("stress_type") or "").upper()
-                    if bool(ev.get("alert")) and st_type in ("CRASH_BOOK_STRESS", "ORACLE_DECOUPLING"):
-                        all_critical_hits.append(ev)
-                        coin_u = str(ev.get("coin") or "").upper()
-                        day_vol = _f(ev.get("day_vol_usd"), 0.0)
-                        if coin_u in systemic_set or day_vol >= cfg.h6_systemic_min_day_vol_usd:
-                            systemic_hits.append(ev)
-            trigger_hits = (
-                systemic_hits
-                if systemic_hits
-                else (all_critical_hits if len(all_critical_hits) >= cfg.h6_min_alt_alerts_for_contagion else [])
-            )
-            if trigger_hits:
-                critical_ev = str(trigger_hits[0].get("stress_type") or "").upper()
-                hit_coins = [str(ev.get("coin") or "").upper() for ev in trigger_hits if ev.get("coin")]
-                if severity == "ok":
-                    severity = "degraded"
-                reasons.append(
-                    {
-                        "source": "onchain_events",
-                        "code": "h6_critical_stress",
-                        "detail": f"coins={','.join(hit_coins[:4])} stress_type={critical_ev}" if hit_coins else f"stress_type={critical_ev}",
-                    }
-                )
-            else:
-                h6 = oc.get("h6_regime") or oc.get("funding_regime") or {}
-                regime = str(
-                    (h6.get("regime") if isinstance(h6, dict) else None)
-                    or oc.get("h6_stress_regime")
-                    or ""
-                ).upper()
-                if regime in ("CRITICAL", "EXTREME_STRESS", "HALT"):
-                    if severity == "ok":
-                        severity = "degraded"
-                    reasons.append(
-                        {"source": "onchain_events", "code": "h6_critical_stress", "detail": f"regime={regime}"}
-                    )
+            reasons.append(market)
 
     # 3. Autopilot NAV Guard
     if cfg.halt_on_autopilot_nav_guard:

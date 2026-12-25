@@ -53,6 +53,9 @@
    ],
    "free_margin_usd": 9000.0,
    "high_water_mark_usd": 10000.0,
+   "idle_targets": {
+    "BTC": "blocked:entry_filter"
+   },
    "is_agent_wallet": null,
    "l2_liquidity_rejections": {},
    "leg_reconciliation": null,
@@ -323,7 +326,8 @@
       "alert": true,
       "coin": "THIN"
      }
-    ]
+    ],
+    "ts_ms": 1796000000000
    }
   }
  }

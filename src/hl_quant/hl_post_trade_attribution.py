@@ -22,6 +22,7 @@ import pandas as pd
 from hl_quant.risk.beta_helpers import estimate_coin_btc_beta as _estimate_coin_btc_beta
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import canonicalize_coin, is_hip3_growth_market
+from hl_quant.execution.alo_fill_rate import count_audit_alo_fills
 from hl_quant.hl_testnet_executor import extract_hl_order_statuses, load_logged_order_oids
 
 TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
@@ -100,6 +101,8 @@ class PostTradeAttribution:
     vw_market_confounding_bps: float | None = None
     illiquid_fills_gt_100bps_drift_count: int = 0
     windowed_attribution: dict[str, dict[str, Any]] = field(default_factory=dict)
+    alo_fill_rate_7d_pct: float | None = None
+    alo_orders_7d: int = 0  # passive orders behind it, rejected ones included
 
     def to_dict(self) -> dict[str, Any]:
         obs_utc = (
@@ -371,8 +374,6 @@ def _lookup_benchmark_return_bps(
     if p0 <= 0 or p1 <= 0 or t1 - target > 120_000:
         return None
     return (p1 - p0) / p0 * 1e4
-
-
 
 
 def count_audit_actions(audit_log_path: Path | None, *, min_ts_ms: int | None = None) -> int:
@@ -844,96 +845,6 @@ def extract_audit_oids(audit_log_path: Path | None, *, min_ts_ms: int | None = N
     return oids
 
 
-def _evaluate_audit_alo_fill_rate(
-    audit_log_path: Path | None,
-    *,
-    filled_oids: set[int],
-    resting_oids: set[int],
-    fill_by_oid_vol: dict[int, float],
-    observed_at_ms: int = 0,
-    min_ts_ms: int | None = None,
-    resting_grace_ms: int = 3_600_000,
-) -> float | None:
-    """Compute true ALO fill rate excluding fresh still-resting orders and passive orphan-unwind cycles.
-
-    * Orders placed within ``resting_grace_ms`` of ``observed_at_ms`` that are still resting on the
-      book have not completed their execution window yet (e.g. ``:22`` attribution running 10m after
-      ``:10`` rebalance) and are excluded from the denominator.
-    * Passive ``orphan_unwind_only`` cycles on empty/1-sided Testnet books are excluded.
-    * Rejected ALO orders carrying ``order.tif == 'Alo'`` count in the denominator as unfilled attempts.
-    * When ``order.notional_usd > 0`` is logged, partial fills receive proportional credit ``<= 1.0``.
-    """
-    if audit_log_path is None or not audit_log_path.is_file():
-        return None
-    oid_meta: dict[int, tuple[int, float]] = {}  # oid -> (rec_ts_ms, target_notional_usd)
-    rejected_alo = 0
-    for line in audit_log_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(rec, dict) or rec.get("mode") == "dry_run":
-            continue
-        rec_ts = int(rec.get("ts_ms") or 0)
-        if min_ts_ms is not None and 0 < rec_ts < min_ts_ms:
-            continue
-        if rec.get("derisk_mode") == "orphan_unwind_only":
-            continue
-        orphan_coins = set((rec.get("orphan_positions") or {}).keys()) if isinstance(rec.get("orphan_positions"), dict) else set()
-        skipped_unquoted = {str(c) for c in (rec.get("skipped_unquoted_coins") or []) if c}
-        for ord_rec in rec.get("orders") or []:
-            if not isinstance(ord_rec, dict) or ord_rec.get("mode") == "dry_run":
-                continue
-            ord_info = dict_or_empty(ord_rec.get("order"))
-            ord_coin = str(ord_info.get("coin") or "")
-            if ord_coin and (ord_coin in orphan_coins or ord_coin in skipped_unquoted) and bool(ord_info.get("reduce_only")):
-                continue
-            target_ntl = _f(ord_info.get("notional_usd"))
-            is_alo = str(ord_info.get("tif") or "Alo").lower() == "alo"
-            resp = ord_rec.get("response") or {}
-            statuses, err_msg = extract_hl_order_statuses(resp)
-            if err_msg is not None:
-                if ord_info and is_alo:
-                    rejected_alo += 1
-                continue
-            for st in statuses:
-                if not isinstance(st, dict):
-                    continue
-                if st.get("error"):
-                    if ord_info and is_alo:
-                        rejected_alo += 1
-                    continue
-                for key in ("resting", "filled"):
-                    if key in st and isinstance(st[key], dict) and "oid" in st[key]:
-                        oid = int(st[key]["oid"])
-                        oid_meta[oid] = (rec_ts, target_ntl)
-
-    denom = float(rejected_alo)
-    numer = 0.0
-    for oid, (rec_ts, target_ntl) in oid_meta.items():
-        is_fresh_resting = (
-            oid in resting_oids
-            and oid not in filled_oids
-            and rec_ts > 0
-            and observed_at_ms > 0
-            and 0 <= (observed_at_ms - rec_ts) < resting_grace_ms
-        )
-        if is_fresh_resting:
-            continue
-        denom += 1.0
-        if oid in filled_oids:
-            if target_ntl > 0.0 and oid in fill_by_oid_vol:
-                numer += min(1.0, max(0.0, fill_by_oid_vol[oid] / target_ntl))
-            else:
-                numer += 1.0
-    if denom <= 0.0:
-        return None
-    return numer / denom * 100.0
-
-
 def compute_net_deposited_capital_usd(
     ledger_updates: list[dict[str, Any]] | None,
     account_address: str,
@@ -1399,14 +1310,15 @@ def compute_post_trade_attribution(
     resting_oids = {int(o["oid"]) for o in open_orders if isinstance(o, dict) and o.get("oid") is not None}
     audit_filled = len(audit_oids & filled_oids)
     audit_resting = len(audit_oids & resting_oids)
-    real_alo_fill_rate = _evaluate_audit_alo_fill_rate(
-        audit_log_path,
-        filled_oids=filled_oids,
-        resting_oids=resting_oids,
-        fill_by_oid_vol=fill_by_oid_vol,
-        observed_at_ms=int(snapshot.get("observed_at_ms") or 0),
-        min_ts_ms=audit_min_ts_ms,
-    )
+    obs_ms = int(snapshot.get("observed_at_ms") or 0)
+    alo_scope: dict[str, Any] = {
+        "filled_oids": filled_oids, "resting_oids": resting_oids, "fill_by_oid_vol": fill_by_oid_vol, "observed_at_ms": obs_ms,
+    }
+    alo_filled, alo_attempts = count_audit_alo_fills(audit_log_path, min_ts_ms=audit_min_ts_ms, **alo_scope)
+    real_alo_fill_rate = alo_filled / alo_attempts * 100.0 if alo_attempts else None
+    # The lifetime rate is mostly history; the last week tells how passive orders fill now.
+    alo_week_ms = max(audit_min_ts_ms or 0, obs_ms - 7 * 86_400_000)
+    alo_filled_7d, alo_attempts_7d = count_audit_alo_fills(audit_log_path, min_ts_ms=alo_week_ms, **alo_scope)
 
     # Build per-coin rows & liquidation audit
     all_coins = sorted(set(pos_map.keys()) | set(fill_stats.keys()) | set(fund_by_coin.keys()))
@@ -1866,6 +1778,12 @@ def compute_post_trade_attribution(
             "per_coin": w_per_coin,
         }
 
+    if paper_cmp is not None:
+        # Lifetime returns cover different weeks: the account is older than the paper book.
+        week = windowed_attr.get("7d") or {}
+        live_7d, paper_7d = week.get("testnet_return_pct"), week.get("paper_return_pct")
+        paper_cmp["tracking_diff_pct"] = None if live_7d is None or paper_7d is None else round(live_7d - paper_7d, 4)
+        paper_cmp["tracking_diff_window"] = "7d"
     return PostTradeAttribution(
         account_address=str(snapshot.get("account_address", "")),
         observed_at_ms=int(snapshot.get("observed_at_ms", 0)),
@@ -1909,12 +1827,16 @@ def compute_post_trade_attribution(
         vw_market_confounding_bps=round(tot_conf_num / tot_dmk_den, 2) if tot_dmk_den > 0 else None,
         illiquid_fills_gt_100bps_drift_count=illiquid_gt_100bps_count,
         windowed_attribution=windowed_attr,
+        alo_fill_rate_7d_pct=round(alo_filled_7d / alo_attempts_7d * 100.0, 1) if alo_attempts_7d else None,
+        alo_orders_7d=alo_attempts_7d,
     )
 
 
 def format_attribution_markdown(attr: PostTradeAttribution) -> str:
     ts = datetime.fromtimestamp(attr.observed_at_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    fill_rate_txt = f"{attr.real_alo_fill_rate_pct:.1f}% ({attr.audit_orders_filled}/{attr.audit_orders_placed})" if attr.real_alo_fill_rate_pct is not None else "—"
+    fill_rate_txt = f"{attr.real_alo_fill_rate_pct:.1f}% за всё время" if attr.real_alo_fill_rate_pct is not None else "—"
+    if attr.alo_fill_rate_7d_pct is not None:
+        fill_rate_txt += f", {attr.alo_fill_rate_7d_pct:.1f}% за 7 дней (ордеров: {attr.alo_orders_7d})"
     mk_txt = f"{attr.vw_markout_bps:+.2f} б.п." if attr.vw_markout_bps is not None else "—"
     if attr.vw_deconfounded_markout_bps is not None:
         mk_txt = f"{mk_txt} (очищ. от BTC: {attr.vw_deconfounded_markout_bps:+.2f} б.п.)"
@@ -1931,8 +1853,13 @@ def format_attribution_markdown(attr: PostTradeAttribution) -> str:
     if attr.paper_comparison:
         pc = attr.paper_comparison
         lines.append(
-            f"- **Сверка Testnet vs Paper L2:** Testnet `{pc['testnet_return_pct']:+.3f}%` vs Paper `{pc['paper_return_pct']:+.3f}%` "
-            f"(расхождение `{pc['tracking_diff_pct']:+.3f}%`, Paper тиков: {pc['paper_ticks']})"
+            f"- **Testnet и бумажная книга `{pc['paper_source']}`, каждая за своё время:** Testnet `{pc['testnet_return_pct']:+.3f}%`, "
+            f"Paper `{pc['paper_return_pct']:+.3f}%` (тиков: {pc['paper_ticks']}). "
+            + (
+                f"За общие 7 дней расхождение `{pc['tracking_diff_pct']:+.3f}%`."
+                if pc["tracking_diff_pct"] is not None
+                else "Общего периода для сравнения нет."
+            )
         )
     if attr.liq_warnings:
         lines += ["", "> ⚠️ **Предупреждения по ликвидации (< 15%):**", *[f"> - {w}" for w in attr.liq_warnings]]

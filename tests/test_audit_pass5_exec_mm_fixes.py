@@ -536,7 +536,8 @@ def test_bug5_attribution_smooth_partial_withdrawal_return_and_no_vault_roundtri
     assert attr.account_return_pct == pytest.approx(50.0)
     assert attr.paper_comparison is not None
     assert attr.paper_comparison["testnet_return_pct"] == pytest.approx(50.0)
-    assert attr.paper_comparison["tracking_diff_pct"] == pytest.approx(0.0)
+    assert attr.paper_comparison["paper_return_pct"] == pytest.approx(50.0)
+    assert attr.paper_comparison["tracking_diff_pct"] is None  # two ticks of 1970 share no week with the account
 
 
 # --------------------------------------------------------------------------- Bug 6: Cross-USDC Protected Limit, Pre-Perp Check, BNB & Spread Tolerance

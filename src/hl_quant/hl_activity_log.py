@@ -27,7 +27,9 @@ from typing import Any
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import clean_text
-from hl_quant.diagnostics.activity_sources import audit_tail, recent_trade_rows, tail_records
+from hl_quant.diagnostics.activity_sources import (
+    audit_tail, executor_status_level, leg_reconciliation_text, recent_trade_rows, tail_records,
+)
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import CANONICAL_STRATEGY_MAP, canonical_strategy_id
 from hl_quant.common.portfolio_store import portfolio_store
@@ -214,7 +216,10 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]
         counts_en = f"placed {placed} · cancelled {cancelled} · rejected {rejected} · ${notional:,.0f}"
         counts_ru = f"выставлено {placed} · отменено {cancelled} · отклонено {rejected} · ${notional:,.0f}"
 
-        if status == "kill_switch_triggered":
+        if rec.get("event") == "leg_reconciliation":
+            level, title_en, title_ru, orders = leg_reconciliation_text(rec)
+            detail_en, detail_ru = f"{orders}{counts_en}", f"{orders}{counts_ru}"
+        elif status == "kill_switch_triggered":
             level = "error"
             title_en, title_ru = "Kill-switch triggered", "Сработал kill-switch"
             derisk = str(rec.get("derisk_mode") or "")
@@ -264,13 +269,7 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]
                 title_en, title_ru = "Executor cycle: no changes", "Цикл исполнителя без изменений"
                 detail_en, detail_ru = counts_en, counts_ru
         else:
-            low = status.lower()
-            if "fail" in low or "err" in low:
-                level = "error"
-            elif any(k in low for k in ("skip", "block", "halt", "noop")):
-                level = "warn" if "noop" not in low else "info"
-            else:
-                level = "info"
+            level = executor_status_level(status)
             title_en, title_ru = f"Executor: {status}", f"Исполнитель: {status}"
             detail_en, detail_ru = counts_en, counts_ru
 

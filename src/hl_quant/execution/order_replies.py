@@ -7,11 +7,14 @@ the reply shapes they read are built for the paper venue by :mod:`hl_quant.execu
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from hl_quant.execution.envelopes import _CANCEL_GONE_MARKERS
 from hl_quant.risk.precision import _safe_finite_float, safe_int
 from hl_quant.risk.violations import PlannedOrder
+
+_REJECTED_BBO_RE = re.compile(r"bbo was (\d+(?:\.\d+)?)@(\d+(?:\.\d+)?)")
 
 
 def extract_hl_order_statuses(resp: Any) -> tuple[list[Any], str | None]:
@@ -173,6 +176,12 @@ def _is_post_only_cross_rejection(resp: dict[str, Any]) -> bool:
         or "alo_would_cross" in blob
         or "would have immediately matched" in blob
     )
+
+
+def _touch_from_post_only_rejection(resp: dict[str, Any], side: str) -> float | None:
+    """Own side of the book at the moment of the rejection (``... bbo was 49123@49134``): bid for a buy, ask for a sell."""
+    quote = _REJECTED_BBO_RE.search(json.dumps(resp, default=str))
+    return float(quote.group(1 if side == "buy" else 2)) if quote else None
 
 
 def _unknown_status_record(order: PlannedOrder, err: str) -> dict[str, Any]:
