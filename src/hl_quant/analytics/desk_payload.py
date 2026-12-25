@@ -21,6 +21,7 @@ from hl_quant.domain.share_history import (
     calculate_share_history,
 )
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.sleeve_trades import funded_intervals
 from hl_quant.analytics._shared import (
     MIN_APY_DAYS,
     MIN_SHARPE_DAYS,
@@ -490,6 +491,12 @@ def build_desk_analytics_payload(
                         cta_df["cta_net_ret_pct"] = pd.to_numeric(cta_df["cta_net_ret_pct"], errors="coerce")
                         cta_df = cta_df.dropna(subset=[ts_col_cta])
                         cta_df = cta_df[cta_df[ts_col_cta] > 0.0].sort_values(ts_col_cta).drop_duplicates(subset=[ts_col_cta], keep="last")
+                        # Ticks of an unfunded sleeve used to record the fee of opening its whole book.
+                        journal = _read_parquet_cached(portfolio_store(data_root).rebalances, parquet_cache)
+                        funded = funded_intervals(cta_df[ts_col_cta].tolist(), journal, "crisis_cta")
+                        cta_df["cta_net_ret_pct"] = [
+                            r if f else 0.0 for r, f in zip(cta_df["cta_net_ret_pct"], funded, strict=True)
+                        ]
                         finite_rets = cta_df["cta_net_ret_pct"].dropna()
                         has_nonzero_cta = bool((finite_rets.abs() > 1e-12).any()) if not finite_rets.empty else False
                         if not cta_df.empty and (has_nonzero_cta or abs(cta_pnl) <= 1e-9):

@@ -2691,6 +2691,11 @@ export interface PortfolioRebalanceRecord {
   turnover_pct?: number | null;
   turnover_usd?: number | null;
   cost_usd?: number | null;
+  /** The limit a `paper_risk_budget` cut hit, its coin if any, and the held share against the limit, % of NAV. */
+  risk_limit?: string | null;
+  risk_coin?: string | null;
+  risk_value_pct?: number | null;
+  risk_limit_pct?: number | null;
   [key: string]: unknown;
 }
 

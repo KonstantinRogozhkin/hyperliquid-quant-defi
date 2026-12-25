@@ -349,7 +349,9 @@ def test_autopilot_scoped_cap_remediation_trims_only_breaching_sleeve(tmp_path: 
     assert st["actual_weights"]["cex_dex_paper"] == pytest.approx(0.33, abs=0.002)
     # Freed 2% CTA routed to high-APR Yield Stack instead of causing $70k turnover
     assert st["actual_weights"]["hyperevm_yield_stack"] == pytest.approx(0.02, abs=0.002)
-    assert st["cum_rebalance_cost_usd"] == pytest.approx(0.0, abs=1e-4)
+    # The stack leg is free here; the CTA pays for selling 2% of NAV worth of its own legs.
+    cta_sold_usd = 2_000.0 * st["cta_state"]["gross_leverage"]
+    assert st["cum_rebalance_cost_usd"] == pytest.approx(cta_sold_usd * cfg.cta_turnover_cost_bps / 1e4, rel=0.02)
 
 
 def test_hlp_lockup_waterfall_protects_yield_stack_ahead_of_zero_pos_and_low_apr() -> None:

@@ -87,7 +87,7 @@
      20.0,
      5.1781,
      0.2712,
-     82.95,
+     87.69,
      false,
      86.0,
      0.05,
@@ -265,12 +265,6 @@
      },
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 1.0,
-       "ret": -0.00025675
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -438,7 +432,7 @@
      "circuit_breaker_halted": false,
      "circuit_breaker_reason": "",
      "cta_directional_exposure_pct": 0.0,
-     "cta_net_ret_pct": -0.0257,
+     "cta_net_ret_pct": 0.0,
      "cusum_decay_brake": {},
      "dd_brake_actions": {},
      "delta_expected_daily_net_carry_usd": 0.2712,
@@ -448,8 +442,8 @@
      "emergency_breach_triggers": [
       "hlp_cap"
      ],
-     "est_rebalance_cost_before_netting_usd": 22.5002,
-     "est_rebalance_cost_usd": 22.5002,
+     "est_rebalance_cost_before_netting_usd": 23.784,
+     "est_rebalance_cost_usd": 23.784,
      "expected_7d_yield_uplift_usd": 1.8986,
      "expected_apr_breakdown": {
       "crisis_cta": {
@@ -634,7 +628,7 @@
      "rebalance_flow_netting_efficiency_pct": 0.0,
      "rebalance_flow_netting_fee_savings_usd": 0.0,
      "rebalance_l1_deadband_pct": 8.0,
-     "rebalance_payback_days_est": 82.95,
+     "rebalance_payback_days_est": 87.69,
      "rebalance_payback_ok": true,
      "rebalance_reason": "hard_limit_breach",
      "rebalance_skip_reason": "",
@@ -1007,7 +1001,7 @@
      1.0,
      0.0,
      0.0,
-     -0.0257,
+     0.0,
      8.6,
      15.0,
      true,
@@ -1208,12 +1202,6 @@
     },
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 1.0,
-      "ret": -0.00025675
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },
@@ -1381,7 +1369,7 @@
     "circuit_breaker_halted": false,
     "circuit_breaker_reason": "",
     "cta_directional_exposure_pct": 0.0,
-    "cta_net_ret_pct": -0.0257,
+    "cta_net_ret_pct": 0.0,
     "cusum_decay_brake": {},
     "dd_brake_actions": {},
     "delta_expected_daily_net_carry_usd": 0.2712,
@@ -1391,8 +1379,8 @@
     "emergency_breach_triggers": [
      "hlp_cap"
     ],
-    "est_rebalance_cost_before_netting_usd": 22.5002,
-    "est_rebalance_cost_usd": 22.5002,
+    "est_rebalance_cost_before_netting_usd": 23.784,
+    "est_rebalance_cost_usd": 23.784,
     "expected_7d_yield_uplift_usd": 1.8986,
     "expected_apr_breakdown": {
      "crisis_cta": {
@@ -1577,7 +1565,7 @@
     "rebalance_flow_netting_efficiency_pct": 0.0,
     "rebalance_flow_netting_fee_savings_usd": 0.0,
     "rebalance_l1_deadband_pct": 8.0,
-    "rebalance_payback_days_est": 82.95,
+    "rebalance_payback_days_est": 87.69,
     "rebalance_payback_ok": true,
     "rebalance_reason": "hard_limit_breach",
     "rebalance_skip_reason": "",

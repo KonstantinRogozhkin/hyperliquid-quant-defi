@@ -135,11 +135,16 @@ def _execution_targets(
                     freed_w += cur_sk - tgt_sk
         if freed_w > 1e-6:
             t0_info_sc = sleeves.get("tier0_lending_reserve") or {}
-            eff_ys_cap_sc = _effective_yield_stack_cap(eff_cfg, t0_info_sc)
             ys_cur_sc = scoped.get("hyperevm_yield_stack", 0.0)
+            # Up to the stack's own target, not to its cap: above it the money pays the entry fee to be sold back.
+            eff_ys_cap_sc = min(
+                _effective_yield_stack_cap(eff_cfg, t0_info_sc),
+                max(ys_cur_sc, as_float(exec_target_weights.get("hyperevm_yield_stack"), 0.0)),
+            )
             ys_apr_sc, _ = _compute_yield_stack_blended_apr(eff_cfg, t0_info_sc, max(eff_ys_cap_sc, ys_cur_sc, 0.05))
             if (
                 not ctx.reserve_blocked
+                and not ctx.cb_halted
                 and eff_ys_cap_sc > ys_cur_sc + 1e-6
                 and bool(t0_info_sc.get("yield_stack_healthy", False))
                 and ys_apr_sc > max(eff_cfg.yield_stack_min_apr_pct, allocation.cta.tier0_apr_cta)
@@ -187,9 +192,13 @@ def _execution_targets(
             else None,
         )
     if ctx.cb_halted and breaches.hard_breach and not book.is_initial:
-        # Never increase trading-sleeve allocations while circuit breaker is halted
+        # Never increase trading-sleeve or Yield Stack allocations while circuit breaker is halted
         for tk in _TRADING_SLEEVES:
             eff_target_weights[tk] = min(eff_target_weights.get(tk, 0.0), actual_weights.get(tk, 0.0))
+        if "hyperevm_yield_stack" in eff_target_weights:
+            eff_target_weights["hyperevm_yield_stack"] = min(
+                eff_target_weights["hyperevm_yield_stack"], actual_weights.get("hyperevm_yield_stack", 0.0)
+            )
         hlp_cap_cb = max(
             0.0, eff_cfg.max_hlp_reserve_weight - eff_target_weights.get("spot_perp_paper", 0.0) * internal_hlp_share
         )

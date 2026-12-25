@@ -13,8 +13,9 @@ import httpx
 
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.alpha.cta.crisis_cta import CTA_UNIVERSE as CTA_UNIVERSE
-from hl_quant.common.io import read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float
+from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.autopilot.config import HL_INFO_URL, logger
 
 
@@ -38,8 +39,12 @@ def _post_info_with_retry(
     *,
     max_attempts: int = 3,
     base_delay_s: float = 0.5,
+    deadline_s: float | None = None,
 ) -> httpx.Response | None:
-    """POST to Hyperliquid Info API with bounded retries on HTTP 429/5xx or transport errors."""
+    """POST to Hyperliquid Info API with bounded retries on HTTP 429/5xx or transport errors.
+
+    No retry starts after ``deadline_s`` (``time.monotonic()``): the client retries on its own underneath.
+    """
     last_resp: httpx.Response | None = None
     for attempt in range(max_attempts):
         try:
@@ -49,6 +54,8 @@ def _post_info_with_retry(
                 return resp
         except httpx.HTTPError:
             pass
+        if deadline_s is not None and time.monotonic() >= deadline_s:
+            break
         if attempt + 1 < max_attempts:
             time.sleep(base_delay_s * (attempt + 1))
     return last_resp
@@ -93,12 +100,19 @@ def fetch_hypercore_daily_closes_with_dates(
     lookback_days: int = 90,
     now_ms: int | None = None,
     info_url: str = HL_INFO_URL,
+    deadline_s: float | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Fetch daily ``[{date, close}]`` bars from HyperCore ``candleSnapshot`` for CTA & benchmarks."""
+    """Fetch daily ``[{date, close}]`` bars from HyperCore ``candleSnapshot`` for CTA & benchmarks.
+
+    No coin is asked for after ``deadline_s`` (``time.monotonic()``); the ones left out are simply missing.
+    """
     end_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     start_ms = end_ms - (lookback_days + 5) * 86_400_000
     out: dict[str, list[dict[str, Any]]] = {}
     for coin in coins:
+        if deadline_s is not None and time.monotonic() >= deadline_s:
+            logger.warning("autopilot_daily_candles_deadline: read %d of %d coins", len(out), len(coins))
+            break
         try:
             r = _post_info_with_retry(
                 client,
@@ -107,6 +121,7 @@ def fetch_hypercore_daily_closes_with_dates(
                     "type": "candleSnapshot",
                     "req": {"coin": coin, "interval": "1d", "startTime": start_ms, "endTime": end_ms},
                 },
+                deadline_s=deadline_s,
             )
             if r is None or r.status_code != 200:
                 continue
@@ -180,4 +195,8 @@ def _load_local_funding_apr_map(data_root: Path | None) -> dict[str, float]:
             ck_str = str(c_k)
             if ck_str and ck_str not in out:
                 out[ck_str] = as_float(v_apr)
+    # The lists above cover what their books trade. The fund's own tick reads the rate of every perp.
+    tick = dict_or_empty(read_json_safe(portfolio_store(data_root).tick_snapshot))
+    for c_k, v_apr in dict_or_empty(dict_or_empty(tick.get("market")).get("funding")).items():
+        out.setdefault(str(c_k), as_float(v_apr))
     return out

@@ -27,7 +27,7 @@ from hl_quant.portfolio.tick_spacing import spaced_ticks
 from hl_quant.portfolio.yield_stack_feed import pt_marks
 from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
-from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns
+from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns, tier0_apr_history
 from hl_quant.autopilot.market_data import _metamodel_position_gross
 
 
@@ -996,6 +996,7 @@ def collect_desk_sleeve_metrics(
     out["tier0_lending_reserve"] = {
         "active": True,
         "apr_pct": round(tier0_apr, 2),
+        **({"apr_by_day": by_day} if (by_day := tier0_apr_history(data_root)) else {}),
         "yield_stack_apr_pct": round(ys_apr, 2),
         "yield_stack_healthy": ys_healthy,
         "yield_stack_protocol_count": len(ys_protocol_aprs),

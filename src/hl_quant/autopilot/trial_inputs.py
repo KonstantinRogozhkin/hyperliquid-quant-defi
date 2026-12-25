@@ -84,6 +84,7 @@ def _inventory(root: Path) -> dict[Path, tuple[int, int, int]]:
     paths = {
         Path("circuit_breaker.json"),
         Path("hl_autopilot/reserve_peg.json"),
+        Path("hl_autopilot/ticks.parquet"),  # the fund's ticks carry the Tier-0 rate of every past day
         Path(ISSUER_PRICE_FILE),
         Path(PT_SERIES_FILE),
         *(Path(name) for name in CBOE_SKEW_FILES),

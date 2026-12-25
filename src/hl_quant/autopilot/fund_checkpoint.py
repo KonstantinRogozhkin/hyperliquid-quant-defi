@@ -258,7 +258,7 @@ def _record_portfolio(
                 "min_rebalance_interval_hours": cfg.min_rebalance_interval_hours,
                 "est_rebalance_cost_usd": round(quote.est_rebal_cost_usd, 4),
                 "est_rebalance_cost_before_netting_usd": round(
-                    quote.est_naive_cost_usd + quote.est_yield_stack_cost_usd, 4
+                    quote.est_naive_cost_usd + quote.est_yield_stack_cost_usd + quote.est_cta_cost_usd, 4
                 ),
                 "delta_expected_daily_net_carry_usd": round(quote.delta_expected_daily_net_carry_usd, 4),
                 "point_delta_expected_daily_net_carry_usd": round(

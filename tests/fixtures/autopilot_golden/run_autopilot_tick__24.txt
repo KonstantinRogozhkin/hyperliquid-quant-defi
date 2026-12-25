@@ -399,10 +399,6 @@
       {
        "dt_h": 48.0,
        "ret": 0.0
-      },
-      {
-       "dt_h": 48.0,
-       "ret": 0.0
       }
      ],
      "short_troughs": {},
@@ -1379,10 +1375,6 @@
     "net_exposure": 0.0,
     "positions_qty": {},
     "return_history": [
-     {
-      "dt_h": 48.0,
-      "ret": 0.0
-     },
      {
       "dt_h": 48.0,
       "ret": 0.0
