@@ -594,12 +594,13 @@ def test_cex_dex_decay_hysteresis_1h_exempt_parity_and_cross_dex_oi_cap(tmp_path
 
 
 def test_hip3_24x7_commodity_exemption_and_variational_rfq_cost(tmp_path: Path) -> None:
-    """24/7 commodities/pre-IPO (GOLD, SPCX) trade on weekends while US equities (NVDA) stay strictly blocked; Variational RFQ pays spread."""
+    """24/7 commodities/pre-IPO (GOLD, OAI) trade on weekends while US equities (NVDA) stay strictly blocked; Variational RFQ pays spread."""
     ts_sun = int(datetime(2026, 12, 6, 15, 0, tzinfo=timezone.utc).timestamp() * 1000)  # Sunday US_WEEKEND
     assert hip3.is_hip3_underlying_off_hours("GOLD", ts_sun) is False
     assert hip3.is_hip3_underlying_off_hours("SILVER", ts_sun) is False
-    assert hip3.is_hip3_underlying_off_hours("SPCX", ts_sun) is False
-    assert hip3.is_hip3_underlying_off_hours("ANTH", ts_sun) is False
+    assert hip3.is_hip3_underlying_off_hours("OAI", ts_sun) is False
+    assert hip3.is_hip3_underlying_off_hours("SPCX", ts_sun) is True  # on Nasdaq since 2026-06-12
+    assert hip3.is_hip3_underlying_off_hours("ANTH", ts_sun) is True  # on Nasdaq since 2026-11-19
     assert hip3.is_hip3_underlying_off_hours("NVDA", ts_sun) is True
     assert hip3.is_hip3_underlying_off_hours("SKHX", ts_sun) is True
 

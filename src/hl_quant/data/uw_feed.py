@@ -107,6 +107,11 @@ DEFAULT_HIP3_US_EQUITIES: tuple[str, ...] = (
     "HIMS",
 )
 
+# Nasdaq listings of 2026 that the HIP-3 books trade: SpaceX, Anthropic and the SK hynix ADS. The collision list below
+# is also the universe filter of the forward-paper tracks, so they stay in it, and the sync adds only their borrow and
+# earnings dates, which the entry blackout reads.
+HIP3_BOOK_LISTINGS_2026: tuple[str, ...] = ("SPCX", "ANT", "SKHY")
+
 # Explicit symbol-collision guard: e.g. xyz:GOLD / xyz:CL are commodities on Hyperliquid
 # while GOLD / CL are Barrick Gold / Colgate-Palmolive equities in Unusual Whales.
 _STATIC_NON_US_EQUITIES: frozenset[str] = frozenset(
@@ -689,7 +694,7 @@ def run_uw_feed_sync(
             if pace_sec > 0.0 and endpoint_fetcher is None:
                 time.sleep(pace_sec)
 
-        for tk in equity_tickers:
+        for tk in [*equity_tickers, *HIP3_BOOK_LISTINGS_2026]:
             try:
                 payload = _fetch(f"/shorts/{tk}/data", None)
                 rows = _parse_borrow_rows(tk, payload, fetched_at_utc)
@@ -775,7 +780,7 @@ def run_uw_feed_sync(
         greek_df=greek_df,
         borrow_df=borrow_df,
         earnings_df=earnings_df,
-        equity_tickers=equity_tickers,
+        equity_tickers=[*equity_tickers, *HIP3_BOOK_LISTINGS_2026],
         vintage_audit=vintage_audit,
     )
     if status == "error":
