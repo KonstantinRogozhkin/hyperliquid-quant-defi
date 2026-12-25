@@ -460,11 +460,10 @@ class OrderLedger:
                     side_sign_fn=_side_sign,
                 )
             except Exception:
-                # It may have closed the connection or replaced the file. Reopen, or this process loses every later event.
-                self._conn = self._db_identity = None
+                # It may have closed the connection or replaced the file. Without an identity the next access opens
+                # the file again (``_sync_conn_identity``), however often that fails while the disk is full.
                 conn.close()
-                self._conn = self._open_rw_with_recovery()
-                self._db_identity = stat_db_identity(self.db_path)
+                self._db_identity = None
                 raise
             self._conn = new_conn
             self._db_identity = stat_db_identity(self.db_path)

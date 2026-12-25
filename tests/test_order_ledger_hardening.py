@@ -239,7 +239,7 @@ def test_order_ledger_oversized_rollover_preserves_open_orders_positions_and_rec
             ledger._require_conn().execute("DELETE FROM order_events WHERE seq = 1")
 
 
-@pytest.mark.parametrize("fails_at", ["archive", "compact", "reopen"])
+@pytest.mark.parametrize("fails_at", ["archive", "compact", "reopen", "any_open"])
 def test_failed_rollover_keeps_the_ledger_usable_and_is_logged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails_at: str
 ) -> None:
@@ -269,8 +269,10 @@ def test_failed_rollover_keeps_the_ledger_usable_and_is_logged(
             patch.setattr(OrderLedger, "get_net_positions", lambda _self, venue: {"BTC": 1.0})
             _add_fill = dict(venue="paper_l2", strategy_id="s", coin="BTC", side="buy", fill_sz=1.0, fill_px=1.0)
             ledger.append_event(OrderEventType.ORDER_FILLED, cloid="0x" + "f" * 32, ts_ms=5_000, **_add_fill)
-        else:  # the new file is already in place
+        elif fails_at == "reopen":  # the new file is already in place
             patch.setattr("hl_quant.storage.ledger_sqlite.open_rw_connection", _fail)
+        else:
+            patch.setattr(sqlite3, "connect", _fail)
         for _ in range(3):
             assert ledger.run_deferred_maintenance(force=True) is True
     assert "OrderLedger rollover" in caplog.text and "disk is full" in caplog.text
