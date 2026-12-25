@@ -218,12 +218,6 @@
      },
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 2.0,
-       "ret": -0.00046995
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -407,7 +401,7 @@
      "circuit_breaker_halted": false,
      "circuit_breaker_reason": "",
      "cta_directional_exposure_pct": 0.0,
-     "cta_net_ret_pct": -0.047,
+     "cta_net_ret_pct": 0.0,
      "cusum_decay_brake": {
       "braked_sleeves": [],
       "budget_scales": {},
@@ -1035,7 +1029,7 @@
      0.825,
      0.0,
      0.0,
-     -0.047,
+     0.0,
      0.0,
      22.0,
      true,
@@ -1280,12 +1274,6 @@
     },
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 2.0,
-      "ret": -0.00046995
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },
@@ -1469,7 +1457,7 @@
     "circuit_breaker_halted": false,
     "circuit_breaker_reason": "",
     "cta_directional_exposure_pct": 0.0,
-    "cta_net_ret_pct": -0.047,
+    "cta_net_ret_pct": 0.0,
     "cusum_decay_brake": {
      "braked_sleeves": [],
      "budget_scales": {},

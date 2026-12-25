@@ -250,12 +250,6 @@
      "long_peaks": {},
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 1.0,
-       "ret": 0.0
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -1172,12 +1166,6 @@
     "long_peaks": {},
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 1.0,
-      "ret": 0.0
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },

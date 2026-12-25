@@ -231,12 +231,6 @@
      "long_peaks": {},
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 1.0,
-       "ret": 0.0
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -612,6 +606,14 @@
     "sleeve_pnl_backfill_v1": true,
     "sleeve_pnl_backfill_v2": true,
     "sleeve_pnl_backfill_v3": true,
+    "sleeve_trade_ms": {
+     "hlp_savings_reserve": {
+      "buy": 1796803600000
+     },
+     "stat_arb_paper": {
+      "trim": 1796803600000
+     }
+    },
     "sleeves": [
      {
       "actual_weight_pct": 0.0,
@@ -1033,12 +1035,6 @@
     "long_peaks": {},
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 1.0,
-      "ret": 0.0
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },
@@ -1414,6 +1410,14 @@
    "sleeve_pnl_backfill_v1": true,
    "sleeve_pnl_backfill_v2": true,
    "sleeve_pnl_backfill_v3": true,
+   "sleeve_trade_ms": {
+    "hlp_savings_reserve": {
+     "buy": 1796803600000
+    },
+    "stat_arb_paper": {
+     "trim": 1796803600000
+    }
+   },
    "sleeves": [
     {
      "actual_weight_pct": 0.0,

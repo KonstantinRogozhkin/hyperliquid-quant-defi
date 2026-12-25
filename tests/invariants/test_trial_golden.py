@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from hl_quant.api.app import create_app
+from hl_quant.autopilot import allocation_limits
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.portfolios.excess import paired_test, score_excess
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
@@ -94,18 +95,25 @@ def test_bootstrap_statistics_are_unchanged() -> None:
     assert_close(tests, {key: GOLDEN["paired"][key] for key in pairs})
 
 
-def _recorded_cost_basis(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fees as they were when the fixture was recorded: half of each leg, on locked margin instead of notional.
+def _recorded_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fees and smoothing as they were when the fixture was recorded.
 
-    The fixture proves that the arms' move into portfolios kept the ledger; the fee basis changed after it.
+    Half of each leg on locked margin instead of notional, Crisis-CTA's capital moved for free, and the weight a
+    departed sleeve left was spread over the others. The fixture proves that the arms' move into portfolios kept
+    the ledger; these rules changed after it.
     """
+    monkeypatch.setattr(
+        allocation_limits, "_rest_to_tier0", lambda blended: {k: v / sum(blended.values()) for k, v in blended.items()}
+    )
     full = RebalanceCosts.trading_cost_usd
     monkeypatch.setattr(RebalanceCosts, "traded_notional_per_usd", RebalanceCosts.deployed)
     monkeypatch.setattr(RebalanceCosts, "trading_cost_usd", lambda self, *a, **kw: 0.5 * full(self, *a, **kw))
+    monkeypatch.setattr(RebalanceCosts, "cta_flow_cost_usd", lambda *_: 0.0)
     credit = RebalanceCosts.netting_savings
 
     def one_sided_credit(self: RebalanceCosts, *, netting_doc: dict[str, Any], **kw: Any) -> float:
-        return credit(self, netting_doc={**netting_doc, "gross_fee_savings_usd": 0.0}, **kw)
+        shared = [s for s in netting_doc.get("participating_sleeves") or [] if s != "crisis_cta"]
+        return credit(self, netting_doc={**netting_doc, "gross_fee_savings_usd": 0.0, "participating_sleeves": shared}, **kw)
 
     monkeypatch.setattr(RebalanceCosts, "netting_savings", one_sided_credit)
 
@@ -113,7 +121,7 @@ def _recorded_cost_basis(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_trial_arms_replayed_as_portfolios_give_the_recorded_scoreboard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _recorded_cost_basis(monkeypatch)
+    _recorded_rules(monkeypatch)
     specs = [s for s in load_portfolio_specs(REPO_CONFIG) if s.cohort == "forward_trial"]
     assert sorted(s.arm for s in specs) == sorted(GOLDEN["scoreboard"]["profiles"])
     for i in range(TICKS):

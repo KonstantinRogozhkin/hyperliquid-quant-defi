@@ -161,7 +161,7 @@ from hl_quant.autopilot.treasury import (
     accrue_treasury_yield as accrue_treasury_yield,
     apply_treasury_auto_sweep_to_state as apply_treasury_auto_sweep_to_state,
     compute_treasury_auto_sweep as compute_treasury_auto_sweep,
-    extract_ticks_parquet_z_returns as extract_ticks_parquet_z_returns,
+    extract_ticks_parquet_z_returns as extract_ticks_parquet_z_returns, tier0_apr_history as tier0_apr_history,
 )
 from hl_quant.autopilot.market_data import (
     builder_venues as builder_venues,
@@ -309,9 +309,9 @@ from hl_quant.autopilot.evidence_allocation import (
     ZERO_VARIANCE_MIN_EXCESS_APR_PCT as ZERO_VARIANCE_MIN_EXCESS_APR_PCT,
     ZERO_VARIANCE_T_STAT as ZERO_VARIANCE_T_STAT,
     EvidencePolicy as EvidencePolicy,
-    _complete_daily_returns as _complete_daily_returns,
-    evidence_target_weights as evidence_target_weights,
-    sleeve_evidence as sleeve_evidence,
+    _complete_daily_returns as _complete_daily_returns, tier0_daily_returns as tier0_daily_returns,
+    evidence_target_weights as evidence_target_weights, elapsed_days_utc as elapsed_days_utc,
+    sleeve_evidence as sleeve_evidence, tier0_apr_by_day as tier0_apr_by_day,
 )
 from hl_quant.autopilot.trial_view import (
     COMPARISONS as COMPARISONS,
@@ -336,11 +336,11 @@ from hl_quant.autopilot.allocation_limits import (
     ConstrainedWeights as ConstrainedWeights,
     LimitBreaches as LimitBreaches,
     _assess_breaches as _assess_breaches,
-    _constrain_weights as _constrain_weights,
+    _constrain_weights as _constrain_weights, _rest_to_tier0 as _rest_to_tier0,
 )
 from hl_quant.autopilot.allocation_targets import (
     ModelTargets as ModelTargets,
-    _model_targets as _model_targets,
+    _model_targets as _model_targets, _halve_sleeves_in_drawdown as _halve_sleeves_in_drawdown,
     _release_fixed_sleeves_from_cusum as _release_fixed_sleeves_from_cusum,
 )
 from hl_quant.autopilot.cta_settlement import (
@@ -349,7 +349,7 @@ from hl_quant.autopilot.cta_settlement import (
 )
 from hl_quant.autopilot.cta_tick import (
     CtaValuation as CtaValuation,
-    _cta_turnover_rate as _cta_turnover_rate,
+    _cta_turnover_rate as _cta_turnover_rate, _cta_cost_bps as _cta_cost_bps,
     _mark_cta as _mark_cta,
     _restrict_cta_to_reductions as _restrict_cta_to_reductions,
 )
@@ -397,13 +397,13 @@ from hl_quant.autopilot.rebalance_booking import (
 from hl_quant.autopilot.rebalance_costs import (
     RebalanceCosts as RebalanceCosts,
     RotationQuote as RotationQuote,
-    _price_rotation as _price_rotation,
+    _price_rotation as _price_rotation, _paid_flow_usd as _paid_flow_usd,
 )
 from hl_quant.autopilot.rebalance_decision import (
     RebalanceDecision as RebalanceDecision,
     RebalanceProposal as RebalanceProposal,
-    _below_reserve_donors as _below_reserve_donors,
-    _decide_rebalance as _decide_rebalance,
+    _below_reserve_donors as _below_reserve_donors, XS_VOL_TOLERANCE as XS_VOL_TOLERANCE,
+    _decide_rebalance as _decide_rebalance, _risk_cuts as _risk_cuts,
 )
 from hl_quant.autopilot.rebalance_plan import (
     PlannedTransfers as PlannedTransfers,
@@ -413,8 +413,8 @@ from hl_quant.autopilot.rebalance_plan import (
     _rebalance_bands as _rebalance_bands,
 )
 from hl_quant.autopilot.tick_inputs import (
-    TickContext as TickContext,
-    TickMarket as TickMarket,
+    TickContext as TickContext, STORED_CLOSES_MAX_AGE_DAYS as STORED_CLOSES_MAX_AGE_DAYS,
+    TickMarket as TickMarket, CANDLES_BUDGET_S as CANDLES_BUDGET_S,
     _ACCELERATED_SLEEVES as _ACCELERATED_SLEEVES,
     _ALPHA_SLEEVES as _ALPHA_SLEEVES,
     _READINESS_SLEEVES as _READINESS_SLEEVES,

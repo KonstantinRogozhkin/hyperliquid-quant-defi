@@ -291,12 +291,6 @@
      },
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 1.0,
-       "ret": -0.00025675
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -402,7 +396,7 @@
      "circuit_breaker_halted": false,
      "circuit_breaker_reason": "",
      "cta_directional_exposure_pct": 0.0,
-     "cta_net_ret_pct": -0.0257,
+     "cta_net_ret_pct": 0.0,
      "cusum_decay_brake": {},
      "dd_brake_actions": {},
      "delta_expected_daily_net_carry_usd": 2.7397,
@@ -412,8 +406,8 @@
      ],
      "dynamic_idle_floor_release": {},
      "emergency_breach_triggers": [],
-     "est_rebalance_cost_before_netting_usd": 23.7502,
-     "est_rebalance_cost_usd": 23.7502,
+     "est_rebalance_cost_before_netting_usd": 25.0339,
+     "est_rebalance_cost_usd": 25.0339,
      "expected_7d_yield_uplift_usd": 19.1782,
      "expected_apr_breakdown": {
       "boros_paper": {
@@ -610,7 +604,7 @@
      "rebalance_flow_netting_efficiency_pct": 0.0,
      "rebalance_flow_netting_fee_savings_usd": 0.0,
      "rebalance_l1_deadband_pct": 20.0,
-     "rebalance_payback_days_est": 8.67,
+     "rebalance_payback_days_est": 9.14,
      "rebalance_payback_ok": true,
      "rebalance_reason": "zero_target_tail_sweep",
      "rebalance_skip_reason": "cooldown_active",
@@ -669,6 +663,14 @@
     "sleeve_pnl_backfill_v1": true,
     "sleeve_pnl_backfill_v2": true,
     "sleeve_pnl_backfill_v3": true,
+    "sleeve_trade_ms": {
+     "boros_paper": {
+      "trim": 1796650000000
+     },
+     "hyperevm_yield_stack": {
+      "buy": 1796650000000
+     }
+    },
     "sleeves": [
      {
       "actual_weight_pct": 0.0,
@@ -935,7 +937,7 @@
      1.0,
      0.0,
      0.0,
-     -0.0257,
+     0.0,
      24.25,
      24.25,
      false,
@@ -1120,12 +1122,6 @@
     },
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 1.0,
-      "ret": -0.00025675
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },
@@ -1231,7 +1227,7 @@
     "circuit_breaker_halted": false,
     "circuit_breaker_reason": "",
     "cta_directional_exposure_pct": 0.0,
-    "cta_net_ret_pct": -0.0257,
+    "cta_net_ret_pct": 0.0,
     "cusum_decay_brake": {},
     "dd_brake_actions": {},
     "delta_expected_daily_net_carry_usd": 2.7397,
@@ -1241,8 +1237,8 @@
     ],
     "dynamic_idle_floor_release": {},
     "emergency_breach_triggers": [],
-    "est_rebalance_cost_before_netting_usd": 23.7502,
-    "est_rebalance_cost_usd": 23.7502,
+    "est_rebalance_cost_before_netting_usd": 25.0339,
+    "est_rebalance_cost_usd": 25.0339,
     "expected_7d_yield_uplift_usd": 19.1782,
     "expected_apr_breakdown": {
      "boros_paper": {
@@ -1439,7 +1435,7 @@
     "rebalance_flow_netting_efficiency_pct": 0.0,
     "rebalance_flow_netting_fee_savings_usd": 0.0,
     "rebalance_l1_deadband_pct": 20.0,
-    "rebalance_payback_days_est": 8.67,
+    "rebalance_payback_days_est": 9.14,
     "rebalance_payback_ok": true,
     "rebalance_reason": "zero_target_tail_sweep",
     "rebalance_skip_reason": "cooldown_active",
@@ -1498,6 +1494,14 @@
    "sleeve_pnl_backfill_v1": true,
    "sleeve_pnl_backfill_v2": true,
    "sleeve_pnl_backfill_v3": true,
+   "sleeve_trade_ms": {
+    "boros_paper": {
+     "trim": 1796650000000
+    },
+    "hyperevm_yield_stack": {
+     "buy": 1796650000000
+    }
+   },
    "sleeves": [
     {
      "actual_weight_pct": 0.0,
