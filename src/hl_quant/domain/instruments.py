@@ -44,6 +44,8 @@ __all__ = [
     "CRYPTO_DVOL_SENSITIVE_HIP3_BASES",
     "KRX_EQUITY_BASES",
     "SSE_EQUITY_BASES",
+    "HKEX_EQUITY_BASES",
+    "TSE_EQUITY_BASES",
     "ASIA_EQUITY_BASES",
     "PRE_IPO_BASES",
     "COMMODITY_24X7_BASES",
@@ -147,10 +149,13 @@ KRX_EQUITY_BASES: frozenset[str] = frozenset(
     {"SKHX", "SMSN", "HYNIX", "SAMSUNG", "000660", "005930"}
 )
 
-# A-shares of the Shanghai exchange (docs.trade.xyz specification index). UNITREE is the one quoted by several venues.
+# Stocks of Shanghai, Hong Kong and Tokyo (listings: docs.trade.xyz specification index). The HIP-3 book has seen pairs
+# of UNITREE, CXMT, SHEIN, MINIMAX, ZHIPU and KIOXIA.
 SSE_EQUITY_BASES: frozenset[str] = frozenset({"UNITREE", "CXMT", "GIGADEV", "CAMBRICON", "AMEC"})
+HKEX_EQUITY_BASES: frozenset[str] = frozenset({"SHEIN", "MINIMAX", "ZHIPU", "TENCENT"})
+TSE_EQUITY_BASES: frozenset[str] = frozenset({"KIOXIA", "SOFTBANK", "IBIDEN", "ADVANTEST"})
 
-ASIA_EQUITY_BASES: frozenset[str] = KRX_EQUITY_BASES | SSE_EQUITY_BASES
+ASIA_EQUITY_BASES: frozenset[str] = KRX_EQUITY_BASES | SSE_EQUITY_BASES | HKEX_EQUITY_BASES | TSE_EQUITY_BASES
 
 # Companies with no listing yet: their perps have no closed exchange to wait for. Remove a ticker on its first day of
 # trading. SPCX (2026-06-12) and ANT / ANTH (2026-11-19) are Nasdaq stocks and follow the US session.
@@ -424,12 +429,69 @@ SSE_HOLIDAYS: frozenset[date] = frozenset(
 )
 
 
+# Weekday closures of the Hong Kong exchange: its circular CT/077/26 for 2027 and Christmas 2026. On the eves below it
+# trades in the morning only. The circular for the next year comes out in June.
+HKEX_HOLIDAYS: frozenset[date] = frozenset(
+    {
+        date(2026, 12, 25),
+        date(2027, 1, 1),
+        date(2027, 2, 8),  # Lunar New Year
+        date(2027, 2, 9),
+        date(2027, 3, 26),  # Good Friday
+        date(2027, 3, 29),  # Easter Monday
+        date(2027, 4, 5),  # Ching Ming
+        date(2027, 5, 13),  # Buddha's Birthday
+        date(2027, 6, 9),  # Tuen Ng
+        date(2027, 7, 1),  # HKSAR Establishment Day
+        date(2027, 9, 16),  # after Mid-Autumn
+        date(2027, 10, 1),  # National Day
+        date(2027, 10, 8),  # Chung Yeung
+        date(2027, 12, 27),  # after Christmas
+    }
+)
+HKEX_HALF_DAYS: frozenset[date] = frozenset(
+    {date(2026, 12, 31), date(2027, 2, 5), date(2027, 12, 24), date(2027, 12, 31)}
+)
+
+
+# Weekday closures of the Tokyo Stock Exchange: the national holidays (list of the Cabinet Office) and December 31.
+TSE_HOLIDAYS: frozenset[date] = frozenset(
+    {
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+        date(2027, 1, 11),  # Coming of Age Day
+        date(2027, 2, 11),  # National Foundation Day
+        date(2027, 2, 23),  # Emperor's Birthday
+        date(2027, 3, 22),  # substitute for the Vernal Equinox
+        date(2027, 4, 29),  # Showa Day
+        date(2027, 5, 3),  # Golden Week
+        date(2027, 5, 4),
+        date(2027, 5, 5),
+        date(2027, 7, 19),  # Marine Day
+        date(2027, 8, 11),  # Mountain Day
+        date(2027, 9, 20),  # Respect for the Aged Day
+        date(2027, 9, 23),  # Autumnal Equinox
+        date(2027, 10, 11),  # Sports Day
+        date(2027, 11, 3),  # Culture Day
+        date(2027, 11, 23),  # Labour Thanksgiving Day
+        date(2027, 12, 31),
+    }
+)
+
+# Tickers of each Asian exchange, its time zone, weekday closures and trading minutes of the local day.
+_ASIA_EXCHANGES: tuple[tuple[frozenset[str], ZoneInfo, frozenset[date], tuple[tuple[int, int], ...]], ...] = (
+    (KRX_EQUITY_BASES, ZoneInfo("Asia/Seoul"), KRX_HOLIDAYS, ((9 * 60, 15 * 60 + 30),)),
+    (SSE_EQUITY_BASES, ZoneInfo("Asia/Shanghai"), SSE_HOLIDAYS, ((9 * 60 + 30, 11 * 60 + 30), (13 * 60, 15 * 60))),
+    (HKEX_EQUITY_BASES, ZoneInfo("Asia/Hong_Kong"), HKEX_HOLIDAYS, ((9 * 60 + 30, 12 * 60), (13 * 60, 16 * 60))),
+    (TSE_EQUITY_BASES, ZoneInfo("Asia/Tokyo"), TSE_HOLIDAYS, ((9 * 60, 11 * 60 + 30), (12 * 60 + 30, 15 * 60 + 30))),
+)
+
+
 class TradingSessionCalendar:
-    """Canonical TradFi market-session calendar (US 23x5 + legacy ET schedule, KRX & SSE local hours)."""
+    """Canonical TradFi market-session calendar (US 23x5 + legacy ET schedule, local hours of the Asian exchanges)."""
 
     NY_TZ = ZoneInfo("America/New_York")
     SEOUL_TZ = ZoneInfo("Asia/Seoul")
-    SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
     US_23X5_START_ET = datetime(2026, 12, 6, 21, 0, tzinfo=NY_TZ)
 
     @staticmethod
@@ -493,18 +555,16 @@ class TradingSessionCalendar:
         sym = raw.split(":", 1)[-1].strip().upper() if ":" in raw else raw.upper()
         if sym in CRYPTO_24X7_BASES or sym in COMMODITY_AND_PREIPO_24X7_BASES:
             return False
-        if sym in KRX_EQUITY_BASES:
-            dt_kr = datetime.fromtimestamp(ts_ms / 1000.0, tz=TradingSessionCalendar.SEOUL_TZ)
-            if dt_kr.weekday() >= 5 or dt_kr.date() in KRX_HOLIDAYS:
+        for bases, tz, holidays, sessions in _ASIA_EXCHANGES:
+            if sym not in bases:
+                continue
+            local = datetime.fromtimestamp(ts_ms / 1000.0, tz=tz)
+            if local.weekday() >= 5 or local.date() in holidays:
                 return True
-            hm_kr = dt_kr.hour * 60 + dt_kr.minute
-            return not (9 * 60 <= hm_kr < 15 * 60 + 30)
-        if sym in SSE_EQUITY_BASES:
-            dt_cn = datetime.fromtimestamp(ts_ms / 1000.0, tz=TradingSessionCalendar.SHANGHAI_TZ)
-            if dt_cn.weekday() >= 5 or dt_cn.date() in SSE_HOLIDAYS:
-                return True
-            hm_cn = dt_cn.hour * 60 + dt_cn.minute
-            return not (9 * 60 + 30 <= hm_cn < 11 * 60 + 30 or 13 * 60 <= hm_cn < 15 * 60)
+            if bases is HKEX_EQUITY_BASES and local.date() in HKEX_HALF_DAYS:
+                sessions = sessions[:1]
+            minute = local.hour * 60 + local.minute
+            return not any(start <= minute < end for start, end in sessions)
         sess = ny_session or TradingSessionCalendar.classify_ny_tradfi_session(ts_ms)
         return sess in ("US_OVERNIGHT", "US_WEEKEND", "US_MAINTENANCE")
 
