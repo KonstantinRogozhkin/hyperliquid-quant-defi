@@ -39,7 +39,10 @@ def _flush_mm_paper_state_atomic(
     tick_rows: list[dict[str, Any]] | None = None,
     max_tick_rows: int | None = None,
 ) -> None:
-    """Atomically persist MM paper ``summary.json``, bounded ``ticks.parquet``, T-KAN weights, and IC monitors."""
+    """Atomically persist MM paper ``summary.json``, bounded ``ticks.parquet``, T-KAN weights, and IC monitors.
+
+    ``tick_rows`` is emptied once the rows are in the file: a caller that keeps it after an error retries the rest.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.json"
     ticks_path = out_dir / "ticks.parquet"
@@ -117,6 +120,8 @@ def _flush_mm_paper_state_atomic(
         try:
             comb.to_parquet(tmp_t, index=False)
             tmp_t.replace(ticks_path)
+            if tick_rows:
+                tick_rows.clear()
         finally:
             if tmp_t.exists():
                 tmp_t.unlink(missing_ok=True)

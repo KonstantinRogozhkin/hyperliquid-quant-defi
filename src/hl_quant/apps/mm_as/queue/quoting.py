@@ -196,10 +196,12 @@ def simulate_fills(tk: QueueTick, cand: CoinQuote) -> Flow:
             a_na = float((cand.cal_coin or {}).get("arrival_a_non_adverse_per_sec") or 0.0) if cand.cal_ok else 0.0
             k_na = float((cand.cal_coin or {}).get("kappa_non_adverse_per_bp") or 0.0) if cand.cal_ok else 0.0
             prev_ewma_k = float(cand.prev_s.get("ewma_kappa") or 0.0)
-            eff_a = a_na if (a_na > 0.0 and k_na > 0.0) else 0.08
+            # ``A`` and ``kappa`` are one line fitted together: the calibrated intercept with the online kappa
+            # (which drifts to 1 / book spread between fills) multiplied the arrivals behind the touch up to 30x.
             if a_na > 0.0 and k_na > 0.0:
-                eff_k = (0.5 * k_na + 0.5 * prev_ewma_k) if prev_ewma_k > 0.0 else k_na
+                eff_a, eff_k = a_na, k_na
             else:
+                eff_a = 0.08
                 eff_k = prev_ewma_k if prev_ewma_k > 0.0 else max(params.kappa, 0.05)
             exp_arrivals = 2.0 * eff_a * math.exp(-eff_k * cand.half_sp_bps) * arrival_window_s
             tot_prog = prev_progress + exp_arrivals

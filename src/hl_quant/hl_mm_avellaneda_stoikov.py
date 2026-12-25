@@ -80,11 +80,17 @@ from hl_quant.hl_mm_ev_model import (
 )
 from hl_quant.persistence_clock import settled_hours_between
 from hl_quant.execution.mm_session import (
+    ADDRESS_RATE_LIMIT_PAUSE_SEC,
     SessionStop,
+    arm_dead_man_switch,
+    cancel_response_confirmed_gone as _cancel_response_confirmed_gone,
+    cancel_response_ok as _cancel_response_ok,
     close_inherited_inventory,
     fetch_clearinghouse_state_checked as fetch_clearinghouse_state_checked,
     fetch_open_orders_checked as fetch_open_orders_checked,
     fetch_user_fills_checked as fetch_user_fills_checked,
+    is_address_rate_limited,
+    unwrap_sdk_response as _unwrap_sdk_response,
 )
 from hl_quant.hl_testnet_executor import (
     TESTNET_API_URL as TESTNET_API_URL,
@@ -369,16 +375,6 @@ def _fill_dedup_key(
     return ("fallback", coin, f_oid, f_side, f_sz, f_time, str(fl.get("hash") or ""))
 
 
-def _unwrap_sdk_response(resp: dict[str, Any]) -> dict[str, Any] | None:
-    """Accept both ``HyperliquidTestnetSDKAdapter`` wrapper dicts and direct SDK order dicts."""
-    inner = resp.get("response")
-    if isinstance(inner, dict) and ("status" in inner or "response" in inner):
-        return inner
-    if isinstance(inner, dict) and "data" in inner:
-        return resp
-    return None
-
-
 def _extract_order_oid(resp: dict[str, Any]) -> tuple[int | None, str]:
     if not isinstance(resp, dict):
         return None, "invalid_response"
@@ -494,17 +490,13 @@ def run_live_mm_session(
         nonlocal dead_man_refreshes, dead_man_armed
         if not (enable_dead_man_switch and _supports_scheduled_cancel(adapter)):
             return
-        try:
-            resp = adapter.schedule_cancel(ts_ms + max(6_000, dead_man_timeout_ms))
-            inner = resp.get("response") if isinstance(resp, dict) else None
-            if (
-                (isinstance(resp, dict) and resp.get("status") == "ok")
-                or (isinstance(inner, dict) and inner.get("status") == "ok")
-            ):
-                dead_man_refreshes += 1
-                dead_man_armed = True
-        except Exception:
-            return
+        refusal = arm_dead_man_switch(adapter, ts_ms + max(6_000, dead_man_timeout_ms))
+        if refusal is None:
+            dead_man_refreshes += 1
+            dead_man_armed = True
+        elif not any(e.startswith("dead_man_switch_refused:") for e in halt_events):
+            logger.warning("mm_dead_man_switch_refused: %s", refusal)
+            halt_events.append(f"dead_man_switch_refused:{refusal}")
 
     ticks_observed = 0
     quotes_placed = 0
@@ -1134,72 +1126,6 @@ async def _binance_lead_reader(
                 continue
 
 
-_MM_CANCEL_GONE_MARKERS = ("already canceled", "already cancelled", "filled", "never placed")
-
-
-def _cancel_response_ok(cancel_resps: Any) -> bool:
-    """Return True when an explicit cancel confirmed the order was removed without error.
-
-    Returns False when the cancel reported an exchange error (e.g. order already filled/cancelled
-    or rate-limited), so failed ``batchModify`` fallback never re-places on stale inventory or
-    stacks a duplicate quote on top of an uncancelled resting order.
-    """
-    if isinstance(cancel_resps, int):
-        return cancel_resps > 0
-    if not isinstance(cancel_resps, list) or not cancel_resps:
-        return False
-    for item in cancel_resps:
-        if not isinstance(item, dict):
-            continue
-        if item.get("status") == "err" or item.get("error"):
-            return False
-        if item.get("mode") == "dry_run":
-            continue
-        sdk_resp = _unwrap_sdk_response(item)
-        if sdk_resp is not None:
-            statuses, err_msg = extract_hl_order_statuses(sdk_resp)
-            if err_msg is not None:
-                return False
-            for st in statuses:
-                if isinstance(st, dict) and st.get("error"):
-                    return False
-                if isinstance(st, str) and "error" in st.lower():
-                    return False
-    return True
-
-
-def _cancel_response_confirmed_gone(cancel_resps: Any) -> bool:
-    """Return True when every cancel status indicates the order was already filled/cancelled/gone.
-
-    Distinguishes an order that is verifiably no longer resting on the book (safe to drop from
-    ``active_orders``, unsafe to immediately re-quote before fill ingestion) from an HTTP 429 or
-    transport timeout where ``prev_oid`` may STILL rest live on the book (must keep ``prev_oid`` in
-    ``active_orders`` so subsequent ticks never stack duplicate orders).
-    """
-    if not isinstance(cancel_resps, list) or not cancel_resps:
-        return False
-    saw_gone = False
-    for item in cancel_resps:
-        if not isinstance(item, dict) or item.get("status") == "err" or item.get("error"):
-            return False
-        sdk_resp = _unwrap_sdk_response(item)
-        if sdk_resp is None:
-            return False
-        statuses, err_msg = extract_hl_order_statuses(sdk_resp)
-        if err_msg is not None or not statuses:
-            return False
-        for st in statuses:
-            if st == "success":
-                continue
-            if isinstance(st, dict) and st.get("error"):
-                err_l = str(st.get("error")).lower()
-                if any(m in err_l for m in _MM_CANCEL_GONE_MARKERS):
-                    saw_gone = True
-                    continue
-            return False
-    return saw_gone
-
-
 async def _sync_coin_quotes_atomic(
     coin: str,
     dec: MMQuoteDecision,
@@ -1215,6 +1141,7 @@ async def _sync_coin_quotes_atomic(
     execute_live: bool = False,
     ambiguous_out: list[dict[str, Any]] | None = None,
     attempts_out: list[int] | None = None,
+    rejects_out: list[str] | None = None,
 ) -> tuple[int, int, int, int]:
     """Synchronize bid/ask for one coin using HyperCore priority-aware cancel/modify/place.
 
@@ -1330,6 +1257,8 @@ async def _sync_coin_quotes_atomic(
             ]
         for (side_k, prev_oid, order), resp in zip(to_modify, mod_resps, strict=False):
             new_oid, status = _extract_order_oid(resp)
+            if rejects_out is not None and status.startswith("err"):
+                rejects_out.append(status)
             if status in {"resting", "simulated_alo"} and new_oid is not None:
                 modified += 1
                 all_mm_oids.add(new_oid)
@@ -1430,7 +1359,10 @@ async def _sync_coin_quotes_atomic(
         for (side_k, order), resp in zip(to_place, pl_resps, strict=False):
             oid, status = _extract_order_oid(resp)
             is_ambig = execute_live and oid is None and _is_ambiguous_order_status(status)
-            if not _is_ambiguous_order_status(status) and not status.startswith("err"):
+            if status.startswith("err"):
+                if rejects_out is not None:
+                    rejects_out.append(status)
+            elif not _is_ambiguous_order_status(status):
                 placed += 1
             if oid is not None:
                 all_mm_oids.add(oid)
@@ -1625,7 +1557,8 @@ async def run_multi_coin_mm_ws_session(
     }
     quote_rows: list[dict[str, Any]] = []
     dead_man_refreshes = 0
-    dead_man_armed = False
+    dead_man_armed = dead_man_refused = False
+    rate_paused_until = 0.0
     peak_port_net_pnl = 0.0
     lead_stop = asyncio.Event()
     lead_wakeup = asyncio.Event()
@@ -1703,17 +1636,19 @@ async def run_multi_coin_mm_ws_session(
                         logger.warning("mm_set_leverage_failed coin=%s: %s", c, safe_exc_summary(exc))
 
         async def _refresh_dead_man(now_ms: int) -> None:
-            nonlocal dead_man_refreshes, dead_man_armed
+            nonlocal dead_man_refreshes, dead_man_armed, dead_man_refused
             if not (enable_dead_man_switch and _supports_scheduled_cancel(adapter)):
                 return
-            try:
-                resp = await asyncio.to_thread(adapter.schedule_cancel, now_ms + max(6_000, dead_man_timeout_ms))
-                inner = resp.get("response") if isinstance(resp, dict) else None
-                if (isinstance(resp, dict) and resp.get("status") == "ok") or (isinstance(inner, dict) and inner.get("status") == "ok"):
-                    dead_man_refreshes += 1
-                    dead_man_armed = True
-            except Exception:
-                return
+            refusal = await asyncio.to_thread(arm_dead_man_switch, adapter, now_ms + max(6_000, dead_man_timeout_ms))
+            if refusal is None:
+                dead_man_refreshes += 1
+                dead_man_armed = True
+            elif not dead_man_refused:
+                # Say it once and quote on: orders left by a dead process are then taken off by the next run of the job.
+                dead_man_refused = True
+                logger.warning("mm_dead_man_switch_refused: %s", refusal)
+                for c in coin_list:
+                    stats[c]["halt_events"].append(f"dead_man_switch_refused:{refusal}")
 
         if ws_live_init_ok and enable_dead_man_switch:
             await _refresh_dead_man(int(time.time() * 1000))
@@ -1916,7 +1851,7 @@ async def run_multi_coin_mm_ws_session(
                     ws_reconcile_halt = "user_fills_unavailable" if uf_chk is None else "unsynced_order_fill_pending"
 
             # Portfolio-level HWM drawdown circuit breaker (includes realized PnL even before all coins tick)
-            nonlocal peak_port_net_pnl
+            nonlocal peak_port_net_pnl, rate_paused_until
             port_net_pnl = sum(ledgers[k].net_pnl_usd(last_mids[k]) for k in coin_list)
             peak_port_net_pnl = max(peak_port_net_pnl, port_net_pnl)
             if (peak_port_net_pnl - port_net_pnl) >= abs(params.max_session_drawdown_usd):
@@ -1996,8 +1931,9 @@ async def run_multi_coin_mm_ws_session(
             elapsed_ms = (now_mono - last_action_mono[c_name]) * 1000.0
             # Bypass rate-limit when lead-lag demands an urgent adverse-side pull
             urgent_pull = abs(lead_imp) >= params.lead_pull_bps and params.lead_pull_bps > 0
-            can_act = urgent_pull or elapsed_ms >= eff_interval_ms or (ws_messages is not None)
-            if not can_act and eff_interval_ms > min_action_interval_ms and elapsed_ms >= min_action_interval_ms:
+            rate_paused = now_mono < rate_paused_until
+            can_act = not rate_paused and (urgent_pull or elapsed_ms >= eff_interval_ms or (ws_messages is not None))
+            if not can_act and (rate_paused or eff_interval_ms > min_action_interval_ms) and elapsed_ms >= min_action_interval_ms:
                 st["rate_limit_throttles"] += 1
 
             eff_halt = cb_guard.check(now_mono) or ws_reconcile_halt or adverse_halt or dec.halt_reason
@@ -2015,6 +1951,7 @@ async def run_multi_coin_mm_ws_session(
                 use_explicit_cancel = bool(urgent_pull or tox_mult > 1.0)
                 prev_ambig_len = len(ambiguous_by_coin[c_name])
                 att_box: list[int] = []
+                rejects: list[str] = []
                 pl, md, cn, sk = await _sync_coin_quotes_atomic(
                     c_name,
                     dec,
@@ -2029,6 +1966,7 @@ async def run_multi_coin_mm_ws_session(
                     execute_live=execute_live,
                     ambiguous_out=ambiguous_by_coin[c_name],
                     attempts_out=att_box,
+                    rejects_out=rejects,
                 )
                 for sub_new in ambiguous_by_coin[c_name][prev_ambig_len:]:
                     st["halt_events"].append(f"ambiguous_placement:{sub_new['side']}")
@@ -2039,8 +1977,17 @@ async def run_multi_coin_mm_ws_session(
                 if use_explicit_cancel and cn > 0:
                     st["urgent_cancels"] += cn
                 st["skipped"] += sk
-                if pl or md or cn:
+                if any(att_box):  # a refused order counts too, or the next book message would send it again
                     last_action_mono[c_name] = time.monotonic()
+                if any(is_address_rate_limited(r) for r in rejects):
+                    if rate_paused_until == 0.0:
+                        st["halt_events"].append("address_rate_limited")
+                    rate_paused_until = time.monotonic() + ADDRESS_RATE_LIMIT_PAUSE_SEC
+            elif rate_paused and elapsed_ms >= min_action_interval_ms:
+                # Nothing can be re-quoted, but cancels have a higher limit of their own: a shock still pulls both quotes,
+                # and a side the model has dropped (inventory limit) does not rest until the pause ends.
+                pull = [s for s, px, sz in (("buy", dec.bid_px, dec.bid_sz), ("sell", dec.ask_px, dec.ask_sz)) if urgent_pull or px is None or sz <= 0]
+                await cancel_active_orders_for_cb_halt([c_name], active_orders, stats, last_action_mono, adapter, None, now_mono, cancel_ok_fn=_cancel_response_ok, cancel_gone_fn=_cancel_response_confirmed_gone, sides=pull)
 
             if not synthetic_wakeup:
                 quote_rows.append(
@@ -2187,10 +2134,8 @@ async def run_multi_coin_mm_ws_session(
                     if execute_live and account_address:
                         oo_rc = await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
                         uf_rc = await asyncio.to_thread(fetch_user_fills_checked, http, account_address)
-                        if uf_rc is None and any(all_mm_oids.values()):
-                            ws_fills_unsynced = True
-                        elif uf_rc is not None:
-                            now_rc_ms = int(time.time() * 1000)
+                        now_rc_ms = int(time.time() * 1000)
+                        if uf_rc is not None:
                             if oo_rc is not None:
                                 for cn in coin_list:
                                     if ambiguous_by_coin[cn]:
@@ -2205,19 +2150,22 @@ async def run_multi_coin_mm_ws_session(
                                         )
                             for fl in uf_rc:
                                 _ingest_live_fill(fl, default_ts_ms=now_rc_ms, check_session_window=True)
-                            ws_fills_unsynced = False
-                            if oo_rc is not None:
-                                live_by_coin: dict[str, set[int]] = {c: set() for c in coin_list}
-                                for o in oo_rc:
-                                    if isinstance(o, dict) and o.get("oid") is not None:
-                                        cn = str(o.get("coin") or "")
-                                        if cn in live_by_coin:
-                                            live_by_coin[cn].add(int(o["oid"]))
-                                for cn in coin_list:
-                                    for sk in list(active_orders[cn].keys()):
-                                        oid_v = active_orders[cn][sk].get("oid")
-                                        if oid_v is not None and int(oid_v) not in live_by_coin[cn]:
-                                            active_orders[cn].pop(sk, None)
+                        if oo_rc is not None:
+                            live_by_coin: dict[str, set[int]] = {c: set() for c in coin_list}
+                            for o in oo_rc:
+                                if isinstance(o, dict) and o.get("oid") is not None:
+                                    cn = str(o.get("coin") or "")
+                                    if cn in live_by_coin:
+                                        live_by_coin[cn].add(int(o["oid"]))
+                            for cn in coin_list:
+                                for sk in list(active_orders[cn].keys()):
+                                    oid_v = active_orders[cn][sk].get("oid")
+                                    if oid_v is not None and int(oid_v) not in live_by_coin[cn]:
+                                        active_orders[cn].pop(sk, None)
+                                        if not any(f.get("oid") == int(oid_v) for f in stats[cn]["fills"]):
+                                            unsynced_fill_oids[int(oid_v)] = now_rc_ms
+                        # Gone from the book without a fill in ``userFills``: hold quotes until the inventory is known.
+                        ws_fills_unsynced = bool(unsynced_fill_oids) or (uf_rc is None and any(all_mm_oids.values()))
                     backoff_s = min(0.5 * reconnects, max(0.0, deadline - time.monotonic()))
                     if backoff_s > 0:
                         await asyncio.sleep(backoff_s)
@@ -3642,21 +3590,25 @@ async def run_mm_paper_ws_loop(
             mons_snap = {c: eng.monitor.to_dict() for c, eng in engines.items()}
             models_snap = {c: fc.to_dict() for c, fc in tkan_map.items() if fc.is_fitted} if tkan_map else None
             warmup_snap = {c: list(v) for c, v in tkan_warmup_map.items()} if tkan_warmup_map else None
-            await asyncio.to_thread(
-                _flush_mm_paper_state_atomic,
-                out_dir,
-                payload=payload_snap,
-                tick_ms=snap_ts_ms,
-                obs_utc=obs_utc,
-                equity_usd=eq_usd,
-                tick_pnl_total=snap_tick_pnl,
-                monitors_to_save=mons_snap,
-                models_to_save=models_snap,
-                warmup_map=warmup_snap,
-                write_parquet=write_parquet,
-                tick_rows=rows_to_write,
-                max_tick_rows=eff_max_tick_rows,
-            )
+            try:
+                await asyncio.to_thread(
+                    _flush_mm_paper_state_atomic,
+                    out_dir,
+                    payload=payload_snap,
+                    tick_ms=snap_ts_ms,
+                    obs_utc=obs_utc,
+                    equity_usd=eq_usd,
+                    tick_pnl_total=snap_tick_pnl,
+                    monitors_to_save=mons_snap,
+                    models_to_save=models_snap,
+                    warmup_map=warmup_snap,
+                    write_parquet=write_parquet,
+                    tick_rows=rows_to_write,
+                    max_tick_rows=eff_max_tick_rows,
+                )
+            except BaseException:
+                pending_parquet_rows[:0] = rows_to_write or []  # not in the file yet: the next flush writes them
+                raise
             flushes_completed += 1
             if write_parquet:
                 parquet_flushes_completed += 1
@@ -3667,8 +3619,8 @@ async def run_mm_paper_ws_loop(
         if flush_task is not None:
             if not flush_task.done():
                 return False
-            if not flush_task.cancelled():
-                _ = flush_task.exception()
+            if not flush_task.cancelled() and (exc := flush_task.exception()) is not None:
+                logger.warning("mm_paper_state_flush_failed: %s", safe_exc_summary(exc))
         flush_task = asyncio.create_task(_flush_async(write_parquet=write_parquet))
         return True
 

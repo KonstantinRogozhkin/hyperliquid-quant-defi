@@ -28,6 +28,7 @@ from typing import Any
 
 import httpx
 
+from hl_quant.common.state_io import exclusive_directory
 from hl_quant.execution.mm_ledger_helpers import (
     account_equity_usd_by_mode as account_equity_usd,
     fetch_user_abstraction as _fetch_user_abstraction,
@@ -140,8 +141,6 @@ def _testnet_post(client: httpx.Client) -> InfoPost:
     return _post
 
 
-
-
 def net_flow_usd(updates: list[dict[str, Any]], address: str) -> float:
     """External USDC into the account minus out of it, from ``userNonFundingLedgerUpdates``."""
     me = address.lower()
@@ -246,12 +245,13 @@ def is_halted(out_dir: Path) -> tuple[bool, str]:
 
 def reset_halt(out_dir: Path, *, now_ms: int) -> dict[str, Any]:
     """Operator action: clear the latched drawdown halt and re-anchor the peak at the current P&L."""
-    doc = _read_ledger(out_dir)
-    doc["halted"] = False
-    doc["halt_reason"] = ""
-    doc["peak_pnl_usd"] = _f(doc.get("pnl_usd"))
-    doc["halt_reset_at_ms"] = int(now_ms)
-    _atomic_write_json(out_dir / LEDGER_FILE, doc)
+    with exclusive_directory(out_dir):  # a running job (``mm_testnet_halted.refresh_ledger``) would write the halt back
+        doc = _read_ledger(out_dir)
+        doc["halted"] = False
+        doc["halt_reason"] = ""
+        doc["peak_pnl_usd"] = _f(doc.get("pnl_usd"))
+        doc["halt_reset_at_ms"] = int(now_ms)
+        _atomic_write_json(out_dir / LEDGER_FILE, doc)
     return doc
 
 

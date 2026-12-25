@@ -1,4 +1,4 @@
-"""Live Testnet MM session: checked account reads, an orderly stop on SIGTERM, and inherited inventory.
+"""Live Testnet MM session: checked account reads, cancel replies, an orderly stop on SIGTERM, inherited inventory.
 
 Hard-pinned to Testnet through ``TESTNET_INFO_URL``; orders go only through the adapter the session was given.
 """
@@ -16,6 +16,8 @@ from typing import Any
 
 import httpx
 
+from hl_quant.execution.envelopes import _CANCEL_GONE_MARKERS
+from hl_quant.execution.order_replies import extract_hl_order_statuses
 from hl_quant.hl_testnet_executor import (
     TESTNET_INFO_URL,
     AssetSpec,
@@ -25,7 +27,7 @@ from hl_quant.hl_testnet_executor import (
     fetch_testnet_book_tops,
     two_sided_bbo,
 )
-from hl_quant.log_safety import safe_exc_summary
+from hl_quant.log_safety import redact_log_text, safe_exc_summary
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,86 @@ logger = logging.getLogger(__name__)
 # 0.1-0.5 s each; one that hangs must not use up the whole allowance.
 SHUTDOWN_CALL_TIMEOUT_S = 3.0
 INHERITED_CLOSE_COLLAR_BPS = 25.0
+# An address over its request budget gets one action per 10 seconds; anything faster is refused.
+ADDRESS_RATE_LIMIT_PAUSE_SEC = 10.0
+
+
+def is_address_rate_limited(status: str) -> bool:
+    return "too many cumulative requests" in status.lower()
+
+
+def unwrap_sdk_response(resp: dict[str, Any]) -> dict[str, Any] | None:
+    """Accept both ``HyperliquidTestnetSDKAdapter`` wrapper dicts and direct SDK order dicts."""
+    inner = resp.get("response")
+    if isinstance(inner, dict) and ("status" in inner or "response" in inner):
+        return inner
+    if isinstance(inner, dict) and "data" in inner:
+        return resp
+    return None
+
+
+def _cancel_statuses(record: Any) -> list[Any] | None:
+    """One status per requested cancel, or ``None`` when the reply does not say what happened to every order."""
+    if not isinstance(record, dict) or record.get("status") == "err" or record.get("error"):
+        return None
+    statuses, err_msg = extract_hl_order_statuses(unwrap_sdk_response(record))
+    requests = record.get("requests")
+    expected = len(requests) if isinstance(requests, list) else 1
+    return statuses if err_msg is None and len(statuses) >= max(1, expected) else None
+
+
+def cancel_response_ok(cancel_resps: Any) -> bool:
+    """True only when the exchange confirmed every requested cancel with ``success``.
+
+    An error, an unreadable body or a missing status leaves the order possibly live: the caller keeps it tracked and
+    cancels again, instead of quoting on stale inventory or stacking a second order on top of it.
+    """
+    if isinstance(cancel_resps, int):
+        return cancel_resps > 0
+    if not isinstance(cancel_resps, list) or not cancel_resps:
+        return False
+    for item in cancel_resps:
+        if isinstance(item, dict) and item.get("mode") == "dry_run" and item.get("status") != "err" and not item.get("error"):
+            continue
+        statuses = _cancel_statuses(item)
+        if statuses is None or any(st != "success" for st in statuses):
+            return False
+    return True
+
+
+def cancel_response_confirmed_gone(cancel_resps: Any) -> bool:
+    """Return True when every cancel status indicates the order was already filled/cancelled/gone.
+
+    Distinguishes an order that is verifiably no longer resting on the book (safe to drop from ``active_orders``,
+    unsafe to immediately re-quote before fill ingestion) from an HTTP 429 or transport timeout where it may STILL
+    rest live (must stay in ``active_orders`` so subsequent ticks never stack duplicate orders).
+    """
+    if not isinstance(cancel_resps, list) or not cancel_resps:
+        return False
+    saw_gone = False
+    for item in cancel_resps:
+        for st in _cancel_statuses(item) or [None]:
+            if st == "success":
+                continue
+            if not (isinstance(st, dict) and any(m in str(st.get("error")).lower() for m in _CANCEL_GONE_MARKERS)):
+                return False
+            saw_gone = True
+    return saw_gone
+
+
+def arm_dead_man_switch(adapter: Any, trigger_ms: int) -> str | None:
+    """Ask the exchange to cancel every order at ``trigger_ms``; the reason of a refusal, ``None`` when it agreed."""
+    try:
+        resp = adapter.schedule_cancel(trigger_ms)
+    except Exception as exc:
+        # Intentional broad catch: exchange SDK may raise arbitrary errors; the session reports the refusal.
+        return safe_exc_summary(exc)
+    inner = resp.get("response") if isinstance(resp, dict) else None
+    reply = inner if isinstance(inner, dict) else resp
+    if (isinstance(resp, dict) and resp.get("status") == "ok") or (isinstance(reply, dict) and reply.get("status") == "ok"):
+        return None
+    _, err_msg = extract_hl_order_statuses(reply)
+    return redact_log_text(err_msg or "unrecognized reply")[:200]
 
 
 def fetch_open_orders_checked(http: httpx.Client, account_address: str) -> list[dict[str, Any]] | None:
@@ -145,7 +227,8 @@ async def close_inherited_inventory(
 
     A session unwinds only its own delta on top of ``start_sz``, so a position left by a kill or a failed exit
     IOC would stay for ever and the next leftovers would pile up on it. Call this only for a dedicated account:
-    every resting order on it is cancelled and every position is closed (reduce-only IOC).
+    every resting order on it is cancelled and every position is closed (reduce-only IOC). ``None`` when an old order
+    may still rest: nothing tracks it, so the caller must not quote on top of it.
     """
     positions = {
         str(pos.get("coin") or ""): (float(pos.get("szi") or 0.0), abs(float(pos.get("positionValue") or 0.0)))
@@ -154,16 +237,22 @@ async def close_inherited_inventory(
     }
     held = {c: v for c, v in positions.items() if c in meta and abs(v[0]) > 1e-12}
     open_orders = fetch_open_orders_checked(http, account_address)
-    if not held and not open_orders:
+    if not held and open_orders == []:
         return state
+    orders_gone = open_orders == []
+    quotes: dict[str, tuple[float, float, int]] = {}
     try:
         if open_orders:
-            await asyncio.to_thread(adapter.cancel_all_open_orders, open_orders)
+            reply = await asyncio.to_thread(adapter.cancel_all_open_orders, open_orders)
+            orders_gone = cancel_response_ok(reply) or cancel_response_confirmed_gone(reply)
+    except Exception as exc:
+        # Intentional broad catch: exchange SDK may raise arbitrary errors; the book is read again below.
+        logger.warning("mm_inherited_cancel_failed: %s", safe_exc_summary(exc))
+    try:
         quotes = two_sided_bbo(fetch_testnet_book_tops(http, sorted(held))) if held else {}
     except Exception as exc:
-        # Intentional broad catch: exchange SDK may raise arbitrary errors; the leftover stays as ``start_sz``.
+        # Intentional broad catch: the leftover stays as ``start_sz``.
         logger.warning("mm_inherited_cleanup_failed: %s", safe_exc_summary(exc))
-        return fetch_clearinghouse_state_checked(http, account_address)
     rows: list[dict[str, Any]] = []
     for coin, (szi, value_usd) in sorted(held.items()):
         if coin not in quotes:
@@ -189,4 +278,7 @@ async def close_inherited_inventory(
         from hl_quant.common.jsonl_log import MM_AUDIT_LOG
 
         MM_AUDIT_LOG.append(audit_log_path, rows)
+    if not orders_gone and fetch_open_orders_checked(http, account_address) != []:
+        logger.warning("mm_inherited_orders_may_still_rest count=%s", "unknown" if open_orders is None else len(open_orders))
+        return None
     return fetch_clearinghouse_state_checked(http, account_address)

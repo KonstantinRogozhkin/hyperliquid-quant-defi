@@ -648,7 +648,7 @@ def _mm_recorders(mp: pytest.MonkeyPatch, calls: list[Any]) -> None:
 
     async def _ws_loop(data_root: Path, **kw: Any) -> dict[str, Any]:
         calls.append(
-            ["run_mm_paper_ws_loop", {k: (callable(v) if k.endswith("refresher") else v) for k, v in kw.items() if k != "lead_lag_guard"}]
+            ["run_mm_paper_ws_loop", {k: (callable(v) if k.endswith("refresher") else v) for k, v in kw.items() if k not in {"lead_lag_guard", "stop_event"}}]
         )
         return {"equity_usd": 9_990.0, "summaries": {c: {} for c in kw.get("coins") or ()}}
 

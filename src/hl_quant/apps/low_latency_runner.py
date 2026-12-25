@@ -22,6 +22,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import json
+import logging
 import math
 from pathlib import Path
 import time
@@ -81,8 +82,10 @@ from hl_quant.hl_testnet_executor import (
     PlannedOrder,
     safe_int,
 )
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.storage.order_ledger import BootReconciliationReport
 
+logger = logging.getLogger(__name__)
 _ORIG_IS_ENTRIES_HALTED = is_entries_halted
 
 __all__ = [
@@ -684,7 +687,16 @@ class LowLatencyExecutionRunner:
             planned,
             cycle_id=f"ll_mm_{seq}_{ts_ms}",
         )
-        envelopes = self.execution_core.adapter.place_bulk_alo_orders(stamped)
+        try:
+            envelopes = self.execution_core.adapter.place_bulk_alo_orders(stamped)
+        except Exception as exc:
+            if isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
+                raise
+            # The reply is lost, the orders may rest: the next tick re-reads the account and cancels what it finds.
+            logger.warning("ll_mm_submit_unknown coin=%s: %s", coin, safe_exc_summary(exc))
+            self._live_inventory.forget_account()
+            self._live_startup_reconciled = False
+            return -1, []
         resting: list[tuple[int, str]] = []
         for order, env in zip(stamped, envelopes, strict=False):
             oid = _extract_resting_oid(env)
@@ -865,6 +877,7 @@ class LowLatencyExecutionRunner:
             if boot_err is not None:
                 return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=boot_err, stale_cancelled=stale_cancelled_pre)
             stale_cancelled_pre += c_boot
+            self._active_quotes.clear()
             for c_surv, rem_orders in unconf.items():
                 self._active_quotes[c_surv] = _ActiveQuoteState(coin=c_surv, quoted_ts_ms=ts_ms, bid_px=None, ask_px=None, bid_sz=0.0, ask_sz=0.0, resting_orders=rem_orders, cancel_pending=True)
             self._live_startup_reconciled = True
@@ -1108,6 +1121,8 @@ class LowLatencyExecutionRunner:
                     continue
 
             submitted_count, resting = self._submit_mm_orders(coin, decision, seq=snap.seq, ts_ms=ts_ms)
+            if submitted_count < 0:
+                break
             orders_submitted += submitted_count
             self._active_quotes[coin] = _ActiveQuoteState(
                 coin=coin, quoted_ts_ms=ts_ms, bid_px=eff_bid_px, ask_px=eff_ask_px, bid_sz=eff_bid_sz, ask_sz=eff_ask_sz,

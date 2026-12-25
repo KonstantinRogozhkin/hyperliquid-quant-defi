@@ -12,11 +12,11 @@ Features:
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import json
 import os
 from pathlib import Path
 import sys
-import time
 
 import pandas as pd
 import typer
@@ -29,7 +29,7 @@ if str(SRC) not in sys.path:
 from hl_quant import hl_circuit_breaker as cb  # noqa: E402
 from hl_quant import hl_mm_avellaneda_stoikov as mm  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
-from hl_quant.execution.mm_testnet_halted import halted_status_payload  # noqa: E402
+from hl_quant.execution.mm_testnet_halted import halted_status_payload, refresh_ledger  # noqa: E402
 from hl_quant import mm_testnet_ledger as mtl  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
@@ -192,17 +192,17 @@ def main(
             mm_acct, acct_reason = mtl.resolve_mm_testnet_account()
             if mm_acct is None:
                 raise typer.BadParameter(f"--execute-testnet needs a dedicated MM account: {acct_reason}")
-            halted, halt_reason = mtl.is_halted(output_dir)
-            if halted:
-                typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, halt_reason, live_ledger and replay_l2 is None, max_drawdown_pct))); return
-            cb_halted, cb_reason = cb.is_entries_halted(eff_data_root)
-            if cb_halted:
-                typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, f"circuit_breaker:{cb_reason}", live_ledger and replay_l2 is None, max_drawdown_pct))); return
             priv_key = os.getenv(mm_acct.key_env, "").strip()
-            if mm_acct.vault_address is not None:
-                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, account_addr, vault_address=mm_acct.vault_address, require_agent_wallet=True)
-            else:
-                adapter = ex.HyperliquidTestnetSDKAdapter(priv_key, mm_acct.address, require_agent_wallet=True)
+            sub = {} if mm_acct.vault_address is None else {"vault_address": mm_acct.vault_address}  # signed for by the master
+            make_adapter = partial(ex.HyperliquidTestnetSDKAdapter, priv_key, account_addr if sub else mm_acct.address, **sub, require_agent_wallet=True)
+            halted, halt_reason = mtl.is_halted(output_dir)
+            if not halted:
+                halted, cb_reason = cb.is_entries_halted(eff_data_root)
+                halt_reason = f"circuit_breaker:{cb_reason}"
+            if halted:
+                closer = make_adapter if flatten_on_exit else None
+                typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, halt_reason, live_ledger, max_drawdown_pct, closer))); return
+            adapter = make_adapter()
             account_addr = mm_acct.address
         else:
             adapter = ex.DryRunAdapter()
@@ -242,7 +242,7 @@ def main(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     if execute_testnet and live_ledger and replay_l2 is None:
-        ledger = mtl.update_mm_testnet_ledger(output_dir, address=account_addr, now_ms=int(time.time() * 1000), max_drawdown_pct=max_drawdown_pct)
+        ledger = refresh_ledger(output_dir, account_addr, max_drawdown_pct)
         typer.echo(json.dumps({k: ledger.get(k) for k in ("equity_usd", "net_flows_usd", "pnl_usd", "fills_count", "drawdown_pct", "halted")}), err=True)
     md_parts = [mm.format_mm_report_markdown(s, params) for s in summaries.values()]
     md = "\n---\n\n".join(md_parts)
