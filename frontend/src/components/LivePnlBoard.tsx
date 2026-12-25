@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiJson } from "../apiClient";
 import { FETCH_TIMEOUT_MS, fmtBeta, fmtCostUsd, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
+import { overlayPauseLabel } from "../overlayReason";
 import { getStrategyGuideMeta } from "../strategyGuideMeta";
+import { sortRowsBySpec, type ColumnAccessor } from "../tableSort";
 import type {
   AnalyticsPayload,
   AutopilotAttributionPayload,
@@ -11,6 +13,7 @@ import type {
 } from "../types";
 import { isCtaDeal, isReserveDeal } from "./dealKinds";
 import { PnlBoardFooter } from "./PnlBoardFooter";
+import { PnlOpenCell } from "./PnlOpenCell";
 
 export type PnlWindow = "24h" | "7d" | "since_deploy" | "itd";
 type PnlSortKey =
@@ -121,6 +124,7 @@ function formatExitReasonLabel(raw: string, lang: "en" | "ru"): string {
     max_hold: { en: "max hold", ru: "макс. удержание" },
     time_stop: { en: "time stop", ru: "тайм-стоп" },
     maturity: { en: "maturity", ru: "экспирация" },
+    missing_market: { en: "missing market", ru: "рынок пропал" },
     other: { en: "other", ru: "прочее" },
   };
   const hit = map[raw];
@@ -148,9 +152,23 @@ interface BoardRow {
   fundingPnlUsd: number | null;
   feesUsd: number | null;
   openCount: number;
+  /** Mark-to-market of what is open now; the part partial closes already booked is in `openTrimmedUsd`. */
   openNetPnlUsd: number | null;
+  openTrimmedUsd: number;
   avgHoldHours: number | null;
 }
+
+const SORT_SPEC: Record<PnlSortKey, ColumnAccessor<BoardRow>> = {
+  name: (r) => r.name,
+  weight: { value: (r) => r.actualWeightPct, tie: (r) => r.targetWeightPct },
+  itdPnl: (r) => r.fundItdPnlUsd,
+  closedCount: (r) => r.closedCount,
+  winRate: (r) => r.winRatePct,
+  realizedPnl: (r) => r.realizedNetPnlUsd,
+  fees: (r) => r.feesUsd,
+  openPnl: (r) => r.openNetPnlUsd,
+  avgHold: (r) => r.avgHoldHours,
+};
 
 interface HighlightTrade {
   strategyId: string;
@@ -182,8 +200,9 @@ export function LivePnlBoard({
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
   const [refreshTick, setRefreshTick] = useState<number>(0);
 
-  const [attribution, setAttribution] = useState<AutopilotAttributionPayload | null>(null);
-  const [closedTrades, setClosedTrades] = useState<TradesPayload | null>(null);
+  // Each answer keeps the window it was asked for: figures of another window are never shown under this one.
+  const [attributionRes, setAttributionRes] = useState<{ win: PnlWindow; body: AutopilotAttributionPayload } | null>(null);
+  const [closedRes, setClosedRes] = useState<{ win: PnlWindow; body: TradesPayload } | null>(null);
   const [openTrades, setOpenTrades] = useState<TradesPayload | null>(null);
   const [fetching, setFetching] = useState<boolean>(false);
   const [refreshError, setRefreshError] = useState<boolean>(false);
@@ -216,8 +235,8 @@ export function LivePnlBoard({
       fetchJsonSafe<TradesPayload>("/api/v1/trades?status=open&limit=500"),
     ]).then(([att, trC, trO]) => {
       if (cleanedUp) return;
-      if (att !== null) setAttribution(att);
-      if (trC !== null) setClosedTrades(trC);
+      if (att !== null) setAttributionRes({ win, body: att });
+      if (trC !== null) setClosedRes({ win, body: trC });
       if (trO !== null) setOpenTrades(trO);
       setRefreshError(att === null || trC === null || trO === null);
       setFetching(false);
@@ -241,6 +260,10 @@ export function LivePnlBoard({
     });
   }, []);
 
+  const attribution = attributionRes?.body ?? null; // since-inception figures and look-through, the same in every window
+  const windowAttribution = attributionRes?.win === win ? attribution : null;
+  const closedTrades = closedRes?.win === win ? closedRes.body : null;
+
   const apState = data?.autopilot ?? null;
   const apRt = (apState?.risk_telemetry ?? {}) as Record<string, unknown>;
   const paObj =
@@ -254,7 +277,7 @@ export function LivePnlBoard({
   const apItdPnl =
     num(attribution?.master_net_pnl_itd_usd) ??
     (apEquity !== null ? apEquity - apStart : null);
-  const apWindowPnl = num(attribution?.window_pnl_usd) ?? (win === "itd" ? apItdPnl : null);
+  const apWindowPnl = num(windowAttribution?.window_pnl_usd) ?? (win === "itd" ? apItdPnl : null);
   const apWindowPct =
     apWindowPnl !== null && apEquity !== null && apEquity > 0
       ? (apWindowPnl / Math.max(apEquity - apWindowPnl, 1)) * 100
@@ -289,6 +312,7 @@ export function LivePnlBoard({
         feesUsd: null,
         openCount: 0,
         openNetPnlUsd: null,
+        openTrimmedUsd: 0,
         avgHoldHours: null,
       };
       map.set(id, created);
@@ -385,7 +409,9 @@ export function LivePnlBoard({
         if (r.id === "crisis_cta") hasCtaOpenFromTrades = true;
         r.openCount += 1;
         const net = num(tr.net_pnl_usd);
-        if (net !== null) r.openNetPnlUsd = (r.openNetPnlUsd ?? 0) + net;
+        const trimmed = num(tr.partial_realized_pnl_usd) ?? 0;
+        r.openTrimmedUsd += trimmed;
+        if (net !== null) r.openNetPnlUsd = (r.openNetPnlUsd ?? 0) + net - trimmed;
       }
     } else if (data?.payback?.open_positions?.length) {
       for (const pos of data.payback.open_positions) {
@@ -419,35 +445,9 @@ export function LivePnlBoard({
           return allocated || r.closedCount > 0 || r.openCount > 0;
         });
 
-    const dir = sortDir === "desc" ? -1 : 1;
-    const metricOf = (r: BoardRow): number => {
-      switch (sortKey) {
-        case "name":
-          return 0;
-        case "weight":
-          return r.actualWeightPct * 1000 + r.targetWeightPct;
-        case "itdPnl":
-          return r.fundItdPnlUsd ?? -1e12;
-        case "closedCount":
-          return r.closedCount;
-        case "winRate":
-          return r.winRatePct ?? -1;
-        case "realizedPnl":
-          return r.realizedNetPnlUsd ?? -1e12;
-        case "fees":
-          return r.feesUsd ?? -1;
-        case "openPnl":
-          return r.openNetPnlUsd ?? -1e12;
-        case "avgHold":
-          return r.avgHoldHours ?? -1;
-      }
-    };
-    visible.sort((a, b) => {
-      if (sortKey === "name") return a.name.localeCompare(b.name, lang === "ru" ? "ru" : "en") * -dir;
-      const diff = (metricOf(a) - metricOf(b)) * dir;
-      if (Math.abs(diff) > 1e-9) return diff;
-      return b.actualWeightPct - a.actualWeightPct || a.name.localeCompare(b.name);
-    });
+    // Rows without a figure go last in either direction; equal ones keep the weight order.
+    visible.sort((a, b) => b.actualWeightPct - a.actualWeightPct || a.name.localeCompare(b.name));
+    const sorted = sortRowsBySpec(visible, { key: sortKey, dir: sortDir }, SORT_SPEC, lang);
 
     // Totals across visible rows
     let totActW = 0;
@@ -466,6 +466,7 @@ export function LivePnlBoard({
     let hasFees = false;
     let totOpen = 0;
     let totOpenPnl = 0;
+    let totTrimmed = 0;
     let hasOpenPnl = false;
     let totHoldSum = 0;
     let totHoldN = 0;
@@ -494,6 +495,7 @@ export function LivePnlBoard({
         hasFees = true;
       }
       totOpen += r.openCount;
+      totTrimmed += r.openTrimmedUsd;
       if (r.openNetPnlUsd !== null) {
         totOpenPnl += r.openNetPnlUsd;
         hasOpenPnl = true;
@@ -530,13 +532,13 @@ export function LivePnlBoard({
       closedTrades.total_available > (closedTrades.trades?.length ?? 0);
 
     return {
-      rows: visible,
+      rows: sorted,
       totals: {
         actualWeightPct: totActW,
         targetWeightPct: totTgtW,
         allocationUsd: totAlloc,
         fundItdPnlUsd: hasItd ? totItd : null,
-        closedCount: totClosed,
+        closedCount: closedTrades === null ? null : totClosed,
         sampledClosedCount: totSampledClosed,
         wins: totWins,
         winRatePct: totSampledClosed > 0 ? (totWins / totSampledClosed) * 100 : null,
@@ -545,6 +547,7 @@ export function LivePnlBoard({
         feesUsd: hasFees ? totFees : null,
         openCount: totOpen,
         openNetPnlUsd: hasOpenPnl ? totOpenPnl : null,
+        openTrimmedUsd: totTrimmed,
         avgHoldHours: totHoldN > 0 ? totHoldSum / totHoldN : null,
       },
       topWinners: winners,
@@ -578,9 +581,9 @@ export function LivePnlBoard({
   const paMarginPct = num(paObj?.zero_netting_margin_util_pct);
   const paMmrX = num(paObj?.zero_netting_stressed_mmr_x);
 
-  const rebalCount = Math.max(attribution?.rebalances?.length ?? 0, Object.values(attribution?.rebalance_reasons ?? {}).reduce((a, b) => a + b, 0)); // `rebalances` holds the latest 100 only
-  const rebalTurnUsd = num(attribution?.window_turnover_usd);
-  const rebalCostUsd = num(attribution?.window_rebalance_cost_usd);
+  const rebalCount = Math.max(windowAttribution?.rebalances?.length ?? 0, Object.values(windowAttribution?.rebalance_reasons ?? {}).reduce((a, b) => a + b, 0)); // `rebalances` holds the latest 100 only
+  const rebalTurnUsd = num(windowAttribution?.window_turnover_usd);
+  const rebalCostUsd = num(windowAttribution?.window_rebalance_cost_usd);
 
   const winLabel =
     win === "24h"
@@ -711,10 +714,7 @@ export function LivePnlBoard({
                 <span className="pnl-tile-pct muted">({fmtUsd(paUsd, 0)})</span>
               </span>
             ) : (
-              <span className="warn">
-                {t("Paused", "Пауза")}
-                {paReason ? ` · ${paReason.replace(/_/g, " ")}` : ""}
-              </span>
+              <span className={paReason === "disabled" ? "muted" : "warn"}>{overlayPauseLabel(paReason, lang)}</span>
             )}
           </div>
           <div className="pnl-tile-sub mono">
@@ -744,15 +744,15 @@ export function LivePnlBoard({
             {t(`Closed Trades (${winLabel})`, `Закрытые сделки (${winLabel})`)}
           </div>
           <div className={`pnl-tile-val mono ${signCls(totals.realizedNetPnlUsd)}`}>
-            {totals.closedCount}{" "}
-            <span className="pnl-tile-pct">
-              ({fmtSignedUsd(totals.realizedNetPnlUsd)})
-            </span>
+            {totals.closedCount ?? "—"}
+            {totals.closedCount !== null && <span className="pnl-tile-pct"> ({fmtSignedUsd(totals.realizedNetPnlUsd)})</span>}
           </div>
           <div className="pnl-tile-sub mono">
             {totals.winRatePct !== null
               ? `Win ${fx(totals.winRatePct, 1, "%")} (${totals.wins}/${totals.sampledClosedCount})`
-              : t("No closed trades", "Нет закрытых")}
+              : totals.closedCount !== null
+                ? t("No closed trades", "Нет закрытых")
+                : fetching ? t("Loading…", "Загрузка…") : t("No data for this window", "Нет данных за это окно")}
             {totals.feesUsd !== null ? ` · ${t("Fees", "Ком.")} ${fmtUsd(totals.feesUsd)}` : ""}
           </div>
         </div>
@@ -767,6 +767,11 @@ export function LivePnlBoard({
               ({fmtSignedUsd(totals.openNetPnlUsd)})
             </span>
           </div>
+          {fmtSignedUsd(totals.openTrimmedUsd) !== "$0" && (
+            <div className="pnl-tile-sub mono" title={t("Already booked by partial closes of these positions, not open P&L", "Уже зафиксировано частичными закрытиями этих позиций, это не открытый P&L")}>
+              {t("Partial closes", "Част. закрытия")}: {fmtSignedUsd(totals.openTrimmedUsd)}
+            </div>
+          )}
           <div className="pnl-tile-sub mono">
             {totals.avgHoldHours !== null
               ? `${t("Avg hold", "Ср. удерж.")}: ${fx(totals.avgHoldHours, 1, t("h", "ч"))}`
@@ -883,7 +888,7 @@ export function LivePnlBoard({
                     </td>
 
                     <td className="num">
-                      {r.closedCount > 0 ? r.closedCount : <span className="muted">0</span>}
+                      {r.closedCount > 0 ? r.closedCount : <span className="muted">{closedTrades ? 0 : "—"}</span>}
                     </td>
 
                     <td className="num">
@@ -915,16 +920,7 @@ export function LivePnlBoard({
                     </td>
 
                     <td className="num">
-                      {r.openCount > 0 ? (
-                        <div className="pnl-dual-num">
-                          <strong>{r.openCount}</strong>
-                          <span className={signCls(r.openNetPnlUsd)}>
-                            {r.openNetPnlUsd !== null ? fmtSignedUsd(r.openNetPnlUsd) : "—"}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="muted">0</span>
-                      )}
+                      <PnlOpenCell count={r.openCount} mtmUsd={r.openNetPnlUsd} trimmedUsd={r.openTrimmedUsd} />
                     </td>
 
                     {proMode && (
@@ -1000,8 +996,8 @@ export function LivePnlBoard({
 
       <div className="pnl-footnote section-sub">
         {t(
-          "Fund ITD P&L reflects Autopilot's weighted $250k allocation; per-strategy Closed / Open P&L reflects each sleeve's standalone paper account ($25k–$100k).",
-          "«Вклад ITD ($250k)» — взвешенный вклад в мастер-портфель Автопилота; «Net P&L» и «Открыто (MTM)» — результат собственного бумажного счёта каждой стратегии ($25k–$100k).",
+          "Fund ITD P&L reflects Autopilot's weighted $250k allocation; per-strategy Closed / Open P&L reflects each sleeve's standalone paper account ($25k–$100k). Open (MTM) counts only what is open now; what partial closes of the same positions already booked stands apart as “trimmed”.",
+          "«Вклад ITD ($250k)» — взвешенный вклад в мастер-портфель Автопилота; «Net P&L» и «Открыто (MTM)» — результат собственного бумажного счёта каждой стратегии ($25k–$100k). «Открыто (MTM)» — переоценка только открытых сейчас позиций; уже зафиксированное их частичными закрытиями показано отдельно («част. закр.»).",
         )}
         {closedTruncated && closedTrades && (
           <>
