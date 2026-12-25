@@ -528,7 +528,7 @@ def compact_and_rollover_db(
 
     tmp_db = db_path.with_name(f".{db_path.name}.{os.getpid()}.{time.time_ns()}.compact.tmp")
     new_conn: sqlite3.Connection | None = None
-    replaced = False
+    keep_archive = False
     try:
         hot_backup_fn(archive_path)
         dst_conn = sqlite3.connect(str(tmp_db), timeout=busy_timeout_ms / 1000.0)
@@ -620,11 +620,11 @@ def compact_and_rollover_db(
             dst_conn.close()
 
         conn.close()
+        keep_archive = True  # from here on the live files change: a WAL that no checkpoint emptied is only in the archive
         for suffix in ("-wal", "-shm", "-journal"):
             Path(f"{db_path}{suffix}").unlink(missing_ok=True)
             Path(f"{tmp_db}{suffix}").unlink(missing_ok=True)
         tmp_db.replace(db_path)
-        replaced = True
         new_conn = open_rw_connection(
             db_path,
             schema_sql=schema_sql,
@@ -633,7 +633,7 @@ def compact_and_rollover_db(
             synchronous_mode=synchronous_mode,
         )
     finally:
-        if not replaced:  # the ledger still holds everything; every retry would leave one more full copy
+        if not keep_archive:  # the ledger still holds everything; every retry would leave one more full copy
             archive_path.unlink(missing_ok=True)
         tmp_db.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm", "-journal"):

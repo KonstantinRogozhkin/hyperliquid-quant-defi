@@ -287,6 +287,47 @@ def test_failed_rollover_keeps_the_ledger_usable_and_is_logged(
     ledger.close()
 
 
+def test_failed_rollover_keeps_the_archive_once_it_touched_the_live_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader blocks the checkpoint, so the last events are only in the WAL that the rollover removes before the swap."""
+    db_path = tmp_path / "order_ledger.sqlite3"
+    ledger = OrderLedger(db_path, auto_checkpoint=False, max_db_bytes=0, busy_timeout_ms=1_000)
+
+    def _add(i: int) -> None:
+        ledger.append_event(
+            OrderEventType.ORDER_CANCELLED, cloid=f"0x{i:032x}", venue="paper_l2", strategy_id="s", coin="BTC", side="buy",
+            limit_px=1.0, order_sz=1.0, ts_ms=1_000 + i,
+        )
+
+    _add(0)
+    ledger.wal_checkpoint("TRUNCATE")
+    reader = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)  # as the API opens it
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM order_events").fetchone()
+    for i in range(1, 20):
+        _add(i)
+
+    real_replace = Path.replace
+
+    def _replace(self: Path, target: Path) -> Path:
+        if self.name.endswith(".compact.tmp"):
+            raise OSError("Input/output error")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _replace)
+    with pytest.raises(OSError, match="Input/output"):
+        ledger.rotate_if_oversized(max_db_bytes=1)
+    reader.close()
+    ledger.close()
+    counts = []
+    for path in (*tmp_path.glob("*.archive.*"), db_path):
+        conn = sqlite3.connect(path)
+        counts.append(conn.execute("SELECT count(*) FROM order_events").fetchone()[0])
+        conn.close()
+    assert max(counts) == 20, counts
+
+
 def test_low_latency_runner_reconcile_on_boot_anti_churn_and_paper_fills(tmp_path: Path) -> None:
     db_path = default_order_ledger_path(tmp_path)
     t0 = int(datetime(2026, 12, 7, 14, 30, 0, tzinfo=timezone.utc).timestamp() * 1000)
