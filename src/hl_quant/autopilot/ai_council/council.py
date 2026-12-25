@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from hl_quant.autopilot.ai_council.packet import FundStatePacket
+from hl_quant.autopilot.ai_council.packet import FundStatePacket, reserve_sleeve_id
 from hl_quant.autopilot.ai_council.providers import LLMCallResult, LLMClient, ToolCallRecord
 from hl_quant.autopilot.ai_council.tools import QuantToolset
 from hl_quant.autopilot.ai_council.validator import DecisionOutput, hold_weights, validate_allocation
@@ -20,11 +20,22 @@ _DECISION_SCHEMA_SPEC = (
     '"confidence":0.0..1.0,"rationale_summary":"...","risk_flags":[]}'
 )
 
+# Every stage sees the same packet, so every prompt says how the executor reads the decision.
+_PACKET_NOTES = (
+    "Execution rules are in packet.execution: a decision is traded only when one weight shifts by at least min_shift "
+    "or all shifts add up to min_total_shift, and only after the cooldown (hours_left); until then it waits while it "
+    "is in force. An active sleeve moves at most max_active_step per rebalance. simulate_allocation returns "
+    "execution.will_trade and the reason when it is false. A shift below the band is never traded: answer HOLD. "
+    "cum_*_usd and fee_drag_ratio describe the sleeve's whole book since its start, not this portfolio's share; "
+    "null means the figure is not reported. "
+)
+
 PROPOSER_SYSTEM_PROMPT = (
     "You are Stage 1 (Quant Proposer) for a market-neutral quantitative portfolio. "
     "Before answering, call compute_correlation_matrix, simulate_allocation, and stress_test_portfolio. "
     "Evaluate core passive yield (hyperevm_yield_stack, 30-90d holding horizon) on expected_net_gain_bps_30d "
     "and payback_days <= 14 rather than rejecting its 15 bps entry cost on a 7-day horizon. "
+    f"{_PACKET_NOTES}"
     f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
@@ -32,6 +43,7 @@ AUDITOR_SYSTEM_PROMPT = (
     "You are Stage 2 (Quantitative Auditor / Devil's Advocate). "
     "Audit Proposal_1 for overfitting to short-window noise, fee drag, lockups, hidden correlation, "
     "and weak 2x cost stress margin. Call simulate_allocation and stress_test_portfolio to verify. "
+    f"{_PACKET_NOTES}"
     f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
@@ -41,6 +53,7 @@ JUDGE_SYSTEM_PROMPT = (
     "Apply the asymmetry rule: for tactical active rotations, choose REBALANCE only if expected_net_gain_bps_7d >= 2.5 * estimated_rebalance_cost_bps; "
     "for entering or sizing core hyperevm_yield_stack (30-90d holding horizon), pass when expected_net_gain_bps_30d >= 2.5 * estimated_rebalance_cost_bps and payback_days <= 14, "
     "AND stress DD does not worsen (unless exiting a degraded sleeve defensively). "
+    f"{_PACKET_NOTES}"
     f"Return ONLY valid JSON matching: {_DECISION_SCHEMA_SPEC}"
 )
 
@@ -110,6 +123,25 @@ def _parse_decision(raw: dict[str, Any], packet: FundStatePacket) -> tuple[Decis
             ),
             "schema_validation_failed",
         )
+
+
+def _hold_below_band(dec: DecisionOutput, packet: FundStatePacket, toolset: QuantToolset) -> DecisionOutput:
+    """Record a REBALANCE the executor would never trade as the HOLD it is."""
+    if dec.action != "REBALANCE":
+        return dec
+    execution = toolset.simulate_allocation(dec.target_weights)["execution"]
+    if execution is None or execution["reason"] != "below_band":
+        return dec
+    return dec.model_copy(
+        update={
+            "action": "HOLD",
+            "target_weights": hold_weights(packet),
+            "expected_net_gain_bps_7d": 0.0,
+            "estimated_rebalance_cost_bps": 0.0,
+            "rationale_summary": f"Shift below the rebalance band, recorded as HOLD. {dec.rationale_summary}".strip(),
+            "risk_flags": [*dec.risk_flags, "below_rebalance_band"],
+        }
+    )
 
 
 def _compact_packet_json(packet: FundStatePacket) -> str:
@@ -256,6 +288,7 @@ def run_solo(
                 rationale_summary=f"Safety validator rejected proposed weights ({check.violations[0]}); fell back to HOLD.",
                 risk_flags=["safety_fallback", *check.violations[:3]],
             )
+        dec = _hold_below_band(dec, packet, toolset)
 
     trace = StageTrace(
         stage=role_name,
@@ -288,9 +321,9 @@ def _fill_to_one(raw: dict[str, float], packet: FundStatePacket) -> dict[str, fl
     """Bring coordinate-wise medians to a sum of 1 without lifting any risky weight.
 
     Dividing by the sum would raise every weight when the medians add up to less than 1 and push a valid one over
-    its cap. The shortfall goes to the reserve; an excess is cut from everything but the reserve.
+    its cap. The shortfall goes to Tier-0; an excess is cut from everything but Tier-0.
     """
-    reserve = next((s.sleeve_id for s in packet.sleeves if s.asset_class == "passive_reserve"), None)
+    reserve = reserve_sleeve_id(packet)
     total = sum(raw.values())
     if reserve is None or total <= 1e-9:
         return {k: v / total for k, v in raw.items()} if total > 1e-9 else hold_weights(packet)
@@ -344,7 +377,8 @@ def run_median_blend(packet: FundStatePacket, solo_results: list[CouncilRunResul
             safety_passed=False,
             fallback_reason=f"safety_violation:{check.violations[0]}",
         )
-    sim = QuantToolset(packet).simulate_allocation(weights)
+    toolset = QuantToolset(packet)
+    sim = toolset.simulate_allocation(weights)
     cur = hold_weights(packet)
     l1_diff = sum(abs(weights.get(k, 0.0) - cur.get(k, 0.0)) for k in sids)
     action = "HOLD" if l1_diff < 0.005 else "REBALANCE"
@@ -357,6 +391,7 @@ def run_median_blend(packet: FundStatePacket, solo_results: list[CouncilRunResul
         rationale_summary=f"Coordinate-wise median across {len(usable)} solo models ({action}).",
         risk_flags=[],
     )
+    final = _hold_below_band(final, packet, toolset)
     return CouncilRunResult(
         strategy_kind="median",
         packet_hash=packet.packet_hash,
@@ -557,6 +592,7 @@ def run_three_stage_council(
                 rationale_summary=f"Asymmetry rule enforced HOLD: {reason_detail}.",
                 risk_flags=["asymmetry_rule_hold"],
             )
+    j_dec = _hold_below_band(j_dec, packet, toolset)
 
     stage3 = StageTrace(
         stage="judge",

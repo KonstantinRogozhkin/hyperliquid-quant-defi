@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from hl_quant.autopilot.ai_council.packet import FundStatePacket
+from hl_quant.autopilot.ai_council.packet import FundStatePacket, reserve_sleeve_id
 from hl_quant.autopilot.ai_council.tools import QuantToolset
 from hl_quant.autopilot.ai_council.validator import DecisionOutput, hold_weights, validate_allocation
 
@@ -21,7 +21,7 @@ def _finalize(
     c = packet.constraints
     by_id = {s.sleeve_id: s for s in packet.sleeves}
     w = {sid: max(0.0, float(raw_weights.get(sid, 0.0))) for sid in by_id}
-    reserve_id = next((s.sleeve_id for s in packet.sleeves if s.asset_class == "passive_reserve"), None)
+    reserve_id = reserve_sleeve_id(packet)
 
     for sid, row in by_id.items():
         if row.quarantined or sid in c.quarantined_sleeves:
@@ -117,7 +117,7 @@ def evidence_baseline(packet: FundStatePacket) -> DecisionOutput:
         if row.is_passive or row.quarantined:
             continue
         w30 = row.windows.get("30d") or row.windows.get("all")
-        if w30 and w30.days >= 7 and w30.sharpe > 0.5 and row.fee_drag_ratio < 0.9:
+        if w30 and w30.days >= 7 and w30.sharpe > 0.5 and (row.fee_drag_ratio or 0.0) < 0.9:
             scores[row.sleeve_id] = max(0.0, w30.sharpe)
     raw = {s.sleeve_id: base.get(s.sleeve_id, 0.0) if s.is_passive else 0.0 for s in packet.sleeves}
     budget = max(0.0, 1.0 - sum(v for k, v in raw.items() if k in base))

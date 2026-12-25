@@ -40,6 +40,7 @@ allocator:
     incubation_weight: 0.05
     max_rebalance_payback_days: 14.0
     enable_regime_shift_guard: true
+    enable_xs_payback_alignment: true
     freeze_allows_carry_swaps: true
     enable_cboe_skew_filter: true
     cboe_skew_threshold: 145.0

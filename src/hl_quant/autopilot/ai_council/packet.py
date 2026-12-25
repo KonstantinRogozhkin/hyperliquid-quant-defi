@@ -24,6 +24,7 @@ from hl_quant.autopilot.config import (
 from hl_quant.autopilot.evidence_allocation import _complete_daily_returns
 from hl_quant.autopilot.expected_returns import _select_payback_return_series, estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.portfolios.allocators import _aligned_return_matrix, _dated_daily_returns
+from hl_quant.autopilot.rebalance_costs import RebalanceCosts
 from hl_quant.autopilot.risk_budget import (
     MAX_ACTIVE_SLEEVE_WEIGHT,
     QUARANTINE,
@@ -34,15 +35,30 @@ from hl_quant.autopilot.risk_budget import (
     coin_weights,
 )
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr
-from hl_quant.common.io import write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
-from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
+from hl_quant.domain.sleeve_pnl import (
+    LEGACY_SLEEVE_COSTS_KEYS,
+    PNL_READER_ENGINES,
+    SLEEVE_COSTS_KEY,
+    SleevePnl,
+    read_sleeve_pnl,
+)
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, telemetry_sleeve_folders
 from hl_quant.portfolio.dvol_vrp_filter import evaluate_dvol_vrp_scale
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
+from hl_quant.portfolio.sleeve_trades import recent_sleeve_trades
 from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
 
 # 1.1: coin exposures are shares of the portfolio's own NAV (1.0: USD of the live fund's last orders).
-PACKET_VERSION = "1.1"
+# 1.2: costs, funding and positions come from the child books (null when a book does not report them, 1.0-1.1: always
+# 0), the issuers of the Yield Stack, the executor's rebalance rules and the notional a dollar of a sleeve trades.
+PACKET_VERSION = "1.2"
 DAYS_PER_YEAR = 365.0
+HLP_RESERVE = "hlp_savings_reserve"
+YIELD_STACK = "hyperevm_yield_stack"
+# ``min_rebalance_cost_deployed_frac`` of the live config, for packets that do not carry the executor's notional.
+_MIN_DEPLOYED_BUY = 0.25
 RISK_MODE = Literal["normal", "freeze", "defensive"]
 ASSET_CLASS = Literal[
     "passive_fixed",
@@ -151,12 +167,14 @@ class SleeveStateRow(BaseModel):
     windows: dict[str, SleeveMetricsWindow] = Field(default_factory=dict)
     h1_return_pct: float = 0.0
     h2_return_pct: float = 0.0
-    cum_funding_usd: float = 0.0
-    cum_basis_usd: float = 0.0
-    cum_costs_usd: float = 0.0
-    fee_drag_ratio: float = 0.0
-    turnover_daily: float = 0.0
-    open_positions_count: int = 0
+    # Totals of the sleeve's whole book since its start (not this portfolio's share); ``None``: not reported.
+    # ``cum_basis_usd`` is the book's price P&L (basis, pairs, coins) before costs.
+    cum_funding_usd: float | None = None
+    cum_basis_usd: float | None = None
+    cum_costs_usd: float | None = None
+    fee_drag_ratio: float | None = None
+    turnover_daily: float | None = None
+    open_positions_count: int | None = None
     gross_leverage: float = 0.0
     expected_apr_pct: float = 0.0
     readiness_tier: str = "ready"
@@ -166,11 +184,15 @@ class SleeveStateRow(BaseModel):
     is_passive: bool = False
     lockup_hours_remaining: float = 0.0
     rebalance_cost_bps_oneway: float = 0.0
+    # Notional the executor trades (and pays ``rebalance_cost_bps_oneway`` on) per $1 moved into / out of the sleeve.
+    traded_notional_buy: float | None = None
+    traded_notional_sell: float | None = None
     daily_returns_30d: list[float] = Field(default_factory=list)
     coin_exposures: dict[str, float] = Field(default_factory=dict)
     net_delta_frac: float = 0.0
     issuer_exposures: dict[str, float] = Field(default_factory=dict)
-    # Set only while the drawdown brake holds this sleeve below ``max_active_sleeve_weight``.
+    # Set only while the drawdown brake holds this sleeve below ``max_active_sleeve_weight``, and for HLP: the most
+    # the executor would buy.
     max_weight: float | None = None
 
 
@@ -202,6 +224,38 @@ class RiskConstraintsPacket(BaseModel):
     quarantined_sleeves: list[str] = Field(default_factory=list)
 
 
+class ExecutionRule(BaseModel):
+    """The executor trades when one weight shifts by ``min_shift`` or all shifts add up to ``min_total_shift``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    min_shift: float
+    min_total_shift: float | None = None
+    cooldown_hours: float = 0.0
+    # Until the pause after the last rebalance ends; a decision still in force then is executed.
+    hours_left: float = 0.0
+
+
+class ExecutionRulesPacket(BaseModel):
+    """What the executor does with a decision (``rebalance_plan`` / ``rebalance_costs`` / ``rebalance_decision``)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rotation: ExecutionRule
+    # Capital leaving Tier-0 while no active sleeve is cut.
+    from_reserve: ExecutionRule
+    # A shift that costs nothing and raises the expected APR.
+    free: ExecutionRule | None = None
+    # Tier-0 holds more than its cap: a large outflow counts as ``from_reserve`` even next to a small cut.
+    reserve_over_cap: bool = False
+    # An active sleeve moves at most this much per rebalance, the rest of the shift is dropped.
+    max_active_step: float | None = None
+    # A decision that sells the Yield Stack is not executed at all until then (24 h after its last purchase) ...
+    yield_stack_sale_hours_left: float = 0.0
+    # ... nor when its expected gain does not repay the cost within this many days.
+    yield_stack_sale_max_payback_days: float | None = None
+
+
 class FundStatePacket(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -218,6 +272,32 @@ class FundStatePacket(BaseModel):
     sleeves: list[SleeveStateRow] = Field(default_factory=list)
     cross_structure: CrossSleeveStructure = Field(default_factory=CrossSleeveStructure)
     constraints: RiskConstraintsPacket = Field(default_factory=RiskConstraintsPacket)
+    execution: ExecutionRulesPacket | None = None
+
+
+def reserve_sleeve_id(packet: FundStatePacket) -> str | None:
+    """Tier-0: the sleeve that takes what the others leave.
+
+    HLP is a passive reserve as well, but a risky pool with a 4-day lockup, and never stands in for it. Anonymized
+    packets keep the order of the names, where Tier-0 comes after HLP.
+    """
+    passive = sorted(
+        s.sleeve_id for s in packet.sleeves if s.asset_class == "passive_reserve" and s.sleeve_id != HLP_RESERVE
+    )
+    return RESERVE if RESERVE in passive else (passive[-1] if passive else None)
+
+
+def move_cost_frac(row: SleeveStateRow, delta_weight: float) -> float:
+    """Cost of changing a sleeve's weight by ``delta_weight``, as a share of NAV.
+
+    Fees are paid on the notional traded, not on the margin behind it: an XS book at 1.2x gross holds 0.3 of its
+    capital as margin.
+    """
+    quoted = row.traded_notional_buy if delta_weight > 0.0 else row.traded_notional_sell
+    if quoted is None:  # a packet recorded before 1.2, or a synthetic one
+        margin = max(_MIN_DEPLOYED_BUY, row.deployed_frac) if delta_weight > 0.0 else row.deployed_frac
+        quoted = max(margin, row.gross_leverage) if row.deployed_frac > 0.0 else margin
+    return abs(delta_weight) * quoted * (row.rebalance_cost_bps_oneway / 1e4)
 
 
 def compute_packet_hash(packet: FundStatePacket) -> str:
@@ -371,6 +451,89 @@ def _own_coin_exposures(
     return top(net), top(gross)
 
 
+def read_book_ledgers(data_root: Path) -> dict[str, SleevePnl]:
+    """Funding, price P&L and costs every child book has booked since its start, from the checkpoints the tick reads."""
+    out: dict[str, SleevePnl] = {}
+    for name, folder in {**telemetry_sleeve_folders(), **SHADOW_ORTHOGONAL_SLEEVE_FOLDERS}.items():
+        spec = STRATEGY_REGISTRY.resolve(name)
+        if spec is None or spec.engine not in PNL_READER_ENGINES:
+            continue
+        doc = read_json_safe(Path(data_root) / folder / "state.json")
+        if isinstance(doc, dict) and any(key in doc for key in (SLEEVE_COSTS_KEY, *LEGACY_SLEEVE_COSTS_KEYS)):
+            out[name] = read_sleeve_pnl(
+                spec.engine,
+                doc,
+                equity_usd=as_float(doc.get("equity_usd")),
+                starting_capital_usd=as_float(doc.get("starting_capital_usd")),
+            )
+    return out
+
+
+def _reported(info: Mapping[str, Any], *keys: str) -> float | None:
+    raw = next((info[key] for key in keys if info.get(key) is not None), None)
+    return None if raw is None else as_float(raw)
+
+
+def _book_totals(info: Mapping[str, Any], book: SleevePnl | None) -> dict[str, float | None]:
+    """The ledger columns of a packet row; a figure nobody reports stays ``None``."""
+    funding = book.funding_usd if book is not None else _reported(info, "cum_funding_usd")
+    price = book.price_usd if book is not None else _reported(info, "cum_basis_usd")
+    costs = book.costs_usd if book is not None else _reported(info, "cum_costs_usd", "cum_cost_usd")
+    gross = _reported(info, "gross_pnl_usd")
+    if gross is None and book is not None:
+        gross = None if price is None else book.gross_alpha_usd
+    elif gross is None:
+        gross = abs(funding or 0.0) + abs(price or 0.0)
+    return {
+        "cum_funding_usd": None if funding is None else round(funding, 2),
+        "cum_basis_usd": None if price is None else round(price, 2),
+        "cum_costs_usd": None if costs is None else round(abs(costs), 2),
+        "fee_drag_ratio": None
+        if costs is None or gross is None
+        else round(min(10.0, abs(costs) / max(abs(gross), 1.0)), 4),
+    }
+
+
+def _execution_rules(
+    cfg: AutopilotConfig, state: Mapping[str, Any], *, ts_ms: int, tier0_weight: float
+) -> ExecutionRulesPacket:
+    """The executor's bands and pauses at ``ts_ms``, the way ``rebalance_plan._rebalance_bands`` applies them."""
+    last_ms = max(as_int(state.get("last_rebalance_ms")), as_int(state.get("last_rebalance_ts_ms")))
+    since_h = (ts_ms - last_ms) / 3_600_000.0 if ts_ms > 0 and last_ms > 0 else math.inf
+
+    def rule(min_shift_pct: float, pause_h: float) -> ExecutionRule:
+        total = float(cfg.rebalance_l1_deadband_pct)
+        jitter_h = min(max(0.0, float(cfg.rebalance_cooldown_jitter_minutes)) / 60.0, 0.25 * pause_h)
+        return ExecutionRule(
+            min_shift=round(min_shift_pct / 100.0, 6),
+            min_total_shift=round(max(total, min_shift_pct) / 100.0, 6) if total > 0.0 else None,
+            cooldown_hours=pause_h,
+            hours_left=round(max(0.0, pause_h - jitter_h - since_h), 2),
+        )
+
+    pause_h = max(0.0, float(cfg.min_rebalance_interval_hours))
+    reserve_band = float(cfg.reserve_to_alpha_deadband_pct) or float(cfg.rebalance_deadband_pct)
+    free_h = float(cfg.zero_cost_rebalance_min_interval_hours)
+    free_band = min(float(cfg.zero_cost_rebalance_deadband_pct) or math.inf, float(cfg.rebalance_deadband_pct))
+    trades = recent_sleeve_trades(dict(state), last_rebal_ms=last_ms)
+    stack_bought_ms = as_int((trades.get(YIELD_STACK) or {}).get("buy"))
+    paid_stack = float(cfg.yield_stack_rebalance_cost_bps) > 0.0
+    return ExecutionRulesPacket(
+        rotation=rule(float(cfg.rebalance_deadband_pct), pause_h),
+        from_reserve=rule(reserve_band, min(pause_h, float(cfg.reserve_to_alpha_cooldown_hours) or pause_h)),
+        free=rule(free_band, free_h) if free_h > 0.0 else None,
+        reserve_over_cap=cfg.max_tier0_reserve_weight < 0.999
+        and tier0_weight > cfg.max_tier0_reserve_weight + reserve_band / 100.0,
+        max_active_step=float(cfg.max_rebalance_step_weight) or None,
+        yield_stack_sale_hours_left=round(max(0.0, 24.0 - (ts_ms - stack_bought_ms) / 3_600_000.0), 2)
+        if paid_stack and stack_bought_ms > 0 and ts_ms > 0
+        else 0.0,
+        yield_stack_sale_max_payback_days=max(float(cfg.yield_stack_switch_payback_days) * 2.0, 28.0)
+        if paid_stack
+        else None,
+    )
+
+
 def build_fund_state_packet(
     *,
     sleeves: Mapping[str, Mapping[str, Any]],
@@ -385,11 +548,13 @@ def build_fund_state_packet(
     allowed_sleeves: Sequence[str] | None = None,
     btc_dvol: float | None = None,
     daily_closes: Mapping[str, Sequence[float]] | None = None,
+    books: Mapping[str, SleevePnl] | None = None,
 ) -> FundStatePacket:
     """Build a deterministic, offline ``FundStatePacket`` from frozen tick inputs.
 
     ``sleeve_exposures`` is the signed coin exposure per $1 of each sleeve, the reading the executor's own coin
     and net delta caps use. With it the packet shows this portfolio's coins, and the validator can check the caps.
+    ``books`` are the ledgers of the child books (``read_book_ledgers``).
     """
     tier0_info = sleeves.get(RESERVE) or {}
     tier0_apr = max(0.0, as_float(tier0_info.get("apr_pct"), cfg.default_tier0_lending_apr_pct))
@@ -412,15 +577,27 @@ def build_fund_state_packet(
     hwm_share = max(net_share, as_float(state.get("hwm_net_share_price"), 1.0))
     cur_dd_pct = round(max(0.0, (1.0 - net_share / max(hwm_share, 1e-12)) * 100.0), 4)
 
-    passive_set = {RESERVE, "hyperevm_yield_stack", "hlp_savings_reserve"}
+    passive_set = {RESERVE, YIELD_STACK, HLP_RESERVE}
     allowed_set = set(allowed_sleeves) | passive_set if allowed_sleeves else None
+    # The executor buys HLP up to ``target_hlp_reserve_weight`` only. A model shown more asks for it, the book never
+    # gets there, and the missing weight keeps starting empty rebalances and their cooldown.
+    hlp_room = max(0.0, min(float(cfg.target_hlp_reserve_weight), float(cfg.max_hlp_reserve_weight)))
+    hidden = {"uninvested_cash", "cash"}
+    if hlp_room <= 1e-6 and as_float(actual_w.get(HLP_RESERVE)) <= 1e-6:
+        hidden.add(HLP_RESERVE)
     sleeve_names = sorted(
         k
         for k in (set(sleeves.keys()) | set(actual_w.keys()) | set(target_w.keys()))
-        if k not in ("uninvested_cash", "cash") and (allowed_set is None or k in allowed_set)
+        if k not in hidden and (allowed_set is None or k in allowed_set)
     )
 
     sleeves_dict: dict[str, dict[str, Any]] = {str(k): dict(v) for k, v in sleeves.items()}
+    rebal_costs = RebalanceCosts(cfg=cfg, sleeves=sleeves_dict, gross_before_rebal=nav)
+    stack_mix = {
+        str(k): round(as_float(v), 6)
+        for k, v in dict_or_empty(state.get("yield_stack_held_mix")).items()
+        if as_float(v) > 1e-6
+    }
     tracks: dict[str, np.ndarray] = {}
     rows: list[SleeveStateRow] = []
     for name in sleeve_names:
@@ -437,11 +614,8 @@ def build_fund_state_packet(
         half = track.size // 2
         h1 = float(np.prod(1.0 + track[:half]) - 1.0) * 100.0 if half >= 1 else 0.0
         h2 = float(np.prod(1.0 + track[half:]) - 1.0) * 100.0 if track.size - half >= 1 else 0.0
-        cum_costs = abs(as_float(info.get("cum_costs_usd"), as_float(info.get("cum_cost_usd"))))
-        cum_funding = as_float(info.get("cum_funding_usd"))
-        cum_basis = as_float(info.get("cum_basis_usd"))
-        gross_alpha = abs(as_float(info.get("gross_pnl_usd"), abs(cum_funding) + abs(cum_basis)))
-        fee_drag = (cum_costs / max(gross_alpha, 1.0)) if cum_costs > 0.0 else 0.0
+        turnover = _reported(info, "turnover_daily")
+        positions = _reported(info, "open_positions_count", "open_positions", "positions_count")
         reb_bps = (
             stack_leg_cost_bps(
                 cfg, state.get("yield_stack_held_mix") or {}, state.get("yield_stack_held_lots") or {}
@@ -499,7 +673,9 @@ def build_fund_state_packet(
                 name, sleeves_dict, cfg=cfg, internal_hlp_share=0.0, sa_confirmed=False, ma_confirmed=False
             )
             braked_cap = round(hard_cap, 6) if hard_cap < own_cap - 1e-9 else None
-        issuer_exp = info.get("issuer_exposures")
+        elif name == HLP_RESERVE:
+            braked_cap = round(hlp_room, 6)
+        issuer_exp = info.get("issuer_exposures") or (stack_mix if name == YIELD_STACK else None)
         parsed_issuer_exp = (
             {str(c): round(as_float(v), 6) for c, v in issuer_exp.items()}
             if isinstance(issuer_exp, Mapping)
@@ -516,12 +692,9 @@ def build_fund_state_packet(
                 windows=windows,
                 h1_return_pct=round(h1, 4),
                 h2_return_pct=round(h2, 4),
-                cum_funding_usd=round(cum_funding, 2),
-                cum_basis_usd=round(cum_basis, 2),
-                cum_costs_usd=round(cum_costs, 2),
-                fee_drag_ratio=round(min(10.0, fee_drag), 4),
-                turnover_daily=round(max(0.0, as_float(info.get("turnover_daily"))), 4),
-                open_positions_count=max(0, as_int(info.get("open_positions_count", info.get("open_positions")))),
+                **_book_totals(info, (books or {}).get(name)),
+                turnover_daily=None if turnover is None else round(max(0.0, turnover), 4),
+                open_positions_count=None if positions is None else max(0, int(positions)),
                 gross_leverage=round(max(0.0, as_float(info.get("gross_leverage", info.get("leverage")))), 4),
                 expected_apr_pct=round(max(-100.0, min(200.0, expected_apr)), 4),
                 readiness_tier=str(info.get("readiness_tier") or "ready"),
@@ -531,6 +704,12 @@ def build_fund_state_packet(
                 is_passive=name in passive_set,
                 lockup_hours_remaining=round(lockup_h, 2),
                 rebalance_cost_bps_oneway=round(max(0.0, reb_bps), 3),
+                traded_notional_buy=1.0
+                if name in passive_set
+                else round(rebal_costs.traded_notional_per_usd(name, 1.0, 0.0), 4),
+                traded_notional_sell=1.0
+                if name in passive_set
+                else round(rebal_costs.traded_notional_per_usd(name, 0.0, 1.0), 4),
                 daily_returns_30d=[round(float(x), 8) for x in track[-30:].tolist()],
                 coin_exposures=parsed_coin_exp,
                 net_delta_frac=round(net_frac, 6),
@@ -555,7 +734,9 @@ def build_fund_state_packet(
         if isinstance(ys_rates_raw, Mapping)
         else {}
     )
-    ys_issuers_raw = ys_info.get("issuer_shares") or tier0_info.get("yield_stack_issuer_shares") or {}
+    ys_issuers_raw = (
+        ys_info.get("issuer_shares") or tier0_info.get("yield_stack_issuer_shares") or stack_mix
+    )
     ys_issuers = (
         {str(k): round(as_float(v), 4) for k, v in ys_issuers_raw.items()}
         if isinstance(ys_issuers_raw, Mapping)
@@ -602,6 +783,7 @@ def build_fund_state_packet(
             max_step_per_rebal=0.15,
             quarantined_sleeves=sorted(k for k in sleeve_names if k in QUARANTINE),
         ),
+        execution=_execution_rules(cfg, state, ts_ms=ts_ms, tier0_weight=as_float(actual_w.get(RESERVE))),
     )
     return pkt.model_copy(update={"packet_hash": compute_packet_hash(pkt)})
 

@@ -3,7 +3,7 @@ name: "V5 Study · No XS"
 runner: virtual
 enabled: true
 description: >
-  V5 without any XS basket. Its active budget is cut to 0.20 so the freed capital waits in Tier-0.
+  V5 without any XS basket. Its active budget is cut to 0.20, so its targets leave the freed capital in Tier-0.
 risk_profile: neutral
 limits:
   xs_cap: 0.55

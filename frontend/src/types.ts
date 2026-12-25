@@ -2712,6 +2712,8 @@ export interface AiArenaToolCall {
   name: string;
   arguments: Record<string, unknown>;
   result_summary: Record<string, unknown>;
+  /** Computed by the client and put into the prompt: the model did not call the tool. */
+  precomputed?: boolean;
 }
 
 export interface AiArenaRecentDecision {

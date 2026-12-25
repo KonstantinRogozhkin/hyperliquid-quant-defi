@@ -65,6 +65,11 @@ SUMMARY_VERSION = 2
 MAX_LOGGED_REVISIONS = 200
 
 
+def arena_period_start_ms(last_ms: int) -> int | None:
+    """Start of the Arena's comparison period a tick at ``last_ms`` belongs to."""
+    return max((ms for ms in AI_ARENA_COHORT_RESETS_MS if ms <= last_ms), default=None)
+
+
 def cohort_arms(specs: Iterable[PortfolioSpec], cohort: str = TRIAL_COHORT) -> dict[str, PortfolioSpec]:
     """Enabled virtual portfolios of one cohort, by arm letter."""
     arms = {s.arm: s for s in specs if s.cohort == cohort and s.arm and s.enabled and not s.is_primary}
@@ -412,7 +417,7 @@ def write_ai_arena_summary(data_root: Path, specs: Iterable[PortfolioSpec]) -> d
         revision=economic_revision(),
         cohort_id=AI_ARENA_COHORT,
         comparisons=arena_comparisons,
-        min_ts_ms=max((ms for ms in AI_ARENA_COHORT_RESETS_MS if ms <= last_ms), default=None),
+        min_ts_ms=arena_period_start_ms(last_ms),
     )
     if summary is not None:
         write_json_atomic(path, summary)
@@ -425,6 +430,7 @@ __all__ = [
     "BENCHMARK",
     "MAX_LOGGED_REVISIONS",
     "TRIAL_COHORT",
+    "arena_period_start_ms",
     "child_costs",
     "cohort_arms",
     "record_cost_stress",
