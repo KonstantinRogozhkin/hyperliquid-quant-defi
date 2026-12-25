@@ -60,9 +60,9 @@ def test_h02_h03_m08_intraday_max_dd_nav_guard_filter_leverage_backfill_and_simp
     assert h3_lev["leverage_30d_avg"] == pytest.approx(0.4)  # (0.6 + 0.6 + 0.0) / 3 = 0.400 (no duplicate 4th 0.0!)
 
     # 3. M-08: Simple-return OLS eliminates spurious Jensen's inequality alpha on pure 1x buy-and-hold tracking
-    idx = pd.date_range("2026-10-01", periods=15, freq="D").strftime("%Y-%m-%d")
+    idx = pd.date_range("2026-10-01", periods=33, freq="D").strftime("%Y-%m-%d")
     btc_vals = [100.0]
-    for i in range(14):
+    for i in range(32):
         btc_vals.append(btc_vals[-1] * (1.08 if i % 2 == 0 else 0.9259259259259259))  # volatile zero-drift path
     btc_ser = pd.Series(btc_vals, index=idx)
     ols = ar.compute_ols_market_exposure({"trk": ("1x Tracker", btc_ser)}, btc_ser, factor_name="BTC")

@@ -11,6 +11,7 @@ Position rows expose only summary fields. Study reports are produced by the virt
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 import time
 from typing import Any
@@ -18,8 +19,8 @@ from typing import Any
 import pandas as pd
 import yaml
 
-from hl_quant.portfolio.fund_positions import fill_sleeve_open_pnl
-from hl_quant.portfolio.compare_equity import tier0_return_between as _tier0_return_between, anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open
+from hl_quant.portfolio.fund_positions import fill_sleeve_open_pnl, fund_gross_exposure
+from hl_quant.portfolio.compare_equity import tier0_return_between as _tier0_return_between, anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open, testnet_net_flow, tier0_rates
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -173,21 +174,14 @@ def _tier0_daily_shares(data_root: Path, fallback_apr: float) -> dict[str, float
     df["tick_ms"] = pd.to_numeric(df["tick_ms"], errors="coerce")
     df = df.dropna(subset=["tick_ms"]).sort_values("tick_ms")
     ts = [float(v) for v in df["tick_ms"].tolist()]
-    aprs = (
-        [opt_finite_float(v) for v in df["tier0_lending_apr_pct"].tolist()]
-        if "tier0_lending_apr_pct" in df.columns
-        else [None] * len(ts)
-    )
+    recorded = df["tier0_lending_apr_pct"] if "tier0_lending_apr_pct" in df.columns else [None] * len(ts)
+    rates = tier0_rates(recorded, fallback_apr)
     share = 1.0
-    last_apr = fallback_apr
     out: dict[str, float] = {}
     for idx, ms in enumerate(ts):
-        apr = aprs[idx]
-        if apr is not None and apr > 0.0:
-            last_apr = apr
         if idx > 0:
             dt_h = max(0.0, (ms - ts[idx - 1]) / 3_600_000.0)
-            share *= 1.0 + (last_apr / 100.0) * (dt_h / 8760.0)
+            share *= 1.0 + (rates[idx] / 100.0) * (dt_h / 8760.0)
         day = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
         out[day] = round(share, 8)
     return out
@@ -377,7 +371,7 @@ def build_portfolio_compare_payload(
     tier0_shares = _tier0_daily_shares(data_root, fallback_apr)
 
     portfolios: list[dict[str, Any]] = []
-    book_pnl_shares: dict[str, float | None] = {}
+    read_book = lru_cache(maxsize=None)(lambda rel: read_json_safe(data_root / rel))  # every fund portfolio shares them
     for row in leaderboard:
         if row.get("is_benchmark"):
             continue
@@ -395,7 +389,7 @@ def build_portfolio_compare_payload(
             snapshots = snapshot_rows(pid, raw_positions) if raw_positions else []
         compact = [compact_position(snap) for snap in snapshots]
         if pid == "autopilot" or own is not None:
-            fill_sleeve_open_pnl(compact, lambda rel: read_json_safe(data_root / rel), book_pnl_shares)
+            fund_open_pnl = fill_sleeve_open_pnl(compact, state, read_book)
         open_rows = build_mm_open_rows(raw_positions, snapshots, compact_position) if (pid == "mm_paper_queue" and raw_positions) else ([] if (pid == "metamodel" and mm_disabled) else [c for c in compact if _is_open(c, pid=pid)])
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":
@@ -412,20 +406,26 @@ def build_portfolio_compare_payload(
         if pid == "autopilot" or own is not None:
             net_equity = opt_finite_float((state or {}).get("net_equity_usd"))
         equity = net_equity if (net_equity is not None and (pid == "autopilot" or own is not None)) else gross_equity
-        pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
+        # Money went in and out of the Testnet account: its P&L is over the net deposits, not equity times the return.
+        pnl_basis = (testnet_net_flow(data_root), None) if pid == "testnet_alo_live" else (start_cap, ret_all)
+        pnl = cumulative_pnl(equity, net_equity, *pnl_basis)
         if pid == "crisis_cta":
             cta_state = dict_or_empty((ap_state or {}).get("cta_state"))
             if opt_finite_float(cta_state.get("cum_pnl_usd")) is not None:
                 pnl = read_cta_pnl(cta_state).net_usd
         extra_cash = cash_fields(state if pid != "crisis_cta" else None, equity=equity, gross_equity=gross_equity, is_fund=(pid == "autopilot" or own is not None), open_count=len(open_rows))
         curve = _curve(curves.get(pid))
-        excess = virtual_excess_pct(own, start_cap)
+        # One benchmark for the live fund: the figure /analytics publishes.
+        excess = opt_finite_float(t0_summary.get("excess_return_vs_tier0_pct")) if pid == "autopilot" else virtual_excess_pct(own, start_cap)
         if excess is None and curve and ret_all is not None and len(curve["dates"]) >= 2:
             t0_ret = _tier0_return_between(tier0_shares, curve["dates"][0], curve["dates"][-1])
             excess = None if t0_ret is None else ret_all - t0_ret
-        gross_notional = sum(abs(c.get("notional_usd") or 0.0) for c in open_rows)
+        gross_notional: float | None = sum(abs(c.get("notional_usd") or 0.0) for c in open_rows)
+        if pid == "autopilot" or own is not None:  # The rows are sleeves, their sum is the capital, not the exposure.
+            gross_notional = fund_gross_exposure(own["dir"] if own is not None else portfolio_store(data_root).root)
         signed_vals = [c["signed_notional_usd"] for c in open_rows if c.get("signed_notional_usd") is not None]
         open_pnl_vals = [c["pnl_usd"] for c in open_rows if c.get("pnl_usd") is not None]
+        open_pnl = fund_open_pnl if (pid == "autopilot" or own is not None) else (sum(open_pnl_vals) if open_pnl_vals else None)
         sharpe = opt_finite_float(row.get("sharpe_net"))
         if sharpe is None:
             sharpe = opt_finite_float(row.get("sharpe_gross"))
@@ -466,7 +466,7 @@ def build_portfolio_compare_payload(
                 "positions_count": len(open_rows),
                 "gross_exposure_usd": _round(gross_notional),
                 "net_exposure_usd": _round(sum(signed_vals)) if signed_vals else None,
-                "open_pnl_usd": _round(sum(open_pnl_vals)) if open_pnl_vals else None,
+                "open_pnl_usd": _round(open_pnl),
                 "positions": open_rows[:MAX_POSITIONS],
                 "positions_truncated": len(open_rows) > MAX_POSITIONS,
                 "curve": curve,

@@ -212,6 +212,10 @@
     "net_return_pct": -0.0001,
     "net_share_price": 0.999999,
     "observed_at_utc": "2026-12-05 23:46 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1796514400000,
+     "sleeves": {}
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -748,6 +752,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64"
    },
@@ -775,6 +780,7 @@
      0.0,
      false,
      0.0,
+     "{}",
      0.0,
      false,
      "dev",
@@ -958,6 +964,10 @@
    "net_return_pct": -0.0001,
    "net_share_price": 0.999999,
    "observed_at_utc": "2026-12-05 23:46 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1796514400000,
+    "sleeves": {}
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,

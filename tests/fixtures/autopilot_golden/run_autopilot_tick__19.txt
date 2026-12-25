@@ -463,6 +463,41 @@
     "net_return_pct": -0.0515,
     "net_share_price": 0.999485,
     "observed_at_utc": "2026-12-08 07:20 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1796714400000,
+     "sleeves": {
+      "stat_arb_paper": {
+       "idle_share": 0.49480184,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.64324035
+      },
+      "xs_funding_shock_paper": {
+       "idle_share": 0.61850273,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.76694124
+      }
+     }
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -1052,6 +1087,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64"
    },
@@ -1078,6 +1114,7 @@
      false,
      "dev",
      "f5e205dcdcd6",
+     null,
      null,
      null,
      null,
@@ -1110,7 +1147,8 @@
      0.0,
      0.0,
      0.0,
-     false
+     false,
+     "{\"crisis_cta\": -0.4205, \"hlp_savings_reserve\": 1.2323, \"stat_arb_paper\": -0.139, \"tier0_lending_reserve\": 2.339, \"xs_funding_shock_paper\": -0.1356}"
     ]
    ]
   },
@@ -1436,6 +1474,41 @@
    "net_return_pct": -0.0515,
    "net_share_price": 0.999485,
    "observed_at_utc": "2026-12-08 07:20 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1796714400000,
+    "sleeves": {
+     "stat_arb_paper": {
+      "idle_share": 0.49480184,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.64324035
+     },
+     "xs_funding_shock_paper": {
+      "idle_share": 0.61850273,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.76694124
+     }
+    }
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,

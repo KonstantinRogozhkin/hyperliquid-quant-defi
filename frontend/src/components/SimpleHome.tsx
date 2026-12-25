@@ -159,12 +159,12 @@ export function SimpleHome({
     ? "—"
     : primaryPayback.status_code === "in_profit"
       ? t("Recovered", "Окуплены")
-      : `${t("Payback", "Окупаемость")} ${fx(primaryPayback.fees_recovered_pct, 0, "%")}`;
+      : `${fx(primaryPayback.fees_recovered_pct, 0, "%")} ${t("covered by interest and funding", "покрыто процентами и фандингом")}`;
   const feesOk = primaryPayback?.status_code === "in_profit";
 
   const fundRows: Array<{ key: string; label: string; value: string; cls?: string; dot?: Tone }> = [
     { key: "today", label: t("Today's return", "Доходность за сегодня"), value: todayLabel, cls: signCls(todayPnl), dot: live ? "ok" : "idle" },
-    { key: "apr", label: t("Expected return (APR)", "Прогноз доходности (APR)"), value: apr === null ? "—" : `${fmtPct(apr, 1, false)} ${t("a year", "годовых")}` },
+    { key: "apr", label: t("Expected return, price moves excluded", "Прогноз доходности без учёта цен"), value: apr === null ? "—" : `${fmtPct(apr, 1, false)} ${t("a year", "годовых")}` },
     {
       key: "tier0",
       label: t("Current reserve rate", "Текущая ставка резерва"),

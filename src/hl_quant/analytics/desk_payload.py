@@ -15,12 +15,14 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
 from hl_quant.domain.share_history import (
+    last_tick_upto,
     FUND_MGMT_FEE_PCT,
     FUND_PERF_FEE_PCT,
     _to_utc_dt,
     calculate_share_history,
 )
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.compare_equity import tier0_rates
 from hl_quant.portfolio.sleeve_trades import funded_intervals
 from hl_quant.analytics._shared import (
     MIN_APY_DAYS,
@@ -145,10 +147,28 @@ def _compute_metrics_by_window(
     }
 
 
-def _slice_and_rebase_curve(curve: dict[str, Any], cutoff_ms: int) -> dict[str, Any]:
-    """Slice a daily/intraday curve to ``>= cutoff_ms`` and rebase gross/net shares to ``1.0`` at window start."""
+def _slice_and_rebase_curve(
+    curve: dict[str, Any], cutoff_ms: int, start: tuple[str, float, float] | None = None
+) -> dict[str, Any]:
+    """Slice a daily/intraday curve to ``>= cutoff_ms`` and rebase gross/net shares to ``1.0`` at window start.
+
+    ``start`` is the book's last tick up to the cutoff (``last_tick_upto``): the window then starts there, as its
+    return does (``FundLedger.bounds``), and not at the close of that UTC day.
+    """
     if cutoff_ms <= 0:
         return curve
+    if start is not None and curve.get("dates"):
+        stamp, gross0, net0 = start
+        head = {k: list(curve.get(k) or []) for k in ("dates", "gross_shares", "net_shares")}
+        # The start stands for its own day and everything before it.
+        n = min(sum(str(d)[:10] <= stamp[:10] for d in head["dates"]), len(head["dates"]) - 1)
+        curve = {
+            **curve,
+            "dates": [stamp, *head["dates"][n:]],
+            "gross_shares": [gross0, *head["gross_shares"][n:]],
+            "net_shares": [net0, *head["net_shares"][n:]] if isinstance(curve.get("net_shares"), list) else curve.get("net_shares"),
+        }
+        cutoff_ms = 1  # everything left is inside the window
     dates = list(curve.get("dates") or [])
     gross = list(curve.get("gross_shares") or [])
     net_raw = curve.get("net_shares")
@@ -393,6 +413,7 @@ def build_desk_analytics_payload(
     leaderboard: list[dict[str, Any]] = []
     curves: dict[str, dict[str, Any]] = {}
     intraday_map: dict[str, tuple[list[str], list[float]]] = {}
+    window_ticks: dict[str, tuple[list[str], list[float], list[float] | None]] = {}
     corr_inputs: dict[str, pd.Series] = {}
     ols_strat_inputs: dict[str, tuple[str, pd.Series]] = {}
     parquet_cache: dict[Path, pd.DataFrame] = {}
@@ -439,6 +460,7 @@ def build_desk_analytics_payload(
         leaderboard.append(row)
         if intra_dates and (intra_n or intra_g):
             intraday_map[spec["id"]] = (list(intra_dates), list(intra_n or intra_g))
+            window_ticks[spec["id"]] = (list(intra_dates), list(intra_g), list(intra_n) if intra_n else None)
         curve_dates, curve_g, curve_n = _with_inception_anchor(dates, gross_s, net_s)
         curves[spec["id"]] = {
             "id": spec["id"],
@@ -565,6 +587,7 @@ def build_desk_analytics_payload(
             leaderboard.append(cta_row)
             if cta_intra_dates and cta_intra_shares:
                 intraday_map["crisis_cta"] = (list(cta_intra_dates), list(cta_intra_shares))
+                window_ticks["crisis_cta"] = (list(cta_intra_dates), list(cta_intra_shares), None)
             cta_c_dates, cta_c_g, cta_c_n = _with_inception_anchor(cta_dates, cta_shares, cta_shares)
             curves["crisis_cta"] = {
                 "id": "crisis_cta",
@@ -616,6 +639,7 @@ def build_desk_analytics_payload(
         leaderboard.append(tn_row)
         if tn_intra_d and tn_intra_g:
             intraday_map["testnet_alo_live"] = (list(tn_intra_d), list(tn_intra_g))
+            window_ticks["testnet_alo_live"] = (list(tn_intra_d), list(tn_intra_g), None)
         tn_c_dates, tn_c_g, tn_c_n = _with_inception_anchor(tn_dates, tn_gross, tn_gross)
         curves["testnet_alo_live"] = {
             "id": "testnet_alo_live",
@@ -746,7 +770,7 @@ def build_desk_analytics_payload(
                 raw_unh if raw_unh > 0.0 else float(neutrality_audit["max_net_directional_usd_24h"]),
                 4,
             )
-        if rid in ("spot_perp", "cross_dex", "hip3_paper"):
+        if _f(cap.get("allocated_usd")) > 0.0:  # only the books the fund holds carry its capacity
             child_caps[rid] = _f(cap.get("capacity_cap_usd"))
         strategy_readiness.append(
             {
@@ -784,6 +808,9 @@ def build_desk_analytics_payload(
             row["capacity"] = cap
             row["strategy_id"] = "autopilot"
             row["mode"] = "paper"
+            # ``equity_usd`` stays the gross NAV; pages show the net one, after the fund's fees.
+            row["gross_equity_usd"] = row.get("equity_usd")
+            row["net_equity_usd"] = round(fund_net, 2) if (fund_net := _f((ap_doc_cta or {}).get("net_equity_usd"))) > 0.0 else None
             row["metrics_by_window"] = _compute_metrics_by_window(
                 row, curves.get("autopilot"), deploy_cutoff_ms, intraday=intraday_map.get("autopilot"), now_ms=observed_ms
             )
@@ -819,17 +846,16 @@ def build_desk_analytics_payload(
                     ts_vals = df_t0[ts_col_t0].astype(float).tolist()
                     has_t0_col = "tier0_lending_apr_pct" in df_t0.columns
                     apr_vals = df_t0["tier0_lending_apr_pct"].tolist() if has_t0_col else [None] * len(ts_vals)
+                    rates_t0 = tier0_rates(apr_vals, tier0_apr)
                     for idx_t in range(1, len(ts_vals)):
                         dt_h = max(0.0, (ts_vals[idx_t] - ts_vals[idx_t - 1]) / 3_600_000.0)
                         if dt_h <= 0.0:
                             continue
                         r_apr = _f(apr_vals[idx_t], 0.0) if has_t0_col else 0.0
                         # Always integrate full elapsed horizon; only count contiguous intervals (<= 7d) with recorded rates as measured.
+                        eff_r_apr = rates_t0[idx_t]
                         if r_apr > 0.0 and dt_h <= 168.0:
-                            eff_r_apr = r_apr
                             measured_t0_hours += dt_h
-                        else:
-                            eff_r_apr = tier0_apr
                         bench_share *= 1.0 + (eff_r_apr / 100.0) * (dt_h / 8760.0)
                         total_t0_hours += dt_h
                         weighted_apr_sum += eff_r_apr * dt_h
@@ -886,7 +912,8 @@ def build_desk_analytics_payload(
 
     window_applied = norm_window == "itd"
     if window_cutoff_ms > 0:
-        curves = {cid: _slice_and_rebase_curve(c_doc, window_cutoff_ms) for cid, c_doc in curves.items()}
+        starts = {cid: last_tick_upto(ticks, window_cutoff_ms) for cid, ticks in window_ticks.items()}
+        curves = {cid: _slice_and_rebase_curve(c_doc, window_cutoff_ms, starts.get(cid)) for cid, c_doc in curves.items()}
         # Slice Tier-0 benchmark and attach windowed return summary on leaderboard rows when
         # window != "itd", keeping window=itd payloads byte-identical for golden tests.
         for lrow in leaderboard:
@@ -895,7 +922,7 @@ def build_desk_analytics_payload(
             mbw = dict_or_empty(lrow.get("metrics_by_window"))
             w_entry = dict_or_empty(mbw.get(norm_window))
             w_ret = w_entry.get("return_pct")
-            if w_ret is None:
+            if w_ret is None or starts.get(str(lrow.get("id") or "")) is not None:  # one start for curve and return
                 c_sliced = curves.get(str(lrow.get("id") or ""))
                 if isinstance(c_sliced, dict):
                     s_ns = c_sliced.get("net_shares") or c_sliced.get("gross_shares") or []
@@ -911,12 +938,15 @@ def build_desk_analytics_payload(
                     df_w_all = ap_ticks_win.copy()
                     df_w_all[ts_col_w] = pd.to_numeric(df_w_all[ts_col_w], errors="coerce")
                     df_w_all = df_w_all.dropna(subset=[ts_col_w]).sort_values(ts_col_w)
+                    has_t0_w = "tier0_lending_apr_pct" in df_w_all.columns
+                    recorded_w = df_w_all["tier0_lending_apr_pct"].tolist() if has_t0_w else [None] * len(df_w_all)
+                    df_w_all["_tier0_rate"] = tier0_rates(recorded_w, tier0_apr)
                     before_w = df_w_all[df_w_all[ts_col_w] < float(window_cutoff_ms)]
                     in_w = df_w_all[df_w_all[ts_col_w] >= float(window_cutoff_ms)]
                     df_w = pd.concat([before_w.tail(1), in_w], ignore_index=True) if (not before_w.empty and not in_w.empty) else in_w
                     if len(df_w) >= 2:
                         ts_w = df_w[ts_col_w].astype(float).tolist()
-                        has_t0_w = "tier0_lending_apr_pct" in df_w.columns
+                        rates_w = df_w["_tier0_rate"].tolist()
                         apr_w = df_w["tier0_lending_apr_pct"].tolist() if has_t0_w else [None] * len(ts_w)
                         w_share = 1.0
                         w_tot_h = 0.0
@@ -927,11 +957,9 @@ def build_desk_analytics_payload(
                             if dt_h <= 0.0:
                                 continue
                             r_apr = _f(apr_w[idx_w], 0.0) if has_t0_w else 0.0
+                            eff_r = rates_w[idx_w]
                             if r_apr > 0.0 and dt_h <= 168.0:
-                                eff_r = r_apr
                                 w_meas_h += dt_h
-                            else:
-                                eff_r = tier0_apr
                             w_share *= 1.0 + (eff_r / 100.0) * (dt_h / 8760.0)
                             w_tot_h += dt_h
                             w_apr_sum += eff_r * dt_h

@@ -482,11 +482,9 @@ def _build_trade_history(
 
             raw_reason = _clean_str(rec.get("exit_reason"), rec.get("reason"), default="exit")
             canon_exit = normalize_exit_reason(raw_reason)
-            paid_back_raw = rec.get("paid_back")
-            if paid_back_raw is None or (isinstance(paid_back_raw, float) and math.isnan(paid_back_raw)):
-                paid_back = bool(net_pnl is not None and net_pnl > 0.0)
-            else:
-                paid_back = bool(paid_back_raw)
+            # A closed trade is judged by its final P&L. The book's flag only says that it was once ahead of its costs.
+            flag = rec.get("paid_back")
+            paid_back = net_pnl >= 0.0 if net_pnl is not None else flag is not None and flag == flag and bool(flag)
 
             exit_apr = _opt_f(
                 rec["spread_apr_pct"]

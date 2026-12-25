@@ -38,3 +38,11 @@ it("separates observed APR, spot rates and the largest spread scenario", () => {
   expect(screen.getByText(/\+\$63\//)).toBeTruthy();
   expect(screen.getByText(/XMR.*\+\$47\//)).toBeTruthy();
 });
+
+it("shows one-off rebalance costs next to the estimate that leaves them out", () => {
+  const row = { strategy_id: "autopilot", net_carry_per_day_usd: 32, rebalance_one_off_cost_14d_usd: 629.19 } as PaybackStrategyRow;
+  const { rerender } = render(<LangProvider><FundPace row={row} /></LangProvider>);
+  expect(screen.getByText(/One-off rebalances.*-\$629/)).toBeTruthy();
+  rerender(<LangProvider><FundPace row={{ ...row, rebalance_one_off_cost_14d_usd: 0 }} /></LangProvider>);
+  expect(screen.queryByText(/One-off rebalances/)).toBeNull();
+});

@@ -226,7 +226,7 @@
       },
       "payback": {
        "alt_trade_payback_pct": null,
-       "fallback_reason": "state_file_unavailable",
+       "fallback_reason": "not_scored",
        "formula": "none",
        "gross_over_cost_ratio": null,
        "is_fallback": true,
@@ -334,7 +334,7 @@
      },
      "payback": {
       "alt_trade_payback_pct": null,
-      "fallback_reason": "state_file_unavailable",
+      "fallback_reason": "not_scored",
       "formula": "none",
       "gross_over_cost_ratio": null,
       "is_fallback": true,

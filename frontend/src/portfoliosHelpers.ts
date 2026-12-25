@@ -88,6 +88,14 @@ export function promotionCell(row: PortfolioCompareRow, t: T): { cls: string; te
   };
 }
 
+/** P&L in percent of the starting capital, the figure that belongs next to the dollars. For a strategy book both are
+ *  before the fund's fee model, while `return_pct` is after it. */
+export function pnlPct(row: PortfolioCompareRow): number | null {
+  const pnl = num(row.pnl_usd);
+  const start = num(row.starting_capital_usd);
+  return pnl !== null && start !== null && start > 0 ? (pnl / start) * 100 : num(row.return_pct);
+}
+
 export function ago(ms: number | null, nowMs: number, t: T): string {
   if (!ms) return "—";
   const min = Math.max(0, Math.round((nowMs - ms) / 60_000));

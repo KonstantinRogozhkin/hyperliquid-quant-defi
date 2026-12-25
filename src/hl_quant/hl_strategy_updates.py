@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant import hl_analytics_risk as ar
-from hl_quant.common.io import csv_safe_cell as _csv_cell, read_json_safe as _read_json
+from hl_quant.diagnostics.shadow_book import with_shadow_book
+from hl_quant.common.io import csv_safe_cell as _csv_cell
+from hl_quant.common.io import read_json_safe as _read_json
 from hl_quant.domain.positions import position_rows
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
@@ -251,8 +253,7 @@ def build_strategy_detail_payload(
     strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
     if strategy_id not in ar.STRATEGY_NAMES:
         return None
-    if analytics is None:
-        analytics = ar.build_desk_analytics_payload(data_root)
+    analytics = with_shadow_book(data_root, strategy_id, ar.build_desk_analytics_payload(data_root) if analytics is None else analytics)
     summary = next((r for r in (analytics.get("leaderboard") or []) if r.get("id") == strategy_id), None)
     if summary is None:
         summary = {"id": strategy_id, "name": ar.STRATEGY_NAMES[strategy_id], "category": "Strategy"}
@@ -280,8 +281,7 @@ def render_strategy_csv(
     strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
     if strategy_id not in ar.STRATEGY_NAMES:
         return None
-    if analytics is None:
-        analytics = ar.build_desk_analytics_payload(data_root)
+    analytics = with_shadow_book(data_root, strategy_id, ar.build_desk_analytics_payload(data_root) if analytics is None else analytics)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(["date", "gross_share_price", "net_share_price", "gross_return_pct", "net_return_pct", "phase"])

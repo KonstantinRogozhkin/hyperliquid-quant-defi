@@ -91,10 +91,12 @@
     "autopilot": {
      "category": "Master Vault",
      "dates": [
+      "2026-12-12T22:00:00Z",
       "2026-12-17"
      ],
      "gross_shares": [
-      1.0
+      1.0,
+      0.999649
      ],
      "id": "autopilot",
      "inception_share": 1.0,
@@ -103,7 +105,8 @@
      "mode": "paper",
      "name": "Capital Autopilot",
      "net_shares": [
-      1.0
+      1.0,
+      0.999649
      ],
      "strategy_id": "autopilot"
     },
@@ -154,9 +157,11 @@
     "micro_alpha_paper": {
      "category": "Market Neutral",
      "dates": [
+      "2026-12-12T22:00:00Z",
       "2026-12-17"
      ],
      "gross_shares": [
+      1.0,
       1.0
      ],
      "id": "micro_alpha_paper",
@@ -166,17 +171,20 @@
      "mode": "paper",
      "name": "Micro-Alpha (:00 + H2)",
      "net_shares": [
-      1.0
+      1.0,
+      0.999863
      ],
      "strategy_id": "micro_alpha_paper"
     },
     "spot_perp": {
      "category": "Market Neutral",
      "dates": [
+      "2026-12-12T22:00:00Z",
       "2026-12-17"
      ],
      "gross_shares": [
-      1.0
+      1.0,
+      0.999401
      ],
      "id": "spot_perp",
      "inception_share": 1.0,
@@ -185,7 +193,8 @@
      "mode": "paper",
      "name": "HyperCore Spot+Perp (+HLP Sweep)",
      "net_shares": [
-      1.0
+      1.0,
+      0.999265
      ],
      "strategy_id": "spot_perp_paper"
     },
@@ -252,10 +261,10 @@
      "capacity": {
       "allocated_usd": 249912.16,
       "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-      "capacity_cap_usd": 2250000.0,
+      "capacity_cap_usd": 2850000.0,
       "deployed_notional_usd": 0.0,
       "deployed_utilization_pct": 0.0,
-      "utilization_pct": 11.1
+      "utilization_pct": 8.8
      },
      "category": "Master Vault",
      "current_dd_gross_pct": 0.04,
@@ -274,6 +283,7 @@
       "all_time": null,
       "ytd": null
      },
+     "gross_equity_usd": 249912.16,
      "gross_returns": {
       "30d": null,
       "7d": null,
@@ -331,6 +341,7 @@
       "all_time": null,
       "ytd": null
      },
+     "net_equity_usd": 249912.16,
      "net_returns": {
       "30d": null,
       "7d": null,
@@ -1849,7 +1860,7 @@
       "underwater_since_inception"
      ],
      "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-     "capacity_cap_usd": 2250000.0,
+     "capacity_cap_usd": 2850000.0,
      "deployed_notional_usd": 0.0,
      "deployed_utilization_pct": 0.0,
      "id": "autopilot",
@@ -1860,7 +1871,7 @@
      "score_pct": 36.4,
      "strategy_id": "autopilot",
      "tier": "Observation",
-     "utilization_pct": 11.1
+     "utilization_pct": 8.8
     },
     {
      "allocated_usd": 75000.0,

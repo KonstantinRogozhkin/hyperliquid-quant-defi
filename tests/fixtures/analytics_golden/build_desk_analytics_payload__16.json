@@ -678,6 +678,7 @@
      "all_time": 20.11,
      "ytd": 20.11
     },
+    "gross_equity_usd": 255606.59,
     "gross_returns": {
      "30d": 1.4,
      "7d": null,
@@ -737,6 +738,7 @@
      "all_time": 16.88,
      "ytd": 16.88
     },
+    "net_equity_usd": null,
     "net_returns": {
      "30d": 1.19,
      "7d": null,

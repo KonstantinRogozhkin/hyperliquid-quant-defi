@@ -4,7 +4,7 @@
   "factor_days": 9,
   "rows": [
    {
-    "alpha_ann_pct": 18.25,
+    "alpha_ann_pct": null,
     "beta": -0.0,
     "days": 5,
     "id": "sp",

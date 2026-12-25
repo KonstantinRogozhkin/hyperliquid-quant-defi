@@ -421,10 +421,10 @@
     "capacity": {
      "allocated_usd": 249905.51,
      "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-     "capacity_cap_usd": 2500000.0,
+     "capacity_cap_usd": 2650000.0,
      "deployed_notional_usd": 137697.94,
-     "deployed_utilization_pct": 5.5,
-     "utilization_pct": 10.0
+     "deployed_utilization_pct": 5.2,
+     "utilization_pct": 9.4
     },
     "category": "Master Vault",
     "current_dd_gross_pct": 0.04,
@@ -443,6 +443,7 @@
      "all_time": null,
      "ytd": null
     },
+    "gross_equity_usd": 249905.51,
     "gross_returns": {
      "30d": null,
      "7d": null,
@@ -500,6 +501,7 @@
      "all_time": null,
      "ytd": null
     },
+    "net_equity_usd": 249899.96,
     "net_returns": {
      "30d": null,
      "7d": null,
@@ -1585,9 +1587,9 @@
      "underwater_since_inception"
     ],
     "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-    "capacity_cap_usd": 2500000.0,
+    "capacity_cap_usd": 2650000.0,
     "deployed_notional_usd": 137697.94,
-    "deployed_utilization_pct": 5.5,
+    "deployed_utilization_pct": 5.2,
     "id": "autopilot",
     "is_experimental": false,
     "mode": "paper",
@@ -1596,7 +1598,7 @@
     "score_pct": 43.9,
     "strategy_id": "autopilot",
     "tier": "Observation",
-    "utilization_pct": 10.0
+    "utilization_pct": 9.4
    },
    {
     "allocated_usd": 84665.17,

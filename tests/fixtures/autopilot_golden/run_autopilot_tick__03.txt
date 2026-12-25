@@ -365,6 +365,26 @@
     "net_return_pct": 0.0004,
     "net_share_price": 1.000004,
     "observed_at_utc": "2026-12-11 00:46 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1796950000000,
+     "sleeves": {
+      "stat_arb_paper": {
+       "idle_share": 0.0990103,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.0990103
+      }
+     }
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -971,6 +991,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64"
    },
@@ -998,6 +1019,7 @@
      0.0,
      false,
      0.0,
+     "{\"tier0_lending_reserve\": 0.4281}",
      5.0,
      false,
      "dev",
@@ -1281,6 +1303,26 @@
    "net_return_pct": 0.0004,
    "net_share_price": 1.000004,
    "observed_at_utc": "2026-12-11 00:46 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1796950000000,
+    "sleeves": {
+     "stat_arb_paper": {
+      "idle_share": 0.0990103,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.0990103
+     }
+    }
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,

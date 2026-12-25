@@ -218,6 +218,14 @@ const fundPage = (data: OverviewPayload) =>
 const bodyRows = () => [...document.querySelectorAll<HTMLTableRowElement>("tbody tr[data-cat]")];
 
 describe("fund page: open positions", () => {
+  it("shows no P&L total while the fund's P&L on one of the deals is not known", () => {
+    fundPage(fundOverview(FUND_ROWS.map((r) => (r.symbol === "HYPE" ? { ...r, net_pnl_usd: null } : r))));
+    const total = screen.getByTestId("deals-total-row");
+    expect(total).toHaveTextContent("$129 000");
+    expect(total).toHaveTextContent("—no data: 1");
+    expect(total).not.toHaveTextContent("-$60");
+  });
+
   it("lists and sums the fund's own positions, baskets and Yield Stack included", async () => {
     fundPage(fundOverview(FUND_ROWS));
     expect(bodyRows().map((r) => r.querySelector("strong")!.textContent)).toEqual([
@@ -228,6 +236,8 @@ describe("fund page: open positions", () => {
     expect(total).toHaveTextContent("$129 000");
     expect(total).toHaveTextContent("+$44");
     expect(total).toHaveTextContent("-$55");
+    // ZEC has no funding quote: the daily total says one deal is missing instead of counting it as zero
+    expect([...total.querySelectorAll(".section-sub")].map((x) => x.textContent)).toEqual(["no data: 1"]);
     expect(screen.queryByTestId("deals-scale-note")).toBeNull();
     // Spot + Perp has no weight in the fund, so its account position is not here
     expect(document.body).not.toHaveTextContent("PURR");

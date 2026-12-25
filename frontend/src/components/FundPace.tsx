@@ -50,11 +50,8 @@ export function FundPace({
     },
   ];
   if (row?.observed_net_apr_pct != null) {
-    items.push({
-      key: "observed-apr",
-      label: t("Since start, annualized", "С запуска в годовом выражении"),
-      value: fmtPct(row.observed_net_apr_pct),
-    });
+    const label = t("Since start, annualized", "С запуска в годовом выражении");
+    items.push({ key: "observed-apr", label, value: fmtPct(row.observed_net_apr_pct) });
   }
   if (row?.spot_net_carry_per_day_usd != null && row.spot_net_carry_per_day_usd !== row.net_carry_per_day_usd) {
     items.push({
@@ -70,15 +67,17 @@ export function FundPace({
       value: `${fmtSignedUsd(row.net_carry_without_top_cex_dex_per_day_usd)}/${day}`,
     });
   }
+  const oneOff = num(row?.rebalance_one_off_cost_14d_usd);
+  if (oneOff) {
+    const label = t("One-off rebalances over 14 days, not in the estimate", "Разовые ребалансы за 14 дней, в прогноз не входят");
+    items.push({ key: "one-off", label, value: fmtSignedUsd(-oneOff) });
+  }
   if (row?.strategy_id === "autopilot") {
     items.push({ key: "goal", value: <FundGoal row={row} /> });
   }
   if (row?.reference_tier0_apr_pct != null) {
-    items.push({
-      key: "tier0",
-      label: t("Current Tier-0 rate", "Ставка резерва сейчас"),
-      value: `${fmtPct(row.reference_tier0_apr_pct)} APR`,
-    });
+    const label = t("Current Tier-0 rate", "Ставка резерва сейчас");
+    items.push({ key: "tier0", label, value: `${fmtPct(row.reference_tier0_apr_pct)} APR` });
   }
 
   const paceValue = observed == null ? "—" : `${fmtSignedUsd(observed)}/${day}`;

@@ -426,7 +426,7 @@ export const GLOSSARY_TIPS_EN = {
   colR2:
     "Share of the strategy's daily ups and downs explained by the market. Low = the market does not drive the results.",
   colAlpha:
-    "Alpha — yearly return the strategy earns on its own, independent of market moves.",
+    "Alpha — yearly return the strategy earns on its own, independent of market moves. Needs 30 full days; the partial first day is not counted.",
   colDays:
     "Number of days used in the calculation. More days = more reliable.",
   colYear:

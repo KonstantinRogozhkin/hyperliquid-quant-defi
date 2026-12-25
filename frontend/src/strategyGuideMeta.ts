@@ -225,6 +225,16 @@ export function getStrategyGuideMeta(rawId: string | null | undefined): Strategy
   return META_LOOKUP.get(rawId);
 }
 
+/** Names of the shadow books of V4 and V5: they have no guide, but portfolios list them as sleeves. */
+const SHADOW_BOOK_NAMES: Readonly<Record<string, { en: string; ru: string }>> = {
+  options_vrp_paper: { en: "BTC/ETH option selling", ru: "Продажа опционов BTC/ETH" },
+  hip3_tradfi_mm_paper: { en: "Stock perp market making", ru: "Маркет-мейкинг перпов акций" },
+  hip3_equity_rv_paper: { en: "Stock perps relative value", ru: "Перекосы цен перпов акций" },
+  cex_dex_basis_paper: { en: "CEX×DEX basis reversion", ru: "Возврат базиса CEX×DEX" },
+  crowding_fade_paper: { en: "Trading against the crowd", ru: "Сделки против толпы" },
+  hlp_flow_liq_paper: { en: "HLP flow and liquidations", ru: "Потоки HLP и ликвидации" },
+};
+
 /** Short display name for a fund sleeve: guide title without its parenthetical explanation, or a cleaned raw id. */
 export function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
   const guide = getStrategyGuideMeta(rawName);
@@ -233,5 +243,5 @@ export function humanSleeveName(rawName: string, lang: "en" | "ru"): string {
     // Strip long parenthetical explanations so legend chips stay crisp
     return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
   }
-  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
+  return SHADOW_BOOK_NAMES[rawName]?.[lang] ?? rawName.replace(/_paper$/, "").replace(/_/g, " ");
 }

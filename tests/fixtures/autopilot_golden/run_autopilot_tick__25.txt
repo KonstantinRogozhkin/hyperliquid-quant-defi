@@ -384,6 +384,26 @@
     "net_return_pct": -7.2136,
     "net_share_price": 0.927864,
     "observed_at_utc": "2026-10-01 08:00 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1790841600000,
+     "sleeves": {
+      "spot_perp_paper": {
+       "idle_share": 1.13154976,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 1.13154976
+      }
+     }
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -945,6 +965,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64"
    },
@@ -971,6 +992,7 @@
      false,
      "dev",
      "4624c2a0709d",
+     null,
      null,
      null,
      null,
@@ -1003,6 +1025,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1027,6 +1050,7 @@
      true,
      "dev",
      "4624c2a0709d",
+     null,
      null,
      null,
      null,
@@ -1059,6 +1083,7 @@
      null,
      null,
      null,
+     null,
      null
     ],
     [
@@ -1083,6 +1108,7 @@
      true,
      "dev",
      "4624c2a0709d",
+     null,
      null,
      null,
      null,
@@ -1115,7 +1141,8 @@
      0.0,
      0.0,
      0.0,
-     false
+     false,
+     "{}"
     ]
    ]
   },
@@ -1408,6 +1435,26 @@
    "net_return_pct": -7.2136,
    "net_share_price": 0.927864,
    "observed_at_utc": "2026-10-01 08:00 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1790841600000,
+    "sleeves": {
+     "spot_perp_paper": {
+      "idle_share": 1.13154976,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 1.13154976
+     }
+    }
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,

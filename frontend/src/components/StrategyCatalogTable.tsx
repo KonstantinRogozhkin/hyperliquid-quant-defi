@@ -759,7 +759,7 @@ export function StrategyCatalogTable({
             <div className="sc-cell-stack">
               <strong>{fmtUsd(row.equityUsd, 0)}</strong>
               {row.netReturnPct !== null || row.netDeltaUsd !== null ? (
-                <span className={`sc-sub-mono ${signCls(row.netReturnPct ?? row.netDeltaUsd)}`}>
+                <span className={`sc-sub-mono ${signCls(row.netReturnPct ?? row.netDeltaUsd)}`} title={t("Percent after the fund's fee model, dollars before it", "Процент после модели комиссий фонда, доллары до неё")}>
                   {row.netReturnPct !== null ? fmtPct(row.netReturnPct, 2) : ""}
                   {row.netDeltaUsd !== null && Math.abs(row.netDeltaUsd) >= 0.5
                     ? `${row.netReturnPct !== null ? " · " : ""}${fmtSignedUsd(row.netDeltaUsd, 0)}`

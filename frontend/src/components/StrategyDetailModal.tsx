@@ -420,7 +420,7 @@ export function StrategyDetailModal({
         {data && (
           <>
             <div className="dm-kpis">
-              <KpiCell k="sdEquity" value={fmtUsd(s.equity_usd ?? null, 0)} />
+              <KpiCell k="sdEquity" value={fmtUsd(s.net_equity_usd ?? s.equity_usd ?? null, 0)} />
               <KpiCell k="sdReturn" cls={signCls(ret?.all_time)} value={fmtPct(ret?.all_time ?? null, 2)} sub={`30${t("d", "д")} ${fmtPct(ret?.["30d"] ?? null, 2)}`} />
               <KpiCell k="sdApy" cls={signCls(apy?.all_time)} value={fmtPct(apy?.all_time ?? null, 1)} sub={`30${t("d", "д")} ${fmtPct(apy?.["30d"] ?? null, 1)}`} />
               <KpiCell

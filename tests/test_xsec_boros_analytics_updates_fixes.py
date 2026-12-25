@@ -325,9 +325,10 @@ def test_analytics_autopilot_pnl_bridge_yield_and_non_funding_mtm(tmp_path: Path
     ap_dir = tmp_path / "hl_autopilot"
     ap_dir.mkdir(parents=True)
     # Gross gain = +1000 (+200 rebal cost => raw_gross_gain = 1200)
-    # Idle/reserve yield = 300 (tier0) + 100 (hlp) + 150 (hyperevm_yield_stack) + 80 (collat) + 70 (recycle) = 700
+    # Idle/reserve yield = 370 (tier0, the 70 of margin recycle included) + 100 (hlp) + 150 (hyperevm_yield_stack) = 620
+    # The 80 of yield on margin collateral is in the P&L of the sleeve that posted it (spot_perp).
     # Non-funding MTM = -400 (stat_arb) - 300 (xsec_alpha) + 100 (xs_funding_shock) - 200 (crisis_cta) = -800
-    # => gross_funding = 1200 - 700 - (-800) = +1300 (MTM losses do NOT drag down gross_funding!)
+    # => gross_funding = 1200 - 620 - (-800) = +1380 (MTM losses do NOT drag down gross_funding!)
     ap_state = {
         "starting_capital_usd": 250_000.0,
         "gross_equity_usd": 251_000.0,
@@ -335,7 +336,7 @@ def test_analytics_autopilot_pnl_bridge_yield_and_non_funding_mtm(tmp_path: Path
         "cum_rebalance_cost_usd": 200.0,
         "cum_mgmt_fee_usd": 150.0,
         "cum_perf_fee_usd": 50.0,
-        "cum_tier0_lending_yield_usd": 300.0,
+        "cum_tier0_lending_yield_usd": 370.0,
         "cum_hlp_savings_yield_usd": 100.0,
         "cum_yield_collateral_usd": 80.0,
         "cum_margin_netting_recycle_usd": 70.0,
@@ -345,16 +346,16 @@ def test_analytics_autopilot_pnl_bridge_yield_and_non_funding_mtm(tmp_path: Path
             "xsec_alpha_paper": -300.0,
             "xs_funding_shock_paper": 100.0,
             "crisis_cta": -200.0,
-            "spot_perp_paper": 1_300.0,
+            "spot_perp_paper": 1_380.0,
         },
         "cta_state": {"cum_pnl_usd": -200.0},
     }
     (ap_dir / "state.json").write_text(json.dumps(ap_state), encoding="utf-8")
 
     bridge = ar._compute_row_pnl_bridge(tmp_path, "autopilot", {"equity_usd": 250_800.0}, tier0_apr=5.0)
-    assert bridge["idle_reserve_yield_usd"] == pytest.approx(700.0)
+    assert bridge["idle_reserve_yield_usd"] == pytest.approx(620.0)
     assert bridge["gross_basis_or_pair_mtm_usd"] == pytest.approx(-800.0)
-    assert bridge["gross_funding_usd"] == pytest.approx(1_300.0)
+    assert bridge["gross_funding_usd"] == pytest.approx(1_380.0)
     assert bridge["net_total_pnl_usd"] == pytest.approx(800.0)
 
 
