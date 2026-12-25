@@ -237,6 +237,8 @@ def settle_tick(tk: StatArbTick) -> dict[str, Any]:
                 "swept_treasury_usd": as_float(state.get("swept_treasury_usd"), 0.0),
                 "tick_idle_yield_usd": round(tick_idle_yield, 6),
                 "open_pairs": len(positions),
+                "gross_notional_usd": round(gross_ntl, 2),
+                "gross_leverage": gross_lev_now,
                 "tick_mtm_usd": round(tick_mtm_usd, 4),
                 "tick_price_pnl_usd": round(tick_price_pnl_usd, 4),
                 "tick_funding_usd": round(tick_funding_usd, 4),

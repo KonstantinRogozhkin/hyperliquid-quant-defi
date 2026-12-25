@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -148,6 +149,20 @@ def anchor_virtual_curve(
     if len(dates) < 2:
         return anchor_fn(dates, gross, net)
     return dates, gross, net
+
+
+def tier0_rates(recorded: Iterable[Any], fallback_apr: float) -> list[float]:
+    """Tier-0 APR of every tick of a ledger: the recorded one, else the last recorded before it.
+
+    Ticks older than the first record take that first rate, not today's: history must not move with the current rate.
+    """
+    aprs = [opt_finite_float(v) or 0.0 for v in recorded]
+    rate = next((a for a in aprs if a > 0.0), fallback_apr)
+    out: list[float] = []
+    for apr in aprs:
+        rate = apr if apr > 0.0 else rate
+        out.append(rate)
+    return out
 
 
 def _share_on_or_before(shares: dict[str, float], days: list[str], day: str) -> float | None:

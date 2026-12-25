@@ -244,6 +244,23 @@ def read_strategy_positions(
     return positions, (st if isinstance(st, dict) else None), liquidity_ladder
 
 
+def _with_shadow_book(data_root: Path, strategy_id: str, analytics: dict[str, Any]) -> dict[str, Any]:
+    """``analytics`` plus this book's own row and curve when the leaderboard does not list it (the shadow sleeves)."""
+    if any(r.get("id") == strategy_id for r in analytics.get("leaderboard") or []):
+        return analytics
+    from hl_quant.analytics.desk_payload import shadow_book_performance
+
+    book = shadow_book_performance(data_root, strategy_id)
+    if book is None:
+        return analytics
+    row, curve = book
+    return {
+        **analytics,
+        "leaderboard": [*(analytics.get("leaderboard") or []), row],
+        "curves": {**(analytics.get("curves") or {}), strategy_id: curve},
+    }
+
+
 def build_strategy_detail_payload(
     data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -253,6 +270,7 @@ def build_strategy_detail_payload(
         return None
     if analytics is None:
         analytics = ar.build_desk_analytics_payload(data_root)
+    analytics = _with_shadow_book(data_root, strategy_id, analytics)
     summary = next((r for r in (analytics.get("leaderboard") or []) if r.get("id") == strategy_id), None)
     if summary is None:
         summary = {"id": strategy_id, "name": ar.STRATEGY_NAMES[strategy_id], "category": "Strategy"}
@@ -282,6 +300,7 @@ def render_strategy_csv(
         return None
     if analytics is None:
         analytics = ar.build_desk_analytics_payload(data_root)
+    analytics = _with_shadow_book(data_root, strategy_id, analytics)
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(["date", "gross_share_price", "net_share_price", "gross_return_pct", "net_return_pct", "phase"])

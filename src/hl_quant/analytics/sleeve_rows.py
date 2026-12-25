@@ -168,14 +168,12 @@ def _compute_row_pnl_bridge(
             0.0,
             _f(st.get("cum_hyperevm_yield_stack_usd"), _f(sleeve_cum_pnl.get("hyperevm_yield_stack"))),
         )
-        collat_yield = max(0.0, _f(st.get("cum_yield_collateral_usd")))
-        netting_recycle_yield = max(0.0, _f(st.get("cum_margin_netting_recycle_usd")))
+        # ``cum_yield_collateral_usd`` and ``cum_margin_netting_recycle_usd`` are already in the P&L of the sleeves and
+        # of Tier-0: adding them here once more would take them out of the funding remainder below.
         idle_reserve_yield = (
             max(0.0, _f(st.get("cum_tier0_lending_yield_usd")))
             + max(0.0, _f(st.get("cum_hlp_savings_yield_usd")))
             + ys_yield
-            + collat_yield
-            + netting_recycle_yield
         )
         cta_sleeve_pnl = sleeve_cum_pnl.get("crisis_cta")
         cta_pnl = (
@@ -476,7 +474,7 @@ def _compute_row_neutrality_audit(
             t_df = _read_parquet_cached(data_root / folder / "ticks.parquet", parquet_cache)
             if t_df is not None and not t_df.empty:
                 nd_col = next((c for c in ("net_delta_pct", "net_exposure_pct", "net_directional_exposure_pct") if c in t_df.columns), None)
-                ts_col = next((c for c in ("tick_ms", "ts_ms") if c in t_df.columns), None)
+                ts_col = next((c for c in ("tick_ms", "ts_ms", "tick_hour_ms") if c in t_df.columns), None)
                 sub = t_df
                 if ts_col:
                     ts_v = pd.to_numeric(t_df[ts_col], errors="coerce")

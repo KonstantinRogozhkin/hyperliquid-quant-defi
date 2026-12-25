@@ -1448,6 +1448,9 @@ export interface LeaderboardRow {
   is_experimental?: boolean;
   fee_schedule: string;
   equity_usd: number | null;
+  /** The fund only: NAV before and after its fees. `equity_usd` is the gross one. */
+  gross_equity_usd?: number | null;
+  net_equity_usd?: number | null;
   share_price_gross: number | null;
   share_price_net: number | null;
   spot_price_usd?: number | null;
@@ -1518,6 +1521,7 @@ export interface OlsExposureRow {
   name: string;
   beta: number | null;
   r2_pct: number | null;
+  /** null below 30 full days; the partial first day is never in the regression. */
   alpha_ann_pct: number | null;
   days: number;
   scatter: OlsScatterPoint[];
@@ -1534,8 +1538,9 @@ export interface StrategyLeverageRow {
   id?: string;
   strategy: string;
   current_leverage: number;
-  leverage_30d_avg: number;
-  leverage_30d_max: number;
+  /** null: the book held positions in the window without recording their size. */
+  leverage_30d_avg: number | null;
+  leverage_30d_max: number | null;
   net_exposure_pct: number;
   nav_guard_triggers: number;
 }

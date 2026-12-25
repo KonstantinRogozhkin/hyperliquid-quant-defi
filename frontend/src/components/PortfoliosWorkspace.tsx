@@ -225,7 +225,7 @@ export function PortfoliosWorkspace({
       {th("name", "Portfolio", "Портфель")}
       {th("days_tracked", "Days live", "Дней в работе", t("Days the portfolio has been running", "Сколько дней портфель находится в работе"))}
       {variant === "fund" ? th("equity_usd", "Net equity", "Капитал нетто") : th("equity_usd", "Equity", "Капитал")}
-      {th("pnl_usd", "P&L", "Результат")}
+      {th("pnl_usd", "P&L", "Результат", variant === "fund" ? undefined : t("Before the fund's fee model", "До модели комиссий фонда"))}
       {th("return_pct", "Return", "Доходность", t("After the fund's fee model", "С учётом модели комиссий фонда"))}
       {th("excess_vs_tier0_pct", "Over Tier-0", "Сверх Tier-0", t("Return above Tier-0 lending over the same days", "Доходность выше Tier-0 лендинга за те же дни"))}
       {th("return_7d_pct", "7d", "7 дн")}
@@ -235,8 +235,8 @@ export function PortfoliosWorkspace({
         ? th("promotion", "Promotion", "Продвижение", t("Promotion Gate against the live fund", "Promotion Gate против живого фонда"))
         : th("fund_weight_pct", "In fund", "Доля в фонде")}
       {th("positions_count", "Positions", "Позиций")}
-      {th("gross_exposure_usd", "Exposure", "Экспозиция")}
-      {th("open_pnl_usd", "Open P&L", "PnL открытых")}
+      {th("gross_exposure_usd", "Exposure", "Экспозиция", variant === "fund" ? t("Market positions inside the sleeves; reserves are not counted", "Рыночные позиции внутри рукавов, без резервов") : undefined)}
+      {th("open_pnl_usd", "Open P&L", "PnL открытых", variant === "fund" ? t("What the portfolio itself earned on the positions open now", "Сколько сам портфель заработал на открытых сейчас позициях") : undefined)}
     </tr>
   );
 

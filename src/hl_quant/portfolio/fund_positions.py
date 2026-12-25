@@ -327,8 +327,8 @@ def fill_sleeve_open_pnl(
 ) -> float | None:
     """Fill each sleeve row's P&L with what the fund earned on the positions its book holds now; returns the total.
 
-    Sleeves without a position book (reserves, the Yield Stack, Crisis-CTA) and flat books stay ``None``. A sleeve
-    with a leg whose P&L is not known stays ``None`` too, and then so does the total: a part is not the answer.
+    Reserves and flat books stay ``None``. So does a sleeve with a leg whose P&L is not known (or with no ledger of
+    its legs at all), and then the total is unknown too: a part is not the answer.
     """
     known: list[float] = []
     complete = True
@@ -337,7 +337,10 @@ def fill_sleeve_open_pnl(
         sleeve = str(row["label"])
         spec = STRATEGY_REGISTRY.find(sleeve)
         path = spec.state_file if spec is not None and spec.engine in PAPER_SLEEVE_ENGINES else None
-        if path is None or not as_float(row.get("notional_usd")):
+        if not as_float(row.get("notional_usd")):
+            continue
+        if path is None:
+            complete = complete and spec is None  # a funded CTA or shadow book: held, but not booked per leg
             continue
         legs = [pnl for key, pnl in fund_leg_pnl(fund_state, sleeve, load_state(path)).items() if key != IDLE_LEG]
         if any(pnl is None for pnl in legs):

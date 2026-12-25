@@ -1,7 +1,8 @@
 """Per-sleeve P&L of the fund over a time window, on the capital each sleeve held at the time.
 
-The fund does not journal per-sleeve P&L per tick, so it is rebuilt from the rebalance log: between two
-rebalances a sleeve's money grows with the sleeve's own equity from the weight the first one left.
+Each fund tick journals what every sleeve earned in it (``sleeve_pnl_json``). Ticks from before that column are
+rebuilt from the rebalance log: between two rebalances a sleeve's money grows with the sleeve's own equity from the
+weight the first one left.
 Applying the whole window's return to today's allocation instead hides a sleeve that was cut after its loss.
 """
 
@@ -108,6 +109,15 @@ def window_sleeve_pnl(
 
     curves: dict[str, _Curve] = {}
     out: dict[str, float] = {}
+    if "sleeve_pnl_json" in ticks.columns:
+        booked = ticks[(ticks["tick_ms"] > start_ms) & ticks["sleeve_pnl_json"].map(lambda v: isinstance(v, str))]
+        for raw in booked["sleeve_pnl_json"]:
+            for sleeve, usd in parse_weights(raw).items():
+                out[sleeve] = out.get(sleeve, 0.0) + usd
+        if not booked.empty:  # rebuild only what came before the first journaled tick
+            before = ticks.loc[ticks["tick_ms"] < booked["tick_ms"].iloc[0], "tick_ms"]
+            end_ms = float(before.iloc[-1]) if not before.empty else start_ms
+            ticks = ticks[~ticks["tick_ms"].isin(booked["tick_ms"])]
     for anchor, seg_start, seg_end, held in _segments(rebalances, parse_weights, start_ms, end_ms, allocations_now):
         for sleeve, usd in held.items():
             if sleeve in _STRATEGY_FOLDERS:

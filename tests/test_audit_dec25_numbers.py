@@ -10,9 +10,17 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from hl_quant.analytics.desk_payload import build_desk_analytics_payload
+from hl_quant.analytics.exposure import build_consolidated_risk_exposure
+from hl_quant.analytics.performance import compute_ols_market_exposure
+from hl_quant.analytics.sleeve_rows import _compute_row_neutrality_audit, _compute_row_pnl_bridge
 from hl_quant.analytics.sources import _load_testnet_live_series
+from hl_quant.diagnostics.telemetry.trades import build_trades_payload
+from hl_quant.diagnostics.window_pnl import window_sleeve_pnl
 from hl_quant.hl_payback import _build_forecast_fan, build_payback_payload
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
+from hl_quant.hl_strategy_updates import build_strategy_detail_payload
+from hl_quant.hl_tear_sheet import format_tear_sheet_markdown
 
 H = 3_600_000
 DAY = 24 * H
@@ -247,3 +255,190 @@ def test_a_switched_off_metamodel_gets_no_forecast(tmp_path: Path) -> None:
     _write(tmp_path / "hl_metamodel" / "state.json", {"disabled": True, "equity_usd": 99_448.0})
     rows = {r["strategy_id"]: r for r in build_payback_payload(tmp_path, overview={}, now_utc=NOW)["strategies"]}
     assert rows["metamodel_paper"]["forecast_90d"] == [] and rows["autopilot"]["forecast_90d"]
+
+
+# --- /analytics: one window, one benchmark, honest unknowns -------------------------------------------------------
+
+
+def _book_ticks(root: Path, folder: str, equity: list[float], *, hours: int = 6, **columns: Any) -> list[int]:
+    """Ticks every ``hours``, the last one a minute ago."""
+    now = int(datetime.now(tz=timezone.utc).timestamp() * 1000) - 60_000
+    stamps = [now - (len(equity) - 1 - i) * hours * H for i in range(len(equity))]
+    (root / folder).mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"tick_ms": stamps, "equity_usd": equity, **columns}).to_parquet(root / folder / "ticks.parquet")
+    return stamps
+
+
+def test_window_curve_starts_where_its_return_starts(tmp_path: Path) -> None:
+    equity = [100_000.0 + 100.0 * i for i in range(40)]
+    _book_ticks(tmp_path, "hl_cex_dex_paper", equity, hours=3)
+    _write(tmp_path / "hl_cex_dex_paper" / "state.json", {"starting_capital_usd": 100_000.0, "equity_usd": equity[-1]})
+    payload = build_desk_analytics_payload(tmp_path, window="24h")
+    row = next(r for r in payload["leaderboard"] if r["id"] == "cex_dex_paper")
+    shares = payload["curves"]["cex_dex_paper"]["gross_shares"]
+    # The last tick before the cutoff is eight ticks back: +$800, wherever midnight falls in between.
+    assert (shares[0], shares[-1]) == (1.0, pytest.approx(equity[-1] / equity[-9], abs=1e-6))
+    net = payload["curves"]["cex_dex_paper"]["net_shares"]
+    assert row["window_return_pct"] == pytest.approx((net[-1] / net[0] - 1.0) * 100.0, abs=1e-4) and row["window_return_pct"] > 0.0
+    dates = payload["curves"]["cex_dex_paper"]["dates"]
+    assert dates == sorted(dates) and len({d[:10] for d in dates}) == len(dates)
+
+
+@pytest.mark.parametrize("rate_now", [5.0, 9.0])
+def test_tier0_benchmark_is_one_number_and_does_not_move_with_todays_rate(tmp_path: Path, rate_now: float) -> None:
+    aprs = [None] * 20 + [6.0] * 21
+    _book_ticks(tmp_path, "hl_autopilot", [250_000.0] * 41, hours=24, net_equity_usd=250_000.0, tier0_lending_apr_pct=aprs)
+    fund = {"starting_capital_usd": 250_000.0, "equity_usd": 250_000.0, "gross_equity_usd": 250_010.0, "net_equity_usd": 250_000.0,
+            "risk_telemetry": {"tier0_lending_apr_pct": rate_now}}  # fmt: skip
+    _write(tmp_path / "hl_autopilot" / "state.json", fund)
+    analytics = build_desk_analytics_payload(tmp_path)
+    excess = analytics["tier0_benchmark"]["excess_return_vs_tier0_pct"]
+    assert excess == pytest.approx(-((1 + 0.06 / 365) ** 40 - 1) * 100.0, abs=1e-3)
+    compare = build_portfolio_compare_payload(tmp_path, analytics=analytics, portfolio_specs=[])
+    assert next(p for p in compare["portfolios"] if p["id"] == "autopilot")["excess_vs_tier0_pct"] == excess
+    # Both NAVs are named, the old field stays gross.
+    row = next(r for r in analytics["leaderboard"] if r["id"] == "autopilot")
+    assert row["net_equity_usd"] == 250_000.0 and row["gross_equity_usd"] == row["equity_usd"]
+
+
+def test_alpha_needs_a_month_of_full_days() -> None:
+    def alpha(days: int) -> float | None:
+        dates = pd.date_range("2026-11-01", periods=days + 1).strftime("%Y-%m-%d")
+        market = pd.Series([1.0 + 0.01 * (i % 3) for i in range(days + 1)], index=dates)
+        book = pd.Series([1.0 + 0.001 * i for i in range(days + 1)], index=dates)
+        return compute_ols_market_exposure({"x": ("X", book)}, market, factor_name="BTC")["rows"][0]["alpha_ann_pct"]
+
+    assert alpha(28) is None and alpha(30) is not None
+
+
+def test_fund_capacity_adds_up_the_books_the_fund_holds(tmp_path: Path) -> None:
+    for folder in ("hl_autopilot", "hl_hip3_paper", "hl_stat_arb_paper"):
+        _book_ticks(tmp_path, folder, [50_000.0] * 5)
+        _write(tmp_path / folder / "state.json", {"starting_capital_usd": 50_000.0, "equity_usd": 50_000.0,
+                                                  "sleeve_allocations_usd": {"stat_arb_paper": 10_000.0, "hip3_paper": 0.0}})  # fmt: skip
+    rows = {r["id"]: r for r in build_desk_analytics_payload(tmp_path)["leaderboard"]}
+    assert rows["autopilot"]["capacity"]["capacity_cap_usd"] == 2_000_000.0 + rows["stat_arb_paper"]["capacity"]["capacity_cap_usd"]
+
+
+@pytest.mark.parametrize("trades", [0, 3])
+def test_a_listing_book_that_never_traded_gets_no_strategy_score(tmp_path: Path, trades: int) -> None:
+    _book_ticks(tmp_path, "hl_listing_short_paper", [50_000.0 + i for i in range(120)])
+    _write(
+        tmp_path / "hl_listing_short_paper" / "state.json",
+        {"starting_capital_usd": 50_000.0, "equity_usd": 50_119.0, "closed_trades_count": trades, "positions": {}, "gross_notional_usd": 0},
+    )
+    row = next(r for r in build_desk_analytics_payload(tmp_path)["leaderboard"] if r["id"] == "listing_short_paper")
+    rd = row["readiness"]
+    assert (rd["tier"] == "Observation") is (trades == 0) and ("no_trading_activity" in rd["binding_constraints"]) is (trades == 0)
+    assert rd["axes_explain"]["payback"]["fallback_reason"] == ("no_closed_trades" if trades == 0 else "not_scored")
+    if not trades:
+        assert rd["recommended_cap_weight_pct"] == 0.0 and rd["axes"]["sharpe"] == rd["axes"]["drawdown"] == 0.0
+
+
+def test_yield_on_margin_is_not_taken_out_of_the_funding_twice(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "hl_autopilot" / "state.json",
+        {"starting_capital_usd": 250_000.0, "gross_equity_usd": 250_500.0, "net_equity_usd": 250_500.0,
+         "cum_tier0_lending_yield_usd": 100.0, "cum_yield_collateral_usd": 30.0, "cum_margin_netting_recycle_usd": 20.0,
+         "sleeve_cum_pnl_usd": {"tier0_lending_reserve": 100.0, "cex_dex_paper": 400.0}},
+    )  # fmt: skip
+    bridge = _compute_row_pnl_bridge(tmp_path, "autopilot", {}, tier0_apr=5.0)
+    assert bridge["idle_reserve_yield_usd"] == 100.0 and bridge["gross_funding_usd"] == 400.0
+
+
+def test_stat_arb_leverage_history_is_unknown_not_zero(tmp_path: Path) -> None:
+    def shown() -> tuple[Any, Any]:
+        rows = build_consolidated_risk_exposure(tmp_path)["leverage_by_strategy"]
+        row = next(r for r in rows if r["id"] == "stat_arb_paper")
+        return row["leverage_30d_avg"], row["leverage_30d_max"]
+
+    _write(tmp_path / "hl_stat_arb_paper" / "state.json", {"equity_usd": 100_000.0, "positions": {}})
+    _book_ticks(tmp_path, "hl_stat_arb_paper", [100_000.0] * 4, open_pairs=[0, 2, 1, 0])
+    assert shown() == (None, None)
+    _book_ticks(tmp_path, "hl_stat_arb_paper", [100_000.0] * 4, open_pairs=[0, 2, 1, 0], gross_leverage=[None, 2.0, 1.0, 0.0])
+    assert shown() == (0.75, 2.0)
+
+
+def test_metamodel_exposure_window_reads_its_own_clock(tmp_path: Path) -> None:
+    _write(tmp_path / "hl_metamodel" / "state.json", {"equity_usd": 100_000.0})
+    pd.DataFrame({"tick_hour_ms": [NOW_MS - 3 * DAY, NOW_MS], "net_delta_pct": [80.0, 2.0]}).to_parquet(tmp_path / "hl_metamodel" / "ticks.parquet")
+    audit = _compute_row_neutrality_audit(tmp_path, "metamodel", {"equity_usd": 100_000.0})
+    assert audit["max_net_directional_pct_nav"] == 2.0
+
+
+# --- portfolio list, strategy page, journal of trades ---------------------------------------------------------------
+
+
+def test_fund_exposure_is_its_market_positions_not_its_capital(tmp_path: Path) -> None:
+    _write(tmp_path / "hl_autopilot" / "state.json", _fund(5_000.0, ms=NOW_MS))
+    analytics = {"leaderboard": [{"id": "autopilot", "name": "Fund", "equity_usd": 250_000.0}]}
+
+    def exposure() -> float | None:
+        payload = build_portfolio_compare_payload(tmp_path, analytics=analytics, now_ms=NOW_MS, portfolio_specs=[])
+        return payload["portfolios"][0]["gross_exposure_usd"]
+
+    assert exposure() is None
+    _write(tmp_path / "hl_autopilot" / "netting_snapshot.json", {"gross_order_notional_usd": 6_100.0})
+    assert exposure() == 6_100.0
+
+
+def test_shadow_book_page_shows_its_capital_and_history(tmp_path: Path) -> None:
+    _book_ticks(tmp_path, "hl_options_vrp_paper", [50_000.0 - 50.0 * i for i in range(12)], hours=24)
+    _write(tmp_path / "hl_options_vrp_paper" / "state.json", {"starting_capital_usd": 50_000.0, "equity_usd": 49_450.0, "positions": []})
+    page = build_strategy_detail_payload(tmp_path, "options_vrp_paper", analytics={"leaderboard": [], "curves": {}})
+    assert page is not None and page["summary"]["equity_usd"] == 49_450.0 and page["summary"]["max_dd_net_pct"] > 0.0
+    assert len(page["series"]) >= 12
+
+
+def test_a_trade_closed_at_a_loss_is_not_paid_back(tmp_path: Path) -> None:
+    leg = {"base_symbol": "EWY", "short_symbol": "xyz:EWY", "long_symbol": "flx:EWY", "notional_usd": 10_000.0}
+    rows = []
+    for i, (net, flag) in enumerate([(-45.2, True), (12.39, False)]):
+        rows += [
+            {"ts_ms": NOW_MS - (9 - i) * DAY, "action": "OPEN", "cost_usd": 5.0, **leg},
+            {"ts_ms": NOW_MS - (9 - i) * DAY + 6 * H, "action": "CLOSE", "cost_usd": 5.0, "round_trip_cost_usd": 10.0,
+             "hours_held": 6.0, "final_net_pnl_usd": net, "paid_back": flag, "exit_reason": "apr_decay", **leg},
+        ]  # fmt: skip
+    (tmp_path / "hl_hip3_paper").mkdir()
+    pd.DataFrame(rows).to_parquet(tmp_path / "hl_hip3_paper" / "trades.parquet")
+    _write(tmp_path / "hl_hip3_paper" / "state.json", {"equity_usd": 50_000.0, "closed_pairs_count": 2, "payback_achieved_count": 2, "positions": {}})
+    closed = [t for t in build_trades_payload(tmp_path, status="closed")["trades"] if t["strategy_id"] == "hip3_paper"]
+    assert {t["net_pnl_usd"]: t["payback_achieved"] for t in closed} == {-45.2: False, 12.39: True}
+    summary = {c["strategy_id"]: c for c in build_payback_payload(tmp_path, overview={}, now_utc=NOW)["closed_summary"]}
+    assert summary["hip3_paper"]["paid_back_count"] == 1
+
+
+def test_a_zero_rate_of_an_open_trade_stays_zero(tmp_path: Path) -> None:
+    pos = {"coin": "ENA", "opened_ms": NOW_MS - 5 * H, "leg_notional_usd": 1_000.0, "entry_spread_apr_pct": 12.0,
+           "live_spread_apr_pct": 0.0, "live_funding_apr_pct": 9.0, "ewma_24h_apr_pct": 0.0, "ewma_spread_apr_pct": 7.5}  # fmt: skip
+    _write(tmp_path / "hl_cex_dex_paper" / "state.json", {"equity_usd": 100_000.0, "positions": {"ENA": pos}})
+    trade = next(t for t in build_trades_payload(tmp_path, status="open")["trades"] if t["strategy_id"] == "cex_dex_paper")
+    assert trade["live_health"]["current_spread_ewma_24h_apr"] == 0.0 and trade["avg_realized_spread_apr"] == 0.0
+
+
+def test_window_pnl_sums_what_the_fund_booked_per_tick(tmp_path: Path) -> None:
+    ticks = pd.DataFrame(
+        {
+            "tick_ms": [NOW_MS - 3 * H, NOW_MS - 2 * H, NOW_MS - H, NOW_MS],
+            "equity_usd": 250_000.0,
+            "sleeve_pnl_json": [None, None, json.dumps({CLV: -147.0}), json.dumps({CLV: 7.0, "crisis_cta": -1.0})],
+        }
+    )
+    (tmp_path / f"hl_{CLV}").mkdir()
+    # The book's own ticks show nothing of the loss: the fund sold between them at live prices.
+    pd.DataFrame({"ts_ms": [NOW_MS - 4 * H, NOW_MS - 2 * H - 1], "equity_usd": [50_000.0, 50_100.0]}).to_parquet(
+        tmp_path / f"hl_{CLV}" / "ticks.parquet"
+    )
+    pnl = window_sleeve_pnl(
+        tmp_path, ticks, None, cutoff_ms=NOW_MS - 2.5 * H, allocations_now={CLV: 5_000.0}, parse_weights=lambda raw: json.loads(raw)
+    )
+    # $10 rebuilt for the tick before the journal, then the booked figures.
+    assert pnl == {CLV: pytest.approx(10.0 - 140.0, abs=0.1), "crisis_cta": -1.0}
+
+
+def test_tear_sheet_names_its_source() -> None:
+    sheet = {"generated_at_utc": "x", "mm_session": {"summaries": {"BTC": {"fills_count": 3}}}, "attribution": {"maker_volume_share_pct": 95.56}}
+    text = format_tear_sheet_markdown(sheet)
+    row = next(line for line in text.splitlines() if "Avellaneda" in line)
+    assert "Live Testnet" not in row and "Paper" in row and "100% Maker" not in text and "100.0% Maker" not in text and "95.6%" in text
+    assert "✅ Live Testnet" in format_tear_sheet_markdown({**sheet, "mm_session_live": True})

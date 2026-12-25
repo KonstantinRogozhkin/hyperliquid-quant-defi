@@ -891,7 +891,8 @@ def _build_closed_deals_analytics(
                     net_v = _sf(row_fund, 0.0) + _sf(row_basis, 0.0) + _sf(row_collat, 0.0) - rt_c
                 else:
                     net_v = None
-                paid_ok = bool(row.get("paid_back")) if row.get("paid_back") is not None and not pd.isna(row.get("paid_back")) else (bool(net_v is not None and net_v >= 0.0))
+                flag = row.get("paid_back")
+                paid_ok = net_v >= 0.0 if net_v is not None else flag is not None and not pd.isna(flag) and bool(flag)
                 sp_closed_rows.append(
                     {
                         "_ts_ms": t_ms,
@@ -908,10 +909,9 @@ def _build_closed_deals_analytics(
                     }
                 )
     sp_closed_cnt = max(len(sp_closed_rows), int(_sf((sp_state or {}).get("closed_positions_count"), 0.0)))
-    sp_paid_cnt = max(
-        sum(1 for r in sp_closed_rows if r["paid_back"]),
-        int(_sf((sp_state or {}).get("payback_achieved_count"), 0.0)),
-    )
+    sp_paid_cnt = sum(1 for r in sp_closed_rows if r["paid_back"])
+    if len(sp_closed_rows) < sp_closed_cnt:  # The journal misses closes: only the book's own counter knows them.
+        sp_paid_cnt = max(sp_paid_cnt, int(_sf((sp_state or {}).get("payback_achieved_count"), 0.0)))
     sp_has_row_net = any(r["net_pnl_usd"] is not None for r in sp_closed_rows)
     sp_has_missing_row_net = any(r["net_pnl_usd"] is None for r in sp_closed_rows)
     sp_state_has_cum = isinstance(sp_state, dict) and (
@@ -1054,7 +1054,9 @@ def _build_closed_deals_analytics(
                         }
                     )
         closed_cnt = max(len(c_rows), int(_sf((st_doc or {}).get("closed_pairs_count"), 0.0)))
-        paid_cnt = max(sum(1 for r in c_rows if r["paid_back"]), int(_sf((st_doc or {}).get("payback_achieved_count"), 0.0)))
+        paid_cnt = sum(1 for r in c_rows if r["paid_back"])
+        if len(c_rows) < closed_cnt:
+            paid_cnt = max(paid_cnt, int(_sf((st_doc or {}).get("payback_achieved_count"), 0.0)))
         summaries.append(
             {
                 "strategy_id": st_id,
