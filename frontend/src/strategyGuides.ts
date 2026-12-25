@@ -8,6 +8,7 @@
  */
 
 import {
+  humanSleeveName,
   STRATEGY_GUIDE_META,
   type LocalizedText,
   type StrategyGuideId,
@@ -903,5 +904,5 @@ export function sleeveDisplayName(rawName: string, lang: "en" | "ru"): string {
     const full = lang === "ru" ? guide.title.ru : guide.title.en;
     return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
   }
-  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
+  return humanSleeveName(rawName, lang);
 }

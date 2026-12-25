@@ -69,14 +69,15 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
   const { t } = useLang();
   const sum = (pick: (d: DealRow) => unknown) => rows.reduce((acc, d) => acc + (num(pick(d)) ?? 0), 0);
   const carryDay = sum((d) => d.carry_per_day_usd);
-  const netPnl = sum((d) => d.net_pnl_usd);
   const deals = rows.filter((d) => dealCategory(d) !== "reserve");
   const reserves = rows.length - deals.length;
   // A deal without a figure is not a zero: the total says how many it leaves out.
-  const missing = (pick: (d: DealRow) => unknown) => {
-    const n = deals.filter((d) => num(pick(d)) === null).length;
-    return n > 0 && <div className="section-sub">{t(`no data: ${n}`, `нет данных: ${n}`)}</div>;
-  };
+  const missing = (pick: (d: DealRow) => unknown) => deals.filter((d) => num(pick(d)) === null).length;
+  const note = (n: number) => n > 0 && <div className="section-sub">{t(`no data: ${n}`, `нет данных: ${n}`)}</div>;
+  const noCarry = missing((d) => d.carry_per_day_usd);
+  const noPnl = missing((d) => d.net_pnl_usd);
+  // The P&L of the known part can have the other sign, so a part of it is not shown as the total.
+  const netPnl = noPnl > 0 || rows.every((d) => num(d.net_pnl_usd) === null) ? null : sum((d) => d.net_pnl_usd);
   return (
     <tfoot>
       <tr className="deals-total-row" data-testid="deals-total-row">
@@ -93,12 +94,12 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
         </td>
         <td className={`num ${signCls(carryDay)}`}>
           <strong>{fmtSignedUsd(carryDay)}</strong>
-          {missing((d) => d.carry_per_day_usd)}
+          {note(noCarry)}
         </td>
         <td className="num muted">—</td>
         <td className={`num ${signCls(netPnl)}`}>
           <strong>{fmtUsd(netPnl)}</strong>
-          {missing((d) => d.net_pnl_usd)}
+          {note(noPnl)}
         </td>
         <td colSpan={simpleFund ? 1 : 2} />
       </tr>

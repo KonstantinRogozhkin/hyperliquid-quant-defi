@@ -5,6 +5,8 @@ import { HomePortfolioPreview } from "../components/HomePortfolioPreview";
 import { StrategyPage } from "../components/StrategyPage";
 import { LangProvider } from "../i18n";
 import { pnlPct } from "../portfoliosHelpers";
+import { humanSleeveName } from "../strategyGuideMeta";
+import { sleeveDisplayName } from "../strategyGuides";
 import type { PortfolioCompareRow, StrategyDetailPayload } from "../types";
 
 beforeEach(() => localStorage.setItem("hl_desk_lang", "en"));
@@ -44,4 +46,12 @@ it("shows the fund's capital after its fees on the strategy page", async () => {
   render(<LangProvider><StrategyPage strategyId="autopilot" data={null} analytics={null} onBack={() => undefined} /></LangProvider>);
   expect(await screen.findByText(/\$249\s055/)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent("249 509");
+});
+
+it("names the shadow books in both languages", () => {
+  for (const id of ["options_vrp", "hip3_tradfi_mm", "hip3_equity_rv", "cex_dex_basis", "crowding_fade", "hlp_flow_liq"]) {
+    for (const lang of ["en", "ru"] as const) expect(humanSleeveName(`${id}_paper`, lang)).not.toBe(id.replace(/_/g, " "));
+  }
+  expect(humanSleeveName("hip3_equity_rv_paper", "ru")).toBe("Перекосы цен перпов акций");
+  expect(sleeveDisplayName("hip3_equity_rv_paper", "ru")).toBe("Перекосы цен перпов акций");
 });
