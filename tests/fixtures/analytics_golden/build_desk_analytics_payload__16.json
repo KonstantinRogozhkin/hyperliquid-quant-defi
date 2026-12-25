@@ -909,10 +909,10 @@
     "max_dd_net_pct": 0.01,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.0405
+      "return_pct": null
      },
      "7d": {
-      "return_pct": 0.19
+      "return_pct": null
      },
      "itd": {
       "return_pct": 1.28
@@ -1104,10 +1104,10 @@
     "max_dd_net_pct": 0.12,
     "metrics_by_window": {
      "24h": {
-      "return_pct": -0.0329
+      "return_pct": null
      },
      "7d": {
-      "return_pct": 0.05
+      "return_pct": null
      },
      "itd": {
       "return_pct": 1.14

@@ -22,8 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.hl_weight import spend_info_weight
 from hl_quant.common.http import make_client
-
 from hl_quant.hl_position_spread import HL_INFO_URL, HOUR_MS, HTTP_TIMEOUT_S, _hour, fetch_hourly_closes
 
 LOOKBACK_MS = 7 * 24 * HOUR_MS
@@ -59,7 +59,6 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 # --------------------------------------------------------------------------- funding
 
-
 _funding_lock = threading.Lock()
 _funding_cache: dict[tuple[str, int], tuple[float, dict[int, float]]] = {}
 
@@ -76,6 +75,7 @@ def fetch_hourly_funding(coin: str, start_ms: int, end_ms: int) -> dict[int, flo
     cursor = start_ms
     with make_client(timeout=HTTP_TIMEOUT_S, retries=2) as client:
         for _ in range(4):  # 500 rows per page; 7d = 168 rows
+            spend_info_weight(min(500, (end_ms - cursor) // HOUR_MS), 20)
             r = client.post(HL_INFO_URL, json={"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": end_ms})
             r.raise_for_status()
             rows = r.json()

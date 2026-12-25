@@ -26,6 +26,7 @@ from fastapi import Request, Response
 
 from hl_quant.common.env import expose_account_address
 from hl_quant.api.analytics_cache import AnalyticsVersion
+from hl_quant.diagnostics.standards import resolve_deploy_epoch
 
 
 def freshness_validator(
@@ -110,6 +111,7 @@ class FreshnessEvaluator:
         self._lock = cache_lock
         self._clock = clock
         self._worker_sig_cache: dict[str, Any] = {"stat": None, "sig": ()}
+        self._epoch_cache: tuple[Any, tuple[Any, ...]] | None = None
 
     def _stats(self, rels: Iterable[str]) -> list[tuple[Any, ...]]:
         stats: list[tuple[Any, ...]] = []
@@ -195,6 +197,15 @@ class FreshnessEvaluator:
             self._worker_sig_cache["sig"] = sig
         return sig
 
+    def serving_scope(self) -> tuple[Any, ...]:
+        """What an outdated payload must share with the present to be served: address exposure and deploy epoch."""
+        stat_key = tuple(self._stats(("deploy_epoch.json", self._api.ARTIFACT_FILES["worker_status"])))
+        cached = self._epoch_cache
+        if cached is None or cached[0] != stat_key:
+            epoch = resolve_deploy_epoch(self.data_root)
+            self._epoch_cache = cached = (stat_key, (epoch["epoch_id"], epoch["cutoff_ms"]))
+        return (expose_account_address(), *cached[1])
+
     def risk_watch_stat(self) -> tuple[int, int, int]:
         try:
             return _stat_key(self.data_root / self._api.ARTIFACT_FILES["autopilot_watch"])
@@ -263,7 +274,7 @@ class FreshnessEvaluator:
         ttl = 300 if window == "itd" and epoch_id is None else 120
         extra = (int(self._clock.time() // ttl), worker.get("build_sha"), worker.get("started_at_utc"))
         etag = self.weak_etag(f"analytics:{window}:{epoch_id or ''}", fp, extra=extra)
-        return AnalyticsVersion(etag=etag, expose_addresses=fp[3])
+        return AnalyticsVersion(etag=etag, expose_addresses=fp[3], scope=self.serving_scope())
 
 
 __all__ = ["FreshnessEvaluator", "freshness_validator", "maybe_not_modified", "weak_etag"]

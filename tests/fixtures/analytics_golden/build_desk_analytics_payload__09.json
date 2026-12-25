@@ -395,7 +395,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.0939
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -581,7 +581,7 @@
     "max_dd_net_pct": 0.4,
     "metrics_by_window": {
      "24h": {
-      "return_pct": -0.4027
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -768,7 +768,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.125
+      "return_pct": null
      },
      "7d": {
       "return_pct": null

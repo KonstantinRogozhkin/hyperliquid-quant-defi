@@ -92,7 +92,7 @@ Reviewers (automated and human) must verify that changes do **not** violate any 
 - **Read-only browser wallet boundary (`frontend/src/components/LiveAccountTab.tsx`):** Browser EIP-1193 (`window.ethereum`) calls must remain strictly read-only authentication (`eth_requestAccounts`, `eth_chainId`, `personal_sign` for SIWE). Flag any browser-side `eth_sendTransaction`, token approval, or L1 order-signing addition as **Critical** unless explicitly designed and audited.
 - **Nginx edge headers & proxy integrity (`docker/nginx.conf`):**
   - Keep `Content-Security-Policy` with `script-src 'self'` and `object-src 'none'` on the SPA, and `default-src 'none'; frame-ancestors 'self'` on `/api/`, `/metrics`, `/healthz`, `/build-info.json`.
-  - Keep `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, and `limit_req` rate limiting.
+  - Keep `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security` (only for visitors that came over HTTPS: TLS ends at Traefik), `server_tokens off`, and `limit_req` rate limiting.
   - Keep `proxy_set_header X-Forwarded-Host $http_host;` (do **not** trust raw client `X-Forwarded-Host` headers).
 
 ### 6. CI/CD, Supply Chain & Agent Instruction Integrity

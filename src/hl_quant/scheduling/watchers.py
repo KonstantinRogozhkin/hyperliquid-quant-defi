@@ -131,8 +131,32 @@ class WatchersMixin(SchedulerBase):
         started = self._last_started_dt.get(job.name)
         return slot <= now_utc and (started is None or started < slot)
 
+    def _exchange_marks(self, now_ms: int) -> Any | None:
+        """Mark prices as the exit-only tick reads them, or ``None`` when the exchange does not answer."""
+        from hl_quant.apps.xsec.market import HL_INFO_URL, _parse_meta_and_asset_ctxs
+        from hl_quant.common.http import make_client
+        from hl_quant.hl_live_marks import LiveMarks
+
+        try:
+            with make_client(timeout=5.0, retries=1) as client:
+                resp = client.post(HL_INFO_URL, json={"type": "metaAndAssetCtxs"})
+                resp.raise_for_status()
+                ctxs = _parse_meta_and_asset_ctxs(resp.json())
+        except Exception as exc:
+            print(f"[hl-worker] exchange marks failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+            return None
+        mids = {coin: float(ctx["mark_px"]) for coin, ctx in ctxs.items()}
+        if not mids:
+            return None
+        return LiveMarks(now_ms=now_ms, snapshot_ts_ms=now_ms, ws_connected=True, source="exchange_marks", mids=mids)
+
     def check_live_stops_once(self, now_ms: int | None = None) -> list[str]:
-        """One pass of the live stop watch; returns the books it started an exit-only tick for."""
+        """One pass of the live stop watch; returns the books it started an exit-only tick for.
+
+        The live price is the middle of the order book, the tick acts on the exchange's mark price. A tick for a
+        breach that the mark does not show yet closes nothing, but it moves ``last_tick_ms`` and starts the
+        cooldown, so the book would go unwatched for 15 minutes. Such a breach is checked again on the next pass.
+        """
         from hl_quant.hl_live_marks import load_live_marks
         from hl_quant.live_stop_watch import TRIGGER_COOLDOWN_MS, scan_books
 
@@ -149,19 +173,28 @@ class WatchersMixin(SchedulerBase):
             except Exception:
                 return None
 
+        def _scan(prices: Any) -> list[tuple[str, Any]]:
+            return scan_books(
+                self.paper_dir,
+                prices,
+                now_ms=now,
+                job_names=list(jobs),
+                next_slot_ms=_next_slot_ms,
+                last_trigger_ms=self._live_stop_last_ms,
+                is_running=lambda book: self._is_job_running(jobs[book][0].name)
+                or self._slot_waits_for_pickup(jobs[book][0], now_utc),
+            )
+
+        breaches = _scan(marks)
+        exchange_marks = self._exchange_marks(now) if breaches else None
+        confirmed = {name for name, _ in (breaches if exchange_marks is None else _scan(exchange_marks))}
         started: list[str] = []
-        for name, breach in scan_books(
-            self.paper_dir,
-            marks,
-            now_ms=now,
-            job_names=list(jobs),
-            next_slot_ms=_next_slot_ms,
-            last_trigger_ms=self._live_stop_last_ms,
-            is_running=lambda book: self._is_job_running(jobs[book][0].name)
-            or self._slot_waits_for_pickup(jobs[book][0], now_utc),
-        ):
+        for name, breach in breaches:
             if self._stop_event.is_set():
                 break
+            if name not in confirmed:
+                print(f"[hl-worker] live stop breach in {name}: {breach.summary()}; mark price inside", flush=True)
+                continue
             self._live_stop_last_ms[name] = now
             print(f"[hl-worker] live stop breach in {name}: {breach.summary()}; running exit-only tick", flush=True)
             job = jobs[name][1]

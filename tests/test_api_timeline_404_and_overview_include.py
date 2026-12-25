@@ -113,12 +113,12 @@ def test_timeline_miss_with_known_prefix_reads_only_its_sleeve(tmp_path: Path, m
     assert {p.parent.name for p in reads} == {"hl_boros_paper"}
     assert all(p.name != "rate_observations.json" for p in reads)
 
-    # Unknown prefixes keep the full scan but never touch state ring buffers or the counterfactual file.
-    reads.clear()
-    extracted.clear()
-    assert trades_mod.build_trade_timeline_payload(tmp_path, "bogus:NOPE:1") is None
-    assert extracted == list(_STRATEGY_FOLDERS)
-    assert all(p.name == "trade_timelines.json" for p in reads)
+    # No sleeve mints an ID with another prefix or without one, so nothing is read for it.
+    for foreign in ("bogus:NOPE:1", "zz1234", "spot_perp:BTC:1"):
+        reads.clear()
+        extracted.clear()
+        assert trades_mod.build_trade_timeline_payload(tmp_path, foreign) is None
+        assert extracted == [] and reads == []
 
 
 def test_timeline_404_is_cached_per_fingerprint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

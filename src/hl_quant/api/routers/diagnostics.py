@@ -16,6 +16,22 @@ from hl_quant.api.context import ApiContext
 from hl_quant.api.schemas import DoctorDiagnosticsResponse, MmDiagnosticsResponse, ReconciliationBridgeResponse
 
 
+_GATES_MAX_LIMIT = 100
+
+
+def cut_gates_lists(payload: dict[str, Any], limit: int) -> dict[str, Any]:
+    """The gates payload with each of its lists cut to ``limit`` rows; every total covers all rows anyway."""
+    out = dict(payload)
+    for key in ("top_rejected", "top_missed_opportunities"):
+        if isinstance(out.get(key), list):
+            out[key] = out[key][:limit]
+    for key in ("rejected_counterfactual_24h", "safety_gate_audit_24h"):
+        block = out.get(key)
+        if isinstance(block, dict) and isinstance(block.get("items"), list):
+            out[key] = {**block, "items": block["items"][:limit]}
+    return out
+
+
 def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
     """Register the ``diagnostics`` routes on ``router`` (handlers moved verbatim from ``create_app``)."""
     api = ctx.api
@@ -41,19 +57,19 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
         w_clean = api._validate_window(window, default="24h")
         e_clean = api._validate_epoch_id(epoch_id)
         e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
-        eff_limit = min(int(limit), 100)
-        key = f"gates:{w_clean}:{eff_limit}:{e_key or ''}"
-        return _cached_subroute(
-            key,
+        # One cache entry for every ``limit``: a build reads 20 files, about 9 MB.
+        payload = _cached_subroute(
+            f"gates:{w_clean}:{e_key or ''}",
             lambda: api.build_gates_diagnostics_payload(
                 resolved_data_root,
                 window=w_clean,
-                limit=eff_limit,
+                limit=_GATES_MAX_LIMIT,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
                 epoch_id=e_key,
             ),
         )
+        return cut_gates_lists(payload, min(int(limit), _GATES_MAX_LIMIT))
 
     @router.get("/api/v1/autopilot/attribution")
     def autopilot_attribution(
@@ -91,7 +107,7 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
                 epoch_id=e_key,
             )
 
-        return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_key or ''}", _build)
+        return _cached_subroute(f"autopilot_attribution:{w_clean}:{e_key or ''}", _build, stale_for=response)
 
     @router.get("/api/v1/diagnostics/doctor", response_model=DoctorDiagnosticsResponse)
     def diagnostics_doctor(
@@ -116,13 +132,14 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
 
-        checks = ctx.doctor_checks(w_clean, e_key)
+        checks = ctx.doctor_checks(w_clean, e_key, stale_for=response)
         # Epoch comparison always spans the entire ledger, independent of the
         # checks' window. Cache and sanitize it separately from the health summary.
         epochs = _cached_subroute(
             "doctor:deploy_epochs",
             lambda: compute_deploy_epoch_comparison(resolved_data_root, build_sha=resolved_sha),
             include_freshness=True,
+            stale_for=response,
         )
         return {**checks, "deploy_epochs": epochs}
 
@@ -164,4 +181,4 @@ def register_diagnostics_routes(router: APIRouter, ctx: ApiContext) -> None:
             an = _build_analytics_cached(sanitized=True)
             return api.build_risk_stress_payload(resolved_data_root, overview=ov, analytics=an)
 
-        return _cached_subroute("risk_stress", _build)
+        return _cached_subroute("risk_stress", _build, stale_for=response)

@@ -38,6 +38,7 @@ from hl_quant import strategy_sandbox as ss
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.common.strategy_guard import validate_strategy_source_once
 from hl_quant.promoted_evaluation import evaluate_signals
 
 __all__ = [
@@ -319,7 +320,6 @@ def load_promoted_alpha_registry(registry_dir: str | Path | None = None) -> Prom
             last_replenished_date_utc=None,
             policy=PromotedAlphaPolicy(),
             models=(),
-            integrity_errors=(),
         )
     try:
         raw = json.loads(reg_path.read_text(encoding="utf-8"))
@@ -413,7 +413,7 @@ def load_promoted_alpha_registry(registry_dir: str | Path | None = None) -> Prom
                 continue
 
         try:
-            ss.validate_strategy_source(source)
+            validate_strategy_source_once(source)
         except ss.StrategySandboxError as exc:
             errors.append(f"{pid}:ast_rejected:{exc}")
             continue

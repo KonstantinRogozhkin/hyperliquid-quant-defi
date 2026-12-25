@@ -7,7 +7,7 @@ from three read-only sources, in priority order per hour bucket:
    engine marks; available for positions opened after this field was introduced);
 2. public hourly candles fetched on demand (Hyperliquid core + HIP-3 ``candleSnapshot``, Lighter
    ``/candles``, Binance / Bybit / OKX 1h klines), cached in-process for a few minutes;
-3. the stored entry marks (at ``opened_ms``) and the latest engine marks (``now``).
+3. the stored entry marks (at ``opened_ms``) and the latest engine marks (at its last tick).
 
 Nothing here signs, trades or reads secrets; all network calls hit public market-data endpoints.
 """
@@ -27,8 +27,8 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from hl_quant.common.hl_weight import spend_info_weight
 from hl_quant.common.http import make_client
-
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import cex_symbol
 from hl_quant.domain.strategy_registry import position_spread_state_files
@@ -385,6 +385,7 @@ def resolve_position(state: dict[str, Any], strategy_id: str, symbol: str, *, da
 
 
 def _hl_closes(client: httpx.Client, coin: str, start_ms: int, end_ms: int) -> dict[int, float]:
+    spend_info_weight((end_ms - start_ms) // HOUR_MS, 60)
     r = client.post(HL_INFO_URL, json={"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": start_ms, "endTime": end_ms}})
     r.raise_for_status()
     rows = r.json()
@@ -592,7 +593,7 @@ _cache: dict[tuple[str, str, int], tuple[float, dict[int, float]]] = {}
 
 
 def fetch_hourly_closes(venue: str, symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
-    """Hourly closes keyed by bar open time; cached per (venue, symbol, start hour) for ``CACHE_TTL_S``."""
+    """Hourly closes by the time of the price (bar end, ``end_ms`` while it is open); cached for ``CACHE_TTL_S``."""
     fn = _FETCHERS.get(venue)
     if fn is None or not symbol:
         return {}
@@ -601,18 +602,16 @@ def fetch_hourly_closes(venue: str, symbol: str, start_ms: int, end_ms: int) -> 
     with _cache_lock:
         hit = _cache.get(key)
         if hit is not None and hit[0] > now_s:
-            return dict(hit[1])
+            return {min(t + HOUR_MS, int(end_ms)): c for t, c in hit[1].items()}
     with make_client(timeout=HTTP_TIMEOUT_S, retries=2) as client:
-        floor_ms = _hour(start_ms)
-        closes = {
-            t: c for t, c in fn(client, symbol, start_ms, end_ms).items() if t >= floor_ms and c > 0.0 and math.isfinite(c)
-        }
+        raw = fn(client, symbol, start_ms, end_ms)
+    closes = {t: c for t, c in raw.items() if t >= _hour(start_ms) and c > 0.0 and math.isfinite(c)}
     with _cache_lock:
         if len(_cache) >= CACHE_MAX_ENTRIES:
             for stale in sorted(_cache, key=lambda k: _cache[k][0])[: CACHE_MAX_ENTRIES // 4]:
                 _cache.pop(stale, None)
         _cache[key] = (time.monotonic() + CACHE_TTL_S, closes)
-    return dict(closes)
+    return {min(t + HOUR_MS, int(end_ms)): c for t, c in closes.items()}
 
 
 def clear_cache() -> None:
@@ -728,13 +727,13 @@ def build_position_spread_payload(
             elif not legs[idx]["fetch_venue"]:
                 warnings.append(f"{legs[idx]['venue']}: no public candle history, engine marks only")
 
-    # Entry marks: stored, else the candle of the opening hour (stat-arb / CTA store no entry mark). Never borrow a
-    # later candle: if the window does not cover the opening hour the entry stays unknown instead of being faked.
+    # Entry marks: stored, else the price at the start of the opening hour (stat-arb / CTA store no entry mark).
+    # Never borrow a later price: if the window does not cover that hour the entry stays unknown, not faked.
     for idx, leg in enumerate(legs):
         if leg["entry_px"] is None and opened_ms:
-            open_bar = leg_closes[idx].get(_hour(opened_ms))
-            if open_bar is not None:
-                leg["entry_px"] = open_bar
+            open_px = leg_closes[idx].get(_hour(opened_ms))
+            if open_px is not None:
+                leg["entry_px"] = open_px
                 payload["entry_px_estimated"] = True
             else:
                 warnings.append(f"{leg['symbol']}: entry price unknown (opening hour outside candle history)")
@@ -772,7 +771,8 @@ def build_position_spread_payload(
     last_long = legs[long_i]["last_px"]
     last_short = legs[short_i]["last_px"] if short_i is not None else None
     if last_long and (kind == "single" or last_short):
-        rows[now] = {"long": last_long, "short": last_short}
+        tick_ms = int(_f(state.get("last_tick_ms"), 0.0) or 0)  # the engine's marks are as old as its last tick
+        rows[tick_ms if 0 < tick_ms < now else now] = {"long": last_long, "short": last_short}
         payload["sources"].append("engine_last_mark")
 
     single_side = legs[0]["side"] if kind == "single" else None

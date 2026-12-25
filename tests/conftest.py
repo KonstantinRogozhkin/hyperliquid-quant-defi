@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+import sys
 from typing import Any
 
 # Pin BLAS/OpenMP thread pools before numpy/scipy imports so pytest-xdist (-n auto)
@@ -74,6 +75,16 @@ def _testnet_liquidity_from_fixture_ctxs(monkeypatch: pytest.MonkeyPatch) -> Non
     which overrides this with ``HL_TESTNET_LIQUIDITY_CTX_SOURCE=mainnet``.
     """
     monkeypatch.setenv("HL_TESTNET_LIQUIDITY_CTX_SOURCE", "testnet")
+
+
+@pytest.fixture(autouse=True)
+def _live_stop_watch_without_exchange_marks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live stop watch confirms a breach by the exchange's mark price. Tests have no exchange: the watch then
+    acts on the live price alone, as it does when the exchange does not answer (``tests/test_audit_dec25_livedata.py``
+    covers the confirmation)."""
+    watchers = sys.modules.get("hl_quant.scheduling.watchers")
+    if watchers is not None:
+        monkeypatch.setattr(watchers.WatchersMixin, "_exchange_marks", lambda self, now_ms: None)
 
 
 @pytest.fixture(scope="session", autouse=True)

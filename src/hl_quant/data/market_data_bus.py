@@ -981,11 +981,16 @@ class MarketDataDaemon:
                             last_full_flush = time.monotonic()
                             last_flush = last_full_flush
                         last_ping = time.monotonic()
-                        last_msg_mono = last_ping
+                        last_data_mono = last_ping
                         last_coin_refresh = last_ping
 
                         while not _should_stop():
                             now_mono = time.monotonic()
+                            # Only quotes count as life: a socket that still answers pings may have lost its feed.
+                            if self.max_silent_sec > 0.0 and (now_mono - last_data_mono) >= self.max_silent_sec:
+                                raise asyncio.TimeoutError(
+                                    f"MarketDataDaemon: no market data for >= {self.max_silent_sec:.1f}s; reconnecting"
+                                )
                             if (now_mono - last_ping) >= self.ping_interval_sec:
                                 await ws.send(json.dumps({"method": "ping"}))
                                 last_ping = now_mono
@@ -1004,14 +1009,8 @@ class MarketDataDaemon:
 
                             try:
                                 raw = await asyncio.wait_for(ws.recv(), timeout=recv_timeout)
-                            except asyncio.TimeoutError as exc:
-                                if self.max_silent_sec > 0.0 and (time.monotonic() - last_msg_mono) >= self.max_silent_sec:
-                                    raise asyncio.TimeoutError(
-                                        f"MarketDataDaemon silent for >= {self.max_silent_sec:.1f}s; reconnecting"
-                                    ) from exc
-                                continue
-
-                            last_msg_mono = time.monotonic()
+                            except asyncio.TimeoutError:
+                                raw = None  # nothing yet: skipped below, silence is checked on the next pass
 
                             if isinstance(raw, bytes):
                                 raw_text = raw.decode("utf-8", errors="replace")
@@ -1032,6 +1031,7 @@ class MarketDataDaemon:
 
                             if isinstance(msg, dict) and self.bus.ingest_ws_message(msg):
                                 messages_ingested += 1
+                                last_data_mono = time.monotonic()
 
                             _maybe_flush(time.monotonic())
                 except asyncio.CancelledError:

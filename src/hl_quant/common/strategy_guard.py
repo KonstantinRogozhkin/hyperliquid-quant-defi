@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import builtins as _py_builtins
+from functools import lru_cache
 import importlib
 import os
 from pathlib import Path
@@ -251,6 +252,16 @@ def validate_strategy_source(source: str) -> None:
             for attr in node.kwd_attrs:  # ``case Cls(attr=x)`` reads an attribute without an ast.Attribute
                 _check_attr_name(attr)
     _check_module_reach(tree)
+
+
+@lru_cache(maxsize=1024)
+def validate_strategy_source_once(source: str) -> None:
+    """:func:`validate_strategy_source` remembered per process by the exact source text.
+
+    For readers that reload a whole model registry on every dashboard rebuild. A rejected source raises and is
+    checked again each time; the sandbox still validates the source itself before every run.
+    """
+    validate_strategy_source(source)
 
 
 def restricted_import(

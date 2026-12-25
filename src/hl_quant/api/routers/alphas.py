@@ -29,4 +29,5 @@ def register_alphas_routes(router: APIRouter, ctx: ApiContext) -> None:
         return _cached_subroute(
             "promoted_alphas",
             lambda: build_promoted_alphas_view(resolved_data_root),
+            stale_for=response,
         )

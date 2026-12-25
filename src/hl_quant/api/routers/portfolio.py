@@ -8,10 +8,12 @@ Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared 
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
 
+from hl_quant.api.analytics_cache import AnalyticsSnapshot
 from hl_quant.api.context import ApiContext
 from hl_quant.api.responses import prevalidated_json
 from hl_quant.api.schemas import PortfolioCompareResponse, PortfolioDetailResponse, V2ArchitectureResponse
@@ -41,7 +43,21 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         def _build() -> dict[str, Any]:
             positions = api._read_metamodel_positions(resolved_data_root)
-            return {"count": len(positions), "positions": positions}
+            state = api._read_json(resolved_data_root / "hl_metamodel" / "state.json") or {}
+            worker = api._read_json(resolved_data_root / api.ARTIFACT_FILES["worker_status"])
+            job = next((j for j in api._worker_job_states_signature(worker) if j[0] == "metamodel_paper"), None)
+            tick_ms = api._opt_float(state.get("last_tick_hour_ms"))
+            return {
+                "count": len(positions),
+                "positions": positions,
+                # The book of a job that is off keeps its last positions: say how old they are.
+                "disabled": job is not None and (job[1] == "disabled" or not job[2]),
+                "observed_at_utc": (
+                    datetime.fromtimestamp(tick_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    if tick_ms
+                    else None
+                ),
+            }
 
         return _cached_subroute("metamodel_positions", _build)
 
@@ -82,19 +98,25 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         return _cached_subroute("spot_perp", _build)
 
-    @router.get("/api/v1/portfolios", response_model=PortfolioCompareResponse)
-    def portfolios(response: Response) -> Response:
-        """Every running portfolio side by side: results, daily equity curve, open positions."""
+    def _compare_payload(snapshot: AnalyticsSnapshot, *, stale_for: Response | None = None) -> Any:
         from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
-        api._no_store(response)
-        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
-        payload = _cached_subroute(
+        return _cached_subroute(
             "portfolios",
             lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
             source_version=snapshot.version,
+            stale_for=stale_for,
         )
-        return prevalidated_json(payload, response)
+
+    # The site often stands idle longer than a copy may be served, and the home page opens with this payload.
+    ctx.warmers.append(lambda: _compare_payload(ctx.analytics_cache.get()))
+
+    @router.get("/api/v1/portfolios", response_model=PortfolioCompareResponse)
+    def portfolios(response: Response) -> Response:
+        """Every running portfolio side by side: results, daily equity curve, open positions."""
+        api._no_store(response)
+        snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
+        return prevalidated_json(_compare_payload(snapshot, stale_for=response), response)
 
     @router.get("/api/v1/portfolios/live")
     def portfolios_live(response: Response) -> dict[str, Any]:
@@ -104,15 +126,10 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         its tick values and ``marks.live`` is false. Recomputed at most every 2 seconds.
         """
         from hl_quant.hl_live_marks import build_live_overlay
-        from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 
         api._no_store(response)
         snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
-        base = _cached_subroute(
-            "portfolios",
-            lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
-            source_version=snapshot.version,
-        )
+        base = _compare_payload(snapshot, stale_for=response)
 
         def _build() -> dict[str, Any]:
             return build_live_overlay(resolved_data_root, base if isinstance(base, dict) else {})
@@ -127,25 +144,22 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
         watch and the tail of its tick and rebalance ledgers.
         """
         from hl_quant.common.portfolio_store import store_for_row_id
-        from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload, build_portfolio_detail_payload
+        from hl_quant.hl_portfolio_compare import build_portfolio_detail_payload
 
         api._no_store(response)
         if store_for_row_id(resolved_data_root, portfolio_id) is None:
             raise HTTPException(status_code=404, detail="not a fund portfolio")
         snapshot = ctx.analytics_cache.get(allow_stale=should_warmup)
-        base = _cached_subroute(
-            "portfolios",
-            lambda: build_portfolio_compare_payload(resolved_data_root, analytics=snapshot.raw),
-            source_version=snapshot.version,
-        )
+        base = _compare_payload(snapshot, stale_for=response)
         listed = {p.get("id") for p in (base or {}).get("portfolios") or [] if isinstance(p, dict)}
         if portfolio_id not in listed:
             # Checked before caching: an unknown id never gets a cache entry of its own.
             raise HTTPException(status_code=404, detail="portfolio not found")
         out = _cached_subroute(
             f"portfolio_detail:{portfolio_id}",
-            lambda: build_portfolio_detail_payload(resolved_data_root, portfolio_id, base),
+            lambda: build_portfolio_detail_payload(resolved_data_root, portfolio_id, _compare_payload(snapshot)),
             source_version=snapshot.version,
+            stale_for=response,
         )
         if out is None:
             raise HTTPException(status_code=404, detail="portfolio not found")

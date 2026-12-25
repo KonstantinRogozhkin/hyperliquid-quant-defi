@@ -101,7 +101,7 @@ def build_strategy_updates_feed(
     rebalances = ar._read_parquet_cached(rebal_p) if include_fund else None
     if rebalances is not None:
         try:
-            for _, r in rebalances.tail(30).iterrows():
+            for r in rebalances.tail(max(1, int(limit))).to_dict("records"):
                 ts_ms = int(_f(r.get("tick_ms")))
                 reason = str(r.get("reason") or "rebalance")
                 turn = _f(r.get("turnover_pct"))
@@ -128,7 +128,7 @@ def build_strategy_updates_feed(
         if trades is None:
             continue
         try:
-            for _, r in trades.tail(25).iterrows():
+            for r in trades.tail(max(1, int(limit))).to_dict("records"):
                 ts_ms = int(_f(r.get("tick_ms")) or _f(r.get("ts_ms")))
                 act = str(r.get("action") or "TRADE")
                 sym = str(
