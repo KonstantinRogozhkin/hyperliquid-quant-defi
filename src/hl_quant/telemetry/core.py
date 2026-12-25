@@ -337,6 +337,7 @@ class MetricsContext:
     sp_nav_guards: int = 0
     ap_st: Any = None
     ap_nav_guards: int = 0
+    fund_weights_pct: dict[str, float] = field(default_factory=dict)
     # 10. Unified strategy leaderboard & desk totals
     lb_by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
     btc_beta_by_id: dict[str, float] = field(default_factory=dict)

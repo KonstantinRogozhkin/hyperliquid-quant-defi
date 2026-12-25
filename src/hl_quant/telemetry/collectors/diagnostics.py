@@ -8,6 +8,8 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder, _read_optional_json
 
+_CHECK_LEVELS = {"OK": 0, "WARN": 1, "CRIT": 2}
+
 
 def collect_strategy_funnel(b: _PromBuilder, ctx: MetricsContext) -> None:
     """13a. Strategy gate rejections, trade exits, hold-hours histogram, cost/payback ratios and payback ETA."""
@@ -175,6 +177,14 @@ def collect_doctor_and_capital_efficiency(b: _PromBuilder, ctx: MetricsContext) 
     if doc_sum:
         b.emit("hl_doctor_critical_checks_total", doc_sum.get("crit", 0), help_text="Number of CRITICAL invariant checks from /diagnostics/doctor")
         b.emit("hl_doctor_warning_checks_total", doc_sum.get("warn", 0), help_text="Number of WARNING invariant checks from /diagnostics/doctor")
+    for check in diag.get("doctor_checks") or []:
+        if isinstance(check, dict) and check.get("check_id") and check.get("status") in _CHECK_LEVELS:
+            b.emit(
+                "hl_doctor_check_status",
+                _CHECK_LEVELS[check["status"]],
+                help_text="Status of one /diagnostics/doctor check: 0 OK, 1 WARN, 2 CRIT",
+                labels={"check_id": str(check["check_id"])},
+            )
 
     inv_sum = dict_or_empty(diag.get("invariants_summary"))
     if inv_sum or isinstance(overview.get("active_anomalies"), list):

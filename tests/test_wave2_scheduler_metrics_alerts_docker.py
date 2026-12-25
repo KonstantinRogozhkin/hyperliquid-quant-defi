@@ -523,10 +523,10 @@ def test_h12_m7_prometheus_and_grafana_alerts_strict_parity() -> None:
     graf = yaml.safe_load((REPO_ROOT / "docs/grafana/grafana_alert_rules.yml").read_text(encoding="utf-8"))
 
     # Rule counts preserved
-    assert len(prom["groups"][0]["rules"]) == 16
-    assert len(prom["groups"][1]["rules"]) == 31
-    assert len(graf["groups"][0]["rules"]) == 16
-    assert len(graf["groups"][1]["rules"]) == 31
+    assert len(prom["groups"][0]["rules"]) == 19
+    assert len(prom["groups"][1]["rules"]) == 33
+    assert len(graf["groups"][0]["rules"]) == 19
+    assert len(graf["groups"][1]["rules"]) == 33
 
     prom_by_name = {r["alert"]: r for g in prom["groups"] for r in g["rules"]}
     graf_by_uid = {r["uid"]: r for g in graf["groups"] for r in g["rules"]}
@@ -534,7 +534,7 @@ def test_h12_m7_prometheus_and_grafana_alerts_strict_parity() -> None:
     # 1) HLCarryNegativeExcessROE aligned to < -0.5 (Doctor INV-04)
     assert prom_by_name["HLCarryNegativeExcessROE"]["expr"].strip() == "hl_position_excess_roe_vs_tier0_pct < -0.5"
     g_roe = graf_by_uid["hl-warn-carry-neg-excess-roe"]
-    assert g_roe["data"][0]["model"]["expr"] == "min(hl_position_excess_roe_vs_tier0_pct)"
+    assert g_roe["data"][0]["model"]["expr"] == "min by (strategy, coin) (hl_position_excess_roe_vs_tier0_pct)"
     assert g_roe["data"][1]["model"]["conditions"][0]["evaluator"] == {"type": "lt", "params": [-0.5]}
 
     # 2) HLAutopilotUnattributedPnLHigh gated with max_sleeve_nav_move_24h_pct < 0.5 & dynamic INV-01 threshold

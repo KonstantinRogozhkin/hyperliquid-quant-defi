@@ -6,6 +6,7 @@ from typing import Any
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.sleeve_pnl import read_cta_pnl
+from hl_quant.execution.fund_halt import fund_view
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.telemetry.collectors.leaderboard import leaderboard_lookups
 from hl_quant.telemetry.collectors.strategies import _emit_strategy_row
@@ -19,6 +20,12 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
     cb = overview.get("circuit_breaker")
     cb_tripped = 1.0 if (isinstance(cb, dict) and bool(cb.get("tripped"))) else 0.0
     b.emit("hl_global_circuit_breaker_tripped", cb_tripped, help_text="1 if Global Emergency Circuit Breaker is tripped, 0 otherwise")
+    # Testnet troubles trip the shared latch without stopping the fund, so the fund has its own gauge.
+    b.emit(
+        "hl_fund_circuit_breaker_tripped",
+        isinstance(cb, dict) and (not isinstance(cb.get("reasons") or [], list) or bool(fund_view(cb)["tripped"])),
+        help_text="1 while the circuit breaker stops new risk in the paper fund and its books",
+    )
     ap_st = normalize_autopilot_state(raw_ap_st) if isinstance(raw_ap_st, dict) else raw_ap_st
     ap_nav_guards = 0
     if isinstance(ap_st, dict):
@@ -71,6 +78,9 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
                 b.emit("hl_portfolio_netting_savings_usd", ap_rt.get("netting_fee_savings_usd"), help_text="Estimated cross-sleeve portfolio netting fee savings USD")
             if ap_rt.get("netting_efficiency_pct") is not None:
                 b.emit("hl_portfolio_netting_efficiency_pct", ap_rt.get("netting_efficiency_pct"), help_text="Cross-sleeve portfolio netting efficiency %")
+        # The fund also holds a book through the overlay, which is not in the sleeve weights.
+        overlay = dict_or_empty(ap_st.get("portable_alpha_overlay_usd"))
+        gross_usd = _num(ap_st.get("gross_equity_usd")) or 0.0
         for sl in ap_st.get("sleeves") or []:
             if not isinstance(sl, dict) or not sl.get("name"):
                 continue
@@ -79,6 +89,8 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
             b.emit("hl_autopilot_sleeve_actual_pct", sl.get("actual_weight_pct"), help_text="Autopilot sleeve actual weight %", labels=s_lbl)
             b.emit("hl_autopilot_sleeve_drift_pct", sl.get("drift_pct"), help_text="Autopilot sleeve weight drift %", labels=s_lbl)
             b.emit("hl_autopilot_sleeve_allocation_usd", sl.get("allocation_usd"), help_text="Autopilot sleeve allocation USD", labels=s_lbl)
+            overlay_pct = (_num(overlay.get(sl["name"])) or 0.0) / gross_usd * 100.0 if gross_usd > 0.0 else 0.0
+            ctx.fund_weights_pct[str(sl["name"])] = round((_num(sl.get("actual_weight_pct")) or 0.0) + overlay_pct, 4)
         cta_assets = (ap_st.get("cta_state") or {}).get("assets") or {}
         if isinstance(cta_assets, dict):
             for coin, ainfo in cta_assets.items():

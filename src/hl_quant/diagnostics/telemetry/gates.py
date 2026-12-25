@@ -20,6 +20,7 @@ from hl_quant.hl_diagnostics_doctor import (
     resolve_window_cutoff_ms,
     strategy_mode,
 )
+from hl_quant.diagnostics.counterfactual_coverage import SLOW_PAYBACK_VERDICT, pays_back_after_24h
 from hl_quant.diagnostics.safety_audit_report import build_safety_gate_audit
 from hl_quant.diagnostics.telemetry._shared import (
     _STRATEGY_FOLDERS,
@@ -964,6 +965,8 @@ def build_gates_diagnostics_payload(
             if sh_bps_c is not None or r24 is not None:
                 paid_ok = bool(cf_obj["would_have_paid_back"]) if isinstance(cf_obj.get("would_have_paid_back"), bool) else bool(sh_bps_c is not None and sh_bps_c > 0.0)
                 verdict = str(cf_obj.get("verdict") or ("true_missed_alpha" if paid_ok else "saved_from_funding_mirage"))
+                if not paid_ok and pays_back_after_24h(cf_obj):
+                    verdict = SLOW_PAYBACK_VERDICT
                 return {
                     "realized_mean_apr_6h": round(r6, 2) if r6 is not None else None,
                     "realized_mean_apr_24h": round(r24, 2) if r24 is not None else None,
@@ -1115,9 +1118,10 @@ def build_gates_diagnostics_payload(
         if triple not in latest or _f(event.get("ts_ms")) > _f(latest[triple].get("ts_ms")):
             latest[triple] = event
     shadow_items = sorted(latest.values(), key=lambda e: -_f(e.get("ts_ms")))
-    false_rej = sum(1 for e in shadow_items if _f(e.get("shadow_net_pnl_24h_bps")) > 0.0)
-    saved_cnt = max(0, len(shadow_items) - false_rej)
-    saved_loss_bps = round(sum(abs(_f(e.get("shadow_net_pnl_24h_bps"))) for e in shadow_items if _f(e.get("shadow_net_pnl_24h_bps")) < 0.0), 2)
+    decided = [e for e in shadow_items if (e.get("shadow_outcome_24h") or {}).get("verdict") != SLOW_PAYBACK_VERDICT]
+    false_rej = sum(1 for e in decided if _f(e.get("shadow_net_pnl_24h_bps")) > 0.0)
+    saved_cnt = max(0, len(decided) - false_rej)
+    saved_loss_bps = round(sum(abs(_f(e.get("shadow_net_pnl_24h_bps"))) for e in decided if _f(e.get("shadow_net_pnl_24h_bps")) < 0.0), 2)
 
     end_ts_ms = latest_ts_ms if latest_ts_ms > 0 else int(datetime.now(tz=timezone.utc).timestamp() * 1000.0)
     if norm_window == "since_deploy":
@@ -1162,8 +1166,10 @@ def build_gates_diagnostics_payload(
         "rejected_counterfactual_24h": {
             "items": shadow_items[:eff_limit],
             "evaluated_count": len(shadow_items),
-            "false_rejection_rate_pct": round((false_rej / len(shadow_items)) * 100.0, 1) if shadow_items else None,
-            "gate_precision_pct": round((saved_cnt / len(shadow_items)) * 100.0, 1) if shadow_items else None,
+            # Neither saved nor missed after one day, so both shares below leave them out.
+            "pays_back_after_24h_count": len(shadow_items) - len(decided),
+            "false_rejection_rate_pct": round((false_rej / len(decided)) * 100.0, 1) if decided else None,
+            "gate_precision_pct": round((saved_cnt / len(decided)) * 100.0, 1) if decided else None,
             "saved_loss_bps": saved_loss_bps,
         },
         "safety_gate_audit_24h": build_safety_gate_audit(data_root, cutoff_ms=cutoff_ms, limit=eff_limit),

@@ -100,6 +100,7 @@ def collect_mm_paper_queue_strategy_row(b: _PromBuilder, ctx: MetricsContext) ->
             leverage=round(mm_q_inv / max(mm_q_eq, 1.0), 3),
             max_dd_pct=mm_q_dd,
             current_dd_pct=_lb_current_dd("mm_paper_queue"),
+            fund_weight_pct=ctx.fund_weights_pct.get("mm_as_sleeve", ctx.fund_weights_pct.get("mm_paper_queue")),
             share_price=round(mm_q_eq / mm_q_sc, 6) if mm_q_sc > 0 else 1.0,
             sharpe_90d=mm_q_sh,
             beta_btc=mm_q_beta,

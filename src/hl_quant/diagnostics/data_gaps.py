@@ -74,7 +74,7 @@ def find_data_gaps(
         if not doc:
             if sid in held and "paper_books" not in gaps:
                 gaps[sid] = "missing"
-        elif sid in held or doc.get("positions"):
+        elif sid in held or doc.get("positions") or doc.get("settlement_positions"):
             gap = _age_gap(doc, now_ms=now_ms, max_age_min=BOOK_MAX_AGE_MIN)
             if gap:
                 gaps[sid] = gap

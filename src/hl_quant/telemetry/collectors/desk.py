@@ -112,7 +112,7 @@ def collect_desk_totals(b: _PromBuilder, ctx: MetricsContext) -> None:
     total_nav_guards = ctx.total_nav_guards
     b.emit("hl_desk_total_paper_equity_usd", round(total_paper_eq, 2), help_text="Sum of standalone paper sleeve equities USD (excludes Master Vault wrapper)")
     b.emit("hl_desk_total_open_positions", total_open_pos, help_text="Total open positions across core portfolio strategies (excludes 0%-weight experiments)")
-    b.emit("hl_desk_experimental_open_positions", exp_open_pos, help_text="Total open positions across experimental / sandbox strategies (metamodel, testnet, mm_paper_queue)")
+    b.emit("hl_desk_experimental_open_positions", exp_open_pos, help_text="Total open positions across books without fund money and sandbox strategies (metamodel, testnet, mm_paper_queue)")
     b.emit(
         "hl_desk_nav_guard_active",
         nav_guard_active,

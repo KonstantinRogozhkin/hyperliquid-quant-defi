@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from hl_quant.telemetry.grafana_panels import (  # noqa: E402
     DS,
     bargauge as _bargauge,
+    guard_row as _guard_row,
     override as _override,
     row as _row,
     stat as _stat,
@@ -1926,10 +1927,7 @@ def build_dashboard() -> dict[str, Any]:
             next_id(),
             "Цена стейблкоина по эмитентам ($)",
             [_target("A", "min by (issuer) (hl_yield_stack_issuer_price_usd)", legend="{{issuer}}")],
-            0,
-            peg_y + 1,
-            18,
-            8,
+            0, peg_y + 1, 18, 8,
             decimals=3,
             description="Цена, подтверждённая двумя источниками. Ниже $0.99 фонд не докупает эмитента, ниже $0.97 на двух замерах подряд продаёт лот. Пока источники расходятся, подтверждённой цены нет и новых точек тоже.",
             thresholds=[{"color": "red", "value": None}, {"color": "yellow", "value": 0.97}, {"color": "green", "value": 0.99}],
@@ -1950,6 +1948,8 @@ def build_dashboard() -> dict[str, Any]:
             thresholds=[{"color": "green", "value": None}, {"color": "yellow", "value": 1500}, {"color": "red", "value": 3600}],
         )
     )
+
+    panels.extend(_guard_row(next_id, peg_y + 9))
 
     for _p in panels:
         if _p.get("type") != "row":

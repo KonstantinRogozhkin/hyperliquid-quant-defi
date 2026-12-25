@@ -188,8 +188,8 @@ groups:
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
-      - uid: hl-crit-dd-or-quota
-        title: "CRITICAL: Strategy Current DD > 5% or API Quota > 0.85 req/$"
+      - uid: hl-crit-fund-drawdown
+        title: "CRITICAL: Fund Current DD > 5%"
         condition: C
         for: 5m
         noDataState: OK
@@ -198,12 +198,32 @@ groups:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Non-benchmark strategy is currently > 5% below its share-price peak or API rate limit > 0.85 req/$1"
+          summary: "The live paper fund is more than 5% below its peak; inspect /api/v1/autopilot/attribution"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "(max(hl_strategy_current_dd_pct{category!=\"Benchmark\"}) > bool 5.0 or on() vector(0)) + ((max(hl_testnet_api_reqs_per_usd_vol > bool 0.85) or on() vector(0)) * on() (max(hl_worker_job_enabled{worker_job=\"testnet_attribution\"} == bool 1) or on() vector(0)))", instant: true, refId: A }
+            model: { expr: 'max(hl_strategy_current_dd_pct{strategy="neutral_autopilot"})', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [5.0] } }], refId: C }
+
+      - uid: hl-crit-dd-or-quota
+        title: "CRITICAL: Strategy with Fund Money Current DD > 5% or API Quota > 0.85 req/$"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Strategy {{ $labels.strategy }} with fund money is currently > 5% below its share-price peak or API rate limit > 0.85 req/$1"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: '(max by (strategy) (hl_strategy_current_dd_pct{category!="Benchmark",strategy!="neutral_autopilot"} and on(strategy) hl_strategy_fund_weight_pct > 0) > bool 5.0) or ((max(hl_testnet_api_reqs_per_usd_vol) > bool 0.85) * on() (max(hl_worker_job_enabled{worker_job="testnet_attribution"}) == bool 1))', instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
@@ -258,12 +278,12 @@ groups:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Automated Doctor self-audit detected CRITICAL invariant check(s); inspect /api/v1/diagnostics/doctor"
+          summary: "Doctor self-audit check {{ $labels.check_id }} is CRITICAL; inspect /api/v1/diagnostics/doctor"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "hl_doctor_critical_checks_total", instant: true, refId: A }
+            model: { expr: "max by (check_id) (hl_doctor_check_status == bool 2)", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
@@ -327,6 +347,46 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [0.97] } }], refId: C }
+
+      - uid: hl-crit-fund-breaker
+        title: "CRITICAL: Circuit Breaker Stops the Paper Fund"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "The circuit breaker stops new positions of the paper fund and its books; reasons are in /api/v1/overview circuit_breaker"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'hl_fund_circuit_breaker_tripped', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-crit-metrics-render-errors
+        title: "CRITICAL: Metrics Sections Fail to Build"
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Sections of /api/v1/metrics fail to build, so the doctor and invariant alerts can stay silent; check the hl-backend log"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'hl_metrics_render_errors', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
   - orgId: 1
     name: hl-quant-warning
@@ -399,18 +459,18 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Core 4h/15m telemetry artifact missing or has not refreshed for > 360 minutes"
+          summary: "Telemetry artifact {{ $labels.artifact }} is missing or has not refreshed for > 360 minutes"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "(max((hl_artifact_age_minutes{artifact!~\"autopilot_watch|mm_calibration|settlement_study|onchain_events|testnet_.*\"} > bool 360) and on(artifact) hl_artifact_enabled == 1) or vector(0)) + (max((hl_artifact_exists{artifact!~\"autopilot_watch|mm_calibration|settlement_study|onchain_events|testnet_.*\"} == bool 0) and on(artifact) hl_artifact_enabled == 1) or vector(0))", instant: true, refId: A }
+            model: { expr: "(max by (artifact) (hl_artifact_age_minutes{artifact!~\"autopilot_watch|mm_calibration|settlement_study|data_backup|uw_feed|onchain_events|testnet_.*\"} > 360 and on(artifact) hl_artifact_enabled == 1)) or (max by (artifact) ((hl_artifact_exists{artifact!~\"autopilot_watch|mm_calibration|settlement_study|data_backup|uw_feed|onchain_events|testnet_.*\"} == bool 0) and on(artifact) hl_artifact_enabled == 1))", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
 
       - uid: hl-warn-daily-artifact-stale
-        title: "WARNING: Daily Calibration / Settlement Study Artifact Stale (> 27h)"
+        title: "WARNING: Daily Artifact Stale (> 27h; Data Backup and UW Feed > 30h)"
         condition: C
         for: 15m
         noDataState: OK
@@ -419,12 +479,52 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Daily artifact (mm_calibration or settlement_study) missing or older than 1620 minutes (27h)"
+          summary: "Daily artifact {{ $labels.artifact }} is missing or older than 1620 minutes (27h); data_backup and uw_feed: 1800 minutes (30h)"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "(max(hl_artifact_age_minutes{artifact=~\"mm_calibration|settlement_study\"} > bool 1620) or vector(0)) + (max(hl_artifact_exists{artifact=~\"mm_calibration|settlement_study\"} == bool 0) or vector(0))", instant: true, refId: A }
+            model: { expr: "(max by (artifact) (hl_artifact_age_minutes{artifact=~\"mm_calibration|settlement_study\"} > 1620 or (hl_artifact_age_minutes{artifact=~\"data_backup|uw_feed\"} > 1800 and on(artifact) hl_artifact_enabled == 1))) or (max by (artifact) ((hl_artifact_exists{artifact=~\"mm_calibration|settlement_study\"} == bool 0) or ((hl_artifact_exists{artifact=~\"data_backup|uw_feed\"} == bool 0) and on(artifact) hl_artifact_enabled == 1)))", instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-unfunded-strategy-drawdown
+        title: "WARNING: Strategy without Fund Money Current DD > 5%"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Strategy {{ $labels.strategy }} is more than 5% below its peak; the fund holds none of it"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'max by (strategy) (hl_strategy_current_dd_pct{category!="Benchmark",strategy!="neutral_autopilot"} unless on(strategy) hl_strategy_fund_weight_pct > 0)', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [5.0] } }], refId: C }
+
+      - uid: hl-warn-global-breaker
+        title: "WARNING: Global Circuit Breaker Tripped"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "The global circuit breaker is tripped and Testnet opens nothing; the paper fund has its own critical rule"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'hl_global_circuit_breaker_tripped', instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
@@ -639,12 +739,12 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Carry strategy fee churn ratio exceeded 1.2x live carry for 24h; review rotation frequency and min-hold guards"
+          summary: "Carry strategy {{ $labels.strategy }} fee churn ratio exceeded 1.2x live carry for 24h; review rotation frequency and min-hold guards"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: 'max(hl_payback_fee_to_carry_ratio{strategy!~"stat_arb_paper|mm_paper_queue"})', instant: true, refId: A }
+            model: { expr: 'max by (strategy) (hl_payback_fee_to_carry_ratio{strategy!~"stat_arb_paper|mm_paper_queue"})', instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [1.2] } }], refId: C }
@@ -719,12 +819,12 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Doctor self-audit detected WARN invariant check(s); inspect /api/v1/diagnostics/doctor"
+          summary: "Doctor self-audit check {{ $labels.check_id }} is in WARN; inspect /api/v1/diagnostics/doctor"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "hl_doctor_warning_checks_total", instant: true, refId: A }
+            model: { expr: "max by (check_id) (hl_doctor_check_status == bool 1)", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
@@ -739,12 +839,12 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "At least one open carry position earns >0.5 pp less capital-adjusted ROE than Tier-0 Lending benchmark (Doctor INV-04)"
+          summary: "Open carry position {{ $labels.strategy }}/{{ $labels.coin }} earns >0.5 pp less capital-adjusted ROE than Tier-0 Lending benchmark (Doctor INV-04)"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "min(hl_position_excess_roe_vs_tier0_pct)", instant: true, refId: A }
+            model: { expr: "min by (strategy, coin) (hl_position_excess_roe_vs_tier0_pct)", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [-0.5] } }], refId: C }
@@ -759,12 +859,12 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Strategy closed >= 3 trades in 24h before 25% of fee-payback horizon without stop-loss; inspect /api/v1/trades"
+          summary: "Strategy {{ $labels.strategy }} closed >= 3 trades in 24h before 25% of fee-payback horizon without stop-loss; inspect /api/v1/trades"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "max(hl_trade_premature_exits_24h_total)", instant: true, refId: A }
+            model: { expr: "max by (strategy) (hl_trade_premature_exits_24h_total)", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gte, params: [3] } }], refId: C }
@@ -819,12 +919,12 @@ groups:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "At least one strategy has 0% entry gate pass rate for 6h; inspect /api/v1/diagnostics/gates"
+          summary: "Strategy {{ $labels.strategy }} has 0% entry gate pass rate for 6h; inspect /api/v1/diagnostics/gates"
         data:
           - refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: prometheus
-            model: { expr: "min(hl_gate_pass_rate_24h_pct)", instant: true, refId: A }
+            model: { expr: "min by (strategy) (hl_gate_pass_rate_24h_pct)", instant: true, refId: A }
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lte, params: [0] } }], refId: C }

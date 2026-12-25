@@ -218,6 +218,52 @@
   "warn": 2,
   "crit": 0
  },
+ "doctor_checks": [
+  {
+   "check_id": "CARRY_NEGATIVE_EXCESS_ROE",
+   "status": "WARN"
+  },
+  {
+   "check_id": "PREMATURE_EXIT_CHURN",
+   "status": "OK"
+  },
+  {
+   "check_id": "SIGNAL_EXIT_SIGN_CONFLICT",
+   "status": "OK"
+  },
+  {
+   "check_id": "ML_ALPHA_DORMANT",
+   "status": "OK"
+  },
+  {
+   "check_id": "MM_HORIZON_MISMATCH",
+   "status": "OK"
+  },
+  {
+   "check_id": "MM_UNIVERSE_STARVATION",
+   "status": "OK"
+  },
+  {
+   "check_id": "EVENT_CRON_PHASE_ERROR",
+   "status": "OK"
+  },
+  {
+   "check_id": "ALO_ASYMMETRIC_LEG_DRIFT",
+   "status": "OK"
+  },
+  {
+   "check_id": "ALLOCATOR_TARGET_CHURN",
+   "status": "OK"
+  },
+  {
+   "check_id": "READINESS_FALLBACK_LOCK",
+   "status": "OK"
+  },
+  {
+   "check_id": "DATA_FRESHNESS",
+   "status": "WARN"
+  }
+ ],
  "invariants_summary": {
   "total": 12,
   "pass": 6,

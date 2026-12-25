@@ -33,7 +33,7 @@
    "scenario": "alts_down_35",
    "label": "Alts -35% De-risking",
    "portfolio_pnl_usd": -3500.0,
-   "notes": "CTA crypto-alt exposure (excluding TradFi/FX/commodities/equities) + HLP tail inventory shock",
+   "notes": "Net crypto-alt exposure of CTA, XS books and the promoted pool (everything but BTC; no TradFi/FX/commodities/equities) + HLP tail inventory shock",
    "portfolio_pnl_pct": -1.75
   },
   {

@@ -16,7 +16,7 @@
   "current_epoch_fee_coverage": "partial",
   "current_epoch_sleeves_fees_usd": 7.0,
   "current_epoch_attributed_sleeve_fees_usd": 0.0,
-  "prior_epochs_fees_usd": 0.0,
+  "prior_epochs_fees_usd": 10.0,
   "current_epoch_trades_count": 7,
   "prior_epochs_trades_count": 0,
   "active_sleeves_in_current_epoch": 3,

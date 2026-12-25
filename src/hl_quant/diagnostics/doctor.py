@@ -85,6 +85,52 @@ def _to_anomaly_entry(inv: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def anomaly_from_check(check: dict[str, Any], *, code: str, component: str) -> dict[str, Any]:
+    """The ``active_anomalies`` entry of a Doctor check in WARN."""
+    return {
+        "id": check["check_id"],
+        "code": code,
+        "severity": "warning",
+        "component": component,
+        "message": check["summary"],
+        **{key: check[key] for key in ("metric_value", "threshold", "category", "summary", "affected_strategies")},
+    }
+
+
+def complete_anomaly_entries(entries: list[Any]) -> list[dict[str, Any]]:
+    """Entries that always fit ``api.schemas.ActiveAnomalyModel``.
+
+    One entry without a required text would turn the whole Doctor answer into HTTP 500, so a missing or
+    non-text field is filled in here and the anomaly stays visible.
+    """
+    out: list[dict[str, Any]] = []
+    for raw in entries:
+        entry = dict(raw) if isinstance(raw, dict) else {"message": str(raw)}
+        code = str(entry.get("code") or entry.get("id") or "UNKNOWN_ANOMALY")
+        out.append(
+            {
+                **entry,
+                "id": str(entry["id"]) if entry.get("id") is not None else None,
+                "code": code,
+                "severity": str(entry.get("severity") or "warning"),
+                "component": str(entry.get("component") or entry.get("category") or "unknown"),
+                "message": str(entry.get("message") or entry.get("summary") or code),
+            }
+        )
+    return out
+
+
+def utf8_safe(value: Any) -> Any:
+    """``value`` without lone surrogates: half of an emoji in a vendor's name fails the encoding of the whole answer."""
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {utf8_safe(k): utf8_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [utf8_safe(v) for v in value]
+    return value
+
+
 def evaluate_system_invariants(
     data_root: Path,
     *,
@@ -936,7 +982,7 @@ def evaluate_system_invariants(
             component="mm_session",
             formula="Enabled ML modules (T-KAN) have nonzero_signals_24h > 0",
             message=(
-                f"T-KAN tilt & IC are zero across all {len(mm_sess.get('summaries') or {})} MM coins ({feat_health['tkan_status']})"
+                f"T-KAN tilt & IC are zero across all {feat_health['selected_coins_count']} MM coin(s) of the current selection ({feat_health['tkan_status']})"
                 if inv10_fail
                 else "MM idle: no market passes the quality gates"
                 if mm_idle and tkan_nz == 0
