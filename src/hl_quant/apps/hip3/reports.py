@@ -37,6 +37,9 @@ def format_hip3_paper_markdown(result: dict[str, Any]) -> str:
             f"{p['live_oracle_div_bps']:.1f} б.п. | {p['entry_l2_slip_bps']:.1f} б.п. | {p['hours_held']:.1f}ч | "
             f"{p['cum_funding_usd']:+.2f}$ | {p['cum_basis_mtm_usd']:+.2f}$ | **{p['net_pnl_usd']:+.2f}$** |"
         )
+    for p in st["positions"].values():
+        if "venue_silent_hours" in p:
+            lines.append(f"\n⚠️ **{p['base_symbol']}**: одна площадка не отвечает `{p['venue_silent_hours']:.1f}ч`, цена второй ноги оценочная")
     if not st["positions"]:
         lines.append("| — | Нет активных пар (ожидание clean_streak ≥ 2) | — | — | — | — | — | — | — | — | — |")
     return "\n".join(lines) + "\n"

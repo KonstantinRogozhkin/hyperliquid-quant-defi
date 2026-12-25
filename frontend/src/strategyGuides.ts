@@ -525,12 +525,12 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ],
     },
     example: {
-      en: "At 13:56 UTC a liquid altcoin shows +180% annualized funding. We short it with an offsetting BTC/ETH hedge, collect the 14:00 payout, and close 10 minutes later as crowded longs trim exposure.",
-      ru: "В 13:56 UTC по ликвидной монете фандинг зашкаливает за +180% годовых. Мы открываем шорт с бета-хеджем на BTC/ETH, получаем выплату в 14:00 и через 10 минут закрываем сделку на откате.",
+      en: "At 13:56 UTC a liquid altcoin shows +650% annualized funding, about 7.4 bps for the hour. That pays the fees of the coin and of its BTC/ETH hedge, so we short it with the hedge, collect the 14:00 payout, and close 10 minutes later as crowded longs trim exposure. At +180% the payout would not cover the fees, and the trade is skipped.",
+      ru: "В 13:56 UTC по ликвидной монете фандинг достиг +650% годовых, это около 7,4 б.п. за час. Этого хватает на комиссии самой монеты и хеджа на BTC/ETH, поэтому мы открываем шорт с хеджем, получаем выплату в 14:00 и через 10 минут закрываем сделку на откате. При +180% выплата не покрыла бы комиссии, и сделка пропускается.",
     },
     whenItShines: {
-      en: "Volatile sessions with extreme positive funding spikes (>50–200% APR) on liquid mid-cap coins.",
-      ru: "Оживлённые сессии с резкими всплесками положительного фандинга (выше 50–200% годовых) на ликвидных монетах.",
+      en: "Volatile sessions with extreme positive funding on liquid mid-cap coins. One payout has to cover all fees, so the rate must exceed about 440% APR for a coin with a beta of 0.5 and 960% for a beta of 2.5. Such hours are rare: the book can go weeks without a trade, with its money in the reserve.",
+      ru: "Оживлённые сессии с экстремальным положительным фандингом на ликвидных монетах. Одна выплата должна покрыть все комиссии, поэтому ставка нужна выше примерно 440% годовых для монеты с бетой 0,5 и 960% для беты 2,5. Такие часы редки: книга может неделями не торговать, деньги в это время лежат в резерве.",
     },
     risksAndGuards: {
       en: "Main risk is entering illiquid coins where slippage eats the 15-minute move or holding through a short squeeze. Protected by strict open-interest minimums ($5M+), exact :56:30 cron alignment, BTC/ETH beta hedge, and hard intrahour stop-losses.",

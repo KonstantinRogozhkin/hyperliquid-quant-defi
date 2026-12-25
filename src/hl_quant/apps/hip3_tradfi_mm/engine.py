@@ -3,25 +3,22 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import os
 from pathlib import Path
-import threading
-import time
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
-import pandas as pd
 
 from hl_quant.apps.entry_halt import halt_note
 from hl_quant.apps.hip3_tradfi_mm.config import HL_INFO_URL, Hip3TradfiMmConfig
 from hl_quant.apps.hip3_tradfi_mm.quotes import fetch_traded_range, make_quote, match_quote
+from hl_quant.apps.shadow_ledger import commit_shadow_tick, load_shadow_state, trade_row
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.data.uw_feed import check_earnings_blackout, load_uw_snapshot
 from hl_quant.domain.instruments import classify_ny_tradfi_session
 from hl_quant.execution.fund_halt import fund_entry_halt
+from hl_quant.storage.paper_ledger import serialized_tick
 
 _NY_TZ = ZoneInfo("America/New_York")
 HOURS_PER_YEAR = 8_760.0
@@ -152,32 +149,9 @@ def _flatten_fee_usd(cfg: Hip3TradfiMmConfig, sym: str, pos: dict[str, Any]) -> 
     return abs(as_float(pos.get("qty"), 0.0)) * as_float(pos.get("mark_px"), 0.0) * (cfg.fee_bps(sym, maker=False) / 1e4)
 
 
-def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
-    new_df = pd.DataFrame([row])
-    if ticks_path.is_file():
-        try:
-            old_df = pd.read_parquet(ticks_path)
-            df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
-        except Exception as exc:
-            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
-            try:
-                os.replace(ticks_path, corrupt_path)
-            except OSError as rename_exc:
-                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
-            note_degraded(__name__, "hip3_tradfi_mm.read_ticks", exc)
-            df = new_df
-    else:
-        df = new_df
-    ticks_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = ticks_path.with_name(
-        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
-    )
-    try:
-        df.to_parquet(tmp_path, index=False)
-        os.replace(tmp_path, ticks_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+def _flatten_row(ts_ms: int, sym: str, pos: dict[str, Any], fee: float, reason: str) -> dict[str, Any]:
+    qty, px = -as_float(pos.get("qty")), as_float(pos.get("mark_px"))
+    return trade_row(ts_ms, "CLOSE", sym, cost_usd=fee, reason=reason, qty=qty, qty_after=0.0, px=px, notional_usd=round(abs(qty) * px, 4))
 
 
 def _init_state(cfg: Hip3TradfiMmConfig, ts_ms: int) -> dict[str, Any]:
@@ -208,6 +182,7 @@ def _init_state(cfg: Hip3TradfiMmConfig, ts_ms: int) -> dict[str, Any]:
     }
 
 
+@serialized_tick
 def run_hip3_tradfi_mm_paper_tick(
     client: httpx.Client | None,
     *,
@@ -222,10 +197,10 @@ def run_hip3_tradfi_mm_paper_tick(
     ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
-    ticks_path = state_dir / "ticks.parquet"
+    trades: list[dict[str, Any]] = []
 
-    state = read_json_safe(state_path)
-    if not isinstance(state, dict) or not state.get("starting_capital_usd"):
+    state = load_shadow_state(state_path)
+    if state is None:
         state = _init_state(eff_cfg, ts_ms)
         prev_ms = ts_ms
         dt_hours = 0.0
@@ -308,6 +283,14 @@ def run_hip3_tradfi_mm_paper_tick(
         cum_costs += fee
         prev = positions.get(sym) or {}
         new_qty = as_float(prev.get("qty"), 0.0) + fill.qty
+        # A maker book earns by the quote, not by the round trip: a fill carries its own spread edge and drift.
+        trades.append(
+            trade_row(
+                ts_ms, "FILL", sym, cost_usd=fee, reason="maker_fill", qty=round(fill.qty, 8), qty_after=round(new_qty, 6),
+                px=round(fill.price, 6), notional_usd=round(abs(fill.qty) * fill.price, 4),
+                edge_usd=round(fill.edge_usd, 4), drift_usd=round(fill.drift_usd, 4), quoted_ms=quote.get("placed_ms"),
+            )
+        )
         if abs(new_qty * mark_px) < 1e-6:
             positions.pop(sym, None)
             continue
@@ -340,6 +323,7 @@ def run_hip3_tradfi_mm_paper_tick(
             fee = _flatten_fee_usd(eff_cfg, sym, pos)
             cash -= fee
             cum_costs += fee
+            trades.append(_flatten_row(ts_ms, sym, pos, fee, "weekend"))
         positions = {}
 
     # Reduce-only flatten symbols entering proactive UW earnings blackout [-2d, +1d]
@@ -351,6 +335,7 @@ def run_hip3_tradfi_mm_paper_tick(
             fee = _flatten_fee_usd(eff_cfg, sym, pos)
             cash -= fee
             cum_costs += fee
+            trades.append(_flatten_row(ts_ms, sym, pos, fee, "earnings_blackout"))
 
     equity = cash
     hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
@@ -364,6 +349,7 @@ def run_hip3_tradfi_mm_paper_tick(
             fee = _flatten_fee_usd(eff_cfg, sym, pos)
             cash -= fee
             cum_costs += fee
+            trades.append(_flatten_row(ts_ms, sym, pos, fee, "dd_stop"))
         positions = {}
         equity = cash
 
@@ -449,10 +435,11 @@ def run_hip3_tradfi_mm_paper_tick(
         "uw_earnings_blackouts": sorted(blackout_syms),
         **halt_note(state, entry_halt, ts_ms),
     }
-    write_json_atomic(state_path, new_state)
-    _append_tick(
-        ticks_path,
-        {
+    commit_shadow_tick(
+        state_dir,
+        new_state,
+        trades=trades,
+        tick={
             "tick_ms": ts_ms,
             "equity_usd": equity,
             "return_pct": ret_pct,

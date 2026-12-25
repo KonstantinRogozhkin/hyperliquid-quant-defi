@@ -43,6 +43,10 @@ __all__ = [
     "CRYPTO_24X7_BASES",
     "CRYPTO_DVOL_SENSITIVE_HIP3_BASES",
     "KRX_EQUITY_BASES",
+    "SSE_EQUITY_BASES",
+    "HKEX_EQUITY_BASES",
+    "TSE_EQUITY_BASES",
+    "ASIA_EQUITY_BASES",
     "PRE_IPO_BASES",
     "COMMODITY_24X7_BASES",
     "COMMODITY_AND_PREIPO_24X7_BASES",
@@ -66,6 +70,7 @@ __all__ = [
     "US_23X5_START_ET",
     "classify_ny_tradfi_session",
     "is_hip3_underlying_off_hours",
+    "hip3_pair_session_base",
     "FeeTier",
     "EligibilityPolicy",
     "InstrumentSpec",
@@ -139,11 +144,22 @@ CRYPTO_DVOL_SENSITIVE_HIP3_BASES: frozenset[str] = frozenset(
     }
 )
 
+# SKHY is not here: it is the Nasdaq ADS of SK hynix (one tenth of the Seoul share, trading since 2026-07-10).
 KRX_EQUITY_BASES: frozenset[str] = frozenset(
-    {"SKHX", "SKHY", "SMSN", "HYNIX", "SAMSUNG", "000660", "005930"}
+    {"SKHX", "SMSN", "HYNIX", "SAMSUNG", "000660", "005930"}
 )
 
-PRE_IPO_BASES: frozenset[str] = frozenset({"SPCX", "ANT", "ANTH", "OAI", "OPENAI"})
+# Stocks of Shanghai, Hong Kong and Tokyo (listings: docs.trade.xyz specification index). The HIP-3 book has seen pairs
+# of UNITREE, CXMT, SHEIN, MINIMAX, ZHIPU and KIOXIA.
+SSE_EQUITY_BASES: frozenset[str] = frozenset({"UNITREE", "CXMT", "GIGADEV", "CAMBRICON", "AMEC"})
+HKEX_EQUITY_BASES: frozenset[str] = frozenset({"SHEIN", "MINIMAX", "ZHIPU", "TENCENT"})
+TSE_EQUITY_BASES: frozenset[str] = frozenset({"KIOXIA", "SOFTBANK", "IBIDEN", "ADVANTEST"})
+
+ASIA_EQUITY_BASES: frozenset[str] = KRX_EQUITY_BASES | SSE_EQUITY_BASES | HKEX_EQUITY_BASES | TSE_EQUITY_BASES
+
+# Companies with no listing yet: their perps have no closed exchange to wait for. Remove a ticker on its first day of
+# trading. SPCX (2026-06-12) and ANT / ANTH (2026-11-19) are Nasdaq stocks and follow the US session.
+PRE_IPO_BASES: frozenset[str] = frozenset({"OAI", "OPENAI"})
 
 COMMODITY_24X7_BASES: frozenset[str] = frozenset(
     {
@@ -394,8 +410,85 @@ KRX_HOLIDAYS: frozenset[date] = frozenset(
 )
 
 
+# Weekday closures of the Shanghai Stock Exchange in 2027, from its notice of 2026-12-23 (joint with Shenzhen and
+# Beijing). Add the next year when its notice is out, usually in December.
+SSE_HOLIDAYS: frozenset[date] = frozenset(
+    {
+        date(2027, 1, 1),
+        date(2027, 2, 5),  # Spring Festival, February 5-13
+        *(date(2027, 2, day) for day in range(8, 13)),
+        date(2027, 4, 5),  # Qingming
+        date(2027, 5, 3),  # Labour Day, May 1-5
+        date(2027, 5, 4),
+        date(2027, 5, 5),
+        date(2027, 6, 9),  # Dragon Boat
+        date(2027, 9, 15),  # Mid-Autumn
+        date(2027, 10, 1),  # National Day, October 1-7
+        *(date(2027, 10, day) for day in range(4, 8)),
+    }
+)
+
+
+# Weekday closures of the Hong Kong exchange: its circular CT/077/26 for 2027 and Christmas 2026. On the eves below it
+# trades in the morning only. The circular for the next year comes out in June.
+HKEX_HOLIDAYS: frozenset[date] = frozenset(
+    {
+        date(2026, 12, 25),
+        date(2027, 1, 1),
+        date(2027, 2, 8),  # Lunar New Year
+        date(2027, 2, 9),
+        date(2027, 3, 26),  # Good Friday
+        date(2027, 3, 29),  # Easter Monday
+        date(2027, 4, 5),  # Ching Ming
+        date(2027, 5, 13),  # Buddha's Birthday
+        date(2027, 6, 9),  # Tuen Ng
+        date(2027, 7, 1),  # HKSAR Establishment Day
+        date(2027, 9, 16),  # after Mid-Autumn
+        date(2027, 10, 1),  # National Day
+        date(2027, 10, 8),  # Chung Yeung
+        date(2027, 12, 27),  # after Christmas
+    }
+)
+HKEX_HALF_DAYS: frozenset[date] = frozenset(
+    {date(2026, 12, 31), date(2027, 2, 5), date(2027, 12, 24), date(2027, 12, 31)}
+)
+
+
+# Weekday closures of the Tokyo Stock Exchange: the national holidays (list of the Cabinet Office) and December 31.
+TSE_HOLIDAYS: frozenset[date] = frozenset(
+    {
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+        date(2027, 1, 11),  # Coming of Age Day
+        date(2027, 2, 11),  # National Foundation Day
+        date(2027, 2, 23),  # Emperor's Birthday
+        date(2027, 3, 22),  # substitute for the Vernal Equinox
+        date(2027, 4, 29),  # Showa Day
+        date(2027, 5, 3),  # Golden Week
+        date(2027, 5, 4),
+        date(2027, 5, 5),
+        date(2027, 7, 19),  # Marine Day
+        date(2027, 8, 11),  # Mountain Day
+        date(2027, 9, 20),  # Respect for the Aged Day
+        date(2027, 9, 23),  # Autumnal Equinox
+        date(2027, 10, 11),  # Sports Day
+        date(2027, 11, 3),  # Culture Day
+        date(2027, 11, 23),  # Labour Thanksgiving Day
+        date(2027, 12, 31),
+    }
+)
+
+# Tickers of each Asian exchange, its time zone, weekday closures and trading minutes of the local day.
+_ASIA_EXCHANGES: tuple[tuple[frozenset[str], ZoneInfo, frozenset[date], tuple[tuple[int, int], ...]], ...] = (
+    (KRX_EQUITY_BASES, ZoneInfo("Asia/Seoul"), KRX_HOLIDAYS, ((9 * 60, 15 * 60 + 30),)),
+    (SSE_EQUITY_BASES, ZoneInfo("Asia/Shanghai"), SSE_HOLIDAYS, ((9 * 60 + 30, 11 * 60 + 30), (13 * 60, 15 * 60))),
+    (HKEX_EQUITY_BASES, ZoneInfo("Asia/Hong_Kong"), HKEX_HOLIDAYS, ((9 * 60 + 30, 12 * 60), (13 * 60, 16 * 60))),
+    (TSE_EQUITY_BASES, ZoneInfo("Asia/Tokyo"), TSE_HOLIDAYS, ((9 * 60, 11 * 60 + 30), (12 * 60 + 30, 15 * 60 + 30))),
+)
+
+
 class TradingSessionCalendar:
-    """Canonical TradFi market-session calendar (US 23x5 + legacy ET schedule & KRX local hours)."""
+    """Canonical TradFi market-session calendar (US 23x5 + legacy ET schedule, local hours of the Asian exchanges)."""
 
     NY_TZ = ZoneInfo("America/New_York")
     SEOUL_TZ = ZoneInfo("Asia/Seoul")
@@ -462,12 +555,16 @@ class TradingSessionCalendar:
         sym = raw.split(":", 1)[-1].strip().upper() if ":" in raw else raw.upper()
         if sym in CRYPTO_24X7_BASES or sym in COMMODITY_AND_PREIPO_24X7_BASES:
             return False
-        if sym in KRX_EQUITY_BASES:
-            dt_kr = datetime.fromtimestamp(ts_ms / 1000.0, tz=TradingSessionCalendar.SEOUL_TZ)
-            if dt_kr.weekday() >= 5 or dt_kr.date() in KRX_HOLIDAYS:
+        for bases, tz, holidays, sessions in _ASIA_EXCHANGES:
+            if sym not in bases:
+                continue
+            local = datetime.fromtimestamp(ts_ms / 1000.0, tz=tz)
+            if local.weekday() >= 5 or local.date() in holidays:
                 return True
-            hm_kr = dt_kr.hour * 60 + dt_kr.minute
-            return not (9 * 60 <= hm_kr < 15 * 60 + 30)
+            if bases is HKEX_EQUITY_BASES and local.date() in HKEX_HALF_DAYS:
+                sessions = sessions[:1]
+            minute = local.hour * 60 + local.minute
+            return not any(start <= minute < end for start, end in sessions)
         sess = ny_session or TradingSessionCalendar.classify_ny_tradfi_session(ts_ms)
         return sess in ("US_OVERNIGHT", "US_WEEKEND", "US_MAINTENANCE")
 
@@ -477,6 +574,16 @@ SEOUL_TZ = TradingSessionCalendar.SEOUL_TZ
 US_23X5_START_ET = TradingSessionCalendar.US_23X5_START_ET
 classify_ny_tradfi_session = TradingSessionCalendar.classify_ny_tradfi_session
 is_hip3_underlying_off_hours = TradingSessionCalendar.is_hip3_underlying_off_hours
+
+
+def hip3_pair_session_base(base_symbol: str, *leg_symbols: str) -> str:
+    """Ticker whose exchange governs a cross-venue pair: its base, or ``SKHY`` for a pair of the SK hynix ADS.
+
+    Both the Seoul share and the Nasdaq ADS carry the base ``SKHX``. The legs of a pair quote one security (their marks
+    agree within 10%), so one readable leg is enough: a Lighter leg is a market number, not a ticker.
+    """
+    tickers = {str(leg or "").split(":", 1)[-1].strip().upper().removesuffix("-PERP") for leg in leg_symbols}
+    return "SKHY" if "SKHY" in tickers else str(base_symbol or "").strip().upper()
 
 
 # --------------------------------------------------------------------------- Instrument Registry

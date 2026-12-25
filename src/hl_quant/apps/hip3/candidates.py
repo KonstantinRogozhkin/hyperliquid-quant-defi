@@ -8,6 +8,7 @@ from hl_quant.apps.hip3.pricing import _effective_hip3_oracle_caps, _is_oracle_m
 from hl_quant.common.num import as_float
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
 from hl_quant.data.uw_feed import check_earnings_blackout, get_borrow_fee_pct
+from hl_quant.domain.instruments import ASIA_EQUITY_BASES, hip3_pair_session_base
 from hl_quant.persistence_clock import streak_count
 
 
@@ -66,14 +67,15 @@ def screen_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuild
             record_gate_rejection(state, ts_ms=ts_ms, symbol=opp.base_symbol, venue="hip3", apr_pct=opp.spread_apr_pct, reason="min_oi", detail=f"s_oi={s_oi:.0f},l_oi={l_oi:.0f}<{cfg.min_leg_oi_usd:.0f}", direction=cand.opp_dir)
             return Flow.SKIP
     cand.allow_us_wknd = False
+    session_base = hip3_pair_session_base(opp.base_symbol, opp.short_symbol, opp.long_symbol)
     if cfg.block_off_hours_entries and hip3.is_hip3_underlying_off_hours(
-        opp.base_symbol, ts_ms, ny_session=ny_session
+        session_base, ts_ms, ny_session=ny_session
     ):
         eff_ny_sess = ny_session or hip3.classify_ny_tradfi_session(ts_ms)
         allow_us_ovn = (
             cfg.allow_liquid_us_overnight_entries
             and eff_ny_sess == "US_OVERNIGHT"
-            and opp.base_symbol.strip().upper() not in hip3.KRX_EQUITY_BASES
+            and session_base not in ASIA_EQUITY_BASES
             and not opp.oracle_risk_warning
             and float(opp.oracle_divergence_bps) <= float(cfg.liquid_us_overnight_max_oracle_div_bps)
             and float(opp.spread_apr_pct) >= float(cfg.liquid_us_overnight_min_spread_apr_pct)
@@ -102,7 +104,7 @@ def screen_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuild
         cand.allow_us_wknd = (
             cfg.allow_weekend_extreme_carry_entries
             and eff_ny_sess == "US_WEEKEND"
-            and opp.base_symbol.strip().upper() not in hip3.KRX_EQUITY_BASES
+            and session_base not in ASIA_EQUITY_BASES
             and not opp.oracle_risk_warning
             and float(opp.oracle_divergence_bps) < float(cfg.weekend_max_oracle_div_bps)
             and float(opp.spread_apr_pct) > float(cfg.weekend_min_persistent_spread_apr_pct)
@@ -114,7 +116,7 @@ def screen_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuild
     if cfg.enable_uw_earnings_blackout and tk.uw_snapshot is not None:
         blk, blk_detail = check_earnings_blackout(
             tk.uw_snapshot,
-            opp.base_symbol,
+            session_base,
             ts_ms,
             days_before=cfg.uw_earnings_blackout_days_before,
             days_after=cfg.uw_earnings_blackout_days_after,

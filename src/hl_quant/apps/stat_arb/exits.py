@@ -380,6 +380,7 @@ def evaluate_exits(tk: StatArbTick) -> None:
                 partial_gross = as_float(pos.get("cum_pair_pnl_usd")) * frac
                 partial_fund = as_float(pos.get("cum_funding_usd")) * frac
                 partial_entry_cost = as_float(pos.get("cum_cost_usd")) * frac
+                partial_entry_slip = as_float(pos.get("cum_slippage_usd")) * frac
                 pos["notional_a_usd"] = round(ntl_a * rem_frac, 4)
                 pos["notional_b_usd"] = round(ntl_b * rem_frac, 4)
                 pos["margin_locked_usd"] = round(as_float(pos.get("margin_locked_usd")) - realized_margin, 4)
@@ -387,6 +388,7 @@ def evaluate_exits(tk: StatArbTick) -> None:
                 pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd")) - partial_fund, 4)
                 pos["cum_price_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_funding_usd"], 4)
                 pos["cum_cost_usd"] = round(as_float(pos.get("cum_cost_usd")) - partial_entry_cost, 4)
+                pos["cum_slippage_usd"] = round(as_float(pos.get("cum_slippage_usd")) - partial_entry_slip, 4)
                 pos["net_pnl_usd"] = round(pos["cum_pair_pnl_usd"] - pos["cum_cost_usd"], 4)
                 pos["partial_realized_gross_pnl_usd"] = round(
                     as_float(pos.get("partial_realized_gross_pnl_usd")) + partial_gross, 4
@@ -397,6 +399,7 @@ def evaluate_exits(tk: StatArbTick) -> None:
                 pos["partial_realized_cost_usd"] = round(
                     as_float(pos.get("partial_realized_cost_usd")) + partial_entry_cost + partial_exit_cost, 4
                 )
+                pos["vol_scale"] = round(as_float(pos.get("vol_scale"), 1.0) * rem_frac, 4)
                 pos["partial_tp_taken"] = True
                 init_trail_bps = float(cfg.mfe_breakeven_stop_bps)
                 if cfg.mfe_trailing_stop_vol_mult > 0.0 and mfe_val is not None:

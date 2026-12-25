@@ -5,24 +5,21 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 import math
-import os
 from pathlib import Path
 import statistics
-import threading
-import time
 from typing import Any
 
 import httpx
-import pandas as pd
 
 from hl_quant import cex_perp_public as cpp
 from hl_quant.apps.cex_dex_basis.config import HL_INFO_URL, CexDexBasisConfig
 from hl_quant.apps.entry_halt import halt_note
+from hl_quant.apps.shadow_ledger import commit_shadow_tick, leg_funding, load_shadow_state, trade_row
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.execution.fund_halt import fund_entry_halt
 from hl_quant.portfolio.accounting import cost_from_bps
+from hl_quant.storage.paper_ledger import serialized_tick
 
 HOURS_PER_YEAR = 8760.0
 
@@ -122,34 +119,6 @@ def fetch_cex_quotes_map(
     return out
 
 
-def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
-    new_df = pd.DataFrame([row])
-    if ticks_path.is_file():
-        try:
-            old_df = pd.read_parquet(ticks_path)
-            df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
-        except Exception as exc:
-            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
-            try:
-                os.replace(ticks_path, corrupt_path)
-            except OSError as rename_exc:
-                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
-            note_degraded(__name__, "append_tick_read_parquet", exc)
-            df = new_df
-    else:
-        df = new_df
-    ticks_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = ticks_path.with_name(
-        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
-    )
-    try:
-        df.to_parquet(tmp_path, index=False)
-        os.replace(tmp_path, ticks_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-
-
 def _init_state(cfg: CexDexBasisConfig, ts_ms: int) -> dict[str, Any]:
     return {
         "strategy_id": cfg.strategy_id,
@@ -174,6 +143,30 @@ def _init_state(cfg: CexDexBasisConfig, ts_ms: int) -> dict[str, Any]:
     }
 
 
+def _pair_row(
+    ts_ms: int, action: str, pos: dict[str, Any], hq: dict[str, float] | None, cq: dict[str, float] | None,
+    *, fee: float, reason: str, exit_basis_bps: float | None = None,
+) -> dict[str, Any]:
+    """Journal line of one pair; ``hq`` and ``cq`` are the quotes of its two legs, None for a leg without one."""
+    row = trade_row(
+        ts_ms, action, str(pos.get("coin") or ""), cost_usd=fee, reason=reason,
+        cex_venue=pos.get("cex_venue"), direction=pos.get("direction"), notional_usd=pos.get("notional_usd"),
+        hl_px=hq["mark_px"] if hq else None, cex_px=cq["mark_px"] if cq else None,
+        entry_hl_px=pos.get("entry_hl_px"), entry_cex_px=pos.get("entry_cex_px"),
+        entry_basis_bps=pos.get("entry_basis_bps"), exit_basis_bps=exit_basis_bps, opened_ms=pos.get("opened_ms"),
+    )
+    if action != "CLOSE":
+        return row
+    net = as_float(pos.get("net_pnl_usd")) - fee
+    row.update(hours_held=pos.get("hours_held"), final_net_pnl_usd=round(net, 4))
+    if "cum_funding_usd" in pos and "cum_cost_usd" in pos:
+        row["funding_pnl_usd"] = pos["cum_funding_usd"]
+        row["round_trip_cost_usd"] = round(pos["cum_cost_usd"] + fee, 4)
+        row["price_pnl_usd"] = round(net + row["round_trip_cost_usd"] - pos["cum_funding_usd"], 4)
+    return row
+
+
+@serialized_tick
 def run_cex_dex_basis_paper_tick(
     client: httpx.Client | None,
     *,
@@ -188,10 +181,10 @@ def run_cex_dex_basis_paper_tick(
     ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
-    ticks_path = state_dir / "ticks.parquet"
+    trades: list[dict[str, Any]] = []
 
-    state = read_json_safe(state_path)
-    if not isinstance(state, dict) or not state.get("starting_capital_usd"):
+    state = load_shadow_state(state_path)
+    if state is None:
         state = _init_state(eff_cfg, ts_ms)
         dt_hours = 0.0
     else:
@@ -314,6 +307,15 @@ def run_cex_dex_basis_paper_tick(
             equity -= exit_fee
             cum_costs += exit_fee
             closed_cnt += 1
+            closing = {**pos, "net_pnl_usd": net_pnl, "hours_held": round(hours_held, 2), **leg_funding(pos, funding_pnl)}
+            reason = (
+                "stop_loss_widen" if adverse_widen >= eff_cfg.stop_loss_widen_bps
+                else "basis_reverted" if sign * live_basis_fx <= eff_cfg.exit_basis_bps
+                else "max_hold"
+            )
+            trades.append(
+                _pair_row(ts_ms, "CLOSE", closing, hq, cq, fee=exit_fee, reason=reason, exit_basis_bps=round(live_basis, 2))
+            )
             continue
 
         kept_positions.append(
@@ -329,6 +331,7 @@ def run_cex_dex_basis_paper_tick(
                 "quote_stale": not quotes_fresh,
                 "hours_held": round(hours_held, 2),
                 "net_pnl_usd": round(net_pnl, 4),
+                **leg_funding(pos, funding_pnl),
             }
         )
 
@@ -346,6 +349,11 @@ def run_cex_dex_basis_paper_tick(
             equity -= fee
             cum_costs += fee
             closed_cnt += 1
+            coin = str(pos.get("coin") or "")
+            cq = (eff_cex.get(str(pos.get("cex_venue") or "")) or {}).get(coin)
+            trades.append(
+                _pair_row(ts_ms, "CLOSE", pos, eff_hl.get(coin), cq, fee=fee, reason="dd_stop", exit_basis_bps=pos.get("live_basis_bps"))
+            )
         kept_positions = []
 
     # 4. Scan new basis dislocations across all venues (FX-normalized basis + consensus + funding + persistence)
@@ -478,10 +486,13 @@ def run_cex_dex_basis_paper_tick(
             )
             equity -= entry_fee
             cum_costs += entry_fee
+            hq, cq = eff_hl.get(cand["coin"]), (eff_cex.get(cand["cex_venue"]) or {}).get(cand["coin"])
             kept_positions.append(
                 {
                     "coin": cand["coin"],
                     "cex_venue": cand["cex_venue"],
+                    "entry_hl_px": hq["mark_px"] if hq else None,
+                    "entry_cex_px": cq["mark_px"] if cq else None,
                     "direction": cand["direction"],
                     "entry_basis_bps": round(cand["raw_basis_bps"], 2),
                     "live_basis_bps": round(cand["raw_basis_bps"], 2),
@@ -496,8 +507,11 @@ def run_cex_dex_basis_paper_tick(
                     "hours_held": 0.0,
                     "opened_ms": ts_ms,
                     "net_pnl_usd": round(-entry_fee, 4),
+                    "cum_funding_usd": 0.0,
+                    "cum_cost_usd": round(entry_fee, 4),
                 }
             )
+            trades.append(_pair_row(ts_ms, "OPEN", kept_positions[-1], hq, cq, fee=entry_fee, reason="basis_entry"))
             held_coins.add(cand["coin"])
             venue_counts[cand["cex_venue"]] = venue_counts.get(cand["cex_venue"], 0) + 1
             used_margin += req_slot_margin
@@ -538,10 +552,11 @@ def run_cex_dex_basis_paper_tick(
         },
         **halt_note(state, entry_halt, ts_ms),
     }
-    write_json_atomic(state_path, new_state)
-    _append_tick(
-        ticks_path,
-        {
+    commit_shadow_tick(
+        state_dir,
+        new_state,
+        trades=trades,
+        tick={
             "tick_ms": ts_ms,
             "equity_usd": round(equity, 4),
             "return_pct": ret_pct,

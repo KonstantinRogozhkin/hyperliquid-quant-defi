@@ -4,14 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
-import os
 from pathlib import Path
-import threading
-import time
 from typing import Any
 
 import httpx
-import pandas as pd
 
 from hl_quant.apps.entry_halt import halt_note
 from hl_quant.apps.options_vrp.config import OptionsVrpConfig
@@ -23,11 +19,12 @@ from hl_quant.apps.options_vrp.pricing import (
     fetch_deribit_option_chain,
     fetch_hl_hourly_closes,
 )
+from hl_quant.apps.shadow_ledger import commit_shadow_tick, load_shadow_state, read_history, trade_row
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.diagnostics.standards import compute_config_hash
 from hl_quant.execution.fund_halt import fund_entry_halt
+from hl_quant.storage.paper_ledger import serialized_tick
 
 
 # Source of ``perp_hedges[*].mark_px``: HL spot (see run_options_vrp_paper_tick). Older hedges have no ``px_src``.
@@ -44,6 +41,22 @@ def _option_fee_usd(cfg: OptionsVrpConfig, qty: float, spot: float, option_px: f
     """Deribit trade fee: a share of the underlying, never above ``option_fee_cap_frac`` of the option's price."""
     per_unit = min(spot * (cfg.option_fee_bps / 1e4), max(0.0, option_px) * cfg.option_fee_cap_frac)
     return abs(qty) * per_unit
+
+
+def _option_row(ts_ms: int, pos: dict[str, Any], *, px: float, fee: float, reason: str, action: str = "CLOSE") -> dict[str, Any]:
+    """Journal line of one option leg opened or closed at ``px``."""
+    held, entry_px = as_float(pos.get("qty")), as_float(pos.get("entry_price_usd"))
+    row = trade_row(
+        ts_ms, action, str(pos.get("underlying") or ""), cost_usd=fee, reason=reason,
+        instrument_name=pos.get("instrument_name"), structure_id=pos.get("structure_id"), regime=pos.get("regime"),
+        qty=held if action == "OPEN" else -held, px=round(px, 4), entry_px=entry_px, entry_iv_pct=pos.get("entry_iv_pct"),
+        notional_usd=round(abs(held) * as_float(pos.get("last_spot_px")), 2),
+    )
+    if action == "CLOSE":
+        costs = fee + as_float(pos.get("entry_fee_usd"))  # 0 for a leg opened before the journal existed
+        row["price_pnl_usd"], row["round_trip_cost_usd"] = round(held * (px - entry_px), 4), round(costs, 4)
+        row["final_net_pnl_usd"] = round(held * (px - entry_px) - costs, 4)
+    return row
 
 
 def _lot_qty(cfg: OptionsVrpConfig, coin: str, qty: float) -> float:
@@ -268,34 +281,13 @@ def _select_calendar_spread(
     return best_pair
 
 
-def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
-    new_df = pd.DataFrame([row])
-    if ticks_path.is_file():
-        try:
-            old_df = pd.read_parquet(ticks_path)
-            if "config_hash" not in old_df.columns:
-                old_df["config_hash"] = LEGACY_CONFIG_HASH
-            df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
-        except Exception as exc:
-            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
-            try:
-                os.replace(ticks_path, corrupt_path)
-            except OSError as rename_exc:
-                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
-            note_degraded(__name__, "options_vrp.read_ticks", exc)
-            df = new_df
-    else:
-        df = new_df
-    ticks_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = ticks_path.with_name(
-        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
-    )
-    try:
-        df.to_parquet(tmp_path, index=False)
-        os.replace(tmp_path, ticks_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+def _label_legacy_ticks(path: Path) -> None:
+    """Ticks written before the sleeve recorded a ``config_hash`` get the label of that time, once."""
+    history = read_history(path)
+    if history is not None and "config_hash" not in history.columns:
+        tmp = path.with_suffix(".tmp.parquet")
+        history.assign(config_hash=LEGACY_CONFIG_HASH).to_parquet(tmp, index=False)
+        tmp.replace(path)
 
 
 def _estimate_locked_margin_usd(
@@ -462,6 +454,7 @@ def _return_pct(equity: float, start: float) -> float:
     return round((equity / max(start, 1.0) - 1.0) * 100.0, 4)
 
 
+@serialized_tick
 def run_options_vrp_paper_tick(
     client: httpx.Client | None,
     *,
@@ -477,10 +470,10 @@ def run_options_vrp_paper_tick(
     ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
-    ticks_path = state_dir / "ticks.parquet"
+    trades: list[dict[str, Any]] = []
 
-    state = read_json_safe(state_path)
-    if not isinstance(state, dict) or not state.get("starting_capital_usd"):
+    state = load_shadow_state(state_path)
+    if state is None:
         state = _init_state(eff_cfg, ts_ms)
         prev_ms = ts_ms
         dt_hours = 0.0
@@ -614,6 +607,7 @@ def run_options_vrp_paper_tick(
             fee = _delivery_fee_usd(eff_cfg, qty, spot, intrinsic, exp_ms)
             cash += qty * intrinsic - fee
             cum_costs += fee
+            trades.append(_option_row(ts_ms, pos, px=intrinsic, fee=fee, reason="expiry"))
             if sid not in closed_structure_ids:
                 closed_structure_ids.add(sid)
                 closed_cnt += 1
@@ -656,6 +650,7 @@ def run_options_vrp_paper_tick(
                 fee = _option_fee_usd(eff_cfg, qty, spot, exit_px)
                 cash += qty * exit_px - fee
                 cum_costs += fee
+                trades.append(_option_row(ts_ms, pos, px=exit_px, fee=fee, reason="calendar_front_expired"))
                 if sid not in closed_structure_ids:
                     closed_structure_ids.add(sid)
                     closed_cnt += 1
@@ -715,6 +710,7 @@ def run_options_vrp_paper_tick(
                     fee = _option_fee_usd(eff_cfg, qty, spot, px)
                     cash += qty * px - fee
                     cum_costs += fee
+                    trades.append(_option_row(ts_ms, pos, px=px, fee=fee, reason=f"{regime}_exit"))
                     if sid not in closed_structure_ids:
                         closed_structure_ids.add(sid)
                         closed_cnt += 1
@@ -740,6 +736,7 @@ def run_options_vrp_paper_tick(
             fee = _option_fee_usd(eff_cfg, qty, spot, px)
             cash += qty * px - fee
             cum_costs += fee
+            trades.append(_option_row(ts_ms, pos, px=px, fee=fee, reason="dd_stop"))
         kept_positions = []
         for coin, h in hedges.items():
             spot = spot_by_coin.get(coin, as_float(h.get("mark_px"), 0.0))
@@ -747,6 +744,7 @@ def run_options_vrp_paper_tick(
             fee = abs(qty) * spot * (eff_cfg.perp_fee_bps / 1e4)
             cash -= fee
             cum_costs += fee
+            trades.append(trade_row(ts_ms, "HEDGE", coin, cost_usd=fee, reason="dd_stop", qty=-qty, px=round(spot, 4)))
         hedges = {}
         net_delta_by_coin = {}
         option_mtm_usd = 0.0
@@ -1017,6 +1015,9 @@ def run_options_vrp_paper_tick(
                 fee = abs(diff_qty) * spot * (eff_cfg.perp_fee_bps / 1e4)
                 cash -= fee
                 cum_costs += fee
+                trades.append(
+                    trade_row(ts_ms, "HEDGE", u, cost_usd=fee, reason="delta_hedge", qty=round(diff_qty, 6), px=round(spot, 4))
+                )
                 if abs(target_hedge_qty) < 1e-6:
                     hedges.pop(u, None)
                 else:
@@ -1029,6 +1030,10 @@ def run_options_vrp_paper_tick(
 
     cfg_hash = compute_config_hash(eff_cfg)
     for pos in kept_positions:
+        if str(pos.get("structure_id") or "").endswith(f":{ts_ms}"):  # opened on this tick
+            fill_px = as_float(pos["entry_price_usd"])
+            pos["entry_fee_usd"] = round(_option_fee_usd(eff_cfg, as_float(pos["qty"]), as_float(pos["last_spot_px"]), fill_px), 4)
+            trades.append(_option_row(ts_ms, pos, px=fill_px, fee=pos["entry_fee_usd"], reason="entry", action="OPEN"))
         pos.setdefault("config_hash", cfg_hash)
     option_mtm_usd = sum(as_float(p.get("qty"), 0.0) * as_float(p.get("mark_price_usd"), 0.0) for p in kept_positions)
     equity = round(cash + option_mtm_usd, 4)
@@ -1064,10 +1069,12 @@ def run_options_vrp_paper_tick(
         "vrp_snapshot": vrp_snapshot,
         **halt_note(state, entry_halt, ts_ms),
     }
-    write_json_atomic(state_path, new_state)
-    _append_tick(
-        ticks_path,
-        {
+    _label_legacy_ticks(state_dir / "ticks.parquet")
+    commit_shadow_tick(
+        state_dir,
+        new_state,
+        trades=trades,
+        tick={
             "tick_ms": ts_ms,
             "config_hash": track["config_hash"],
             "equity_usd": equity,

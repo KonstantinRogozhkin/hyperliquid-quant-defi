@@ -427,7 +427,7 @@ def _hip3_mkt(
 
 
 def test_hip3_unblocks_streak1_starter_equity_oracle_13_7bps_and_l2_slip_7_9bps(tmp_path: Path) -> None:
-    """HIP-3 ALO Growth Mode unlocks AAPL (23% streak=1), CBRS (28.4% ora=13.7bps), UNITREE (29.5% slip=7.9bps) while blocking ora>15bps."""
+    """HIP-3 ALO Growth Mode unlocks AAPL (23% streak=1), CBRS (28.4% ora=13.7bps), TTWO (29.5% slip=7.9bps) while blocking ora>15bps."""
     # Regular US market hours: Wednesday 2026-12-02 16:00 UTC (11:00 ET)
     t_reg = int(datetime(2026, 12, 2, 16, 0, tzinfo=timezone.utc).timestamp() * 1000)
     cfg = hp.Hip3PaperConfig(
@@ -453,9 +453,9 @@ def test_hip3_unblocks_streak1_starter_equity_oracle_13_7bps_and_l2_slip_7_9bps(
         # CBRS: 28.4% APR, ora=13.7 bps (> 8.5, <= 15.0) -> unblocked cleanly!
         _hip3_mkt("io", "CBRS", 100.0, 33.4, oracle=100.137),
         _hip3_mkt("xyz", "CBRS", 100.0, 5.0, oracle=100.0),
-        # UNITREE: 29.5% APR, +8 bps favorable mark basis, ~7.9 bps L2 slip (> 6 bps legacy cap, <= 10 bps) -> unblocked!
-        _hip3_mkt("io", "UNITREE", 100.08, 34.5, oracle=100.0),
-        _hip3_mkt("xyz", "UNITREE", 100.0, 5.0, oracle=100.0),
+        # TTWO: 29.5% APR, +8 bps favorable mark basis, ~7.9 bps L2 slip (> 6 bps legacy cap, <= 10 bps) -> unblocked!
+        _hip3_mkt("io", "TTWO", 100.08, 34.5, oracle=100.0),
+        _hip3_mkt("xyz", "TTWO", 100.0, 5.0, oracle=100.0),
         # TOOTHIN: 29.5% APR, +14 bps basis, ~12.5 bps L2 slip (> 10.0 bps ceiling) -> MUST STAY BLOCKED!
         _hip3_mkt("io", "TOOTHIN", 100.14, 34.5, oracle=100.0),
         _hip3_mkt("xyz", "TOOTHIN", 100.0, 5.0, oracle=100.0),
@@ -467,9 +467,9 @@ def test_hip3_unblocks_streak1_starter_equity_oracle_13_7bps_and_l2_slip_7_9bps(
     def _books(sym: str) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
         if "AAPL" in sym:
             return _flat_book(200.0, spread_bps=2.0)
-        if sym == "io:UNITREE":
+        if sym == "io:TTWO":
             return _flat_book(100.08, spread_bps=7.9)
-        if sym == "xyz:UNITREE":
+        if sym == "xyz:TTWO":
             return _flat_book(100.0, spread_bps=7.9)
         if sym == "io:TOOTHIN":
             return _flat_book(100.14, spread_bps=12.5)
@@ -489,7 +489,7 @@ def test_hip3_unblocks_streak1_starter_equity_oracle_13_7bps_and_l2_slip_7_9bps(
     assert pos["AAPL"]["entry_mode"] == "soft_persistence_starter"
     assert pos["AAPL"]["leg_notional_usd"] == pytest.approx(5_000.0 * 0.35)
     assert "CBRS" in pos
-    assert "UNITREE" in pos
+    assert "TTWO" in pos
     assert "TOOTHIN" not in pos
     assert "BADORA" not in pos
     assert res["gated_stats"]["skipped_oracle"] >= 1

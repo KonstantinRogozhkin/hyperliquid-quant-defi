@@ -14,21 +14,19 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
-import os
 from pathlib import Path
-import threading
-import time
 from typing import Any
 
 import httpx
-import pandas as pd
 
 from hl_quant.apps.entry_halt import halt_note
 from hl_quant.apps.hlp_flow_liq.config import HL_INFO_URL, HlpFlowLiqConfig
+from hl_quant.apps.shadow_ledger import commit_shadow_tick, leg_funding, load_shadow_state, record_leg
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.execution.fund_halt import fund_entry_halt
+from hl_quant.storage.paper_ledger import serialized_tick
 
 HOURS_PER_YEAR = 8760.0
 
@@ -287,34 +285,6 @@ def compute_hlp_flow_targets(
     return balanced, meta
 
 
-def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
-    new_df = pd.DataFrame([row])
-    if ticks_path.is_file():
-        try:
-            old_df = pd.read_parquet(ticks_path)
-            df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
-        except Exception as exc:
-            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
-            try:
-                os.replace(ticks_path, corrupt_path)
-            except OSError as rename_exc:
-                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
-            note_degraded(__name__, "append_tick_read_parquet", exc)
-            df = new_df
-    else:
-        df = new_df
-    ticks_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = ticks_path.with_name(
-        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
-    )
-    try:
-        df.to_parquet(tmp_path, index=False)
-        os.replace(tmp_path, ticks_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-
-
 def _init_state(cfg: HlpFlowLiqConfig, ts_ms: int) -> dict[str, Any]:
     return {
         "strategy_id": cfg.strategy_id,
@@ -339,6 +309,7 @@ def _init_state(cfg: HlpFlowLiqConfig, ts_ms: int) -> dict[str, Any]:
     }
 
 
+@serialized_tick
 def run_hlp_flow_liq_paper_tick(
     client: httpx.Client | None,
     *,
@@ -356,10 +327,10 @@ def run_hlp_flow_liq_paper_tick(
     ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
-    ticks_path = state_dir / "ticks.parquet"
+    trades: list[dict[str, Any]] = []
 
-    state = read_json_safe(state_path)
-    if not isinstance(state, dict) or not state.get("starting_capital_usd"):
+    state = load_shadow_state(state_path)
+    if state is None:
         state = _init_state(eff_cfg, ts_ms)
         prev_ms = ts_ms
         dt_hours = 0.0
@@ -438,6 +409,7 @@ def run_hlp_flow_liq_paper_tick(
             "funding_apr_pct": round(fund_apr, 2),
             "net_pnl_usd": round(as_float(pos.get("net_pnl_usd")) + price_pnl + funding_pnl, 4),
             "last_funding_ms": ts_ms if ctx else int(funded_ms),
+            **leg_funding(pos, funding_pnl),
         }
 
     hwm = max(as_float(state.get("hwm_equity_usd"), eff_cfg.starting_capital_usd), equity)
@@ -453,6 +425,7 @@ def run_hlp_flow_liq_paper_tick(
             fee = abs(as_float(pos.get("signed_notional_usd"))) * cost_rate
             equity -= fee
             cum_costs += fee
+            trades.append(record_leg(pos, None, ts_ms=ts_ms, px=as_float(pos["mark_px"]), cost_usd=fee, reason="dd_stop"))
         positions_map = {}
 
     # 4. Rebalance on schedule or immediately when toxic informed flow triggers stand-down
@@ -492,8 +465,10 @@ def run_hlp_flow_liq_paper_tick(
             equity -= fee
             cum_costs += fee
             traded_any = True
+            reason = "toxic_flow_standdown" if force_standdown else "rebalance"
 
             if abs(tgt_w) < 1e-6:
+                trades.append(record_leg(cur_pos, None, ts_ms=ts_ms, px=mark_px, cost_usd=fee, reason=reason))
                 positions_map.pop(coin, None)
             else:
                 prev_net = as_float(cur_pos.get("net_pnl_usd")) if cur_pos else 0.0
@@ -509,6 +484,9 @@ def run_hlp_flow_liq_paper_tick(
                     "net_pnl_usd": round(prev_net - fee, 4),
                     "last_funding_ms": int(as_float((cur_pos or {}).get("last_funding_ms"), float(ts_ms))),
                 }
+                trades.append(
+                    record_leg(cur_pos, positions_map[coin], ts_ms=ts_ms, px=mark_px, cost_usd=fee, reason=reason)
+                )
         if traded_any:
             rebal_cnt += 1
             last_rebal_ms = ts_ms
@@ -538,10 +516,11 @@ def run_hlp_flow_liq_paper_tick(
         "signal_snapshot": signal_meta,
         **halt_note(state, entry_halt, ts_ms),
     }
-    write_json_atomic(state_path, new_state)
-    _append_tick(
-        ticks_path,
-        {
+    commit_shadow_tick(
+        state_dir,
+        new_state,
+        trades=trades,
+        tick={
             "tick_ms": ts_ms,
             "equity_usd": round(equity, 4),
             "return_pct": ret_pct,

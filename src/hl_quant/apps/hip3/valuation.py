@@ -3,16 +3,55 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from hl_quant import hl_hip3_builder_arb as hip3
 from hl_quant import persistence_clock as pc
-from hl_quant.alpha.carry.lifecycle import held_hours
-from hl_quant.apps.hip3.config import NAV_GUARD_CONFIRM_MS
+from hl_quant.alpha.carry.lifecycle import held_hours, leg_maintenance_margin_rate
+from hl_quant.apps.hip3.config import NAV_GUARD_CONFIRM_MS, Hip3PaperConfig
 from hl_quant.apps.hip3.context import Hip3Tick
 from hl_quant.apps.hip3.market import settled_funding_by_position
 from hl_quant.apps.hip3.pricing import _is_rfq_venue_market, _leg_fee_bps, _pos_has_rfq_leg
 from hl_quant.common.num import as_float, as_int
 from hl_quant.diagnostics.telemetry.recording import update_position_excursion
+
+
+def _mark_with_visible_leg(
+    pos: dict[str, Any],
+    s_mkt: hip3.Hip3BuilderMarket | None,
+    l_mkt: hip3.Hip3BuilderMarket | None,
+    cfg: Hip3PaperConfig,
+) -> float:
+    """Price change of a pair that has a quote for one leg only, and the liquidation check of that leg.
+
+    Both legs quote the same security, so the silent one is taken to move by the same percentage. The marks add up
+    from tick to tick: whatever was assumed is settled exactly on the first tick that quotes both legs again.
+    """
+    mkt, seen, sign = (s_mkt, "short", -1.0) if s_mkt else (l_mkt, "long", 1.0)
+    prev_px = {leg: as_float(pos.get(f"last_{leg}_px")) for leg in ("short", "long")}
+    qty = {leg: as_float(pos.get(f"{leg}_qty")) for leg in ("short", "long")}
+    if mkt is None or not (math.isfinite(mkt.mark_px) and mkt.mark_px > 0.0) or min(*prev_px.values(), *qty.values()) <= 0.0:
+        return 0.0
+    px = {leg: last * mkt.mark_px / prev_px[seen] for leg, last in prev_px.items()}
+    pnl = qty["long"] * (px["long"] - prev_px["long"]) - qty["short"] * (px["short"] - prev_px["short"])
+    margin = as_float(pos.get("leg_notional_usd"), cfg.slot_notional_usd) / max(
+        as_float(pos.get("per_leg_leverage"), cfg.per_leg_leverage), 1.0
+    )
+    leg_equity = (
+        margin
+        + sign * qty[seen] * (px[seen] - as_float(pos.get(f"entry_{seen}_px"), prev_px[seen]))
+        + as_float(pos.get(f"cum_{seen}_funding_usd"))
+    )
+    pos["split_margin_leg_liquidated"] = leg_equity <= qty[seen] * px[seen] * leg_maintenance_margin_rate(mkt.max_leverage)
+    for leg, new_px in px.items():
+        pos[f"last_{leg}_px"] = new_px
+        pos[f"{leg}_notional_usd"] = round(qty[leg] * new_px, 2)
+    pos["net_delta_usd"] = round(pos["long_notional_usd"] - pos["short_notional_usd"], 2)
+    pos["cum_basis_mtm_usd"] = round(as_float(pos.get("cum_basis_mtm_usd")) + pnl, 4)
+    pos["net_pnl_usd"] = round(
+        as_float(pos.get("cum_funding_usd")) + pos["cum_basis_mtm_usd"] - as_float(pos.get("cum_cost_usd")), 4
+    )
+    return pnl
 
 
 def mark_positions(tk: Hip3Tick) -> None:
@@ -55,6 +94,8 @@ def mark_positions(tk: Hip3Tick) -> None:
                     now_ms=ts_ms,
                     step_hours=dt_hours,
                 )
+            if s_mkt or l_mkt:
+                tk.tick_basis_mtm_usd += _mark_with_visible_leg(pos, s_mkt, l_mkt, cfg)
             continue
         notional = as_float(pos.get("leg_notional_usd"), cfg.slot_notional_usd)
         prev_s = as_float(pos.get("last_short_px"), 0.0)
@@ -151,8 +192,8 @@ def mark_positions(tk: Hip3Tick) -> None:
         init_leg_m = notional / lev_p
         short_upnl = -short_qty * (cur_s_px - entry_s)
         long_upnl = long_qty * (cur_l_px - entry_l)
-        s_mmr = 0.5 / max(1.0, as_float(s_mkt.max_leverage, 10.0))
-        l_mmr = 0.5 / max(1.0, as_float(l_mkt.max_leverage, 10.0))
+        s_mmr = leg_maintenance_margin_rate(s_mkt.max_leverage)
+        l_mmr = leg_maintenance_margin_rate(l_mkt.max_leverage)
         leg_liquidated = (
             (init_leg_m + short_upnl + cum_short_fund) <= s_notional * s_mmr
             or (init_leg_m + long_upnl + cum_long_fund) <= l_notional * l_mmr
