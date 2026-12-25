@@ -39,7 +39,7 @@ _EXTRA: dict[str, tuple[str, ...]] = {
 
 def book_params(strategy_id: str) -> dict[str, str]:
     """Config field -> parameter name of one book."""
-    names = list(load_strategy_config("scheduler_defaults")["jobs"].get(strategy_id) or ())
+    names: list[str] = list(load_strategy_config("scheduler_defaults")["jobs"].get(strategy_id) or [])
     for prefix, extra in _EXTRA.items():
         if any(name.startswith(prefix) for name in names):
             names += extra
