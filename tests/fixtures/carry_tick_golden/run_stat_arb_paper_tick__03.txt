@@ -481,7 +481,7 @@
       ],
       "trailing_stop_bps": 10.0,
       "used_l2_fallback": true,
-      "vol_scale": 1.0,
+      "vol_scale": 0.5,
       "z_hook_partial_probe": false
      }
     },
@@ -1204,7 +1204,7 @@
      ],
      "trailing_stop_bps": 10.0,
      "used_l2_fallback": true,
-     "vol_scale": 1.0,
+     "vol_scale": 0.5,
      "z_hook_partial_probe": false
     }
    },
