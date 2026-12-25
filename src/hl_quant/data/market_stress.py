@@ -5,6 +5,7 @@ This is the market input of the global circuit breaker (``hl_quant.execution.mar
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -98,9 +99,12 @@ def publish_h6_first(
     """Put the market stress into the last snapshot before the slower sources of the tick answer.
 
     The circuit breaker lives on H6, which needs nothing but the perp prices: a dead HyperEVM RPC, HLP vault or
-    whale scan must not leave it with old ones. ``ts_ms`` stays old, so the readers of the other parts see their age.
+    whale scan must not leave it with old ones. ``ts_ms`` and the file time stay old, so the readers of the other
+    parts and the freshness monitor still see that the whole scan is late.
     """
     if not perps or not prev_snapshot:
         return
     h6_rows = extract_h6_book_mark_oracle_dislocations(perps, ts_ms=ts_ms, cfg=cfg)
+    file_time = latest_path.stat()
     write_json_atomic(latest_path, {**prev_snapshot, "h6_events": h6_rows, "h6_ts_ms": ts_ms})
+    os.utime(latest_path, ns=(file_time.st_atime_ns, file_time.st_mtime_ns))

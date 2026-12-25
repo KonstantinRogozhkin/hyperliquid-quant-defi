@@ -19,17 +19,20 @@ from hl_quant.risk.violations import PlannedOrder
 
 LEG_RECONCILIATION_EVENT = "leg_reconciliation"
 _CANCEL_ACTIONS = frozenset({"retry_cancel_unconfirmed_first_leg", "cancel_unwind_alo"})
-_KEPT = ("mode", "sleeve_id", "risk_config_sha256", "high_water_mark_usd", "foreign_coins", "watchdog_only")
+_KEPT = ("mode", "sleeve_id", "risk_config_sha256", "foreign_coins", "watchdog_only")
 
 
 def leg_audit_record(
-    result: dict[str, Any], leg_reconciliation: dict[str, Any] | None, *, watchdog: bool, now_ms: int
+    result: dict[str, Any], leg_reconciliation: dict[str, Any] | None, *, watchdog: bool, hwm_usd: float, now_ms: int
 ) -> dict[str, Any] | None:
-    """The record, or ``None`` when nothing was sent and the cycle's own record already tells the outcome."""
+    """The record, or ``None`` when nothing was sent and the cycle's own record already tells the outcome.
+
+    A kill switch unbalances the book on purpose while it closes it: its own record must stay the latest one.
+    """
     legs = leg_reconciliation or {}
     actions = [a for a in legs.get("actions") or [] if isinstance(a, dict)]
     neutral = (result.get("post_fill_neutrality") or {"ok": True})["ok"]
-    if not actions and (watchdog or neutral):
+    if not actions and (watchdog or neutral or result.get("status") == "kill_switch_triggered"):
         return None
     sent = [a for a in actions if isinstance(a.get("order"), dict) and "response" in a]
     replies = [a["response"] for a in sent]
@@ -39,6 +42,7 @@ def leg_audit_record(
         "event": LEG_RECONCILIATION_EVENT,
         "testnet_url": TESTNET_API_URL,
         **{k: result[k] for k in _KEPT if k in result},
+        "high_water_mark_usd": hwm_usd,
         "status": "ok" if neutral else "neutrality_review",
         "violations": [],
         "cancelled_count": sum(int(a.get("count") or 0) for a in actions if a.get("action") in _CANCEL_ACTIONS),
@@ -52,8 +56,8 @@ def leg_audit_record(
 
 
 def write_leg_audit(
-    audit_log: Path | None, result: dict[str, Any], leg_reconciliation: dict[str, Any] | None, *, watchdog: bool
+    audit_log: Path | None, result: dict[str, Any], leg_reconciliation: dict[str, Any] | None, *, watchdog: bool, hwm_usd: float
 ) -> None:
-    record = leg_audit_record(result, leg_reconciliation, watchdog=watchdog, now_ms=int(time.time() * 1000))
+    record = leg_audit_record(result, leg_reconciliation, watchdog=watchdog, hwm_usd=hwm_usd, now_ms=int(time.time() * 1000))
     if audit_log is not None and record is not None:
         EXECUTOR_AUDIT_LOG.append(audit_log, [record])

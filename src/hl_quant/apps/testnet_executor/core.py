@@ -375,11 +375,12 @@ def _protect_without_ledger(
     """One reduce-only cycle past the ledger: the kill switch and the stops must close positions without it.
 
     The targets are the positions already held, so nothing is traded unless a limit or a stop demands it: an order
-    the ledger does not know halts entries on the next boot, and routine trims are not worth that.
+    the ledger does not know halts entries on the next boot, and routine trims are not worth that. For the same reason
+    a coin the paper books have left is kept: closing it alone would also leave its hedge naked.
     """
     equity = ex.effective_perp_equity_usd(account)
     held = {c: usd / equity for c, usd in account.position_notional_usd.items() if usd} if equity > 0.0 else {}
-    kwargs = {**rebalance_kwargs, "watchdog_reduce_only": True}
+    kwargs = {**rebalance_kwargs, "watchdog_reduce_only": True, "paper_universe": None}
     result = ex.execute_rebalance_cycle(account, held, meta, bbo, adapter, limits=limits, now_ms=now_ms, **kwargs)
     result["ledger_unavailable"] = True
     return result

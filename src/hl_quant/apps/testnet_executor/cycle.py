@@ -235,8 +235,8 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     "error": _redact_transfer_error(f"{type(exc).__name__}: {exc}"),
                 }
         if eff_audit_log is not None and execute_testnet:
-            # Write transfer records to a dedicated sibling log so hl_testnet_audit.jsonl remains
-            # strictly cycle-schema records for reanchor_hwm_after_flatten and Prometheus tails.
+            # Write transfer records to a dedicated sibling log: hl_testnet_audit.jsonl holds only cycles (and
+            # their leg records, marked by ``event``) for reanchor_hwm_after_flatten and Prometheus tails.
             transfer_audit_path = eff_audit_log.with_name("hl_testnet_transfers.jsonl")
             try:
                 transfer_audit_path.parent.mkdir(parents=True, exist_ok=True)
@@ -554,7 +554,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
             if not measured["ok"] and result.get("status") == "ok":
                 result["status"] = "neutrality_review"
         if execute_testnet:
-            write_leg_audit(eff_audit_log, result, leg_reconciliation, watchdog=watchdog_only)
+            write_leg_audit(eff_audit_log, result, leg_reconciliation, watchdog=watchdog_only, hwm_usd=hwm)
     tg_resp = None
     if telegram:
         token, chat_id, thread_id = pt.load_telegram_credentials(

@@ -109,6 +109,7 @@ export function TestnetAuditTable({ rows }: { rows: readonly TestnetAuditRecord[
               <td>
                 <span className={`badge ${rec.status === "ok" ? "badge-ok" : rec.derisk_mode === "orphan_unwind_only" && (rec.violations ?? []).length > 0 && (rec.violations ?? []).every((v) => v.startsWith("missing_quote:")) ? "badge-warn" : "badge-danger"}`}>{rec.status}</span>
                 {rec.derisk_mode && rec.derisk_mode !== "none" && <> <span className="badge badge-warn">{rec.derisk_mode}</span></>}
+                {rec.event === "leg_reconciliation" && <> <span className="badge">{t("leg check", "сверка ног")}</span></>}
               </td>
               <td className="num">{rec.cancelled_count}</td>
               <td className="num">{rec.placed_count}</td>

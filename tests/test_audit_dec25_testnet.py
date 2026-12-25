@@ -23,10 +23,12 @@ from hl_quant import hl_post_trade_attribution as pta
 from hl_quant import hl_reconciliation as rec
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import hl_testnet_risk as risk
+from hl_quant.api.app import _read_testnet_audit_tail, collect_artifact_freshness
 from hl_quant.apps.testnet_executor.config import _load_h6_stressed_coins
 from hl_quant.apps.testnet_executor.leg_audit import leg_audit_record
 from hl_quant.execution.fund_halt import fund_entry_halt
 from hl_quant.hl_activity_log import build_activity_log_payload
+from hl_quant.metrics import render_prometheus_metrics
 from hl_quant.portfolio.neutrality import Neutrality
 from hl_quant.storage.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path
 from scripts.analytics import run_hl_testnet_executor as runner
@@ -146,12 +148,15 @@ def test_market_stress_reaches_the_breaker_when_another_source_of_the_scan_is_do
     monkeypatch.setattr(liq, "run_liquidation_and_funding_alpha_scan", down)
     calm = {"BTC": _perp(100.0), "ETH": _perp(100.0)}
     _onchain_tick(tmp_path, T0, calm)
+    path = tmp_path / "hl_onchain_events" / "latest_snapshot.json"
+    os.utime(path, (time.time() - 3_600, time.time() - 3_600))
     crash = {**calm, "BTC": _perp(100.0, mid_bps=-120.0)}
     with pytest.raises(RuntimeError):  # the job still fails and reports itself
         _onchain_tick(tmp_path, T0 + 60 * MIN, crash, **{dead: None})
     assert _codes(tmp_path, T0 + 61 * MIN) == "h6_critical_stress"
-    snap = json.loads((tmp_path / "hl_onchain_events" / "latest_snapshot.json").read_text())
+    snap = json.loads(path.read_text())
     assert snap["ts_ms"] == T0 and snap["h5_events"][0]["coin"] == "ETH"  # the other parts keep their own age
+    assert collect_artifact_freshness(tmp_path)["onchain_events"]["is_stale"] is True  # and the monitor sees a late scan
 
 
 @pytest.mark.parametrize("coin", ["BTC", "ETH", "SOL", "HYPE"])
@@ -344,6 +349,14 @@ def test_without_the_ledger_a_healthy_account_is_left_alone(tmp_path: Path, monk
     assert fake.orders == [] and res.exit_code == 1 and _doc(res)["ledger_unavailable"] is True
 
 
+def test_without_the_ledger_a_coin_that_left_the_paper_books_keeps_its_hedge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The normal cycle closes such a coin and replaces the hedge; without the ledger nothing may be opened."""
+    default_order_ledger_path(tmp_path).mkdir(parents=True)
+    fake = Exchange({"BTC": 0.00234, "ETH": -0.0586})
+    _run_cli(tmp_path, monkeypatch, fake, {"BTC": 0.05, "AAVE": -0.05})
+    assert fake.orders == [] and abs(fake.net_usd()) < 1.0
+
+
 def _tail(path: Path, limit: int) -> list[str]:
     return path.read_text().splitlines()[-limit:] if path.is_file() else []
 
@@ -368,11 +381,31 @@ def test_leg_orders_and_a_naked_position_reach_the_audit_log_and_the_feed(tmp_pa
     assert {f["oid"] for f in fake.fills[-len(fake.orders):]} <= pta.extract_audit_oids(tmp_path / "hl_testnet_audit.jsonl")
     event = max(build_activity_log_payload(tmp_path, tail_fn=_tail)["events"], key=lambda e: e["ts_ms"])
     assert event["level"] == "warn" and "BTC -$" in event["detail_ru"]
+    # The dashboards still show the cycle as the last one, and the high-water mark does not drop to zero.
+    recent = _read_testnet_audit_tail(tmp_path)
+    assert (recent[0]["event"], "event" in recent[1]) == ("leg_reconciliation", False)
+    assert recent[0]["high_water_mark_usd"] == pytest.approx(586.0)
+    metrics = render_prometheus_metrics({"testnet_audit_recent": [{**recent[0], "status": "neutrality_review"}, *recent[1:]]})
+    assert "\nhl_testnet_last_cycle_ok 1\n" in metrics
+
+
+def test_a_kill_switch_stays_the_last_word_of_the_audit_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One leg of the flatten has filled and the other still rests: that is not a "neutrality review"."""
+
+    class HalfFlat(Exchange):
+        def place_ioc_order(self, order: Any) -> dict[str, Any]:
+            return self._reply(order, {"resting": {"oid": 7}}) if order.coin == "ETH" else super().place_ioc_order(order)
+
+    _write(tmp_path / "hwm.json", {"high_water_mark_usd": 640.0, "net_external_flow_usd": 0.0, "last_equity_usd": 586.0})
+    fake = HalfFlat({"BTC": 0.00234, "ETH": -0.0586})
+    doc = _doc(_run_cli(tmp_path, monkeypatch, fake, {"BTC": 0.2, "ETH": -0.2}))
+    assert fake.pos["ETH"] and doc["post_fill_neutrality"]["ok"] is False
+    assert [r["status"] for r in _audit(tmp_path)] == ["kill_switch_triggered"]
 
 
 def _leg_record(**kw: Any) -> dict[str, Any] | None:
     result = {"mode": "testnet_live", "status": "ok", "post_fill_neutrality": {"ok": kw.pop("ok", True)}}
-    return leg_audit_record(result, kw.pop("legs", None), watchdog=kw.pop("watchdog", False), now_ms=T0)
+    return leg_audit_record(result, kw.pop("legs", None), watchdog=kw.pop("watchdog", False), hwm_usd=640.0, now_ms=T0)
 
 
 def test_the_second_audit_record_appears_only_when_it_says_something_new() -> None:
@@ -407,6 +440,21 @@ def test_post_only_retry_joins_the_book_that_rejected_the_order(side: str, px: f
     order = ex.PlannedOrder(coin="BTC", side=side, limit_px=px, sz=0.00031, notional_usd=15.23)
     reply = ex._submit_alo_orders(Adapter(), [order], meta=META)[0]
     assert prices == [px, sent] and "resting" in str(reply["response"])
+
+
+@pytest.mark.parametrize(("side", "px", "sent"), [("sell", 100.0, 100.01), ("buy", 105.0, 104.99)])
+def test_post_only_retry_does_not_leave_the_front_of_a_wide_book(side: str, px: float, sent: float) -> None:
+    """When one tick is enough the order stays the best quote: at the far side of 100@105 it would never fill."""
+    prices: list[float] = []
+
+    class Adapter:
+        def place_alo_order(self, order: Any) -> dict[str, Any]:
+            prices.append(order.limit_px)
+            status = {"error": CROSS.format(bid=100.0, ask=105.0)} if len(prices) == 1 else {"resting": {"oid": 1}}
+            return {"order": order.to_dict(), "response": {"status": "ok", "response": {"data": {"statuses": [status]}}}}
+
+    ex._submit_alo_orders(Adapter(), [ex.PlannedOrder(coin="SOL", side=side, limit_px=px, sz=1.0, notional_usd=px)], meta=META)
+    assert prices == [px, pytest.approx(sent)]
 
 
 def _two_legs(fake: Exchange, leg_a: list[Any], leg_b: list[Any]) -> dict[str, Any]:
@@ -535,6 +583,7 @@ def test_alo_fill_rate_has_a_week_of_its_own_and_ignores_market_hedges(tmp_path:
     assert attr.real_alo_fill_rate_pct == pytest.approx(81 / 106 * 100, abs=0.06)
     assert (attr.alo_fill_rate_7d_pct, attr.alo_orders_7d) == (pytest.approx(16.7), 6)
     assert "76.4% за всё время, 16.7% за 7 дней (ордеров: 6)" in pta.format_attribution_markdown(attr)
+    assert "ALO Fill 76% за всё время, 17% за 7 дней" in pta.format_attribution_telegram_rich_html(attr)
 
 
 @pytest.mark.parametrize("shared_week", [True, False])

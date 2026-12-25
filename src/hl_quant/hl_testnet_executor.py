@@ -30,12 +30,12 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.execution.idle_targets import idle_target_reasons
 from hl_quant.execution.order_replies import (
     _accepted_notional_usd as _accepted_notional_usd,
+    _bbo_from_post_only_rejection as _bbo_from_post_only_rejection,
     _extract_batch_statuses as _extract_batch_statuses,
     _extract_ioc_filled_sz as _extract_ioc_filled_sz,
     _is_post_only_cross_rejection as _is_post_only_cross_rejection,
     _order_record_succeeded as _order_record_succeeded,
     _resting_orders_from_replies as _resting_orders_from_replies,
-    _touch_from_post_only_rejection as _touch_from_post_only_rejection,
     _unknown_status_record as _unknown_status_record,
     cancel_failed_coins as cancel_failed_coins,
     cancelled_orders_count as cancelled_orders_count,
@@ -3169,8 +3169,8 @@ def _submit_alo_orders(
 ) -> list[dict[str, Any]]:
     """Submit pure ALO batch via ``place_bulk_alo_orders`` when available, with one pure-ALO retry on post-only crosses.
 
-    The retry joins the touch the exchange named in the rejection (one tick is not enough after a faster move),
-    or steps one tick away when it named none. It is always more passive than the rejected order.
+    The retry steps one tick away. When that would still cross the book the exchange named in the rejection (a
+    faster move), it joins the own side of that book instead.
     """
     if not orders:
         return []
@@ -3200,8 +3200,9 @@ def _submit_alo_orders(
             if isinstance(resp_i, dict) and _is_post_only_cross_rejection(resp_i):
                 stepped = _step_order_passive_one_tick(ord_i, (meta or {}).get(ord_i.coin))
                 if stepped is not None:
-                    touch = _touch_from_post_only_rejection(resp_i, ord_i.side)
-                    if touch and (touch < stepped.limit_px if ord_i.side == "buy" else touch > stepped.limit_px):
+                    bid, ask = _bbo_from_post_only_rejection(resp_i) or (0.0, 0.0)
+                    if 0.0 < bid < ask and (stepped.limit_px >= ask if ord_i.side == "buy" else stepped.limit_px <= bid):
+                        touch = bid if ord_i.side == "buy" else ask
                         stepped = replace(stepped, limit_px=touch, notional_usd=round(ord_i.sz * touch, 2))
                     retry_indices.append(idx)
                     retry_batch.append(stepped)

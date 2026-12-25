@@ -232,6 +232,8 @@ export interface TestnetAuditRecord {
   ts_ms: number;
   observed_at_utc: string | null;
   status: string;
+  /** `leg_reconciliation`: the orders that evened out the legs after a cycle. Absent on the cycle itself. */
+  event?: string;
   mode?: string;
   derisk_mode?: string | null;
   violations: string[];

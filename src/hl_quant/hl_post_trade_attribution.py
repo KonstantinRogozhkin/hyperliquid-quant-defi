@@ -1892,7 +1892,9 @@ def format_attribution_telegram_rich_html(attr: PostTradeAttribution, *, max_row
     date_str = dt.strftime("%d.%m.%Y")
     time_str = dt.strftime("%H:%M UTC")
     pnl_dot = "🟢" if attr.net_attributed_pnl_usd >= 0 else "🔴"
-    fill_txt = f"{attr.real_alo_fill_rate_pct:.0f}% ({attr.audit_orders_filled}/{attr.audit_orders_placed})" if attr.real_alo_fill_rate_pct is not None else "—"
+    fill_txt = f"{attr.real_alo_fill_rate_pct:.0f}% за всё время" if attr.real_alo_fill_rate_pct is not None else "—"
+    if attr.alo_fill_rate_7d_pct is not None:
+        fill_txt += f", {attr.alo_fill_rate_7d_pct:.0f}% за 7 дней"
     mk_txt = f"{attr.vw_markout_bps:+.1f} б.п." if attr.vw_markout_bps is not None else "—"
     if attr.vw_deconfounded_markout_bps is not None:
         mk_txt = f"{mk_txt} (ex-BTC {attr.vw_deconfounded_markout_bps:+.1f} б.п.)"

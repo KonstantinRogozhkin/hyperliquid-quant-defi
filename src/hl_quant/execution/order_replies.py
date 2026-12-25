@@ -178,10 +178,10 @@ def _is_post_only_cross_rejection(resp: dict[str, Any]) -> bool:
     )
 
 
-def _touch_from_post_only_rejection(resp: dict[str, Any], side: str) -> float | None:
-    """Own side of the book at the moment of the rejection (``... bbo was 49123@49134``): bid for a buy, ask for a sell."""
+def _bbo_from_post_only_rejection(resp: dict[str, Any]) -> tuple[float, float] | None:
+    """``(bid, ask)`` at the moment of the rejection, from its text (``... bbo was 49123@49134``)."""
     quote = _REJECTED_BBO_RE.search(json.dumps(resp, default=str))
-    return float(quote.group(1 if side == "buy" else 2)) if quote else None
+    return (float(quote.group(1)), float(quote.group(2))) if quote else None
 
 
 def _unknown_status_record(order: PlannedOrder, err: str) -> dict[str, Any]:

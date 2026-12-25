@@ -423,6 +423,8 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         "capital_base_usd": _opt_float(rec.get("capital_base_usd")),
         "capital_loss_pct": _opt_float(rec.get("capital_loss_pct")),
     }
+    if rec.get("event"):  # not a rebalance cycle: the orders and the neutrality check that followed one
+        out["event"] = str(rec["event"])
     if "surveillance_meta" in rec:
         out["surveillance_meta"] = sanitize_json(rec.get("surveillance_meta"))
     return out
