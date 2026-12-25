@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 5480, // 5,154 backend + 326 frontend
+  automatedTests: 6492, // 6,093 backend + 399 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–23, 2026", ru: "18–23 дек 2026" },
+    range: { en: "Dec 18–24, 2026", ru: "18–24 дек 2026" },
     label: {
-      en: "V5 Live Fund, 123-Strategy Zero-Risk Lab & Live Risk Shields",
-      ru: "Боевой фонд V5, полигон на 123 стратегии и щиты риска",
+      en: "V5 Live Fund, 127-Strategy Lab, Yield Reserve Guard & Full-Desk Clarity",
+      ru: "Боевой фонд V5, полигон на 127 стратегий, защита резерва и ясные отчёты",
     },
     subtitle: {
-      en: "20% directional cap, 123 isolated forward-test candidates, 5-slot macro ranking, 18d risk & Top-20 hover previews",
-      ru: "Лимит 20% на корзины, 123 стратегии на проверке без риска, макро-рейтинг, риск за 18 дней и превью Топ-20",
+      en: "20% directional cap, 127 zero-risk strategies, $0.97 stablecoin protection, 6th-gen ranking, verified backups & universal sorting",
+      ru: "Лимит 20% на корзины, 127 стратегий без риска, защита резерва от $0.97, прогноз 6-го поколения, копии данных и сортировка таблиц",
     },
     accent: "violet",
   },
@@ -550,16 +550,262 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "123 стратегии без риска, макро-рейтинг (+10,8%), риск за 18 дней, цены без обрывов и превью по наведению",
     },
   },
+  {
+    date: "2026-12-24",
+    shortLabel: "24 Dec",
+    prs: 42,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Stablecoin $0.97 exit guard, isolated Testnet stops, 127-strategy lab, +11.2% ranking, verified backups & full-desk sorting",
+      ru: "Защита резерва по $0.97, изоляция сбоев Testnet, 127 стратегий, прогноз +11,2%, копии данных и сортировка всех таблиц",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-24",
+    era: "ai-arena-v3",
+    date: "2026-12-24",
+    versionTag: "2026-12-24 · 42 PRs",
+    categories: ["yield", "safety", "ui", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Yield Reserve stablecoin guard, Testnet isolation, 127-strategy zero-risk lab & honest full-desk reporting",
+      ru: "Защита резерва от просадки стейблкоинов, изоляция Testnet, полигон 127 стратегий и честные отчёты во всех таблицах",
+    },
+    summary: {
+      en: "A sweeping 42-PR reliability, protection, and transparency day fortified every layer of the fund. Fixed-term Yield Reserve assets (~36% of fund capital) now check live stablecoin market prices every 10 minutes across two independent sources—halting buys below $0.99 and automatically exiting after two checks below $0.97—while real 8-hour exit quotes replace flat assumptions. Live paper fund rebalancing is now cleanly isolated from Testnet account glitches, all 67 automated strategy models run inside operating-system restrictions with zero disk or network access, and a daily verified server backup keeps 7 daily and 4 weekly secret-free snapshots. Meanwhile, the zero-risk lab grew to 127 strategies, cloud-trained 6th-generation coin rankings beat the v2 baseline by +11.2%, cross-exchange strategies adopted real exchange liquidation buffers and fees, a zero-order live-book reality check began tracking Hyperliquid + Bybit maker execution, and every Live Desk table gained honest fund-level totals and interactive column sorting.",
+      ru: "Крупный день укрепления защиты, точности и прозрачности (42 обновления). Доходный резерв (~36% капитала) получил контроль рыночной цены стейблкоинов каждые 10 минут по двум независимым источникам: ниже $0.99 покупки блокируются, а при двух замерах ниже $0.97 срабатывает автоматический выход с недельным карантином; одновременно стоимость выхода считается по реальным рыночным котировкам. Боевой бумажный фонд отделён от сбоев тестового счёта Testnet, все 67 автостратегий заперты на уровне операционной системы без доступа к ключам, файлам и сети, а ежедневное резервное копирование сохраняет проверенные архивы в отдельном томе. Параллельно полигон без риска расширен до 127 стратегий, облачное обучение 6-го поколения прогнозов прибавило +11,2% к базовой модели, межбиржевые и опционные книги перешли на реальные тарифы и лимиты риска (потолок риска опционов снижен с 50% до 8%), запущена холостая проверка исполнения на живых стаканах Hyperliquid + Bybit, а главная сводка и все таблицы кабинета получили честный учёт итогов и единую сортировку.",
+    },
+    highlights: [
+      {
+        category: "safety",
+        en: "Added 10-minute Yield Reserve stablecoin price protection and real market exit costing: dual-source monitoring stops new buys below $0.99, triggers an automatic exit after two consecutive readings below $0.97 (followed by a 7-day cooldown), flags off-peg issuers directly on the fund screen with monitoring alerts, blocks purchases of discounted distressed notes, and uses real 8-hour buy/sell quotes instead of flat placeholders (~$236 true stack exit cost vs. $149).",
+        ru: "Запущен 10-минутный контроль цены стейблкоинов в доходном резерве и честный расчёт стоимости выхода: проверка по двум источникам блокирует покупки ниже $0.99, автоматически продаёт лот при двух замерах ниже $0.97 с 7-дневным запретом возврата, выводит предупреждение и тревоги в мониторинг, запрещает докупку просевших бумаг и измеряет реальные котировки каждые 8 часов (~$236 фактической цены выхода стека вместо $149).",
+      },
+      {
+        category: "safety",
+        en: "Isolated the live paper fund from Testnet glitches while tightening universal protections: Testnet drawdown, capital-cap, price-drift, and sync alerts no longer pause live paper fund rebalancing, while global emergency stops halt new entries across every paper book (keeping protective exits active). Transient data gaps no longer force panic selling (retaining held legs up to 12 hours instead of cutting positions like $5\u202F606 → $1\u202F489), emergency exits retry in 1 minute instead of 15–29 minutes, and all 67 hourly models execute inside OS-level file, network, and process locks.",
+        ru: "Ребалансировка живого бумажного фонда отделена от сбоев тестового счёта Testnet: проблемы самого Testnet больше не тормозят фонд, но общий стоп-кран теперь обязателен для всех бумажных книг (разрешая только защитные выходы). Пропажа котировок больше не вызывает паническую распродажу (позиции удерживаются до 12 часов вместо сбросов уровня $5\u202F606 → $1\u202F489), аварийные выходы повторяются через 1 минуту вместо 15–29, а все 67 ежечасных моделей изолированы системными запретами на чтение файлов, ключей и выход в сеть.",
+      },
+      {
+        category: "yield",
+        en: "Upgraded real-world execution realism across cross-exchange, options, and AI Arena strategies: cross-exchange trades now read daily exchange maintenance margins across 7 venues and automatically step leverage down from 3x to 2x near liquidation thresholds (retaining 62% of historical profits—$542 of $867—while preventing all 6 historical liquidation hits), switch from placeholder fees to real venue schedules (2.0 bps maker, 5.5 bps Bybit taker), require steady ~5-hour spread persistence, and cut options condor max risk from 50% to 8% rounded to whole contracts. Launched a strictly read-only live-orderbook simulation ($150 per leg, zero order-signing access) on Hyperliquid + Bybit with a new strategy-page execution scorecard, plus a fair AI Arena baseline resetting Dec 25 at 06:00 UTC.",
+        ru: "Усилен реализм расчётов в межбиржевых и опционных стратегиях и на AI Арене: кросс-биржевые сделки теперь сверяют реальные пороги ликвидации 7 площадок и снижают плечо с 3x до 2x вблизи границы риска (сохраняя 62% исторической прибыли — $542 из $867 — при нуле ликвидаций вместо 6), перешли на базовые тарифы бирж и 5-часовую проверку устойчивости спреда, а предел потерь опционных кондоров снижен с 50% до 8% с округлением до целых контрактов. Также запущен холостой прогон на живых стаканах Hyperliquid + Bybit ($150 на ногу без права отправки ордеров) со сводкой на странице стратегии, а AI Арена получила равные правила перед новым отсчётом с 25 декабря.",
+      },
+      {
+        category: "yield",
+        en: "Expanded zero-risk alpha testing to 127 strategies and promoted 6th-generation cloud coin rankings: added 4 uncorrelated strategies (near-zero link to the live V5 fund), liquid-staked token support with peg caps, a daily market tail-risk filter (+2.02 percentage points annual return and -3.10 percentage points drawdown in 812-day study), corrected volatility-weighted sizing on 43 restarted Goal-100 tracks ($25\u202F000 baseline), and an evidence-weighted $250\u202F000 shadow fund twin. Daily 5-slot ranking training now runs on parallel cloud machines with zero Mac load, and the 6th-generation ensemble beat the prior v5 champion on 4 of 4 folds (+11.2% above v2).",
+        ru: "Полигон стратегий без риска вырос со 123 до 127 треков, а прогнозы перешли на 6-е поколение в облаке: добавлены 4 независимые стратегии с околонулевой связью с живым фондом, учёт ликвидного стейкинга с лимитами отклонения, ежедневный фильтр рыночного риска (+2,02 п.п. к годовой доходности и -3,10 п.п. к просадке на тесте 812 дней), точный размер по волатильности для 43 перезапущенных парных треков (старт с $25\u202F000) и теневая копия фонда на $250\u202F000 с весом по статистической доказательности. Обучение 5 слотов перенесено на параллельные облачные машины без нагрузки на локальный компьютер, а ансамбль 6-го поколения обошёл прежнего чемпиона v5 на всех 4 проверках (+11,2% к базе v2).",
+      },
+      {
+        category: "architecture",
+        en: "Launched daily verified server backups and tightened core reliability: a scheduled daily backup now copies fund history to a separate server volume (7 daily and 4 weekly archives up to 10 GB), excludes all secrets, validates archive readability before replacing prior backups, and refuses to overwrite good history if data is missing. Live wallet valuation now matches all 346 spot pairs by exact name (up from 71 of 346), exchange API load dropped by ~51% (1\u202F015 → 440–550 requests/min), and core market-making logic was cleanly modularized across 5\u202F432 byte-identical verification runs.",
+        ru: "Запущено ежедневное проверенное резервное копирование и укреплена стабильность ядра: новая задача каждый день сохраняет историю фонда в отдельный том сервера (7 дневных и 4 недельных копии до 10 ГБ) без секретов, с обязательной проверкой распаковки и защитой от перезаписи при потере данных. Оценка живого кошелька теперь точно сопоставляет все 346 спотовых пар (ранее верно определялась только 71 из 346), нагрузка на API биржи снижена вдвое (1\u202F015 → 440–550 запросов в минуту), а ядро маркет-мейкинга разбито на чистые модули с подтверждением на 5\u202F432 идентичных прогонах.",
+      },
+      {
+        category: "ui",
+        en: "Delivered honest fund totals and universal column sorting across the Live Desk: the Home profit summary 'Total' now matches actual fund P&L (-$1\u202F049 instead of +$963 from visible rows alone, with a separate line for hidden sleeves and fees), 24h/7d attribution reflects historical capital held at each rebalance (-$1\u202F987 vs. -$519), the Payback screen lists actual fund-held positions ($166 vs. $17 Yield Reserve exit cost), interactive sorting works across all Analytics, AI Arena, Portfolio Compare (with 'Days live'), and Strategy tables, mobile Strategy Catalog cards shrank from 334 px to 117–135 px with zero column overlaps, and automated checks grew from 5\u202F480 to 6\u202F492.",
+        ru: "Главная сводка и таблицы кабинета приведены к полной честности и удобству: строка «ИТОГО» теперь точно равна результату фонда (-$1\u202F049 вместо +$963 только по видимым строкам, с пояснением скрытых стратегий и комиссий), прибыль за 24ч и 7д считается по фактическому капиталу на каждом шаге (-$1\u202F987 вместо -$519), экран окупаемости показывает реальные позиции фонда ($166 цены выхода резерва вместо $17), во всех таблицах аналитики, AI Арены, сравнения портфелей (с колонкой «Дней в работе») и стратегий заработала сортировка по колонкам, карточки каталога на узких экранах стали компактнее (334 → 117–135 px с нулём наложений), а число автопроверок выросло до 6\u202F492.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Stablecoin exit stop", ru: "Стоп стейблкоинов" }, value: { en: "$0.99 block · $0.97 exit", ru: "$0.99 пауза · $0.97 выход" }, tone: "warn" },
+      { label: { en: "Options condor risk", ru: "Риск опционов" }, value: "50% → 8%", tone: "ok" },
+      { label: { en: "Spot pair pricing", ru: "Оценка спот-пар" }, value: "71/346 → 346/346", tone: "ok" },
+      { label: { en: "Zero-risk test pool", ru: "Пул без риска" }, value: "123 → 127", tone: "violet" },
+      { label: { en: "Automated checks", ru: "Автопроверки" }, value: "5\u202F480 → 6\u202F492", tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: {
+          en: "Harder safety caps, exact live pricing & broader automated verification",
+          ru: "Жёстче лимиты риска, точная оценка счёта и больше автоматических проверок",
+        },
+        subtitle: {
+          en: "Verified operational improvements across options sizing, live wallet pricing, zero-risk strategy testing, exchange API efficiency, and test coverage.",
+          ru: "Подтверждённые изменения в ограничении риска опционов, точности живого кошелька, полигоне стратегий, нагрузке на биржу и автотестах.",
+        },
+        rows: [
+          {
+            label: { en: "Max risk cap per options condor strategy", ru: "Лимит риска в опционной стратегии (кондоры)" },
+            beforeLabel: "50%",
+            afterLabel: "8%",
+            beforePct: 100,
+            afterPct: 16,
+            deltaLabel: { en: "-84% max loss cap", ru: "-84% потолок риска" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Live wallet spot pairs priced by exact ticker", ru: "Точно оценённые спот-пары живого счёта" },
+            beforeLabel: "71 / 346",
+            afterLabel: "346 / 346",
+            beforePct: 21,
+            afterPct: 100,
+            deltaLabel: { en: "100% exact match", ru: "100% совпадение" },
+            tone: "ok",
+          },
+          {
+            label: { en: "Zero-risk forward-tested strategies (0% capital)", ru: "Стратегии на проверке без риска (0% капитала)" },
+            beforeLabel: "123",
+            afterLabel: "127",
+            beforePct: 97,
+            afterPct: 100,
+            deltaLabel: { en: "+4 uncorrelated tracks", ru: "+4 независимых трека" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Exchange API request load per minute", ru: "Нагрузка запросов к бирже в минуту" },
+            beforeLabel: { en: "1\u202F015/min", ru: "1\u202F015/мин" },
+            afterLabel: { en: "440–550/min", ru: "440–550/мин" },
+            beforePct: 100,
+            afterPct: 50,
+            deltaLabel: { en: "-46% to -57% load", ru: "-46%…-57% нагрузки" },
+            tone: "info",
+          },
+          {
+            label: { en: "Automated verification coverage", ru: "Автоматические проверки надёжности" },
+            beforeLabel: "5\u202F480",
+            afterLabel: "6\u202F492",
+            beforePct: 84,
+            afterPct: 100,
+            deltaLabel: { en: "+1\u202F012 checks", ru: "+1\u202F012 проверок" },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: {
+          en: "Four-layer safety shield: from stablecoin de-peg watch to verified daily backups",
+          ru: "Четыре рубежа защиты: от контроля стейблкоинов до проверенных копий данных",
+        },
+        subtitle: {
+          en: "Every layer works automatically to guard Yield Reserve capital, isolate Testnet issues, lock down strategy models, and preserve fund history.",
+          ru: "Каждый контур автоматически защищает капитал резерва, изолирует сбои Testnet, запирает автостратегии и бережёт историю фонда.",
+        },
+        steps: [
+          {
+            label: { en: "Stablecoin price watch", ru: "Контроль стейблкоинов" },
+            value: { en: "Every 10 min · $0.97 stop", ru: "Раз в 10 мин · стоп $0.97" },
+            detail: { en: "Dual-source check blocks buys below $0.99 and exits after two readings below $0.97", ru: "Два источника: запрет покупок ниже $0.99 и автовыход при двух замерах ниже $0.97" },
+            tone: "warn",
+          },
+          {
+            label: { en: "OS model lockbox", ru: "Изоляция моделей в ОС" },
+            value: { en: "67 models · No disk/net", ru: "67 моделей · Без сети и ключей" },
+            detail: { en: "System-level restrictions block reading fund files, secret keys, or network sockets", ru: "Ограничения ОС закрывают моделям доступ к файлам фонда, ключам и сети" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Isolated stop boundaries", ru: "Разделение стоп-контуров" },
+            value: { en: "All paper books obey stop", ru: "Стоп-кран на все книги" },
+            detail: { en: "Testnet glitches never halt the fund, while global stops freeze all new paper entries", ru: "Сбои Testnet не тормозят фонд, а общий стоп-кран останавливает все новые входы" },
+            tone: "info",
+          },
+          {
+            label: { en: "Daily verified backups", ru: "Ежедневные копии данных" },
+            value: { en: "7 daily + 4 weekly", ru: "7 дневных + 4 недельных" },
+            detail: { en: "Secret-free snapshots checked by unpacking before replacing older backups", ru: "Архивы без секретов проверяются распаковкой и не затирают историю при сбое" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "42 updates by business focus", ru: "42 обновления по направлениям" },
+        totalLabel: { en: "42 PRs merged", ru: "42 PR влито" },
+        diffSummary: { en: "810 files updated", ru: "810 файлов обновлено" },
+        segments: [
+          {
+            category: "yield",
+            count: 29,
+            detail: {
+              en: "127-strategy lab, 6th-gen ranking (+11.2% vs v2), real CEX margins/fees, 8% options cap & live-book dry-run",
+              ru: "Полигон на 127 стратегий, прогноз 6-го поколения (+11,2% к v2), реальные тарифы CEX, риск опционов 8% и проверка стаканов",
+            },
+          },
+          {
+            category: "ui",
+            count: 7,
+            detail: {
+              en: "Honest Total & Payback tables, universal column sorting, compact mobile cards & live-book scorecard",
+              ru: "Честная строка ИТОГО и окупаемость фонда, сортировка во всех таблицах, компактные карточки и сводка стаканов",
+            },
+          },
+          {
+            category: "safety",
+            count: 4,
+            detail: {
+              en: "Stablecoin $0.99/$0.97 guard, Testnet/fund stop isolation, 2027 exchange holidays & live price alerts",
+              ru: "Сторож стейблкоинов $0.99/$0.97, изоляция сбоев Testnet, календарь праздников 2027 и алерты цен",
+            },
+          },
+          {
+            category: "architecture",
+            count: 2,
+            detail: {
+              en: "Daily verified backup vault, exact 346-pair wallet pricing & -51% exchange API request load",
+              ru: "Ежедневные проверенные копии в отдельном томе, точная оценка 346 пар и снижение нагрузки на биржу вдвое",
+            },
+          },
+        ],
+      },
+    ],
+    prs: [
+      { number: 489, title: "feat(carry,forward-paper): LST WBETH/BNSOL в Spot+Perp, 4 трека alpha_hunt_v1 и автообновление Cboe SKEW", date: "2026-12-24" },
+      { number: 488, title: "feat(alpha): фильтр Cboe SKEW, 4 ортогональные альфы и per-date инференс v6", date: "2026-12-24" },
+      { number: 486, title: "fix(goal100): пары торгуют изученный размер, 43 трека начаты заново", date: "2026-12-24" },
+      { number: 487, title: "fix(options-vrp): кондор рискует 8% капитала вместо 50%", date: "2026-12-24" },
+      { number: 478, title: "fix(calendar,risk,monitoring): праздники KRX 2027, честные тексты риска, алерты на цены эмитентов", date: "2026-12-24" },
+      { number: 480, title: "feat(risk): книги слушаются стоп-крана, Testnet не останавливает фонд", date: "2026-12-24" },
+      { number: 483, title: "fix(research): комиссия Deribit за экспирацию, честная подпись HL-среза, мёртвый признак режимов", date: "2026-12-24" },
+      { number: 482, title: "fix(sandbox): ядро Linux запрещает моделям файлы, сеть и процессы", date: "2026-12-24" },
+      { number: 481, title: "fix(yield-stack): измеренные издержки PT, замена погашенного лота, запрет докупки упавшего PT", date: "2026-12-24" },
+      { number: 479, title: "feat(cex-dex): настоящие уровни ликвидации CEX и плечо 2x рядом с ликвидацией", date: "2026-12-24" },
+      { number: 477, title: "feat(ops): ежедневная проверенная копия данных фонда в отдельный том", date: "2026-12-24" },
+      { number: 484, title: "feat(frontend): сортировка по колонкам во всех таблицах и «Дней в работе» на /portfolio/compare", date: "2026-12-24" },
+      { number: 476, title: "feat(analytics): интерактивная сортировка по колонкам в таблицах /analytics", date: "2026-12-24" },
+      { number: 475, title: "fix(frontend): график и подпись APR в таблице каталога не заходят на соседний столбец", date: "2026-12-24" },
+      { number: 474, title: "feat(crowdcent): promote v6_grandmaster (4/4 folds > v5, +11.2% vs v2) with Crypto Regime + Set-Transformer + TabM", date: "2026-12-24" },
+      { number: 473, title: "feat(yield-stack): честная оценка PT и стоп при обесценивании стейблкоина", date: "2026-12-24" },
+      { number: 472, title: "feat(frontend): компактные карточки каталога стратегий на узких экранах", date: "2026-12-24" },
+      { number: 471, title: "feat(crowdcent): promote v5_champion + CUDA XGBRanker and smart GPU+CPU Colab allocation", date: "2026-12-24" },
+      { number: 470, title: "feat(frontend,api): сводка холостого прогона CEX×DEX на странице стратегии", date: "2026-12-24" },
+      { number: 469, title: "fix(mm): простой маркет-мейкера не возвращает в расчёт выбывшие монеты", date: "2026-12-24" },
+      { number: 466, title: "feat(cex-dex): холостой прогон на Hyperliquid + Bybit в размере реального счёта", date: "2026-12-24" },
+      { number: 468, title: "fix(audit): хвосты аудита 24 декабря на стыке областей", date: "2026-12-24" },
+      { number: 467, title: "feat(crowdcent): offload daily 5-slot training to parallel Google Colab VMs", date: "2026-12-24" },
+      { number: 465, title: "fix(autopilot,yield-stack): сбой Pendle не распродаёт PT, депег виден в NAV, шаг ребалансировки не трогает резерв (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 464, title: "fix(xsec): сбой свечей не режет позиции, мягкий трим держится, стоп повторяется сразу (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 463, title: "fix(testnet,mm): удержание ног, журнал ордеров, markout и штатная остановка (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 462, title: "fix(options,hip3): бумажные сделки исполняются по рыночным правилам", date: "2026-12-24" },
+      { number: 456, title: "fix(cex-dex): комиссии CEX по базовому тарифу каждой площадки", date: "2026-12-24" },
+      { number: 461, title: "fix(arena): комиссия на границе квартала, смена чемпиона из-за таймаута, обрезанные ответы Claude", date: "2026-12-24" },
+      { number: 460, title: "fix(engines,forward-paper,sandbox): опционы, отдельные движки и бумажные испытания (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 458, title: "fix(payback,analytics,frontend): страница фонда, окупаемость и честные цифры на экранах (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 459, title: "fix(telemetry,diagnostics): обрыв живых цен, NAV-guard, doctor и SLA видят сбои (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 453, title: "fix(api,ops): живой счёт, лимиты запросов, устойчивость воркера и инфраструктура (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 455, title: "fix(carry): знаковая история спреда, гейты HIP-3, интервалы фандинга и ликвидация (аудит 24 декабря)", date: "2026-12-24" },
+      { number: 457, title: "feat(autopilot): вес по доказательствам (evidence_full_t) и теневая копия живого фонда", date: "2026-12-24" },
+      { number: 454, title: "fix(crowdcent): overwrite auto-queued rollover submissions on daily run", date: "2026-12-24" },
+      { number: 452, title: "fix(arena,crowdcent,hip3): срочные исправления аудита 24 декабря", date: "2026-12-24" },
+      { number: 451, title: "refactor(mm): разбить run_mm_paper_queue_tick на фазы в apps/mm_as/queue", date: "2026-12-24" },
+      { number: 450, title: "refactor(mm): вынести самостоятельные функции hl_mm_avellaneda_stoikov в apps/mm_as", date: "2026-12-24" },
+      { number: 449, title: "fix(arena): новый отсчёт сравнения с 25 декабря, 06:00 UTC", date: "2026-12-24" },
+      { number: 448, title: "fix(arena,portfolios): честные входы и сравнение в AI Арене и исследованиях", date: "2026-12-24" },
+      { number: 445, title: "fix(frontend,carry,telemetry,testnet): вторая часть исправлений аудита 23 декабря", date: "2026-12-24" },
+    ],
+  },
   {
     id: "daily-2026-12-23",
     era: "ai-arena-v3",
     date: "2026-12-23",
     versionTag: "2026-12-23 · 13 PRs",
     categories: ["yield", "safety", "ui", "architecture"],
-    isFeatured: true,
     title: {
       en: "123-strategy zero-risk testing pool, 5-slot macro ranking, urgent live risk shields & executive previews",
       ru: "Полигон на 123 стратегии без риска, 5-слотовый макро-прогноз, щиты боевого капитала и наглядные превью",
