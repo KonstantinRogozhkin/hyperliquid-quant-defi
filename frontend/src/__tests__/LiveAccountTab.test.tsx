@@ -971,7 +971,7 @@ describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
     expect(screen.getByText("Thin")).toBeInTheDocument();
 
     // HIP-3 Live L2 Opps toggle & NY_OPEN badge
-    expect(screen.getByText("NY_OPEN")).toBeInTheDocument();
+    expect(screen.getByText("US stocks: NY_OPEN")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Live L2 Opps" }));
     expect(screen.getByText("NVDA")).toBeInTheDocument();
     // legs render as Short / Long chips
