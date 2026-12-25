@@ -640,7 +640,7 @@ def test_h19_m18_l4_analytics_net_streaks_risk_exposure_and_single_parquet_read(
     orig_read_parquet = pd.read_parquet
 
     def counting_read_parquet(path, *args, **kwargs):
-        p = Path(path).resolve()
+        p = Path(getattr(path, "name", path)).resolve()  # the cached reader passes an open file
         read_counts[p] = read_counts.get(p, 0) + 1
         return orig_read_parquet(path, *args, **kwargs)
 

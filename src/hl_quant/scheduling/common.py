@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 from hl_quant.common.env import env_bool, env_float
-from hl_quant.log_safety import redact_log_text
+from hl_quant.common.redaction import redact_log_text
 
 
 ROOT_DIR = Path(__file__).resolve().parents[3]

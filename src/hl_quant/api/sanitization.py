@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.env import expose_account_address
-from hl_quant.log_safety import _BOT_TOKEN_RE as _BOT_TOKEN_RE, _HEX64_RE as _HEX64_RE, redact_secrets as _redact_secrets
+from hl_quant.common.redaction import _BOT_TOKEN_RE as _BOT_TOKEN_RE, _HEX64_RE as _HEX64_RE, redact_secrets as _redact_secrets
 from hl_quant.metrics import read_v2_architecture_summary
 from hl_quant.common.portfolio_store import portfolio_store
 

@@ -493,13 +493,10 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) ->
             ts_ms = _i(rec.get("ts_ms"))
             if ts_ms <= 0:
                 continue
-            job = str(rec.get("job") or "?")[:64]
-            partial = str(rec.get("partial") or "")[:64]  # a run of one book or portfolio, not of the whole job
-            label = f"{job} ({partial})" if partial else job
-            state = str(rec.get("state") or "unknown")
-            dur = _f(rec.get("duration_s"))
-            code = rec.get("exit_code")
-            attempts = _i(rec.get("attempts")) or 1
+            job, partial = str(rec.get("job") or "?")[:64], str(rec.get("partial") or "")[:64]
+            label = f"{job} ({partial})" if partial else job  # a run of one book or portfolio, not of the whole job
+            state, dur = str(rec.get("state") or "unknown"), _f(rec.get("duration_s"))
+            code, attempts = rec.get("exit_code"), _i(rec.get("attempts")) or 1
             events.append(
                 _event(
                     source=WORKER_RUNS_FILE,
