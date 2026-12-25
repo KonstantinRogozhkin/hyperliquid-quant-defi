@@ -216,7 +216,9 @@ def test_tick_accrues_on_held_mix_and_persists_it(tmp_path: Path) -> None:
     assert st["cum_yield_stack_switch_cost_usd"] == 0.0
     held_apr = 0.375 * 12.0 + 0.3125 * 10.0 + 0.3125 * 11.0
     assert st["yield_stack_apr_pct"] == round(held_apr, 2)
-    assert st["sleeve_cum_pnl_usd"]["hyperevm_yield_stack"] == pytest.approx(40_000.0 * held_apr / 100.0 / 8760.0, abs=1e-3)
+    # DefiLlama's yields are compounded over a year, so an hour earns a little less than 1/8760 of them.
+    hour = sum(f * ((1.0 + apy / 100.0) ** (1.0 / 8760.0) - 1.0) for f, apy in ((0.375, 12.0), (0.3125, 10.0), (0.3125, 11.0)))
+    assert st["sleeve_cum_pnl_usd"]["hyperevm_yield_stack"] == pytest.approx(40_000.0 * hour, abs=1e-3)
 
 
 def test_tick_pays_forced_switch_out_of_the_stack(tmp_path: Path) -> None:
@@ -373,7 +375,7 @@ def test_tick_marks_a_held_pt_lot_and_keeps_its_locked_rate(tmp_path: Path) -> N
     assert lot["entry_apr_pct"] == 13.0 and lot["mark_apr_pct"] == 12.5 and lot["maturity_ms"] == maturity
     yr = 365.0 * 86_400_000
     pt_ret = pt_price(12.5, (maturity - t_now) / yr) / pt_price(13.0, (maturity - t_now + H_MS) / yr) - 1.0
-    hourly = lambda apr: apr / 100.0 / 8760.0  # noqa: E731
+    hourly = lambda apy: (1.0 + apy / 100.0) ** (1.0 / 8760.0) - 1.0  # noqa: E731
     expected = 40_000.0 * (0.375 * pt_ret + 0.3125 * hourly(10.0) + 0.3125 * hourly(11.0))
     assert st["sleeve_cum_pnl_usd"]["hyperevm_yield_stack"] == pytest.approx(expected, abs=1e-3)
 

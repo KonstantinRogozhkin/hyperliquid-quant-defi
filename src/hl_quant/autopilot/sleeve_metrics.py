@@ -1000,7 +1000,7 @@ def collect_desk_sleeve_metrics(
         "yield_stack_healthy": ys_healthy,
         "yield_stack_protocol_count": len(ys_protocol_aprs),
         "yield_stack_protocol_aprs": {k: round(v, 4) for k, v in ys_protocol_aprs.items()},
-        # Every allocatable instrument by id, plus blocked loops for their borrow rate, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
+        # Every row by id, those closed to new money included, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
         "yield_stack_instrument_quotes": ys_instrument_quotes,
         **ys_feed,
         "live_hyperliquid_earn_usdc_apy_pct": round(as_float(ys_inputs.get("hyperliquid_earn_usdc_apy_pct"), 0.0), 4),

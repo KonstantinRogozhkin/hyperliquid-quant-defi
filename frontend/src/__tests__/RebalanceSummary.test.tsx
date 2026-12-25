@@ -23,6 +23,12 @@ it("explains a failed payback despite exceeding the total drift threshold", () =
   expect(screen.getByText(/Оценка разовых затрат/)).toHaveTextContent("$0.37");
 });
 
+it("says that a tick without fresh prices only sold the broken lot", () => {
+  localStorage.setItem("hl_desk_lang", "ru");
+  render(<LangProvider><RebalanceSummary risk={{ ...risk, rebalance_skip_reason: "stale_prices_stop_only" }} /></LangProvider>);
+  expect(screen.getByText(/Нет свежих цен · продан только лот/)).toBeInTheDocument();
+});
+
 it("separates actual defensive costs from a rejected full plan", () => {
   localStorage.setItem("hl_desk_lang", "ru");
   render(<LangProvider><RebalanceSummary risk={{

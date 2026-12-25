@@ -146,6 +146,7 @@ def _mark_cta(
                     (watch_marks.get("crisis_cta") or {}).get(coin),
                     now_ms=ctx.ts_ms,
                     monitoring=False,
+                    stop_only=ctx.stop_only,
                 )["price"]
     cta_mark_map: dict[str, float] = {}
     for c, vals in market.closes_map.items():
@@ -230,7 +231,15 @@ def _mark_cta(
         short_troughs=prev_short_troughs,
         long_peaks=prev_long_peaks,
     )
-    cta_reduce_only = ctx.cb_halted or (
+    if ctx.stop_only:
+        # Without fresh prices the signal waits: a leg closed now would be booked at a price nobody quotes.
+        cta_snap |= {
+            "weights": dict(cta_prev_ref),
+            "unchanged_coins": sorted(cta_prev_ref),
+            "short_troughs": prev_short_troughs,
+            "long_peaks": prev_long_peaks,
+        }
+    cta_reduce_only = ctx.cb_halted or ctx.stop_only or (
         ctx.risk_policy is not None
         and ctx.previous_budget.get("mode", "normal") != "normal"
         and ctx.previous_budget.get("day_utc") == ctx.ts_ms // 86_400_000

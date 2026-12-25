@@ -283,7 +283,7 @@ def _decide_rebalance(
                     derisk_blocked_payback_donors.add(sk)
     derisk_blocked_payback_only = bool(derisk_blocked_payback_donors)
 
-    should_rebalance = (not book.nav_guard_triggered) and (
+    should_rebalance = (not book.nav_guard_triggered) and (not ctx.stop_only) and (
         (is_initial and not ctx.cb_halted)
         or normal_rebal_due
         or hard_breach
@@ -295,6 +295,8 @@ def _decide_rebalance(
     if not should_rebalance and not is_initial:
         if book.nav_guard_triggered:
             rebalance_skip_reason = "nav_guard_triggered"
+        elif ctx.stop_only:
+            rebalance_skip_reason = "stale_prices_stop_only"
         elif bands.hlp_lockup_blocked_w > 1e-6 and bands.model_deadband_triggered and not eff_deadband_triggered:
             rebalance_skip_reason = "hlp_lockup_active"
         elif eff_deadband_triggered and ctx.cb_halted and not hard_breach:

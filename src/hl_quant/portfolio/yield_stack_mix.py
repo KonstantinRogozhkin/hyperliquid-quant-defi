@@ -30,6 +30,7 @@ import math
 import re
 from typing import Any
 
+from hl_quant.common.num import opt_finite_float
 from hl_quant.portfolio.issuer_peg import IssuerPegs, peg_factor
 from hl_quant.portfolio.pt_loop import PT_LOOP_FRICTION_PCT
 
@@ -58,8 +59,9 @@ def instrument_leverage(instrument: object) -> float:
 class InstrumentQuote:
     """One Yield Stack row: the instrument, its issuer group and its current net APR.
 
-    ``borrow_apr_pct`` is the loan rate behind a PT loop. ``tradable`` is False for a blocked loop: it still
-    marks a held loop, but no new lot is opened in it.
+    ``borrow_apr_pct`` is the loan rate behind a PT loop. ``tradable`` is False for a row closed to new money (a
+    blocked loop, a rate at or below zero): it still marks a held lot, but no new lot is opened in it.
+    ``mean_apr_pct`` is what a row that follows the last hour of HYPE funding earns at the 30-day mean of it.
     """
 
     instrument_id: str
@@ -71,6 +73,7 @@ class InstrumentQuote:
     borrow_apr_pct: float | None = None
     tradable: bool = True
     unverified_borrow: bool = False
+    mean_apr_pct: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,13 +144,20 @@ def parse_instrument_quote(row: Mapping[str, Any], group: str) -> InstrumentQuot
         borrow_apr_pct=borrow if borrow > 0.0 else None,
         tradable=not blocked,
         unverified_borrow="unverified" in rate_type,
+        mean_apr_pct=opt_finite_float(row.get("mean_apr_pct")),
     )
 
 
 def mark_only_quotes(rows: Iterable[Any]) -> list[InstrumentQuote]:
-    """Blocked loops: closed to new money, but their borrow rate still marks a held loop on the same collateral."""
-    quotes = (parse_instrument_quote(r, str(r.get("issuer_group") or "")) for r in rows if isinstance(r, Mapping))
-    return [q for q in quotes if not q.tradable and q.borrow_apr_pct is not None]
+    """Every row of the scan as a quote closed to new money: what a held lot earns now, below zero included.
+
+    The caller puts the rows open to new money over them. A benchmark is not an instrument of the stack.
+    """
+    return [
+        replace(parse_instrument_quote(r, str(r.get("issuer_group") or "")), tradable=False)
+        for r in rows
+        if isinstance(r, Mapping) and "benchmark" not in f"{r.get('name')} {r.get('rate_type')}".lower()
+    ]
 
 
 def series_mark(marks: Iterable[PtMark], lot: Mapping[str, Any]) -> PtMark | None:
@@ -284,6 +294,18 @@ def pt_price(yield_pct: float, years: float) -> float:
     if years <= 0.0:
         return 1.0
     return (1.0 + max(-0.99, yield_pct / 100.0)) ** (-years)
+
+
+def _follows_funding(instrument: str) -> bool:
+    """True for a lot hedged with a HYPE short: its rate is the last hour's funding, not a yield over a year."""
+    return "short hype" in instrument.lower()
+
+
+def lot_return(instrument: str, rate_pct: float, hours: float) -> float:
+    """What a lot earns over ``hours`` at an unchanged rate: a yearly yield is compounded, funding is not."""
+    if _follows_funding(instrument):
+        return rate_pct / 100.0 / HOURS_PER_YEAR * hours
+    return (1.0 + max(-0.99, rate_pct / 100.0)) ** (hours / HOURS_PER_YEAR) - 1.0
 
 
 def _with_swap_cost(lot: dict[str, Any], own: PtMark | None, limit_bps: float = math.inf) -> None:
@@ -525,6 +547,11 @@ def resolve_held_mix(
     pegs = pegs or IssuerPegs()
     unquoted = sorted(unquoted)
     q_map: Mapping[str, InstrumentQuote] = quotes or {}
+    # The best rate of an issuer whose every row is closed to new money, a loss included.
+    closed_aprs: dict[str, float] = {}
+    for q in q_map.values():
+        if not q.tradable and q.group not in protocol_aprs:
+            closed_aprs[q.group] = max(q.apr_pct, closed_aprs.get(q.group, -math.inf))
     hours = max(0.0, accrual_hours)
     held = {str(p): float(f) for p, f in (held_fractions or {}).items() if float(f) > 1e-9}
     adopts_target = not held and not in_cash
@@ -591,9 +618,9 @@ def resolve_held_mix(
             mark_now = lot_quotes[inst].apr_pct
         elif not inst and p in protocol_aprs:
             mark_now = float(protocol_aprs[p])
-        elif not lot.get("fixed") and p in protocol_aprs:
+        elif not lot.get("fixed") and (p in protocol_aprs or p in closed_aprs):
             # A floating rate is not locked: without its own quote it earns no more than the issuer pays now.
-            mark_now = min(mark_prev, float(protocol_aprs[p]))
+            mark_now = min(mark_prev, float(protocol_aprs[p] if p in protocol_aprs else closed_aprs[p]))
         else:
             mark_now = mark_prev  # a PT keeps the yield it was bought at until it is quoted again
         maturity = lot.get("maturity_ms")
@@ -615,7 +642,11 @@ def resolve_held_mix(
             if unbuyable:
                 forward[p] = min(mark_now, float(lot.get("entry_apr_pct") or 0.0))
         else:
-            rets[p] = mark_now / 100.0 / HOURS_PER_YEAR * hours
+            rets[p] = lot_return(inst, mark_now, hours)
+            if mark_now <= 0.0 and _follows_funding(inst):
+                # An hour of negative funding costs what it costs, but is not a rate to plan on.
+                usual = lot_quotes[inst].mean_apr_pct if inst in lot_quotes else None
+                forward[p] = float(lot.get("entry_apr_pct") or 0.0) if usual is None else usual
         lot["mark_apr_pct"] = round(mark_now, 4)
         lots[p] = lot
     settled_ret = 0.0
@@ -670,7 +701,9 @@ def resolve_held_mix(
         else:
             cost_frac += h_f * policy.leg_cost_bps(h_lot) + t_f * policy.leg_cost_bps(t_lot)
             turnover += h_f + t_f
-    cost = alloc_usd * cost_frac / 1e4
+    # The shares are of the stack after its marks, so their dollars are too: a lot sold after a crash is a smaller one.
+    stack_usd = alloc_usd * grow
+    cost = stack_usd * cost_frac / 1e4
     changes = cost_frac > 1e-12
     worth_a_trade = turnover >= policy.min_trade_fraction
 
@@ -703,12 +736,12 @@ def resolve_held_mix(
                 new_fracs.pop(p, None)
                 new_lots.pop(p, None)
         new_held_apr = _mix_apr(new_fracs, new_lots)
-        exit_cost_usd = alloc_usd * exit_cost_frac / 1e4
+        exit_cost_usd = stack_usd * exit_cost_frac / 1e4
         return YieldStackMix(
             new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
             exit_cost_usd, exit_cost_frac > 1e-12 or sale_loss is not None, reason, new_lots, period_ret, matured,
             stopped=tuple(breached) if sale_loss is not None else (),
-            settled_return=settled_ret - (exit_cost_frac / 1e4 if sale_loss is not None else 0.0),
+            settled_return=settled_ret - (grow * exit_cost_frac / 1e4 if sale_loss is not None else 0.0),
         )
 
     due = pegs.due_stops(drifted)
@@ -720,13 +753,14 @@ def resolve_held_mix(
             sale_loss[p] = 1.0 - kept
         return _exit_issuers(due, f"forced_depeg({','.join(due)})", sale_loss)
 
-    # An issuer without a quote is sold on its own. A PT close to maturity only left the scanner's window:
-    # it redeems at par for free, so it is held and keeps the yield it was last marked at. A PT whose series is
-    # still quoted only left the entry filters: it is held at that quote.
+    # An issuer without any quote is sold on its own; a rate below zero is a quote. A PT close to maturity only left
+    # the scanner's window: it redeems at par for free, so it is held and keeps the yield it was last marked at. A PT
+    # whose series is still quoted only left the entry filters: it is held at that quote.
     missing = sorted(
         p
         for p in drifted
         if p not in protocol_aprs
+        and p not in closed_aprs
         and not runs_off(lots[p], now_ms, policy.pt_runoff_days)
         and series_mark(marks, lots[p]) is None
     )
@@ -753,7 +787,7 @@ def resolve_held_mix(
                 new_fracs.pop(p, None)
                 new_lots.pop(p, None)
         new_held_apr = _mix_apr(new_fracs, new_lots)
-        trim_cost_usd = alloc_usd * trim_cost_frac / 1e4
+        trim_cost_usd = stack_usd * trim_cost_frac / 1e4
         return YieldStackMix(
             new_fracs, round(new_held_apr, 4), dict(target_fractions), target_apr_pct,
             trim_cost_usd, trim_cost_frac > 1e-12, reason, new_lots, period_ret, matured, settled_return=settled_ret,
@@ -797,7 +831,7 @@ def resolve_held_mix(
         entry_cost_frac = sum(f * policy.leg_cost_bps(new_lots[p]) for p, f in bought.items())
         return YieldStackMix(
             new_fracs, round(_mix_apr(new_fracs, new_lots), 4), dict(target_fractions), target_apr_pct,
-            alloc_usd * entry_cost_frac / 1e4, True, f"cash_entry({','.join(sorted(bought))})", new_lots, period_ret,
+            stack_usd * entry_cost_frac / 1e4, True, f"cash_entry({','.join(sorted(bought))})", new_lots, period_ret,
             matured, settled_return=settled_ret,
         )
     uplift_daily_usd = (target_apr_pct - held_apr) / 100.0 * alloc_usd / 365.0

@@ -16,7 +16,7 @@ from typing import Any
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.domain.positions import PositionSnapshot, position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY, engine_of
-from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, any_cost_measured
+from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, any_cost_measured, lot_return
 
 __all__ = [
     "SleeveBook",
@@ -234,6 +234,8 @@ def yield_stack_rows(
         apr = as_float(lot.get("mark_apr_pct"), stack_apr_pct)
         name = str(lot.get("instrument") or protocol)
         row = _row(name, alloc_usd * fraction, apr, lot.get("maturity_ms"), policy.leg_cost_bps(lot))
+        if not blocked:
+            row["carry_per_day_usd"] = alloc_usd * fraction * lot_return(name, apr, 24.0)  # as the fund accrues it
         if lot.get("asset_px"):
             price = as_float(lot["asset_px"])
             row |= {"asset_px": price, "status_en": f"Stablecoin at ${price:.3f}", "status_ru": f"Стейблкоин по ${price:.3f}"}

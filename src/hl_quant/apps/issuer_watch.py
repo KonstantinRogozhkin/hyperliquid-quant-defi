@@ -54,7 +54,7 @@ def _sale_price(client: httpx.Client, series: dict[str, Any], lot_usd: float, de
 
 
 def sample_issuer_prices(root: Path, client: httpx.Client, now_ms: int | None = None) -> list[str]:
-    """Take one reading of every issuer with a live PT; returns the held issuers now due to be sold.
+    """Take one reading of every issuer with a PT; returns the held issuers now due to be sold.
 
     Readings closer together than the interval are skipped: a restart must not turn one bad price into two.
     """
@@ -68,13 +68,20 @@ def sample_issuer_prices(root: Path, client: httpx.Client, now_ms: int | None = 
     mix = dict_or_empty(state.get("yield_stack_held_mix"))
     stack_usd = as_float(dict_or_empty(state.get("sleeve_allocations_usd")).get("hyperevm_yield_stack"))
     snapshot = read_json_safe(root / "hl_hyperevm_yield_stack" / "snapshot.json") or {}
-    series = _series_by_issuer(dict_or_empty(snapshot.get("inputs")).get("pendle_pt_marks"), lots)
+    marks = dict_or_empty(snapshot.get("inputs")).get("pendle_pt_marks")
+    series = _series_by_issuer(marks, lots)
+    before = dict_or_empty(previous.get("issuers"))
+    held = held_issuers(state)
+    for issuer, row in before.items():
+        # Pendle's hourly market list may fail, or leave out a drained pool. A coin is read on from its last row: the
+        # stop must not wait for the list.
+        if issuer not in series and (issuer in held or not marks) and dict_or_empty(row).get("asset"):
+            series[issuer] = row
     if not series:
         return []
     assets = {issuer: str(row["asset"]).lower() for issuer, row in series.items()}
     market = fetch_llama_prices(client, assets.values(), now_ms=now_ms)
     pendle = fetch_pendle_prices(client, assets.values())
-    before = dict_or_empty(previous.get("issuers"))
     rows: dict[str, dict[str, Any]] = {}
     for issuer, asset in assets.items():
         seen = market.get(asset) or {}
@@ -82,14 +89,15 @@ def sample_issuer_prices(root: Path, client: httpx.Client, now_ms: int | None = 
         old = dict_or_empty(before.get(issuer))
         decimals = as_int(seen.get("decimals") or old.get("decimals") or 18)
         sale = None
-        if needs_sale_quote(*feeds):
+        if needs_sale_quote(*feeds) and series[issuer].get("pt"):
             lot_usd = stack_usd * as_float(mix.get(issuer)) or _DEFAULT_LOT_USD
             sale = _sale_price(client, series[issuer], lot_usd, decimals, now_ms)
         rows[issuer] = {
             **next_reading(old, market=feeds[0], pendle=feeds[1], sale=sale, now_ms=now_ms),
             "asset": asset,
             "decimals": decimals,
+            **{key: series[issuer].get(key) for key in ("pt", "net_apr_pct", "maturity_ms")},
         }
     doc = {"observed_ms": now_ms, "issuers": rows}
     write_json_atomic(path, doc)
-    return IssuerPegs.read(doc, stopped={}, now_ms=now_ms).due_stops(held_issuers(state))
+    return IssuerPegs.read(doc, stopped={}, now_ms=now_ms).due_stops(held)

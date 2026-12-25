@@ -689,6 +689,15 @@ def _eth_batch_call(
     return [str(res or "0x") for res in raw_results]
 
 
+def _token0_is_usdc(token0_hex: str | None) -> bool:
+    """Token order of a USDC/USDT0 pool. An RPC error of this one item reads as ``0x``: the price has no direction then."""
+    token0 = "0x" + str(token0_hex or "")[-40:].lower()
+    usdc, usdt0 = (HYPEREVM_TOKENS[symbol][0].lower() for symbol in ("USDC", "USDT0"))
+    if token0 not in (usdc, usdt0):
+        raise ValueError("token0 of a stable pool was not read")
+    return token0 == usdc
+
+
 def fetch_stable_peg_usdt0_per_usdc(
     client: httpx.Client,
     *,
@@ -696,14 +705,9 @@ def fetch_stable_peg_usdt0_per_usdc(
     include_dislocated: bool = False,
 ) -> tuple[float, float, str]:
     """Read live on-chain ``USDT0 per 1 USDC`` rate from HyperEVM 1bp stable pools."""
-    usdc_addr = HYPEREVM_TOKENS["USDC"][0].lower()
     if not STABLE_PEG_POOLS:
         return 1.0, 1.0, "fallback_1.0"
-    eth_calls: list[tuple[str, str]] = []
-    for _name, pool_addr, _fee_bps in STABLE_PEG_POOLS:
-        eth_calls.append((pool_addr, SEL_SLOT0))
-        eth_calls.append((pool_addr, SEL_LIQUIDITY))
-        eth_calls.append((pool_addr, SEL_TOKEN0))
+    eth_calls = [(addr, sel) for _name, addr, _fee in STABLE_PEG_POOLS for sel in (SEL_SLOT0, SEL_LIQUIDITY, SEL_TOKEN0)]
     try:
         raw_hexes = _eth_batch_call(client, eth_calls, rpc_url=rpc_url, allow_item_errors=True)
     except Exception:
@@ -714,10 +718,7 @@ def fetch_stable_peg_usdt0_per_usdc(
             s0, liq_h, t0_h = raw_hexes[idx * 3 : idx * 3 + 3]
             if not s0 or len(s0) < 66 or int(liq_h or "0x0", 16) <= 0:
                 continue
-            sq = int(s0[2:66], 16)
-            t0 = ("0x" + t0_h[-40:]).lower()
-            invert = t0 != usdc_addr
-            px = decode_v3_price_from_sqrt_x96(sq, dec0=6, dec1=6, invert=invert)
+            px = decode_v3_price_from_sqrt_x96(int(s0[2:66], 16), dec0=6, dec1=6, invert=not _token0_is_usdc(t0_h))
             if 0.95 <= px <= 1.05 or (include_dislocated and px > 0):
                 return px, fee_bps, name
         except Exception as exc:
@@ -1393,8 +1394,7 @@ def scan_stable_peg_sweep_opportunities(
             if not s0 or len(s0) < 66 or liq_raw <= 0:
                 continue
             sq = int(s0[2:66], 16)
-            t0 = ("0x" + t0_h[-40:]).lower()
-            t0_is_usdc = t0 == usdc_addr
+            t0_is_usdc = _token0_is_usdc(t0_h)
             px = decode_v3_price_from_sqrt_x96(sq, dec0=6, dec1=6, invert=not t0_is_usdc)
             if not (0.95 <= px <= 1.05):
                 continue
