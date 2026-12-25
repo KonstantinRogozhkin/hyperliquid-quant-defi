@@ -517,8 +517,8 @@ def _stamp(archive: Path) -> datetime:
 def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
     """Keep one copy a day for a week and one a week for a month, within ``max_total_bytes``.
 
-    A complete copy beats a partial one of the same day or week. The newest copy, the newest complete copy and the
-    one with the fund history that the newest copy lacks always stay.
+    A complete copy beats a partial one of the same day or week. The newest copy and the newest complete copy always
+    stay, and so do the copy whose fund history the newest one lacks and the copy with the longest history until then.
     """
     archives = list_archives(backup_dir)
     complete = {a for a in archives if _is_complete(a)}
@@ -530,12 +530,13 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
             if key not in best or (archive in complete and best[key] not in complete):
                 best[key] = archive
         keep.update(best[key] for key in sorted(best, reverse=True)[:count])
-    lost_history = {(read_json_safe(_sidecar(a)) or {}).get("lost_history") for a in archives[:1]}
-    protected = {
-        *archives[:1],
-        *[a for a in archives if a in complete][:1],
-        *[a for a in archives if a.name in lost_history],
-    }
+    info = {a: read_json_safe(_sidecar(a)) or {} for a in archives}
+    lost_history = next((info[a].get("lost_history") for a in archives[:1]), None)
+    protected = {*archives[:1], *[a for a in archives if a in complete][:1]}
+    if lost_history:
+        protected.update(a for a in archives if a.name == lost_history)
+        # A second loss while the first one is still open: the copies in between have more ticks than that one.
+        protected.add(max(archives, key=lambda a: int((info[a].get("fund") or {}).get("ticks") or 0)))
     keep |= protected
     total = sum(a.stat().st_size for a in keep)
     for archive in sorted(keep - protected):  # oldest first

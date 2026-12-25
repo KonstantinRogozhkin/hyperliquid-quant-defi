@@ -336,6 +336,22 @@ def test_longest_history_is_kept_even_when_its_copy_was_incomplete(data: Path, t
     assert [a.name for a in db.list_archives(dest)] == [newest, longest, complete]
 
 
+def test_second_loss_does_not_rotate_out_the_history_made_after_the_first_one(data: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "backups"
+    first = _lost_history(data, dest)[-1]  # nobody restores or accepts it, and the fund goes on for ten days
+    for day in range(4, 14):
+        for n in range(3):
+            _fund_tick(data, _hour(NOW + timedelta(days=day), n))
+        second = _backup(data, dest, now=NOW + timedelta(days=day, hours=1))["archive"]
+    shutil.rmtree(data / "hl_autopilot")
+    for day in range(14, 74, 3):
+        newest = _backup(data, dest, now=NOW + timedelta(days=day))["archive"]
+    with db._writable(dest):
+        db.prune_archives(dest, max_total_bytes=1)
+    assert [a.name for a in db.list_archives(dest)] == [newest, second, first]
+    assert db.verify_archive(dest / second)["fund"]["ticks"] == 30
+
+
 def test_operator_accepts_a_reset_fund_and_the_old_copies_rotate_out(data: Path, tmp_path: Path) -> None:
     dest = tmp_path / "backups"
     env = {"HL_BACKUP_DIR": str(dest), "HL_BACKUP_MIN_FREE_GB": "0.5"}
