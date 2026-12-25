@@ -28,6 +28,7 @@ from hl_quant.autopilot.risk_budget import AllocationBudget, PaperRiskPolicy
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.autopilot.trial_inputs import freeze_inputs
 from hl_quant.common.io import write_json_atomic
+from hl_quant.diagnostics.telemetry._shared import normalize_rebalance_reason
 from hl_quant.portfolio.coin_risk import CoinRisk
 from hl_quant.portfolio.sleeve_trades import funded_intervals
 
@@ -371,6 +372,24 @@ def test_selling_the_cta_is_charged_to_the_fund(tmp_path: Path) -> None:
     assert st["risk_telemetry"]["tick_rebalance_cost_usd"] == pytest.approx(sold * book * CFG.cta_turnover_cost_bps / 1e4, rel=0.05)
 
 
+def test_plan_that_sells_the_cta_counts_its_legs_in_the_estimate(tmp_path: Path) -> None:
+    _, target = _settled(tmp_path)
+    cta = {"weights": {"BTC": -0.5, "ETH": -0.5}, "last_closes": {"BTC": 100.0, "ETH": FALLING["ETH"][-1]}}
+    weights = {**target, "crisis_cta": 0.015, RESERVE: target[RESERVE] - 0.015}  # under its 2% limit, so nothing is urgent
+    bought = {"crisis_cta": {"buy": T0 - HOUR_MS}}  # too fresh to be swept as a leftover: the plan is only quoted
+
+    def estimate(bps: float) -> tuple[float, dict[str, Any]]:
+        fund = Fund(tmp_path / f"cta{bps}", weights, last_rebalance_h=1.0, cta_state=cta, sleeve_trade_ms=bought)
+        st = fund.tick(0, _sleeves(), cfg=replace(CFG, cta_turnover_cost_bps=bps), closes=FALLING)
+        return st["risk_telemetry"]["est_rebalance_cost_usd"], st
+
+    (free, _), (paid, st) = estimate(0.0), estimate(10.0)
+    sold = (0.015 - st["target_weights"]["crisis_cta"]) * NAV
+    book = sum(abs(w) for w in st["cta_state"]["weights"].values())
+    assert sold > 0.005 * NAV and book > 0.1
+    assert paid - free == pytest.approx(sold * book * 10.0 / 1e4, rel=0.05)
+
+
 def test_curve_of_an_unfunded_cta_is_flat_in_old_ticks_too(tmp_path: Path) -> None:
     store = tmp_path / "hl_autopilot"
     ticks = [T0 + i * DAY_MS for i in range(6)]
@@ -435,6 +454,10 @@ def test_broken_limit_is_the_one_that_sells() -> None:
     assert broken({SHOCK: 0.11, VR: 0.11}) == ("xs_cap", None)
     assert broken({SHOCK: 0.16, VR: 0.03}) == ("coin_cap", "BTC")
     assert broken({SHOCK: 0.01}, "defensive") == ("loss_budget", None)
+    # A sleeve the policy closes is sold whatever its size, and a limit that is switched off (0) is never the reason.
+    policy = replace(policy, net_delta_cap=0.0)
+    assert broken({"stat_arb_paper": 0.10, SHOCK: 0.05}) == ("closed_sleeve", None)
+    assert broken({SHOCK: 0.05}) == (None, None)
 
 
 def test_idle_reserve_put_to_work_has_its_own_reason(tmp_path: Path) -> None:
@@ -447,6 +470,8 @@ def test_idle_reserve_put_to_work_has_its_own_reason(tmp_path: Path) -> None:
 
 
 def test_risk_cuts_count_as_protective_costs() -> None:
+    # The state counts these cuts as cap breaches; the diagnostics page must not count them again under another name.
+    assert {normalize_rebalance_reason(r) for r in ("drawdown_brake", "volatility_target")} == {"cap_breach"}
     ticks = pd.DataFrame({"tick_ms": [T0, T0 + HOUR_MS], "config_hash": "a", "rebalance_cost_usd": [1.0, 2.0], "overlay_rebal_cost_usd": 0.0})
     rows = pd.DataFrame({"tick_ms": [T0, T0 + HOUR_MS], "reason": ["drawdown_brake", "deadband_drift(6.00%)"], "trigger_reason": ["paper_risk_budget", "drift_band_breach"]})
     spent = transfer_costs(ticks, rows, T0 + HOUR_MS)["1"]["physical_by_reason_usd"]

@@ -77,6 +77,7 @@ const BROKEN_LIMIT_LABELS: Record<string, { en: string; ru: string }> = {
   xs_cap: { en: "all XS baskets", ru: "все XS-корзины" },
   cta_cap: { en: "Crisis CTA", ru: "Crisis CTA" },
   net_delta_cap: { en: "net delta", ru: "нетто-дельта" },
+  closed_sleeve: { en: "strategy closed for this portfolio", ru: "стратегия закрыта для портфеля" },
 };
 
 /** Which limit a risk cut hit: "STRK 0.8% / 0.73%". Empty for other rebalances and for old rows. */

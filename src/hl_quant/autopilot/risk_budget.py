@@ -516,11 +516,14 @@ class AllocationBudget:
         """The first limit the held weights break, in the order ``limit`` applies them, for the rebalance journal."""
         delta = coin_weights(held, self.exposures)
         worst = max(delta, key=lambda c: cap_usage(delta[c], self.cap_for(c)), default="")
+        closed = sum(held.get(key, 0.0) for key in self.policy.quarantined_sleeves())
+        net_cap = self.policy.net_delta_cap * self.nav_ratio if self.policy.net_delta_cap > 0.0 else float("inf")
         shares = (
+            ("closed_sleeve", "", closed, 0.0),
             ("cta_cap", "", held.get("crisis_cta", 0.0), self.policy.cta_cap),
             ("xs_cap", "", sum(held.get(key, 0.0) for key in XS), self.policy.xs_cap),
             ("coin_cap", worst, abs(delta.get(worst, 0.0)), self.cap_for(worst)),
-            ("net_delta_cap", "", abs(sum(delta.values())), self.policy.net_delta_cap * self.nav_ratio),
+            ("net_delta_cap", "", abs(sum(delta.values())), net_cap),
         )
         name, coin, value, cap = next((s for s in shares if s[2] > s[3] + 1e-10), ("", "", 0.0, 0.0))
         if self.mode == "defensive" and any(held.get(key, 0.0) > 0.0 for key in RISK_ON):

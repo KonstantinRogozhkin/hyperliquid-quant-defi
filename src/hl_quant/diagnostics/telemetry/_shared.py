@@ -330,7 +330,7 @@ def normalize_rebalance_reason(raw: str | None) -> str:
         return s
     if "initial" in s:
         return "initial"
-    if "hard_limit" in s or "cap" in s or "breach" in s:
+    if "hard_limit" in s or "cap" in s or "breach" in s or s in {"drawdown_brake", "volatility_target"}:
         return "cap_breach"
     if "readiness" in s or "gate" in s:
         return "readiness_change"

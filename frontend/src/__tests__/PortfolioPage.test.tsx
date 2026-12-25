@@ -348,6 +348,7 @@ describe("portfolio page helpers", () => {
     expect(brokenLimitText(cut, "ru")).toBe("STRK 0.81% / 0.73%");
     expect(brokenLimitText({ risk_limit: "xs_cap", risk_value_pct: 20.6, risk_limit_pct: 20 }, "en")).toBe("all XS baskets 21% / 20%");
     expect(brokenLimitText({ risk_limit: "loss_budget" }, "ru")).toBe("убыток за день или падение от пика");
+    expect(brokenLimitText({ risk_limit: "closed_sleeve" }, "ru")).toBe("стратегия закрыта для портфеля");
     expect(brokenLimitText({ reason: "deadband_drift(5.1%)" }, "en")).toBe("");
   });
 });
