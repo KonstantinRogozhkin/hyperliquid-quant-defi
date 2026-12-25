@@ -45,6 +45,7 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.portfolio.issuer_peg import with_issuer_pegs
+from hl_quant.portfolio.open_leg_pnl import LEDGER_KEY, accrue_open_leg_pnl
 from hl_quant.portfolio.pt_series import with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
 from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
@@ -265,6 +266,9 @@ def _run_autopilot_tick_locked(
     reserve_paused = ctx.pause_reserve_accrual
     _record_portfolio(ctx, allocation, rotation, closing)
     weighted_lev = _record_netting(market, ctx, allocation, closing)
+    state[LEDGER_KEY] = accrue_open_leg_pnl(
+        state, data_root=data_root, fund_dir=directory, prev_ms=prev_ms, now_ms=ts_ms, clamped=book.nav_guard_triggered
+    )
     if guard:
         state["risk_telemetry"]["reserve_guard"] = {
             **guard.public(), "cash_usd": round(gross.alloc_usd.get("uninvested_cash", 0.0), 2)

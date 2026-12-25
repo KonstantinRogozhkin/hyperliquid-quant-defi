@@ -11,6 +11,7 @@ Position rows expose only summary fields. Study reports are produced by the virt
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 import time
 from typing import Any
@@ -377,7 +378,7 @@ def build_portfolio_compare_payload(
     tier0_shares = _tier0_daily_shares(data_root, fallback_apr)
 
     portfolios: list[dict[str, Any]] = []
-    book_pnl_shares: dict[str, float | None] = {}
+    read_book = lru_cache(maxsize=None)(lambda rel: read_json_safe(data_root / rel))  # every fund portfolio shares them
     for row in leaderboard:
         if row.get("is_benchmark"):
             continue
@@ -395,7 +396,7 @@ def build_portfolio_compare_payload(
             snapshots = snapshot_rows(pid, raw_positions) if raw_positions else []
         compact = [compact_position(snap) for snap in snapshots]
         if pid == "autopilot" or own is not None:
-            fill_sleeve_open_pnl(compact, lambda rel: read_json_safe(data_root / rel), book_pnl_shares)
+            fund_open_pnl = fill_sleeve_open_pnl(compact, state, read_book)
         open_rows = build_mm_open_rows(raw_positions, snapshots, compact_position) if (pid == "mm_paper_queue" and raw_positions) else ([] if (pid == "metamodel" and mm_disabled) else [c for c in compact if _is_open(c, pid=pid)])
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":
@@ -426,6 +427,7 @@ def build_portfolio_compare_payload(
         gross_notional = sum(abs(c.get("notional_usd") or 0.0) for c in open_rows)
         signed_vals = [c["signed_notional_usd"] for c in open_rows if c.get("signed_notional_usd") is not None]
         open_pnl_vals = [c["pnl_usd"] for c in open_rows if c.get("pnl_usd") is not None]
+        open_pnl = fund_open_pnl if (pid == "autopilot" or own is not None) else (sum(open_pnl_vals) if open_pnl_vals else None)
         sharpe = opt_finite_float(row.get("sharpe_net"))
         if sharpe is None:
             sharpe = opt_finite_float(row.get("sharpe_gross"))
@@ -466,7 +468,7 @@ def build_portfolio_compare_payload(
                 "positions_count": len(open_rows),
                 "gross_exposure_usd": _round(gross_notional),
                 "net_exposure_usd": _round(sum(signed_vals)) if signed_vals else None,
-                "open_pnl_usd": _round(sum(open_pnl_vals)) if open_pnl_vals else None,
+                "open_pnl_usd": _round(open_pnl),
                 "positions": open_rows[:MAX_POSITIONS],
                 "positions_truncated": len(open_rows) > MAX_POSITIONS,
                 "curve": curve,

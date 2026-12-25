@@ -933,8 +933,8 @@ export interface PaybackOpenPositionRow {
 }
 
 /**
- * A position the fund itself holds (`payback.fund_positions`): every amount is in fund dollars, i.e. the
- * sleeve book's amount times `fund_scale`. `payback.open_positions` lists the strategy accounts instead.
+ * A position the fund itself holds (`payback.fund_positions`): every amount is in fund dollars. Sizes are the
+ * sleeve book's amount times `fund_scale`; P&L is the fund's own, not the book's. `payback.open_positions` lists the strategy accounts instead.
  */
 export interface FundPositionRow {
   /** Fund sleeve id, the same as `autopilot.sleeves[].name`. */
@@ -951,7 +951,7 @@ export interface FundPositionRow {
   entry_plus_exit_cost_usd: number;
   earned_carry_usd: number | null;
   basis_mtm_usd: number | null;
-  /** Since the position opened, at the fund's current share of the book; null for Yield Stack lots. */
+  /** What the fund earned on it since it last entered the sleeve; null when unknown and for Yield Stack lots. */
   net_pnl_usd: number | null;
   payback_pct: number | null;
   carry_payback_pct: number | null;

@@ -2525,21 +2525,21 @@ def build_payback_payload(
 
     # The same books for ``fund_positions`` (Spot+Perp lists its own reserves among its rows).
     fund_books: dict[str, SleeveBook] = {}
-    fund_books["spot_perp_paper"] = SleeveBook(sp_eq, _book_deal_rows("spot_perp_paper"))
+    fund_books["spot_perp_paper"] = SleeveBook(sp_eq, _book_deal_rows("spot_perp_paper"), state=sp_state)
     fund_books["cross_dex_paper"] = SleeveBook(
-        cd_eq, _book_deal_rows("cross_dex_paper"), idle_usd=cd_swept, idle_apr_pct=cd_res_apr, idle_yield_usd=cd_idle_yield
+        cd_eq, _book_deal_rows("cross_dex_paper"), idle_usd=cd_swept, idle_apr_pct=cd_res_apr, state=cd_state
     )
     fund_books["hip3_paper"] = SleeveBook(
-        h3_eq, _book_deal_rows("hip3_paper"), idle_usd=h3_swept, idle_apr_pct=h3_res_apr, idle_yield_usd=h3_idle_yield
+        h3_eq, _book_deal_rows("hip3_paper"), idle_usd=h3_swept, idle_apr_pct=h3_res_apr, state=h3_state
     )
-    fund_books["metamodel_paper"] = SleeveBook(mm_eq, _book_deal_rows("metamodel_paper"))
+    fund_books["metamodel_paper"] = SleeveBook(mm_eq, _book_deal_rows("metamodel_paper"), state=mm_state)
     if cx_row is not None:
         fund_books["cex_dex_paper"] = SleeveBook(
-            cx_eq, _book_deal_rows("cex_dex_paper"), idle_usd=cx_swept, idle_apr_pct=cx_res_apr, idle_yield_usd=cx_idle_yield
+            cx_eq, _book_deal_rows("cex_dex_paper"), idle_usd=cx_swept, idle_apr_pct=cx_res_apr, state=cx_state
         )
     if sa_row is not None:
         fund_books["stat_arb_paper"] = SleeveBook(
-            sa_eq, _book_deal_rows("stat_arb_paper"), idle_usd=sa_swept, idle_apr_pct=max(0.0, sa_t0_apr), idle_yield_usd=sa_idle_yield
+            sa_eq, _book_deal_rows("stat_arb_paper"), idle_usd=sa_swept, idle_apr_pct=max(0.0, sa_t0_apr), state=sa_state
         )
     fund_own_rows: dict[str, list[dict[str, Any]]] = {}
     _fallback_t0_apr_pb = resolve_live_reserve_benchmark_apr(data_root)[0]
@@ -2608,7 +2608,7 @@ def build_payback_payload(
         )
         fund_books[_es_id] = SleeveBook(
             _es_eq, state=_es_state, exit_cost_rate=_es_exit_rate,
-            idle_usd=_es_swept, idle_apr_pct=max(0.0, _es_t0_apr), idle_yield_usd=_es_idle_yield,
+            idle_usd=_es_swept, idle_apr_pct=max(0.0, _es_t0_apr),
         )
     ap_cx_ratio = 0.0
     ap_rotation_daily = 0.0
@@ -2916,13 +2916,20 @@ def build_payback_payload(
                 ap_active_ntl += b_act * ov_ratio
                 ap_reserve_ntl = max(0.0, ap_reserve_ntl - ov_m_u)
         from hl_quant.autopilot.market_data import _load_local_funding_apr_map as _fund_leg_funding_apr
+        from hl_quant.autopilot.portfolios.runner import read_tick_snapshot
 
+        # The carry scans quote only the coins they trade; the fund's own tick has the rate of every perp.
+        tick_market = read_tick_snapshot(data_root, now_ms=now_ms)
         fund_positions = build_fund_positions(
             ap_sleeves,
             books=fund_books,
             fund_rows=fund_own_rows,
+            fund_state=autopilot,
             overlay_usd=dict_or_empty(ap_pa_pb.get("overlay_usd")) if ap_pa_pb.get("enabled") else None,
-            funding_apr_by_coin=_fund_leg_funding_apr(data_root),
+            funding_apr_by_coin={
+                **_fund_leg_funding_apr(data_root),
+                **dict_or_empty(tick_market[1].get("funding") if tick_market else None),
+            },
             now_ms=now_ms,
         )
         _ex_c, _ex_a = attribute_remaining_autopilot_pnl(autopilot, ap_sleeve_cum_pnl, _ap_attributed_cum_sleeves, ap_alpha_price_pnl_by_sleeve)
