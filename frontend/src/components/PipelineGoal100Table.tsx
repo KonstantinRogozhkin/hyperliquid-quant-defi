@@ -146,6 +146,12 @@ export function PipelineGoal100Table({
     [lang, currentPhase],
   );
   const colSort = useColumnSort(filtered, colSpec, { lang });
+  // One order at a time: a clicked column overrides the list, a choice in the list or a preset takes it back.
+  const listSort = colSort.sort ? null : sortBy;
+  const sortByList = (next: SortKey) => {
+    setSortBy(next);
+    colSort.setSort(null);
+  };
   const visible = showAll ? colSort.sorted : colSort.sorted.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
   const rangeStart = filtered.length === 0 ? 0 : (showAll ? 1 : safePage * PAGE_SIZE + 1);
   const rangeEnd = showAll ? filtered.length : Math.min(filtered.length, (safePage + 1) * PAGE_SIZE);
@@ -178,8 +184,8 @@ export function PipelineGoal100Table({
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
         <button
           type="button"
-          className={`btn btn-sm ${groupFilter === "ALL" && statusFilter === "ALL" && sortBy === "rank" ? "tab-active" : ""}`}
-          onClick={() => { setGroupFilter("ALL"); setStatusFilter("ALL"); setSortBy("rank"); resetPage(); }}
+          className={`btn btn-sm ${groupFilter === "ALL" && statusFilter === "ALL" && listSort === "rank" ? "tab-active" : ""}`}
+          onClick={() => { setGroupFilter("ALL"); setStatusFilter("ALL"); sortByList("rank"); resetPage(); }}
         >
           {t("All", "Все")} ({fmtInt(stats.total)})
         </button>
@@ -208,8 +214,8 @@ export function PipelineGoal100Table({
         </button>
         <button
           type="button"
-          className={`btn btn-sm ${sortBy === "net" ? "tab-active" : ""}`}
-          onClick={() => { setSortBy((s) => s === "net" ? "rank" : "net"); resetPage(); }}
+          className={`btn btn-sm ${listSort === "net" ? "tab-active" : ""}`}
+          onClick={() => { sortByList(listSort === "net" ? "rank" : "net"); resetPage(); }}
         >
           {t("Top Net %", "Топ Net %")}
         </button>
@@ -290,10 +296,11 @@ export function PipelineGoal100Table({
         </select>
         <select
           aria-label={t("Sort strategies", "Сортировка")}
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as SortKey)}
+          value={listSort ?? "column"}
+          onChange={(e) => sortByList(e.target.value as SortKey)}
           style={{ padding: "4px 6px", borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "inherit", fontSize: 12 }}
         >
+          {listSort === null && <option value="column" disabled>{t("Sort: By column", "Сорт.: по столбцу")}</option>}
           <option value="rank">{t("Sort: Rank", "Сорт.: ранг")}</option>
           <option value="net">{t("Sort: Net %", "Сорт.: Net %")}</option>
           <option value="sharpe">{t("Sort: OOS Sharpe", "Сорт.: OOS Sharpe")}</option>

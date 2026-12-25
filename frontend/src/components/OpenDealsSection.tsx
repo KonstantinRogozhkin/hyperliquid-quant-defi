@@ -91,7 +91,7 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
         </td>
         <td className="num muted">—</td>
         <td className={`num ${signCls(netPnl)}`}>
-          <strong>{fmtUsd(netPnl)}</strong>
+          <strong>{fmtSignedUsd(netPnl)}</strong>
         </td>
         <td colSpan={simpleFund ? 1 : 2} />
       </tr>
@@ -154,7 +154,7 @@ function ExperimentalDeals({ rows }: { rows: DealRow[] }) {
                   <td>🧪 {lang === "ru" ? d.strategy_label_ru : d.strategy_label_en}</td>
                   <td className="mono muted">{d.direction}</td>
                   <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
-                  <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
+                  <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtSignedUsd(d.net_pnl_usd)}</td>
                 </tr>
               ))}
             </tbody>
@@ -194,24 +194,6 @@ export function OpenDealsSection({
   const [sort, setSort] = useState<DealSortKey>("default");
   const [showAll, setShowAll] = useState<boolean>(false);
   const { rows: openDeals, inFundDollars, dealCount } = deals;
-
-  const resetFilters = () => {
-    setCatFilter("all");
-    onStratFilterChange("all");
-    setQuery("");
-    setSort("default");
-  };
-
-  useEffect(() => {
-    if (!initialDealKey) return;
-    // Clear any conflicting filters and expand the full list so a Cmd+K selection
-    // past row 20 or outside the current filter is revealed rather than dropped.
-    resetFilters();
-    setShowAll(true);
-    setOpenDealKey(initialDealKey);
-    onInitialDealConsumed?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialDealKey, onInitialDealConsumed]);
 
   const accountDeals = data?.payback?.open_positions ?? [];
   const expDeals = useMemo(() => accountDeals.filter((d) => isExpDeal(d, data)), [accountDeals, data]);
@@ -259,9 +241,32 @@ export function OpenDealsSection({
     [lang],
   );
   const colSort = useColumnSort(filteredDeals, dealColSpec, { lang });
+  // One order at a time: a choice in the list replaces a clicked column, and the other way round.
+  const sortByList = (next: DealSortKey) => {
+    setSort(next);
+    colSort.setSort(null);
+  };
+  const resetFilters = () => {
+    setCatFilter("all");
+    onStratFilterChange("all");
+    setQuery("");
+    sortByList("default");
+  };
+
+  useEffect(() => {
+    if (!initialDealKey) return;
+    // Clear any conflicting filters and expand the full list so a Cmd+K selection
+    // past row 20 or outside the current filter is revealed rather than dropped.
+    resetFilters();
+    setShowAll(true);
+    setOpenDealKey(initialDealKey);
+    onInitialDealConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDealKey, onInitialDealConsumed]);
+
   const visibleDeals = showAll ? colSort.sorted : colSort.sorted.slice(0, 20);
   const steppable = visibleDeals.filter((d) => modalDeal(d) !== null);
-  const hasActiveFilters = catFilter !== "all" || stratFilter !== "all" || query.trim() !== "" || sort !== "default";
+  const hasActiveFilters = catFilter !== "all" || stratFilter !== "all" || query.trim() !== "" || sort !== "default" || colSort.sort !== null;
 
   // Track the selected deal by identity, not row index: an overview refresh can drop / reorder positions.
   // Fall back to the strategy accounts when a deal was opened from Cmd+K (e.g. an isolated sandbox position).
@@ -363,9 +368,10 @@ export function OpenDealsSection({
               <select
                 className="select"
                 aria-label={t("Sort open deals", "Сортировка сделок")}
-                value={sort}
-                onChange={(e) => setSort(e.target.value as DealSortKey)}
+                value={colSort.sort ? "column" : sort}
+                onChange={(e) => sortByList(e.target.value as DealSortKey)}
               >
+                {colSort.sort && <option value="column" disabled>{t("Sort: By column", "Сортировка: По столбцу")}</option>}
                 <option value="default">{t("Sort: Default", "Сортировка: По умолчанию")}</option>
                 <option value="notional_desc">{t("Notional ↓", "Объём ↓")}</option>
                 <option value="carry_desc">{t("Carry / Day ↓", "Доход / день ↓")}</option>
@@ -471,7 +477,7 @@ export function OpenDealsSection({
                             </Tip>
                           )}
                         </td>
-                        <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
+                        <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtSignedUsd(d.net_pnl_usd)}</td>
                         <td>
                           <DealStatusBadge deal={d} />
                         </td>
