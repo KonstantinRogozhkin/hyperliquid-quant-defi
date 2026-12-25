@@ -129,6 +129,15 @@ class PaperRiskPolicy:
         """Hedged carry sleeves that may take over capital a frozen fund pulls out of riskier ones."""
         return frozenset()
 
+    def loss_allowance(self, budget: dict[str, Any]) -> float | None:
+        """Full size of the limit :func:`next_loss_buffer` measures to: the day's loss or the drawdown from the peak."""
+        if budget["mode"] == "defensive":
+            return None
+        opening, peak = budget["opening_net_usd"], budget["peak_net_usd"]
+        daily = opening * (self.freeze_loss if budget["mode"] == "normal" else self.defensive_loss)
+        drawdown = peak * self.defensive_drawdown
+        return round(daily if opening - daily >= peak - drawdown else drawdown, 4)
+
     def epoch_fields(self) -> dict[str, Any]:
         """Policy fields that identify the fund's config epoch (unset opt-ins stay out)."""
         out = dict(vars(self))
@@ -751,6 +760,7 @@ def check_paper_book(
             "has_mids": bool(mids),
             "estimated_net_usd": round(estimate, 4),
             "next_loss_buffer_usd": next_loss_buffer(budget, estimate, policy),
+            "next_loss_allowance_usd": policy.loss_allowance(budget),
             "since_tick_usd": {name: round(delta * net / gross, 4) for name, delta in changes.items()},
             "quotes_required": len(required),
             "quotes_received": sum(as_float(mids.get(symbol)) > 0 for symbol in required),

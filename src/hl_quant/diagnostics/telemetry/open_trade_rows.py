@@ -392,6 +392,8 @@ def _open_trade_rows(
                 **({"collateral_yield_usd": round(o_collat_yield_usd, 4)} if abs(o_collat_yield_usd) > 1e-6 else {}),
                 "settlement_capture_usd": 0.0,
                 "net_pnl_usd": o_net_pnl_usd,
+                # The part of net_pnl_usd already booked by partial closes; the rest is the open mark-to-market.
+                **({"partial_realized_pnl_usd": round(open_partial_net, 4)} if abs(open_partial_net) > 1e-6 else {}),
                 "payback_achieved": o_payback_achieved,
                 "exit_reason": None,
                 "exit_reason_raw": None,
