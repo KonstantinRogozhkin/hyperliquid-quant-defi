@@ -1,8 +1,9 @@
-"""Additive Goal-100 Unusual Whales dataset schemas and parsers (options volume, darkpool, insider, skew)."""
+"""Additive Goal-100 Unusual Whales dataset schemas and parsers (options volume, darkpool, insider)."""
 
 from __future__ import annotations
 
 from datetime import date
+import math
 from typing import Any
 
 OPTIONS_VOL_COLS: tuple[str, ...] = (
@@ -42,16 +43,6 @@ INSIDER_COLS: tuple[str, ...] = (
     "fetched_at_utc",
 )
 
-SKEW_COLS: tuple[str, ...] = (
-    "ticker",
-    "date",
-    "rr25_cm30",
-    "rr25_cm60",
-    "iv_30",
-    "iv_60",
-    "fetched_at_utc",
-)
-
 
 def _opt_float(val: Any) -> float | None:
     if val is None or val == "":
@@ -60,7 +51,7 @@ def _opt_float(val: Any) -> float | None:
         out = float(val)
     except (TypeError, ValueError):
         return None
-    return out if out == out else None
+    return out if math.isfinite(out) else None
 
 
 def _norm_date(val: Any) -> str | None:
@@ -166,28 +157,6 @@ def parse_insider_rows(ticker: str, payload: Any, fetched_at_utc: str) -> list[d
                 "sells": _opt_float(row.get("sells")),
                 "purchases_notional": _opt_float(row.get("purchases_notional") or row.get("total_purchases")),
                 "sells_notional": _opt_float(row.get("sells_notional") or row.get("total_sells")),
-                "fetched_at_utc": fetched_at_utc,
-            }
-        )
-    return out
-
-
-def parse_skew_rows(ticker: str, payload: Any, fetched_at_utc: str) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for row in _extract_rows(payload):
-        dt = _norm_date(row.get("date"))
-        if dt is None:
-            continue
-        rr30 = _opt_float(row.get("rr25_cm30") if row.get("rr25_cm30") is not None else row.get("skew_30d"))
-        rr60 = _opt_float(row.get("rr25_cm60") if row.get("rr25_cm60") is not None else row.get("skew_60d"))
-        out.append(
-            {
-                "ticker": ticker,
-                "date": dt,
-                "rr25_cm30": rr30,
-                "rr25_cm60": rr60,
-                "iv_30": _opt_float(row.get("iv_30") or row.get("volatility_30d")),
-                "iv_60": _opt_float(row.get("iv_60") or row.get("volatility_60d")),
                 "fetched_at_utc": fetched_at_utc,
             }
         )

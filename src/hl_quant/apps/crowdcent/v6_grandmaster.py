@@ -324,12 +324,12 @@ def fit_predict_uncrowded_drop(
     tr_sorted = tr_n.sort_values(["date", "id"]).reset_index(drop=True)
     x_tr = np.nan_to_num(tr_sorted[keep_cols].to_numpy(dtype=np.float32), nan=0.5)
     x_inf = np.nan_to_num(inf_df[keep_cols].to_numpy(dtype=np.float32), nan=0.5)
-    _, grp_counts = np.unique(tr_sorted["date"].to_numpy(), return_counts=True)
-    grp_counts = grp_counts.astype(np.int32)
 
     out: dict[str, Any] = {"used_uncrowded": True, "n_features": len(keep_cols)}
     for tag, tcol in (("10d", "target_10d"), ("30d", "target_30d")):
         y = tr_sorted[tcol].to_numpy(dtype=np.float64)
+        mask = np.isfinite(y)  # the last 10 or 30 days may have no outcome yet
+        _, grp_counts = np.unique(tr_sorted.loc[mask, "date"].to_numpy(), return_counts=True)
         p_r = np.zeros(len(x_inf), dtype=np.float64)
         for s in range(3):
             reg = lgb_mod.LGBMRegressor(
@@ -346,9 +346,9 @@ def fit_predict_uncrowded_drop(
                 random_state=int(cfg.random_seed) + s,
                 verbose=-1,
             )
-            reg.fit(x_tr, y)
+            reg.fit(x_tr[mask], y[mask])
             p_r += rank_normalize_01(reg.predict(x_inf))
-        y_int = np.clip(np.floor(y * 30.0), 0, 30).astype(np.int32)
+        y_int = np.clip(np.floor(y[mask] * 30.0), 0, 30).astype(np.int32)
         p_k = np.zeros(len(x_inf), dtype=np.float64)
         for s in range(2):
             rnk = lgb_mod.LGBMRanker(
@@ -368,10 +368,16 @@ def fit_predict_uncrowded_drop(
                 random_state=int(cfg.random_seed) + 142 + s,
                 verbose=-1,
             )
-            rnk.fit(x_tr, y_int, group=grp_counts)
+            rnk.fit(x_tr[mask], y_int, group=grp_counts.astype(np.int32))
             p_k += rank_normalize_01(rnk.predict(x_inf))
         out[tag] = rank_normalize_01(0.50 * (p_r / 3.0) + 0.50 * (p_k / 2.0))
     return out
+
+
+def _rows_with_both_targets(train_df: pd.DataFrame) -> pd.DataFrame:
+    """The networks share one loss for both horizons: a single row without an outcome would turn every weight into NaN."""
+    targets = train_df[["target_10d", "target_30d"]].to_numpy(dtype=np.float64)
+    return train_df.loc[np.isfinite(targets).all(axis=1)].reset_index(drop=True)
 
 
 def fit_predict_neural_set_and_tabm(
@@ -486,6 +492,7 @@ def fit_predict_neural_set_and_tabm(
             h = self.drop(F.silu(self.n2(self.l2(h))))
             return self.head(h)
 
+    train_df = _rows_with_both_targets(train_df)
     x_tr_raw = np.nan_to_num(train_df[base_cols].to_numpy(dtype=np.float32), nan=0.5)
     x_inf_raw = np.nan_to_num(inf_df[base_cols].to_numpy(dtype=np.float32), nan=0.5)
     y10 = train_df["target_10d"].to_numpy(dtype=np.float32)

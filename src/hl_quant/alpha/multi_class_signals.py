@@ -50,11 +50,13 @@ def compute_c3_btc_resid_mr_scores(
     beta_window_hours: int = 72,
     rev_window_hours: int = 24,
     min_daily_vol_usd: float = 1_000_000.0,
+    week_bars: int = 168,
 ) -> pd.DataFrame:
     """Compute strictly causal BTC-beta residualized short-horizon mean-reversion scores.
 
     Higher score means stronger long preference (negative residual return over ``rev_window_hours``).
-    Coins below ``min_daily_vol_usd`` trailing 7d average daily volume are masked to ``NaN``.
+    Coins below ``min_daily_vol_usd`` trailing 7d average daily volume are masked to ``NaN``;
+    ``week_bars`` is the number of bars in these 7 days (168 for 1h bars, 42 for 4h bars).
     """
     if close_1h.empty or "BTC" not in close_1h.columns:
         return pd.DataFrame(np.nan, index=close_1h.index, columns=close_1h.columns)
@@ -73,7 +75,7 @@ def compute_c3_btc_resid_mr_scores(
     btc_move = close_1h["BTC"].pct_change(rev_window_hours)
     resid = close_1h.pct_change(rev_window_hours) - beta.mul(btc_move, axis=0)
 
-    dvol_7d = dollar_vol_1h.reindex_like(close_1h).rolling(168, min_periods=24).sum() / 7.0
+    dvol_7d = dollar_vol_1h.reindex_like(close_1h).rolling(week_bars, min_periods=week_bars // 7).sum() / 7.0
     liq_mask = dvol_7d >= float(min_daily_vol_usd)
     return (-resid).where(liq_mask)
 
@@ -102,10 +104,12 @@ def compute_d2_uw_callimb_fade_position(
     target_gross: float = 0.50,
     scale_slope: float = 0.70,
     rebalance_days: int = 2,
+    lag_days: int = 1,
 ) -> pd.Series:
     """Compute lagged position in Alts-vs-BTC fading extreme crypto-equity call euphoria.
 
-    The returned series is shifted by +1 day (strictly causal: uses only prior-close options volume).
+    The returned series is shifted by ``lag_days`` (by default strictly causal: uses only prior-close options volume).
+    A caller that already passes closed days only takes the last one with ``lag_days=0``.
     """
     denom = (call_volume + put_volume).replace(0.0, np.nan)
     imb = ((call_volume - put_volume) / denom).fillna(0.0)
@@ -119,7 +123,7 @@ def compute_d2_uw_callimb_fade_position(
     if rebalance_days > 1 and len(pos) > 0:
         keep = (np.arange(len(pos)) % int(rebalance_days)) == 0
         pos = pos.where(keep).ffill().fillna(0.0)
-    return pos.shift(1).fillna(0.0)
+    return pos.shift(lag_days).fillna(0.0)
 
 
 def compute_e2_hip3_opt_cp_scores(

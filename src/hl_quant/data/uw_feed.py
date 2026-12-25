@@ -35,11 +35,9 @@ from hl_quant.data.uw_feed_extras import (
     DARKPOOL_COLS as _DARKPOOL_COLS,
     INSIDER_COLS as _INSIDER_COLS,
     OPTIONS_VOL_COLS as _OPTIONS_VOL_COLS,
-    SKEW_COLS as _SKEW_COLS,
     parse_darkpool_rows as _parse_darkpool_rows,
     parse_insider_rows as _parse_insider_rows,
     parse_options_vol_rows as _parse_options_vol_rows,
-    parse_skew_rows as _parse_skew_rows,
 )
 from hl_quant.domain.instruments import (
     COMMODITY_AND_PREIPO_24X7_BASES,
@@ -52,6 +50,7 @@ logger = logging.getLogger("hl_quant.hl_uw_feed")
 UW_BASE_URL = "https://api.unusualwhales.com/api"
 UW_FEED_SCHEMA = "hl_uw_feed_v1"
 UW_FEED_DIR_NAME = "hl_uw_feed"
+DARKPOOL_PAGE_ROWS = 500  # the most prints one ``/darkpool/{ticker}`` response holds
 # Covers a long weekend plus a missed daily sync.
 MAX_BORROW_QUOTE_AGE_DAYS = 7
 
@@ -394,6 +393,45 @@ def _parse_earnings_rows(ticker: str, payload: Any, fetched_at_utc: str) -> list
     return out
 
 
+def _darkpool_day_prints(
+    fetch: Callable[[str, dict[str, Any] | None], Any],
+    ticker: str,
+    first_page: list[dict[str, Any]],
+    *,
+    deadline: float,
+    pace_sec: float,
+) -> tuple[list[dict[str, Any]], bool]:
+    """All prints of the day of ``first_page`` and whether the start of the day was reached.
+
+    The endpoint returns the newest 500 prints, which for a large stock is only the end of the session, so the older
+    ones are paged with ``older_than`` until a page comes back short.
+    """
+    def _print_id(row: dict[str, Any]) -> str:
+        return str(row.get("tracking_id") or (row.get("executed_at"), row.get("price"), row.get("size")))
+
+    prints = {_print_id(r): r for r in first_page}
+    page = first_page
+    while len(page) >= DARKPOOL_PAGE_ROWS:
+        oldest = min((str(r["executed_at"]) for r in page if r.get("executed_at")), default="")
+        day = _norm_date(oldest)
+        if day is None or time.monotonic() >= deadline:
+            return list(prints.values()), False
+        # One second of overlap: several prints share a second, and the known ones are dropped by their id.
+        cursor_ms = int(pd.Timestamp(oldest).timestamp() * 1000.0) + 1000
+        try:
+            page = _extract_rows(fetch(f"/darkpool/{ticker}", {"date": day, "older_than": cursor_ms}))
+        except Exception as exc:
+            logger.debug("UW darkpool page failed for %s: %s", ticker, type(exc).__name__)
+            return list(prints.values()), False
+        known = len(prints)
+        prints.update({_print_id(r): r for r in page})
+        if len(prints) == known:  # nothing older came back
+            return list(prints.values()), len(page) < DARKPOOL_PAGE_ROWS
+        if pace_sec > 0.0:
+            time.sleep(pace_sec)
+    return list(prints.values()), True
+
+
 def _upsert_parquet(existing_path: Path, new_rows: list[dict[str, Any]], cols: tuple[str, ...], keys: list[str]) -> pd.DataFrame:
     prev = pd.DataFrame(columns=list(cols))
     if existing_path.is_file():
@@ -666,7 +704,6 @@ def run_uw_feed_sync(
     opt_vol_rows: list[dict[str, Any]] = []
     darkpool_rows: list[dict[str, Any]] = []
     insider_rows: list[dict[str, Any]] = []
-    skew_rows: list[dict[str, Any]] = []
     errors_count = 0
     tickers_ok: set[str] = set()
 
@@ -722,14 +759,13 @@ def run_uw_feed_sync(
         # Additive Goal-100 UW endpoints (live-only, guarded by dedicated wall-clock budget).
         if endpoint_fetcher is None:
             extra_deadline = time.monotonic() + 120.0
+            darkpool_first: dict[str, list[dict[str, Any]]] = {}
             for tk in equity_tickers:
                 if time.monotonic() >= extra_deadline:
                     break
                 for ep, params, parser, bucket in (
                     (f"/stock/{tk}/options-volume", {"limit": 10}, _parse_options_vol_rows, opt_vol_rows),
-                    (f"/darkpool/{tk}", None, _parse_darkpool_rows, darkpool_rows),
                     (f"/stock/{tk}/insider-buy-sells", None, _parse_insider_rows, insider_rows),
-                    (f"/stock/{tk}/interpolated-iv", None, _parse_skew_rows, skew_rows),
                 ):
                     try:
                         payload = _fetch(ep, params)
@@ -740,6 +776,21 @@ def run_uw_feed_sync(
                         logger.debug("UW optional endpoint %s failed for %s: %s", ep, tk, type(exc).__name__)
                     if pace_sec > 0.0:
                         time.sleep(pace_sec)
+                try:
+                    darkpool_first[tk] = _extract_rows(_fetch(f"/darkpool/{tk}", None))
+                except Exception as exc:
+                    logger.debug("UW optional endpoint darkpool failed for %s: %s", tk, type(exc).__name__)
+                if pace_sec > 0.0:
+                    time.sleep(pace_sec)
+            # Every ticker has its first page now; the rest of the budget goes to the days longer than one page.
+            cut_off: list[str] = []
+            for tk, first_page in darkpool_first.items():
+                prints, complete = _darkpool_day_prints(_fetch, tk, first_page, deadline=extra_deadline, pace_sec=pace_sec)
+                darkpool_rows.extend(_parse_darkpool_rows(tk, prints, fetched_at_utc))
+                if not complete:
+                    cut_off.append(tk)
+            if cut_off:
+                logger.warning("UW darkpool: only the newest prints of the day for %d tickers: %s", len(cut_off), ", ".join(cut_off))
     finally:
         if own_client and client is not None:
             client.close()
@@ -753,8 +804,6 @@ def run_uw_feed_sync(
         _upsert_parquet(feed_dir / "darkpool.parquet", darkpool_rows, _DARKPOOL_COLS, ["ticker", "date"])
     if insider_rows:
         _upsert_parquet(feed_dir / "insider.parquet", insider_rows, _INSIDER_COLS, ["ticker", "filing_date"])
-    if skew_rows:
-        _upsert_parquet(feed_dir / "skew_cm.parquet", skew_rows, _SKEW_COLS, ["ticker", "date"])
 
     manifest_path = feed_dir / "vintage" / "manifest.json"
     raw_manifest = read_json_safe(manifest_path) if manifest_path.is_file() else None

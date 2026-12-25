@@ -420,6 +420,7 @@ def _fit_hl_live_preds(
     inf_date: pd.Timestamp,
     *,
     hl_client: httpx.Client | None = None,
+    stats: dict[str, int] | None = None,
 ) -> tuple[dict[str, np.ndarray] | None, int]:
     now_ms = int(time.time() * 1000)
     candles_by_coin, funding_by_coin = fetch_hypercore_universe_panel(
@@ -431,6 +432,10 @@ def _fit_hl_live_preds(
         max_workers=4,
         include_funding=True,
     )
+    if stats is not None:
+        stats["funding_cut_off_coins"] = sum(
+            1 for c in expected_ids if c not in funding_by_coin or funding_by_coin[c].attrs.get("incomplete", False)
+        )
     btc_c = candles_by_coin.get("BTC", pd.DataFrame())
     if btc_c.empty:
         return None, 0
@@ -485,6 +490,13 @@ def _is_auto_queued_submission(sub: Mapping[str, Any]) -> bool:
         return False
     basename = Path(urlparse(pred_file).path).name.lower()
     return basename.startswith("queued_")
+
+
+def raise_if_late(slot_results: list[dict[str, Any]]) -> None:
+    """Fail the run when CrowdCent queued its predictions for the next period: the current one had closed."""
+    late = [int(s["slot"]) for s in slot_results if _is_auto_queued_submission(s.get("receipt") or {})]
+    if late:
+        raise RuntimeError(f"The period closed before the submission: slots {late} are only queued for the next one")
 
 
 def _submitted_slots_for_current_period(client: CrowdCentClient, cache_dir: Path) -> set[int]:
@@ -712,14 +724,19 @@ def train_and_predict_slot_specs(
     need_hl = any(float(sp["hl_weight"]) > 0.0 for sp in pending_specs)
     if need_hl:
         _emit("Fetching/fitting HyperCore 18 features")
+    hl_stats: dict[str, int] = {}
     hl_preds, n_hl_feats = (
-        _fit_hl_live_preds(cfg, expected_ids, inf_date, hl_client=hl_client) if need_hl else (None, 0)
+        _fit_hl_live_preds(cfg, expected_ids, inf_date, hl_client=hl_client, stats=hl_stats) if need_hl else (None, 0)
     )
 
+    missing_macro = sorted(Path(name).stem for name, ok in macro_refresh_status.items() if not ok)
     slot_outputs: list[dict[str, Any]] = []
+    skipped_slots: list[dict[str, Any]] = []
+    made: dict[int, tuple[np.ndarray, np.ndarray]] = {}
     for sp in pending_specs:
         slot_num = int(sp["slot"])
         preset = str(sp["preset"])
+        notes = str(sp["notes"])
         neut = float(sp["neutralization"])
         ch_w = float(sp["cross_horizon"])
         w_hl = float(sp["hl_weight"])
@@ -738,6 +755,8 @@ def train_and_predict_slot_specs(
                 )
             else:
                 p10, p30 = v5_10, v5_30
+                notes = f"hl_quant v5 instead of {preset} (torch or LightGBM is missing): 85% TrackA + 15% Macro, ch=0.15"
+                preset = "v5_champion"
         elif preset == "v6_max_unique":
             v5_10, v5_30 = compute_v5_champion_blend(
                 track_a_v4["pred_10d"], track_a_v4["pred_30d"], macro_v4["10d"], macro_v4["30d"], cross_horizon=0.15
@@ -753,6 +772,8 @@ def train_and_predict_slot_specs(
                 )
             else:
                 p10, p30 = v5_10, v5_30
+                notes = f"hl_quant v5 instead of {preset} (torch or LightGBM is missing): 85% TrackA + 15% Macro, ch=0.15"
+                preset = "v5_champion"
         elif preset == "v5_champion":
             p10, p30 = compute_v5_champion_blend(
                 track_a_v4["pred_10d"],
@@ -826,6 +847,14 @@ def train_and_predict_slot_specs(
             p10 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p10) + w_hl * hl_preds["10d"])
             p30 = rank_normalize_01((1.0 - w_hl) * rank_normalize_01(p30) + w_hl * hl_preds["30d"])
 
+        twin = next((n for n, (a, b) in made.items() if np.array_equal(a, p10) and np.array_equal(b, p30)), None)
+        if twin is not None and bool(sp["is_experimental"]):
+            skipped_slots.append({"slot": slot_num, "reason": f"same predictions as slot {twin}"})
+            continue
+        made[slot_num] = (p10, p30)
+        if missing_macro and preset in ("v6_grandmaster", "v6_max_unique", "v5_champion", "v5_xgb_ndcg", "v4_champion", "v4_high_unique"):
+            notes += f" [macro files not refreshed: {', '.join(missing_macro)}]"
+
         sub_df = pd.DataFrame({"id": expected_ids, "pred_10d": p10, "pred_30d": p30})
         validate_submission_df(sub_df, expected_ids)
         slot_path = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
@@ -842,7 +871,7 @@ def train_and_predict_slot_specs(
                 "cross_horizon": ch_w,
                 "hl_weight": w_hl if hl_preds is not None else 0.0,
                 "n_hl_features": n_hl_feats if hl_preds is not None else 0,
-                "notes": str(sp["notes"]),
+                "notes": notes,
                 "submission_path": str(slot_path),
             }
         )
@@ -859,7 +888,9 @@ def train_and_predict_slot_specs(
         "used_uncrowded": bool(uncrowded_out.get("used_uncrowded", False)),
         "n_crypto_regime_cols": int(regime_out.get("n_crypto_cols", 0)),
         "macro_refresh_status": macro_refresh_status,
+        "funding_cut_off_coins": hl_stats.get("funding_cut_off_coins", 0),
         "slots": slot_outputs,
+        "skipped_slots": skipped_slots,
     }
 
 
@@ -933,6 +964,7 @@ def run_daily_multi_slot(
             if slot_num == primary_slot:
                 write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
             slot_results.append(entry)
+        raise_if_late(slot_results)
 
         return {
             "skipped": False,
@@ -941,8 +973,10 @@ def run_daily_multi_slot(
             "n_rows": trained["n_rows"],
             "used_lightgbm": trained["used_lightgbm"],
             "macro_refresh_status": trained["macro_refresh_status"],
+            "funding_cut_off_coins": trained["funding_cut_off_coins"],
             "already_submitted_slots": sorted(already),
             "submitted_slots": slot_results,
+            "skipped_slots": trained["skipped_slots"],
         }
     finally:
         if owns_cc:

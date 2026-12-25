@@ -392,6 +392,18 @@ def _resolve_pos_spot(
     return as_float((hedges.get(und) or {}).get("mark_px"), 0.0)
 
 
+def _settle_due_funding(hedge: dict[str, Any], spot: float, ts_ms: int) -> float:
+    """Funding of the hours that had no rate, at the last known one, before the hedge changes size or closes.
+
+    Without it these hours would be charged on the new size or, after a close, not at all.
+    """
+    if "last_funding_rate_h" not in hedge or hedge.get("last_funding_ms") is None:
+        return 0.0
+    hours = max(0.0, (ts_ms - as_float(hedge["last_funding_ms"], float(ts_ms))) / 3_600_000.0)
+    hedge["last_funding_ms"] = ts_ms
+    return -as_float(hedge.get("qty"), 0.0) * spot * as_float(hedge["last_funding_rate_h"], 0.0) * hours
+
+
 def _init_state(cfg: OptionsVrpConfig, ts_ms: int) -> dict[str, Any]:
     cfg_hash = compute_config_hash(cfg)
     return {
@@ -566,6 +578,7 @@ def run_options_vrp_paper_tick(
             fund_hours = max(0.0, (ts_ms - as_float(h.get("last_funding_ms"), float(prev_ms))) / 3_600_000.0)
             funding_pnl = -qty * spot * fund_h * fund_hours
             h["last_funding_ms"] = ts_ms
+            h["last_funding_rate_h"] = fund_h
         elif h.get("last_funding_ms") is None:
             h["last_funding_ms"] = prev_ms
         cash += pnl + funding_pnl
@@ -742,7 +755,9 @@ def run_options_vrp_paper_tick(
             spot = spot_by_coin.get(coin, as_float(h.get("mark_px"), 0.0))
             qty = as_float(h.get("qty"), 0.0)
             fee = abs(qty) * spot * (eff_cfg.perp_fee_bps / 1e4)
-            cash -= fee
+            due = _settle_due_funding(h, spot, ts_ms)
+            cash += due - fee
+            cum_hedge_pnl += due
             cum_costs += fee
             trades.append(trade_row(ts_ms, "HEDGE", coin, cost_usd=fee, reason="dd_stop", qty=-qty, px=round(spot, 4)))
         hedges = {}
@@ -1013,19 +1028,21 @@ def run_options_vrp_paper_tick(
             diff_qty = target_hedge_qty - cur_hedge_qty
             if abs(diff_qty * spot) >= eff_cfg.delta_hedge_band_usd:
                 fee = abs(diff_qty) * spot * (eff_cfg.perp_fee_bps / 1e4)
-                cash -= fee
+                old = hedges.pop(u, None) or {}
+                due = _settle_due_funding(old, spot, ts_ms)
+                cash += due - fee
+                cum_hedge_pnl += due
                 cum_costs += fee
                 trades.append(
                     trade_row(ts_ms, "HEDGE", u, cost_usd=fee, reason="delta_hedge", qty=round(diff_qty, 6), px=round(spot, 4))
                 )
-                if abs(target_hedge_qty) < 1e-6:
-                    hedges.pop(u, None)
-                else:
+                if abs(target_hedge_qty) >= 1e-6:
                     hedges[u] = {
+                        **old,
                         "qty": round(target_hedge_qty, 6),
                         "mark_px": round(spot, 4),
                         "px_src": HEDGE_PX_SRC,
-                        "last_funding_ms": int(as_float((hedges.get(u) or {}).get("last_funding_ms"), float(ts_ms))),
+                        "last_funding_ms": int(as_float(old.get("last_funding_ms"), float(ts_ms))),
                     }
 
     cfg_hash = compute_config_hash(eff_cfg)
@@ -1040,6 +1057,8 @@ def run_options_vrp_paper_tick(
     start_eq = as_float(state.get("starting_capital_usd"), eff_cfg.starting_capital_usd)
     ret_pct = round((equity / max(start_eq, 1.0) - 1.0) * 100.0, 4)
     hwm = max(hwm, equity)
+    # The costs of this tick's exits, entries and hedges came after the first reading.
+    max_dd = max(max_dd, (hwm - equity) / max(hwm, 1.0) * 100.0)
     track, closed_tracks = _advance_track(
         state, cfg_hash, kept_positions, ts_ms=ts_ms, equity_before_entries=equity_before_entries, equity=equity
     )

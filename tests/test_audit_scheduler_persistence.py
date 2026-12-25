@@ -134,7 +134,7 @@ def test_crowdcent_cache_ttl_refresh_and_slot_honored(monkeypatch: pytest.Monkey
 
         def submit_predictions(self, path: Path, **kwargs: Any) -> dict[str, Any]:
             submitted.append({"path": path, **kwargs})
-            return {"status": "queued", "slot": kwargs.get("slot")}
+            return {"status": "pending", "slot": kwargs.get("slot")}  # what CrowdCent answers in time; "queued" is a late one
 
         def close(self) -> None:
             pass

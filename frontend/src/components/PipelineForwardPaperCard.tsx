@@ -17,6 +17,8 @@ function venueTag(v: string): string {
       return "BF";
     case "unusual_whales":
       return "UW";
+    case "uw_skew":
+      return "UW skew";
     case "hyperliquid":
       return "HL";
     case "deribit":

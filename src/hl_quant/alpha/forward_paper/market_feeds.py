@@ -1,9 +1,9 @@
 """Cached read-only public market data collectors for Goal-100 multi-market forward paper.
 
-- Yahoo Finance v8 daily chart OHLCV cache (``yf_daily_cache.parquet``), refreshed at most
-  once every 16h UTC with a hard wall-clock budget so worker ticks never time out.
+- Yahoo Finance v8 daily chart OHLCV cache (``yf_daily_cache.parquet``), refreshed after every
+  UTC midnight and every 16h with a hard wall-clock budget so worker ticks never time out.
 - Hyperliquid extended 1D & 4H caches (``hl_perp_1d_ext_cache.parquet``,
-  ``hl_perp_4h_ext_cache.parquet``) refreshed at most once every 12h UTC.
+  ``hl_perp_4h_ext_cache.parquet``) refreshed after every closed daily / 4h bar.
 - DeFiLlama LST staking APY snapshot (``lst_yields_cache.json``) refreshed every 12h UTC.
 
 Uses ``hl_quant.common.http.make_client`` exclusively.
@@ -63,7 +63,12 @@ def write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float) -> bool:
+def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float, *, bar: str | None = None) -> bool:
+    """Whether the last refresh is younger than ``max_age_hours`` and, with ``bar``, saw the last closed bar closed.
+
+    The age alone does not tell it: a cache of 20:50 is four hours old at 00:50 and holds yesterday's bar three hours
+    short of its close, and the signals would read that bar as the finished day.
+    """
     if not meta_path.is_file():
         return False
     doc = read_json_safe(meta_path)
@@ -78,8 +83,10 @@ def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float) -> 
             last_dt = last_dt.tz_localize("UTC")
         else:
             last_dt = last_dt.tz_convert("UTC")
-        age_h = (pd.Timestamp(now_utc).tz_convert("UTC") - last_dt).total_seconds() / 3600.0
-        return age_h < float(max_age_hours)
+        now_ts = pd.Timestamp(now_utc).tz_convert("UTC")
+        if bar is not None and last_dt < now_ts.floor(bar):
+            return False
+        return (now_ts - last_dt).total_seconds() / 3600.0 < float(max_age_hours)
     except (TypeError, ValueError) as exc:
         logger.debug("Invalid meta timestamp in %s: %s", meta_path, exc)
         return False
@@ -215,16 +222,22 @@ def fetch_yf_daily_cached(
     counts = cached_df.groupby("ticker")["day"].nunique().to_dict() if not cached_df.empty else {}
     present = sum(1 for t in wanted if int(counts.get(t, 0)) >= 120)
     coverage_ok = bool(wanted) and (present / len(wanted)) >= 0.90
-    if coverage_ok and _is_meta_fresh(meta_path, now_utc, refresh_hours):
-        return (
-            cached_df,
-            _extract_yf_marks(cached_df),
-            {"status": "ok", "tickers_ok": present, "tickers_total": len(wanted), "cached": True},
-        )
+    todo = wanted
+    if coverage_ok and _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="D"):
+        # A ticker that ends before most others was lost by the last refresh or is new in the list: its price is old.
+        last_day = cached_df.groupby("ticker")["day"].max().reindex(wanted)
+        usual = last_day.mode().iloc[0]
+        todo = [t for t in wanted if not last_day[t] >= usual]
+        if not todo:
+            return (
+                cached_df,
+                _extract_yf_marks(cached_df),
+                {"status": "ok", "tickers_ok": present, "tickers_total": len(wanted), "cached": True},
+            )
 
     # Fetch missing/cold tickers first, then warm refresh for the rest within wall-clock budget.
     cold_set = {t for t in wanted if int(counts.get(t, 0)) < 120}
-    ordered = sorted(wanted, key=lambda t: (0 if t in cold_set else 1, t))
+    ordered = sorted(todo, key=lambda t: (0 if t in cold_set else 1, t))
     history = {
         str(t): g.set_index("day")["close"].astype(float)
         for t, g in cached_df.dropna(subset=["day"]).drop_duplicates(["day", "ticker"], keep="last").sort_values("day").groupby("ticker")
@@ -370,53 +383,65 @@ def fetch_hl_ext_daily_cached(
 
     counts = cached_df.groupby("coin")["day"].nunique().to_dict() if not cached_df.empty else {}
     present = sum(1 for c in wanted if int(counts.get(c, 0)) >= 60)
-    if wanted and (present / len(wanted)) >= 0.80 and _is_meta_fresh(meta_path, now_utc, refresh_hours):
-        return cached_df, {"status": "ok", "coins_ok": present, "coins_total": len(wanted), "cached": True}
+    last_day = cached_df.groupby("coin")["day"].max().to_dict() if not cached_df.empty else {}
+    today = pd.Timestamp(now_utc).tz_convert("UTC").floor("D")
+    todo = wanted
+    if wanted and (present / len(wanted)) >= 0.80 and _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="D"):
+        # The meta file speaks for most coins. One lost to a rate limit still ends on a bar read before its close.
+        todo = [c for c in wanted if c not in last_day or last_day[c] < today]
+        if not todo:
+            return cached_df, {"status": "ok", "coins_ok": present, "coins_total": len(wanted), "cached": True}
 
     end_ms = int(now_utc.timestamp() * 1000.0)
     cold_start_ms = int((now_utc.timestamp() - cold_days * 86400.0) * 1000.0)
     warm_start_ms = int((now_utc.timestamp() - warm_days * 86400.0) * 1000.0)
     cold_set = {c for c in wanted if int(counts.get(c, 0)) < 60}
     # Oldest bars first: a refresh cut by the time budget or by 429 resumes where the last one stopped.
-    last_day = cached_df.groupby("coin")["day"].max().to_dict() if not cached_df.empty else {}
-    ordered = sorted(wanted, key=lambda c: (0 if c in cold_set else 1, last_day.get(c, pd.Timestamp.min.tz_localize("UTC")), c))
+    ordered = sorted(todo, key=lambda c: (0 if c in cold_set else 1, last_day.get(c, pd.Timestamp.min.tz_localize("UTC")), c))
     new_rows: list[dict[str, Any]] = []
-    ok_n = 0
+    loaded: set[str] = set()
     err_n = 0
+    timed_out = False
 
     with make_client(timeout=timeout_s, retries=1) as client:
-        pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
-        timed_out = False
-        futs: dict[Any, str] = {
-            pool.submit(
-                _fetch_one_hl_candle,
-                client,
-                coin,
-                "1d",
-                cold_start_ms if coin in cold_set else warm_start_ms,
-                end_ms,
-            ): coin
-            for coin in ordered
-        }
-        try:
-            for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
-                coin = futs[fut]
-                try:
-                    rows = fut.result()
-                    if rows:
-                        new_rows.extend(rows)
-                        ok_n += 1
-                except Exception as exc:
-                    err_n += 1
-                    logger.debug("HL ext 1D skipped for %s: %s", coin, type(exc).__name__)
-        except TimeoutError as exc:
-            timed_out = True
-            logger.warning("HL ext 1D fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
-            for fut in futs:
-                if not fut.done():
-                    fut.cancel()
-        finally:
-            pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+        # The second, short pass is for coins that a rate limit took out of the first one.
+        for budget_s in (max(5.0, float(max_fetch_s)), 10.0):
+            left = [c for c in ordered if c not in loaded]
+            if not left or timed_out:
+                break
+            pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
+            err_n = 0
+            futs: dict[Any, str] = {
+                pool.submit(
+                    _fetch_one_hl_candle,
+                    client,
+                    coin,
+                    "1d",
+                    cold_start_ms if coin in cold_set else warm_start_ms,
+                    end_ms,
+                ): coin
+                for coin in left
+            }
+            try:
+                for fut in as_completed(futs, timeout=budget_s):
+                    coin = futs[fut]
+                    try:
+                        rows = fut.result()
+                        if rows:
+                            new_rows.extend(rows)
+                            loaded.add(coin)
+                    except Exception as exc:
+                        err_n += 1
+                        logger.debug("HL ext 1D skipped for %s: %s", coin, type(exc).__name__)
+            except TimeoutError as exc:
+                timed_out = True
+                logger.warning("HL ext 1D fetch hit wall-clock budget (%.1fs): %s", budget_s, exc)
+                for fut in futs:
+                    if not fut.done():
+                        fut.cancel()
+            finally:
+                pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+    ok_n = len(loaded)
 
     if new_rows:
         fresh = pd.DataFrame(new_rows, columns=_HL1D_COLS)
@@ -469,7 +494,7 @@ def fetch_hl_ext_4h_cached(
             logger.warning("Failed reading HL ext 4H cache %s: %s", cache_path, exc)
             cached_df = pd.DataFrame(columns=_HL4H_COLS)
 
-    if _is_meta_fresh(meta_path, now_utc, refresh_hours) and not cached_df.empty:
+    if _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="4h") and not cached_df.empty:
         return cached_df
 
     end_ms = int(now_utc.timestamp() * 1000.0)
