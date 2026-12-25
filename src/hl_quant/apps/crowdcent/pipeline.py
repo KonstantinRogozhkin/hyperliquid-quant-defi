@@ -259,9 +259,14 @@ def _ensure_cc_files(cfg: CrowdCentConfig, cc_client: CrowdCentClient) -> tuple[
 
 
 def _load_meta_model(meta_path: Path) -> pd.DataFrame:
+    """Meta-model predictions keyed by the ``date`` of the features they were made from.
+
+    A period released on day D predicts from the data of D-1: that is the ``date`` in its inference file.
+    """
     mm = pd.read_parquet(meta_path)
     mm = mm.rename(columns={"release_date": "date", "pred_10d": "meta_10d", "pred_30d": "meta_30d"})
-    return _ensure_date_col(mm, "date")
+    mm = _ensure_date_col(mm, "date")
+    return mm.assign(date=mm["date"] - pd.Timedelta(days=1))
 
 
 def _evaluate_oof_blend(

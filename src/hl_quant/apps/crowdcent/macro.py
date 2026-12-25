@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 import numpy as np
@@ -32,8 +33,11 @@ __all__ = [
 DEFAULT_CBOE_DIR = Path(".neira/research-cache/cboe")
 DEFAULT_DERIBIT_DIR = Path(".neira/research-cache/deribit")
 DEFAULT_INTERACTION_COLS: tuple[str, ...] = ("feature_43_lag0", "feature_23_lag0", "feature_25_lag0")
-_CBOE_BASE_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices"
+# Cboe moved the files here in December 2026; cdn.cboe.com answers with a redirect.
+_CBOE_BASE_URL = "https://cdn-api.cboe.com/api/global/us_indices/daily_prices"
 _DERIBIT_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
+_DVOL_START_MS = 1_616_544_000_000  # 2021-03-24, the first day of the index
+_DVOL_MAX_PAGES = 10  # one response holds the newest 1000 days of the range
 _CBOE_FILES: tuple[str, ...] = (
     "VIX_History.csv",
     "VIX3M_History.csv",
@@ -212,6 +216,29 @@ def _is_fresh(path: Path, max_age_hours: float) -> bool:
     return age_s < float(max_age_hours) * 3600.0
 
 
+def _fetch_dvol_rows(client: httpx.Client, currency: str, start_ms: int, end_ms: int) -> list[Any]:
+    """Daily DVOL bars of the whole range; a longer one comes in pages, newest first."""
+    rows: list[Any] = []
+    cursor: int | None = end_ms
+    for _ in range(_DVOL_MAX_PAGES):
+        resp = client.get(
+            _DERIBIT_DVOL_URL,
+            params={"currency": currency, "start_timestamp": start_ms, "end_timestamp": cursor, "resolution": "1D"},
+            timeout=20.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        result = (payload.get("result") or {}) if isinstance(payload, dict) else {}
+        page = result.get("data") or []
+        if not isinstance(page, list) or not page:
+            break
+        rows.extend(page)
+        cursor = result.get("continuation")
+        if cursor is None or int(cursor) <= start_ms:
+            break
+    return rows
+
+
 def refresh_macro_caches(
     *,
     cboe_dir: Path = DEFAULT_CBOE_DIR,
@@ -235,7 +262,7 @@ def refresh_macro_caches(
                 status[fname] = True
                 continue
             try:
-                resp = client.get(f"{_CBOE_BASE_URL}/{fname}", timeout=20.0)
+                resp = client.get(f"{_CBOE_BASE_URL}/{fname}", timeout=20.0, follow_redirects=True)
                 resp.raise_for_status()
                 text = resp.text
                 first_line = text.splitlines()[0] if text.strip() else ""
@@ -248,7 +275,6 @@ def refresh_macro_caches(
                 status[fname] = False
 
         now_ms = int(time.time() * 1000)
-        start_ms = now_ms - 180 * 86_400_000
         for currency in ("BTC", "ETH"):
             fname = f"{currency}_DVOL_1D.json"
             dest = deribit_dir / fname
@@ -256,22 +282,6 @@ def refresh_macro_caches(
                 status[fname] = True
                 continue
             try:
-                resp = client.get(
-                    _DERIBIT_DVOL_URL,
-                    params={
-                        "currency": currency,
-                        "start_timestamp": start_ms,
-                        "end_timestamp": now_ms,
-                        "resolution": "1D",
-                    },
-                    timeout=20.0,
-                )
-                resp.raise_for_status()
-                payload = resp.json()
-                new_rows = ((payload.get("result") or {}).get("data") or []) if isinstance(payload, dict) else []
-                if not isinstance(new_rows, list) or not new_rows:
-                    raise ValueError(f"Empty Deribit DVOL data for {currency}")
-
                 by_ts: dict[int, list[float | int]] = {}
                 if dest.is_file():
                     try:
@@ -284,6 +294,12 @@ def refresh_macro_caches(
                     except Exception as exc:
                         note_degraded(__name__, f"read_existing_dvol_{currency}", exc)
 
+                # The model trains from 2020: a cache that starts later than the index gets the whole history.
+                has_history = bool(by_ts) and min(by_ts) <= _DVOL_START_MS + 30 * 86_400_000
+                start_ms = min(now_ms - 180 * 86_400_000, max(by_ts)) if has_history else _DVOL_START_MS
+                new_rows = _fetch_dvol_rows(client, currency, start_ms, now_ms)
+                if not new_rows:
+                    raise ValueError(f"Empty Deribit DVOL data for {currency}")
                 for row in new_rows:
                     if isinstance(row, (list, tuple)) and len(row) >= 5:
                         by_ts[int(row[0])] = list(row)
