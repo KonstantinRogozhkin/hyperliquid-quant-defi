@@ -9,7 +9,7 @@ from hl_quant.alpha.carry import entry_gates as eg
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.depth import DepthQuote
 from hl_quant.apps.cex_dex.eligibility import SpreadSignal
-from hl_quant.apps.cex_dex.valuation import PairBook
+from hl_quant.apps.cex_dex.valuation import PairBook, awaits_settlement
 from hl_quant.common.num import as_float
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
 from hl_quant.persistence_clock import streak_count
@@ -277,11 +277,10 @@ def quote_entry(
     cand_streak_confirmed = cur_streak_cand >= 2 and (not signal.soft_persistence_starter_used)
     if (
         (not depth.need_switch)
-        and (not book.defer_soft_cex_exit)
         and tick.cfg.enable_underwater_slot_rotation
         and cand_streak_confirmed
         and (book.free_cash - pair_margin < budget.min_free_cash)
-        and any(budget.is_underwater(p) for p in book.positions.values())
+        and any(budget.is_underwater(p) and not awaits_settlement(p, tick=tick) for p in book.positions.values())
     ):
         depth.need_switch = True
     cur_eq_live = book.free_cash + sum(as_float(p.get("margin_locked_usd")) for p in book.positions.values())

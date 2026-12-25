@@ -56,6 +56,7 @@ def update_spreads(*, candidates: list[dict[str, Any]], tick: PairTick, book: Pa
                 now_ms=tick.ts_ms,
                 min_spacing_ms=min_hist_spacing_ms,
                 window=hist_win,
+                prev_tick_ms=tick.prev_ms,
             ):
                 warmed_ewma_keys.add(s_key)
 

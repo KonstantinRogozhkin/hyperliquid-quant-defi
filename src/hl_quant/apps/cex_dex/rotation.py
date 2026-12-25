@@ -21,7 +21,7 @@ from hl_quant.apps.cex_dex.eligibility import SpreadSignal
 from hl_quant.apps.cex_dex.history import SpreadHistory
 from hl_quant.apps.cex_dex.pricing import PairQuote
 from hl_quant.apps.carry_entry import resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct
-from hl_quant.apps.cex_dex.valuation import PairBook
+from hl_quant.apps.cex_dex.valuation import PairBook, awaits_settlement
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_payback import compute_carry_net_roe_apr
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
@@ -341,7 +341,11 @@ def check_payback_and_rotate(
 
         rotatable_cands: list[tuple[str, dict[str, Any], bool]] = []
         for c_k, c_p in book.positions.items():
-            if c_p.get("split_margin_leg_liquidated") or _in_post_settle_blackout_pos(c_p):
+            if (
+                c_p.get("split_margin_leg_liquidated")
+                or _in_post_settle_blackout_pos(c_p)
+                or awaits_settlement(c_p, tick=tick)
+            ):
                 continue
             is_uw_slot = bool(tick.cfg.enable_underwater_slot_rotation and budget.is_underwater(c_p))
             if bool(c_p.get("payback_achieved")) or (is_uw_slot and quote.cand_streak_confirmed):

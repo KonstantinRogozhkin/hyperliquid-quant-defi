@@ -92,6 +92,7 @@ def update_spread_history(tick: CrossDexTick, all_opps: pd.DataFrame) -> SpreadB
                     now_ms=ts_ms,
                     min_spacing_ms=min_hist_spacing_ms,
                     window=hist_win,
+                    prev_tick_ms=tick.prev_ms,
                 )
             # Advance persistence streaks on live spread >= entry_apr_pct so EWMA warm-up and
             # persistence progress in parallel (matching CEXxDEX), while EWMA remains gated at entry.

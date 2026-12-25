@@ -360,9 +360,9 @@ def _quote(dex: str, coin: str, *, apr: float = 5.0, vol: float = 1e7) -> cds.De
 
 def _scan(monkeypatch: pytest.MonkeyPatch, out: Path, venues: dict[str, Any]) -> Result:
     monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda _c: {"SOL": _quote("hyperliquid", "SOL")})
-    for name in ("lighter", "extended", "dydx", "paradex"):
+    for name in ("lighter", "extended", "aster", "variational", "grvt"):
 
-        def fetch(_c: Any, name: str = name) -> Any:
+        def fetch(_c: Any, name: str = name, **_kw: Any) -> Any:
             if name not in venues:
                 raise RuntimeError("HTTP 503")
             return venues[name]

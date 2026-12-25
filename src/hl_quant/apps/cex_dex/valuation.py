@@ -7,7 +7,11 @@ from typing import Any
 
 from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.alpha.carry.cex_dex.models import NAV_GUARD_CONFIRM_MS
-from hl_quant.alpha.carry.cex_dex.spreads import _count_discrete_settlements, hours_to_next_cex_settlement
+from hl_quant.alpha.carry.cex_dex.spreads import (
+    _count_discrete_settlements,
+    _hours_to_upcoming_cex_settlement,
+    settles_hourly,
+)
 from hl_quant.apps.cex_dex.context import PairMarket, PairTick
 from hl_quant.apps.cex_dex.funding import (
     _fetch_cex_settled_funding_events,
@@ -41,7 +45,15 @@ class PairBook:
     nav_guard_pending: int | None
     nav_guard_pending_ret: float | None
     closed_this_tick: set[str]
-    defer_soft_cex_exit: bool
+
+
+def awaits_settlement(pos: dict[str, Any], *, tick: PairTick) -> bool:
+    """A soft exit or a rotation of the pair waits while its own CEX leg settles within 1.5 hours."""
+    interval_h = as_float(pos.get("cex_funding_interval_hours"), 8.0)
+    if not tick.cfg.enforce_cex_settlement_clock or settles_hourly(str(pos.get("cex_venue") or ""), interval_h):
+        return False
+    next_ms = as_int(pos.get("cex_next_funding_ms"), 0)
+    return _hours_to_upcoming_cex_settlement(tick.ts_ms, next_funding_ms=next_ms, interval_hours=interval_h) <= 1.5
 
 
 def mark_pairs(
@@ -261,8 +273,7 @@ def mark_pairs(
         pos["live_spread_apr_pct"] = live_dir_r
         prev_ewma_pos = as_float(pos.get("ewma_spread_apr_pct"), as_float(pos.get("entry_spread_apr_pct"), live_dir_r))
         if pos_dt_h > 0.0 and tick.cfg.exit_ewma_half_life_hours > 0.0:
-            w_alpha = 1.0 - math.exp(-math.log(2.0) * pos_dt_h / tick.cfg.exit_ewma_half_life_hours)
-            w_alpha = max(0.05, min(0.95, w_alpha))
+            w_alpha = min(0.95, 1.0 - math.exp(-math.log(2.0) * pos_dt_h / tick.cfg.exit_ewma_half_life_hours))
             new_ewma_pos = w_alpha * live_dir_r + (1.0 - w_alpha) * prev_ewma_pos
         else:
             new_ewma_pos = prev_ewma_pos
@@ -333,8 +344,6 @@ def mark_pairs(
         tick_idle_yield_usd = 0.0
     # 3. Evaluate exits
     closed_this_tick: set[str] = set()
-    hrs_to_cex_settle = hours_to_next_cex_settlement(tick.ts_ms)
-    defer_soft_cex_exit = tick.cfg.enforce_cex_settlement_clock and hrs_to_cex_settle <= 1.5
 
     return PairBook(
         dt_hours=dt_hours,
@@ -356,5 +365,4 @@ def mark_pairs(
         nav_guard_pending=nav_guard_pending,
         nav_guard_pending_ret=nav_guard_pending_ret,
         closed_this_tick=closed_this_tick,
-        defer_soft_cex_exit=defer_soft_cex_exit,
     )
