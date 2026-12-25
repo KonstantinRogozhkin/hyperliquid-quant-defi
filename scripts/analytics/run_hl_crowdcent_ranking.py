@@ -135,11 +135,25 @@ def submit_daily_colab(
     gpu: Annotated[str, typer.Option("--gpu", help="Preferred Colab GPU tier (T4, L4, A100, H100, CPU).")] = "T4",
     high_mem: Annotated[bool, typer.Option("--high-mem/--no-high-mem", help="Request high-RAM Colab shape.")] = True,
     parallel_vms: Annotated[int, typer.Option("--parallel-vms", help="Number of parallel Colab VMs (1 or 2).")] = 2,
+    auth: Annotated[str, typer.Option("--auth", help="Colab CLI auth strategy: auto (prefer ADC), adc, or oauth2.")] = "auto",
+    exec_idle_timeout: Annotated[
+        float, typer.Option("--exec-idle-timeout", help="Seconds without remote output before failing hung colab exec.")
+    ] = 300.0,
+    exec_retries: Annotated[
+        int, typer.Option("--exec-retries", help="Number of retries per failed/timed-out Colab batch.")
+    ] = 1,
     cache_dir: _CACHE_DIR_OPT = None,
 ) -> None:
     """Offload daily multi-slot training to parallel Google Colab VMs (zero Mac CPU load)."""
     cfg = _bootstrap_env(cache_dir)
-    runtime = ColabRuntimeConfig(gpu=gpu, high_mem=high_mem, parallel_vms=max(1, parallel_vms))
+    runtime = ColabRuntimeConfig(
+        gpu=gpu,
+        high_mem=high_mem,
+        parallel_vms=max(1, parallel_vms),
+        auth_mode=auth,
+        exec_idle_timeout_s=max(0.0, float(exec_idle_timeout)),
+        exec_retries=max(0, int(exec_retries)),
+    )
     result = run_daily_multi_slot_colab(
         cfg,
         force=force,
