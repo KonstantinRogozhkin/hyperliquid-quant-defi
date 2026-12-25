@@ -79,10 +79,15 @@ def _resolve_spot_collateral_apr_pct(
         return max(kh, sh, float(cfg.default_lst_collateral_apr_pct))
     if b == "FEUSD" or tok == "FEUSD":
         return max(as_float(ys_inputs.get("morpho_feusd_apy_pct")), float(cfg.default_lst_collateral_apr_pct))
+    if tok == "WBETH":
+        return max(as_float(ys_inputs.get("wbeth_apy_pct")), 0.0)
+    if tok == "BNSOL":
+        return max(as_float(ys_inputs.get("bnsol_apy_pct")), as_float(ys_inputs.get("sol_staking_apy_pct")), 0.0)
     if tok in ("UETH", "ETH") or b == "ETH":
         return max(
             as_float(ys_inputs.get("ueth_apy_pct")),
             as_float(ys_inputs.get("eth_staking_apy_pct")),
+            as_float(ys_inputs.get("wbeth_apy_pct")),
             float(cfg.default_ueth_collateral_apr_pct),
         )
     if tok in ("UBTC", "BTC") or b == "BTC":

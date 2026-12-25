@@ -13,6 +13,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from hl_quant.alpha.forward_paper.alpha_hunt_catalog import load_alpha_hunt_catalog
+from hl_quant.alpha.forward_paper.alpha_hunt_signals import compute_alpha_hunt_target_weights
 from hl_quant.alpha.forward_paper.c3_signal import (
     C3_4V_VENUES,
     CANDIDATE_SPECS,
@@ -35,6 +37,7 @@ from hl_quant.alpha.forward_paper.super_alpha_catalog import load_super_alpha_ca
 from hl_quant.alpha.forward_paper.super_alpha_signals import compute_super_alpha_target_weights
 from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_weights
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot, fetch_market_snapshot
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.data.uw_feed import UW_FEED_DIR_NAME
 
@@ -125,6 +128,28 @@ def _compute_metrics_from_ticks(
         except Exception as exc:
             logger.debug("PAP correlation skipped for %s: %s", candidate_id, exc)
     return {"ann_sharpe": sharpe, "max_dd_pct": max_dd, "corr_with_pap": corr_pap, "traded_cycles": traded_cycles}
+
+
+def _persist_latest_cboe_skew(data_root: Path, yf_daily: pd.DataFrame, *, as_of_day: pd.Timestamp) -> None:
+    """Persist latest strictly prior-day ``^SKEW`` close to ``data_root/cboe_skew.json`` (zero network I/O)."""
+    if yf_daily is None or yf_daily.empty or not {"day", "ticker", "close"}.issubset(yf_daily.columns):
+        return
+    try:
+        sub = yf_daily[["day", "ticker", "close"]].copy()
+        sub["day"] = pd.to_datetime(sub["day"], utc=True).dt.floor("D")
+        sub = sub[(sub["ticker"] == "^SKEW") & (sub["day"] < as_of_day)].sort_values("day")
+        if sub.empty:
+            return
+        last_close = float(sub["close"].iloc[-1])
+        if not (math.isfinite(last_close) and last_close > 0.0):
+            return
+        as_of_date = str(sub["day"].iloc[-1].date())
+        write_json_atomic(
+            data_root / "cboe_skew.json",
+            {"cboe_skew": round(last_close, 4), "as_of_date": as_of_date, "source": "yf:^SKEW"},
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        note_degraded(__name__, "persist_latest_cboe_skew", exc)
 
 
 def _signal_version(doc: dict[str, Any]) -> int:
@@ -728,11 +753,13 @@ def run_forward_paper_tick(
             pd.read_parquet(ticks_path)
         except Exception as exc:
             _quarantine(ticks_path, now_ms, exc)
+    _ah_universes, ah_specs = load_alpha_hunt_catalog()
     _sa2_universes, sa2_specs = load_super_alpha_catalog()
     _universes, goal100_specs = load_goal100_catalog()
-    _start_new_tracks(state_path, ticks_path, (*sa2_specs, *goal100_specs))
+    _start_new_tracks(state_path, ticks_path, (*ah_specs, *sa2_specs, *goal100_specs))
 
     snapshot = fetcher(cache_path, now) if fetcher is not None else fetch_market_snapshot(cache_path, now_utc=now)
+    _persist_latest_cboe_skew(data_root, snapshot.yf_daily, as_of_day=pd.Timestamp(now).floor("D"))
     uw_greek_path = data_root / UW_FEED_DIR_NAME / "greek_exposure.parquet"
     uw_greek_df = pd.DataFrame()
     uw_health: dict[str, Any] = {"status": "missing", "rows": 0, "latest_date": None}
@@ -797,6 +824,20 @@ def run_forward_paper_tick(
             now_ms=now_ms,
             uw_greek_df=uw_greek_df,
             uw_tables=uw_tables,
+        )
+        new_docs.append(doc)
+        new_rows.append(row)
+
+    for aspec in ah_specs:
+        doc, row = _step_goal100_candidate(
+            aspec,
+            prev_map.get(aspec.candidate_id, {}),
+            snapshot,
+            regime_df,
+            uw_tables,
+            now=now,
+            now_ms=now_ms,
+            signal_fn=compute_alpha_hunt_target_weights,
         )
         new_docs.append(doc)
         new_rows.append(row)
@@ -866,10 +907,12 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
     """Read-only API projection for ``/api/v1/overview`` (never mutates files or touches capital)."""
     state_path = data_root / PAPER_DIR_NAME / STATE_FILE_NAME
     raw = read_json_safe(state_path) if state_path.is_file() else None
+    _ah_universes, ah_specs = load_alpha_hunt_catalog()
     _sa2_universes, sa2_specs = load_super_alpha_catalog()
     _universes, goal100_specs = load_goal100_catalog()
     if not isinstance(raw, dict) or not isinstance(raw.get("candidates"), list):
         default_rows = [_public_candidate_row(_pending_candidate_doc(s)) for s in CANDIDATE_SPECS]
+        default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in ah_specs)
         default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in sa2_specs)
         default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in goal100_specs)
         return {
@@ -883,7 +926,7 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
             "candidates": default_rows,
         }
     pending = {s.candidate_id: _pending_candidate_doc(s) for s in CANDIDATE_SPECS}
-    pending.update({s.candidate_id: _pending_goal100_doc(s) for s in (*sa2_specs, *goal100_specs)})
+    pending.update({s.candidate_id: _pending_goal100_doc(s) for s in (*ah_specs, *sa2_specs, *goal100_specs)})
     rows = [
         _public_candidate_row(_current_track(c, pending.get(str(c.get("candidate_id")))))
         for c in raw["candidates"]
@@ -893,6 +936,9 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
     for s in CANDIDATE_SPECS:
         if s.candidate_id not in seen_ids:
             rows.append(_public_candidate_row(_pending_candidate_doc(s)))
+    for s in ah_specs:
+        if s.candidate_id not in seen_ids:
+            rows.append(_public_candidate_row(_pending_goal100_doc(s)))
     for s in sa2_specs:
         if s.candidate_id not in seen_ids:
             rows.append(_public_candidate_row(_pending_goal100_doc(s)))
