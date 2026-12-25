@@ -148,6 +148,21 @@ def test_a_coin_lost_to_a_rate_limit_is_loaded_again(tmp_path: Path, monkeypatch
     assert asked[asked_before:] == ["ZK"] * (failures - 1)  # and the next tick asks for the missing coin only
 
 
+def test_a_ticker_left_behind_is_loaded_before_anything_trades_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    exchange = _Exchange()
+    monkeypatch.setattr(mf, "make_client", lambda **_kw: exchange)
+    tickers = ["AAPL", "MSFT", "SNDK", "SPY"]
+    exchange.now = _utc("2026-12-25 00:50:11")
+    mf.fetch_yf_daily_cached(tmp_path, tickers, now_utc=exchange.now)
+    path = tmp_path / mf.YF_CACHE_NAME
+    cache = pd.read_parquet(path)  # SNDK was off the download list for three days
+    cache[(cache["ticker"] != "SNDK") | (pd.to_datetime(cache["day"], utc=True) < DAY - pd.Timedelta(days=2))].to_parquet(path)
+    exchange.now, exchange.calls = _utc("2026-12-25 04:50:05"), 0
+    _, marks, health = mf.fetch_yf_daily_cached(tmp_path, tickers, now_utc=exchange.now)
+    assert marks["yf:SNDK"] == exchange.close_at(pd.Timestamp(exchange.now).floor("D"), pd.Timedelta(days=1))
+    assert (exchange.calls, health["status"], health["fetched"]) == (1, "ok", 1)  # the others are not asked again
+
+
 def test_bars_of_this_tick_win_over_the_cached_ones() -> None:
     days = pd.date_range(end=DAY - pd.Timedelta(days=1), periods=5, freq="D")
     ext = pd.DataFrame({"day": days, "coin": "BTC", "open": 1.0, "high": 9.0, "low": 0.5, "close": 5.0, "quote_vol": 7.0, "num_trades": 1.0})

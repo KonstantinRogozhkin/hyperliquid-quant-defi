@@ -222,16 +222,22 @@ def fetch_yf_daily_cached(
     counts = cached_df.groupby("ticker")["day"].nunique().to_dict() if not cached_df.empty else {}
     present = sum(1 for t in wanted if int(counts.get(t, 0)) >= 120)
     coverage_ok = bool(wanted) and (present / len(wanted)) >= 0.90
+    todo = wanted
     if coverage_ok and _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="D"):
-        return (
-            cached_df,
-            _extract_yf_marks(cached_df),
-            {"status": "ok", "tickers_ok": present, "tickers_total": len(wanted), "cached": True},
-        )
+        # A ticker that ends before most others was lost by the last refresh or is new in the list: its price is old.
+        last_day = cached_df.groupby("ticker")["day"].max().reindex(wanted)
+        usual = last_day.mode().iloc[0]
+        todo = [t for t in wanted if not last_day[t] >= usual]
+        if not todo:
+            return (
+                cached_df,
+                _extract_yf_marks(cached_df),
+                {"status": "ok", "tickers_ok": present, "tickers_total": len(wanted), "cached": True},
+            )
 
     # Fetch missing/cold tickers first, then warm refresh for the rest within wall-clock budget.
     cold_set = {t for t in wanted if int(counts.get(t, 0)) < 120}
-    ordered = sorted(wanted, key=lambda t: (0 if t in cold_set else 1, t))
+    ordered = sorted(todo, key=lambda t: (0 if t in cold_set else 1, t))
     history = {
         str(t): g.set_index("day")["close"].astype(float)
         for t, g in cached_df.dropna(subset=["day"]).drop_duplicates(["day", "ticker"], keep="last").sort_values("day").groupby("ticker")
