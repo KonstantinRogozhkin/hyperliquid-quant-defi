@@ -460,10 +460,8 @@ class OrderLedger:
                     side_sign_fn=_side_sign,
                 )
             except Exception:
-                # The failed rollover may have closed the connection or already replaced the file: open it again,
-                # or every later event of this process is lost.
-                self._conn = None
-                self._db_identity = None
+                # It may have closed the connection or replaced the file. Reopen, or this process loses every later event.
+                self._conn = self._db_identity = None
                 conn.close()
                 self._conn = self._open_rw_with_recovery()
                 self._db_identity = stat_db_identity(self.db_path)
