@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtUsd } from "../helpers";
 import { useLang } from "../i18n";
+import { brokenLimitText } from "../portfolioLimitLabels";
 import { sleeveDisplayName } from "../strategyGuides";
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { PortfolioDetailState, PortfolioRebalanceRecord } from "../types";
@@ -135,7 +136,10 @@ export function PortfolioRebalancesCard({
                 {shown.map((r, i) => (
                   <tr key={`${r.tick_ms ?? i}-${i}`}>
                     <td className="mono">{rebalanceTime(r)}</td>
-                    <td>{rebalanceReason(r.reason, lang)}</td>
+                    <td>
+                      {rebalanceReason(r.reason, lang)}
+                      {r.risk_limit && <span className="muted"> · {brokenLimitText(r, lang)}</span>}
+                    </td>
                     <td className="muted">{rebalanceReason(r.trigger_reason, lang)}</td>
                     <td className="num">
                       {fmtUsd(r.turnover_usd, 0)} · {fmtPct(r.turnover_pct, 2, false)}

@@ -1,5 +1,6 @@
 /** Names and units of a portfolio's limits, as `/api/v1/portfolios/{id}` lists them. */
 import { fmtGrouped, fmtInt, fmtPct, fmtUsd, fx } from "./helpers";
+import type { PortfolioRebalanceRecord } from "./types";
 
 type Translate = (en: string, ru: string) => string;
 
@@ -62,6 +63,30 @@ export const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitK
   champion_confirm_ticks: { en: "Champion: ticks to confirm", ru: "Чемпион: тиков для подтверждения", kind: "num" },
   cta_below_reserve_exit: { en: "CTA exits below the reserve", ru: "CTA выходит ниже резерва", kind: "bool" },
 };
+/** Reasons of a rebalance that a risk rule or a band of its own started, as `rebalances.parquet` names them. */
+export const RISK_REASON_LABELS: Record<string, { en: string; ru: string }> = {
+  paper_risk_budget: { en: "Risk limit", ru: "Лимит риска" },
+  drawdown_brake: { en: "Strategy drawdown, weight halved", ru: "Просадка стратегии, вес вдвое меньше" },
+  volatility_target: { en: "XS volatility above target", ru: "Волатильность XS выше цели" },
+  reserve_to_alpha_drift: { en: "Idle reserve put to work", ru: "Свободный резерв вложен в стратегии" },
+};
+
+const BROKEN_LIMIT_LABELS: Record<string, { en: string; ru: string }> = {
+  loss_budget: { en: "daily loss or drop from the peak", ru: "убыток за день или падение от пика" },
+  coin_cap: { en: "one coin", ru: "одна монета" },
+  xs_cap: { en: "all XS baskets", ru: "все XS-корзины" },
+  cta_cap: { en: "Crisis CTA", ru: "Crisis CTA" },
+  net_delta_cap: { en: "net delta", ru: "нетто-дельта" },
+};
+
+/** Which limit a risk cut hit: "STRK 0.8% / 0.73%". Empty for other rebalances and for old rows. */
+export function brokenLimitText(r: PortfolioRebalanceRecord, lang: "en" | "ru"): string {
+  if (!r.risk_limit) return "";
+  const name = r.risk_coin || (BROKEN_LIMIT_LABELS[r.risk_limit]?.[lang] ?? r.risk_limit.replace(/_/g, " "));
+  if (r.risk_value_pct == null || r.risk_limit_pct == null) return name;
+  return `${name} ${fmtPct(r.risk_value_pct, 2, false)} / ${fmtPct(r.risk_limit_pct, 2, false)}`;
+}
+
 /** Keys that name the policy rather than limit it. */
 export const LIMIT_META_KEYS = new Set(["name", "method", "portfolio_id"]);
 

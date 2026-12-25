@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PortfolioDetailModal } from "../components/PortfolioDetailModal";
 import { limitRows, PortfolioPage, rebalanceReason, sleeveWeights } from "../components/PortfolioPage";
+import { brokenLimitText } from "../portfolioLimitLabels";
 import { LangProvider } from "../i18n";
 import { pathToRoute, portfolioPageId, routeToPath } from "../routes";
 import type { PortfolioCompareRow, PortfolioDetailPayload, PortfolioDetailState } from "../types";
@@ -334,8 +335,19 @@ describe("portfolio page helpers", () => {
     const t = (en: string) => en;
     expect(limitRows({ defensive_drawdown: 0.01, sleeve_dd_scale: 2, name: "fixed_v1" }, "en", t).map((r) => r.value)).toEqual(["1%", "×2"]);
     expect(rebalanceReason("deadband_l1_drift(17.541%)", "en")).toBe("Total drift past the band · 17.5%");
+    expect(rebalanceReason("reserve_to_alpha_drift(4.45%)", "ru")).toBe("Свободный резерв вложен в стратегии · 4.5%");
+    expect(rebalanceReason("drawdown_brake", "en")).toBe("Strategy drawdown, weight halved");
     expect(rebalanceReason("something_new", "en")).toBe("something new");
     expect(rebalanceReason("tail_sweep", "ru")).toBe("Нулевая цель");
     expect(rebalanceReason(null, "en")).toBe("—");
+  });
+
+  it("names the limit and the coin behind a risk cut", () => {
+    const cut = { reason: "paper_risk_budget", risk_limit: "coin_cap", risk_coin: "STRK", risk_value_pct: 0.81, risk_limit_pct: 0.73 };
+    expect(rebalanceReason(cut.reason, "ru")).toBe("Лимит риска");
+    expect(brokenLimitText(cut, "ru")).toBe("STRK 0.81% / 0.73%");
+    expect(brokenLimitText({ risk_limit: "xs_cap", risk_value_pct: 20.6, risk_limit_pct: 20 }, "en")).toBe("all XS baskets 21% / 20%");
+    expect(brokenLimitText({ risk_limit: "loss_budget" }, "ru")).toBe("убыток за день или падение от пика");
+    expect(brokenLimitText({ reason: "deadband_drift(5.1%)" }, "en")).toBe("");
   });
 });
