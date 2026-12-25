@@ -234,7 +234,9 @@ def fetch_hypercore_candles_cached(
         max_cached = max(by_ts.keys())
         covers_start = min_cached <= start_i + 6 * MS_PER_HOUR or (prev_start_ms > 0 and prev_start_ms <= start_i)
         fresh_ref = max(max_cached, prev_end_ms)
-        if covers_start and int(fresh_ttl_ms) > 0 and fresh_ref >= end_i - int(fresh_ttl_ms):
+        # A cache of the previous hour ends with a bar that was still open: its close is not the hour's close.
+        same_hour = fresh_ref // MS_PER_HOUR >= end_i // MS_PER_HOUR
+        if covers_start and same_hour and int(fresh_ttl_ms) > 0 and fresh_ref >= end_i - int(fresh_ttl_ms):
             return [by_ts[t] for t in sorted(by_ts.keys()) if t + MS_PER_HOUR > start_i and t <= end_i]
 
     fetch_cursor = start_i

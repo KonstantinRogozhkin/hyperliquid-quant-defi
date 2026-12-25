@@ -12,8 +12,8 @@ and persists combined batch netting telemetry to ``data/paper/hl_xs_meta_combine
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -40,7 +40,11 @@ from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.hl_diagnostics_doctor import current_build_sha
 from hl_quant.instrument_registry import FactorStore
 from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
-from hl_quant.portfolio.xs_netting import build_xs_combiner_target_vectors, compute_v5_core_pre_rounding_netting
+from hl_quant.portfolio.xs_netting import (
+    ACTIVE_V5_CORE_XS_SLEEVES,
+    build_xs_combiner_target_vectors,
+    compute_v5_core_pre_rounding_netting,
+)
 from hl_quant.common.env import xsec_use_rl_ensemble
 from hl_quant.common.io import write_json_atomic
 
@@ -159,18 +163,32 @@ def _build_sleeve_configs(
     return out
 
 
+@contextmanager
+def _isolate_book(sid: str, failed: dict[str, str]) -> Iterator[None]:
+    """A broken book the fund does not hold keeps its error to itself; a book of the fund still stops the batch."""
+    try:
+        yield
+    except Exception as exc:
+        if sid in ACTIVE_V5_CORE_XS_SLEEVES:
+            raise
+        failed[sid] = f"{type(exc).__name__}: {exc}"[:200]
+
+
 def _shared_funding_requirements(
     data_root: Path,
     specs: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...],
     configs: dict[str, xsec.XSecAlphaConfig],
     stop_funding: StopFunding,
+    failed: dict[str, str],
 ) -> tuple[list[str], dict[str, int]]:
     """Combine open instruments and the earliest missing settlement across all ledgers."""
     coins: set[str] = set()
     retries: dict[str, int] = {}
     for sid, folder, _factory in specs:
         directory = data_root / folder
-        with paper_ledger_lock(directory, legacy_lock=True):
+        required: list[str] = []
+        pending: dict[str, int] = {}
+        with _isolate_book(sid, failed), paper_ledger_lock(directory, legacy_lock=True):
             state = read_paper_state(directory / "state.json", strict=True) or {}
             required, pending = funding_fetch_requirements(state, directory, configs[sid], stop_funding=stop_funding)
         coins.update(required)
@@ -304,9 +322,10 @@ def run_xs_meta_combiner_tick(
 
     # 1. Single shared HyperCore market fetch
     stop_funding = StopFunding(ts_ms)
+    failed: dict[str, str] = {}
     if live_ctxs is None or candles_by_coin is None or funding_by_coin is None:
         union_cfg, req_lookback_h = _compute_shared_fetch_cfg(cfgs)
-        extra_coins, retries = _shared_funding_requirements(data_root, active_specs, cfgs, stop_funding)
+        extra_coins, retries = _shared_funding_requirements(data_root, active_specs, cfgs, stop_funding, failed)
         f_cache_dir = data_root / "xsec_funding_cache"
         c_cache_dir = data_root / "xsec_candle_cache"
         f_ctxs, f_candles, f_fund = xsec.fetch_xsec_live_inputs(
@@ -378,24 +397,25 @@ def run_xs_meta_combiner_tick(
                     now_ms=ts_ms,
                     beta_lookback_hours=lb_s,
                 )
-            plan = xsec.plan_xsec_alpha_tick_intents(
-                client,
-                state_dir=data_root / folder,
-                cfg=cfgs[sid],
-                now_ms=ts_ms,
-                live_ctxs=ctxs,
-                candles_by_coin=candles,
-                funding_by_coin=fund_hist,
-                btc_dvol_snap=dvol_snap,
-                force_rebalance=force_rebalance,
-                exit_only=exit_only,
-                info_url=info_url,
-                precomputed_betas=betas_by_lb[lb_s],
-                stop_funding=stop_funding,
-            )
-            plans[sid] = plan
-            if not plan.get("skipped"):
-                all_intents.extend(plan.get("intents") or [])
+            with _isolate_book(sid, failed):
+                plan = xsec.plan_xsec_alpha_tick_intents(
+                    client,
+                    state_dir=data_root / folder,
+                    cfg=cfgs[sid],
+                    now_ms=ts_ms,
+                    live_ctxs=ctxs,
+                    candles_by_coin=candles,
+                    funding_by_coin=fund_hist,
+                    btc_dvol_snap=dvol_snap,
+                    force_rebalance=force_rebalance,
+                    exit_only=exit_only,
+                    info_url=info_url,
+                    precomputed_betas=betas_by_lb[lb_s],
+                    stop_funding=stop_funding,
+                )
+                plans[sid] = plan
+                if not plan.get("skipped"):
+                    all_intents.extend(plan.get("intents") or [])
 
         # 3. Internal crossing at 0 bps mid-price + pro-rata external ALO cost allocation
         mid_prices = {
@@ -442,10 +462,16 @@ def run_xs_meta_combiner_tick(
 
         # 4. Commit all per-sleeve ledgers atomically
         for sid, _folder, _factory in active_specs:
-            res_s = xsec.apply_xsec_alpha_fills(
-                plans[sid],
-                fee_override_by_coin=fee_overrides.get(sid),
-            )
+            res_s = None
+            if sid in plans:
+                with _isolate_book(sid, failed):
+                    res_s = xsec.apply_xsec_alpha_fills(
+                        plans[sid],
+                        fee_override_by_coin=fee_overrides.get(sid),
+                    )
+            if res_s is None:
+                sleeve_results[sid] = {"error": failed[sid]}
+                continue
             st_s = res_s.get("state") or {}
             committed_states[sid] = st_s
             sleeve_results[sid] = {
