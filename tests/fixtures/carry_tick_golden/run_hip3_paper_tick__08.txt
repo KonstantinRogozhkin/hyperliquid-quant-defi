@@ -82,7 +82,9 @@
         "t_plus_h": 80.0,
         "ts_ms": 1796000000000
        }
-      ]
+      ],
+      "venue_silent_hours": 0.0,
+      "venue_silent_since_ms": 1796000000000
      }
     },
     "recent_gate_rejections": [],
@@ -256,7 +258,9 @@
        "t_plus_h": 80.0,
        "ts_ms": 1796000000000
       }
-     ]
+     ],
+     "venue_silent_hours": 0.0,
+     "venue_silent_since_ms": 1796000000000
     }
    },
    "recent_gate_rejections": [],

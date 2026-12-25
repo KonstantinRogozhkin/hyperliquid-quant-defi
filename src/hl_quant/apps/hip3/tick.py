@@ -24,12 +24,14 @@ from hl_quant.common.http import make_client
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
 from hl_quant.data.uw_feed import load_uw_snapshot
+from hl_quant.storage.paper_ledger import serialized_tick
 
 
 # Module-level default (one frozen instance, as the former inline default argument).
 _DEFAULT_CONFIG = Hip3PaperConfig()
 
 
+@serialized_tick
 def run_hip3_paper_tick(
     client: httpx.Client | None = None,
     *,
