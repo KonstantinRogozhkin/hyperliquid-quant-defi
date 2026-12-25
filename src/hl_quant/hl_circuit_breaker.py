@@ -19,9 +19,19 @@ from hl_quant.common.io import read_json_safe as _read_json, write_json_atomic a
 from hl_quant.common.num import as_float as _f
 from hl_quant.common.state_io import exclusive_directory, read_state
 from hl_quant.common.portfolio_store import portfolio_store
-from hl_quant.execution.breaker_freshness import STALE_EVALUATION, evaluation_is_stale, tripped_only_by
+from hl_quant.execution.breaker_freshness import (
+    H6_FEED_STALE,
+    STALE_EVALUATION,
+    evaluation_is_stale,
+    h6_feed_gap,
+    tripped_only_by,
+)
 from hl_quant.execution.fund_halt import fund_section, fund_view
 from hl_quant.risk.violations import merge_halt_reasons, parse_drawdown_pct_or_halt
+
+
+# These last exactly as long as their cause; every other degraded reason starts the market pause.
+_NO_PAUSE_CODES = frozenset({"reconciliation_drift", H6_FEED_STALE})
 
 
 def _read_latch(path: Path) -> dict[str, Any] | None:
@@ -102,8 +112,15 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
 
     # 2. On-Chain H6 Stress Regime (systemic majors/high-vol or >=3 simultaneous alt alerts)
     if cfg.halt_on_h6_critical:
-        oc = _read_json(data_root / "hl_onchain_events" / "latest_snapshot.json")
-        if isinstance(oc, dict):
+        oc_path = data_root / "hl_onchain_events" / "latest_snapshot.json"
+        oc = _read_json(oc_path)
+        # No file means the scan has never run here; an old or broken one is a scan that stopped.
+        feed_gap = h6_feed_gap(oc, ts_ms) if oc_path.is_file() else ""
+        if feed_gap:
+            if severity == "ok":
+                severity = "degraded"
+            reasons.append({"source": "onchain_events", "code": H6_FEED_STALE, "detail": feed_gap})
+        elif isinstance(oc, dict):
             h6_events = oc.get("h6_events")
             systemic_hits: list[dict[str, Any]] = []
             all_critical_hits: list[dict[str, Any]] = []
@@ -193,7 +210,7 @@ def _evaluate_locked(data_root: Path, cfg: CircuitBreakerConfig, now_ms: int | N
             r for r in prev_reasons if isinstance(r, dict) and r.get("code") != "reconciliation_drift"
         ]
 
-    mkt_stress_reasons = [r for r in reasons if r.get("code") != "reconciliation_drift"]
+    mkt_stress_reasons = [r for r in reasons if r.get("code") not in _NO_PAUSE_CODES]
     if severity == "degraded" and mkt_stress_reasons:
         market_cooldown_until = max(prev_mkt_cd, ts_ms + cooldown_ms)
         market_cooldown_reasons = mkt_stress_reasons

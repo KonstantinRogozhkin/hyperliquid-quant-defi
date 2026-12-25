@@ -43,8 +43,8 @@ def _testnet(root: Path, code: str | None) -> None:
     _write(root, "hl_reconciliation/latest.json", {"ok": code != "reconciliation_drift", "breaches": ["pos_drift:ETH"]})
 
 
-def _market(root: Path, *, crash: bool) -> None:
-    _write(root, "hl_onchain_events/latest_snapshot.json", CRASH if crash else {"h6_events": []})
+def _market(root: Path, *, crash: bool, at: int = T0) -> None:
+    _write(root, "hl_onchain_events/latest_snapshot.json", {**(CRASH if crash else {"h6_events": []}), "ts_ms": at})
 
 
 def _fund(root: Path, now_ms: int) -> tuple[bool, str]:
@@ -96,7 +96,7 @@ def test_testnet_halt_does_not_keep_an_ended_market_stress_for_the_fund(tmp_path
     _market(tmp_path, crash=True)
     cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0)
     assert _fund(tmp_path, T0) == (True, "h6_critical_stress")
-    _market(tmp_path, crash=False)
+    _market(tmp_path, crash=False, at=T0 + 30 * MIN)
     _testnet(tmp_path, None)
     cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0 + 30 * MIN)
     assert _fund(tmp_path, T0 + 30 * MIN) == (True, "h6_critical_stress")
@@ -109,7 +109,7 @@ def test_testnet_halt_does_not_keep_an_ended_market_stress_for_the_fund(tmp_path
 def test_testnet_divergence_does_not_cut_the_market_pause_short(tmp_path: Path) -> None:
     _market(tmp_path, crash=True)
     cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0)
-    _market(tmp_path, crash=False)
+    _market(tmp_path, crash=False, at=T0 + 45 * MIN)
     _testnet(tmp_path, "mark_oracle_divergence")
     cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0 + 10 * MIN)
     assert cb.is_entries_halted(tmp_path, now_ms=T0 + 10 * MIN) == (True, "mark_oracle_divergence")
@@ -150,9 +150,10 @@ def test_a_book_renews_a_stale_evaluation_instead_of_stopping(tmp_path: Path) ->
     cb.evaluate_global_circuit_breaker(tmp_path, now_ms=T0)
     late = T0 + MAX_EVALUATION_AGE_MS + MIN
     assert _fund(tmp_path, late) == (True, "stale_circuit_breaker_evaluation")
+    _market(tmp_path, crash=False, at=late)
     assert fund_entry_halt(tmp_path, late) == ""
     assert _fund(tmp_path, late) == (False, "")  # the fund's own tick profits from it
-    _market(tmp_path, crash=True)
+    _market(tmp_path, crash=True, at=late + MAX_EVALUATION_AGE_MS)
     assert fund_entry_halt(tmp_path, late + MAX_EVALUATION_AGE_MS + MIN) == "h6_critical_stress"
 
 

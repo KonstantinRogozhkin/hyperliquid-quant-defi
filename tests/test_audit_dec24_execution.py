@@ -514,9 +514,9 @@ def test_circuit_breaker_is_evaluated_while_testnet_is_down(tmp_path: Path, monk
     for address in ("0x" + "2" * 40, ""):
         monkeypatch.setenv("HL_TESTNET_ACCOUNT_ADDRESS", address)
         for app, args in jobs:
-            events.write_text(json.dumps({"h6_events": []}))
+            events.write_text(json.dumps({"ts_ms": _now(), "h6_events": []}))
             cb.clear_circuit_breaker(tmp_path)
-            events.write_text(json.dumps({"h6_events": [{"coin": "BTC", "alert": True, "stress_type": "CRASH_BOOK_STRESS"}]}))
+            events.write_text(json.dumps({"ts_ms": _now(), "h6_events": [{"coin": "BTC", "alert": True, "stress_type": "CRASH_BOOK_STRESS"}]}))
             CliRunner().invoke(app, args)
             assert cb.is_entries_halted(tmp_path) == (True, "h6_critical_stress")
 

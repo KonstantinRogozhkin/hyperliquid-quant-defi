@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.num import as_float
-from hl_quant.execution.breaker_freshness import STALE_EVALUATION, refresh_circuit_breaker
+from hl_quant.execution.breaker_freshness import H6_FEED_STALE, STALE_EVALUATION, refresh_circuit_breaker
 
 TESTNET_ACCOUNT_CODES: frozenset[str] = frozenset(
     {
@@ -25,8 +25,10 @@ TESTNET_ACCOUNT_CODES: frozenset[str] = frozenset(
         "mark_oracle_divergence",
     }
 )
-# These end by themselves after the pause; any other latched reason waits for the operator.
-_SELF_CLEARING_CODES: frozenset[str] = frozenset({"h6_critical_stress", "nav_guard_triggered", "cooldown_active"})
+# These end by themselves: the stale feed with the next scan, the others after the pause. Any other latched
+# reason waits for the operator.
+_FEED_CODES: frozenset[str] = frozenset({H6_FEED_STALE})
+_SELF_CLEARING_CODES: frozenset[str] = _FEED_CODES | {"h6_critical_stress", "nav_guard_triggered", "cooldown_active"}
 
 
 def _has_code(reason: object, codes: frozenset[str]) -> bool:
@@ -58,12 +60,13 @@ def fund_section(
     held = [r for r in before["reasons"] if was_tripped and latched and not _has_code(r, _SELF_CLEARING_CODES)]
     live = [r for r in observed if not _has_code(r, TESTNET_ACCOUNT_CODES)]
     until = int(as_float(before.get("cooldown_until_ms"))) if was_tripped and same_cfg else 0
-    if live:
-        reasons, until = [*held, *(r for r in live if r not in held)], ts_ms + cooldown_ms
+    if any(not _has_code(r, _FEED_CODES) for r in live):
+        until = ts_ms + cooldown_ms
     elif until > ts_ms:
-        reasons = list(before["reasons"])
+        held = [r for r in before["reasons"] if not _has_code(r, _FEED_CODES)]
     else:
-        reasons, until = held, 0
+        until = 0
+    reasons = [*held, *(r for r in live if r not in held)]
     tripped = bool(reasons) or until > 0 or (was_tripped and latched and not before["reasons"])
     since = int(as_float(before.get("tripped_at_ms"))) if was_tripped else 0
     return {

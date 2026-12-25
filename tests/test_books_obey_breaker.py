@@ -479,7 +479,7 @@ def test_halted_mm_queue_quotes_nothing_and_unwinds_its_inventory(tmp_path: Path
     monkeypatch.setattr(idle, "fetch_mm_funding_apr_by_coin", lambda *_a, **_k: {MM_COIN: 10.0})
     events = tmp_path / "hl_onchain_events" / "latest_snapshot.json"
     events.parent.mkdir()
-    events.write_text(json.dumps({"h6_events": [{"coin": "BTC", "alert": True, "stress_type": "CRASH_BOOK_STRESS"}]}))
+    events.write_text(json.dumps({"ts_ms": now, "h6_events": [{"coin": "BTC", "alert": True, "stress_type": "CRASH_BOOK_STRESS"}]}))
     _trip(tmp_path, now)
     mm_tick.run_mm_paper_tick(
         data_root=tmp_path, out_subdir=MM_QUEUE, coins="AUTO", hip3_growth_mode=True, maker_fee_bps=1.5, hip3_growth_only=None,

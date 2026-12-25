@@ -10,7 +10,7 @@ def _write_h6(root: Path, events: list[dict[str, object]]) -> None:
     oc_dir = root / "hl_onchain_events"
     oc_dir.mkdir(parents=True, exist_ok=True)
     (oc_dir / "latest_snapshot.json").write_text(
-        json.dumps({"h6_events": events}),
+        json.dumps({"ts_ms": 1_795_900_000_000, "h6_events": events}),
         encoding="utf-8",
     )
 
