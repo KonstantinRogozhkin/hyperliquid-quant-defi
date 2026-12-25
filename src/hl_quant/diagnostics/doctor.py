@@ -85,6 +85,29 @@ def _to_anomaly_entry(inv: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def complete_anomaly_entries(entries: list[Any]) -> list[dict[str, Any]]:
+    """Entries that always fit ``api.schemas.ActiveAnomalyModel``.
+
+    One entry without a required text would turn the whole Doctor answer into HTTP 500, so a missing or
+    non-text field is filled in here and the anomaly stays visible.
+    """
+    out: list[dict[str, Any]] = []
+    for raw in entries:
+        entry = dict(raw) if isinstance(raw, dict) else {"message": str(raw)}
+        code = str(entry.get("code") or entry.get("id") or "UNKNOWN_ANOMALY")
+        out.append(
+            {
+                **entry,
+                "id": str(entry["id"]) if entry.get("id") is not None else None,
+                "code": code,
+                "severity": str(entry.get("severity") or "warning"),
+                "component": str(entry.get("component") or entry.get("category") or "unknown"),
+                "message": str(entry.get("message") or entry.get("summary") or code),
+            }
+        )
+    return out
+
+
 def evaluate_system_invariants(
     data_root: Path,
     *,

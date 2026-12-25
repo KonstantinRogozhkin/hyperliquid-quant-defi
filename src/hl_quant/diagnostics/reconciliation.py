@@ -830,7 +830,7 @@ def build_doctor_diagnostics_payload(
         )
     )
 
-    from hl_quant.diagnostics.doctor import evaluate_system_invariants
+    from hl_quant.diagnostics.doctor import complete_anomaly_entries, evaluate_system_invariants
 
     invariants, invariants_summary, active_anomalies = evaluate_system_invariants(
         data_root,
@@ -902,12 +902,18 @@ def build_doctor_diagnostics_payload(
             )
         )
         if uw_warn:
+            uw_text = f"Unusual Whales vendor revision rate {rev_max_pct:.2f}% exceeds 0.5% in {', '.join(rev_datasets)}"
             active_anomalies.append(
                 {
                     "id": "uw_vintage_integrity",
+                    "code": "UW_VINTAGE_REVISION",
                     "severity": "warning",
+                    "component": "uw_feed",
+                    "message": uw_text,
+                    "metric_value": round(rev_max_pct, 4),
+                    "threshold": 0.5,
                     "category": "data_quality",
-                    "summary": f"Unusual Whales vendor revision rate {rev_max_pct:.2f}% exceeds 0.5% in {', '.join(rev_datasets)}",
+                    "summary": uw_text,
                     "affected_strategies": ["uw_feed_daily", "hip3_paper", "forward_paper_tracker"],
                 }
             )
@@ -959,7 +965,7 @@ def build_doctor_diagnostics_payload(
         "checks": checks,
         "invariants_summary": invariants_summary,
         "invariants": invariants,
-        "active_anomalies": active_anomalies,
+        "active_anomalies": complete_anomaly_entries(active_anomalies),
     }
 
 
