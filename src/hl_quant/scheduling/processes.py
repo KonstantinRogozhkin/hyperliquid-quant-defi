@@ -13,6 +13,10 @@ from typing import Any
 from hl_quant.scheduling.base import SchedulerBase
 from hl_quant.scheduling.common import _extract_meaningful_stderr, _redact_worker_error
 
+# From SIGTERM to SIGKILL, on a worker shutdown and on a job timeout alike: the Testnet MM session cancels its
+# orders and closes its inventory in this time (``execution/mm_session.py``).
+_TERM_GRACE_S = 15.0
+
 
 class ProcessMixin(SchedulerBase):
     """The default job runner (``_subprocess_runner``) and child process-group signalling."""
@@ -34,7 +38,7 @@ class ProcessMixin(SchedulerBase):
             except OSError:
                 pass
 
-    def terminate_active_children(self, *, grace_sec: float = 15.0) -> None:
+    def terminate_active_children(self, *, grace_sec: float = _TERM_GRACE_S) -> None:
         """Forward SIGTERM to every running child process group and wait cleanly before SIGKILL."""
         with self._procs_lock:
             procs = list(self._active_procs)
@@ -78,7 +82,7 @@ class ProcessMixin(SchedulerBase):
                 if self._stop_event.is_set():
                     self._signal_process_group(proc, signal.SIGTERM)
                     try:
-                        rc_final = int(proc.wait(timeout=15.0))
+                        rc_final = int(proc.wait(timeout=_TERM_GRACE_S))
                     except subprocess.TimeoutExpired:
                         self._signal_process_group(proc, signal.SIGKILL)
                         try:
@@ -90,7 +94,7 @@ class ProcessMixin(SchedulerBase):
                     print(f"[hl-worker] job timed out after {timeout_s}s: {' '.join(cmd[:3])}", flush=True)
                     self._signal_process_group(proc, signal.SIGTERM)
                     try:
-                        proc.wait(timeout=5.0)
+                        proc.wait(timeout=_TERM_GRACE_S)
                     except subprocess.TimeoutExpired:
                         self._signal_process_group(proc, signal.SIGKILL)
                         try:
