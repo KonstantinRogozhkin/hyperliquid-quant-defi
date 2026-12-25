@@ -9,6 +9,8 @@ import {
   BOOK_GROUPS,
   bookGroup,
   bookGroupTitle,
+  chartColors,
+  defaultChartIds,
   exposureByCoin,
   groupLabel,
   isFundPortfolio,
@@ -34,21 +36,6 @@ export { ago, applyLive, basisBadge, groupLabel, isFundPortfolio, liveStatus, Po
 const REFRESH_MS = 60_000;
 /** Live prices between ticks: the backend recomputes at most every 2 s. */
 const LIVE_REFRESH_MS = 5_000;
-const MAX_DEFAULT_LINES = 6;
-const COLORS = [
-  "#10b981",
-  "#38bdf8",
-  "#a855f7",
-  "#f59e0b",
-  "#ec4899",
-  "#f97316",
-  "#22d3ee",
-  "#84cc16",
-  "#eab308",
-  "#f43f5e",
-  "#6366f1",
-  "#14b8a6",
-];
 const BENCH_COLORS: Record<string, string> = { bench_tier0: "#94a3b8", bench_btc: "#fbbf24" };
 
 /** Filter of the strategy-books table; fund portfolios have their own table above it. */
@@ -67,18 +54,6 @@ const COIN_SORT_SPEC: Record<string, ColumnAccessor<CoinExposure>> = {
   net: (c) => c.net,
   books: (c) => c.books.length,
 };
-
-function defaultSelection(rows: PortfolioCompareRow[]): string[] {
-  const picked = rows.filter((r) => r.group === "fund" || r.group === "fund_sleeve").map((r) => r.id);
-  const books = rows
-    .filter((r) => r.group !== "fund" && r.group !== "fund_sleeve" && r.status === "running" && (r.fund_weight_pct ?? 0) > 0)
-    .sort((a, b) => (b.fund_weight_pct ?? 0) - (a.fund_weight_pct ?? 0));
-  for (const r of books) {
-    if (picked.length >= MAX_DEFAULT_LINES) break;
-    picked.push(r.id);
-  }
-  return picked;
-}
 
 export function PortfoliosWorkspace({
   onOpenStrategy, onOpenPortfolio, onOpenArena,
@@ -154,12 +129,9 @@ export function PortfoliosWorkspace({
 
   const rows = useMemo(() => applyLive(payload?.portfolios ?? [], live), [payload, live]);
   const liveBadge = liveStatus(live, t);
-  const colorOf = useMemo(() => {
-    const m = new Map<string, string>();
-    rows.forEach((r, i) => m.set(r.id, COLORS[i % COLORS.length]));
-    return m;
-  }, [rows]);
-  const chosen = useMemo(() => selected ?? defaultSelection(rows), [selected, rows]);
+  // From the last tick's returns, not the live ones: lines must not come and go with every price.
+  const chosen = useMemo(() => selected ?? defaultChartIds(payload?.portfolios ?? []), [selected, payload]);
+  const colorOf = useMemo(() => chartColors(rows, chosen), [rows, chosen]);
 
   const sorted = useMemo(() => {
     const list = rows.filter((r) => !runningOnly || r.status === "running");
@@ -187,7 +159,7 @@ export function PortfoliosWorkspace({
     for (const id of chosen) {
       const row = rows.find((r) => r.id === id);
       if (!row?.curve || row.curve.return_pct.length < 2) continue;
-      lines.push({ id: row.id, name: row.name, color: colorOf.get(row.id) ?? COLORS[0], values: row.curve.return_pct, dates: row.curve.dates });
+      lines.push({ id: row.id, name: row.name, color: colorOf.get(row.id) ?? "#10b981", values: row.curve.return_pct, dates: row.curve.dates });
     }
     for (const b of payload?.benchmarks ?? []) {
       if (!bench[b.id] || b.curve.return_pct.length < 2) continue;

@@ -403,7 +403,7 @@ export function StrategyPage({
             <dl className="sp-facts">
               <div><dt>{t("Weight", "Вес")}</dt><dd>{fx(item.actualWeightPct, 1, "%")}</dd></div>
               <div><dt>{t("Allocated capital", "Выделенный капитал")}</dt><dd>{fmtUsd(item.allocationUsd)}</dd></div>
-              <div><dt>{t("Expected per day", "Ожидаемо в день")}</dt><dd className={signCls(item.dailyCarryUsd)}>{fmtSignedUsd(item.dailyCarryUsd)}</dd></div>
+              <div><dt>{t("Expected per day", "Ожидаемо в день")}</dt><dd className={signCls(item.fundDailyUsd)}>{fmtSignedUsd(item.fundDailyUsd)}</dd></div>
             </dl>
           ) : (
             <p className="sp-text muted">

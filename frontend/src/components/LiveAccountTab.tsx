@@ -907,7 +907,7 @@ export function LiveAccountTab({
                           ))}
                           {staleEntries.map(([v, ageS]) => (
                             <span key={`stale-${v}`} className="badge badge-warn">
-                              {t("Stale", "Устарел")}: {v} ({Math.round(ageS)}
+                              {t("Stale", "Устарел")}: {v} ({fmtInt(ageS)}
                               {t("s", "с")})
                             </span>
                           ))}

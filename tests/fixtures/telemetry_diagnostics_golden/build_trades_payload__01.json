@@ -140,6 +140,7 @@
    "basis_or_pair_pnl_usd": 157.0,
    "settlement_capture_usd": 0.0,
    "net_pnl_usd": 150.0,
+   "partial_realized_pnl_usd": 108.33,
    "payback_achieved": true,
    "exit_reason": null,
    "exit_reason_raw": null,

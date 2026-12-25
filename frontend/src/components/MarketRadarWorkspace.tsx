@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { cascadeBiasLabel, fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { cascadeBiasLabel, fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, num, nySessionLabel, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { OverviewPayload } from "../types";
 import { decodeReason, splitReasons } from "../scannerReasons";
@@ -245,7 +245,7 @@ export function MarketRadarWorkspace({
   const renderFreshnessPill = (key: string, label: string) => {
     const info = data?.artifact_freshness?.[key];
     if (!info || !info.exists) return null;
-    const ageText = info.age_minutes != null ? `${Math.round(info.age_minutes)}${t("m", "м")}` : "ok";
+    const ageText = info.age_minutes != null ? fmtInt(info.age_minutes, t("m", "м")) : "ok";
     return (
       <span
         key={key}
@@ -309,9 +309,9 @@ export function MarketRadarWorkspace({
                     <td className="num">{fmtPct(pos.entry_spread_apr_pct, 1)}</td>
                     <td className={`num ${num(pos.live_spread_apr_pct) === null ? "muted" : pos.live_spread_apr_pct >= 10 ? "pos" : pos.live_spread_apr_pct < 0 ? "neg" : "warn"}`}>{fmtPct(pos.live_spread_apr_pct, 1)}</td>
                     <td className="num">{fmtBps(pos.entry_exec_basis_bps, 2)}</td>
-                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtUsd(pos.cum_funding_usd)}</td>
-                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtUsd(pos.cum_basis_mtm_usd)}</td>
-                    <td className={`num ${signCls(pos.net_pnl_usd)}`}>{fmtUsd(pos.net_pnl_usd)}</td>
+                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtSignedUsd(pos.cum_funding_usd)}</td>
+                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtSignedUsd(pos.cum_basis_mtm_usd)}</td>
+                    <td className={`num ${signCls(pos.net_pnl_usd)}`}>{fmtSignedUsd(pos.net_pnl_usd)}</td>
                   </tr>
                 );
               })}
@@ -697,7 +697,7 @@ export function MarketRadarWorkspace({
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <SectionTitle k="secHip3Persist" />
-                  {data?.hip3?.ny_session && <span className="badge badge-cyan">{data.hip3.ny_session}</span>}
+                  {data?.hip3?.ny_session && <span className="badge badge-cyan">{t("US stocks", "Биржа США")}: {nySessionLabel(data.hip3.ny_session, data.hip3.observed_at_ms, lang)}</span>}
                 </div>
                 <div className="section-sub">
                   {t(
@@ -923,7 +923,7 @@ export function MarketRadarWorkspace({
                 <SectionTitle k="secHip3Paper" />
                 <div className="mono muted">
                   {data?.hip3_paper?.observed_at_utc ?? t("awaiting first tick", "ожидание первого тика")}
-                  {data?.hip3_paper?.ny_session ? ` · ${data.hip3_paper.ny_session}` : ""}
+                  {data?.hip3_paper?.ny_session ? ` · ${t("US stocks", "Биржа США")}: ${nySessionLabel(data.hip3_paper.ny_session, data.hip3_paper.observed_at_utc, lang)}` : ""}
                 </div>
               </div>
               <div className="kpi-grid">
@@ -971,9 +971,9 @@ export function MarketRadarWorkspace({
                     <td className={`num ${signCls(pos.live_spread_apr_pct, 1)}`}>{fmtPct(pos.live_spread_apr_pct, 1)}</td>
                     <td className={`num ${pos.live_oracle_div_bps > 15 ? "warn" : ""}`}>{fmtBps(pos.live_oracle_div_bps)}</td>
                     <td className="num">{fx(pos.hours_held, 1, t("h", "ч"))}</td>
-                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtUsd(pos.cum_funding_usd)}</td>
-                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtUsd(pos.cum_basis_mtm_usd)}</td>
-                    <td className={`num ${signCls(pos.net_pnl_usd)}`}><strong>{fmtUsd(pos.net_pnl_usd)}</strong></td>
+                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtSignedUsd(pos.cum_funding_usd)}</td>
+                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtSignedUsd(pos.cum_basis_mtm_usd)}</td>
+                    <td className={`num ${signCls(pos.net_pnl_usd)}`}><strong>{fmtSignedUsd(pos.net_pnl_usd)}</strong></td>
                   </tr>
                 ))}
               </SortableTable>

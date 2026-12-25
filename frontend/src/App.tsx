@@ -39,6 +39,7 @@ import { consumeEarlyOverviewFetch } from "./earlyOverview";
 import { breakerScope } from "./fundBreaker";
 import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
+import { getStrategyGuideMeta } from "./strategyGuideMeta";
 import { getStrategyGuide } from "./strategyGuides";
 import {
   PORTFOLIO_SUB_PREFIX,
@@ -342,6 +343,14 @@ function Desk() {
     setMobileNavOpen(false);
     pushRoutePath(next);
   }, []);
+
+  /** The quick card of a strategy. Reserves have no card in the API: their own page opens instead. */
+  const openStrategy = useCallback((id: string) => {
+    const meta = getStrategyGuideMeta(id);
+    if (!meta || meta.hasDetailModal) return setQuickStrategyId(id);
+    setQuickPortfolioId(null);
+    navigate("strategies", `${STRATEGY_SUB_PREFIX}${meta.id}`);
+  }, [navigate]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -1016,8 +1025,8 @@ function Desk() {
                     proMode={proMode}
                     walletSession={walletSession}
                     onNavigate={navigate}
-                    onOpenStrategy={(id) => setQuickStrategyId(id)}
-                    onOpenPortfolio={(id) => (isFundPortfolioId(id) ? setQuickPortfolioId(id) : setQuickStrategyId(id))}
+                    onOpenStrategy={openStrategy}
+                    onOpenPortfolio={(id) => (isFundPortfolioId(id) ? setQuickPortfolioId(id) : openStrategy(id))}
                   />
                 )}
 
@@ -1071,7 +1080,7 @@ function Desk() {
                     onAccountScopeChange={(next) => navigate(next === "real" ? "wallet" : "portfolio")}
                     onNavigateRadar={() => navigate("radar", "spreads")}
                     onNavigateStrategies={() => navigate("strategies", "showcase")}
-                    onOpenStrategy={(id) => setQuickStrategyId(id)}
+                    onOpenStrategy={openStrategy}
                   />
                 )}
 
@@ -1079,13 +1088,13 @@ function Desk() {
                   <PortfolioPage
                     portfolioId={portfolioId}
                     onBack={() => navigate("portfolios")}
-                    onOpenStrategy={(id) => setQuickStrategyId(id)}
+                    onOpenStrategy={openStrategy}
                   />
                 )}
 
                 {workspace === "portfolios" && !portfolioId && (
                   <PortfoliosWorkspace
-                    onOpenStrategy={(id) => setQuickStrategyId(id)}
+                    onOpenStrategy={openStrategy}
                     onOpenPortfolio={(id) => navigate("portfolios", `${PORTFOLIO_SUB_PREFIX}${id}`)}
                     onOpenArena={() => navigate("ai_arena")}
                   />
@@ -1212,7 +1221,7 @@ function Desk() {
                 setPendingDealKey(`${deal.strategy_id}|${deal.symbol}`);
                 navigate("portfolio", "summary");
               }}
-              onSelectStrategy={(strategyId) => setQuickStrategyId(strategyId)}
+              onSelectStrategy={openStrategy}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1229,7 +1238,7 @@ function Desk() {
                 setQuickPortfolioId(null);
                 navigate("portfolios", `${PORTFOLIO_SUB_PREFIX}${quickPortfolioId}`);
               }}
-              onOpenStrategy={(id) => setQuickStrategyId(id)}
+              onOpenStrategy={openStrategy}
             />
           </Suspense>
         </ErrorBoundary>

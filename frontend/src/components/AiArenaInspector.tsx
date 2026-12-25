@@ -91,7 +91,7 @@ export function AiArenaInspector({
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span className="badge badge-cyan">{participant.arm}</span>
             <h3 className="section-title" style={{ margin: 0 }}>{participant.name}</h3>
-            <code className="badge" data-testid="ai-arena-inspector-model">{label}</code>
+            <code className="badge badge-wrap" data-testid="ai-arena-inspector-model">{label}</code>
             {participant.cadence_hours ? (
               <span className="muted">
                 {t("every", "раз в")} {fmtDuration(participant.cadence_hours, "h", 0)}
@@ -189,12 +189,12 @@ export function AiArenaInspector({
           {(ld.fallback_reason || ld.risk_flags.length > 0) && (
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
               {ld.fallback_reason && (
-                <span className="badge badge-err">
+                <span className="badge badge-err badge-wrap">
                   {t("Fallback", "Фолбэк")}: {ld.fallback_reason}
                 </span>
               )}
               {ld.risk_flags.map((flag, i) => (
-                <span key={`${flag}-${i}`} className="badge badge-warn">{flag}</span>
+                <span key={`${flag}-${i}`} className="badge badge-warn badge-wrap">{flag}</span>
               ))}
             </div>
           )}
@@ -252,9 +252,9 @@ export function AiArenaInspector({
                       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                           <strong>{st.stage.toUpperCase()}</strong>
-                          <code className="badge badge-cyan">{st.provider} / {st.model}</code>
+                          <code className="badge badge-cyan badge-wrap">{st.provider} / {st.model}</code>
                           <span className={`badge ${st.valid_constraints ? "badge-ok" : "badge-err"}`}>{st.action}</span>
-                          {st.fallback_reason && <span className="badge badge-err">{st.fallback_reason}</span>}
+                          {st.fallback_reason && <span className="badge badge-err badge-wrap">{st.fallback_reason}</span>}
                         </div>
                         <span className="muted" style={{ fontSize: 12 }}>
                           {t("tools", "инстр.")}: {fmtInt(st.tool_calls_count)} ·{" "}

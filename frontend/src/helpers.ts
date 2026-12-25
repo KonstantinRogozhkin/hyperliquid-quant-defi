@@ -279,6 +279,33 @@ export function cascadeBiasLabel(bias: unknown, lang: Lang): string {
   return CASCADE_BIAS_LABELS[key]?.[lang] ?? key;
 }
 
+const NY_SESSION_LABELS: Record<string, Record<Lang, string>> = {
+  NY_REGULAR: { en: "regular session", ru: "основная сессия" },
+  US_PREMARKET: { en: "pre-market", ru: "премаркет" },
+  US_AFTERHOURS: { en: "after hours", ru: "постмаркет" },
+  US_OVERNIGHT: { en: "overnight session", ru: "ночная сессия" },
+  US_MAINTENANCE: { en: "maintenance break", ru: "технический перерыв" },
+  US_WEEKEND: { en: "closed for the weekend", ru: "закрыта, выходные" },
+};
+const NY_HOLIDAY: Record<Lang, string> = { en: "closed for a holiday", ru: "закрыта, праздник" };
+const NY_CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", hourCycle: "h23" });
+
+/**
+ * US stock session in words. The backend gives exchange holidays the weekend code, so the New York clock tells one
+ * from the other: the weekend runs from Friday 20:00 to Sunday 21:00. `at` (UTC text or epoch ms) is the moment the
+ * code itself was recorded: with a later clock an old weekend code would read as a holiday.
+ */
+export function nySessionLabel(code: string, at: unknown, lang: Lang): string {
+  const ts = num(at) ?? parseUtcTs(at);
+  if (code === "US_WEEKEND" && ts !== null) {
+    const parts = Object.fromEntries(NY_CLOCK.formatToParts(ts).map((p) => [p.type, p.value]));
+    const hour = Number(parts.hour);
+    const weekend = parts.weekday === "Sat" || (parts.weekday === "Sun" && hour < 21) || (parts.weekday === "Fri" && hour >= 20);
+    if (!weekend) return NY_HOLIDAY[lang];
+  }
+  return NY_SESSION_LABELS[code]?.[lang] ?? code;
+}
+
 export function normalizeSplitLabel(split: unknown): { label: string; isOos: boolean } {
   const sp = String(split ?? "").trim().toUpperCase();
   if (sp === "OOS" || sp === "HOLDOUT") return { label: "OOS", isOos: true };

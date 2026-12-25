@@ -15,15 +15,15 @@ export { isRiskWatchUsable, riskWatchExpiryMs };
 type WatchedFund = RiskWatchedFund & { starting_capital_usd?: number | null };
 
 /**
- * Share of the active loss allowance still available: the remaining buffer against the
- * buffer plus what was already given back since the day's opening or peak equity.
+ * Share of the active loss allowance still available: the remaining buffer against the full size of the limit
+ * it runs to. A watch without that size falls back to the buffer plus the loss since the day's opening.
  */
 export function lossBudgetLeft(watch: PaperRiskWatch): number | null {
   const buffer = num(watch.next_loss_buffer_usd);
   const est = num(watch.estimated_net_usd);
   if (buffer === null || est === null || buffer < 0) return null;
-  const ref = Math.max(num(watch.budget.opening_net_usd) ?? est, num(watch.budget.peak_net_usd) ?? est);
-  const total = buffer + Math.max(0, ref - est);
+  const lostToday = Math.max(0, (num(watch.budget.opening_net_usd) ?? est) - est);
+  const total = num(watch.next_loss_allowance_usd) ?? buffer + lostToday;
   return total > 0 ? Math.min(1, buffer / total) : 0;
 }
 

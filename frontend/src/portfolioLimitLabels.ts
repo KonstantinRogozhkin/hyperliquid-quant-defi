@@ -88,6 +88,8 @@ export function brokenLimitText(r: PortfolioRebalanceRecord, lang: "en" | "ru"):
   return `${name} ${fmtPct(r.risk_value_pct, 2, false)} / ${fmtPct(r.risk_limit_pct, 2, false)}`;
 }
 
+/** Limits that 0 switches off (`risk_budget.py`); for every other limit 0 is the tightest setting. */
+const ZERO_IS_OFF = new Set(["net_delta_cap", "coin_risk_cap"]);
 /** Keys that name the policy rather than limit it. */
 export const LIMIT_META_KEYS = new Set(["name", "method", "portfolio_id"]);
 
@@ -112,7 +114,7 @@ export function limitRows(limits: Record<string, number | boolean | string> | nu
       return {
         key,
         label: meta ? (lang === "ru" ? meta.ru : meta.en) : key.replace(/_/g, " "),
-        value: limitValue(value, meta?.kind ?? null, t),
+        value: value === 0 && ZERO_IS_OFF.has(key) ? t("off", "выключен") : limitValue(value, meta?.kind ?? null, t),
         known: Boolean(meta),
       };
     })

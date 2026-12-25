@@ -1,3 +1,4 @@
+import { num } from "./helpers";
 import type { PromotedAlphaPoolModel } from "./types";
 
 export const DIRECTION_LABELS: Record<string, { en: string; ru: string }> = {
@@ -138,10 +139,26 @@ export function humanizeModelName(raw: string): string {
     .replace(/\bV(\d+)\b/g, "v$1");
 }
 
-/** Days of the live forward hold a model has passed; historical backtests (`hl_90d_*`, `multi_era_*`) are not one. */
+/** The 1-day forward exam, as the stage card and the model passport state it. */
+const DAY_EXAM = { minHours: 18, minReturnPct: -2.5, maxDrawdownPct: 4 };
+
+/** Days of the live forward hold the registry marks as passed; historical backtests (`hl_90d_*`, `multi_era_*`) are not one. */
 export function forwardHoldDays(stageVerified: string): number {
   const days = /^forward_(\d+)d_passed$/.exec(stageVerified)?.[1];
   return days ? Number(days) : 0;
+}
+
+/**
+ * Passed the 1-day forward exam. The registry writes a model's stage once, when it is admitted, so a model
+ * admitted on a backtest is judged by its own hours in the pool.
+ */
+export function passedForwardDay(m: PromotedAlphaPoolModel): boolean {
+  if (forwardHoldDays(m.stage_verified) >= 1) return true;
+  return (
+    (num(m.live_hours) ?? 0) >= DAY_EXAM.minHours &&
+    (num(m.live_total_return_pct) ?? -Infinity) > DAY_EXAM.minReturnPct &&
+    Math.abs(num(m.live_max_dd_pct) ?? Infinity) < DAY_EXAM.maxDrawdownPct
+  );
 }
 
 export interface VerificationCounts {
@@ -157,10 +174,11 @@ export function countVerificationStages(models: readonly PromotedAlphaPoolModel[
   for (const m of models) {
     if (m.status === "retired") continue;
     const days = forwardHoldDays(m.stage_verified);
-    if (days >= 1) counts.oos1d += 1;
+    const passedDay = passedForwardDay(m);
+    if (passedDay) counts.oos1d += 1;
     if (days >= 7) counts.oos7d += 1;
     if (days >= 14) counts.oos14d += 1;
-    if (days === 0 && oosStageRank(m.stage_verified) > 0) counts.backtestOnly += 1;
+    if (!passedDay && oosStageRank(m.stage_verified) > 0) counts.backtestOnly += 1;
   }
   return counts;
 }

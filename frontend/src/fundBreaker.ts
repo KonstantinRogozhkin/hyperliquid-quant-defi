@@ -59,13 +59,16 @@ function reasonText(codes: string[]): Bi {
   return { en: labels.map((l) => l.en).join("; "), ru: labels.map((l) => l.ru).join("; ") };
 }
 
+/** Books whose page id is not the key their state has in `/overview`. */
+const OVERVIEW_KEY: Record<string, string> = { spot_perp: "spot_perp_paper", cross_dex: "cross_dex_paper", metamodel: "paper", metamodel_paper: "paper" };
+
 /** Why the books open nothing now, or null. `strategyId`: what that book itself recorded on its last tick. */
 export function entryHaltReason(data: OverviewPayload | null, strategyId?: string): Bi | null {
   if (strategyId === undefined) {
     const fund = fundBreaker(data?.circuit_breaker);
     return fund?.tripped ? reasonText((fund.reasons ?? []).map((r: CircuitBreakerReason) => r.code ?? "")) : null;
   }
-  const book = (data as Record<string, unknown> | null)?.[strategyId] as { entry_halt?: { reason?: unknown } } | null | undefined;
+  const book = (data as Record<string, unknown> | null)?.[OVERVIEW_KEY[strategyId] ?? strategyId] as { entry_halt?: { reason?: unknown } } | null | undefined;
   const reason = book?.entry_halt?.reason;
   return typeof reason === "string" && reason ? reasonText(reason.split(",")) : null;
 }

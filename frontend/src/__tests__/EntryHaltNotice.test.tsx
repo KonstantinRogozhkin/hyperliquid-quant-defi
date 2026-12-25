@@ -48,3 +48,12 @@ it("shows on a strategy page what that book recorded itself", () => {
   expect(entryHaltReason(data, "hip3_paper")).toBeNull();
   expect(entryHaltReason(data, "unknown")).toBeNull();
 });
+
+it.each([
+  ["spot_perp", "spot_perp_paper"],
+  ["cross_dex", "cross_dex_paper"],
+  ["metamodel", "paper"],
+])("finds the state of the %s page under its /overview key", (pageId, key) => {
+  show(payload({ [key]: { entry_halt: { reason: "nav_guard_triggered", since_ms: 1 } } }), "en", pageId);
+  expect(screen.getByTestId("entry-halt")).toHaveTextContent("Reason: Autopilot NAV Guard triggered");
+});

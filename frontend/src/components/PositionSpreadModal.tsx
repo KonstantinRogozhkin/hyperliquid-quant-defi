@@ -640,7 +640,7 @@ export function PositionSpreadModal({
             value={fmtSignedUsd(deal.carry_per_day_usd)}
             sub={`APR ${fmtPct(deal.live_apr_pct, 1)}`}
           />
-          <KpiCell k="colDealNetPnl" cls={signCls(deal.net_pnl_usd)} value={fmtUsd(deal.net_pnl_usd)} />
+          <KpiCell k="colDealNetPnl" cls={signCls(deal.net_pnl_usd)} value={fmtSignedUsd(deal.net_pnl_usd)} />
           <KpiCell
             k="colDealPayback"
             value={fx(deal.payback_pct, 0, "%")}

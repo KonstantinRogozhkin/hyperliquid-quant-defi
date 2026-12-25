@@ -1,11 +1,13 @@
 import { fmtCostUsd, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
+import { PnlOpenCell } from "./PnlOpenCell";
 
 export interface PnlBoardTotals {
   actualWeightPct: number;
   allocationUsd: number;
   fundItdPnlUsd: number | null;
-  closedCount: number;
+  /** Null until the closed trades of the chosen window are loaded. */
+  closedCount: number | null;
   sampledClosedCount: number;
   wins: number;
   winRatePct: number | null;
@@ -14,6 +16,7 @@ export interface PnlBoardTotals {
   feesUsd: number | null;
   openCount: number;
   openNetPnlUsd: number | null;
+  openTrimmedUsd: number;
   avgHoldHours: number | null;
 }
 
@@ -58,7 +61,7 @@ export function PnlBoardFooter({ totals, rowCount, fundItdPnlUsd, proMode }: Pro
           <strong>{fmtSignedUsd(fundItd)}</strong>
         </td>
         <td className="num">
-          <strong>{totals.closedCount}</strong>
+          <strong>{totals.closedCount ?? "—"}</strong>
         </td>
         <td className="num">
           {totals.winRatePct !== null ? (
@@ -81,12 +84,7 @@ export function PnlBoardFooter({ totals, rowCount, fundItdPnlUsd, proMode }: Pro
           </div>
         </td>
         <td className="num">
-          <div className="pnl-dual-num">
-            <strong>{totals.openCount}</strong>
-            <span className={signCls(totals.openNetPnlUsd)}>
-              {fmtSignedUsd(totals.openNetPnlUsd)}
-            </span>
-          </div>
+          <PnlOpenCell count={totals.openCount} mtmUsd={totals.openNetPnlUsd} trimmedUsd={totals.openTrimmedUsd} />
         </td>
         {proMode && (
           <td className="num muted">

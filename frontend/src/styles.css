@@ -289,8 +289,11 @@ th {
   border: 1px solid var(--border);
 }
 
+/* Long codes without spaces wrap inside the page instead of widening it. */
 .badge-wrap {
+  max-width: 100%;
   white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.3;
 }
 
@@ -6329,6 +6332,11 @@ tr.deal-row:focus-visible .deal-chevron {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A line whose amount must stay readable in the narrow phone tile. */
+.pnl-tile-sub-wrap {
+  white-space: normal;
 }
 
 .pnl-sort-btn {

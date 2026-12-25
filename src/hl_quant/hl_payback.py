@@ -1491,13 +1491,13 @@ def _build_go_live_gate(
             "actual_en": (
                 f"{alo_fill:.1f}% ({total_fills} fills)"
                 + (" · No risk telemetry" if not tn_risk_present else "")
-                + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
+                + (f" · {'capital loss' if tn_cap_loss_pct > tn_dd_pct else 'DD'} {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
                 + (f" · {tn_unmanaged_orphans} orphan(s)" if tn_orphans_active else "")
             ),
             "actual_ru": (
                 f"{alo_fill:.1f}% ({total_fills} филл.)"
                 + (" · Нет данных риска" if not tn_risk_present else "")
-                + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
+                + (f" · {'потеря капитала' if tn_cap_loss_pct > tn_dd_pct else 'DD'} {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
                 + (f" · {tn_unmanaged_orphans} сирот" if tn_orphans_active else "")
             ),
             "testnet_risk_telemetry_present": tn_risk_present,
