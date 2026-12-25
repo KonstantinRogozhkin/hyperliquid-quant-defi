@@ -497,6 +497,8 @@ export interface CoinCalibration {
   implied_min_half_spread_bps: number;
   calibration_ok?: boolean;
   calibration_reason?: string;
+  /** Why the calibration was refused: `code:detail` parts joined with `;`. */
+  calibration_reject_reason?: string | null;
   depth_curve: CalibrationPoint[];
 }
 
@@ -1184,6 +1186,8 @@ export interface PaperRiskWatch {
   quotes_required?: number;
   missing_books?: string[];
   next_loss_buffer_usd?: number | null;
+  /** Full size of the limit `next_loss_buffer_usd` runs to (the day's loss or the drawdown from the peak). */
+  next_loss_allowance_usd?: number | null;
   since_tick_usd?: Record<string, number>;
   budget: {
     day_utc: number;
@@ -1242,6 +1246,8 @@ export interface AutopilotState {
     net_exposure?: number;
     cum_pnl_usd?: number;
     assets?: Record<string, AutopilotCtaAsset>;
+    /** Coins the sleeve holds now, in units; empty while it has no money. */
+    positions_qty?: Record<string, number> | null;
   };
   risk_telemetry?: {
     gross_leverage: number;
