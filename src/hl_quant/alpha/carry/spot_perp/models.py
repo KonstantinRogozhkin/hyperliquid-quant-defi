@@ -37,6 +37,8 @@ SPOT_TO_PERP_ALIASES: dict[str, str] = {
     "ULINK": "LINK",
     "FXRP": "XRP",
     "ONEAR": "NEAR",
+    "WBETH": "ETH",
+    "BNSOL": "SOL",
     "HXMR": "XMR",
     "XMR2": "XMR",
     "XAUT0": "PAXG",
@@ -47,6 +49,8 @@ SPOT_TO_PERP_ALIASES: dict[str, str] = {
 PROXY_HEDGE_PAIRS: set[tuple[str, str]] = {
     ("XAUT0", "PAXG"),
     ("XMR2", "XMR"),
+    ("WBETH", "ETH"),
+    ("BNSOL", "SOL"),
 }
 
 # Market-cap / asset-class classification for Risk & Exposure telemetry.

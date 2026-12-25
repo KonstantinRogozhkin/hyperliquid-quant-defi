@@ -1,0 +1,129 @@
+{
+  "universes": {
+    "alts_vs_btc": [
+      "ETH",
+      "SOL",
+      "DOGE",
+      "XRP",
+      "NEAR",
+      "SUI",
+      "AVAX",
+      "LINK",
+      "AAVE",
+      "ARB",
+      "OP"
+    ]
+  },
+  "strategies": [
+    {
+      "candidate_id": "AH1_C3_BTC_RESID_MR_24H",
+      "rank": 1,
+      "tier": "A",
+      "division": "crypto_micro",
+      "pipeline_route": "L2_ALPHA_HUNT",
+      "target_phase": "ALL",
+      "family": "ah1_btc_resid_mr",
+      "label_en": "Alpha Hunt · BTC-Resid 24h MR (>=$1M/d HC)",
+      "label_ru": "Alpha Hunt · BTC-остаточный возврат 24ч (>=$1M/д HC)",
+      "venues": ["hyperliquid"],
+      "rebalance_hours": 24,
+      "target_cycles": 30,
+      "research_sharpe": 2.43,
+      "research_apr_pct": 72.92,
+      "research_max_dd_pct": 13.0,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "ah1_btc_resid_mr",
+      "params": {
+        "beta_window_bars": 18,
+        "rev_window_bars": 6,
+        "min_daily_vol_usd": 1000000.0,
+        "top_k": 12,
+        "max_weight": 0.10
+      },
+      "signal_version": 1
+    },
+    {
+      "candidate_id": "AH1_C2_INST_VS_UPBIT_48H",
+      "rank": 2,
+      "tier": "A",
+      "division": "cross_venue_spot",
+      "pipeline_route": "L2_ALPHA_HUNT",
+      "target_phase": "ALL",
+      "family": "ah1_inst_vs_upbit",
+      "label_en": "Alpha Hunt · Coinbase+Kraken vs Upbit 48h",
+      "label_ru": "Alpha Hunt · Coinbase+Kraken против Upbit 48ч",
+      "venues": ["coinbase", "kraken", "upbit", "hyperliquid"],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.08,
+      "research_apr_pct": 16.62,
+      "research_max_dd_pct": 25.06,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "ah1_inst_vs_upbit",
+      "params": {
+        "z_window_days": 30,
+        "max_weight": 0.15
+      },
+      "signal_version": 1
+    },
+    {
+      "candidate_id": "AH1_D2_UW_CALLIMB_FADE_ALTS",
+      "rank": 3,
+      "tier": "A",
+      "division": "options_spillover",
+      "pipeline_route": "L2_ALPHA_HUNT",
+      "target_phase": "ALL",
+      "family": "ah1_uw_callimb_fade",
+      "label_en": "Alpha Hunt · UW Call-Euphoria Fade (Alts vs BTC)",
+      "label_ru": "Alpha Hunt · Контртренд call-эйфории UW (альты против BTC)",
+      "venues": ["unusual_whales", "hyperliquid"],
+      "rebalance_hours": 48,
+      "target_cycles": 15,
+      "research_sharpe": 1.60,
+      "research_apr_pct": 18.97,
+      "research_max_dd_pct": 9.71,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "ah1_uw_callimb_fade",
+      "params": {
+        "z_window_days": 30,
+        "target_gross": 0.50,
+        "scale_slope": 0.70,
+        "rebalance_days": 2
+      },
+      "signal_version": 1
+    },
+    {
+      "candidate_id": "AH1_E2_HIP3_OPT_CP_OI_5D",
+      "rank": 4,
+      "tier": "A",
+      "division": "hip3_equities",
+      "pipeline_route": "L2_ALPHA_HUNT",
+      "target_phase": "ALL",
+      "family": "ah1_hip3_opt_cp",
+      "label_en": "Alpha Hunt · HIP-3 XYZ Options Call/Put Imb 5d",
+      "label_ru": "Alpha Hunt · Опционный call/put дисбаланс HIP-3 XYZ 5д",
+      "venues": ["unusual_whales", "hip3_xyz"],
+      "rebalance_hours": 120,
+      "target_cycles": 8,
+      "research_sharpe": 1.46,
+      "research_apr_pct": 13.77,
+      "research_max_dd_pct": 5.29,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "ah1_hip3_opt_cp",
+      "params": {
+        "z_window_days": 30,
+        "top_k": 10,
+        "max_weight": 0.12
+      },
+      "signal_version": 1
+    }
+  ]
+}

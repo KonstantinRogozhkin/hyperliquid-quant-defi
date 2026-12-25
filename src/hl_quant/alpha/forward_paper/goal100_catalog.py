@@ -117,9 +117,11 @@ def all_required_yf_tickers() -> tuple[str, ...]:
             for pair in p.get("pairs") or []:
                 if isinstance(pair, list):
                     tickers.update(str(t) for t in pair)
+    from hl_quant.alpha.forward_paper.alpha_hunt_catalog import alpha_hunt_required_yf_tickers
     from hl_quant.alpha.forward_paper.super_alpha_catalog import super_alpha_required_yf_tickers
 
     tickers.update(super_alpha_required_yf_tickers())
+    tickers.update(alpha_hunt_required_yf_tickers())
     tickers.discard("CL=F")
     tickers.discard("CL")
     tickers.discard("GOLD")

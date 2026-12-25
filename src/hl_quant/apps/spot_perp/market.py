@@ -10,6 +10,8 @@ import httpx
 from hl_quant.common.env import env_bool, market_data_bus_enabled, spot_perp_allow_baseline_carry
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_hyperevm_defi as evm
+from hl_quant.alpha.forward_paper.market_feeds import LST_CACHE_NAME
+from hl_quant.common.degradation import note_degraded
 from hl_quant.alpha.carry.spot_perp.models import (
     HL_INFO_URL,
     PROXY_HEDGE_PAIRS,
@@ -61,7 +63,7 @@ def _load_yield_benchmarks(
 
         raw_in = ys_doc.get("inputs")
         if isinstance(raw_in, dict):
-            ys_inputs = raw_in
+            ys_inputs = dict(raw_in)
 
         evm_chain = evm_doc["chain"] if isinstance(evm_doc, dict) and isinstance(evm_doc.get("chain"), dict) else evm_doc or {}
         if abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0)) <= 50.0:
@@ -75,6 +77,20 @@ def _load_yield_benchmarks(
             ]
             if strat_cands:
                 ys_apr = max(ys_apr, max(strat_cands))
+    lst_cache_path = data_root / "hl_forward_paper" / LST_CACHE_NAME
+    if lst_cache_path.is_file():
+        try:
+            lst_doc = json.loads(lst_cache_path.read_text(encoding="utf-8"))
+            apy_map = lst_doc.get("apy") if isinstance(lst_doc, dict) else None
+            if isinstance(apy_map, dict):
+                eth_apy = as_float(apy_map.get("ETH"), 0.0)
+                sol_apy = as_float(apy_map.get("SOL"), 0.0)
+                if 0.0 < eth_apy <= 0.30:
+                    ys_inputs.setdefault("wbeth_apy_pct", round(eth_apy * 100.0, 4))
+                if 0.0 < sol_apy <= 0.30:
+                    ys_inputs.setdefault("bnsol_apy_pct", round(sol_apy * 100.0, 4))
+        except (OSError, ValueError, TypeError) as exc:
+            note_degraded(__name__, "read_lst_yields_cache", exc)
     if tier0_apr == float(cfg.tier0_lending_apr_pct):
         for fb_rel in (
             ("hl_autopilot", "state.json"),
