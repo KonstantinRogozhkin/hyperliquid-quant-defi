@@ -4,6 +4,7 @@ Extracted verbatim from ``hl_quant.hl_analytics_risk`` (now a re-export facade).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import json
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,21 @@ def is_dry_run_audit_rec(rec: dict[str, Any]) -> bool:
         if isinstance(levs, list) and levs and all(isinstance(o, dict) and o.get("mode") == "dry_run" for o in levs):
             return True
     return False
+
+
+def backfill_capital_base(bases: Sequence[float | None]) -> list[float | None]:
+    """Give Testnet audit records written before ``capital_base_usd`` existed the base of the next record that has it.
+
+    Today's total of deposits is not their base: it counts money that came later.
+    """
+    out = list(bases)
+    known: float | None = None
+    for i in range(len(out) - 1, -1, -1):
+        if out[i] is None:
+            out[i] = known
+        else:
+            known = out[i]
+    return out
 
 
 def _effective_experimental_analytics_ids(data_root: Path) -> set[str]:

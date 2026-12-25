@@ -882,6 +882,8 @@ export interface PaybackStrategyRow {
   largest_cex_dex_coin?: string;
   net_carry_without_top_cex_dex_per_day_usd?: number;
   sleeve_rotation_per_day_usd?: number;
+  /** Rebalance costs of the last 14 days that will not repeat; not part of `net_carry_per_day_usd`. */
+  rebalance_one_off_cost_14d_usd?: number;
   reference_tier0_apr_pct?: number | null;
   alpha_price_pnl_by_sleeve_usd?: Record<string, number> | null;
   fees_recovered_pct: number;

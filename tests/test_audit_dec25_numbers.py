@@ -10,15 +10,16 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from hl_quant.hl_payback import build_payback_payload
+from hl_quant.analytics.sources import _load_testnet_live_series
+from hl_quant.hl_payback import _build_forecast_fan, build_payback_payload
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
-from hl_quant.portfolio.open_leg_pnl import IDLE_LEG, LEDGER_KEY, accrue_open_leg_pnl
 
 H = 3_600_000
 DAY = 24 * H
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 NOW_MS = int(NOW.timestamp() * 1000)
 CLV = "xs_clv_pressure_paper"
+LEDGER_KEY = "open_leg_pnl"
 
 
 def _write(path: Path, doc: Any) -> None:
@@ -62,6 +63,8 @@ def _fund(alloc: float, *, ms: int, ledger: dict[str, Any] | None = None, idle: 
 
 
 def _accrue(root: Path, fund: dict[str, Any], *, prev_ms: int, now_ms: int, **kw: Any) -> dict[str, Any]:
+    from hl_quant.portfolio.open_leg_pnl import accrue_open_leg_pnl
+
     return accrue_open_leg_pnl(fund, data_root=root, fund_dir=root / "hl_autopilot", prev_ms=prev_ms, now_ms=now_ms, **kw)
 
 
@@ -96,7 +99,7 @@ def test_fund_open_pnl_counts_only_what_the_fund_earned_while_it_held_the_leg(tm
     assert fund["open_pnl_usd"] == pytest.approx(-20.0)
     # The size is still the fund's share of the book, and the sweep earned the fund its own part of the interest.
     assert row["notional_usd"] == 1_000.0
-    assert ledger["sleeves"][CLV]["legs"][IDLE_LEG][2][0] == pytest.approx(2 * 0.1 + 1 * 0.2)
+    assert ledger["sleeves"][CLV]["legs"]["idle_cash"][2][0] == pytest.approx(2 * 0.1 + 1 * 0.2)
 
 
 def test_fund_open_pnl_starts_again_after_the_fund_left_the_sleeve(tmp_path: Path) -> None:
@@ -149,3 +152,98 @@ def test_first_tick_rebuilds_the_ledger_or_leaves_old_legs_unknown(tmp_path: Pat
     # Before that first tick nothing is known, and the lifetime P&L of the leg is not shown as the fund's.
     row, compare = _shown(tmp_path, fund)
     assert row["net_pnl_usd"] is None and row["earned_carry_usd"] is None and compare["open_pnl_usd"] is None
+
+
+# --- Testnet: records without a capital base (testnet-7, payback-4), P&L with flows (prod-api-1) --------------------
+
+
+def _testnet(root: Path) -> None:
+    """$1000 at the start, +$150 and -$501 later; the first audit records carry no ``capital_base_usd``."""
+    t0 = NOW_MS - 5 * DAY
+    rows = [
+        {"ts_ms": t0, "equity_usd": 988.0},
+        {"ts_ms": t0 + 12 * H, "equity_usd": 950.0},
+        {"ts_ms": t0 + DAY, "equity_usd": 948.0, "capital_base_usd": 1000.0},
+        {"ts_ms": t0 + 3 * DAY, "equity_usd": 1090.0, "capital_base_usd": 1150.0},
+        {"ts_ms": t0 + 4 * DAY, "equity_usd": 587.0, "capital_base_usd": 649.0},
+    ]
+    (root / "hl_testnet_audit.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    flows = {"deposited_capital_usd": 1150.0, "net_external_flow_usd": 649.0, "equity_usd": 587.0}
+    _write(root / "hl_testnet_attribution" / "attribution.json", {**flows, "observed_at_ms": NOW_MS})
+    _write(root / "hl_testnet_risk" / "latest.json", {"observed_at_ms": NOW_MS, "equity_usd": 587.0, "capital_base_usd": 649.0})
+
+
+def test_testnet_curves_do_not_invent_a_loss_where_the_capital_base_is_missing(tmp_path: Path) -> None:
+    _testnet(tmp_path)
+    _dates, daily, _ticks, shares, *_ = _load_testnet_live_series(tmp_path)
+    # P&L of -$12, -$50, -$52, -$60, -$62 on $1150 of deposits; not $988 against today's $1150.
+    assert shares[:5] == pytest.approx([1 + p / 1150 for p in (-12, -50, -52, -60, -62)], abs=1e-5)
+    assert min(daily) > 0.94
+    row = next(s for s in build_payback_payload(tmp_path, overview={}, now_utc=NOW)["strategies"] if s["strategy_id"] == "testnet_alo_live")
+    assert [p["equity_usd"] for p in row["history"]] == [649.0, 637.0, 597.0, 589.0, 587.0, 587.0]
+
+
+def test_testnet_pnl_counts_deposits_and_withdrawals(tmp_path: Path) -> None:
+    _testnet(tmp_path)
+    analytics = {"leaderboard": [{"id": "testnet_alo_live", "name": "Testnet", "equity_usd": 587.0, "net_returns": {"all_time": -5.39}}]}
+    payload = build_portfolio_compare_payload(tmp_path, analytics=analytics, now_ms=NOW_MS, portfolio_specs=[])
+    assert payload["portfolios"][0]["pnl_usd"] == -62.0
+
+
+# --- the fund's pace (payback-1, prod-nav-3, payback-3) ---------------------------------------------------------
+
+
+def _pace(root: Path, *, rebalance_costs: list[float]) -> dict[str, dict[str, Any]]:
+    """A flat CEX×DEX book that earned $30 a day and paid $20 a day, half of it the fund's."""
+    days = len(rebalance_costs)
+    stamps = [NOW_MS - (days - 1 - i) * DAY for i in range(days)]
+    cex = {"equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "cum_funding_usd": 25.0 * (days - 1),
+           "cum_costs_usd": 20.0 * (days - 1), "positions": {}, "last_tick_ms": NOW_MS}  # fmt: skip
+    _write(root / "hl_cex_dex_paper" / "state.json", cex)
+    first = [0.0] + [1.0] * (days - 1)
+    pd.DataFrame(
+        {"tick_ms": stamps, "equity_usd": 100_000.0, "tick_funding_usd": [25.0 * f for f in first],
+         "tick_idle_yield_usd": [5.0 * f for f in first], "tick_costs_usd": [20.0 * f for f in first]}
+    ).to_parquet(root / "hl_cex_dex_paper" / "ticks.parquet")  # fmt: skip
+    (root / "hl_autopilot").mkdir(exist_ok=True)
+    pd.DataFrame({"tick_ms": stamps, "net_equity_usd": 99_000.0, "rebalance_cost_usd": rebalance_costs}).to_parquet(
+        root / "hl_autopilot" / "ticks.parquet"
+    )
+    fund = {"starting_capital_usd": 100_000.0, "net_equity_usd": 99_000.0, "risk_telemetry": {"mgmt_fee_base_mult": 0.0},
+            "sleeves": [{"name": "cex_dex_paper", "allocation_usd": 50_000.0}]}  # fmt: skip
+    payload = build_payback_payload(root, overview={"autopilot": fund, "cex_dex_paper": cex}, now_utc=NOW)
+    return {r["strategy_id"]: r for r in payload["strategies"]} | {"churn": {c["strategy_id"]: c for c in payload["churn_detectors"]}}
+
+
+def test_forecast_takes_cex_dex_income_over_the_days_of_its_costs(tmp_path: Path) -> None:
+    rows = _pace(tmp_path, rebalance_costs=[0.0] * 15)
+    assert rows["cex_dex_paper"]["net_carry_per_day_usd"] == pytest.approx(10.0)
+    assert rows["churn"]["cex_dex_paper"]["verdict"] != "fee_churn_warning"
+    # No pair is open this minute; the fund's half of the book still averages +$5 a day.
+    assert rows["autopilot"]["net_carry_per_day_usd"] == pytest.approx(5.0)
+    assert rows["autopilot"]["spot_net_carry_per_day_usd"] == pytest.approx(-10.0)
+
+
+def test_forecast_leaves_out_a_finished_burst_of_rebalance_costs(tmp_path: Path) -> None:
+    row = _pace(tmp_path, rebalance_costs=[2.0] * 6 + [175.0, 454.0] + [2.0] * 7)["autopilot"]
+    assert row["rebalance_one_off_cost_14d_usd"] == 629.0
+    assert row["net_carry_per_day_usd"] == pytest.approx(5.0 - 2.0, abs=0.35)
+    # Costs that recur every few days are the pace, not an accident.
+    row = _pace(tmp_path, rebalance_costs=[0.0, 0.0, 60.0] * 5)["autopilot"]
+    assert row["rebalance_one_off_cost_14d_usd"] == 0.0
+    assert row["net_carry_per_day_usd"] == pytest.approx(5.0 - 300.0 / 14.0, abs=0.1)
+
+
+@pytest.mark.parametrize("pace", [-25.0, 1.0, 100.0])
+def test_cautious_forecast_never_beats_the_current_pace(pace: float) -> None:
+    fan = _build_forecast_fan(
+        now_utc=NOW, current_equity_usd=249_000.0, starting_capital_usd=250_000.0, net_carry_per_day_usd=pace,
+        target_working_apr_pct=10.0, conservative_apr_pct=5.0, horizon_days=90, step_days=10,
+    )  # fmt: skip
+    assert all(p["conservative_usd"] <= p["current_pace_usd"] for p in fan)
+
+
+def test_a_switched_off_metamodel_gets_no_forecast(tmp_path: Path) -> None:
+    _write(tmp_path / "hl_metamodel" / "state.json", {"disabled": True, "equity_usd": 99_448.0})
+    rows = {r["strategy_id"]: r for r in build_payback_payload(tmp_path, overview={}, now_utc=NOW)["strategies"]}
+    assert rows["metamodel_paper"]["forecast_90d"] == [] and rows["autopilot"]["forecast_90d"]

@@ -1,12 +1,15 @@
-"""Realized cumulative P&L attribution helpers for Autopilot payback cards."""
+"""Realized cumulative P&L attribution and pace helpers for Autopilot payback cards."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
 
+import pandas as pd
+
 from hl_quant.common.num import as_float
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine
+from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation
 
 _RESERVE_SLEEVES = frozenset(
     {
@@ -15,6 +18,28 @@ _RESERVE_SLEEVES = frozenset(
         "hyperevm_yield_stack",
     }
 )
+
+
+def observed_daily_income(ticks: pd.DataFrame | None, columns: tuple[str, ...], days: float) -> float | None:
+    """A book's income per day over the same ticks and span as its rotation cost; ``None`` where that is not observed."""
+    if ticks is None or _observed_rotation(ticks, 1.0) == 0.0 or not set(columns) <= set(ticks.columns):
+        return None
+    ordered = ticks.sort_values(next(c for c in _TS_COL_CANDIDATES if c in ticks.columns)).iloc[1:]
+    return float(sum(pd.to_numeric(ordered[c], errors="coerce").fillna(0.0).sum() for c in columns)) / max(days, 1.0)
+
+
+def recurring_daily_cost(ticks: pd.DataFrame, cost_col: str, span_days: float) -> tuple[float, float]:
+    """``(recurring cost per day, one-off cost)`` of a window of the fund's ticks.
+
+    One-off are the days, two at most, that cost over five times the average of the remaining ones: a burst that has
+    ended says nothing about the days ahead. A window of less than a week is too short to tell them apart.
+    """
+    days = pd.to_datetime(pd.to_numeric(ticks["tick_ms"], errors="coerce"), unit="ms", utc=True).dt.date
+    costs = pd.to_numeric(ticks[cost_col], errors="coerce").fillna(0.0).abs()
+    daily = sorted((float(v) for v in costs.groupby(days).sum()), reverse=True)
+    rest = daily[2:]
+    one_off = [d for d in daily[:2] if d > 5.0 * sum(rest) / len(rest)] if len(daily) >= 7 else []
+    return (sum(daily) - sum(one_off)) / max(span_days - len(one_off), 1.0), sum(one_off)
 
 
 def is_realized_carry_sleeve(sleeve_name: str) -> bool:

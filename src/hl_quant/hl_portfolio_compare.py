@@ -20,7 +20,7 @@ import pandas as pd
 import yaml
 
 from hl_quant.portfolio.fund_positions import fill_sleeve_open_pnl
-from hl_quant.portfolio.compare_equity import tier0_return_between as _tier0_return_between, anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open
+from hl_quant.portfolio.compare_equity import tier0_return_between as _tier0_return_between, anchor_virtual_curve, build_mm_open_rows, cash_fields, cumulative_pnl, filter_mm_raw_positions, is_open_position as _is_open, testnet_net_flow
 from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
@@ -414,6 +414,10 @@ def build_portfolio_compare_payload(
             net_equity = opt_finite_float((state or {}).get("net_equity_usd"))
         equity = net_equity if (net_equity is not None and (pid == "autopilot" or own is not None)) else gross_equity
         pnl = cumulative_pnl(equity, net_equity, start_cap, ret_all)
+        if pid == "testnet_alo_live":
+            # Money went in and out of this account, so its P&L is not equity times the return.
+            flow = testnet_net_flow(data_root)
+            pnl = equity - flow if equity is not None and flow is not None else None
         if pid == "crisis_cta":
             cta_state = dict_or_empty((ap_state or {}).get("cta_state"))
             if opt_finite_float(cta_state.get("cum_pnl_usd")) is not None:

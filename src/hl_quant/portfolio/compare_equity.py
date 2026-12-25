@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
 
 
@@ -106,9 +108,19 @@ def cash_fields(
     return out
 
 
+def testnet_net_flow(data_root: Path) -> float | None:
+    """Deposits minus withdrawals of the Testnet account."""
+    for rel in ("hl_testnet_attribution/attribution.json", "hl_testnet_hwm.json"):
+        flow = opt_finite_float(dict_or_empty(read_json_safe(data_root / rel)).get("net_external_flow_usd"))
+        if flow is not None:
+            return flow
+    return None
+
+
 def cumulative_pnl(
     equity: float | None, net: float | None, start: float | None, return_pct: float | None,
 ) -> float | None:
+    """P&L since inception; without a start it follows from the return, which holds only for a book without flows."""
     basis = net if net is not None else equity
     if basis is not None and start is not None and start > 0:
         return basis - start

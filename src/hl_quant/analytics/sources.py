@@ -16,6 +16,7 @@ from hl_quant.domain.share_history import (
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.analytics._shared import (
     _read_json,
+    backfill_capital_base,
     is_dry_run_audit_rec,
 )
 
@@ -183,6 +184,7 @@ def _load_testnet_live_series(
         return [], [], [], [], None, 0.0, 0.0
 
     pts.sort(key=lambda x: x[0])
+    pts = [(t, eq, fl) for (t, eq, _), fl in zip(pts, backfill_capital_base([fl for _, _, fl in pts]), strict=True)]
     base_cap = dep_cap if dep_cap > 0.0 else pts[0][1]
     intra_dates = [
         datetime.fromtimestamp(t / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t, _, _ in pts
