@@ -24,6 +24,8 @@ import time
 from typing import Any
 
 from hl_quant.alpha.carry.entry_economics import CarryAdmission, net_locked_roe
+from hl_quant.apps.boros.floating import accrual_window, settle_floating
+from hl_quant.apps.boros.market import _is_spread_market_row, _resolve_boros_venue
 from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.storage.paper_ledger import (
     commit_paper_tick,
@@ -36,7 +38,6 @@ from hl_quant.hl_boros_fixed_funding import (
     DEFAULT_PERP_ROUND_TRIP_COST_BPS,
     SOLO_CEX_MIN_OI_USD,
     SOLO_CEX_MIN_VOLUME_24H_USD,
-    classify_boros_market_venue,
     compute_boros_ttm_lock_hurdle_apr,
     is_boros_spread_market_meta,
 )
@@ -134,26 +135,6 @@ class BorosPaperConfig:
 
 _BOROS_SOLO_CEX_VENUES: frozenset[str] = frozenset({"gate", "binance", "okx", "bybit", "kucoin"})
 _BOROS_STABLE_COLLATERALS: frozenset[str] = frozenset({"USDT0", "USDT", "USDC", "USD"})
-
-
-def _resolve_boros_venue(mkt_or_pos: dict[str, Any]) -> str:
-    """Resolve canonical Boros market venue (``hyperliquid``, ``lighter``, ``gate``, ``binance``, ``okx``, ``bybit``, ``kucoin``, ``spread``, or ``""``)."""
-    explicit = str(mkt_or_pos.get("venue") or "").strip().lower()
-    if explicit in {"hyperliquid", "lighter", "gate", "binance", "okx", "bybit", "kucoin", "spread"}:
-        return explicit
-    is_spread = _is_spread_market_row(mkt_or_pos)
-    is_hl = bool(mkt_or_pos.get("is_hyperliquid", False))
-    if not is_hl and not is_spread:
-        nm = str(mkt_or_pos.get("name") or "").lower()
-        sy = str(mkt_or_pos.get("symbol") or "").lower()
-        if "hyperliquid" in nm or "hyperliquid" in sy or sy.startswith("hl-"):
-            is_hl = True
-    return classify_boros_market_venue(
-        is_spread=is_spread,
-        is_hl=is_hl,
-        name=mkt_or_pos.get("name"),
-        symbol=mkt_or_pos.get("symbol"),
-    )
 
 
 def _effective_market_margin_ratio(mkt_or_pos: dict[str, Any] | None, cfg: BorosPaperConfig) -> float:
@@ -560,14 +541,6 @@ def build_summary(state: dict[str, Any]) -> dict[str, Any]:
         "share_price": round(equity / start_cap, 6),
         "nav_guard_active": bool(state.get("nav_guard_triggered", False)),
     }
-
-
-def _is_spread_market_row(mkt: dict[str, Any]) -> bool:
-    return is_boros_spread_market_meta(
-        explicit_flag=mkt.get("is_spread_market"),
-        name=mkt.get("name"),
-        symbol=mkt.get("symbol"),
-    )
 
 
 def _extract_external_ewma_float(
@@ -999,8 +972,12 @@ def run_boros_paper_tick(
     data_root: Path | None = None,
     exit_only: bool = False,
     net_entry_guard: bool = False,
+    settle_from_venues: bool = False,
 ) -> dict[str, Any]:
-    """Run one idempotent Pendle Boros YU paper tick and update the ledger."""
+    """Run one idempotent Pendle Boros YU paper tick and update the ledger.
+
+    ``settle_from_venues`` settles the floating leg at the rates its reference venue really paid.
+    """
     now_f = opt_finite_float(now_ms)
     ts_ms = int(now_f if now_f is not None else time.time() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -1155,7 +1132,8 @@ def run_boros_paper_tick(
         mkt = mkt_by_id.get(mid)
 
         prev_rem_days = max(0.0, as_float(pos.get("days_to_maturity")))
-        accrual_hours = min(dt_hours, prev_rem_days * 24.0) if dt_hours > 0.0 else 0.0
+        window = accrual_window(pos, None if snapshot_frozen else mkt, prev_ms=prev_ms, ts_ms=ts_ms, dt_hours=dt_hours)
+        accrual_hours = window.hours
         if mkt is None:
             pos["missing_ticks"] = as_int(pos.get("missing_ticks"), 0) + 1
             live_float = as_float(pos.get("last_floating_apr_pct"), entry_fixed)
@@ -1182,9 +1160,13 @@ def run_boros_paper_tick(
                 rem_days = max(0.0, prev_rem_days - (dt_hours / 24.0))
             else:
                 rem_days = max(0.0, as_float(mkt.get("days_to_maturity"), prev_rem_days - dt_hours / 24.0))
+        rem_days = rem_days if window.days_left is None else window.days_left
 
         carry_apr = side_sign * (live_float - entry_fixed)
         fund_pnl = notional * (carry_apr / 100.0) * (accrual_hours / HOURS_PER_YEAR) if accrual_hours > 0 else 0.0
+        fund_pnl += settle_floating(
+            pos, side_sign * notional, live_float, window, prev_ms=prev_ms, ts_ms=ts_ms, cap_hours=dt_cap_h, from_venues=settle_from_venues
+        )
         settle_fee_apr = _settlement_apr(pos.get("settle_fee_apr_pct"), bool(pos.get("is_spread_market")), cfg)
         settle_fee_step = notional * (settle_fee_apr / 100.0) * (max(0.0, accrual_hours) / HOURS_PER_YEAR)
         if settle_fee_step > 0.0:
