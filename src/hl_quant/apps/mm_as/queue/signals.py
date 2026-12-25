@@ -53,7 +53,12 @@ def compute_floors(tk: QueueTick, cand: CoinQuote) -> Flow:
     cand.lead_active = raw_cex_mid is not None and math.isfinite(float(raw_cex_mid)) and float(raw_cex_mid) > 0.0
     prev_basis_bps = cand.prev_s.get("lead_basis_bps")
     cand.prev_basis_ms = int(cand.prev_s.get("lead_basis_updated_ms") or 0)
-    if cand.lead_active and raw_cex_mid is not None:
+    # The reference is re-read less often than the book. At the same price as last time its market has shown no move,
+    # and the impulse would be our own mid with the sign flipped.
+    prev_ref_px = cand.prev_s.get("lead_ref_px")
+    cand.lead_ref_px = float(raw_cex_mid) if cand.lead_active and raw_cex_mid is not None else prev_ref_px
+    cand.lead_ref_moved = cand.lead_active and (prev_basis_bps is None or cand.lead_ref_px != prev_ref_px)
+    if cand.lead_ref_moved and raw_cex_mid is not None:
         lead_est = LeadLagEstimator()
         if prev_basis_bps is not None:
             lead_est._basis_bps = float(prev_basis_bps)

@@ -17,7 +17,7 @@ from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _o
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
-from hl_quant.domain.mm_universe import last_mm_universe
+from hl_quant.domain.mm_universe import last_mm_universe, markout_60s_of_all_fills_bps
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
@@ -646,7 +646,7 @@ def collect_desk_sleeve_metrics(
             )
             w_markout += f_cnt * markout_val
             if s_val.get("vw_markout_60s_bps") is not None or s_val.get("avg_markout_60s_bps") is not None:
-                m60 = as_float(s_val.get("vw_markout_60s_bps", s_val.get("avg_markout_60s_bps")), float("nan"))
+                m60 = as_float(markout_60s_of_all_fills_bps(s_val), as_float(s_val.get("avg_markout_60s_bps"), float("nan")))
                 if math.isfinite(m60) and f_cnt > 0:
                     w_markout_60s += f_cnt * m60
                     fills_60s += f_cnt

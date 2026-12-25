@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from hl_quant.common.num import opt_finite_float
 from hl_quant.domain.instruments import (
     InstrumentRegistry,
     canonicalize_coin,
@@ -34,6 +35,7 @@ __all__ = [
     "is_mm_idle",
     "is_mm_registry_allowed",
     "last_mm_universe",
+    "markout_60s_of_all_fills_bps",
     "quoted_mm_universe",
 ]
 
@@ -58,6 +60,23 @@ def last_mm_universe(summary: Mapping[str, Any]) -> set[str] | None:
 def quoted_mm_universe(summary: Mapping[str, Any]) -> set[str] | None:
     """Coins under quote now: empty while the maker is idle, ``None`` when the file does not say."""
     return set() if is_mm_idle(summary) else last_mm_universe(summary)
+
+
+def markout_60s_of_all_fills_bps(row: Mapping[str, Any]) -> float | None:
+    """60s markout of a coin's fills to be weighted by ``fills_count``.
+
+    ``vw_markout_60s_bps`` becomes the measured value with the first matured fill, so one new fill would speak for
+    a hundred old ones. Here the measured fills count as measured and the others keep the synthetic estimate.
+    """
+    shown = opt_finite_float(row.get("vw_markout_60s_bps"))
+    if shown is None or row.get("markout_60s_source") != "realized_60s":
+        return shown
+    estimate = opt_finite_float(row.get("synthetic_vw_markout_60s_bps"))
+    fills = opt_finite_float(row.get("fills_count")) or 0.0
+    measured = opt_finite_float(row.get("realized_60s_fills_count")) or 0.0
+    if estimate is None or not 0.0 < measured < fills:
+        return shown
+    return (measured * shown + (fills - measured) * estimate) / fills
 
 
 @dataclass(frozen=True, slots=True)

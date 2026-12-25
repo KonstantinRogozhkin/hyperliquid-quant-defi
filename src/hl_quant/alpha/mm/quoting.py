@@ -557,6 +557,7 @@ def compute_as_quotes(
         not (mid_px > 0.0 and mid_px - mid_px == 0.0)
         or not (best_bid > 0.0 and best_bid - best_bid == 0.0)
         or not (best_ask > 0.0 and best_ask - best_ask == 0.0)
+        or best_bid > best_ask
         or book_spread_bps - book_spread_bps != 0.0
     ):
         safe_mid = mid_px if (mid_px > 0.0 and mid_px - mid_px == 0.0) else 0.0

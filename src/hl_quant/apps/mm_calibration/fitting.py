@@ -198,8 +198,10 @@ def _fit_coin_tkan_model(l2_c: pd.DataFrame, coin: str = "") -> dict | None:
             ]
     meta = fc.fit(X, y_fwd, feature_names=names)
     if is_hip3_book and ho_ic is not None and math.isfinite(ho_ic) and ho_ic <= 0.0:
-        # Attenuate HIP-3 equity/index spline tilt when purged holdout OOS IC is non-positive
+        # Attenuate HIP-3 equity/index spline tilt when purged holdout OOS IC is non-positive.
+        # The bias goes too: ``from_dict`` lifts ``max_pred_bps`` to its 0.5 bps floor and would let it through.
         fc.max_pred_bps = 0.0
+        fc._bias = 0.0
         if fc._weights_dm is not None:
             fc._weights_dm = np.zeros_like(fc._weights_dm)
         fc._pred_specs = ()

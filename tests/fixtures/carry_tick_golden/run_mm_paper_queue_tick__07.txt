@@ -338,9 +338,10 @@
       "lead_impulse_bps": 0.0,
       "lead_pull_saved_bps": 0.0,
       "lead_pulls_count": 0,
+      "lead_ref_px": null,
       "liq_cascade_bias": 0.0,
       "maker_fee_bps": 0.3,
-      "markout_60s_basis": "live_quote_v2",
+      "markout_60s_basis": "live_quote_v3",
       "markout_60s_source": "synthetic_sqrt_fallback",
       "median_book_spread_bps": 4.0,
       "model_challengers": {
@@ -1123,9 +1124,10 @@
     "lead_impulse_bps": 0.0,
     "lead_pull_saved_bps": 0.0,
     "lead_pulls_count": 0,
+    "lead_ref_px": null,
     "liq_cascade_bias": 0.0,
     "maker_fee_bps": 0.3,
-    "markout_60s_basis": "live_quote_v2",
+    "markout_60s_basis": "live_quote_v3",
     "markout_60s_source": "synthetic_sqrt_fallback",
     "median_book_spread_bps": 4.0,
     "model_challengers": {
