@@ -392,8 +392,8 @@
   "broad": 2
  },
  "src/hl_quant/storage/order_ledger.py": {
-  "all": 5,
-  "broad": 2
+  "all": 4,
+  "broad": 1
  },
  "src/hl_quant/storage/tick_commit.py": {
   "all": 1,
