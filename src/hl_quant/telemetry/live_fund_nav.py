@@ -11,6 +11,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import opt_finite_float
 from hl_quant.domain.positions import PositionSnapshot, read_positions
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, telemetry_sleeve_folders
+from hl_quant.portfolio.compare_equity import marked_return
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 
 if TYPE_CHECKING:
@@ -137,6 +138,29 @@ def fund_delta(fund_state: dict[str, Any] | None, books: dict[str, BookNow], mar
     return total, used + int(cta_live)
 
 
+def row_at_state(row: dict[str, Any], state: dict[str, Any] | None) -> dict[str, Any]:
+    """The page row moved onto the equity of ``state``, the file its positions and marks are read from.
+
+    The page payload is cached and can be one tick older. The live move is counted from the marks of the new
+    tick, so on the old equity the result of that tick would be missing until the page is rebuilt.
+    """
+    doc = state or {}
+    equity, net = opt_finite_float(row.get("equity_usd")), opt_finite_float(row.get("net_equity_usd"))
+    booked = equity if net is None else net
+    current = opt_finite_float(doc.get("equity_usd" if net is None else "net_equity_usd"))
+    if booked is None or current is None or abs(current - booked) < 0.01:
+        return row
+    move = current - booked
+    pnl = opt_finite_float(row.get("pnl_usd"))
+    return {
+        **row,
+        "equity_usd": None if equity is None else equity + move,
+        "net_equity_usd": None if net is None else current,
+        "pnl_usd": None if pnl is None else pnl + move,
+        "return_pct": marked_return(equity, net, opt_finite_float(row.get("return_pct")), move),
+    }
+
+
 def fund_books(
     data_root: Path, live_books: dict[str, BookNow], marks: LiveMarks, *, live_engines: frozenset[str]
 ) -> dict[str, BookNow]:
@@ -167,4 +191,14 @@ def fund_state_paths(data_root: Path, rows_by_id: dict[str, dict[str, Any]]) -> 
     return out
 
 
-__all__ = ["BookNow", "book_now", "fund_books", "fund_delta", "fund_state_paths", "is_perp_coin", "perp_coins", "position_delta"]
+__all__ = [
+    "BookNow",
+    "book_now",
+    "fund_books",
+    "fund_delta",
+    "fund_state_paths",
+    "is_perp_coin",
+    "perp_coins",
+    "position_delta",
+    "row_at_state",
+]

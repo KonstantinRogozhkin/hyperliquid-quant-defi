@@ -236,7 +236,8 @@ def test_fetch_hourly_closes_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(ps._FETCHERS, "hl", counting)
     first = ps.fetch_hourly_closes("hl", "BTC", NOW - 3 * H, NOW)
     second = ps.fetch_hourly_closes("hl", "BTC", NOW - 3 * H + 60_000, NOW + 60_000)
-    assert first == second == {ps._hour(NOW - 3 * H): 1.0}
+    # A close belongs to the end of its bar, not to the hour the bar opened.
+    assert first == second == {ps._hour(NOW - 3 * H) + H: 1.0}
     assert calls["n"] == 1
     assert ps.fetch_hourly_closes("unknown_venue", "BTC", NOW - H, NOW) == {}
     ps.clear_cache()
