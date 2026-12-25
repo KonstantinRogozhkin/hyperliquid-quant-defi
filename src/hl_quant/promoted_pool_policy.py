@@ -13,7 +13,10 @@ import math
 from pathlib import Path
 from typing import Any
 
-__all__ = ["PromotedPoolGraduationPolicy", "load_promoted_pool_graduation_policy"]
+__all__ = ["MODEL_UNIVERSE_FILE", "PromotedPoolGraduationPolicy", "load_promoted_pool_graduation_policy"]
+
+# The day's coins of the pool's models, next to model_tracker.json; the market fetch loads their history.
+MODEL_UNIVERSE_FILE = "model_universe.json"
 
 
 def _f(val: object, default: float = 0.0) -> float:

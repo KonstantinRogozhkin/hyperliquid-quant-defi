@@ -21,6 +21,7 @@ from hl_quant.alpha.xsec.config import (
 )
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
+from hl_quant.promoted_pool_policy import MODEL_UNIVERSE_FILE
 
 # Every caller of the shared cache trims it to this. It must exceed the longest request (the promoted pool, 864 h):
 # a cache that starts later than the request is never used, and each tick reloads the whole history of each coin.
@@ -366,6 +367,8 @@ def funding_fetch_requirements(
         tracker = read_json_safe(directory / "model_tracker.json") or {}
         books.extend((tracker.get("models") or {}).values())
     coins = set(state.get("positions") or {})
+    if cfg.use_promoted_alpha_pool:
+        coins.update((read_json_safe(directory / MODEL_UNIVERSE_FILE) or {}).get("coins") or ())
     retries: dict[str, int] = {}
     for book in books:
         coins.update(book.get("last_weights") or {})

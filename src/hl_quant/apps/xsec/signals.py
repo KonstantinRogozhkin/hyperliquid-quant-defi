@@ -613,7 +613,8 @@ def compute_xsec_target_weights(
                 "promoted_pool_last_replenished_date_utc": pool_snap.last_replenished_date_utc,
                 "promoted_pool_integrity_errors": list(pool_snap.integrity_errors),
             }
-        raw_w = dict(pool_snap.weights)
+        # The models rank a daily universe; the book trades only the coins that pass its filters now.
+        raw_w = {c: w for c, w in pool_snap.weights.items() if c in eligible_coins}
         # Winsorized inverse-vol scaling + bounded adverse-funding haircut for the blended pool
         pool_vols = [max(vols.get(c, 0.01), 0.004) for c in raw_w if abs(raw_w[c]) > 0.0]
         if pool_vols:
