@@ -27,6 +27,7 @@ from hl_quant.portfolio.yield_stack_mix import (
     InstrumentQuote,
     YieldStackMix,
     YieldStackSwitchPolicy,
+    parse_instrument_quote,
     resolve_held_mix,
 )
 from tests.test_audit_dec24_allocator import (
@@ -127,6 +128,17 @@ def test_floating_sthype_keeps_its_own_row_next_to_a_better_boros_one() -> None:
     assert _net(crash, STHYPE).net_deposit_apr_pct < 0.0 < _net(crash, f"{STHYPE} + Boros Fix").net_deposit_apr_pct
 
 
+def test_a_loop_that_loses_money_at_its_fixed_rate_is_left_by_payback() -> None:
+    """Its rate is locked on Boros, so a loss is not one bad hour: the entry rate must not keep it in the stack."""
+    dear = replace(INPUTS, hype_funding_apr_pct=-30.0, boros_hype_fixed_bid_apr_pct=9.0, boros_hype_days_to_maturity=34.0,
+                   khype_borrow_apr_pct=30.0)
+    row = next(r for r in ys.build_hyperevm_yield_strategies(dear) if r.name.startswith("Composable Loop"))
+    assert row.net_deposit_apr_pct < 0.0 and row.mean_apr_pct == row.net_deposit_apr_pct
+    quote = replace(parse_instrument_quote(row.to_dict(), "kinetiq"), tradable=False)
+    mix = _mix({"kinetiq": 1.0}, {"kinetiq": _lot(row.name, 12.0, None)}, {"axis": 12.0}, [quote], target_fractions={"axis": 1.0})
+    assert mix.reason == "switch_payback"
+
+
 def _llama(pools: list[dict[str, Any]], borrow: list[dict[str, Any]]) -> ys.HyperEvmYieldInputs:
     def handler(req: httpx.Request) -> httpx.Response:
         url = str(req.url)
@@ -163,6 +175,9 @@ def test_a_day_without_a_llama_reading_is_not_a_missing_issuer(tmp_path: Path) -
     assert seen.unrated_issuers == ("liminal", "tori")
     row = _net(seen, LIMUSD)
     assert row.net_deposit_apr_pct == 10.2 and not ys.is_allocatable_yield_stack_strategy(row)
+    # A larger pool without any rate does not hide the one that has it.
+    empty = _pool("ax2", "axis-finance", "SUSDX", 9e7, 0, chain="Ethereum")
+    assert _llama([*vaults, empty], []).axis_susdx_apy_pct == 13.0
     # A pool DefiLlama no longer lists at all is still sold after three snapshots.
     gone = _llama(vaults[:1], [])
     assert [stack.tick(gone).reason for _ in range(3)][-1] == "forced_missing(liminal)"
@@ -279,8 +294,19 @@ def _outage_tick(book: Fund, now_ms: int, requests: list[str], *, up: dict[str, 
     return state
 
 
+def _hold_btc(book: Fund, state: dict[str, Any]) -> None:
+    """Put a $2,500 CTA leg in the fund whose signal has gone: any tick free to trade closes it."""
+    state["sleeve_allocations_usd"][RESERVE] -= 5000.0
+    state["sleeve_allocations_usd"]["crisis_cta"] = 5000.0
+    state["cta_state"] |= {"weights": {"BTC": 0.5}, "positions_qty": {"BTC": 25.0}, "last_closes": {"BTC": 100.0}}
+    write_json_atomic(portfolio_store(book.root).state, state)
+    flat = [{"date": f"d{i}", "close": 100.0} for i in range(75)]
+    write_json_atomic(book.root / "hl_benchmarks/daily_closes.json", {"benchmarks": {"BTC": flat}})
+
+
+@pytest.mark.parametrize("reserve", ["ok", "peg_unavailable"])  # the USDT0 quote comes from Hyperliquid's RPC too
 def test_depeg_stop_sells_while_hyperliquid_is_down(
-    fund: tuple[Fund, PricedFeeds], monkeypatch: pytest.MonkeyPatch
+    fund: tuple[Fund, PricedFeeds], monkeypatch: pytest.MonkeyPatch, reserve: str
 ) -> None:
     book, feeds = fund
     monkeypatch.setattr("hl_quant.autopilot.market_data.time.sleep", lambda _s: None)
@@ -290,6 +316,7 @@ def test_depeg_stop_sells_while_hyperliquid_is_down(
     source = Market(_crash(0.9, start_h=1.2), PAR, _cost(_crash(0.9, start_h=1.2)))
     source.read(book.root, _at(1) - MIN_MS)
     before = _stack_tick(book, feeds, 1, monkeypatch)
+    _hold_btc(book, before)
     prices = {f"C{i}": 10.5 for i in range(3)}
     watch = lambda now, mids: risk_budget.check_paper_book(book.root, now_ms=now, mids=mids, policy=book.policy)  # noqa: E731
     watch(_at(1) + 2 * MIN_MS, prices)  # the last prices before the outage
@@ -304,12 +331,16 @@ def test_depeg_stop_sells_while_hyperliquid_is_down(
     source.read(book.root, _at(1.5))
     assert source.read(book.root, _at(1.5) + SAMPLE_INTERVAL_MS) == ["axis"]
     now = _at(1.5) + SAMPLE_INTERVAL_MS + MIN_MS
+    for module in (tick_mod, risk_budget):
+        monkeypatch.setattr(module, "reserve_guard", lambda _root, now_ms: ReserveGuard(reserve, now_ms, 0.0))
     assert watch(now, {}) is True
     after = _outage_tick(book, now + 1000, requests)
     assert requests == []  # 22 coins of candles against a dead host outlast the job's 180 seconds
     assert after["risk_telemetry"]["yield_stack_mix"]["reason"] == "forced_depeg(axis)"
     assert "axis" not in after["yield_stack_held_mix"] and {"tori", "usdai"} <= set(after["yield_stack_held_mix"])
-    # Everything else stays: the baskets at the last prices the watch saw, no rebalance and no residual sweep.
+    # Everything else stays: the baskets at the last prices the watch saw, no rebalance and no residual sweep. The CTA
+    # signal has no price to act on either, so its leg is not closed at the old one.
+    assert after["cta_state"]["positions_qty"] == {"BTC": 25.0}
     assert after["risk_telemetry"]["rebalanced_this_tick"] is False and after["risk_telemetry"]["tick_rebalance_cost_usd"] == 0.0
     assert after["risk_telemetry"]["rebalance_skip_reason"] == "stale_prices_stop_only"
     for name in XS_BOOKS:
@@ -325,8 +356,9 @@ def test_depeg_stop_sells_while_hyperliquid_is_down(
     assert later["last_tick_ms"] == now + 61 * MIN_MS and "axis" not in later["yield_stack_held_mix"]
 
 
+@pytest.mark.parametrize("gone", ["C2", "BTC"])  # a leg of a basket, a leg of the CTA
 def test_one_unquoted_leg_does_not_hold_the_stop_back(
-    fund: tuple[Fund, PricedFeeds], monkeypatch: pytest.MonkeyPatch
+    fund: tuple[Fund, PricedFeeds], monkeypatch: pytest.MonkeyPatch, gone: str
 ) -> None:
     book, feeds = fund
     monkeypatch.setattr("hl_quant.autopilot.market_data.time.sleep", lambda _s: None)
@@ -334,19 +366,22 @@ def test_one_unquoted_leg_does_not_hold_the_stop_back(
         leg = {"coin": f"C{i}", "side": "long", "qty": 100.0, "last_mark_px": 10.0, "opened_ms": T0}
         write_json_atomic(book.root / f"hl_{name}/state.json", {"equity_usd": 100_000.0, "last_tick_ms": T0, "positions": {f"C{i}": leg}})
     source = Market(_crash(0.9, start_h=1.2), PAR, _cost(_crash(0.9, start_h=1.2)))
-    _stack_tick(book, feeds, 1, monkeypatch)
+    _hold_btc(book, _stack_tick(book, feeds, 1, monkeypatch))
     watch = lambda now, mids: risk_budget.check_paper_book(book.root, now_ms=now, mids=mids, policy=book.policy)  # noqa: E731
-    watch(_at(1) + 2 * MIN_MS, {"C0": 10.5, "C1": 10.5, "C2": 10.5})
+    watch(_at(1) + 2 * MIN_MS, {"C0": 10.5, "C1": 10.5, "C2": 10.5, "BTC": 101.0})
     for k in range(2):
         source.read(book.root, _at(1.5) + k * SAMPLE_INTERVAL_MS)
     now = _at(1.5) + SAMPLE_INTERVAL_MS + MIN_MS
-    quoted = {"C0": 10.4, "C1": 10.4, "BTC": 100.0}  # C2 is gone from allMids
+    quoted = {"C0": 10.4, "C1": 10.4, "C2": 10.4, "BTC": 100.0}
+    del quoted[gone]
     watch(now, quoted)
     after = _outage_tick(book, now + 1000, [], up=quoted)
     assert after["risk_telemetry"]["yield_stack_mix"]["reason"] == "forced_depeg(axis)"
     assert after["risk_telemetry"]["rebalance_skip_reason"] == "stale_prices_stop_only"
     marks = after["xs_valuation_marks"]
-    assert [marks[name][f"C{i}"]["price"] for i, name in enumerate(XS_BOOKS)] == [10.4, 10.4, 10.5]
+    assert [marks[name][f"C{i}"]["price"] for i, name in enumerate(XS_BOOKS)] == [10.4, 10.4, 10.5 if gone == "C2" else 10.4]
+    assert after["cta_state"]["positions_qty"] == {"BTC": 25.0}
+    assert after["cta_state"]["last_closes"]["BTC"] == (101.0 if gone == "BTC" else 100.0)
 
 
 # --------------------------------------------------------------------------- what is booked and shown

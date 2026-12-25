@@ -144,7 +144,7 @@ class YieldStackStrategyRow:
     chain: str = "HyperEVM"
     liquidity_usd: float = 0.0
     borrow_apr_pct: float = 0.0  # loan rate behind a PT loop
-    # Net APR at the 30-day mean HYPE funding, for rows whose own rate follows the last hour of it.
+    # Net APR at the 30-day mean HYPE funding, for rows with a HYPE short. A rate fixed on Boros is its own mean.
     mean_apr_pct: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -270,6 +270,7 @@ def build_hyperevm_yield_strategies(
                 key_risks="kHYPE депег, контракт Boros/Kinetiq, раздельная маржа Boros + перпа при ралли HYPE",
                 issuer_group="kinetiq",
                 liquidity_usd=round(inp.khype_tvl_usd, 2),
+                mean_apr_pct=round(net_fix, 2),
             )
         )
 
@@ -349,7 +350,7 @@ def build_hyperevm_yield_strategies(
             allocatable=not loop_blocked,
             issuer_group="kinetiq",
             liquidity_usd=round(inp.khype_tvl_usd, 2),
-            mean_apr_pct=None if use_boros_loop else round(net_loop + funding_dip_apr, 2),
+            mean_apr_pct=round(net_loop + (0.0 if use_boros_loop else funding_dip_apr), 2),
         )
     )
 
@@ -381,7 +382,7 @@ def build_hyperevm_yield_strategies(
                 key_risks="stHYPE ликвидность/депег, доливка маржи при ралли HYPE",
                 issuer_group="sthype",
                 liquidity_usd=round(inp.sthype_tvl_usd, 2),
-                mean_apr_pct=None if fixed_st else round(net_st + funding_dip_apr * cap_eff, 2),
+                mean_apr_pct=round(net_st + (0.0 if fixed_st else funding_dip_apr * cap_eff), 2),
             )
         )
 
@@ -719,7 +720,7 @@ def fetch_hyperevm_yield_inputs(
                 or raw_apy <= 0.0
                 or (_f(apy_base_raw, 0.0) / max(raw_apy, 1e-9)) >= 0.50
             )
-            if tvl < MIN_CROSS_CHAIN_VAULT_TVL_USD or il_risk != "no" or not organic_ok:
+            if tvl < MIN_CROSS_CHAIN_VAULT_TVL_USD or il_risk != "no" or not organic_ok or issuer_apy == 0.0:
                 continue
             if chain == "ethereum" and "axis" in proj and "SUSDX" in sym and tvl >= axis_susdx_tvl:
                 axis_susdx_apy, axis_susdx_tvl, unrated["axis"] = issuer_apy, tvl, no_reading

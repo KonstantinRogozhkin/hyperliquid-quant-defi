@@ -231,6 +231,14 @@ def _mark_cta(
         short_troughs=prev_short_troughs,
         long_peaks=prev_long_peaks,
     )
+    if ctx.stop_only:
+        # Without fresh prices the signal waits: a leg closed now would be booked at a price nobody quotes.
+        cta_snap |= {
+            "weights": dict(cta_prev_ref),
+            "unchanged_coins": sorted(cta_prev_ref),
+            "short_troughs": prev_short_troughs,
+            "long_peaks": prev_long_peaks,
+        }
     cta_reduce_only = ctx.cb_halted or ctx.stop_only or (
         ctx.risk_policy is not None
         and ctx.previous_budget.get("mode", "normal") != "normal"
