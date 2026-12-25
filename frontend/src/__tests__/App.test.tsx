@@ -818,6 +818,7 @@ describe("App", () => {
             r2_fit: 0.31,
             implied_min_half_spread_bps: 2.38,
             calibration_ok: false,
+            calibration_reject_reason: "low_r2_fit:0.3100<0.50",
             depth_curve: [
               { delta_bps: 1, lambda_per_sec: 1.1, fitted_lambda: 1.08 },
               { delta_bps: 3, lambda_per_sec: 0.45, fitted_lambda: 0.44 },
@@ -848,7 +849,9 @@ describe("App", () => {
     expect(within(zroRow).queryByText("100%")).not.toBeInTheDocument();
     expect(within(zroRow).getByText("-$0.45")).toHaveClass("neg");
 
-    expect(screen.getByText("Low sample / fallback")).toHaveClass("badge-warn");
+    // 12 trades are not a small sample: the badge names the backend's own reason
+    expect(screen.getByText("Rejected: the curve fits poorly")).toHaveClass("badge-warn");
+    expect(screen.queryByText(/Low sample/)).not.toBeInTheDocument();
   });
 
   it("renders 5-DEX L2 slippage & depth_be_10k_h (with clean — on null), live 15m H2/H5/H6 events, and failed job last_error", async () => {
@@ -1743,9 +1746,9 @@ describe("i18n & tooltips", () => {
     await openRadarSpreads(user);
     const dualSec = screen.getByText("Open Dual-Leg Paper Positions").closest("section")!;
     expect(within(dualSec).getByText("extended")).toBeInTheDocument();
-    expect(within(dualSec).getByText("$20")).toBeInTheDocument();
+    expect(within(dualSec).getByText("+$20")).toBeInTheDocument();
     expect(within(dualSec).getByText("-$4")).toBeInTheDocument();
-    expect(within(dualSec).getByText("$11")).toBeInTheDocument();
+    expect(within(dualSec).getByText("+$11")).toBeInTheDocument();
   });
 });
 

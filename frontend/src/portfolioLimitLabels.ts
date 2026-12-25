@@ -62,6 +62,8 @@ export const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitK
   champion_confirm_ticks: { en: "Champion: ticks to confirm", ru: "Чемпион: тиков для подтверждения", kind: "num" },
   cta_below_reserve_exit: { en: "CTA exits below the reserve", ru: "CTA выходит ниже резерва", kind: "bool" },
 };
+/** Limits that 0 switches off (`risk_budget.py`); for every other limit 0 is the tightest setting. */
+const ZERO_IS_OFF = new Set(["net_delta_cap", "coin_risk_cap"]);
 /** Keys that name the policy rather than limit it. */
 export const LIMIT_META_KEYS = new Set(["name", "method", "portfolio_id"]);
 
@@ -86,7 +88,7 @@ export function limitRows(limits: Record<string, number | boolean | string> | nu
       return {
         key,
         label: meta ? (lang === "ru" ? meta.ru : meta.en) : key.replace(/_/g, " "),
-        value: limitValue(value, meta?.kind ?? null, t),
+        value: value === 0 && ZERO_IS_OFF.has(key) ? t("off", "выключен") : limitValue(value, meta?.kind ?? null, t),
         known: Boolean(meta),
       };
     })

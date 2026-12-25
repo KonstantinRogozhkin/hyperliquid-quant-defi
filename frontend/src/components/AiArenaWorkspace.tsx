@@ -88,9 +88,8 @@ export function AiArenaWorkspace({
         setError(null);
       }
     } catch (err) {
-      if (abortRef.current === ctrl && (err as { name?: string })?.name !== "AbortError") {
-        setError(err instanceof Error ? err.message : String(err));
-      }
+      // Aborted while still the latest request: its own timer ran out, no newer request replaced it.
+      if (abortRef.current === ctrl) setError(ctrl.signal.aborted ? "timeout" : err instanceof Error ? err.message : String(err));
     } finally {
       window.clearTimeout(timer);
       if (abortRef.current === ctrl) setLoading(false);
@@ -231,7 +230,13 @@ export function AiArenaWorkspace({
       </div>
 
       {loading && !payload && <div className="muted">{t("Loading AI Arena…", "Загружаем AI Арену…")}</div>}
-      {error && <div className="card neg">{t("Failed to load AI Arena", "Не удалось загрузить AI Арену")}: {error}</div>}
+      {error && (
+        <div className="card neg" role="alert">
+          {t("Failed to load AI Arena", "Не удалось загрузить AI Арену")}:{" "}
+          {error === "timeout" ? t("the server did not answer in time", "сервер не ответил вовремя") : error}
+          {payload && ` · ${t("showing the last data", "показаны последние данные")}: ${payload.generated_at_utc}`}
+        </div>
+      )}
 
       {arena && (
         <>

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useMemo } from "react";
 import { fundHalted, onlyTestnetHalted } from "../fundBreaker";
-import { fmtPct, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtUsd, fx, num, nySessionLabel, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow, WorkspaceId } from "../types";
 import { isReserveDeal } from "./dealKinds";
@@ -58,7 +58,7 @@ export function HomeWorkspace({
   onOpenStrategy?: (strategyId: string) => void;
   onOpenPortfolio?: (portfolioId: string) => void;
 }) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
 
   const primaryPayback = useMemo(() => {
     const pb = data?.payback;
@@ -145,7 +145,7 @@ export function HomeWorkspace({
           {proMode && data?.frontier_history?.ny_session && (
             <>
               <span className="home-pulse-sep" aria-hidden="true" />
-              <span>NY: {data.frontier_history.ny_session}</span>
+              <span>{t("US stocks", "Биржа США")}: {nySessionLabel(data.frontier_history.ny_session, data.generated_at_utc, lang)}</span>
             </>
           )}
         </div>

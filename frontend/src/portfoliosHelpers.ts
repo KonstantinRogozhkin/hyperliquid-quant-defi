@@ -209,3 +209,47 @@ export function exposureByCoin(rows: PortfolioCompareRow[]): CoinExposure[] {
   }
   return [...map.values()].sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
 }
+
+const MAX_DEFAULT_LINES = 6;
+const BEST_PORTFOLIOS_SHOWN = 2;
+const LINE_COLORS = [
+  "#10b981",
+  "#38bdf8",
+  "#a855f7",
+  "#f59e0b",
+  "#ec4899",
+  "#f97316",
+  "#22d3ee",
+  "#84cc16",
+  "#eab308",
+  "#f43f5e",
+  "#6366f1",
+  "#14b8a6",
+];
+
+/** Lines of the comparison chart before the user picks any: the live fund, the best virtual portfolios, the fund's largest books. */
+export function defaultChartIds(rows: readonly PortfolioCompareRow[]): string[] {
+  const drawn = rows.filter((r) => r.status === "running" && (r.curve?.return_pct.length ?? 0) >= 2);
+  const best = drawn
+    .filter((r) => isFundPortfolio(r) && r.id !== "autopilot")
+    .sort((a, b) => (b.return_pct ?? -Infinity) - (a.return_pct ?? -Infinity))
+    .slice(0, BEST_PORTFOLIOS_SHOWN);
+  const books = drawn
+    .filter((r) => !isFundPortfolio(r) && (r.fund_weight_pct ?? 0) > 0)
+    .sort((a, b) => (b.fund_weight_pct ?? 0) - (a.fund_weight_pct ?? 0));
+  return [...drawn.filter((r) => r.id === "autopilot"), ...best, ...books].slice(0, MAX_DEFAULT_LINES).map((r) => r.id);
+}
+
+/** A row's colour goes by its place in the list; a line on the chart takes another one while that colour is in use. */
+export function chartColors(rows: readonly PortfolioCompareRow[], chosen: readonly string[]): Map<string, string> {
+  const colors = new Map(rows.map((r, i) => [r.id, LINE_COLORS[i % LINE_COLORS.length]]));
+  const used = new Set<string>();
+  for (const id of chosen) {
+    const own = colors.get(id);
+    if (own === undefined) continue;
+    const color = used.has(own) ? LINE_COLORS.find((c) => !used.has(c)) ?? own : own;
+    colors.set(id, color);
+    used.add(color);
+  }
+  return colors;
+}

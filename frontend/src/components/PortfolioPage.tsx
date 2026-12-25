@@ -17,7 +17,7 @@ import { startVisiblePolling } from "../visibilityPolling";
 import { EquityCurveChart } from "./Charts";
 import { isRiskWatchUsable, lossBudgetLeft, NEAR_LIMIT_SHARE } from "./FundRiskWatch";
 import { PortfolioDailyAndCorrelation, PortfolioEquity } from "./PerformanceHistory";
-import { PortfolioWeightsCard, PortfolioRebalancesCard } from "./PortfolioPageTables";
+import { PortfolioAbout, PortfolioWeightsCard, PortfolioRebalancesCard } from "./PortfolioPageTables";
 import { ago, applyLive, basisBadge, liveStatus, PortfolioPositionsTable, statusBadge, type T } from "./PortfoliosWorkspace";
 
 export { limitRows };
@@ -478,7 +478,7 @@ export function PortfolioPage({
                 {t("updated", "обновлён")} {ago(row.last_update_ms, nowMs, t)}
               </small>
             </div>
-            {spec?.description && <div className="section-sub">{spec.description}</div>}
+            <PortfolioAbout description={spec?.description} isPrimary={payload.is_primary} />
           </div>
           <div className="controls">
             <span className={`badge ${liveBadge.cls}`} title={liveBadge.title} data-testid="portfolio-live-status">

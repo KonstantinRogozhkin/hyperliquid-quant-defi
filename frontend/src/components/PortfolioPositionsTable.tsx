@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { fmtPct, fmtPx, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
+import { getStrategyGuideMeta, humanSleeveName } from "../strategyGuideMeta";
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { PortfolioPosition } from "../types";
 import type { T } from "../portfoliosHelpers";
@@ -32,6 +33,11 @@ function sideText(side: string | null, t: T): string {
   return side;
 }
 
+/** A fund portfolio's rows are its sleeves, sent by id: show the strategy's name. A book's rows are coins. */
+function assetText(label: string, lang: "en" | "ru"): string {
+  return getStrategyGuideMeta(label) ? humanSleeveName(label, lang) : label;
+}
+
 export function PortfolioPositionsTable({ rows, truncated }: { rows: PortfolioPosition[]; truncated?: boolean }) {
   const { t, lang } = useLang();
   const cols = useMemo(
@@ -44,13 +50,14 @@ export function PortfolioPositionsTable({ rows, truncated }: { rows: PortfolioPo
       out[String(c.key)] =
         c.kind === "text"
           ? {
-              value: (r) => (c.key === "side" ? sideText(r.side, t) : (r[c.key] as string | null | undefined)),
+              value: (r) =>
+                c.key === "side" ? sideText(r.side, t) : c.key === "label" ? assetText(r.label, lang) : (r[c.key] as string | null | undefined),
               defaultDir: "asc",
             }
           : (r) => num(r[c.key]);
     }
     return out;
-  }, [t]);
+  }, [t, lang]);
   const posSort = useColumnSort(rows, spec, { lang });
 
   if (!rows.length) {
@@ -76,7 +83,7 @@ export function PortfolioPositionsTable({ rows, truncated }: { rows: PortfolioPo
               {cols.map((c) => {
                 const v = r[c.key];
                 if (c.kind === "text") {
-                  const text = c.key === "side" ? sideText(r.side, t) : v === null || v === undefined ? "—" : String(v);
+                  const text = c.key === "side" ? sideText(r.side, t) : c.key === "label" ? assetText(r.label, lang) : v === null || v === undefined ? "—" : String(v);
                   const cls = c.key === "side" ? (r.side === "long" ? "pos" : r.side === "short" ? "neg" : "") : "mono";
                   return (
                     <td key={c.key} className={cls}>

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { fmtInt, fmtPct, fmtUsd } from "../helpers";
 import { useLang } from "../i18n";
-import { sleeveDisplayName } from "../strategyGuides";
+import { getStrategyGuide, sleeveDisplayName } from "../strategyGuides";
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { PortfolioDetailState, PortfolioRebalanceRecord } from "../types";
 import type { SleeveWeightRow } from "./PortfolioPage";
@@ -9,6 +9,13 @@ import { RebalanceSummary } from "./RebalanceSummary";
 import { GlossarySortTh } from "./SortTh";
 
 const REBALANCES_SHOWN = 10;
+
+/** What the portfolio is. Config descriptions are in English; for the live fund the strategy guide has the Russian text. */
+export function PortfolioAbout({ description, isPrimary }: { description?: string | null; isPrimary?: boolean }) {
+  const { lang } = useLang();
+  const text = (lang === "ru" && isPrimary && getStrategyGuide("autopilot")?.tagline.ru) || description;
+  return text ? <div className="section-sub">{text}</div> : null;
+}
 
 export function PortfolioWeightsCard({
   weights,

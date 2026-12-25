@@ -9,6 +9,7 @@ export const TRIAL_PROFILE_TEXT: Record<string, { en: string; ru: string }> = {
   D: { en: "Weights by proven excess", ru: "Веса по доказанному доходу" },
   E: { en: "Coin limit 1.5%", ru: "Лимит на монету 1,5%" },
   F: { en: "Doubled risk budget", ru: "Удвоенный риск" },
+  N: { en: "Doubled risk, no market direction", ru: "Удвоенный риск без ставки на рынок" },
 };
 
 export function trialCapsLine(p: AutopilotTrialProfile, t: (en: string, ru: string) => string): string | null {

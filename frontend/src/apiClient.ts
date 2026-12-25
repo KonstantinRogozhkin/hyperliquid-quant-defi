@@ -1,8 +1,8 @@
 /**
  * Thin client for every same-origin call to the desk backend (`/api/v1/*`, `/build-info.json`).
  *
- * - Defaults: `credentials: "same-origin"` and `cache: "no-store"`. Callers may still pass their own
- *   `signal`, `headers` (e.g. `If-None-Match`, `Authorization`) and `method`.
+ * - Defaults: `credentials: "same-origin"`, `cache: "no-store"` and an `API_TIMEOUT_MS` limit. Callers may still
+ *   pass their own `signal` (it replaces the limit), `headers` (e.g. `If-None-Match`, `Authorization`) and `method`.
  * - `json` serialises a request body and sets `Content-Type: application/json`.
  * - `apiJson` parses the body and turns a non-2xx response into an `ApiError`.
  *
@@ -14,6 +14,9 @@ export const API_FETCH_DEFAULTS = {
   credentials: "same-origin",
   cache: "no-store",
 } as const satisfies RequestInit;
+
+/** As long as nginx waits for the backend (`proxy_read_timeout`): past it no answer is coming. */
+export const API_TIMEOUT_MS = 30_000;
 
 export interface ApiRequestInit extends RequestInit {
   /** Serialised with `JSON.stringify` into the body; adds `Content-Type: application/json`. */
@@ -38,6 +41,8 @@ export class ApiError extends Error {
 function buildInit(init: ApiRequestInit): RequestInit {
   const { json, ...rest } = init;
   const out: RequestInit = { ...API_FETCH_DEFAULTS, ...rest };
+  // Without it a request lost between the browser and the server would show "Loading…" forever.
+  out.signal ??= AbortSignal.timeout?.(API_TIMEOUT_MS);
   if (json !== undefined) {
     out.body = JSON.stringify(json);
     out.headers = { "Content-Type": "application/json", ...(rest.headers as Record<string, string> | undefined) };

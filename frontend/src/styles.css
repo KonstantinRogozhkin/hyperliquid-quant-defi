@@ -289,8 +289,11 @@ th {
   border: 1px solid var(--border);
 }
 
+/* Long codes without spaces wrap inside the page instead of widening it. */
 .badge-wrap {
+  max-width: 100%;
   white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.3;
 }
 
