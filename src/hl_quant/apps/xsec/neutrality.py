@@ -100,7 +100,7 @@ def trim_after_stops(
                         )
                         * valuation.mid_equity
                     )
-                    cap_sl = min(cap_sl, sl_trim_limits.get(c, cap_sl))
+                    cap_sl = min(cap_sl, sl_trim_limits.get(c, cap_sl), rebalance.fund_limits_usd.get(c, cap_sl))
                     imp_bps_sl = opt_finite_float(c_ctx_sl.get("impact_spread_bps"))
                     if exit_only or imp_bps_sl is None or imp_bps_sl < 0.0 or imp_bps_sl > cfg.max_impact_spread_bps:
                         cap_sl = min(cap_sl, abs(sl_planned[c]))
@@ -204,7 +204,7 @@ def recenter_drift(
                     )
                     * valuation.mid_equity
                 )
-                cap_rc = min(cap_rc, rc_trim_limits.get(c, cap_rc))
+                cap_rc = min(cap_rc, rc_trim_limits.get(c, cap_rc), rebalance.fund_limits_usd.get(c, cap_rc))
                 imp_bps_rc = opt_finite_float(c_ctx_rc.get("impact_spread_bps"))
                 if reduce_only or imp_bps_rc is None or imp_bps_rc < 0.0 or imp_bps_rc > cfg.max_impact_spread_bps:
                     # Exit-only spread band or a tripped breaker: never expand the leg during drift recentering.

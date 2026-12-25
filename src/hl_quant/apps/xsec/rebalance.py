@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ from hl_quant.alpha.xsec.config import (
 from hl_quant.alpha.xsec.features import _compute_coin_liquidity_cap, _compute_one_way_cost_bps
 from hl_quant.alpha.xsec.projection import _clamp_directional_exposure_targets
 from hl_quant.alpha.xsec.risk import _normalize_dvol_snapshot, _project_post_deadband_targets, _suppress_dust_resizes
+from hl_quant.apps.xsec.fund_limits import LEG_LIMIT_BAND, fund_leg_limits
 from hl_quant.apps.xsec.signals import DATA_GAP_REASONS
 from hl_quant.apps.xsec.stops import StopDecisions, soft_trim_limits_usd
 from hl_quant.apps.xsec.valuation import Valuation
@@ -55,6 +56,8 @@ class RebalancePlan:
     exec_planned_targets: dict[str, float] | None
     exec_valid_coins: list[str]
     allow_selective_rotation: bool = False
+    # Largest notional per coin that keeps the live fund within its coin limit; empty outside the fund.
+    fund_limits_usd: dict[str, float] = field(default_factory=dict)
 
 
 def schedule_rebalance(
@@ -172,6 +175,11 @@ def plan_targets(
 ) -> None:
     if stops.stopped_coins or stops.soft_trimmed_coins:
         rebalance.allow_selective_rotation = False
+    fund_limits = {
+        c: w * valuation.mid_equity
+        for c, w in fund_leg_limits(state_dir, cfg.strategy_id, {*ctxs, *valuation.positions}, ts_ms).items()
+    }
+    rebalance.fund_limits_usd = fund_limits
     if cfg.use_promoted_alpha_pool and (not rebalance.rebal_due or valuation.dd_cur >= cfg.dd_halt_entries_pct):
         # The pool trades every rebalance_interval_hours, but admission requires a model tracker and
         # pool_summary.json no older than 3h and within 15 min of the latest tick, and the tracker
@@ -300,7 +308,9 @@ def plan_targets(
                 cooldown_coins=stops.active_stop_excluded,
                 state_dir=state_dir,
                 data_gap_betas=_data_gap_betas(state, valuation.positions, ema_prev_weights, ts_ms=ts_ms),
-                coin_weight_limits={c: v / valuation.mid_equity for c, v in trim_limits.items()},
+                coin_weight_limits={
+                    c: min(v, trim_limits.get(c, v)) / valuation.mid_equity for c, v in {**trim_limits, **fund_limits}.items()
+                },
             )
             _record_data_gaps(state, valuation.positions, rebalance.sig_meta, ts_ms=ts_ms)
             linear_latent = rebalance.sig_meta.pop("latent_weights", None)
@@ -373,6 +383,14 @@ def plan_targets(
                     if abs(float(w) * oi_scale) > 1e-8
                 } | {c: ema_prev_weights[c] for c in frozen_gap_coins}
             all_coins = sorted(set(valuation.positions.keys()) | set(target_weights.keys()))
+            max_leg = min(cfg.max_single_coin_weight, cfg.max_effective_coin_weight) * valuation.mid_equity
+            if tighter := {c: v for c, v in fund_limits.items() if c in target_weights and v < max_leg}:
+                rebalance.sig_meta["fund_coin_limits"] = {c: round(v / valuation.mid_equity, 4) for c, v in tighter.items()}
+            over_fund_limit = {
+                c
+                for c, p in valuation.positions.items()
+                if abs(as_float(p.get("signed_notional_usd"))) > fund_limits.get(c, math.inf) * (1.0 + LEG_LIMIT_BAND)
+            }
             # Phase A: compute initial post-dust & post-deadband planned target notionals
             raw_targets_map: dict[str, float] = {}
             planned_targets_map: dict[str, float] = {}
@@ -396,6 +414,7 @@ def plan_targets(
                     continue
                 valid_exec_coins.append(coin)
                 raw_t = target_weights.get(coin, 0.0) * oi_scale * valuation.mid_equity
+                raw_t = math.copysign(min(abs(raw_t), fund_limits.get(coin, math.inf)), raw_t)
                 if coin in stops.stopped_coins or (
                     coin in stops.stop_loss_cooldowns and valuation.positions.get(coin) is None
                 ):
@@ -464,6 +483,7 @@ def plan_targets(
                     and (not is_opening)
                     and (not is_flip)
                     and (not is_defensive_trim)
+                    and coin not in over_fund_limit
                     and abs(delta_ntl) < eff_coin_deadband_usd
                 ):
                     planned_targets_map[coin] = cur_signed_ntl
@@ -552,8 +572,7 @@ def plan_targets(
                     cap_c = cap_c_w_p * valuation.mid_equity
                     if c in spread_capped_coins:
                         cap_c = min(cap_c, spread_capped_coins[c])
-                    if c in trim_limits:
-                        cap_c = min(cap_c, trim_limits[c])
+                    cap_c = min(cap_c, trim_limits.get(c, cap_c), fund_limits.get(c, cap_c))
                     imp_bps_p = opt_finite_float(c_ctx_p.get("impact_spread_bps"))
                     if imp_bps_p is None or imp_bps_p < 0.0 or imp_bps_p > cfg.max_impact_spread_bps:
                         # Universally cap every exit-only / wide-spread leg (including deadband-held legs)
@@ -594,7 +613,7 @@ def plan_targets(
                 }
                 planned_targets_map = _suppress_dust_resizes(
                     planned_targets_map,
-                    valuation.positions,
+                    {c: p for c, p in valuation.positions.items() if c not in over_fund_limit},
                     min_rebalance_notional_usd=cfg.min_rebalance_notional_usd,
                     equity_usd=valuation.mid_equity,
                     max_net_dollar_frac=(
