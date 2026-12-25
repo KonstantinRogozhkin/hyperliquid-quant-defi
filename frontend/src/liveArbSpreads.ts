@@ -20,13 +20,14 @@ export interface ArbFilters {
 }
 
 /**
- * Query of `/api/v1/live/arb-spreads`. Pairs with a Hyperliquid leg fit into the row limit down to a zero spread, so
- * their filters stay in the browser. All pairs of all venues do not: there the API has to filter before it cuts.
+ * Query of `/api/v1/live/arb-spreads`. Pairs with a Hyperliquid leg that have a spread of a few percent fit into the
+ * row limit, so their filters stay in the browser. All pairs of all venues do not, nor do Hyperliquid pairs without a
+ * minimum spread (about 470 of 500 rows on 25 December 2026): there the API has to filter before it cuts.
  */
 export function arbSpreadsQuery({ scope, coin, venue, minSpreadApr, minVolUsd }: ArbFilters): string {
   const params = new URLSearchParams({ limit: String(API_ROW_LIMIT) });
-  if (scope === "all") {
-    params.set("include_cross_venue", "true");
+  if (scope === "all") params.set("include_cross_venue", "true");
+  if (scope === "all" || minSpreadApr <= 0) {
     params.set("min_spread_apr_pct", String(minSpreadApr));
     if (coin.trim()) params.set("coin", coin.trim());
     if (venue !== "ALL") params.set("venue", venue);

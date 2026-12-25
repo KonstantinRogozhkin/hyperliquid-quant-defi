@@ -11,6 +11,7 @@ import { OpenDealsSection } from "../components/OpenDealsSection";
 import { PositionSpreadModal } from "../components/PositionSpreadModal";
 import { fundDeals } from "../fundDeals";
 import { LangProvider } from "../i18n";
+import { arbSpreadsQuery } from "../liveArbSpreads";
 import type {
   FundPositionRow,
   LiveAccountPayload,
@@ -172,6 +173,12 @@ describe("live spreads scanner", () => {
     expect(urls.at(-1)).toContain("min_spread_apr_pct=10");
     // One request for the typed word, not one per letter
     expect(urls.filter((u) => u.includes("coin="))).toHaveLength(1);
+  });
+
+  it("filters Hyperliquid pairs in the browser unless the row limit can cut them too", () => {
+    const filters = { scope: "hl" as const, coin: "BTC", venue: "okx", minVolUsd: 0 };
+    expect(arbSpreadsQuery({ ...filters, minSpreadApr: 10 })).toBe("limit=500");
+    expect(arbSpreadsQuery({ ...filters, minSpreadApr: 0 })).toBe("limit=500&min_spread_apr_pct=0&coin=BTC&venue=okx");
   });
 
   it("marks a pair that left the scan and offers the reversed one", async () => {
