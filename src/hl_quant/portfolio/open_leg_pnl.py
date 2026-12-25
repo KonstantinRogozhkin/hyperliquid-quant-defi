@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 
+from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.parquet import read_parquet_cached
@@ -119,7 +120,7 @@ class _History:
         trades = read_parquet_cached(fund_dir / "rebalances.parquet")
         if trades is not None and len(trades) and "tick_ms" not in trades.columns:
             return  # A journal without a clock tells nothing about when the fund held what.
-        rows = [] if trades is None else sorted(trades.to_dict("records"), key=lambda r: as_int(r["tick_ms"]))
+        rows = [] if trades is None else sorted(string_records(trades), key=lambda r: as_int(r["tick_ms"]))
         if not rows:
             total = sum(capital.values())
             self.held = [(start, nav0, {k: v / total for k, v in capital.items()} if total > 0.0 else {})]
