@@ -384,6 +384,29 @@ def test_one_unquoted_leg_does_not_hold_the_stop_back(
     assert after["cta_state"]["last_closes"]["BTC"] == (101.0 if gone == "BTC" else 100.0)
 
 
+def test_a_stop_without_prices_moves_nothing_else_in_normal_mode(
+    fund: tuple[Fund, PricedFeeds], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small broken lot leaves the loss budget normal, so dust sleeves and the overlay would be traded too."""
+    book, feeds = fund
+    price = _crash(0.96, start_h=1.2, issuer="usdai")
+    source = Market(price, PAR, _cost(price))
+    state = _stack_tick(book, feeds, 1, monkeypatch)
+    state["sleeve_allocations_usd"][RESERVE] -= 1000.0
+    state["sleeve_allocations_usd"]["hip3_paper"] = 1000.0  # dust: no target and far below the unwind threshold
+    state["portable_alpha_overlay_usd"] = {XS_BOOKS[0]: 5000.0}
+    write_json_atomic(portfolio_store(book.root).state, state)
+    for k in range(2):
+        source.read(book.root, _at(1.5) + k * SAMPLE_INTERVAL_MS)
+    now = _at(1.5) + SAMPLE_INTERVAL_MS + MIN_MS
+    risk_budget.check_paper_book(book.root, now_ms=now, mids={}, policy=book.policy)
+    after = _outage_tick(book, now + 1000, [])
+    assert after["risk_telemetry"]["yield_stack_mix"]["reason"] == "forced_depeg(usdai)"
+    assert after["risk_telemetry"]["loss_budget"]["mode"] == "normal"
+    assert after["sleeve_allocations_usd"]["hip3_paper"] == 1000.0
+    assert after["portable_alpha_overlay_usd"] == {XS_BOOKS[0]: 5000.0}
+
+
 # --------------------------------------------------------------------------- what is booked and shown
 
 
