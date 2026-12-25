@@ -18,6 +18,7 @@ from hl_quant.autopilot.ai_council.arena_view import _sanitize_decision
 from hl_quant.autopilot.ai_council.baselines import max_sharpe_baseline
 from hl_quant.autopilot.ai_council.champion import select_arena_champion
 from hl_quant.autopilot.ai_council.council import CouncilRunResult, _fill_to_one, run_median_blend, run_solo, run_three_stage_council
+from hl_quant.autopilot.ai_council.episodes import build_diagnostic_episodes, build_sequential_episodes
 from hl_quant.autopilot.ai_council.packet import (
     FundStatePacket,
     anonymize_packet,
@@ -274,6 +275,15 @@ def test_costs_positions_and_issuers_reach_the_model(tmp_path: Path) -> None:
     anon, _names = anonymize_packet(packet)
     assert_anonymized_clean(anon)
     assert sorted(anon.cross_structure.yield_stack_issuers.values()) == sorted(mix.values())
+
+
+def test_exported_synthetic_episodes_still_load_in_the_standalone_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its schema knows no "not reported": a null in the export would reject every episode."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "benchmarks/quant_alloc_bench"))
+    from quant_alloc_bench.schemas import Episode as BenchEpisode  # type: ignore[import-not-found]
+
+    for episode in (*build_diagnostic_episodes(episodes_per_regime=1), *build_sequential_episodes(count=1, steps_per_episode=2)):
+        assert BenchEpisode.model_validate_json(episode.model_dump_json()).steps[0].packet.sleeves[0].fee_drag_ratio == 0.0
 
 
 @pytest.mark.parametrize("sleeve", [CEX, MICRO, POOL, CLV])

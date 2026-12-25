@@ -658,8 +658,8 @@ export const PROMOTION_CHECKS: PromotionCheckItem[] = [
     metric: { en: `≥ ${promotion.min_days} days`, ru: `≥ ${promotion.min_days} дней` },
     title: { en: "Enough history", ru: "Хватает истории" },
     detail: {
-      en: "Full UTC days shared with the fund, with no gap longer than 6 hours.",
-      ru: "Полные UTC-дни, общие с фондом, без пропусков дольше 6 часов.",
+      en: "Full UTC days shared with the fund, with no gap longer than 6 hours. The count restarts when the policy of either changes.",
+      ru: "Полные UTC-дни, общие с фондом, без пропусков дольше 6 часов. После смены политики фонда или портфеля счёт идёт заново.",
     },
   },
   {

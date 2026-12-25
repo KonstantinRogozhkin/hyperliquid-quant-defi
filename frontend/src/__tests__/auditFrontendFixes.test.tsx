@@ -491,7 +491,7 @@ describe("auditFrontendFixes", () => {
                   estimated_cost_usd: 0.01,
                   rationale_summary: "",
                   target_weights: {},
-                  tool_calls: [],
+                  tool_calls: [{ name: "simulate_allocation", arguments: {}, result_summary: {}, precomputed: true }],
                 },
               ],
             },
@@ -521,5 +521,7 @@ describe("auditFrontendFixes", () => {
     );
     expect(screen.getAllByText(/100 · —/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/100 · 0s/)).toBeNull();
+    // A figure the client computed is not shown as a call of the model.
+    expect(screen.getAllByText(/precomputed, not called by the model|посчитано заранее, модель не вызывала/).length).toBeGreaterThanOrEqual(1);
   });
 });
