@@ -9,10 +9,19 @@ import time
 from typing import Any
 
 from fastapi.testclient import TestClient
+import pandas as pd
 import pytest
 import yaml
 
+from hl_quant.alpha.carry.spot_perp.models import SpotPerpPaperConfig
 from hl_quant.api.app import ARTIFACT_SLA_MINUTES, create_app
+from hl_quant.diagnostics.counterfactual_coverage import _ACCEPTED_PAYBACK_H
+from hl_quant.diagnostics.data_gaps import find_data_gaps
+from hl_quant.diagnostics.doctor import evaluate_system_invariants
+from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
+from hl_quant.diagnostics.telemetry.deploy_epochs import compute_deploy_epoch_comparison
+from hl_quant.diagnostics.telemetry.gates import build_gates_diagnostics_payload
+from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
 from hl_quant.metrics import render_prometheus_metrics
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -251,3 +260,127 @@ def test_testnet_execution_gauges_measure_testnet_only(tmp_path: Path) -> None:
     (tmp_path / "hl_testnet_audit.jsonl").write_text("\n".join(map(json.dumps, timed)), encoding="utf-8")
     got = _samples(render_prometheus_metrics({}, data_root=tmp_path))
     assert got['hl_quant_execution_signal_to_ack_ms{stat="p95"}'] == 620.0
+
+
+# --------------------------------------------------------------------------- reports of the fund
+
+
+def _parquet(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_parquet(path, index=False)
+
+
+def test_profit_before_the_deploy_adds_up_to_the_nav(tmp_path: Path) -> None:
+    """Three deploys in three hours: each lived for one hourly tick, and the fund lost $30 meanwhile."""
+    equity = [("old", 250_000.0), ("old", 249_990.0), ("a", 249_980.0), ("b", 249_970.0), ("c", 249_960.0), ("new", 249_965.0)]
+    _parquet(
+        tmp_path / "hl_autopilot" / "ticks.parquet",
+        [
+            {"tick_ms": 1_798_000_000_000 + i * HOUR_MS, "net_equity_usd": eq, "rebalance_cost_usd": 1.0, "build_sha": sha, "config_hash": "c"}
+            for i, (sha, eq) in enumerate(equity)
+        ],
+    )
+    report = compute_deploy_epoch_comparison(tmp_path, build_sha="new")
+    assert report["prior_epochs_net_pnl_usd"] == -40.0
+    assert report["current_epoch_net_pnl_usd"] == 5.0  # together -35: the change of the NAV
+    assert report["portfolio_summary"]["prior_epochs_fees_usd"] == 5.0
+    fund = report["autopilot"]
+    assert [e["build_sha"] for e in fund["prior_epochs"]] == ["old"] and fund["filtered_short_epochs_count"] == 3
+
+
+def test_fund_report_names_risk_cuts_and_measures_one_turnover(tmp_path: Path) -> None:
+    now = 1_798_200_000_000
+    rows = [
+        ("deadband_drift(12.00%)", "regime_shift", 40 * 24, 100_000.0),
+        ("hard_limit_breach", "hard_limit_breach", 48, 9_000.0),
+        ("paper_risk_budget", "regime_shift", 24, 20_902.0),
+        ("paper_risk_budget", "drift_band_breach", 2, 1_000.0),
+    ]
+    _parquet(
+        tmp_path / "hl_autopilot" / "rebalances.parquet",
+        [
+            {"tick_ms": now - hours * HOUR_MS, "reason": reason, "trigger_reason": trigger, "turnover_usd": usd, "cost_usd": 1.0, "gross_equity_usd": 250_000.0}
+            for reason, trigger, hours, usd in rows
+        ],
+    )
+    # The state counts risk cuts as cap breaches; its turnover also holds the $942k of the overlay.
+    fund = {
+        "gross_equity_usd": 250_000.0, "net_equity_usd": 250_000.0, "starting_capital_usd": 250_000.0, "last_tick_ms": now,
+        "cum_turnover_usd": 1_073_398.0, "rebalance_reasons": {"weight_drift": 1, "cap_breach": 3}, "sleeves": [],
+    }
+    _write(tmp_path / "hl_autopilot" / "state.json", fund)
+    itd = build_autopilot_attribution_payload(tmp_path, window="itd", now_ms=now)
+    week = build_autopilot_attribution_payload(tmp_path, window="7d", now_ms=now)
+    assert itd["rebalance_reasons"] == {"weight_drift": 1, "cap_breach": 1, "risk_budget": 2}
+    assert week["rebalance_reasons"] == {"cap_breach": 1, "risk_budget": 2}
+    assert [r["trigger_reason"] for r in itd["rebalances"]] == ["regime_shift", "hard_limit_breach", "paper_risk_budget", "paper_risk_budget"]
+    assert week["window_turnover_usd"] == 30_902.0
+    assert itd["window_turnover_usd"] == 130_902.0  # the week plus the older rebalance
+    assert itd["cum_turnover_usd"] == 1_073_398.0  # the lifetime total keeps the overlay
+    # A journal shorter than the counters of the state (an old install) still shows those counters.
+    _write(tmp_path / "hl_autopilot" / "state.json", {**fund, "rebalance_reasons": {"weight_drift": 90, "cap_breach": 3}})
+    old = build_autopilot_attribution_payload(tmp_path, window="itd", now_ms=now)
+    assert old["rebalance_reasons"]["weight_drift"] == 90
+
+
+def test_the_altcoin_stress_sees_the_xs_books_of_the_fund(tmp_path: Path) -> None:
+    def leg(coin: str, usd: float) -> dict[str, Any]:
+        return {"coin": coin, "side": "long" if usd > 0 else "short", "notional_usd": abs(usd), "signed_notional_usd": usd}
+
+    legs = [leg("HYPE", 9_000.0), leg("SOL", -3_000.0), leg("BTC", -6_000.0), leg("xyz:NVDA", 5_000.0)]
+    book = {"equity_usd": 50_000.0, "positions": {p["coin"]: p for p in legs}}
+    fund = {
+        "gross_equity_usd": 250_000.0,
+        "sleeve_allocations_usd": {"xs_funding_vr_paper": 25_000.0, "xsec_alpha_paper": 0.0, "tier0_lending_reserve": 225_000.0},
+    }
+    overview = {"autopilot": fund, "xs_funding_vr_paper": book, "xsec_alpha_paper": book}
+    stress = {s["scenario"]: s["portfolio_pnl_usd"] for s in build_risk_stress_payload(tmp_path, overview=overview)["scenarios"]}
+    # Half of the held book: ($9 000 - $3 000) / 2 = $3 000 of net altcoins; the unfunded book adds nothing.
+    assert stress["alts_down_35"] == -1_050.0
+
+
+def test_the_dormant_model_message_counts_the_coins_in_selection(tmp_path: Path) -> None:
+    coins = {f"OLD{i}": {"coin": f"OLD{i}", "fills_count": 3} for i in range(67)}
+    coins |= {c: {"coin": c, "tkan_tilt_bps": 0.0, "tkan_alpha_ic": 0.0} for c in ("io:SKHX", "io:GOOGL")}
+    overview = {"mm_paper_queue": {"equity_usd": 9_971.0, "active_universe": ["io:SKHX", "io:GOOGL"], "summaries": coins}}
+    invariants, _, _ = evaluate_system_invariants(tmp_path, overview=overview, trades_payload={"trades": []})
+    dormant = next(inv for inv in invariants if inv["id"] == "INV-10")
+    assert dormant["status"] == "FAIL"
+    assert "all 2 MM coin(s)" in dormant["message"]
+
+
+def test_a_stopped_book_with_only_settlement_positions_is_a_data_gap(tmp_path: Path) -> None:
+    now = 1_798_200_000_000
+    book = {"equity_usd": 25_000.0, "last_tick_ms": now - 576 * HOUR_MS, "positions": {}, "settlement_positions": {"kPEPE": {"coin": "kPEPE"}}}
+    overview = {"autopilot": {"last_tick_ms": now, "sleeve_allocations_usd": {}}, "micro_alpha_paper": book}
+    assert find_data_gaps(tmp_path, overview, now_ms=now) == {"micro_alpha_paper": "576.0h old"}
+    assert find_data_gaps(tmp_path, {**overview, "micro_alpha_paper": {**book, "settlement_positions": {}}}, now_ms=now) == {}
+
+
+def test_filter_precision_leaves_out_rejections_one_day_cannot_judge(tmp_path: Path) -> None:
+    now = int(time.time() * 1000)
+
+    def scored(strategy: str, coin: str, apr: float, cost_bps: float) -> dict[str, Any]:
+        net = round(apr * 100.0 / 365.0 - cost_bps, 2)
+        verdict = "true_missed_alpha" if net > 0 else "saved_from_funding_mirage"
+        return {
+            "strategy_id": strategy, "symbol": coin, "venue": "", "direction": "short_perp", "reason": "payback_gate", "ts_ms": now - 26 * HOUR_MS,
+            "avg_apr_24h_pct": apr, "modeled_rt_cost_bps": cost_bps, "shadow_net_pnl_24h_bps": net, "would_have_paid_back": net > 0,
+            "verdict": verdict, "evaluated_at_ms": now - HOUR_MS,
+        }
+
+    assert _ACCEPTED_PAYBACK_H == {"spot_perp_paper": SpotPerpPaperConfig().max_payback_hours}
+    rows = [
+        scored("spot_perp_paper", "HYPE", 10.92, 8.0),  # pays back in 2.7 days, the book accepts 7
+        scored("spot_perp_paper", "DOGE", -4.0, 8.0),  # never pays back
+        scored("spot_perp_paper", "ZEC", 60.0, 8.0),  # paid back within the day
+        scored("cex_dex_paper", "SOL", 20.0, 12.0),  # 2.2 days, but this book accepts one day only
+    ]
+    _write(tmp_path / "hl_counterfactual" / "latest.json", {"rejected_gates": {f"k{i}": r for i, r in enumerate(rows)}})
+    report = build_gates_diagnostics_payload(tmp_path, window="7d")["rejected_counterfactual_24h"]
+    verdicts = {i["symbol"]: i["shadow_outcome_24h"]["verdict"] for i in report["items"]}
+    assert verdicts == {
+        "HYPE": "pays_back_after_24h", "DOGE": "saved_from_funding_mirage", "ZEC": "true_missed_alpha", "SOL": "saved_from_funding_mirage",
+    }
+    assert (report["evaluated_count"], report["pays_back_after_24h_count"]) == (4, 1)
+    assert (report["gate_precision_pct"], report["false_rejection_rate_pct"]) == (66.7, 33.3)

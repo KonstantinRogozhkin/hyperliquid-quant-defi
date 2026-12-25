@@ -804,6 +804,7 @@
    }
   ],
   "evaluated_count": 1,
+  "pays_back_after_24h_count": 0,
   "false_rejection_rate_pct": 100.0,
   "gate_precision_pct": 0.0,
   "saved_loss_bps": 0

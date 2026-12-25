@@ -345,6 +345,7 @@ def build_mm_feature_health(
         "uncalibrated_active": sorted(uncalibrated_active),
         "calibrated_but_halted": sorted(calibrated_but_halted),
         "paused_coins": sorted(paused_coins),
+        "selected_coins_count": len(active_coins) + len(paused_coins),
         "fresh_ok_calibrated": sorted(fresh_ok_cal),
         "fresh_toxic_calibrated": sorted(fresh_toxic_cal),
         "fresh_nontoxic_failed_calibrated": sorted(fresh_nontoxic_fail_cal),

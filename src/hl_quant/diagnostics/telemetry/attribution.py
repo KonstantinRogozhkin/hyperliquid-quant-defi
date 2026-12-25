@@ -509,7 +509,10 @@ def build_autopilot_attribution_payload(
                     payback_days = round(cost_u / exp_daily_uplift, 2)
 
             trig_raw = _clean_str(rec.get("trigger_reason"), default="")
-            if trig_raw:
+            if norm_r == "risk_budget":
+                # A cut by the risk budget is journalled with the drift that came with it ("regime_shift").
+                trigger_reason = raw_r
+            elif trig_raw:
                 trigger_reason = trig_raw
             else:
                 rl = raw_r.lower()
@@ -559,8 +562,10 @@ def build_autopilot_attribution_payload(
             )
     cum_turnover_usd = max(cum_turnover_usd, rebal_turnover_sum)
 
-    if cutoff_ms <= 0 and isinstance(ap, dict) and isinstance(ap.get("rebalance_reasons"), dict):
-        for rk, rv in ap["rebalance_reasons"].items():
+    # The fund state files risk-budget cuts under ``cap_breach``: next to a complete journal it would count them twice.
+    state_reasons = dict_or_empty((ap or {}).get("rebalance_reasons"))
+    if cutoff_ms <= 0 and sum(int(_f(v)) for v in state_reasons.values()) > sum(rebalance_reasons.values()):
+        for rk, rv in state_reasons.items():
             nr = normalize_rebalance_reason(str(rk))
             rebalance_reasons[nr] = max(rebalance_reasons.get(nr, 0), int(_f(rv)))
 
@@ -895,7 +900,8 @@ def build_autopilot_attribution_payload(
     # Windowed P&L, turnover & rebalance cost (preserving ITD totals for backward compatibility)
     if cutoff_ms <= 0:
         window_pnl_usd = master_net_pnl
-        window_turnover_usd = round(cum_turnover_usd, 2)
+        # Rebalances only, as in the shorter windows; ``cum_turnover_usd`` also holds the overlay's turnover.
+        window_turnover_usd = round(rebal_turnover_sum if rebal_turnover_sum > 0.0 else cum_turnover_usd, 2)
         window_rebalance_cost_usd = eff_rebal_cost
     else:
         window_turnover_usd = round(rebal_turnover_sum, 2)

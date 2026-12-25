@@ -9,12 +9,17 @@ without the pair counts at that cut-off: the most the pair could have paid then.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
-from hl_quant.diagnostics.standards import canonical_strategy_id
+from hl_quant.diagnostics.standards import _opt_f, canonical_strategy_id
 
 HIP3_SCAN_MIN_SPREAD_APR_PCT = 10.0
 # Below this share of real samples only a verdict that the cut-off itself proves is given.
 MIN_VERDICT_COVERAGE = 0.80
+# A rejection is scored 24 hours later. Spot+Perp alone accepts a longer payback of the round trip at entry
+# (``SpotPerpPaperConfig.max_payback_hours``).
+_ACCEPTED_PAYBACK_H: dict[str, float] = {"spot_perp_paper": 168.0}
+SLOW_PAYBACK_VERDICT = "pays_back_after_24h"
 
 
 def _obs_key(strategy_id: str, symbol: str, venue: str = "", *, dir_tag: str = "") -> str:
@@ -90,3 +95,13 @@ def window_coverage(
     listed = sum(1 for p in series if start_ms <= int(p[0]) <= end_ms)
     missing = sum(1 for p in absent if start_ms <= int(p[0]) <= end_ms)
     return listed / (listed + missing) if missing else 1.0
+
+
+def pays_back_after_24h(scored: dict[str, Any]) -> bool:
+    """The realized rate returns the round trip after the scored day, but in the time the book itself accepts.
+
+    One day cannot say whether such a rejection was right, so it is neither saved nor missed.
+    """
+    apr, cost_bps = _opt_f(scored.get("avg_apr_24h_pct")), _opt_f(scored.get("modeled_rt_cost_bps"))
+    limit_h = _ACCEPTED_PAYBACK_H.get(canonical_strategy_id(str(scored.get("strategy_id") or "")), 24.0)
+    return apr is not None and cost_bps is not None and apr > 0.0 and 24.0 < cost_bps / (apr * 100.0 / 8760.0) <= limit_h

@@ -85,6 +85,18 @@ def _to_anomaly_entry(inv: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def anomaly_from_check(check: dict[str, Any], *, code: str, component: str) -> dict[str, Any]:
+    """The ``active_anomalies`` entry of a Doctor check in WARN."""
+    return {
+        "id": check["check_id"],
+        "code": code,
+        "severity": "warning",
+        "component": component,
+        "message": check["summary"],
+        **{key: check[key] for key in ("metric_value", "threshold", "category", "summary", "affected_strategies")},
+    }
+
+
 def complete_anomaly_entries(entries: list[Any]) -> list[dict[str, Any]]:
     """Entries that always fit ``api.schemas.ActiveAnomalyModel``.
 
@@ -959,7 +971,7 @@ def evaluate_system_invariants(
             component="mm_session",
             formula="Enabled ML modules (T-KAN) have nonzero_signals_24h > 0",
             message=(
-                f"T-KAN tilt & IC are zero across all {len(mm_sess.get('summaries') or {})} MM coins ({feat_health['tkan_status']})"
+                f"T-KAN tilt & IC are zero across all {feat_health['selected_coins_count']} MM coin(s) of the current selection ({feat_health['tkan_status']})"
                 if inv10_fail
                 else "MM idle: no market passes the quality gates"
                 if mm_idle and tkan_nz == 0

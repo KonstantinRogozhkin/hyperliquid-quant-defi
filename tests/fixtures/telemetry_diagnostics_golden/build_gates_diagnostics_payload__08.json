@@ -522,6 +522,7 @@
  "rejected_counterfactual_24h": {
   "items": [],
   "evaluated_count": 0,
+  "pays_back_after_24h_count": 0,
   "false_rejection_rate_pct": null,
   "gate_precision_pct": null,
   "saved_loss_bps": 0
