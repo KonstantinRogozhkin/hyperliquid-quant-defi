@@ -144,7 +144,7 @@ class YieldStackStrategyRow:
     chain: str = "HyperEVM"
     liquidity_usd: float = 0.0
     borrow_apr_pct: float = 0.0  # loan rate behind a PT loop
-    # Net APR at the 30-day mean HYPE funding, for rows with a HYPE short. A rate fixed on Boros is its own mean.
+    # Net APR at the 30-day mean HYPE funding, for rows it can take below zero. A rate fixed on Boros is its own mean.
     mean_apr_pct: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -270,7 +270,6 @@ def build_hyperevm_yield_strategies(
                 key_risks="kHYPE депег, контракт Boros/Kinetiq, раздельная маржа Boros + перпа при ралли HYPE",
                 issuer_group="kinetiq",
                 liquidity_usd=round(inp.khype_tvl_usd, 2),
-                mean_apr_pct=round(net_fix, 2),
             )
         )
 
