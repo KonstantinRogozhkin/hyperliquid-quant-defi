@@ -12,6 +12,10 @@ export function RebalanceSummary({ risk }: { risk?: AutopilotState["risk_telemet
     hlp_lockup_active: t("HLP withdrawal locked", "Вывод из HLP заблокирован"),
     circuit_breaker_halted: t("Risk halt", "Остановлен системой риска"),
     nav_guard_triggered: t("NAV check failed", "Оценка активов не прошла проверку"),
+    stale_prices_stop_only: t(
+      "No fresh prices · only the broken stablecoin lot was sold",
+      "Нет свежих цен · продан только лот со сломанным стейблкоином",
+    ),
   };
   const reason = risk.rebalance_skip_reason;
   let status = reason ? (reasons[reason] ?? reason) : t("No rebalance", "Без ребаланса");

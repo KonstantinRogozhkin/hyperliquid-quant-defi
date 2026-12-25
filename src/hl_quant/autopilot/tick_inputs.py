@@ -302,6 +302,8 @@ class TickMarket:
     xs_exposures: dict[str, dict[str, float]] | None
     coin_risk: CoinRisk
     xs_marks: dict[str, Any] | None
+    # Legs held at a price older than an ordinary tick accepts (only when ``stop_due``).
+    prices_expired: bool = False
 
 
 def _cta_universe_coins(data_root: Path, cfg: AutopilotConfig) -> list[str]:
@@ -359,8 +361,12 @@ def _load_tick_market(
     watch_marks: dict[str, Any],
     sleeves: dict[str, dict[str, Any]],
     btc_dvol: float | None,
+    stop_due: bool = False,
+    hl_down: bool = False,
 ) -> TickMarket:
-    live = daily_closes is None and not market_snapshot
+    """Prices of one tick. ``stop_due``: a broken issuer waits to be sold, and its PT does not trade on Hyperliquid, so
+    old prices of the other legs do not hold the tick back. ``hl_down``: do not even wait for Hyperliquid's answer."""
+    live = daily_closes is None and not market_snapshot and not hl_down
     own_client = client is None and live
     http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     live_marks: dict[str, float] = {}
@@ -369,6 +375,12 @@ def _load_tick_market(
             closes_map = market_snapshot["closes"]
             live_marks = market_snapshot["mids"]
             live_funding_map = market_snapshot["funding"]
+        elif daily_closes is None and hl_down:
+            # The closes stored by the last tick keep the CTA signals: without any the whole CTA book would be closed.
+            stored = dict_or_empty((read_json_safe(data_root / "hl_benchmarks" / "daily_closes.json") or {}).get("benchmarks"))
+            cta_coins = _cta_universe_coins(data_root, cfg)
+            closes_map = {c: [float(p["close"]) for p in stored[c][-75:]] for c in cta_coins if stored.get(c)}
+            live_funding_map = {}
         elif daily_closes is None:
             assert http_client is not None
             # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
@@ -458,7 +470,7 @@ def _load_tick_market(
         if own_client and http_client is not None:
             http_client.close()
 
-    if market_snapshot is not None and not market_snapshot:
+    if market_snapshot is not None and not market_snapshot and not hl_down:
         market_snapshot.update(closes=closes_map, mids=live_marks, funding=live_funding_map)
         if cfg.enable_cta_regime_gate or btc_dvol is not None:
             market_snapshot["btc_dvol"] = btc_dvol
@@ -474,6 +486,7 @@ def _load_tick_market(
             watch_marks=watch_marks,
             now_ms=ts_ms,
             allocations=state.get("sleeve_allocations_usd") if risk_policy else None,
+            stop_only=stop_due,
         )
         for name, equity in marked.items():
             if name in sleeves:
@@ -488,6 +501,7 @@ def _load_tick_market(
             load_coin_risk(data_root, ts_ms) if risk_policy is not None and risk_policy.needs_coin_risk() else CoinRisk()
         ),
         xs_marks=xs_marks,
+        prices_expired=any(mark.get("expired") for legs in (xs_marks or {}).values() for mark in legs.values()),
     )
 
 
@@ -516,6 +530,8 @@ class TickContext:
     cb_halted: bool
     cb_halt_reason: str
     reserve_blocked: bool = False
+    # No fresh prices, and a broken issuer to sell: every other position stays as it is.
+    stop_only: bool = False
 
     @property
     def pause_reserve_accrual(self) -> bool:

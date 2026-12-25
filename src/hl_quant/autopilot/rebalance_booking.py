@@ -377,6 +377,7 @@ def _book_residuals(
     rebal_flow_netting_savings_usd = rotation.quote.est_flow_netting_savings_usd
     if (
         not ctx.reserve_blocked
+        and not ctx.stop_only
         and not book.nav_guard_triggered
         and not book.is_initial
         and (not limits.budget or limits.budget.mode == "normal")

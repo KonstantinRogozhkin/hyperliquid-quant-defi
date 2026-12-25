@@ -515,11 +515,17 @@ class AllocationBudget:
 
 def _position_mark(
     mid: float, fallback: float, identity: list[float], previous: Any,
-    *, now_ms: int, monitoring: bool,
+    *, now_ms: int, monitoring: bool, stop_only: bool = False, expired: bool = False,
 ) -> dict[str, Any]:
-    """Carry the original observation time, never the time of a retry without a quote."""
+    """Carry the original observation time, never the time of a retry without a quote.
+
+    A tick waits for a fresh quote once the last one is too old. ``stop_only`` ticks go on at that price: they sell a
+    broken issuer of the Yield Stack and trade nothing else. The mark is then ``expired``, and an ordinary tick after
+    it waits as before.
+    """
     mark: dict[str, Any] = {"identity": identity, "price": fallback}
     if mid > 0:
+        expired = False
         mark["price"] = mid
         if monitoring:
             mark["observed_ms"] = now_ms
@@ -529,9 +535,12 @@ def _position_mark(
         if observed > 0 and price > 0:
             if monitoring:
                 mark["observed_ms"] = observed
-            elif price != fallback and not 0 <= now_ms - observed <= WATCH_PRICE_TTL_MS:
-                raise ValueError("Risk watch price expired, waiting for a fresh quote")
+            expired = price != fallback and not 0 <= now_ms - observed <= WATCH_PRICE_TTL_MS
             mark["price"] = price
+    if expired and not monitoring:
+        if not stop_only:
+            raise ValueError("Risk watch price expired, waiting for a fresh quote")
+        mark["expired"] = True
     return mark
 
 
@@ -544,6 +553,7 @@ def marked_xs_book(
     now_ms: int = 0,
     monitoring: bool = False,
     allocations: dict[str, float] | None = None,
+    stop_only: bool = False,
 ) -> tuple[dict[str, float], dict[str, dict[str, float]], dict[str, Any]]:
     """One set of marks for both NAV and delta. Never overwrite child positions."""
     marked = {}
@@ -578,9 +588,12 @@ def marked_xs_book(
                 # ledger already contains the move since its previous price.
                 checkpoint = prior.get(symbol) or {}
                 identity = [child_ms, as_int(pos.get("opened_ms")), last, qty]
-                fallback = as_float(checkpoint.get("price"), last) if checkpoint.get("identity") == identity else last
+                if checkpoint.get("identity") != identity:
+                    checkpoint = {}
+                fallback = as_float(checkpoint.get("price"), last)
                 prices[symbol] = _position_mark(
                     mid, fallback, identity, observed.get(symbol), now_ms=now_ms, monitoring=monitoring,
+                    stop_only=stop_only, expired=bool(checkpoint.get("expired")),
                 )
                 price = prices[symbol]["price"]
                 equity += qty * (price - last)
