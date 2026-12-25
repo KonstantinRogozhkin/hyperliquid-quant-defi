@@ -344,7 +344,7 @@ export function CommandPalette({
         return tokens.every((tok) => hay.includes(tok));
       })
       .filter((item) => item.group !== "deal" || ++dealMatches <= MAX_DEAL_MATCHES)
-      .slice(0, 24);
+      .slice(0, 36);
   }, [allItems, query]);
 
   const grouped = useMemo(() => {

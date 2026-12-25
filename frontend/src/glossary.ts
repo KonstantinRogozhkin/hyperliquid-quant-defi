@@ -299,6 +299,7 @@ export const GLOSSARY = {
   dmReserve: { en: "Yield reserve", ru: "Доходный резерв" },
   dmStackPt: { en: "Fixed-rate Pendle PT", ru: "Pendle PT с фиксированной ставкой" },
   dmStackFloating: { en: "Yield-bearing stablecoin", ru: "Доходный стейблкоин" },
+  dmStackHedged: { en: "Hedged HYPE staking", ru: "Стейкинг HYPE с хеджем" },
 
   /* ───────────────────────────── Market Radar: scanner-row modal & cell tips ───────────────────────────── */
   kpiBorosTop: { en: "Top Fixed Rate (Pendle Boros)", ru: "Лучшая фикс. ставка (Boros)" },

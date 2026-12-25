@@ -555,6 +555,8 @@ export const GLOSSARY_TIPS_EN = {
     "A bond in the issuer's stablecoin. Held to maturity, it pays par and earns the rate fixed at entry. Until then its price moves with the market rate and with the price of that stablecoin. The main risk is the stablecoin losing its peg.",
   dmStackFloating:
     "An issuer's dollar token with a floating rate and no maturity date. The main risks are the token losing its peg and a failure of the issuer.",
+  dmStackHedged:
+    "Staked HYPE with a HYPE short of about the same size, so the price of HYPE mostly cancels out. It earns the staking rate and the funding of the short. The main risks are negative funding, which turns the yield into a cost, and the staking token trading below HYPE.",
 
   /* ───────────────────────────── Market Radar: scanner-row modal & cell tips ───────────────────────────── */
   kpiBorosTop:

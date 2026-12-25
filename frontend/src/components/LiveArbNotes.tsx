@@ -60,8 +60,8 @@ export function PairGoneNotice({ gone, onOpenReversed }: { gone: GonePair; onOpe
   return (
     <div className="dm-verdict dm-verdict-warn" role="status" data-testid="pair-gone">
       {t(
-        `This pair is no longer in the scan. The scanner figures here were last seen at ${at} and are out of date.`,
-        `Этой пары больше нет в скане. Числа сканера в окне получены ${at} и устарели.`,
+        `The scanner's latest answer has no such pair: it dropped out, or its spread fell below the rows of the list. The scanner figures here were last seen at ${at} and are out of date.`,
+        `В последнем ответе сканера этой пары нет: она пропала, или её спред стал меньше, чем у пар в списке. Числа сканера в окне получены ${at} и устарели.`,
       )}
       {gone.reversed && (
         <>

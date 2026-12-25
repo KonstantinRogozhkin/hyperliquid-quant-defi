@@ -108,7 +108,8 @@ describe("command palette: positions", () => {
 
   it("keeps strategies in reach when a search matches dozens of basket legs", () => {
     const legs = Array.from({ length: 48 }, (_, i) => fundRow({ symbol: `COIN${i}`, strategy_label_en: "Funding basket" }));
-    open(overview({ fund_positions: legs, open_positions: [] })).search("funding");
+    const accounts = Array.from({ length: 12 }, (_, i) => accountRow({ symbol: `ALT${i}`, strategy_label_en: "Funding carry" }));
+    open(overview({ fund_positions: legs, open_positions: accounts })).search("funding");
     expect(items(/^Strategies$/).length).toBeGreaterThan(0);
   });
 
@@ -190,6 +191,8 @@ describe("live spreads scanner", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     const note = within(modal()).getByTestId("pair-gone");
     expect(note).toHaveTextContent("last seen at 2026-12-25 16:00:00 UTC");
+    // In the all-venues scope a pair also leaves the answer when others overtake it
+    expect(note).toHaveTextContent("or its spread fell below the rows of the list");
     fireEvent.click(within(note).getByRole("button", { name: "Open the reversed pair" }));
     expect(within(modal()).queryByTestId("pair-gone")).toBeNull();
     expect(modal()).toHaveAccessibleName(/Long HL \/ Short OKX/);
@@ -306,8 +309,9 @@ describe("Yield Stack lots in the position modal", () => {
   it("describes a Pendle PT as a bond with a maturity date and an exit cost, not as idle cash", () => {
     render(wrap(<PositionSpreadModal deal={PT_LOT} onClose={() => {}} />));
     const note = document.querySelector(".dm-note")!;
-    expect(note).toHaveTextContent("Matures on 24 March 2027");
-    expect(note).toHaveTextContent("costs about $132");
+    // The lot keeps 24 March 21:12 UTC: whole days added to the time of the scan. The series matures on the 25th at 00:00.
+    expect(note).toHaveTextContent("Matures on 25 March 2027");
+    expect(note).toHaveTextContent("costs about $132 for the swap by the fund's estimate, plus the discount");
     expect(note).toHaveTextContent("losing its peg");
     expect(note).not.toHaveTextContent(/no trading fees|Idle cash/);
   });
@@ -316,6 +320,13 @@ describe("Yield Stack lots in the position modal", () => {
     const { unmount } = render(wrap(<PositionSpreadModal deal={{ ...PT_LOT, symbol: "Liminal Basis (LIMUSD, Unlevered)", maturity_ms: null }} onClose={() => {}} />));
     expect(document.querySelector(".dm-note")).toHaveTextContent("no maturity date");
     unmount();
+    // Hedged staking is in the stack's target mix: neither a dollar token nor a bond in a stablecoin
+    for (const symbol of ["kHYPE + Short HYPE Perp (Floating)", "Pendle PT-kHYPE + Short HYPE Perp"]) {
+      const hedged = render(wrap(<PositionSpreadModal deal={{ ...PT_LOT, symbol, maturity_ms: null }} onClose={() => {}} />));
+      expect(document.querySelector(".dm-note")).toHaveTextContent(/negative funding/);
+      expect(document.querySelector(".dm-note")).not.toHaveTextContent(/stablecoin|dollar token/);
+      hedged.unmount();
+    }
     render(wrap(<PositionSpreadModal deal={{ ...PT_LOT, strategy_id: "tier0_lending_reserve", symbol: "Tier-0 Lending" }} onClose={() => {}} />));
     expect(document.querySelector(".dm-note")).toHaveTextContent("Idle cash");
   });

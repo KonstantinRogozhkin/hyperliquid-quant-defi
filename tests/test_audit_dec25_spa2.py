@@ -8,11 +8,13 @@ from pathlib import Path
 import re
 from typing import Any
 
+from fastapi.testclient import TestClient
 import httpx
 import pytest
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant import live_desk as ld
+from hl_quant.api.app import create_app
 from hl_quant.api.live_service_base import VENUE_LABELS
 from hl_quant.apps.cross_dex.config import CrossDexPaperConfig
 from hl_quant.scheduling import commands
@@ -105,7 +107,7 @@ def _quote(venue: str, coin: str, apr: float) -> cds.DexMarketQuote:
     )
 
 
-def test_spreads_are_filtered_before_the_row_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_spreads_are_filtered_before_the_row_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The all-venues scan answered "no pairs" for BTC: the 500-row limit was applied first, the filters after it."""
     coins = {f"ALT{i}": 300.0 + i for i in range(10)} | {"BTC": 25.0}
     quotes: dict[str, dict[str, Any]] = {
@@ -128,6 +130,9 @@ def test_spreads_are_filtered_before_the_row_limit(monkeypatch: pytest.MonkeyPat
         assert pairs(venue="aster") == ([("BTC", "aster"), ("BTC", "okx:aster")], 2)
         # The background refresh and other readers keep the whole list
         assert pairs()[1] == 13
+        api = TestClient(create_app(data_root=tmp_path, live_service=svc))
+        query = "include_cross_venue=true&limit=3&coin=btc&venue=okx&min_spread_apr_pct=30"
+        assert [r["venue"] for r in api.get(f"/api/v1/live/arb-spreads?{query}").json()["rows"]] == ["okx:aster"]
     finally:
         svc.close()
 
