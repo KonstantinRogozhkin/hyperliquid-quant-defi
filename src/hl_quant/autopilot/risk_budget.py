@@ -512,6 +512,26 @@ class AllocationBudget:
         limited = self.limit(held, held)
         return any(limited[k] < v - 1e-9 for k, v in held.items() if k not in (RESERVE, CASH))
 
+    def broken_limit(self, held: dict[str, float]) -> dict[str, Any]:
+        """The first limit the held weights break, in the order ``limit`` applies them, for the rebalance journal."""
+        delta = coin_weights(held, self.exposures)
+        worst = max(delta, key=lambda c: cap_usage(delta[c], self.cap_for(c)), default="")
+        shares = (
+            ("cta_cap", "", held.get("crisis_cta", 0.0), self.policy.cta_cap),
+            ("xs_cap", "", sum(held.get(key, 0.0) for key in XS), self.policy.xs_cap),
+            ("coin_cap", worst, abs(delta.get(worst, 0.0)), self.cap_for(worst)),
+            ("net_delta_cap", "", abs(sum(delta.values())), self.policy.net_delta_cap * self.nav_ratio),
+        )
+        name, coin, value, cap = next((s for s in shares if s[2] > s[3] + 1e-10), ("", "", 0.0, 0.0))
+        if self.mode == "defensive" and any(held.get(key, 0.0) > 0.0 for key in RISK_ON):
+            name, coin, value, cap = "loss_budget", "", 0.0, 0.0
+        return {
+            "risk_limit": name or None,
+            "risk_coin": coin or None,
+            "risk_value_pct": round(100 * value, 4) if cap else None,
+            "risk_limit_pct": round(100 * cap, 4) if cap else None,
+        }
+
 
 def _position_mark(
     mid: float, fallback: float, identity: list[float], previous: Any,

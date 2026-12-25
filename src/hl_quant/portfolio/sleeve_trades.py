@@ -7,6 +7,8 @@ and the decision stage for the gate, from the same functions.
 
 from __future__ import annotations
 
+from bisect import bisect_left
+from collections.abc import Sequence
 import json
 import logging
 from pathlib import Path
@@ -35,6 +37,31 @@ def without_tail_sweeps(journal: pd.DataFrame) -> pd.DataFrame:
     if "trigger_reason" not in journal.columns:
         return journal
     return journal[journal["trigger_reason"] != TAIL_SWEEP_TRIGGER]
+
+
+def _weights(raw: Any) -> dict[str, Any] | None:
+    return json.loads(raw) if isinstance(raw, str) and raw.startswith("{") else None
+
+
+def funded_intervals(tick_ms: Sequence[float], journal: pd.DataFrame | None, sleeve: str) -> list[bool]:
+    """Whether ``sleeve`` held money while the interval that ends at each tick ran, by the rebalance journal.
+
+    A rebalance is booked after its tick's interval, so it counts from the next one. Without a readable journal
+    every interval counts as funded.
+    """
+    held: list[tuple[int, bool]] = []
+    if journal is not None and {"tick_ms", "before_weights_json", "after_weights_json"} <= set(journal.columns):
+        for row in journal.dropna(subset=["tick_ms"]).sort_values("tick_ms").to_dict("records"):
+            before, after = (_weights(row[k]) for k in ("before_weights_json", "after_weights_json"))
+            if before is None or after is None:
+                continue  # rows from before the weights were journaled
+            if not held:
+                held.append((0, as_float(before.get(sleeve)) > 0.0))
+            held.append((int(row["tick_ms"]), as_float(after.get(sleeve)) > 0.0))
+    if not held:
+        return [True] * len(tick_ms)
+    booked = [ms for ms, _ in held]
+    return [held[max(0, bisect_left(booked, t) - 1)][1] for t in tick_ms]
 
 
 def recent_sleeve_trades(

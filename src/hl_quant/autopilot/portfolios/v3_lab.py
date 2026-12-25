@@ -137,7 +137,7 @@ def transfer_costs(ticks: pd.DataFrame, transfers: pd.DataFrame, now_ms: int) ->
     if {"tick_ms", "reason", "trigger_reason"} <= set(transfers):
         for row in transfers.dropna(subset=["tick_ms"]).drop_duplicates("tick_ms", keep="last").to_dict("records"):
             trigger = str(row["trigger_reason"])
-            if trigger == "hard_limit_breach" or str(row["reason"]) in {"paper_risk_budget", "hard_limit_breach"}:
+            if {trigger, str(row["reason"])} & {"paper_risk_budget", "hard_limit_breach"}:
                 labels[int(row["tick_ms"])] = "protective"
             elif trigger == "regime_shift":
                 labels[int(row["tick_ms"])] = "regime_shift"

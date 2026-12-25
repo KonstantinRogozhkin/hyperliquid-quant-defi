@@ -16,7 +16,7 @@ from hl_quant.autopilot.config import (
     AutopilotConfig,
 )
 from hl_quant.autopilot.cta_settlement import _settle_cta
-from hl_quant.autopilot.cta_tick import _mark_cta
+from hl_quant.autopilot.cta_tick import _cta_cost_bps, _mark_cta
 from hl_quant.autopilot.fee_accounting import _reconcile_costs, _settle_fees
 from hl_quant.autopilot.fund_checkpoint import _append_tick_row, _record_netting, _record_portfolio
 from hl_quant.autopilot.fund_telemetry import AccountClose, _closing_exposure, _describe_constraints, _describe_sleeves
@@ -236,7 +236,9 @@ def _run_autopilot_tick_locked(
     plan = _plan_transfers(ctx, allocation, bands)
     stack = book.ys_mix
     stack_bps = stack_leg_cost_bps(cfg, stack.fractions, stack.lots) if stack else None
-    costs = RebalanceCosts(cfg, sleeves, holdings.gross_before_rebal, stack_bps)
+    costs = RebalanceCosts(
+        cfg, sleeves, holdings.gross_before_rebal, stack_bps, cta_bps=_cta_cost_bps(cfg, cta.cta_snap["weights"])
+    )
     quote = _price_rotation(ctx, allocation, bands, plan, costs)
     decision = _decide_rebalance(ctx, allocation, bands, plan, quote)
     rotation = RebalanceProposal(bands=bands, plan=plan, costs=costs, quote=quote, decision=decision)

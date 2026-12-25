@@ -3215,6 +3215,50 @@
               ],
               "title": "Reason"
             },
+            "risk_coin": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Coin"
+            },
+            "risk_limit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit"
+            },
+            "risk_limit_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit Pct"
+            },
+            "risk_value_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Value Pct"
+            },
             "tick_ms": {
               "anyOf": [
                 {
@@ -9259,6 +9303,50 @@
                 }
               ],
               "title": "Reason"
+            },
+            "risk_coin": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Coin"
+            },
+            "risk_limit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit"
+            },
+            "risk_limit_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit Pct"
+            },
+            "risk_value_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Value Pct"
             },
             "tick_ms": {
               "anyOf": [

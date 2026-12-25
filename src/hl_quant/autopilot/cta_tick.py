@@ -51,15 +51,20 @@ def _restrict_cta_to_reductions(cta_snap: dict[str, Any], cta_prev_ref: dict[str
     cta_snap["unchanged_coins"] = sorted(unchanged_cb)
 
 
+def _cta_cost_bps(cfg: AutopilotConfig, traded: dict[str, Any]) -> float:
+    """Cost of trading ``traded`` (weight per coin), in bps of the CTA's capital."""
+    cost = 0.0
+    for coin, weight in traded.items():
+        is_gm = ":" in str(coin) and str(coin) not in CTA_HIP3_STANDARD_FEE_COINS
+        maker = cfg.use_sleeve_maker_rebalance_costs and is_gm
+        cost += abs(as_float(weight)) * float(cfg.cta_hip3_growth_turnover_cost_bps if maker else cfg.cta_turnover_cost_bps)
+    return cost
+
+
 def _cta_turnover_rate(cfg: AutopilotConfig, cta_snap: dict[str, Any]) -> float:
     per_coin_turn_map = cta_snap.get("per_coin_turnover")
     if cfg.use_sleeve_maker_rebalance_costs and isinstance(per_coin_turn_map, dict) and per_coin_turn_map:
-        rate = 0.0
-        for c_turn, dw_turn in per_coin_turn_map.items():
-            is_gm = ":" in str(c_turn) and str(c_turn) not in CTA_HIP3_STANDARD_FEE_COINS
-            bps_c = float(cfg.cta_hip3_growth_turnover_cost_bps) if is_gm else float(cfg.cta_turnover_cost_bps)
-            rate += max(0.0, as_float(dw_turn)) * (bps_c / 1e4)
-        return rate
+        return _cta_cost_bps(cfg, per_coin_turn_map) / 1e4
     return cta_snap["turnover"] * (cfg.cta_turnover_cost_bps / 1e4)
 
 

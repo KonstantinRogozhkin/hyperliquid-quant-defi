@@ -135,6 +135,10 @@ def _mark_portfolio(
     tick_margin_netting_recycle_usd = 0.0
     tick_portable_alpha_net_pnl_usd = 0.0
     tick_portable_alpha_opp_cost_usd = 0.0
+    if not is_initial and cta.cta_alloc_prev <= 0.0:
+        # A sleeve without money trades nothing. Its signal is compared with an empty book, so every tick would
+        # charge the opening of the whole book as this interval's return.
+        cta_net_ret = 0.0
 
     from hl_quant.hl_capital_efficiency import (
         HARD_MAX_SUSDE_NAV_SHARE,
@@ -382,7 +386,9 @@ def _mark_portfolio(
             if math.isfinite(pnl):
                 raw_next = cur_alloc + pnl
                 if raw_next < 0.0:
+                    # The part of the loss beyond the sleeve's own money is booked where it is paid from, below.
                     overlay_deficit_total += -raw_next
+                    sleeve_tick_pnl[name] = round(-cur_alloc, 4)
                     provisional_alloc[name] = 0.0
                 else:
                     provisional_alloc[name] = raw_next
@@ -390,11 +396,13 @@ def _mark_portfolio(
                 provisional_alloc[name] = cur_alloc
             raw_pnl_total += pnl
 
-        # Debit any unfunded overlay deficit from Tier-0 reserve (then uninvested cash)
+        # Debit any unfunded overlay deficit from Tier-0 reserve (then uninvested cash, then the largest sleeves)
         # so total equity stays conserved instead of truncating losses at zero.
         if overlay_deficit_total > 0.0:
             rem_deficit = overlay_deficit_total
-            for funding_key in ("tier0_lending_reserve", "uninvested_cash"):
+            cash_keys = ("tier0_lending_reserve", "uninvested_cash")
+            others = sorted((k for k in provisional_alloc if k not in cash_keys), key=lambda k: -provisional_alloc[k])
+            for funding_key in (*cash_keys, *others):
                 avail = max(0.0, as_float(provisional_alloc.get(funding_key), 0.0))
                 if avail <= 0.0 or rem_deficit <= 0.0:
                     continue
@@ -541,7 +549,7 @@ def _mark_portfolio(
             cta_state["cum_cost_usd"] = round(
                 as_float(cta_state.get("cum_cost_usd"), 0.0) + cta.cta_alloc_prev * cta_cost_ret, 4
             )
-            if accrual_hours > 0.0 and math.isfinite(cta_net_ret):
+            if accrual_hours > 0.0 and math.isfinite(cta_net_ret) and cta.cta_alloc_prev > 0.0:
                 hist_list = (
                     list(cta_state.get("return_history") or [])
                     if isinstance(cta_state.get("return_history"), list)
