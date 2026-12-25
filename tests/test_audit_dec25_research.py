@@ -118,6 +118,36 @@ def test_a_cache_is_renewed_once_its_last_bar_has_closed(
         assert exchange.calls == calls
 
 
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_coin_lost_to_a_rate_limit_is_loaded_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int) -> None:
+    """Most coins are enough to call the cache fresh, but the lost one still ends on a bar read before its close."""
+    exchange = _Exchange()
+    monkeypatch.setattr(mf, "make_client", lambda **_kw: exchange)
+    coins = ["BTC", "ETH", "SOL", "XRP", "ZK"]
+    answer, asked = exchange.post, []
+
+    def post(url: str, json: dict[str, Any], **kw: Any) -> httpx.Response:
+        asked.append(json["req"]["coin"])
+        if exchange.now.day == 25 and json["req"]["coin"] == "ZK" and asked.count("ZK") <= failures:
+            return httpx.Response(429, request=httpx.Request("POST", url))
+        return answer(url, json, **kw)
+
+    def yesterday(now: str) -> dict[str, float]:
+        exchange.now = _utc(now)
+        frame, _ = mf.fetch_hl_ext_daily_cached(tmp_path, coins, now_utc=exchange.now)
+        return frame.loc[frame["day"] == DAY].set_index("coin")["close"].to_dict()
+
+    yesterday("2026-12-24 20:50:13")
+    monkeypatch.setattr(exchange, "post", post)
+    first = yesterday("2026-12-25 00:50:11")
+    closed = exchange.close_at(DAY, pd.Timedelta(days=1))
+    assert first["BTC"] == closed
+    assert (first["ZK"] == closed) is (failures == 1)  # one lost answer is repeated on the same tick
+    asked_before = len(asked)
+    assert yesterday("2026-12-25 04:50:05") == dict.fromkeys(coins, closed)
+    assert asked[asked_before:] == ["ZK"] * (failures - 1)  # and the next tick asks for the missing coin only
+
+
 def test_bars_of_this_tick_win_over_the_cached_ones() -> None:
     days = pd.date_range(end=DAY - pd.Timedelta(days=1), periods=5, freq="D")
     ext = pd.DataFrame({"day": days, "coin": "BTC", "open": 1.0, "high": 9.0, "low": 0.5, "close": 5.0, "quote_vol": 7.0, "num_trades": 1.0})

@@ -377,53 +377,65 @@ def fetch_hl_ext_daily_cached(
 
     counts = cached_df.groupby("coin")["day"].nunique().to_dict() if not cached_df.empty else {}
     present = sum(1 for c in wanted if int(counts.get(c, 0)) >= 60)
+    last_day = cached_df.groupby("coin")["day"].max().to_dict() if not cached_df.empty else {}
+    today = pd.Timestamp(now_utc).tz_convert("UTC").floor("D")
+    todo = wanted
     if wanted and (present / len(wanted)) >= 0.80 and _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="D"):
-        return cached_df, {"status": "ok", "coins_ok": present, "coins_total": len(wanted), "cached": True}
+        # The meta file speaks for most coins. One lost to a rate limit still ends on a bar read before its close.
+        todo = [c for c in wanted if c not in last_day or last_day[c] < today]
+        if not todo:
+            return cached_df, {"status": "ok", "coins_ok": present, "coins_total": len(wanted), "cached": True}
 
     end_ms = int(now_utc.timestamp() * 1000.0)
     cold_start_ms = int((now_utc.timestamp() - cold_days * 86400.0) * 1000.0)
     warm_start_ms = int((now_utc.timestamp() - warm_days * 86400.0) * 1000.0)
     cold_set = {c for c in wanted if int(counts.get(c, 0)) < 60}
     # Oldest bars first: a refresh cut by the time budget or by 429 resumes where the last one stopped.
-    last_day = cached_df.groupby("coin")["day"].max().to_dict() if not cached_df.empty else {}
-    ordered = sorted(wanted, key=lambda c: (0 if c in cold_set else 1, last_day.get(c, pd.Timestamp.min.tz_localize("UTC")), c))
+    ordered = sorted(todo, key=lambda c: (0 if c in cold_set else 1, last_day.get(c, pd.Timestamp.min.tz_localize("UTC")), c))
     new_rows: list[dict[str, Any]] = []
-    ok_n = 0
+    loaded: set[str] = set()
     err_n = 0
+    timed_out = False
 
     with make_client(timeout=timeout_s, retries=1) as client:
-        pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
-        timed_out = False
-        futs: dict[Any, str] = {
-            pool.submit(
-                _fetch_one_hl_candle,
-                client,
-                coin,
-                "1d",
-                cold_start_ms if coin in cold_set else warm_start_ms,
-                end_ms,
-            ): coin
-            for coin in ordered
-        }
-        try:
-            for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
-                coin = futs[fut]
-                try:
-                    rows = fut.result()
-                    if rows:
-                        new_rows.extend(rows)
-                        ok_n += 1
-                except Exception as exc:
-                    err_n += 1
-                    logger.debug("HL ext 1D skipped for %s: %s", coin, type(exc).__name__)
-        except TimeoutError as exc:
-            timed_out = True
-            logger.warning("HL ext 1D fetch hit wall-clock budget (%.1fs): %s", max_fetch_s, exc)
-            for fut in futs:
-                if not fut.done():
-                    fut.cancel()
-        finally:
-            pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+        # The second, short pass is for coins that a rate limit took out of the first one.
+        for budget_s in (max(5.0, float(max_fetch_s)), 10.0):
+            left = [c for c in ordered if c not in loaded]
+            if not left or timed_out:
+                break
+            pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
+            err_n = 0
+            futs: dict[Any, str] = {
+                pool.submit(
+                    _fetch_one_hl_candle,
+                    client,
+                    coin,
+                    "1d",
+                    cold_start_ms if coin in cold_set else warm_start_ms,
+                    end_ms,
+                ): coin
+                for coin in left
+            }
+            try:
+                for fut in as_completed(futs, timeout=budget_s):
+                    coin = futs[fut]
+                    try:
+                        rows = fut.result()
+                        if rows:
+                            new_rows.extend(rows)
+                            loaded.add(coin)
+                    except Exception as exc:
+                        err_n += 1
+                        logger.debug("HL ext 1D skipped for %s: %s", coin, type(exc).__name__)
+            except TimeoutError as exc:
+                timed_out = True
+                logger.warning("HL ext 1D fetch hit wall-clock budget (%.1fs): %s", budget_s, exc)
+                for fut in futs:
+                    if not fut.done():
+                        fut.cancel()
+            finally:
+                pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+    ok_n = len(loaded)
 
     if new_rows:
         fresh = pd.DataFrame(new_rows, columns=_HL1D_COLS)
