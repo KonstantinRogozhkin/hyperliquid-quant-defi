@@ -57,6 +57,11 @@ def _hours_to_upcoming_cex_settlement(
     return hours_to_next_cex_settlement(ts_ms, interval_hours=iv_h)
 
 
+def settles_hourly(venue: str, interval_hours: float) -> bool:
+    """The venue pays funding every hour or continuously, so its next coupon is never worth waiting for."""
+    return interval_hours <= 1.05 or venue in ("kraken_futures", "deribit_usdc")
+
+
 def _count_discrete_settlements(
     start_ms: int,
     end_ms: int,

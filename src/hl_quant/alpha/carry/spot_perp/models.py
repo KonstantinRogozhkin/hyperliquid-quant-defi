@@ -37,8 +37,6 @@ SPOT_TO_PERP_ALIASES: dict[str, str] = {
     "ULINK": "LINK",
     "FXRP": "XRP",
     "ONEAR": "NEAR",
-    "WBETH": "ETH",
-    "BNSOL": "SOL",
     "HXMR": "XMR",
     "XMR2": "XMR",
     "XAUT0": "PAXG",
@@ -49,9 +47,11 @@ SPOT_TO_PERP_ALIASES: dict[str, str] = {
 PROXY_HEDGE_PAIRS: set[tuple[str, str]] = {
     ("XAUT0", "PAXG"),
     ("XMR2", "XMR"),
-    ("WBETH", "ETH"),
-    ("BNSOL", "SOL"),
 }
+
+# Collateral factors of HyperCore portfolio margin: ``ltv`` of the spot tokens in ``allBorrowLendReserveStates``
+# (checked on 25 December 2026). Every other token adds nothing to the margin of the short.
+PORTFOLIO_MARGIN_LTV: dict[str, float] = {"HYPE": 0.65, "UBTC": 0.50}
 
 # Market-cap / asset-class classification for Risk & Exposure telemetry.
 LARGE_CAP_COINS: set[str] = {"BTC", "ETH", "SOL", "XRP", "HYPE", "BNB", "ADA", "DOGE", "AVAX", "LINK", "SUI"}

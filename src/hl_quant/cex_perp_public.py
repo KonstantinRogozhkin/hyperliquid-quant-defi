@@ -1032,7 +1032,7 @@ def fetch_okx_live_quotes(
         sp_bps = ((ask - bid) / mark * 1e4) if (bid > 0.0 and ask >= bid and mark > 0.0) else None
         oi_ccy = oi_ccy_by_inst.get(inst_id, 0.0)
         oi_usd = (oi_ccy * mark / scale) if (oi_ccy > 0.0 and scale > 0.0) else 0.0
-        next_ms = int(n_ts) if n_ts > 0.0 else (int(f_ts) if f_ts > 0.0 else None)
+        next_ms = int(f_ts if f_ts > time.time() * 1000.0 or n_ts <= 0.0 else n_ts) or None  # n_ts is the one after f_ts
         out[coin] = cds.DexMarketQuote(
             dex="okx",
             coin=coin,
@@ -1494,7 +1494,7 @@ def fetch_mexc_live_quotes(
     t_rows = t_body["data"] if isinstance(t_body, dict) and isinstance(t_body.get("data"), list) else []
 
     want = {str(c) for c in coins} if coins is not None else None
-    held = {str(c) for c in (held_coins or ())}
+    held = {name for c in (held_coins or ()) for name in (str(c), cds._normalize_coin(str(c)))}  # "KPEPE" holds kPEPE
     transport = getattr(client, "_transport", None)
     cache_key: Any = "live" if isinstance(transport, httpx.HTTPTransport) else ("mock", id(transport or client))
     csz_updates: dict[str, float] = {}
@@ -1549,12 +1549,12 @@ def fetch_mexc_live_quotes(
     for raw_sym, coin, _px_s, _it, _rm, _csz, tk_fr, oi_usd, _vol in parsed_rows:
         ent = cached_bucket.get(raw_sym)
         if ent is not None:
-            c_cyc, c_next, c_fr, c_mono = ent
+            c_cyc, c_next, _c_fr, c_mono = ent
             fresh = (now_mono - c_mono) < _MEXC_FUNDING_META_TTL_SEC and (
                 c_next is None or now_wall_ms < c_next
             )
             if fresh:
-                meta_by_sym[raw_sym] = (c_cyc, c_next, c_fr)
+                meta_by_sym[raw_sym] = (c_cyc, c_next, None)  # the rate is no longer fresh: this call's /ticker has it
                 continue
         d_ent = disk_cache.get(raw_sym)
         if d_ent is not None:

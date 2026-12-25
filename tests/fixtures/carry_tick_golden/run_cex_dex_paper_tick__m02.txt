@@ -154,7 +154,7 @@
         "cum_fees_usd": -18.0,
         "cum_funding_usd": 50.0595,
         "event": "exit:carry_decay(+6.5%)",
-        "ewma_24h_apr": -56.67,
+        "ewma_24h_apr": -58.11,
         "fixed_yu_apr": null,
         "net_pnl_usd": 32.0595,
         "observed_at_utc": "2026-12-01T20:00:00Z",

@@ -830,8 +830,9 @@ def fetch_grvt_quotes(
 ) -> dict[str, DexMarketQuote]:
     """Fetch zero-key live USDT perpetual quotes from GRVT (-0.1 bps maker / 4.5 bps taker).
 
-    CRITICAL UNIT NOTE: GRVT ``funding_rate_8h_curr`` is in **percentage points per 8h**
-    (e.g. ``0.01`` = ``0.01%`` per 8h = ``0.0001 / 8`` hourly = ``10.95%`` APR, i.e. ``* 1095.0``).
+    CRITICAL UNIT NOTE: GRVT ``funding_rate`` is in **percentage points per funding interval of the contract**
+    (``funding_interval_hours``, 4 or 8): ``0.01`` on an 8h contract and ``0.005`` on a 4h one are both ``10.95%`` APR.
+    The deprecated ``funding_rate_8h_curr`` carries the same number under a misleading name.
     ``next_funding_time`` is in nanoseconds (divided by ``1_000_000`` for milliseconds).
     """
     transport = getattr(client, "_transport", None)
@@ -913,13 +914,11 @@ def fetch_grvt_quotes(
             if mark <= 0.0:
                 return None
             oracle_px = as_float(res.get("index_price"), 0.0) or None
-            # funding_rate_8h_curr is in percentage points per 8h: 0.01 -> 0.01% per 8h = 10.95% APR
-            raw_pct_8h = res.get("funding_rate_8h_curr")
-            if raw_pct_8h is None:
-                raw_pct_8h = res.get("funding_rate")
-            pct_8h = as_float(raw_pct_8h, 0.0)
-            rate_h = (pct_8h / 100.0) / 8.0
-            apr_pct = pct_8h * 1095.0
+            raw_pct = res.get("funding_rate")
+            if raw_pct is None:
+                raw_pct = res.get("funding_rate_8h_curr")
+            rate_h = as_float(raw_pct, 0.0) / 100.0 / iv_h
+            apr_pct = rate_h * HOURS_PER_YEAR * 100.0
             vol_q = max(0.0, as_float(res.get("buy_volume_24h_q"), 0.0)) + max(0.0, as_float(res.get("sell_volume_24h_q"), 0.0))
             if vol_q <= 0.0:
                 vol_b = max(0.0, as_float(res.get("buy_volume_24h_b"), 0.0)) + max(0.0, as_float(res.get("sell_volume_24h_b"), 0.0))

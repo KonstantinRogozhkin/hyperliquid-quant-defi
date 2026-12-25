@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pandas as pd
 import pytest
 
 from hl_quant.apps.cex_dex_canary import CanaryContract, load_contract, run_canary_tick
@@ -139,7 +140,7 @@ def test_package_has_no_signing_key_or_order_code() -> None:
     allowed = {
         "__future__", "collections", "collections.abc", "dataclasses", "decimal", "fractions", "json", "math", "pathlib", "typing", "httpx",
         "hl_quant.alpha.carry.cex_dex.models", "hl_quant.common.config_loader", "hl_quant.common.degradation", "hl_quant.common.http", "hl_quant.common.io",
-        "hl_quant.common.jsonl_log", "hl_quant.common.num",
+        "hl_quant.common.jsonl_log", "hl_quant.common.num", "hl_quant.common.parquet", "hl_quant.execution.fund_halt",
     }  # fmt: skip
     script = ROOT / "scripts/analytics/run_hl_cex_dex_canary_dry_tick.py"
     for path in [*sorted(PACKAGE.glob("*.py")), script]:
@@ -248,6 +249,68 @@ def test_no_book_for_the_hedge_leaves_the_leg_unhedged_and_halts(desk: Desk) -> 
     state = desk.tick()["state"]
     assert desk.journal("pair_result")[0]["outcome"] == "unhedged"
     assert state["halted"] and state["halt_reason"] == "unhedged_leg:ETH" and state["pairs"] == {}
+    # The Bybit leg bought at 99.99 is sold into its book (99.89) at once, and the loss is on the account.
+    (closed,) = desk.journal("naked_leg_closed")
+    assert (closed["venue"], closed["side"], closed["fill_px"]) == (BYBIT, "sell", 99.89) and state["naked_legs"] == {}
+    qty, fees = 1.5, 1.5 * (99.99 * 2.0 + 99.89 * 5.5) / 1e4
+    assert state["realized_pnl_usd"] == pytest.approx(-0.10 * qty - fees, abs=1e-3)
+    assert state["equity_usd"] == pytest.approx(500.0 + state["realized_pnl_usd"], abs=1e-6)
+
+
+@pytest.mark.parametrize("action", ["open", "close"])
+def test_a_leg_without_its_hedge_stays_on_the_book_until_it_is_closed(desk: Desk, action: str) -> None:
+    """Both venues go dark right after one leg was filled: the other tick by tick marks the lone leg and closes it."""
+    if action == "close":
+        _opened(desk)
+        desk.pairs.clear()
+        desk.ex.now += 30 * MIN
+    else:
+        desk.paper("ETH")
+    start, sleep = desk.ex.now, desk.ex.sleep
+    # The Hyperliquid order is filled: a short on open, its buyback on close.
+    desk.ex.moves = [(start + 8_000, HYPERLIQUID, 100.10 if action == "open" else 99.90)]
+
+    def _dark_after_fill(seconds: float) -> None:
+        sleep(seconds)
+        if desk.ex.now >= start + 16_000:
+            desk.ex.down = {HYPERLIQUID, BYBIT} if action == "open" else {BYBIT}
+
+    desk.ex.sleep = _dark_after_fill  # type: ignore[method-assign]
+    state = desk.tick()["state"]
+    assert desk.journal("pair_result")[-1]["outcome"] == "unhedged"
+    (leg,) = state["naked_legs"].values()
+    left = HYPERLIQUID if action == "open" else BYBIT
+    assert (leg["venue"], leg["side"], state["pairs"], state["halted"]) == (left, -1 if action == "open" else 1, {}, True)
+
+    desk.ex.sleep = sleep  # type: ignore[method-assign]
+    desk.tick(after_min=30)
+    assert desk.journal("naked_leg_open") and not desk.journal("naked_leg_closed")
+    desk.ex.down, desk.ex.mid = set(), {HYPERLIQUID: 90.0, BYBIT: 90.0}
+    state = desk.tick(after_min=30)["state"]
+    (closed,) = desk.journal("naked_leg_closed")
+    # Ten dollars a coin: a gain for the short left on Hyperliquid, a loss for the long left on Bybit.
+    assert closed["pnl_usd"] == pytest.approx((1 if action == "open" else -1) * 10.0 * leg["qty"], abs=0.4)
+    assert state["naked_legs"] == {} and state["equity_usd"] == pytest.approx(500.0 + state["realized_pnl_usd"], abs=1e-6)
+
+
+def test_the_gain_of_a_leg_left_alone_is_not_forgotten_while_its_venue_is_dark(desk: Desk) -> None:
+    """Ten dollars up: Hyperliquid books the loss of its short, and the equal gain on Bybit still counts."""
+    _opened(desk)
+    desk.pairs.clear()
+    desk.ex.now += 30 * MIN
+    desk.ex.mid = {HYPERLIQUID: 110.0, BYBIT: 110.0}
+    start, sleep = desk.ex.now, desk.ex.sleep
+    desk.ex.moves = [(start + 8_000, HYPERLIQUID, 109.90)]
+
+    def _bybit_dark(seconds: float) -> None:
+        sleep(seconds)
+        desk.ex.down = {BYBIT} if desk.ex.now >= start + 16_000 else set()
+
+    desk.ex.sleep = _bybit_dark  # type: ignore[method-assign]
+    state = desk.tick()["state"]
+    (leg,) = state["naked_legs"].values()
+    assert (leg["venue"], leg["open_pnl_usd"]) == (BYBIT, pytest.approx(10.0 * leg["qty"], abs=0.1))
+    assert state["equity_usd"] == pytest.approx(500.0, abs=0.3)
 
 
 def test_blind_session_is_not_counted_as_a_missed_order(desk: Desk) -> None:
@@ -367,6 +430,75 @@ def test_emergency_stop_flattens_at_once_and_latches(desk: Desk, cause: str) -> 
     desk.paper("SOL")
     desk.tick(after_min=30)
     assert len(desk.journal("order_planned")) == planned + 2
+
+
+@pytest.mark.parametrize(
+    "breaker",
+    [
+        '{"tripped": true, "severity": "degraded", "reasons": [{"code": "h6_critical_stress"}]}',
+        "{broken",
+    ],
+)
+def test_a_pause_of_the_fund_stops_new_pairs_and_keeps_the_open_ones(desk: Desk, breaker: str) -> None:
+    """The books stop on every trip of the breaker and on a file they cannot read; the canary opened through both."""
+    _opened(desk)
+    desk.paper("SOL")
+    path = desk.root / "circuit_breaker.json"
+    write, planned = Path.write_text, len(desk.journal("order_planned"))
+
+    def _keep(self: Path, text: str, *args: Any, **kw: Any) -> int:
+        return write(self, breaker if self == path else text, *args, **kw)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "write_text", _keep)
+        state = desk.tick(after_min=30)["state"]
+    assert set(state["pairs"]) == {"ETH"} and not state["halted"] and state["entry_halt"]
+    assert len(desk.journal("order_planned")) == planned and len(desk.journal("entries_paused")) == 1
+    desk.paper("SOL")
+    assert desk.tick(after_min=30)["state"]["entry_halt"] == ""
+    assert len(desk.journal("order_planned")) == planned + 2
+
+
+def test_no_pair_above_the_leverage_of_what_is_left_of_a_deposit(desk: Desk) -> None:
+    """A $105 loss on one venue leaves $145: a second $150 leg would make it more than 2x there."""
+    _opened(desk)
+    desk.ex.mid = {HYPERLIQUID: 170.0, BYBIT: 170.0}
+    desk.paper("SOL")
+    state = desk.tick(after_min=30)["state"]
+    assert set(state["pairs"]) == {"ETH"} and not state["halted"]
+    assert [r["reason"] for r in desk.journal("signal_skipped")] == [f"venue_leverage:{HYPERLIQUID}"]
+
+
+def test_an_interrupted_session_leaves_its_orders_and_is_not_repeated(desk: Desk) -> None:
+    desk.paper("ETH")
+    sleep = desk.ex.sleep
+
+    def _killed(seconds: float) -> None:
+        sleep(seconds)
+        raise KeyboardInterrupt
+
+    desk.ex.sleep = _killed  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        desk.tick()
+    assert len(desk.journal("order_planned")) == 2
+    desk.ex.sleep = sleep  # type: ignore[method-assign]
+    state = desk.tick(after_min=30)["state"]
+    assert [r["coin"] for r in desk.journal("session_interrupted")] == ["ETH"]
+    assert len(desk.journal("order_planned")) == 2 and state["pairs"] == {} and state["working"] == []
+
+
+def test_the_last_coupon_comes_from_the_closed_paper_trade(desk: Desk) -> None:
+    """The paper pair closed 12 minutes after a settlement of -$9: the canary last saw its funding before it."""
+    _opened(desk, funding=2.0)
+    opened_ms = desk.pairs["ETH"]["opened_ms"]
+    desk.pairs.clear()
+    trade = {"action": "CLOSE", "coin": "ETH", "cex_venue": "bybit", "funding_pnl_usd": -7.0}
+    old = {**trade, "tick_ms": opened_ms - MIN, "funding_pnl_usd": 50.0}
+    trades = desk.root / "hl_cex_dex_paper/trades.parquet"
+    pd.DataFrame([old, {**trade, "tick_ms": opened_ms + 20 * MIN}]).to_parquet(trades)
+    state = desk.tick(after_min=30)["state"]
+    fees = 150.0 * ((1.5 + 2.0) + (4.5 + 5.5)) / 1e4
+    assert state["realized_pnl_usd"] == pytest.approx(-9.0 * 150.0 / 9_000.0 - fees, abs=0.005)
 
 
 # --------------------------------------------------------------------------- report

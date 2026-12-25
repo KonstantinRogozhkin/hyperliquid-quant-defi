@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Scan live cross-DEX funding & L2 depth-weighted basis across 5 Perp DEXs.
+"""Scan live cross-DEX funding & L2 depth-weighted basis across the venues of the ``cross_dex_paper`` book.
 
-Venues: Hyperliquid × (Lighter, Extended, dYdX v4, Paradex). Read-only public APIs, zero orders.
+Venues: Hyperliquid × (Lighter, Extended, Aster, Variational, GRVT). Read-only public APIs, zero orders.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ if str(SRC) not in sys.path:
 
 from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import cross_dex_scanner as cds  # noqa: E402
+from hl_quant.data.ticker_order import ticker_order  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -44,14 +45,15 @@ def main(
         dex_fetchers = [
             ("lighter", cds.fetch_lighter_quotes),
             ("extended", cds.fetch_extended_quotes),
-            ("dydx", cds.fetch_dydx_quotes),
-            ("paradex", cds.fetch_paradex_quotes),
+            ("aster", lambda c: cds.fetch_aster_quotes(c, hl_coins=hl.keys(), hl_quotes=hl)),
+            ("variational", cds.fetch_variational_quotes),
+            ("grvt", lambda c: cds.fetch_grvt_quotes(c, hl_coins=ticker_order(hl))),
         ]
         frames: list[pd.DataFrame] = []
         counts: dict[str, int] = {"hyperliquid": len(hl)}
         for name, fn in dex_fetchers:
             try:
-                q = fn(client)
+                q = {coin: quote for coin, quote in fn(client).items() if quote.interval_verified}
                 counts[name] = len(q)
                 df_d = cds.scan_cross_dex_opportunities(hl, q, min_day_vol_usd=min_day_vol_usd)
                 if not df_d.empty:
@@ -73,10 +75,8 @@ def main(
     if not hl or not any(counts[name] for name, _fn in dex_fetchers):
         typer.echo("error: no venue returned quotes; keeping the previous scan", err=True)
         raise typer.Exit(1)
-    ts = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
-        f"# Кросс-DEX арбитраж v2 с L2-глубиной: Hyperliquid × Lighter × Extended × dYdX v4 × Paradex ({ts})",
-        "",
+        f"# Кросс-DEX арбитраж v2 с L2-глубиной: Hyperliquid × Lighter × Extended × Aster × Variational × GRVT ({datetime.now(tz=timezone.utc):%Y-%m-%d %H:%M} UTC)\n",
         "- Охват живых перпов: "
         + ", ".join(f"**{k}** `{v}`" for k, v in counts.items())
         + f" · фильтр объёма `>= ${min_day_vol_usd/1e6:.1f}M/24ч` · комиссии RT `9–15 б.п.` по площадке + мост",

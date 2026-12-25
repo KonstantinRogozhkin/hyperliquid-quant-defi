@@ -8,7 +8,7 @@ from hl_quant.alpha.carry.cex_dex.spreads import _hours_to_upcoming_cex_settleme
 from hl_quant.apps.cex_dex.closing import close_pair
 from hl_quant.apps.cex_dex.context import PairMarket, PairTick
 from hl_quant.apps.cex_dex.state import _resolve_canonical_blacklist
-from hl_quant.apps.cex_dex.valuation import PairBook
+from hl_quant.apps.cex_dex.valuation import PairBook, awaits_settlement
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.instruments import canonicalize_coin
 from hl_quant.execution_stress import evaluate_settlement_timing_overlay
@@ -84,7 +84,7 @@ def evaluate_exits(*, tick: PairTick, market: PairMarket, book: PairBook) -> Non
                     tick.cfg.cex_soft_exit_blackout_min > 0.0
                     and 0.0 <= mins_since_pos_settle < float(tick.cfg.cex_soft_exit_blackout_min)
                 )
-                eff_defer_soft_cex_exit = bool(book.defer_soft_cex_exit or pos_in_post_settle_blackout)
+                eff_defer_soft_cex_exit = awaits_settlement(pos, tick=tick) or pos_in_post_settle_blackout
                 leg_ntl_chk = 0.5 * (as_float(pos.get("hl_notional_usd")) + as_float(pos.get("cex_notional_usd")))
                 est_exit_chk = as_float(pos.get("est_exit_cost_usd")) or (
                     leg_ntl_chk * (tick.cfg.one_way_total_bps_for(v) + 1.0) / 1e4

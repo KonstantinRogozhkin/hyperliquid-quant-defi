@@ -4,7 +4,6 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import persistence_clock as pc
 from hl_quant.alpha.carry.lifecycle import held_hours
 from hl_quant.alpha.carry.spot_perp.borrow import _evaluate_spot_perp_live_borrow, verify_live_borrow_availability
@@ -14,7 +13,10 @@ from hl_quant.alpha.carry.spot_perp.sizing import (
     _pos_net_equity,
     _pos_spot_equity,
     _resolve_spot_collateral_apr_pct,
+    loop_collateral_token,
+    portfolio_margin_haircut,
 )
+from hl_quant.apps.spot_perp.boros_lock import quote_boros_lock, rate_mode_row
 from hl_quant.apps.spot_perp.context import SpotMarket, SpotSources, SpotTick
 from hl_quant.apps.spot_perp.funding import fetch_settled_funding_sum
 from hl_quant.apps.spot_perp.market import _resolve_khype_loop_rates, load_local_boros_fixed_rates
@@ -370,45 +372,44 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
 
         if not pos_is_boros and pos.get("rate_mode") == "boros_fixed":
             # The lock matured: its margin is cash again before a new lock is considered.
+            book.trade_rows.append(rate_mode_row(tick, base, pos, "BOROS_UNLOCK"))
             book.free_cash = round(book.free_cash + max(0.0, as_float(pos.get("boros_margin_usd"), 0.0)), 4)
             pos["rate_mode"] = "floating"
             pos["boros_margin_usd"] = 0.0
 
+        col_apr = _resolve_spot_collateral_apr_pct(
+            base,
+            loop_collateral_token(
+                str(pos.get("spot_token") or opp.spot_token), khype_loop=bool(pos.get("khype_collateral_loop"))
+            ),
+            market.ys_inputs,
+            tick.cfg,
+            direction=("reverse" if is_rev else "forward"),
+        )
         # Evaluate switching floating position to Boros fixed-rate lock (funding collateral from free_cash)
         if tick.cfg.enable_boros_fixed_lock and not is_rev and not pos_is_boros and base.upper() in eff_boros:
-            b_info = eff_boros[base.upper()]
-            b_bid = as_float(b_info.get("fixed_bid_apr_pct"))
-            b_mat_ms = int(b_info.get("maturity_ms") or 0)
-            b_days = (
-                (b_mat_ms - tick.ts_ms) / 86_400_000.0
-                if b_mat_ms > tick.ts_ms
-                else max(7.0, as_float(b_info.get("days_to_maturity"), 28.0))
-            )
-            fee_drag_apr = (tick.cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
-            net_coupon_apr = b_bid - fee_drag_apr
-            # Capital-efficiency hurdle penalizes extra Boros collateral for comparison only;
-            # locked coupon itself is NOT hair-cut twice since req_boros_margin is deducted from free_cash.
-            eff_fixed = net_coupon_apr / (1.0 + max(0.0, tick.cfg.boros_margin_share))
-            req_boros_margin = round(perp_notional * tick.cfg.boros_margin_share, 2)
-            eff_boros_hurdle_hold = (
-                boros.compute_boros_ttm_lock_hurdle_apr(
-                    b_days,
-                    base_edge_apr_pct=tick.cfg.boros_lock_min_edge_apr_pct,
-                    boros_fee_bps=tick.cfg.boros_fee_drag_bps,
-                )
-                if tick.cfg.use_dynamic_boros_ttm_hurdle
-                else tick.cfg.boros_lock_min_edge_apr_pct
+            ewma24_rec = book.ewma_24h_map.get(base)
+            lock = quote_boros_lock(
+                eff_boros[base.upper()],
+                live_apr_pct=opp.funding_apr_pct,
+                ewma_24h_apr_pct=as_float((ewma24_rec or {}).get("val"), opp.funding_apr_pct),
+                perp_notional_usd=perp_notional,
+                locked_capital_usd=_pos_net_equity(pos, include_boros=False),
+                collateral_apr_pct=col_apr,
+                tier0_apr_pct=market.tier0_apr_eff,
+                cfg=tick.cfg,
+                now_ms=tick.ts_ms,
             )
             if (
-                b_days >= 7.0
-                and eff_fixed - opp.funding_apr_pct >= eff_boros_hurdle_hold
-                and book.free_cash - req_boros_margin >= book.prev_equity * tick.cfg.min_cash_buffer_share
+                lock is not None
+                and book.free_cash - lock.margin_usd >= book.prev_equity * tick.cfg.min_cash_buffer_share
             ):
-                book.free_cash = round(book.free_cash - req_boros_margin, 4)
+                book.free_cash = round(book.free_cash - lock.margin_usd, 4)
                 pos["rate_mode"] = "boros_fixed"
-                pos["boros_locked_apr_pct"] = round(net_coupon_apr, 2)
-                pos["boros_maturity_ms"] = b_mat_ms if b_mat_ms > tick.ts_ms else tick.ts_ms + int(b_days * 86_400_000)
-                pos["boros_margin_usd"] = req_boros_margin
+                pos["boros_locked_apr_pct"] = lock.apr_pct
+                pos["boros_maturity_ms"] = lock.maturity_ms
+                pos["boros_margin_usd"] = lock.margin_usd
+                book.trade_rows.append(rate_mode_row(tick, base, pos, "BOROS_LOCK"))
 
         # Update perp margin with unrealized perp PnL + funding accrued on perp account
         cur_perp_margin_val = as_float(pos.get("perp_margin_usd"), 0.0)
@@ -430,8 +431,11 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
         pos["perp_notional_usd"] = round(perp_notional, 4)
         pos["perp_margin_usd"] = round(perp_margin, 4)
         if pos.get("portfolio_margin") and not is_rev:
-            hc = as_float(pos.get("pm_collateral_haircut"), tick.cfg.portfolio_margin_collateral_haircut)
-            pm_credit = spot_notional * (1.0 - hc)
+            pos.setdefault("spot_token", opp.spot_token)
+            hc = portfolio_margin_haircut(pos["spot_token"], tick.cfg)
+            if hc is not None:  # else ``rebalance_margin`` moves the pair to its own margin
+                pos["pm_collateral_haircut"] = hc
+            pm_credit = spot_notional * (1.0 - hc) if hc is not None else 0.0
             pos["pm_collateral_credit_usd"] = round(pm_credit, 4)
             eff_pm_margin = perp_margin + pm_credit
             pos["effective_perp_leverage"] = round(perp_notional / max(eff_pm_margin, 1.0), 3)
@@ -456,13 +460,6 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
         pos["cum_funding_usd"] = round(as_float(pos.get("cum_funding_usd"), 0.0) + fund_pnl, 4)
         pos["cum_basis_mtm_usd"] = round(as_float(pos.get("cum_basis_mtm_usd"), 0.0) + basis_pnl, 4)
 
-        col_apr = _resolve_spot_collateral_apr_pct(
-            base,
-            str(pos.get("spot_token") or opp.spot_token),
-            market.ys_inputs,
-            tick.cfg,
-            direction=("reverse" if is_rev else "forward"),
-        )
         if col_apr > 0.0 and pos_dt_hours > 0.0:
             col_yield = spot_notional * (col_apr / 100.0 / HOURS_PER_YEAR) * pos_dt_hours
             book.free_cash = round(book.free_cash + col_yield, 4)
@@ -518,10 +515,12 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
             if bool(pos.get("khype_collateral_loop"))
             else col_apr
         )
-        pos_own_cap_now = max(1.0, _pos_net_equity(pos, include_boros=False))
+        is_locked_now = pos.get("rate_mode") == "boros_fixed"
+        pos_own_cap_now = max(1.0, _pos_net_equity(pos, include_boros=is_locked_now))
+        earned_apr_now = as_float(pos.get("boros_locked_apr_pct"), 0.0) if is_locked_now else ewma24_dir_pos
         pos["ewma_24h_funding_apr_pct"] = round(ewma24_dir_pos, 4)
         pos["live_locked_roe_apr_pct"] = round(
-            ((ewma24_dir_pos + net_col_apr_pos) * perp_notional) / pos_own_cap_now, 2
+            ((earned_apr_now + net_col_apr_pos) * perp_notional) / pos_own_cap_now, 2
         )
 
         cum_col_usd = as_float(pos.get("cum_collateral_yield_usd"), 0.0)
@@ -622,6 +621,7 @@ def apply_nav_guard(*, tick: SpotTick, market: SpotMarket, book: SpotBook) -> Na
         tick.state["nav_guard_triggers"] = as_int(tick.state.get("nav_guard_triggers"), 0) + 1
         # Revert anomalous tick MTM to protect equity ledger integrity
         book.positions = book.positions_backup
+        book.trade_rows = []
         book.hlp_usd = book.hlp_usd_prev
         book.free_cash = book.free_cash_prev
         swept_usd = book.swept_prev

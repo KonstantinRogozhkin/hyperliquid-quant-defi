@@ -124,18 +124,18 @@ def _run_stat_arb_paper_tick_locked(
             return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
 
     eff_data_root = data_root if data_root is not None else state_dir.parent
-    if cfg.idle_cash_lending_apr_pct is not None:
+    from hl_quant.hl_payback import reserve_yield_blocked, resolve_live_reserve_benchmark_apr
+
+    if reserve_yield_blocked(eff_data_root, ts_ms):
+        eff_tier0_apr = 0.0
+    elif cfg.idle_cash_lending_apr_pct is not None:
         eff_tier0_apr = max(0.0, as_float(cfg.idle_cash_lending_apr_pct, 0.0))
     else:
-        from hl_quant.hl_payback import reserve_yield_blocked, resolve_live_reserve_benchmark_apr
-
         t0_apr_live, _hlp_apr_live, _bench_apr_live = resolve_live_reserve_benchmark_apr(
             eff_data_root,
             default_tier0_apr_pct=5.5,
         )
-        eff_tier0_apr = (
-            0.0 if reserve_yield_blocked(eff_data_root, ts_ms) else max(0.0, round(as_float(t0_apr_live, 5.5), 4))
-        )
+        eff_tier0_apr = max(0.0, round(as_float(t0_apr_live, 5.5), 4))
 
     # Preserve candle fetches and exit-signal computation (stop_z, mean_reverted,
     # cointegration_break, vol_jump_stop) for any open ledger pair retired from `pairs`

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +11,6 @@ import httpx
 from hl_quant.common.env import env_bool, market_data_bus_enabled, spot_perp_allow_baseline_carry
 from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_hyperevm_defi as evm
-from hl_quant.alpha.forward_paper.market_feeds import LST_CACHE_NAME
-from hl_quant.common.degradation import note_degraded
 from hl_quant.alpha.carry.spot_perp.models import (
     HL_INFO_URL,
     PROXY_HEDGE_PAIRS,
@@ -77,20 +76,6 @@ def _load_yield_benchmarks(
             ]
             if strat_cands:
                 ys_apr = max(ys_apr, max(strat_cands))
-    lst_cache_path = data_root / "hl_forward_paper" / LST_CACHE_NAME
-    if lst_cache_path.is_file():
-        try:
-            lst_doc = json.loads(lst_cache_path.read_text(encoding="utf-8"))
-            apy_map = lst_doc.get("apy") if isinstance(lst_doc, dict) else None
-            if isinstance(apy_map, dict):
-                eth_apy = as_float(apy_map.get("ETH"), 0.0)
-                sol_apy = as_float(apy_map.get("SOL"), 0.0)
-                if 0.0 < eth_apy <= 0.30:
-                    ys_inputs.setdefault("wbeth_apy_pct", round(eth_apy * 100.0, 4))
-                if 0.0 < sol_apy <= 0.30:
-                    ys_inputs.setdefault("bnsol_apy_pct", round(sol_apy * 100.0, 4))
-        except (OSError, ValueError, TypeError) as exc:
-            note_degraded(__name__, "read_lst_yields_cache", exc)
     if tier0_apr == float(cfg.tier0_lending_apr_pct):
         for fb_rel in (
             ("hl_autopilot", "state.json"),
@@ -410,7 +395,7 @@ def fetch_matched_spot_perp_markets(
     *,
     info_url: str = HL_INFO_URL,
     min_spot_vol_usd: float = 10_000.0,
-    include_bases: set[str] | None = None,
+    include_bases: Collection[str] | None = None,
     bus_snapshot: dict[str, Any] | None = None,
     bus_data_root: Path | None = None,
     bus_max_age_s: float = 30.0,
@@ -422,8 +407,13 @@ def fetch_matched_spot_perp_markets(
     delisted/historical pairs), so matching MUST join on ``ctx['coin'] == u['name']``.
     Currently held ``include_bases`` bypass the ``min_spot_vol_usd`` and ``[0.90, 1.10]`` parity
     filters so depegged or illiquid open positions are accurately marked to market and closed.
+    As a mapping it also names the spot pair each position holds: a token with the same ticker (the PUMP memecoin
+    next to UPUMP) must not price it, and without a quote of its own pair the position has no quote.
     """
     held_bases = set(include_bases or set())
+    held_pairs = (
+        {b.upper(): str(pair) for b, pair in include_bases.items() if pair} if isinstance(include_bases, Mapping) else {}
+    )
     held_upper = {b.upper() for b in held_bases}
     bus_perps, resolved_snap = load_perp_contexts_from_bus(
         bus_snapshot=bus_snapshot,
@@ -499,6 +489,8 @@ def fetch_matched_spot_perp_markets(
 
         is_held = perp_cand in held_bases or perp_cand.upper() in held_upper
         if not is_held and spot_vol < min_spot_vol_usd:
+            continue
+        if pair_name != held_pairs.get(perp_cand.upper(), pair_name):
             continue
 
         p = perps[perp_cand]

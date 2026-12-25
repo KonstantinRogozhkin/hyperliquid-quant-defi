@@ -1,17 +1,84 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from hl_quant.alpha.carry.spot_perp.sizing import (
     _effective_liq_guard,
     _PerpMMR,
     _pos_net_equity,
     _pos_spot_equity,
+    portfolio_margin_haircut,
     resolve_tier_perp_leverage,
 )
 from hl_quant.apps.spot_perp.context import SpotTick
 from hl_quant.apps.spot_perp.valuation import SpotBook
 from hl_quant.common.num import as_float
+
+
+def _margin_guard(base: str, pos: dict[str, Any], *, tick: SpotTick) -> tuple[float, float, float, float]:
+    """``(max leverage, min liquidation distance %, margin for that distance, target margin)`` of the short leg."""
+    perp_ntl = float(pos.get("perp_notional_usd", 0.0))
+    mmr = _PerpMMR(pos.get("max_leverage", 10))
+    is_squeeze = base.upper() in tick.squeeze_coins
+    max_lev, min_liq_dist = _effective_liq_guard(base, is_squeeze, tick.cfg)
+    target_lev = resolve_tier_perp_leverage(
+        str(pos.get("asset_tier") or "Crypto - Small/Meme"),
+        tick.cfg,
+        max_leverage=int(pos.get("max_leverage") or 10),
+        base_symbol=base,
+    )
+    if is_squeeze:
+        target_lev = min(target_lev, 1.25)
+    min_margin_for_liq = perp_ntl * (mmr + (min_liq_dist / 100.0) * (1.0 + mmr))
+    return max_lev, min_liq_dist, min_margin_for_liq, max(perp_ntl / max(target_lev, 1.0), min_margin_for_liq)
+
+
+def _move_to_own_margin(base: str, pos: dict[str, Any], *, tick: SpotTick, book: SpotBook, hlp_floor_usd: float) -> None:
+    """Fund a short that was opened against a spot token HyperCore does not take as collateral.
+
+    Until 25 December 2026 the book counted 85% of any spot leg as margin. The exchange never offered that, so the
+    pair gets its own margin from free cash (and from the idle cash parked in HLP above ``hlp_floor_usd``) once
+    instead of being liquidated for the book's accounting error.
+    """
+    perp_ntl = float(pos.get("perp_notional_usd", 0.0))
+    mmr = _PerpMMR(pos.get("max_leverage", 10))
+    _, _, _, target_margin = _margin_guard(base, pos, tick=tick)
+    need = max(0.0, target_margin - float(pos["perp_margin_usd"]))
+    if tick.cfg.enable_idle_hlp_sweep:
+        released = max(0.0, min(book.hlp_usd - hlp_floor_usd, need - book.free_cash))
+        book.hlp_usd = round(book.hlp_usd - released, 4)
+        book.free_cash = round(book.free_cash + released, 4)
+    topup = min(need, max(0.0, book.free_cash))
+    margin = round(float(pos["perp_margin_usd"]) + topup, 4)
+    book.free_cash = round(book.free_cash - topup, 4)
+    pos.update(
+        portfolio_margin=False,
+        pm_collateral_haircut=0.0,
+        pm_collateral_credit_usd=0.0,
+        perp_margin_usd=margin,
+        margin_locked_usd=round(max(0.0, margin), 4),
+        capital_lock_multiplier=round(
+            (_pos_spot_equity(pos) + max(0.0, margin)) / max(as_float(pos.get("spot_notional_usd"), 0.0), 1.0), 4
+        ),
+        effective_perp_leverage=round(perp_ntl / max(margin, 1.0), 3),
+        perp_liq_distance_pct=round(max(0.0, (margin / max(perp_ntl, 1.0) - mmr) / (1.0 + mmr) * 100.0), 2),
+    )
+    if topup > 0.0:
+        tick.state["rebalances_count"] = int(tick.state.get("rebalances_count", 0)) + 1
+        book.trade_rows.append(
+            {
+                "tick_ms": tick.ts_ms,
+                "observed_at_utc": tick.obs_utc,
+                "action": "MARGIN_TOPUP",
+                "base_symbol": base,
+                "spot_pair": pos["spot_pair"],
+                "notional_usd": round(topup, 2),
+                "funding_apr_pct": pos.get("live_funding_apr_pct", 0.0),
+                "cost_usd": 0.0,
+                "reason": "spot_is_not_pm_collateral",
+            }
+        )
 
 
 def rebalance_margin(*, tick: SpotTick, book: SpotBook) -> None:
@@ -24,6 +91,8 @@ def rebalance_margin(*, tick: SpotTick, book: SpotBook) -> None:
             mmr_pre = _PerpMMR(pos.get("max_leverage", 10))
             perp_ntl = float(pos.get("perp_notional_usd", 0.0))
             is_rev_pos = pos.get("direction") == "reverse"
+            if pos.get("portfolio_margin") and portfolio_margin_haircut(pos.get("spot_token"), tick.cfg) is None:
+                _move_to_own_margin(base, pos, tick=tick, book=book, hlp_floor_usd=base_target_hlp_step3)
             is_pm_pos = bool(pos.get("portfolio_margin")) and not is_rev_pos
             if is_pm_pos:
                 hc_pre = float(pos.get("pm_collateral_haircut", tick.cfg.portfolio_margin_collateral_haircut))
@@ -46,17 +115,7 @@ def rebalance_margin(*, tick: SpotTick, book: SpotBook) -> None:
             eff_lev = float(pos.get("effective_perp_leverage", 0.0))
             liq_dist = float(pos.get("perp_liq_distance_pct", 100.0))
             is_squeeze = base.upper() in tick.squeeze_coins
-            eff_max_lev, req_min_liq_dist = _effective_liq_guard(base, is_squeeze, tick.cfg)
-            target_lev = resolve_tier_perp_leverage(
-                str(pos.get("asset_tier") or "Crypto - Small/Meme"),
-                tick.cfg,
-                max_leverage=int(pos.get("max_leverage") or 10),
-                base_symbol=base,
-            )
-            if is_squeeze:
-                target_lev = min(target_lev, 1.25)
-            min_margin_for_liq = perp_ntl * (mmr_pre + (req_min_liq_dist / 100.0) * (1.0 + mmr_pre))
-            target_margin = max(perp_ntl / max(target_lev, 1.0), min_margin_for_liq)
+            eff_max_lev, req_min_liq_dist, min_margin_for_liq, target_margin = _margin_guard(base, pos, tick=tick)
 
             # F17: Internal zero-fee two-leg margin rebalance for Reverse Carry (short spot + long perp)
             if is_rev_pos and perp_ntl > 0.0:

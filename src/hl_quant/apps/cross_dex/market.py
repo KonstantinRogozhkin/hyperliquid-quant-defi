@@ -192,7 +192,15 @@ def load_venue_quotes(
             now_ms=ts_ms,
         )
     )
-    lt_q = lighter_quotes if lighter_quotes is not None else cds.fetch_lighter_quotes(client)
+    if lighter_quotes is not None:
+        lt_q = lighter_quotes
+    else:
+        try:
+            lt_q = cds.fetch_lighter_quotes(client)
+        except Exception as exc:
+            # Pairs with the other venues still need their marks and exits; a Lighter pair just has no quote.
+            note_degraded(__name__, "lighter.quotes", exc)
+            lt_q = {}
     if extended_quotes is not None:
         ext_q = extended_quotes
     elif cfg.enable_extended and lighter_quotes is None:

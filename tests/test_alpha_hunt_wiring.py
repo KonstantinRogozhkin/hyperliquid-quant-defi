@@ -1,52 +1,20 @@
-"""Regression tests for Spot+Perp WBETH/BNSOL LST wiring, alpha_hunt_v1 forward-paper tracks, and Cboe SKEW refresh."""
+"""Regression tests for the alpha_hunt_v1 forward-paper tracks and the Cboe SKEW refresh."""
 
 from __future__ import annotations
 
 import ast
-import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from hl_quant.alpha.carry.spot_perp.models import PROXY_HEDGE_PAIRS, SPOT_TO_PERP_ALIASES, SpotPerpPaperConfig
-from hl_quant.alpha.carry.spot_perp.sizing import _resolve_spot_collateral_apr_pct
 from hl_quant.alpha.forward_paper.alpha_hunt_catalog import ALPHA_HUNT_GROUP, load_alpha_hunt_catalog
 from hl_quant.alpha.forward_paper.alpha_hunt_signals import compute_alpha_hunt_target_weights
 from hl_quant.alpha.forward_paper.goal100_catalog import all_required_yf_tickers
-from hl_quant.alpha.forward_paper.market_feeds import LST_CACHE_NAME
 from hl_quant.alpha.forward_paper.tracker import _persist_latest_cboe_skew, build_forward_paper_view
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot
-from hl_quant.apps.spot_perp.market import _load_yield_benchmarks
 from hl_quant.portfolio.cboe_skew_filter import read_latest_cboe_skew
-
-
-def test_spot_perp_wbeth_bnsol_aliases_and_live_lst_yields(tmp_path: Path) -> None:
-    assert SPOT_TO_PERP_ALIASES["WBETH"] == "ETH"
-    assert SPOT_TO_PERP_ALIASES["BNSOL"] == "SOL"
-    assert ("WBETH", "ETH") in PROXY_HEDGE_PAIRS
-    assert ("BNSOL", "SOL") in PROXY_HEDGE_PAIRS
-
-    cfg = SpotPerpPaperConfig(
-        enable_yield_bearing_collateral=True,
-        default_ueth_collateral_apr_pct=0.0,
-        default_ubtc_collateral_apr_pct=0.0,
-    )
-    # Zero phantom yield when no live APY snapshot exists
-    assert _resolve_spot_collateral_apr_pct("ETH", "WBETH", {}, cfg) == 0.0
-    assert _resolve_spot_collateral_apr_pct("SOL", "BNSOL", {}, cfg) == 0.0
-
-    # Read measured live APY from hl_forward_paper/lst_yields_cache.json
-    fp_dir = tmp_path / "hl_forward_paper"
-    fp_dir.mkdir(parents=True)
-    (fp_dir / LST_CACHE_NAME).write_text(
-        json.dumps({"apy": {"ETH": 0.0345, "SOL": 0.068}}),
-        encoding="utf-8",
-    )
-    _t0, _ys, ys_inputs = _load_yield_benchmarks(tmp_path, cfg)
-    assert _resolve_spot_collateral_apr_pct("ETH", "WBETH", ys_inputs, cfg) == pytest.approx(3.45)
-    assert _resolve_spot_collateral_apr_pct("SOL", "BNSOL", ys_inputs, cfg) == pytest.approx(6.80)
 
 
 def test_alpha_hunt_catalog_purity_and_skew_ticker() -> None:

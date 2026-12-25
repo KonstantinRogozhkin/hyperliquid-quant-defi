@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant.alpha.carry.spot_perp.models import SpotPerpOpportunity
 from hl_quant.apps.spot_perp.allocation import SpotAllocation
+from hl_quant.apps.spot_perp.boros_lock import quote_boros_lock
 from hl_quant.apps.spot_perp.budget import EntryBudget
 from hl_quant.apps.spot_perp.context import SpotMarket, SpotSources, SpotTick
 from hl_quant.apps.spot_perp.eligibility import EntryTerms
@@ -120,41 +120,28 @@ def open_position(
     open_boros_mat_ms = None
     open_boros_margin = 0.0
     if tick.cfg.enable_boros_fixed_lock and opp.direction != "reverse" and opp.base_symbol.upper() in eff_boros_open:
-        b_info = eff_boros_open[opp.base_symbol.upper()]
-        b_bid = as_float(b_info.get("fixed_bid_apr_pct"))
-        b_mat_ms = int(b_info.get("maturity_ms") or 0)
-        b_days = (
-            (b_mat_ms - tick.ts_ms) / 86_400_000.0
-            if b_mat_ms > tick.ts_ms
-            else max(7.0, as_float(b_info.get("days_to_maturity"), 28.0))
+        ewma24_rec = book.ewma_24h_map.get(opp.base_symbol)
+        lock = quote_boros_lock(
+            eff_boros_open[opp.base_symbol.upper()],
+            live_apr_pct=opp.funding_apr_pct,
+            ewma_24h_apr_pct=as_float((ewma24_rec or {}).get("val"), opp.funding_apr_pct),
+            perp_notional_usd=qty * opp.perp_mark_px,
+            locked_capital_usd=allocation.alloc_eq,
+            collateral_apr_pct=terms.net_col_yield_on_notional,
+            tier0_apr_pct=market.tier0_apr_eff,
+            cfg=tick.cfg,
+            now_ms=tick.ts_ms,
         )
-        fee_drag_open = (tick.cfg.boros_fee_drag_bps / 100.0) * (365.0 / max(b_days, 7.0))
-        net_coupon_open = b_bid - fee_drag_open
-        eff_fixed = net_coupon_open / (1.0 + max(0.0, tick.cfg.boros_margin_share))
-        req_bm = round((qty * opp.perp_mark_px) * tick.cfg.boros_margin_share, 2)
-        eff_boros_hurdle = (
-            boros.compute_boros_ttm_lock_hurdle_apr(
-                b_days,
-                base_edge_apr_pct=tick.cfg.boros_lock_min_edge_apr_pct,
-                boros_fee_bps=tick.cfg.boros_fee_drag_bps,
-            )
-            if tick.cfg.use_dynamic_boros_ttm_hurdle
-            else tick.cfg.boros_lock_min_edge_apr_pct
-        )
-        if (
-            b_days >= 7.0
-            and eff_fixed - opp.funding_apr_pct >= eff_boros_hurdle
-            and (allocation.available_to_deploy - allocation.alloc_eq) >= req_bm
-        ):
+        if lock is not None and (allocation.available_to_deploy - allocation.alloc_eq) >= lock.margin_usd:
             open_rate_mode = "boros_fixed"
-            open_boros_apr = round(net_coupon_open, 2)
-            open_boros_mat_ms = b_mat_ms if b_mat_ms > tick.ts_ms else tick.ts_ms + int(b_days * 86_400_000)
-            open_boros_margin = req_bm
+            open_boros_apr = lock.apr_pct
+            open_boros_mat_ms = lock.maturity_ms
+            open_boros_margin = lock.margin_usd
             book.free_cash = round(book.free_cash - open_boros_margin, 4)
 
     perp_ntl_open = qty * opp.perp_mark_px
-    if terms.use_pm_open:
-        hc_open = max(0.0, min(0.95, float(tick.cfg.portfolio_margin_collateral_haircut)))
+    if terms.pm_haircut is not None:
+        hc_open = terms.pm_haircut
         pm_credit_open = allocation.notional * (1.0 - hc_open)
         eff_margin_open = perp_margin_after_fee + pm_credit_open
     else:
@@ -270,5 +257,10 @@ def open_position(
             "spot_limit_px": open_spot_limit_px,
             "perp_limit_px": open_perp_limit_px,
             "alo_post_only_safe": open_alo_safe,
+            **(
+                {"boros_locked_apr_pct": open_boros_apr, "boros_margin_usd": open_boros_margin}
+                if open_rate_mode == "boros_fixed"
+                else {}
+            ),
         }
     )
