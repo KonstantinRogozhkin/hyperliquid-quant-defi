@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 DS = {"type": "prometheus", "uid": "${datasource}"}
@@ -175,3 +176,32 @@ def bargauge(
 
 def override(field_name: str, props: list[dict[str, Any]]) -> dict[str, Any]:
     return {"matcher": {"id": "byName", "options": field_name}, "properties": props}
+
+
+def guard_row(next_id: Callable[[], int], y: int) -> list[dict[str, Any]]:
+    """Circuit breaker of the fund and of the desk, and ``/metrics`` sections that failed to build."""
+    halted = [{"type": "value", "options": {"0": {"text": "OK", "color": "green"}, "1": {"text": "СТОП", "color": "red"}}}]
+    panels = [row(next_id(), "14. Стоп-кран и сборка метрик", y)]
+    for col, (title, metric, mappings, description) in enumerate(
+        (
+            ("Стоп-кран: фонд", "hl_fund_circuit_breaker_tripped", halted, "Стоп-кран запрещает фонду и его книгам открывать и увеличивать позиции (алерт HLFundCircuitBreakerTripped)."),
+            ("Стоп-кран: общий", "hl_global_circuit_breaker_tripped", halted, "Общий стоп-кран вместе с Testnet. Если рядом у фонда OK, остановлен только Testnet."),
+            ("Ошибки сборки метрик", "hl_metrics_render_errors", None, "Сколько разделов /api/v1/metrics не собралось. Пока их больше нуля, алерты doctor и инвариантов могут молчать."),
+        )
+    ):
+        panels.append(
+            stat(
+                next_id(),
+                title,
+                metric,
+                col * 8,
+                y + 1,
+                8,
+                decimals=0,
+                description=description,
+                mappings=mappings,
+                thresholds=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
+                color_mode="background",
+            )
+        )
+    return panels

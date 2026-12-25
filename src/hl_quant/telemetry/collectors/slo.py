@@ -252,6 +252,7 @@ def _emit_silent_degradation_slo_metrics(
         if p95_vals:
             lat_stats["p95"] = max(p95_vals)
 
+    s2a_measured = True
     if lat_samples:
         sorted_lats = sorted(lat_samples)
         s2a_p50 = lat_stats.get("p50", round(_percentile_sorted(sorted_lats, 0.50), 3))
@@ -272,12 +273,15 @@ def _emit_silent_degradation_slo_metrics(
         cyc_us = _num(ll_v2.get("cycle_latency_us"))
         if cyc_us is None and isinstance(ll_doc, dict):
             cyc_us = _num(ll_doc.get("cycle_latency_us"))
+        s2a_measured = cyc_us is not None and cyc_us >= 0.0
         cyc_ms = round(max(0.0, cyc_us) / 1000.0, 4) if (cyc_us is not None and cyc_us >= 0.0) else 0.0
         s2a_p50 = cyc_ms
         s2a_p95 = cyc_ms
         s2a_latest = cyc_ms
 
     for stat_name, stat_val in (("p50", s2a_p50), ("p95", s2a_p95), ("latest", s2a_latest)):
+        if not s2a_measured and audit_rows:
+            break  # The executor sends orders without timing them: 0 ms would read as an instant ACK.
         b.emit(
             "hl_quant_execution_signal_to_ack_ms",
             max(0.0, float(stat_val)),
@@ -337,6 +341,9 @@ def _emit_silent_degradation_slo_metrics(
         total_rej += r_rej
         total_canc += r_canc
         total_att += max(r_placed + r_rej, r_filled + r_rej + r_canc, r_rej + r_canc)
+    # Paper MM quotes stand in for the reject ratio only where no real order was sent: thousands of paper
+    # fills next to a hundred orders would keep the ratio near zero while the exchange rejects every order.
+    real_rej, real_att = total_rej, total_att
     if isinstance(mm_q_doc, dict):
         m_rej, m_canc, m_att = _accumulate_alo_counts_from_doc(mm_q_doc)
         if m_att > 0.0:
@@ -352,14 +359,16 @@ def _emit_silent_degradation_slo_metrics(
                     total_att += ca
 
     alo_ratio: float | None = None
-    for cand_doc in (diagnostics, ledger_doc, exec_doc, mm_q_doc):
+    for cand_doc in (diagnostics, ledger_doc, exec_doc, None if real_att > 0.0 else mm_q_doc):
         if isinstance(cand_doc, dict):
             v = _num(cand_doc.get("alo_reject_ratio"))
             if v is not None:
                 alo_ratio = round(max(0.0, min(1.0, v)), 6)
                 break
     if alo_ratio is None:
-        if total_att > 0.0:
+        if real_att > 0.0:
+            alo_ratio = round(max(0.0, min(1.0, real_rej / real_att)), 6)
+        elif total_att > 0.0:
             alo_ratio = round(max(0.0, min(1.0, total_rej / total_att)), 6)
         else:
             for cand_doc in (diagnostics, ledger_doc, exec_doc, mm_q_doc):

@@ -25,6 +25,9 @@ hl_spot_perp_position_live_apr_pct{symbol="BTC",spot_pair="BTC/USDC",tier=""} 11
 # HELP hl_global_circuit_breaker_tripped 1 if Global Emergency Circuit Breaker is tripped, 0 otherwise
 # TYPE hl_global_circuit_breaker_tripped gauge
 hl_global_circuit_breaker_tripped 0
+# HELP hl_fund_circuit_breaker_tripped 1 while the circuit breaker stops new risk in the paper fund and its books
+# TYPE hl_fund_circuit_breaker_tripped gauge
+hl_fund_circuit_breaker_tripped 0
 # HELP hl_autopilot_liquidity_t0_pct Autopilot T+0 instant liquidity share (% of gross equity)
 # TYPE hl_autopilot_liquidity_t0_pct gauge
 hl_autopilot_liquidity_t0_pct 0
@@ -76,7 +79,7 @@ hl_desk_total_paper_equity_usd 100000
 # HELP hl_desk_total_open_positions Total open positions across core portfolio strategies (excludes 0%-weight experiments)
 # TYPE hl_desk_total_open_positions gauge
 hl_desk_total_open_positions 1
-# HELP hl_desk_experimental_open_positions Total open positions across experimental / sandbox strategies (metamodel, testnet, mm_paper_queue)
+# HELP hl_desk_experimental_open_positions Total open positions across books without fund money and sandbox strategies (metamodel, testnet, mm_paper_queue)
 # TYPE hl_desk_experimental_open_positions gauge
 hl_desk_experimental_open_positions 0
 # HELP hl_desk_nav_guard_active 1 if any desk strategy ledger currently has Bounded NAV Sanity Guard active
@@ -149,7 +152,7 @@ hl_quant_execution_signal_to_ack_ms{stat="p95"} 33
 hl_quant_execution_signal_to_ack_ms{stat="latest"} 77
 # HELP hl_quant_alo_reject_cancel_ratio Ratio [0, 1] of rejected ALO post-only orders across execution telemetry (excludes routine MM quote cancels)
 # TYPE hl_quant_alo_reject_cancel_ratio gauge
-hl_quant_alo_reject_cancel_ratio 0.058824
+hl_quant_alo_reject_cancel_ratio 0.067797
 # HELP hl_quant_mm_quote_cancel_ratio Ratio [0, 1] of routine MM quote cancellations/refreshes across execution telemetry
 # TYPE hl_quant_mm_quote_cancel_ratio gauge
 hl_quant_mm_quote_cancel_ratio 0.294118

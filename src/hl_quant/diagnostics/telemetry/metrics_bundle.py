@@ -611,6 +611,7 @@ def build_metrics_diagnostics_bundle(
         "venue_margin_headroom_pct": venue_headroom,
         "hyperevm_rpc_latency_p95_ms": rpc_p95,
         "doctor_summary": doctor_doc.get("summary") or {},
+        "doctor_checks": [{"check_id": c.get("check_id"), "status": c.get("status")} for c in doctor_doc.get("checks") or []],
         "invariants_summary": doctor_doc.get("invariants_summary") or {},
         "position_excess_roe_vs_tier0": position_excess_roe,
         "sleeve_idle_uninvested_cash_usd": {

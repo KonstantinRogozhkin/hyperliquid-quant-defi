@@ -268,6 +268,7 @@ def _sample_full_metrics_names() -> set[str]:
         "venue_margin_headroom_pct": {"hyperliquid": 80.0},
         "hyperevm_rpc_latency_p95_ms": 65.0,
         "doctor_summary": {"total_checks": 10, "ok": 9, "warn": 1, "crit": 0},
+        "doctor_checks": [{"check_id": "DATA_BACKUP", "status": "WARN"}],
         "invariants_summary": {"total": 12, "pass": 11, "warn": 1, "fail": 0, "critical": 0, "warning": 1},
         "position_excess_roe_vs_tier0": [{"strategy": "spot_perp_paper", "coin": "ETH", "excess_roe_pct": 1.25}],
         "sleeve_idle_uninvested_cash_usd": {"spot_perp_paper": 8000.0},
@@ -298,7 +299,7 @@ def _sample_full_metrics_names() -> set[str]:
             data_root=tmp,
             now_utc=datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc),
         )
-    names = set()
+    names = {"hl_metrics_render_errors"}  # the /metrics route itself appends it to the exposition
     for ln in text.splitlines():
         if ln and not ln.startswith("#"):
             names.add(ln.split("{", 1)[0].split(" ", 1)[0])
@@ -348,8 +349,8 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     assert len(groups) == 2
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
-    assert len(crit_rules) == 16
-    assert len(warn_rules) == 31
+    assert len(crit_rules) == 19
+    assert len(warn_rules) == 33
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -357,8 +358,8 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
                 assert m in emitted, f"Prometheus alert '{rule['alert']}' references unknown metric '{m}'"
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
-    assert len(graf["groups"][0]["rules"]) == 16
-    assert len(graf["groups"][1]["rules"]) == 31
+    assert len(graf["groups"][0]["rules"]) == 19
+    assert len(graf["groups"][1]["rules"]) == 33
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"

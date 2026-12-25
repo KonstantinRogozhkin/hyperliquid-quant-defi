@@ -98,17 +98,28 @@ groups:
           summary: "CRITICAL: Capital Autopilot risk cap or drift limit breached"
           description: "Crisis-CTA directional sleeve exceeded 11% (hard cap 10%) or sleeve weight drift exceeded 6% (deadband 3%)."
 
+      - alert: HLFundDrawdownCritical
+        expr: hl_strategy_current_dd_pct{strategy="neutral_autopilot"} > 5.0
+        for: 5m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "CRITICAL: the fund is {{ $value | humanize }}% below its peak (> 5%)"
+          description: "Current drawdown of the live paper fund (neutral_autopilot). It has its own rule, so a book that has been down for weeks cannot hide it. Inspect GET /api/v1/autopilot/attribution."
+
       - alert: HLStrategyDrawdownOrApiQuotaCritical
         expr: >-
-          hl_strategy_current_dd_pct{category!="Benchmark"} > 5.0
+          (hl_strategy_current_dd_pct{category!="Benchmark", strategy!="neutral_autopilot"} > 5.0
+          and on(strategy) hl_strategy_fund_weight_pct > 0)
           or (hl_testnet_api_reqs_per_usd_vol > 0.85 and on() hl_worker_job_enabled{worker_job="testnet_attribution"} == 1)
         for: 5m
         labels:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
-          summary: "CRITICAL: Strategy current drawdown > 5% or HyperCore API Quota > 0.85 req/$"
-          description: "A desk strategy is currently more than 5% below its share-price peak (hl_strategy_current_dd_pct; historical max DD is hl_strategy_max_dd_pct and does not alert) or API request rate is approaching HyperCore's 1 req/$1 volume ceiling."
+          summary: "CRITICAL: Strategy with fund money > 5% below its peak ({{ $labels.strategy }}) or HyperCore API Quota > 0.85 req/$"
+          description: "A strategy the fund holds is currently more than 5% below its share-price peak (hl_strategy_current_dd_pct; historical max DD is hl_strategy_max_dd_pct and does not alert; books without fund money are in HLUnfundedStrategyDrawdown) or API request rate is approaching HyperCore's 1 req/$1 volume ceiling."
 
       - alert: HLTestnetDrawdownNearKillSwitch
         expr: hl_testnet_drawdown_pct > 3.5 and on() hl_worker_job_enabled{worker_job="testnet_risk_probe"} == 1
@@ -131,13 +142,13 @@ groups:
           description: "Cumulative Testnet loss vs net deposited capital is within 2 pp of max_capital_loss_pct (default 10%). Unlike the HWM drawdown gate, the capital floor is never re-anchored: once it trips the executor flattens and stays halted until an operator raises --max-capital-loss-pct or adds capital."
 
       - alert: HLDoctorCriticalChecks
-        expr: hl_doctor_critical_checks_total > 0
+        expr: hl_doctor_check_status == 2
         for: 5m
         labels:
           severity: critical
           service: hyperliquid-quant-defi
         annotations:
-          summary: "CRITICAL: {{ $value }} invariant check(s) failed in /api/v1/diagnostics/doctor"
+          summary: "CRITICAL: check {{ $labels.check_id }} failed in /api/v1/diagnostics/doctor"
           description: "Automated self-audit Doctor detected CRITICAL invariant violation(s) (e.g. signal sign conflict, severe premature churn, or live delta drift). Inspect GET /api/v1/diagnostics/doctor."
 
       - alert: HLLiveResidualDeltaCritical
@@ -169,6 +180,26 @@ groups:
         annotations:
           summary: "CRITICAL: stablecoin of Yield Stack issuer {{ $labels.issuer }} is at ${{ $value | printf \"%.3f\" }} (< $0.97)"
           description: "Two sources confirm the price. If the fund holds a PT lot of this issuer, it sells the lot at the quoted price after a second such reading ten minutes later. Check the YIELD_STACK_ISSUER_PEG check of GET /api/v1/diagnostics/doctor."
+
+      - alert: HLFundCircuitBreakerTripped
+        expr: hl_fund_circuit_breaker_tripped == 1
+        for: 5m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "CRITICAL: the circuit breaker stops new positions of the paper fund and its books"
+          description: "Market stress ends by itself after the pause; any other latched reason waits for the operator even when its cause is gone. Reasons are in circuit_breaker.json under fund and in GET /api/v1/overview circuit_breaker."
+
+      - alert: HLMetricsRenderErrors
+        expr: hl_metrics_render_errors > 0
+        for: 10m
+        labels:
+          severity: critical
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "CRITICAL: {{ $value }} section(s) of /api/v1/metrics fail to build"
+          description: "While this lasts the doctor, invariant, attribution and MM gauges can be missing, so their own alerts stay silent. Check the hl-backend log for 'metrics:' errors."
 
   - name: hyperliquid-quant-defi-warning
     interval: 60s
@@ -206,8 +237,8 @@ groups:
       - alert: HLArtifactStale
         expr: >-
           (
-            hl_artifact_age_minutes{artifact!~"autopilot_watch|mm_calibration|settlement_study|onchain_events|testnet_.*"} > 360
-            or hl_artifact_exists{artifact!~"autopilot_watch|mm_calibration|settlement_study|onchain_events|testnet_.*"} == 0
+            hl_artifact_age_minutes{artifact!~"autopilot_watch|mm_calibration|settlement_study|data_backup|uw_feed|onchain_events|testnet_.*"} > 360
+            or hl_artifact_exists{artifact!~"autopilot_watch|mm_calibration|settlement_study|data_backup|uw_feed|onchain_events|testnet_.*"} == 0
           )
           and on(artifact) hl_artifact_enabled == 1
         for: 15m
@@ -222,13 +253,42 @@ groups:
         expr: >-
           hl_artifact_age_minutes{artifact=~"mm_calibration|settlement_study"} > 1620
           or hl_artifact_exists{artifact=~"mm_calibration|settlement_study"} == 0
+          or (
+            (
+              hl_artifact_age_minutes{artifact=~"data_backup|uw_feed"} > 1800
+              or hl_artifact_exists{artifact=~"data_backup|uw_feed"} == 0
+            )
+            and on(artifact) hl_artifact_enabled == 1
+          )
         for: 15m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Daily telemetry artifact stale (> 27h) or missing: {{ $labels.artifact }}"
-          description: "Daily artifact {{ $labels.artifact }} is missing or has not refreshed for > 1620 minutes (27h, cadence 24h)."
+          summary: "Daily telemetry artifact stale (> 27h, data_backup and uw_feed > 30h) or missing: {{ $labels.artifact }}"
+          description: "Daily artifact {{ $labels.artifact }} is missing or has not refreshed for > 1620 minutes (27h, cadence 24h); data_backup and uw_feed have the 1800 minutes (30h) of their own SLA."
+
+      - alert: HLUnfundedStrategyDrawdown
+        expr: >-
+          hl_strategy_current_dd_pct{category!="Benchmark", strategy!="neutral_autopilot"} > 5.0
+          unless on(strategy) hl_strategy_fund_weight_pct > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Strategy without fund money {{ $labels.strategy }} is {{ $value | humanize }}% below its peak (> 5%)"
+          description: "The fund holds none of this book, so the loss is not the fund's. The same drawdown of a held book is HLStrategyDrawdownOrApiQuotaCritical."
+
+      - alert: HLGlobalCircuitBreakerTripped
+        expr: hl_global_circuit_breaker_tripped == 1
+        for: 5m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Global circuit breaker is tripped"
+          description: "Testnet opens nothing until it clears. If the paper fund is stopped too, HLFundCircuitBreakerTripped fires as well. Reasons are in GET /api/v1/overview circuit_breaker."
 
       - alert: HLSettlementStudyDegraded
         expr: hl_settlement_study_degraded == 1
@@ -379,14 +439,14 @@ groups:
           description: "hl_reconciliation_ok == 0 (drift USD={{ $value }}); inspect hl_reconciliation/latest.json."
 
       - alert: HLDoctorWarningChecks
-        expr: hl_doctor_warning_checks_total > 0
+        expr: hl_doctor_check_status == 1
         for: 10m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Doctor self-audit reported {{ $value }} warning check(s)"
-          description: "Inspect GET /api/v1/diagnostics/doctor to see which alpha, ROE, MM, or allocator invariant raised WARN."
+          summary: "Doctor self-audit check {{ $labels.check_id }} is in WARN"
+          description: "One alert per check, so a new warning is not hidden behind an old one. Details: GET /api/v1/diagnostics/doctor."
 
       - alert: HLCarryNegativeExcessROE
         expr: hl_position_excess_roe_vs_tier0_pct < -0.5
