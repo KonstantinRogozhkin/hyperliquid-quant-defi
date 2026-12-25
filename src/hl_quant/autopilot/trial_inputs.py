@@ -80,7 +80,8 @@ def economic_revision() -> str:
 
 
 def _inventory(root: Path) -> dict[Path, tuple[int, int, int]]:
-    paths = {Path("circuit_breaker.json"), Path("hl_autopilot/reserve_peg.json"), Path(ISSUER_PRICE_FILE), Path(PT_SERIES_FILE)}
+    # The fund's ticks carry the Tier-0 rate of every past day.
+    paths = {Path("circuit_breaker.json"), Path("hl_autopilot/reserve_peg.json"), Path("hl_autopilot/ticks.parquet"), Path(ISSUER_PRICE_FILE), Path(PT_SERIES_FILE)}
     paths.update(
         Path(folder) / name
         for folder in _FOLDERS | set(telemetry_sleeve_folders().values()) | set(SHADOW_ORTHOGONAL_SLEEVE_FOLDERS.values())
