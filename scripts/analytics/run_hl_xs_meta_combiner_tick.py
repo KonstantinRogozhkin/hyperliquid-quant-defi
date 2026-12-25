@@ -59,9 +59,9 @@ def main(
     typer.echo(json.dumps({**{k: st[k] for k in keys}, "sleeve_results": res["sleeve_results"]}, indent=2))
     failed = {sid: row["error"] for sid, row in res["sleeve_results"].items() if row.get("error")}
     if failed:
-        # The books of the fund have ticked; the broken ones still make the job fail, so that it is seen.
+        # The job fails, so that the broken book is seen; code 2 stops a retry, which would tick the good books twice.
         typer.echo(f"xs books outside the fund failed: {failed}", err=True)
-        raise typer.Exit(1)
+        raise typer.Exit(2)
 
 
 if __name__ == "__main__":

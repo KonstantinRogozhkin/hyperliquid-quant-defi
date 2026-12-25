@@ -624,7 +624,7 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="xsec_alpha_paper",
-            description="Ultra-Liquid HyperCore 24h BTC-Residual Reversal + Dislocation Paper Sleeve (hourly :34, 2h rebal)",
+            description="Ultra-Liquid HyperCore 24h BTC-Residual Reversal + Dislocation Paper Sleeve (hourly :34, 6h rebal)",
             cron_expr="34 * * * *",
             minutes=(34,),
             hours=None,
@@ -666,7 +666,7 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="xs_clv_pressure_paper",
-            description="HyperCore LIQ30 14d CLV Bar-Pressure Dispersion Paper Sleeve (hourly :06, EMA 0.06)",
+            description="HyperCore LIQ30 14d CLV Bar-Pressure Dispersion Paper Sleeve (hourly :06, EMA 0.03)",
             cron_expr="6 * * * *",
             minutes=(6,),
             hours=None,
@@ -680,7 +680,7 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="xs_funding_vr_paper",
-            description="HyperCore LIQ30 30d Funding-Vol + 14d Variance-Ratio Paper Sleeve (hourly :16, EMA 0.04)",
+            description="HyperCore LIQ30 30d Funding-Vol + 14d Variance-Ratio Paper Sleeve (hourly :16, EMA 0.025)",
             cron_expr="16 * * * *",
             minutes=(16,),
             hours=None,

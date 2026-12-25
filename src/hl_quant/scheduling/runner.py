@@ -425,7 +425,8 @@ class WorkerScheduler(
                     last_err = getattr(self._thread_local, "last_stderr", None)
                     if exit_code == 0 or attempt >= max_attempts or self._stop_event.is_set():
                         break
-                    if job.name in ("settlement_study", "metamodel_paper") and exit_code == 2:
+                    # Exit code 2: the job has already done its part, a second run in the same slot must not repeat it.
+                    if job.name in ("settlement_study", "metamodel_paper", "xs_meta_combiner") and exit_code == 2:
                         break
                     print(
                         f"[hl-worker] readonly job {job.name} failed (rc={exit_code}); "

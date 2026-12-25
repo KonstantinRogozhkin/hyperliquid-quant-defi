@@ -166,7 +166,7 @@ def scan_books(
             continue
         try:
             cfg = book_config(name)
-        except KeyError:  # an xsec book this watch has no config factory for yet
+        except (KeyError, ValueError):  # no config factory yet, or a bad parameter, which fails the hourly tick aloud
             continue
         if trigger_block_reason(
             state=state,

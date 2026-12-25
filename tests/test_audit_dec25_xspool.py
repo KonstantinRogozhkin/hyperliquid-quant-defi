@@ -27,11 +27,13 @@ from hl_quant.common.config_loader import load_scheduler_param_defaults
 from hl_quant.hl_diagnostics_doctor import compute_config_hash
 from hl_quant.hl_promoted_alpha_pool_paper import default_promoted_alpha_pool_config
 from hl_quant.hl_xsec_alpha_paper import compute_xsec_target_weights, run_xsec_alpha_paper_tick
-from hl_quant.live_stop_watch import book_config
+from hl_quant.live_stop_watch import book_config, scan_books
 from hl_quant.portfolio.pool_models import MODEL_UNIVERSE_FILE, daily_model_universe
 from hl_quant.portfolio.xs_netting import ACTIVE_V5_CORE_XS_SLEEVES
-from hl_quant.scheduling.specs import build_job_specs
+from hl_quant.scheduler import WorkerScheduler
+from hl_quant.scheduling.specs import _apply_optional_v2_scheduler_jobs, build_job_specs
 from tests.synthetic_xs import make_synthetic_market
+from tests.test_live_stop_watch import NOW_MS, _marks, _state, _write_state
 from tests.test_promoted_alpha_pool import CLV_8FEAT_STRATEGY, _make_synthetic_live_inputs, _write_model_bundle
 
 REPO = Path(__file__).resolve().parents[1]
@@ -175,6 +177,25 @@ def test_a_parameter_that_is_not_a_number_stops_the_tick(monkeypatch: pytest.Mon
         xmc._build_sleeve_configs(None)
 
 
+def test_a_bad_parameter_of_one_book_keeps_the_live_stops_of_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HL_XS_CLV_GROSS_LEV", "1,25")
+    books = ["xs_clv_pressure_paper", "xs_funding_shock_paper"]
+    for sid in books:
+        _write_state(tmp_path, f"hl_{sid}", _state())
+    hits = scan_books(
+        tmp_path,
+        _marks({"SOL": 195.0, "BTC": 100_000.0}),
+        now_ms=NOW_MS,
+        job_names=books,
+        next_slot_ms=lambda _n: NOW_MS + 30 * 60_000,
+        last_trigger_ms={},
+        is_running=lambda _n: False,
+    )
+    assert [name for name, _ in hits] == ["xs_funding_shock_paper"]
+
+
 # --------------------------------------------------------------------- one broken book, one lost row, one open bar
 
 HOUR_MS = 3_600_000
@@ -215,13 +236,34 @@ def test_broken_book_outside_the_fund_does_not_stop_the_books_of_the_fund(tmp_pa
     script = importlib.import_module("scripts.analytics.run_hl_xs_meta_combiner_tick")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(xmc, "run_xs_meta_combiner_tick", lambda *_a, **_k: result)
-        assert CliRunner().invoke(script.app, ["--data-root", str(tmp_path)]).exit_code == 1
+        assert CliRunner().invoke(script.app, ["--data-root", str(tmp_path)]).exit_code == 2
 
     # A book the fund holds is not skipped in silence.
     (tmp_path / "hl_xs_funding_shock_paper" / "state.json").write_text('{"broken', encoding="utf-8")
     now += HOUR_MS
     with pytest.raises(ValueError):
         xmc.run_xs_meta_combiner_tick(data_root=tmp_path, now_ms=now, **_market(now))
+
+
+@pytest.mark.parametrize(("exit_code", "runs"), [(2, 1), (1, 2)])
+def test_broken_book_outside_the_fund_does_not_tick_the_fund_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_code: int, runs: int
+) -> None:
+    monkeypatch.setenv("HL_USE_XS_META_COMBINER", "true")
+    job = {j.name: j for j in _apply_optional_v2_scheduler_jobs(build_job_specs())}["xs_meta_combiner"]
+    calls: list[list[str]] = []
+
+    def runner(cmd: list[str], _env: dict[str, str], _timeout_s: float) -> int:
+        calls.append(cmd)
+        return exit_code
+
+    sched = WorkerScheduler(
+        data_dir=tmp_path, jobs=[job], telegram_enabled=False, runner=runner, readonly_retry_delay_s=0.0
+    )
+    # A batch that failed as a whole is retried; one whose fund books have ticked is not.
+    assert sched.run_job(job) == exit_code
+    assert len(calls) == runs
+    assert sched._run_entry(job)["state"] == "failed"
 
 
 @pytest.mark.parametrize("lost", ["row", "impact_spread", "price"])
@@ -381,6 +423,9 @@ def test_model_universe_changes_once_a_day_and_forgets_a_coin_that_stays_out(tmp
     assert seen(5, ["BTC", "ETH", "XPL"]) == ["BTC", "ETH", "XPL"]
     assert seen(6, ["BTC", "ETH"]) == ["BTC", "ETH", "XPL"]
     assert seen(7, ["BTC", "ETH", "NEW"]) == ["BTC", "ETH", "XPL"]
+    # NEW joins at midnight whatever its volume is then, so its history must already be loaded for that tick.
+    required, _ = funding_fetch_requirements({}, tmp_path, default_promoted_alpha_pool_config())
+    assert set(required) >= {"BTC", "ETH", "NEW", "XPL"}
     assert seen(24, ["BTC", "ETH"]) == ["BTC", "ETH", "NEW", "XPL"]
     assert seen(47, ["BTC", "ETH"]) == ["BTC", "ETH", "NEW", "XPL"]
     assert seen(48, ["BTC", "ETH"]) == ["BTC", "ETH"]

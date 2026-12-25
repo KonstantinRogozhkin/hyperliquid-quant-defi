@@ -368,7 +368,9 @@ def funding_fetch_requirements(
         books.extend((tracker.get("models") or {}).values())
     coins = set(state.get("positions") or {})
     if cfg.use_promoted_alpha_pool:
-        coins.update((read_json_safe(directory / MODEL_UNIVERSE_FILE) or {}).get("coins") or ())
+        # Every coin that passed since the previous midnight, not only the coins of the day: the first tick after
+        # midnight already ranks the new ones.
+        coins.update((read_json_safe(directory / MODEL_UNIVERSE_FILE) or {}).get("last_passed_ms") or ())
     retries: dict[str, int] = {}
     for book in books:
         coins.update(book.get("last_weights") or {})
