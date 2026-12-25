@@ -523,18 +523,15 @@ def seed_contract_data_root(data_root: Path) -> None:
     from hl_quant.common.io import write_json_atomic
 
     config_root = REPO_ROOT / "config"
+    positions = {"BTC": {"hl_notional_usd": 30000, "cex_notional_usd": 30000, "hl_sign": -1}}
     write_json_atomic(
-        data_root / "hl_cex_dex_paper" / "state.json",
-        {
-            "equity_usd": 100000,
-            "cum_costs_usd": 40,
-            "positions": {"BTC": {"hl_notional_usd": 30000, "cex_notional_usd": 30000, "hl_sign": -1}},
-        },
+        data_root / "hl_cex_dex_paper" / "state.json", {"equity_usd": 100000, "cum_costs_usd": 40, "positions": positions}
     )
-    write_json_atomic(
-        data_root / "hl_xs_funding_shock_paper" / "state.json",
-        {"equity_usd": 60000, "cum_costs_usd": 15, "positions": {"ETH": {"signed_notional_usd": -9000}}},
-    )
+    for book in ("xs_funding_shock_paper", "promoted_alpha_pool_paper"):  # a tick refuses a funded basket without state
+        write_json_atomic(
+            data_root / f"hl_{book}" / "state.json",
+            {"equity_usd": 60000, "cum_costs_usd": 15, "positions": {"ETH": {"signed_notional_usd": -9000}}},
+        )
     cfg = AutopilotConfig(enforce_readiness_caps=True)
     specs = load_portfolio_specs(config_root)
     t0_ms = 20_500 * 86_400_000 + 3_600_000
@@ -551,7 +548,9 @@ def seed_contract_data_root(data_root: Path) -> None:
             risk_policy=primary_policy(config_root),
             market_snapshot={k: dict(v) for k, v in market.items()},
         )
-        run_portfolio_ticks(data_root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])
+        ticks = run_portfolio_ticks(data_root, cfg, market, specs, now_ms=res["state"]["last_tick_ms"])
+        if failed := sorted(pid for pid, tick in ticks.items() if tick.get("status") == "failed"):
+            raise RuntimeError(f"portfolio ticks failed on the seeded data, so their payloads would go unchecked: {failed}")
 
 
 def check_nested_contracts(client: TestClient, ts_index: TsSchemaIndex, report: ContractReport) -> None:

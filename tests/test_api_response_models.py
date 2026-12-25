@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ import pytest
 import hl_quant.api.app as api_app
 from hl_quant.api import schemas
 from hl_quant.api.app import create_app
+from hl_quant.autopilot import portfolios
 from scripts.ops.check_openapi_ts_contract import seed_contract_data_root
 
 DOCUMENTED_ROUTES: dict[str, type[BaseModel]] = {
@@ -34,10 +36,28 @@ DOCUMENTED_ROUTES: dict[str, type[BaseModel]] = {
 
 
 @pytest.fixture(scope="module")
-def seeded_client(tmp_path_factory: pytest.TempPathFactory) -> TestClient:
+def seeded_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("seeded")
     seed_contract_data_root(root)
-    return TestClient(create_app(data_root=root, build_sha="models", warmup=False))
+    return root
+
+
+@pytest.fixture(scope="module")
+def seeded_client(seeded_root: Path) -> TestClient:
+    return TestClient(create_app(data_root=seeded_root, build_sha="models", warmup=False))
+
+
+def test_every_portfolio_ticks_on_the_seeded_data(seeded_root: Path) -> None:
+    """A failed tick only logged a line, and the contract check went on with half-empty payloads of nine portfolios."""
+    last = json.loads((seeded_root / "hl_portfolios" / "last_run.json").read_text(encoding="utf-8"))
+    assert len(last["portfolios"]) > 9
+    assert [pid for pid, tick in last["portfolios"].items() if tick["status"] == "failed"] == []
+
+
+def test_seeding_stops_when_a_portfolio_tick_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(portfolios, "run_portfolio_ticks", lambda *_a, **_k: {"a": {"status": "ok"}, "b": {"status": "failed"}})
+    with pytest.raises(RuntimeError, match=r"\['b'\]"):
+        seed_contract_data_root(tmp_path)
 
 
 def test_routes_declare_their_documented_response_models(tmp_path: Path) -> None:
