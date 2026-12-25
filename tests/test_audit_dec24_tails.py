@@ -67,6 +67,7 @@ def test_ci_runs_frontend_tests_for_the_files_the_mirror_test_reads() -> None:
     listed = [path for block in re.findall(r"\[([^\[\]]*)\]\.map\(repoFile\)", source) for path in re.findall(r'"([^"]+)"', block)]
     assert source.count("repoFile)") == 2 and len(listed) == 11  # a new way to read a file must be parsed here too
     assert all((ROOT / path).is_file() for path in listed)
+    listed += re.findall(r'repoFile\("([^"]+)"\)', source)
     assert [path for path in listed if not run_fe.search(path)] == []
     assert run_fe.search("config/portfolios/evidence.yaml")
     assert not run_fe.search("src/hl_quant/scheduling/runner.py")
