@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 from hl_quant.common.http import make_client
 
+from hl_quant.apps.xsec.book_params import with_book_params
 from hl_quant.apps.xsec.market import StopFunding, funding_fetch_requirements
 from hl_quant.apps.xsec.netting import execute_netted_batches
 from hl_quant.apps.xsec.rebalance_shadows import rebalance_shadow_configs, rebalance_shadow_dir
@@ -40,12 +41,18 @@ from hl_quant.hl_diagnostics_doctor import current_build_sha
 from hl_quant.instrument_registry import FactorStore
 from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
 from hl_quant.portfolio.xs_netting import build_xs_combiner_target_vectors, compute_v5_core_pre_rounding_netting
+from hl_quant.common.env import xsec_use_rl_ensemble
 from hl_quant.common.io import write_json_atomic
 
 STRATEGY_ID = "xs_meta_combiner"
 
+
+def _xsec_alpha_config() -> xsec.XSecAlphaConfig:
+    return xsec.default_rl_alpha_ensemble_config() if xsec_use_rl_ensemble() else xsec.XSecAlphaConfig()
+
+
 XS_SLEEVE_SPECS: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...] = (
-    ("xsec_alpha_paper", "hl_xsec_alpha_paper", xsec.default_rl_alpha_ensemble_config),
+    ("xsec_alpha_paper", "hl_xsec_alpha_paper", _xsec_alpha_config),
     ("xs_funding_shock_paper", "hl_xs_funding_shock_paper", xsfs.default_xs_funding_shock_config),
     ("xs_session_vol_paper", "hl_xs_session_vol_paper", xssv.default_xs_session_vol_config),
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper", xclv.default_xs_clv_pressure_config),
@@ -143,7 +150,7 @@ def _build_sleeve_configs(
     out: dict[str, xsec.XSecAlphaConfig] = {}
     overrides = sleeve_configs or {}
     for sid, _folder, factory in specs:
-        cfg = overrides[sid] if sid in overrides else factory()
+        cfg = overrides[sid] if sid in overrides else with_book_params(factory())
         if cfg.strategy_id != sid:
             cfg = replace(cfg, strategy_id=sid)
         if realistic_alo_fill and sid not in overrides and not cfg.enable_realistic_alo_fill_model:

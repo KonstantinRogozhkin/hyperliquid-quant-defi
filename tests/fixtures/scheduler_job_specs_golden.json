@@ -508,7 +508,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xsec_alpha_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xsec_alpha_paper", "--report-path", "<DATA>/paper/hl_xsec_alpha_paper/report.md", "--target-gross-leverage", "1.8", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "5000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "15.0", "--rebalance-interval-hours", "2.0", "--funding-shock-weight", "0.0", "--premium-disloc-weight", "0.0", "--margin-buffer-share", "0.02", "--maker-alo", "--rl-ensemble"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xsec_alpha_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xsec_alpha_paper", "--report-path", "<DATA>/paper/hl_xsec_alpha_paper/report.md", "--target-gross-leverage", "1.8", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "5000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "15.0", "--rebalance-interval-hours", "6.0", "--funding-shock-weight", "0.1", "--premium-disloc-weight", "0.1", "--margin-buffer-share", "0.02", "--maker-alo", "--rl-ensemble"],
     "command_telegram": null
    },
    {
@@ -527,7 +527,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_shock_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_shock_paper", "--report-path", "<DATA>/paper/hl_xs_funding_shock_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.08", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.02", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_shock_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_shock_paper", "--report-path", "<DATA>/paper/hl_xs_funding_shock_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "16.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.08", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo"],
     "command_telegram": null
    },
    {
@@ -546,7 +546,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_session_vol_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_session_vol_paper", "--report-path", "<DATA>/paper/hl_xs_session_vol_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "4.0", "--weight-ema-alpha", "0.08", "--rebalance-deadband-frac", "0.05", "--margin-buffer-share", "0.02", "--maker-alo", "--dvol-spike-guard"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_session_vol_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_session_vol_paper", "--report-path", "<DATA>/paper/hl_xs_session_vol_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "20.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.04", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo", "--dvol-spike-guard"],
     "command_telegram": null
    },
    {
@@ -565,7 +565,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_clv_pressure_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_clv_pressure_paper", "--report-path", "<DATA>/paper/hl_xs_clv_pressure_paper/report.md", "--target-gross-leverage", "1.25", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.03", "--rebalance-deadband-frac", "0.06", "--margin-buffer-share", "0.02", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_clv_pressure_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_clv_pressure_paper", "--report-path", "<DATA>/paper/hl_xs_clv_pressure_paper/report.md", "--target-gross-leverage", "1.25", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "20.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.03", "--rebalance-deadband-frac", "0.06", "--margin-buffer-share", "0.05", "--maker-alo"],
     "command_telegram": null
    },
    {
@@ -584,7 +584,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_vr_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_vr_paper", "--report-path", "<DATA>/paper/hl_xs_funding_vr_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.025", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.02", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_vr_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_vr_paper", "--report-path", "<DATA>/paper/hl_xs_funding_vr_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "20.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.025", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo"],
     "command_telegram": null
    },
    {
@@ -1935,7 +1935,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xsec_alpha_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xsec_alpha_paper", "--report-path", "<DATA>/paper/hl_xsec_alpha_paper/report.md", "--target-gross-leverage", "1.2", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "7000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "15.0", "--rebalance-interval-hours", "2.0", "--funding-shock-weight", "0.0", "--premium-disloc-weight", "0.0", "--margin-buffer-share", "0.05", "--maker-alo", "--rl-ensemble"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xsec_alpha_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xsec_alpha_paper", "--report-path", "<DATA>/paper/hl_xsec_alpha_paper/report.md", "--target-gross-leverage", "1.2", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "7000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "15.0", "--rebalance-interval-hours", "6.0", "--funding-shock-weight", "0.1", "--premium-disloc-weight", "0.1", "--margin-buffer-share", "0.02", "--maker-alo", "--rl-ensemble"],
     "command_telegram": null
    },
    {
@@ -1954,7 +1954,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_shock_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_shock_paper", "--report-path", "<DATA>/paper/hl_xs_funding_shock_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.1", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_shock_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_shock_paper", "--report-path", "<DATA>/paper/hl_xs_funding_shock_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "16.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.1", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo"],
     "command_telegram": null
    },
    {
@@ -1973,7 +1973,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_session_vol_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_session_vol_paper", "--report-path", "<DATA>/paper/hl_xs_session_vol_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "2.0", "--weight-ema-alpha", "0.08", "--rebalance-deadband-frac", "0.05", "--margin-buffer-share", "0.05", "--maker-alo", "--dvol-spike-guard"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_session_vol_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_session_vol_paper", "--report-path", "<DATA>/paper/hl_xs_session_vol_paper/report.md", "--target-gross-leverage", "1.5", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "20.0", "--rebalance-interval-hours", "2.0", "--weight-ema-alpha", "0.04", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo", "--dvol-spike-guard"],
     "command_telegram": null
    },
    {
@@ -1992,7 +1992,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_clv_pressure_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_clv_pressure_paper", "--report-path", "<DATA>/paper/hl_xs_clv_pressure_paper/report.md", "--target-gross-leverage", "1.25", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.03", "--rebalance-deadband-frac", "0.1", "--margin-buffer-share", "0.05", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_clv_pressure_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_clv_pressure_paper", "--report-path", "<DATA>/paper/hl_xs_clv_pressure_paper/report.md", "--target-gross-leverage", "1.25", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "20.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.03", "--rebalance-deadband-frac", "0.1", "--margin-buffer-share", "0.05", "--maker-alo"],
     "command_telegram": null
    },
    {
@@ -2011,7 +2011,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_vr_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_vr_paper", "--report-path", "<DATA>/paper/hl_xs_funding_vr_paper/report.md", "--target-gross-leverage", "1.1", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.025", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_vr_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_vr_paper", "--report-path", "<DATA>/paper/hl_xs_funding_vr_paper/report.md", "--target-gross-leverage", "1.1", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "20.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.025", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo"],
     "command_telegram": null
    },
    {
@@ -2499,7 +2499,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xsec_alpha_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xsec_alpha_paper", "--report-path", "<DATA>/paper/hl_xsec_alpha_paper/report.md", "--target-gross-leverage", "1.8", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "10000000", "--min-day-vol-usd", "10000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "2.0", "--funding-shock-weight", "0.0", "--premium-disloc-weight", "0.0", "--margin-buffer-share", "0.02", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xsec_alpha_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xsec_alpha_paper", "--report-path", "<DATA>/paper/hl_xsec_alpha_paper/report.md", "--target-gross-leverage", "1.8", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "10000000", "--min-day-vol-usd", "10000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "6.0", "--funding-shock-weight", "0.1", "--premium-disloc-weight", "0.1", "--margin-buffer-share", "0.02", "--maker-alo"],
     "command_telegram": null
    },
    {
@@ -2836,7 +2836,7 @@
     "plane": "batch",
     "is_enabled": [true, "active"],
     "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_shock_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_shock_paper", "--report-path", "<DATA>/paper/hl_xs_funding_shock_paper/report.md", "--target-gross-leverage", "", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "12.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.08", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.02", "--maker-alo"],
+    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_xs_funding_shock_paper_tick.py", "--state-dir", "<DATA>/paper/hl_xs_funding_shock_paper", "--report-path", "<DATA>/paper/hl_xs_funding_shock_paper/report.md", "--target-gross-leverage", "", "--per-leg-margin-leverage", "3.0", "--min-oi-usd", "6000000", "--min-day-vol-usd", "5000000", "--max-impact-spread-bps", "16.0", "--rebalance-interval-hours", "1.0", "--weight-ema-alpha", "0.08", "--rebalance-deadband-frac", "0.03", "--margin-buffer-share", "0.05", "--maker-alo"],
     "command_telegram": null
    },
    {

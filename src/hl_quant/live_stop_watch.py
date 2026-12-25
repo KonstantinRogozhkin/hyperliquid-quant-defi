@@ -23,7 +23,6 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from hl_quant.common.env import xsec_use_rl_ensemble
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
@@ -49,28 +48,10 @@ def live_stop_watch_enabled() -> bool:
 
 
 def book_config(job_name: str) -> Any:
-    """The book's stop configuration as its tick builds it (factory defaults; stops are not CLI-tuned)."""
-    from hl_quant import hl_xsec_alpha_paper as xsec
+    """The config the meta-combiner gives the book."""
+    from hl_quant.hl_xs_meta_combiner import XS_SLEEVE_SPECS, _build_sleeve_configs
 
-    if job_name == "xsec_alpha_paper":
-        return xsec.default_rl_alpha_ensemble_config() if xsec_use_rl_ensemble() else xsec.XSecAlphaConfig()
-    if job_name == "xs_funding_shock_paper":
-        from hl_quant.hl_xs_funding_shock_paper import default_xs_funding_shock_config
-
-        return default_xs_funding_shock_config()
-    if job_name == "xs_session_vol_paper":
-        from hl_quant.hl_xs_session_vol_paper import default_xs_session_vol_config
-
-        return default_xs_session_vol_config()
-    if job_name == "xs_clv_pressure_paper":
-        from hl_quant.hl_xs_clv_pressure_paper import default_xs_clv_pressure_config
-
-        return default_xs_clv_pressure_config()
-    if job_name == "xs_funding_vr_paper":
-        from hl_quant.hl_xs_funding_vr_paper import default_xs_funding_vr_config
-
-        return default_xs_funding_vr_config()
-    raise KeyError(job_name)
+    return _build_sleeve_configs(None, specs=tuple(s for s in XS_SLEEVE_SPECS if s[0] == job_name))[job_name]
 
 
 @dataclass(frozen=True)

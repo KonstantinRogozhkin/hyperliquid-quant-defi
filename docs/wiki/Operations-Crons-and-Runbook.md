@@ -38,7 +38,7 @@
 |  | `xs_funding_shock_paper` | `3 * * * *` | XS: шок фандинга |
 |  | `xs_session_vol_paper` | `11 * * * *` | XS: сессия США и всплеск объёма |
 |  | `xs_clv_pressure_paper` | `6 * * * *` | XS: давление свечей CLV-14 |
-|  | `xs_funding_vr_paper` | `16 * * * *` | XS: фандинг / волатильность и variance ratio |
+|  | `xs_funding_vr_paper` | `16 * * * *` | XS: расхождение фандинга с ценой и variance ratio |
 |  | `promoted_alpha_pool_paper` | `12 * * * *` | Пул отобранных альф в песочнице |
 |  | `listing_short_paper` | `38 * * * *` | Шорт новых листингов |
 |  | `mm_paper_queue` | `11-59/15 * * * *` | Пассивный MM, очередь L2 |

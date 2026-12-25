@@ -282,15 +282,15 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
     group: "alpha",
     tagline: {
       en: "Ranks the most liquid Hyperliquid coins by their 24h move (excluding BTC), buys coins that got overly beaten down, and shorts coins that spiked too fast.",
-      ru: "Раз в 2 часа сравнивает самые ликвидные монеты Hyperliquid по движению за сутки (очищенному от BTC): покупает перепроданные и шортит слишком резко взлетевшие.",
+      ru: "Раз в 6 часов сравнивает самые ликвидные монеты Hyperliquid по движению за сутки (очищенному от BTC): покупает перепроданные и шортит слишком резко взлетевшие.",
     },
     neutrality: {
       en: "Dollar- and BTC-beta neutral basket — balanced long and short baskets cancel out BTC direction.",
       ru: "Долларово- и BTC-нейтральная корзина — одинаковый риск в лонгах и шортах, направление биткоина вычитается математически.",
     },
     howItWorks: {
-      en: "In crypto, individual altcoins constantly overshoot over 24 hours due to emotional chasing or forced liquidations, and then give back part of that move. Every 2 hours we strip out BTC's move from the top ultra-liquid Hyperliquid coins, buy the biggest relative losers, and short the biggest relative winners with smooth volatility-adjusted weights.",
-      ru: "На крипторынке отдельные альткоины регулярно «перелетают» за сутки из-за эмоций толпы или ликвидаций, а затем откатываются обратно. Каждые 2 часа стратегия очищает суточную доходность топ-ликвидных монет от движения биткоина, покупает сильнее всего просевшие относительно рынка и шортит перегретых лидеров, плавно выравнивая веса по волатильности.",
+      en: "In crypto, individual altcoins constantly overshoot over 24 hours due to emotional chasing or forced liquidations, and then give back part of that move. Every 6 hours we strip out BTC's move from the top ultra-liquid Hyperliquid coins, buy the biggest relative losers, and short the biggest relative winners with smooth volatility-adjusted weights.",
+      ru: "На крипторынке отдельные альткоины регулярно «перелетают» за сутки из-за эмоций толпы или ликвидаций, а затем откатываются обратно. Каждые 6 часов стратегия очищает суточную доходность топ-ликвидных монет от движения биткоина, покупает сильнее всего просевшие относительно рынка и шортит перегретых лидеров, плавно выравнивая веса по волатильности.",
     },
     howItEarns: {
       en: [
@@ -385,8 +385,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Трендовые расхождения между монетами и недели институциональной ротации, когда реальный капитал перетекает в отдельных лидеров.",
     },
     risksAndGuards: {
-      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.08), Deribit BTC DVOL spike throttling (0.40x when DVOL >= 65 or +12%/24h), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
-      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,08), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
+      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.04), Deribit BTC DVOL spike throttling (0.40x when DVOL >= 65 or +12%/24h), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
+      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,04), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
     },
   },
   xs_clv_pressure_paper: {
@@ -429,38 +429,38 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
   xs_funding_vr_paper: {
     group: "alpha",
     tagline: {
-      en: "Combines 30-day volatility-adjusted funding carry with 14-day Lo-MacKinlay mean-reversion persistence — structurally defensive and orthogonal to short-term reversal.",
-      ru: "Объединяет 30-дневный фандинг с поправкой на волатильность и 14-дневный тест устойчивости тренда/отката (Variance-Ratio) — устойчивый, низкокоррелированный фактор.",
+      en: "Combines how loosely a coin's funding follows its own price (30 days) with a 14-day test of trend persistence (Lo-MacKinlay Variance Ratio) — little correlated with short-term reversal.",
+      ru: "Объединяет два признака: насколько фандинг монеты расходится с её собственной ценой (30 дней) и насколько устойчиво её движение (14 дней, Variance Ratio) — фактор мало связан с суточным откатом.",
     },
     neutrality: {
       en: "Dollar- and BTC-beta neutral basket across top-30 liquid Hyperliquid coins (LIQ30), with post-deadband neutrality projection (|net_delta| <= 2.5%).",
       ru: "Долларово- и BTC-нейтральная корзина по топ-30 ликвидным монетам Hyperliquid (LIQ30) с контролем нейтральности после deadband (|net_delta| <= 2,5%).",
     },
     howItWorks: {
-      en: "Blends 60% 30-day Normalized Funding Rate Carry (cumulative 30d funding divided by realized 30d volatility, identifying coins with structurally high funding per unit of risk) and 40% 14-day Lo-MacKinlay Variance Ratio across 4h/12h/24h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.025) rebalancing keeps fees near zero.",
-      ru: "Смешивает 60% 30-дневного фандинга, делённого на 30-дневную волатильность (ищет перегретый или недооценённый фандинг на единицу риска), и 40% 14-дневного Variance Ratio (горизонты 4ч/12ч/24ч), отделяющего шумный откат от устойчивого движения. Медленный EMA(0,025) удерживает издержки почти на нуле.",
+      en: "Blends 50/50: (1) the 30-day link between a coin's 8-hour move without BTC and its funding: we buy coins that rise without their funding rising, and short coins whose funding jumps together with the price; and (2) a 14-day Lo-MacKinlay Variance Ratio over 4h and 8h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.025) rebalancing keeps fees near zero.",
+      ru: "Смешивает 50/50: (1) связь 8-часового движения монеты без учёта BTC с её фандингом за 30 дней: покупаем монеты, которые растут без роста фандинга, и шортим те, где фандинг прыгает вместе с ценой; (2) 14-дневный Variance Ratio (горизонты 4ч и 8ч), отделяющий шумный откат от устойчивого движения. Медленный EMA(0,025) удерживает издержки почти на нуле.",
     },
     howItEarns: {
       en: [
-        "Earns persistent risk-adjusted funding dispersion across a 30-day cycle while avoiding noisy high-volatility funding traps.",
+        "Earns when moves backed by spot demand last longer than moves driven by leveraged perp chasers.",
         "Near-zero correlation to both 24h reversal and intraday session momentum, lowering total portfolio volatility.",
       ],
       ru: [
-        "Зарабатывает на устойчивой разнице фандинга за 30 дней с защитой от «ловушек» чрезмерно волатильных монет.",
+        "Зарабатывает на том, что рост на спросе живёт дольше, чем рост на плечах трейдеров перпов.",
         "Почти нулевая корреляция с 24-часовым откатом и дневным импульсом — снижает общую волатильность портфеля.",
       ],
     },
     example: {
-      en: "Coin X has paid persistently high funding for a month on calm volatility while Coin Y shows calm negative funding and clean mean-reversion structure. We short X and buy Y smoothly over weeks, harvesting carry and dispersion with minimal trading.",
-      ru: "Монета X целый месяц платит высокий фандинг при спокойной волатильности, а Монета Y имеет стабильно отрицательный фандинг. Алгоритм плавно держит шорт X и лонг Y неделями, собирая фандинг и расхождение почти без торговых комиссий.",
+      en: "Every rally of Coin X this month came with a jump in its funding, and the price kept falling back. Coin Y climbs steadily while its funding stays flat. We short X and buy Y smoothly over weeks, with minimal trading.",
+      ru: "Каждый рост Монеты X за месяц шёл вместе со скачком фандинга, и цена откатывалась. Монета Y растёт ровно, а её фандинг не меняется. Алгоритм плавно держит шорт X и лонг Y неделями почти без торговых комиссий.",
     },
     whenItShines: {
       en: "All-weather perp regimes, especially slow drift weeks and high-dispersion funding cycles where ultra-low turnover shines.",
       ru: "Всепогодный режим перпов, особенно недели спокойного дрейфа и устойчивых перекосов фандинга, где решает минимальный оборот.",
     },
     risksAndGuards: {
-      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by 30d volatility normalization, slow EMA(0.025) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
-      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: нормировка на 30-дневную волатильность, медленный EMA(0,025), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
+      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by volatility-scaled weights, slow EMA(0.025) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
+      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: веса с поправкой на волатильность, медленный EMA(0,025), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
     },
   },
   boros_paper: {
