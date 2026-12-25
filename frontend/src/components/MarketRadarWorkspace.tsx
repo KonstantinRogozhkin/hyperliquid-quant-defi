@@ -697,7 +697,7 @@ export function MarketRadarWorkspace({
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <SectionTitle k="secHip3Persist" />
-                  {data?.hip3?.ny_session && <span className="badge badge-cyan">{nySessionLabel(data.hip3.ny_session, data.generated_at_utc, lang)}</span>}
+                  {data?.hip3?.ny_session && <span className="badge badge-cyan">{nySessionLabel(data.hip3.ny_session, data.hip3.observed_at_ms, lang)}</span>}
                 </div>
                 <div className="section-sub">
                   {t(
@@ -923,7 +923,7 @@ export function MarketRadarWorkspace({
                 <SectionTitle k="secHip3Paper" />
                 <div className="mono muted">
                   {data?.hip3_paper?.observed_at_utc ?? t("awaiting first tick", "ожидание первого тика")}
-                  {data?.hip3_paper?.ny_session ? ` · ${nySessionLabel(data.hip3_paper.ny_session, data.generated_at_utc, lang)}` : ""}
+                  {data?.hip3_paper?.ny_session ? ` · ${nySessionLabel(data.hip3_paper.ny_session, data.hip3_paper.observed_at_utc, lang)}` : ""}
                 </div>
               </div>
               <div className="kpi-grid">

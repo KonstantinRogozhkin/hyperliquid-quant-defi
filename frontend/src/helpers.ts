@@ -291,11 +291,12 @@ const NY_HOLIDAY: Record<Lang, string> = { en: "closed for a holiday", ru: "за
 const NY_CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", hourCycle: "h23" });
 
 /**
- * US stock session in words. The backend gives exchange holidays the weekend code, so the New York clock at
- * `atUtc` tells one from the other: the weekend runs from Friday 20:00 to Sunday 21:00.
+ * US stock session in words. The backend gives exchange holidays the weekend code, so the New York clock tells one
+ * from the other: the weekend runs from Friday 20:00 to Sunday 21:00. `at` (UTC text or epoch ms) is the moment the
+ * code itself was recorded: with a later clock an old weekend code would read as a holiday.
  */
-export function nySessionLabel(code: string, atUtc: unknown, lang: Lang): string {
-  const ts = parseUtcTs(atUtc);
+export function nySessionLabel(code: string, at: unknown, lang: Lang): string {
+  const ts = num(at) ?? parseUtcTs(at);
   if (code === "US_WEEKEND" && ts !== null) {
     const parts = Object.fromEntries(NY_CLOCK.formatToParts(ts).map((p) => [p.type, p.value]));
     const hour = Number(parts.hour);

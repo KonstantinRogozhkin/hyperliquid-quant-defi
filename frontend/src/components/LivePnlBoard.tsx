@@ -768,7 +768,7 @@ export function LivePnlBoard({
             </span>
           </div>
           {fmtSignedUsd(totals.openTrimmedUsd) !== "$0" && (
-            <div className="pnl-tile-sub mono" title={t("Already booked by partial closes of these positions, not open P&L", "Уже зафиксировано частичными закрытиями этих позиций, это не открытый P&L")}>
+            <div className="pnl-tile-sub pnl-tile-sub-wrap mono" title={t("Already booked by partial closes of these positions, not open P&L", "Уже зафиксировано частичными закрытиями этих позиций, это не открытый P&L")}>
               {t("Partial closes", "Част. закрытия")}: {fmtSignedUsd(totals.openTrimmedUsd)}
             </div>
           )}

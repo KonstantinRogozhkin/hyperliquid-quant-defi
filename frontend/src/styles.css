@@ -6334,6 +6334,11 @@ tr.deal-row:focus-visible .deal-chevron {
   white-space: nowrap;
 }
 
+/* A line whose amount must stay readable in the narrow phone tile. */
+.pnl-tile-sub-wrap {
+  white-space: normal;
+}
+
 .pnl-sort-btn {
   background: none;
   border: none;

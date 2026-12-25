@@ -145,7 +145,7 @@ export function HomeWorkspace({
           {proMode && data?.frontier_history?.ny_session && (
             <>
               <span className="home-pulse-sep" aria-hidden="true" />
-              <span>{t("US stocks", "Биржа США")}: {nySessionLabel(data.frontier_history.ny_session, data.generated_at_utc, lang)}</span>
+              <span>{t("US stocks", "Биржа США")}: {nySessionLabel(data.frontier_history.ny_session, data.frontier_history.observed_at_utc, lang)}</span>
             </>
           )}
         </div>

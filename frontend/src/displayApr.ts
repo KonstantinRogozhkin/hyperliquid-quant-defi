@@ -54,7 +54,7 @@ function resolveReserveAprPct(
 
 /**
  * Net result since the start, %. The Testnet account takes it from its payback row, whose dollars stand next to
- * it on screen: the account's NAV curve starts a day later, from another equity.
+ * it on screen: both count from the money still paid in, while the NAV curve divides by every deposit ever made.
  */
 export function sinceStartReturnPct(
   id: string,

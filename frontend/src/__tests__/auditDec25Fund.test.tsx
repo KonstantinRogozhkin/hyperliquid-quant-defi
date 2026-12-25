@@ -10,6 +10,7 @@ import { AiArenaWorkspace } from "../components/AiArenaWorkspace";
 import { CapitalPaybackTab } from "../components/CapitalPaybackTab";
 import { PaybackFanChart } from "../components/Charts";
 import { FundRiskWatch, lossBudgetLeft } from "../components/FundRiskWatch";
+import { HomeWorkspace } from "../components/HomeWorkspace";
 import { KappaCalibrationCards } from "../components/KappaCalibrationCards";
 import { LivePnlBoard } from "../components/LivePnlBoard";
 import { OpenDealsSection } from "../components/OpenDealsSection";
@@ -468,9 +469,18 @@ describe("small texts and formats", () => {
     expect(nySessionLabel("US_WEEKEND", "2026-12-19 02:00 UTC", "ru")).toBe("закрыта, выходные"); // Friday 21:00 in New York
     expect(nySessionLabel("NY_REGULAR", "2026-12-24 16:43 UTC", "en")).toBe("regular session");
     expect(nySessionLabel("NEW_CODE", null, "ru")).toBe("NEW_CODE");
+    // A snapshot from Sunday 20:50 in New York, read after the reopening at 21:00, is still about the weekend
+    expect(nySessionLabel("US_WEEKEND", Date.parse("2026-12-21T01:50:00Z"), "en")).toBe("closed for the weekend");
     expect(overlayPauseLabel("disabled", "ru")).toBe("Выключен");
     expect(overlayPauseLabel("vol_cap_halted", "ru")).toBe("Пауза · лимит волатильности");
     expect(TRIAL_PROFILE_TEXT.N.ru).toMatch(/риск/);
+  });
+
+  it("reads the session on Home at the time it was recorded, not at the time of the answer", () => {
+    // Recorded on Sunday 20:50 in New York, shown 15 minutes later, after the reopening at 21:00
+    const data = overview({ generated_at_utc: "2026-12-21 02:05 UTC", frontier_history: { observed_at_utc: "2026-12-21 01:50 UTC", ny_session: "US_WEEKEND", hlp_apr_pct: 7.9 } });
+    page(<HomeWorkspace data={data} analytics={null} proMode walletSession={null} onNavigate={() => {}} />);
+    expect(document.querySelector(".home-pulse-items")).toHaveTextContent("US stocks: closed for the weekend");
   });
 
   it("gives up on a hanging request instead of loading forever", async () => {
