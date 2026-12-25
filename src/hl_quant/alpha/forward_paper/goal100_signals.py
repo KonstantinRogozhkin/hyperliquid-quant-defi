@@ -62,6 +62,11 @@ def _clip_scale_weights(
     return {k: round(float(val), 6) for k, val in zip(keys, w, strict=True) if abs(val) > _ZERO_WEIGHT_EPS}
 
 
+def _no_signal(sig: pd.Series) -> bool:
+    """Too few values for a cross-section. That is missing data, not a flat target: keep the book and try again."""
+    return int(pd.to_numeric(sig, errors="coerce").notna().sum()) < 3
+
+
 def _cs_z_series(s: pd.Series) -> pd.Series:
     vals = pd.to_numeric(s, errors="coerce").dropna()
     if len(vals) < 3:
@@ -150,24 +155,34 @@ def _pivot_yf(yf_daily: pd.DataFrame, col: str, cutoff_day: pd.Timestamp) -> pd.
     return df.pivot_table(index="day", columns="ticker", values=col, aggfunc="last").sort_index().astype(float)
 
 
+def _traded_days(px: pd.DataFrame) -> pd.DataFrame:
+    """Days on which most of these tickers have a price.
+
+    The Yahoo cache joins several calendars: on Sundays and US holidays, and until the first stock bar of a day comes
+    in, only currencies have a row. Kept as the last row it turns every stock return into NaN and closes the book.
+    """
+    return px[px.notna().mean(axis=1) >= 0.5]
+
+
 def _combined_crypto_daily(snapshot: MarketSnapshot, cutoff_day: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Return ``(close, high, low, open_, qvol)`` strictly before ``cutoff_day``."""
     parts: list[pd.DataFrame] = []
-    for src in (snapshot.perp_daily, snapshot.hl_ext_daily):
+    # ``perp_daily`` is downloaded on every tick and wins over the cached ``hl_ext_daily``, but it has no open, high or low.
+    for src in (snapshot.hl_ext_daily, snapshot.perp_daily):
         if src is not None and not src.empty and {"day", "coin", "close"}.issubset(src.columns):
             d = src.copy()
             d["day"] = pd.to_datetime(d["day"], utc=True, errors="coerce").dt.floor("D")
             d = d.dropna(subset=["day"])
             d = d[d["day"] < cutoff_day]
             if not d.empty:
-                for col in ("open", "high", "low", "quote_vol"):
-                    if col not in d.columns:
-                        d[col] = d["close"] if col != "quote_vol" else 0.0
-                parts.append(d[["day", "coin", "open", "high", "low", "close", "quote_vol"]])
+                parts.append(d.reindex(columns=["day", "coin", "open", "high", "low", "close", "quote_vol"]))
     if not parts:
         empty = pd.DataFrame()
         return empty, empty, empty, empty, empty
-    all_df = pd.concat(parts, ignore_index=True).drop_duplicates(subset=["day", "coin"], keep="last")
+    all_df = pd.concat(parts, ignore_index=True).groupby(["day", "coin"], as_index=False).last()  # last known value per column
+    for col in ("open", "high", "low"):
+        all_df[col] = all_df[col].fillna(all_df["close"])
+    all_df["quote_vol"] = all_df["quote_vol"].fillna(0.0)
     close = all_df.pivot_table(index="day", columns="coin", values="close", aggfunc="last").sort_index().astype(float)
     high = all_df.pivot_table(index="day", columns="coin", values="high", aggfunc="last").reindex_like(close).astype(float)
     low = all_df.pivot_table(index="day", columns="coin", values="low", aggfunc="last").reindex_like(close).astype(float)
@@ -317,7 +332,7 @@ def _kernel_vol_hedged_pair(
             spread, ratio = _hedged_spread(ret[long_leg].mean(axis=1), ret[short_leg].mean(axis=1), hedge=hedge, win=vol_win)
             pos = _trend_strength(spread, fast=int(p.get("fast", 20)), slow=slow, win=vol_win)
         else:
-            px_l = close[long_leg].mean(axis=1)
+            px_l = _traded_days(close[long_leg]).mean(axis=1)
             dd = float((px_l.iloc[-1] / px_l.rolling(lb, min_periods=15).max().iloc[-1]) - 1.0)
             pos = 1.0 if dd <= -0.05 else 0.0
         if pos == 0.0:
@@ -367,8 +382,9 @@ def _kernel_vol_hedged_pair(
                 exit_z=float(p.get("exit_z", 0.25)),
                 mode="mom" if mode == "hmom_pair" else "mr",
             )
-            if is_crypto and pos != 0.0:  # crypto pairs shrink as the spread converges, stock pairs keep full size
-                pos *= min(1.0, max(0.0, -pos * float(z_s.iloc[-1]) / 2.0))
+            if is_crypto and pos != 0.0:  # crypto pairs follow the size of z, stock pairs keep full size
+                toward = 1.0 if mode == "hmom_pair" else -1.0  # momentum holds the side of z, reversion the opposite one
+                pos *= min(1.0, max(0.0, toward * pos * float(z_s.iloc[-1]) / 2.0))
         elif mode == "mr_z" or mode == "mr_basket":
             mu = spread.rolling(lb, min_periods=max(20, lb // 2)).mean().iloc[-1]
             sd = spread.rolling(lb, min_periods=max(20, lb // 2)).std(ddof=1).iloc[-1]
@@ -499,7 +515,7 @@ def _kernel_basket_trend_carry(
         tks = [t for t in (p.get("tickers") or []) if t in yf_c.columns]
         if not tks:
             return None
-        vols = yf_c[tks].pct_change(fill_method=None).tail(vol_win).std(ddof=1).replace(0.0, np.nan).dropna()
+        vols = _traded_days(yf_c[tks]).pct_change(fill_method=None).tail(vol_win).std(ddof=1).replace(0.0, np.nan).dropna()
         if vols.empty:
             return None
         iv = 1.0 / vols
@@ -512,7 +528,7 @@ def _kernel_basket_trend_carry(
             return None
         out = {}
         for leg, sgn in ((ll, 1.0), (sl, -1.0)):
-            vols = yf_c[leg].pct_change(fill_method=None).tail(vol_win).std(ddof=1).replace(0.0, np.nan).dropna()
+            vols = _traded_days(yf_c[leg]).pct_change(fill_method=None).tail(vol_win).std(ddof=1).replace(0.0, np.nan).dropna()
             if vols.empty:
                 return None
             iv = 1.0 / vols
@@ -547,7 +563,7 @@ def _kernel_basket_trend_carry(
         em = [t for t in resolve_universe(universes, str(p.get("universe") or "fx_em")) if t in yf_c.columns]
         out = {}
         if len(em) >= 3:
-            r10 = yf_c[em].pct_change(10, fill_method=None).iloc[-1]
+            r10 = _traded_days(yf_c[em]).pct_change(10, fill_method=None).iloc[-1]
             z = _cs_z_series(-r10)
             if not z.empty:
                 w_em = _clip_scale_weights({f"yf:{k}": float(v) for k, v in z.items()}, gross_target=0.333, max_weight=0.15, demean=True)
@@ -580,7 +596,10 @@ def _kernel_cs_equity_factor(
     cols = [t for t in raw_u if t in close.columns]
     if len(cols) < 5:
         return None
-    c = close[cols]
+    c = _traded_days(close[cols])
+    if c.empty:
+        return None
+    close = close.loc[c.index]  # benchmarks on the same days
     r1 = c.pct_change(fill_method=None)
     gross = float(p.get("gross_target", 1.0))
     max_w = float(p.get("max_weight", 0.15))
@@ -648,8 +667,12 @@ def _kernel_cs_equity_factor(
         k = max(3, int(round(len(score) * float(p.get("top_pct", 0.15)))))
         top = score.iloc[:k]
         inv_v = (1.0 / vol.reindex(top.index)).dropna()
+        if inv_v.empty:
+            return None
         return _clip_scale_weights({f"yf:{t}": float(v) for t, v in inv_v.items()}, gross_target=gross, max_weight=max_w)
 
+    if _no_signal(sig):
+        return None
     z = _cs_z_series(sig)
     if z.empty:
         return {}
@@ -798,6 +821,8 @@ def _kernel_cs_crypto_1d_factor(
         qv_z = (qvol[cols].tail(5).mean() / qvol[cols].tail(30).mean().replace(0.0, np.nan)) - 1.0
         sig = 0.5 * _cs_z_series(r5).add(0.5 * _cs_z_series(r20), fill_value=0.0).add(0.5 * _cs_z_series(qv_z), fill_value=0.0)
 
+    if _no_signal(sig):
+        return None
     z = _cs_z_series(sig)
     if z.empty:
         return {}
@@ -873,6 +898,8 @@ def _kernel_cs_crypto_4h_factor(
             return None
         sig = r.loc[us_mask].tail(60).mean() - r.loc[eu_mask].tail(60).mean()
 
+    if _no_signal(sig):
+        return None
     z = _cs_z_series(sig)
     if z.empty:
         return {}
@@ -918,7 +945,10 @@ def _kernel_uw_hip3_factor(
     sig = pd.Series(dtype=float)
     if mode in ("skew_rr25_chg", "skew_term_slope"):
         sk = _tbl("skew_cm")
-        if sk.empty or not {"rr25_cm30", "rr25_cm60"}.issubset(sk.columns):
+        if not {"rr25_cm30", "rr25_cm60"}.issubset(sk.columns):
+            return None
+        sk = sk.dropna(subset=["rr25_cm30", "rr25_cm60"])
+        if sk.empty:
             return None
         piv60 = sk.pivot_table(index="_dt", columns="ticker", values="rr25_cm60", aggfunc="last").sort_index()
         if mode == "skew_rr25_chg":
@@ -1021,16 +1051,18 @@ def _kernel_uw_hip3_factor(
             in_win = [t for t in days_since[(days_since >= lo) & (days_since <= hi)].index if t in yf_c.columns]
             if not in_win:
                 return {}
-            sig = yf_c[in_win].pct_change(int(p.get("mom_win", 20)), fill_method=None).iloc[-1]
+            sig = _traded_days(yf_c[in_win]).pct_change(int(p.get("mom_win", 20)), fill_method=None).iloc[-1]
         else:
             in_win = set(days_since[(days_since >= 0) & (days_since <= 15)].index)
             yf_c = _pivot_yf(snapshot.yf_daily, "close", cutoff_day)
-            if not in_win or yf_c.empty:
+            if yf_c.empty:
+                return None
+            if not in_win:
                 return {}
             tks = [t for t in in_win if t in yf_c.columns]
             if not tks:
                 return {}
-            sig = yf_c[tks].pct_change(15, fill_method=None).iloc[-1]
+            sig = _traded_days(yf_c[tks]).pct_change(15, fill_method=None).iloc[-1]
     else:
         return None
 

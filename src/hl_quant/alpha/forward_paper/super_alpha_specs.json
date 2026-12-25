@@ -79,7 +79,8 @@
       "maker_fee_bps": 1.5,
       "initial_capital_usd": 25000.0,
       "kernel": "sa2_uw_mp4_ortho",
-      "params": {"universe": "uw_50", "gross": 1.0, "max_w": 0.08}
+      "params": {"universe": "uw_50", "gross": 1.0, "max_w": 0.08},
+      "signal_version": 2
     },
     {
       "candidate_id": "SA2_4H_SEMIVAR_OB7",
@@ -277,7 +278,8 @@
       "maker_fee_bps": 1.5,
       "initial_capital_usd": 25000.0,
       "kernel": "sa2_macro_6p_9y",
-      "params": {"universe": "sa2_macro_etfs", "gross": 1.0, "max_w": 0.12}
+      "params": {"universe": "sa2_macro_etfs", "gross": 1.0, "max_w": 0.12},
+      "signal_version": 2
     },
     {
       "candidate_id": "SA2_ETF_4F_RMOM_VIX",
@@ -299,7 +301,8 @@
       "maker_fee_bps": 1.5,
       "initial_capital_usd": 25000.0,
       "kernel": "sa2_etf_4f_rmom_vix",
-      "params": {"universe": "sa2_industry_etfs", "gross": 1.0, "max_w": 0.1}
+      "params": {"universe": "sa2_industry_etfs", "gross": 1.0, "max_w": 0.1},
+      "signal_version": 2
     },
     {
       "candidate_id": "SA2_DVOL_VRP_ALTS",

@@ -1,9 +1,9 @@
 """Cached read-only public market data collectors for Goal-100 multi-market forward paper.
 
-- Yahoo Finance v8 daily chart OHLCV cache (``yf_daily_cache.parquet``), refreshed at most
-  once every 16h UTC with a hard wall-clock budget so worker ticks never time out.
+- Yahoo Finance v8 daily chart OHLCV cache (``yf_daily_cache.parquet``), refreshed after every
+  UTC midnight and every 16h with a hard wall-clock budget so worker ticks never time out.
 - Hyperliquid extended 1D & 4H caches (``hl_perp_1d_ext_cache.parquet``,
-  ``hl_perp_4h_ext_cache.parquet``) refreshed at most once every 12h UTC.
+  ``hl_perp_4h_ext_cache.parquet``) refreshed after every closed daily / 4h bar.
 - DeFiLlama LST staking APY snapshot (``lst_yields_cache.json``) refreshed every 12h UTC.
 
 Uses ``hl_quant.common.http.make_client`` exclusively.
@@ -63,7 +63,12 @@ def write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float) -> bool:
+def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float, *, bar: str | None = None) -> bool:
+    """Whether the last refresh is younger than ``max_age_hours`` and, with ``bar``, saw the last closed bar closed.
+
+    The age alone does not tell it: a cache of 20:50 is four hours old at 00:50 and holds yesterday's bar three hours
+    short of its close, and the signals would read that bar as the finished day.
+    """
     if not meta_path.is_file():
         return False
     doc = read_json_safe(meta_path)
@@ -78,8 +83,10 @@ def _is_meta_fresh(meta_path: Path, now_utc: datetime, max_age_hours: float) -> 
             last_dt = last_dt.tz_localize("UTC")
         else:
             last_dt = last_dt.tz_convert("UTC")
-        age_h = (pd.Timestamp(now_utc).tz_convert("UTC") - last_dt).total_seconds() / 3600.0
-        return age_h < float(max_age_hours)
+        now_ts = pd.Timestamp(now_utc).tz_convert("UTC")
+        if bar is not None and last_dt < now_ts.floor(bar):
+            return False
+        return (now_ts - last_dt).total_seconds() / 3600.0 < float(max_age_hours)
     except (TypeError, ValueError) as exc:
         logger.debug("Invalid meta timestamp in %s: %s", meta_path, exc)
         return False
@@ -215,7 +222,7 @@ def fetch_yf_daily_cached(
     counts = cached_df.groupby("ticker")["day"].nunique().to_dict() if not cached_df.empty else {}
     present = sum(1 for t in wanted if int(counts.get(t, 0)) >= 120)
     coverage_ok = bool(wanted) and (present / len(wanted)) >= 0.90
-    if coverage_ok and _is_meta_fresh(meta_path, now_utc, refresh_hours):
+    if coverage_ok and _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="D"):
         return (
             cached_df,
             _extract_yf_marks(cached_df),
@@ -370,7 +377,7 @@ def fetch_hl_ext_daily_cached(
 
     counts = cached_df.groupby("coin")["day"].nunique().to_dict() if not cached_df.empty else {}
     present = sum(1 for c in wanted if int(counts.get(c, 0)) >= 60)
-    if wanted and (present / len(wanted)) >= 0.80 and _is_meta_fresh(meta_path, now_utc, refresh_hours):
+    if wanted and (present / len(wanted)) >= 0.80 and _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="D"):
         return cached_df, {"status": "ok", "coins_ok": present, "coins_total": len(wanted), "cached": True}
 
     end_ms = int(now_utc.timestamp() * 1000.0)
@@ -469,7 +476,7 @@ def fetch_hl_ext_4h_cached(
             logger.warning("Failed reading HL ext 4H cache %s: %s", cache_path, exc)
             cached_df = pd.DataFrame(columns=_HL4H_COLS)
 
-    if _is_meta_fresh(meta_path, now_utc, refresh_hours) and not cached_df.empty:
+    if _is_meta_fresh(meta_path, now_utc, refresh_hours, bar="4h") and not cached_df.empty:
         return cached_df
 
     end_ms = int(now_utc.timestamp() * 1000.0)

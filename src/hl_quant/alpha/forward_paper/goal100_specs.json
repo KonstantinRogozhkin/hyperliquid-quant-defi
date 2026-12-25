@@ -799,6 +799,7 @@
         "phase_gate": [
           "P1_CALM_TREND"
         ],
+        "flat_outside_phase": true,
         "gross_target": 1.0,
         "max_weight": 0.25,
         "mode": "invvol_long",
@@ -1963,6 +1964,7 @@
         "phase_gate": [
           "P4_SPEC_ROTATION"
         ],
+        "flat_outside_phase": true,
         "gross_target": 1.0,
         "max_weight": 0.25,
         "mode": "invvol_long",
@@ -2357,7 +2359,8 @@
         "universe": "us_94",
         "lookback": 180,
         "bench": "SPY"
-      }
+      },
+      "signal_version": 2
     },
     {
       "candidate_id": "W6_W6_A01__w6_aapl_msft_mom90_p4",
@@ -3917,6 +3920,7 @@
         "phase_gate": [
           "P1_CALM_TREND"
         ],
+        "flat_outside_phase": true,
         "gross_target": 1.0,
         "max_weight": 0.12,
         "mode": "resid_sharpe",
@@ -4113,6 +4117,7 @@
         "phase_gate": [
           "P1_CALM_TREND"
         ],
+        "flat_outside_phase": true,
         "gross_target": 1.0,
         "max_weight": 0.25,
         "mode": "invvol_ls",

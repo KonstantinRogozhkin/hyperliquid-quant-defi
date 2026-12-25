@@ -89,7 +89,8 @@ def test_ranked_slice_trades_its_own_coins_and_nothing_when_they_are_missing() -
 PAIR = "W6_W6_A03__w6p_kas_algo_hmr120"
 T0 = datetime(2026, 12, 24, 20, 50, tzinfo=timezone.utc)
 STEP = timedelta(hours=4)
-RESTARTED = sorted(cid for cid, s in SPECS.items() if s.signal_version == 2)
+# 43 pairs of #486, then one Goal-100 and three SA2 stock strategies that read currency-only days as trading days.
+RESTARTED = sorted(s.candidate_id for s in (*SPECS.values(), *load_super_alpha_catalog()[1]) if s.signal_version == 2)
 
 
 def _ms(t: datetime) -> int:
@@ -144,7 +145,7 @@ def _files(out: Path) -> dict[str, Any]:
 
 def test_restart_archives_the_old_track_and_never_mixes_it(tmp_path: Path) -> None:
     out, old, old_ticks = _production_state(tmp_path)
-    assert len(RESTARTED) == 43
+    assert len(RESTARTED) == 47
     before = {c["candidate_id"]: c for c in old["candidates"]}
 
     # Until the first tick the site must not show the old result under the new description.
@@ -161,23 +162,23 @@ def test_restart_archives_the_old_track_and_never_mixes_it(tmp_path: Path) -> No
         assert ticks.loc[ticks["candidate_id"] == cid, "ts_ms"].tolist() == [_ms(T0)]
         assert first[cid]["signal_version"] == 2 and first[cid]["live_hours"] == 0.0 and not first[cid]["gate_ready"]
         assert first[cid]["nav_usd"] == pytest.approx(25_000.0, abs=25.0)  # nothing but the entry fee
-    assert len(list((out / "archive").iterdir())) == 43
+    assert len(list((out / "archive").iterdir())) == 47
     assert first[PAIR]["positions"].keys() == {"KAS", "ALGO"} and first[PAIR]["ann_sharpe"] is None
 
     second = _tick(tmp_path, T0 + STEP)
-    for cid in set(before) - set(RESTARTED):  # the other 80 go on
+    for cid in set(before) - set(RESTARTED):  # the other 76 go on
         assert second[cid]["signal_version"] == 1 and second[cid]["first_tick_ms"] == before[cid]["first_tick_ms"]
         assert not (out / "archive" / f"{cid}@v1.json").exists()
     assert second[PAIR]["live_hours"] == 4.0 and second[PAIR]["traded_cycles"] == 1
-    assert len(list((out / "archive").iterdir())) == 43
+    assert len(list((out / "archive").iterdir())) == 47
     row = next(c for c in fp.build_forward_paper_view(tmp_path)["candidates"] if c["candidate_id"] == PAIR)
     assert (row["signal_version"], row["live_hours"], row["status"]) == (2, 4.0, "tracking")
     assert not any("@v" in c["candidate_id"] for c in fp.build_forward_paper_view(tmp_path)["candidates"])
 
 
-@pytest.mark.parametrize("fail_at", [1, 2, 43, 44, 45, 46, 47])
+@pytest.mark.parametrize("fail_at", [1, 2, 47, 48, 49, 50, 51])
 def test_interrupted_restart_is_finished_by_the_next_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: int) -> None:
-    """43 archive files, ticks, state, then the ticks and the state of the tick itself: the write ``fail_at`` never lands."""
+    """47 archive files, ticks, state, then the ticks and the state of the tick itself: the write ``fail_at`` never lands."""
     clean, _, _ = _production_state(tmp_path / "clean")
     _tick(tmp_path / "clean", T0)
     out, _, old_ticks = _production_state(tmp_path / "broken")

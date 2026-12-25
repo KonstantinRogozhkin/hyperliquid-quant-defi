@@ -123,9 +123,6 @@ def all_required_yf_tickers() -> tuple[str, ...]:
     tickers.update(super_alpha_required_yf_tickers())
     tickers.update(alpha_hunt_required_yf_tickers())
     tickers.discard("CL=F")
-    tickers.discard("CL")
-    tickers.discard("GOLD")
-    tickers.discard("SNDK")
     return tuple(sorted(tickers))
 
 

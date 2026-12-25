@@ -6,7 +6,7 @@ without failing the tick if one external exchange is temporarily unavailable.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -32,6 +32,9 @@ from hl_quant.data.uw_feed import NON_US_EQUITY_COLLISIONS
 logger = logging.getLogger("hl_quant.alpha.forward_paper.venues")
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
+# 0.005% an hour is 44% a year. Below it the rate barely moves between two ticks and the last one stands for all hours.
+HOT_FUNDING_HOURLY = 5e-5
+MAX_HOT_FUNDING_COINS = 25  # one ``fundingHistory`` request each, on the rate limit shared by the whole worker
 _KRAKEN_ALIASES: dict[str, str] = {"BTC": "XXBTZUSD", "ETH": "XETHZUSD", "LTC": "XLTCZUSD", "DOGE": "XDGUSD", "ETC": "XETCZUSD"}
 
 
@@ -68,6 +71,11 @@ class MarketSnapshot:
     hl_all_marks: dict[str, float] = field(default_factory=dict)
     hl_all_funding_hourly: dict[str, float] = field(default_factory=dict)
     lst_apy: dict[str, float] = field(default_factory=dict)
+    # Funding settlements of held coins outside the core list. Only the accrual reads them: signals built on
+    # ``hl_funding_hourly`` must not depend on what the book happens to hold.
+    held_funding_hourly: pd.DataFrame = field(
+        default_factory=lambda: pd.DataFrame(columns=["hour_utc", "coin", "funding_rate", "premium"])
+    )
 
 
 def _utc_day(ts_ms: int | float) -> pd.Timestamp:
@@ -486,8 +494,12 @@ def fetch_market_snapshot(
     warm_lookback_days: int = 7,
     timeout_s: float = 12.0,
     bitfinex_delay_s: float = 0.25,
+    held_funding: Mapping[str, float] | None = None,
 ) -> MarketSnapshot:
-    """Fetch HL contexts/daily/4h/funding + CEX funding + Deribit DVOL + HIP-3 + 4 spot venues."""
+    """Fetch HL contexts/daily/4h/funding + CEX funding + Deribit DVOL + HIP-3 + 4 spot venues.
+
+    ``held_funding`` maps the held perps to their funding rate on the previous tick.
+    """
     now = now_utc.astimezone(timezone.utc)
     cached_df = pd.DataFrame(columns=["day", "venue", "coin", "volume", "quote_vol"])
     if cache_path.is_file():
@@ -564,6 +576,10 @@ def fetch_market_snapshot(
         top_active = [k for k, _ in sorted(hl_day_vols.items(), key=lambda kv: kv[1], reverse=True)[:155]]
         ext_hl_coins = sorted((set(all_required_hl_coins()) | set(top_active)) & set(hl_all_marks)) if hl_all_marks else list(all_required_hl_coins())
         ext_4h_coins = top_active[:36] if top_active else list(coins)[:36]
+        rate_now_or_before = {
+            c: max(abs(prev), abs(hl_all_funding[c])) for c, prev in (held_funding or {}).items() if c in hl_all_funding and c not in wanted_core
+        }
+        hot_coins = sorted((c for c, r in rate_now_or_before.items() if r >= HOT_FUNDING_HOURLY), key=lambda c: -rate_now_or_before[c])
 
         def _run_hl_lane() -> tuple[
             pd.DataFrame,
@@ -571,6 +587,7 @@ def fetch_market_snapshot(
             tuple[pd.DataFrame, dict[str, Any]],
             tuple[dict[str, float], dict[str, float], dict[str, Any]],
             tuple[pd.DataFrame, dict[str, Any]],
+            pd.DataFrame,
             pd.DataFrame,
         ]:
             # Keep all api.hyperliquid.xyz requests in one lane to avoid per-IP 429 rate limits.
@@ -580,7 +597,8 @@ def fetch_market_snapshot(
             h3 = _fetch_hl_hip3_contexts(client)
             h1e = fetch_hl_ext_daily_cached(cache_dir, ext_hl_coins, now_utc=now)
             h4e = fetch_hl_ext_4h_cached(cache_dir, ext_4h_coins, now_utc=now)
-            return p_d, hf, h4, h3, h1e, h4e
+            hot = _fetch_hl_funding_history(client, hot_coins[:MAX_HOT_FUNDING_COINS], cex_start_ms, end_ms)[0]
+            return p_d, hf, h4, h3, h1e, h4e, hot
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             f_hl = pool.submit(_run_hl_lane)
@@ -590,7 +608,7 @@ def fetch_market_snapshot(
             f_yf = pool.submit(fetch_yf_daily_cached, cache_dir, all_required_yf_tickers(), now_utc=now)
             f_lst = pool.submit(fetch_lst_carry_snapshot, cache_dir, now_utc=now)
 
-            perp_daily, (hl_fund_new, hl_health), (hl_4h_new, _), (hip3_marks, hip3_funding, hip3_health), (hl_ext_daily, hlext_health), hl_ext_4h = f_hl.result()
+            perp_daily, (hl_fund_new, hl_health), (hl_4h_new, _), (hip3_marks, hip3_funding, hip3_health), (hl_ext_daily, hlext_health), hl_ext_4h, hot_funding = f_hl.result()
             venue_health["hyperliquid"] = hl_health
             venue_health["hip3"] = hip3_health
             venue_health["hl_ext"] = hlext_health
@@ -651,10 +669,12 @@ def fetch_market_snapshot(
         empty_cols=["day", "currency", "close"],
     )
 
-    # Merge Goal-100 cached 4H candles & record LST APY health.
+    # Merge Goal-100 cached 4H candles & record LST APY health. The candles downloaded on this tick come last: the
+    # cached copy of the same bar may have been written before the bar closed.
     if not hl_ext_4h.empty:
+        ext_4h = hl_ext_4h[["bar_utc", "coin", "close", "volume", "quote_vol"]]
         hl_perp_4h = (
-            pd.concat([hl_perp_4h, hl_ext_4h[["bar_utc", "coin", "close", "volume", "quote_vol"]]], ignore_index=True)
+            pd.concat([df for df in (hl_perp_4h, ext_4h, hl_4h_new) if not df.empty], ignore_index=True)
             .drop_duplicates(subset=["bar_utc", "coin"], keep="last")
             .sort_values(["bar_utc", "coin"])
             .reset_index(drop=True)
@@ -680,4 +700,5 @@ def fetch_market_snapshot(
         hl_all_marks=hl_all_marks,
         hl_all_funding_hourly=hl_all_funding,
         lst_apy=lst_apy,
+        held_funding_hourly=hot_funding,
     )

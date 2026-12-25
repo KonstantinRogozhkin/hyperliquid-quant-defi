@@ -30,7 +30,7 @@ from hl_quant.alpha.forward_paper.champion_signals import (
     compute_xfund_spread_24h_weights,
 )
 from hl_quant.alpha.forward_paper.goal100_catalog import Goal100Spec, load_goal100_catalog
-from hl_quant.alpha.forward_paper.goal100_signals import compute_goal100_target_weights
+from hl_quant.alpha.forward_paper.goal100_signals import _eval_gates, compute_goal100_target_weights
 from hl_quant.alpha.forward_paper.market_feeds import write_parquet_atomic
 from hl_quant.alpha.forward_paper.regime import build_live_regime_panel, current_phase_summary
 from hl_quant.alpha.forward_paper.super_alpha_catalog import load_super_alpha_catalog
@@ -311,6 +311,31 @@ def _evaluate_gate(doc: dict[str, Any]) -> bool:
     )
 
 
+def _settled_funding(snapshot: MarketSnapshot, last_tick_ms: Any, now_ms: int) -> dict[str, float]:
+    """Funding rates settled since the last tick, summed per coin, for coins whose history covers every hour.
+
+    The rate changes every hour. The one of the tick taken for all four hours was up to twice too large or too small on
+    coins with sharp funding; it stays as the fallback for coins without a full history.
+    """
+    if last_tick_ms is None:
+        return {}
+    since = pd.Timestamp(int(last_tick_ms), unit="ms", tz="UTC")
+    until = pd.Timestamp(now_ms, unit="ms", tz="UTC")
+    hours = int((until.floor("h") - since.floor("h")) / pd.Timedelta(hours=1))
+    frames = [
+        df[["hour_utc", "coin", "funding_rate"]]
+        for df in (snapshot.hl_funding_hourly, snapshot.held_funding_hourly)
+        if not df.empty and {"hour_utc", "coin", "funding_rate"}.issubset(df.columns)
+    ]
+    if hours <= 0 or not frames:
+        return {}
+    rows = pd.concat(frames, ignore_index=True)
+    rows["hour_utc"] = pd.to_datetime(rows["hour_utc"], utc=True)
+    rows = rows[(rows["hour_utc"] > since) & (rows["hour_utc"] <= until)].drop_duplicates(["hour_utc", "coin"], keep="last")
+    per_coin = rows.groupby("coin")["funding_rate"].agg(["count", "sum"])
+    return {str(c): float(v) for c, v in per_coin.loc[per_coin["count"] == hours, "sum"].items()}
+
+
 def _step_candidate(
     spec: CandidateSpec,
     prev: dict[str, Any],
@@ -336,6 +361,7 @@ def _step_candidate(
     all_funding = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
 
     # Mark-to-market existing positions and accrue hourly funding over elapsed interval.
+    settled = _settled_funding(snapshot, last_tick_ms, now_ms) if positions else {}
     price_pnl = 0.0
     funding_pnl = 0.0
     for coin, qty in positions.items():
@@ -346,9 +372,8 @@ def _step_candidate(
         if px_prev is not None and px_prev > 0.0:
             price_pnl += qty * (px_now - px_prev)
         if dt_hours > 0.0:
-            fr_h = all_funding.get(coin, 0.0)
             # Positive funding: longs pay, shorts receive.
-            funding_pnl += -qty * px_now * fr_h * dt_hours
+            funding_pnl += -qty * px_now * settled.get(coin, all_funding.get(coin, 0.0) * dt_hours)
 
     nav += price_pnl + funding_pnl
     maker_nav += price_pnl + funding_pnl
@@ -610,6 +635,7 @@ def _step_goal100_candidate(
     if doc.get("yf_refs"):
         _apply_corporate_actions(positions, last_marks, doc["yf_refs"], _held_stock_bars(positions, snapshot.yf_daily))
 
+    settled = _settled_funding(snapshot, last_tick_ms, now_ms) if positions else {}
     price_pnl = 0.0
     funding_pnl = 0.0
     staking_pnl = 0.0
@@ -627,8 +653,7 @@ def _step_goal100_candidate(
                 if qty > 0.0 and apy > 0.0:
                     staking_pnl += qty * px_now * apy * (dt_hours / (365.0 * 24.0))
             elif not sym.startswith(("yf:", "spot:")):
-                fr_h = all_funding.get(sym, 0.0)
-                funding_pnl += -qty * px_now * fr_h * dt_hours
+                funding_pnl += -qty * px_now * settled.get(sym, all_funding.get(sym, 0.0) * dt_hours)
 
     carry_pnl = funding_pnl + staking_pnl
     nav += price_pnl + carry_pnl
@@ -638,6 +663,11 @@ def _step_goal100_candidate(
 
     last_rebal_ms = doc.get("last_rebalance_ms")
     due_rebal = last_rebal_ms is None or ((now_ms - int(last_rebal_ms)) / 3_600_000.0) >= float(spec.rebalance_hours) - 0.05
+    if spec.params.get("flat_outside_phase"):
+        # Researched with the phase checked every day: the book closes on the day its phase ends and opens on the day it
+        # returns; ``rebalance_hours`` is the step inside the phase.
+        in_phase = _eval_gates(spec.params, regime_df, pd.Timestamp(now).floor("D"))
+        due_rebal = due_rebal or (in_phase is not None and in_phase != bool(positions))
     rebalanced = False
     turnover_usd = 0.0
     if due_rebal:
@@ -758,7 +788,12 @@ def run_forward_paper_tick(
     _universes, goal100_specs = load_goal100_catalog()
     _start_new_tracks(state_path, ticks_path, (*ah_specs, *sa2_specs, *goal100_specs))
 
-    snapshot = fetcher(cache_path, now) if fetcher is not None else fetch_market_snapshot(cache_path, now_utc=now)
+    held_funding = (read_json_safe(state_path) or {}).get("held_funding_hourly")
+    snapshot = (
+        fetcher(cache_path, now)
+        if fetcher is not None
+        else fetch_market_snapshot(cache_path, now_utc=now, held_funding=held_funding if isinstance(held_funding, dict) else None)
+    )
     _persist_latest_cboe_skew(data_root, snapshot.yf_daily, as_of_day=pd.Timestamp(now).floor("D"))
     uw_greek_path = data_root / UW_FEED_DIR_NAME / "greek_exposure.parquet"
     uw_greek_df = pd.DataFrame()
@@ -795,11 +830,15 @@ def run_forward_paper_tick(
                 uw_tables[tbl] = pd.read_parquet(tp)
             except Exception as exc:
                 logger.warning("Failed reading UW table %s: %s", tp, exc)
+    # Two Goal-100 strategies need the option skew. Without a single value they never start, and the page must say why.
+    skew = uw_tables.get("skew_cm", pd.DataFrame())
+    skew_rows = int(skew[["rr25_cm30", "rr25_cm60"]].notna().all(axis=1).sum()) if {"rr25_cm30", "rr25_cm60"}.issubset(skew.columns) else 0
+    venue_health["uw_skew"] = {"status": "ok" if skew_rows else "no_data", "rows": skew_rows}
 
     perp_for_regime = snapshot.perp_daily
     if not snapshot.hl_ext_daily.empty and not snapshot.perp_daily.empty:
         perp_for_regime = pd.concat(
-            [snapshot.perp_daily[["day", "coin", "close"]], snapshot.hl_ext_daily[["day", "coin", "close"]]],
+            [snapshot.hl_ext_daily[["day", "coin", "close"]], snapshot.perp_daily[["day", "coin", "close"]]],
             ignore_index=True,
         ).drop_duplicates(subset=["day", "coin"], keep="last")
     elif not snapshot.hl_ext_daily.empty:
@@ -890,6 +929,11 @@ def run_forward_paper_tick(
         "current_market_phase": phase_hyst3,
         "current_market_phase_raw": phase_raw,
         "venue_health": venue_health,
+        "held_funding_hourly": {
+            coin: snapshot.hl_all_funding_hourly[coin]
+            for coin in sorted({c for doc in new_docs for c in doc["positions"]})
+            if coin in snapshot.hl_all_funding_hourly
+        },
         "candidates": new_docs,
     }
     write_json_atomic(state_path, state)

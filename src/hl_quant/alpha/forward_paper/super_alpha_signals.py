@@ -26,6 +26,7 @@ from hl_quant.alpha.forward_paper.goal100_signals import (
     _clip_scale_weights,
     _cs_z_series,
     _to_utc_ts,
+    _traded_days,
 )
 from hl_quant.alpha.forward_paper.super_alpha_catalog import load_super_alpha_catalog
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot
@@ -36,7 +37,7 @@ _EXCLUDED_COINS = frozenset({"PAXG"})
 
 def _hl_panel(snapshot: MarketSnapshot, col: str, cutoff_day: pd.Timestamp) -> pd.DataFrame:
     frames = []
-    for df in (snapshot.perp_daily, snapshot.hl_ext_daily):
+    for df in (snapshot.hl_ext_daily, snapshot.perp_daily):  # the bars downloaded on this tick win over the cache
         if df is not None and not df.empty and {"day", "coin", col}.issubset(df.columns):
             frames.append(df[["day", "coin", col]])
     if not frames:
@@ -60,7 +61,7 @@ def _yf_close(snapshot: MarketSnapshot, cutoff_day: pd.Timestamp) -> pd.DataFram
     if sub.empty:
         return pd.DataFrame()
     sub = sub.drop_duplicates(subset=["day", "ticker"], keep="last")
-    return sub.pivot(index="day", columns="ticker", values="close").sort_index()
+    return _traded_days(sub.pivot(index="day", columns="ticker", values="close").sort_index())
 
 
 def _btc_betas(close: pd.DataFrame, window: int = 30) -> pd.Series:
