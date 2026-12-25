@@ -4,6 +4,7 @@ import { useLang } from "../i18n";
 import { useColumnSort } from "../tableSort";
 import { ARTIFACT_SORT_SPEC, JOB_SORT_SPEC } from "../tableSorts/opsSorts";
 import type { BuildInfo, OverviewPayload } from "../types";
+import { JobErrors } from "./JobErrors";
 import { GlossarySortTh } from "./SortTh";
 import { KpiLabel, SectionTitle } from "./Tooltip";
 
@@ -146,14 +147,7 @@ export function SystemWorkspace({
                         : j.state}
                     </span>
                     {!j.enabled && <div className="section-sub">{j.status_reason}</div>}
-                    {j.last_error && (
-                      <div
-                        className={`section-sub ${j.state === "interrupted" ? "warn" : "neg"} mono`}
-                        style={{ whiteSpace: "normal", maxWidth: 320 }}
-                      >
-                        {j.last_error}
-                      </div>
-                    )}
+                    <JobErrors job={j} />
                   </td>
                   <td className="mono">{j.last_finished_at_utc ?? "—"}</td>
                   <td className="num">{fx(j.last_duration_s, 1, t("s", "с"))}</td>

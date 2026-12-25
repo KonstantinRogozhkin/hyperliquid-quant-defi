@@ -494,6 +494,8 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) ->
             if ts_ms <= 0:
                 continue
             job = str(rec.get("job") or "?")[:64]
+            partial = str(rec.get("partial") or "")[:64]  # a run of one book or portfolio, not of the whole job
+            label = f"{job} ({partial})" if partial else job
             state = str(rec.get("state") or "unknown")
             dur = _f(rec.get("duration_s"))
             code = rec.get("exit_code")
@@ -507,12 +509,13 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) ->
                     category="scheduler",
                     mode="system",
                     strategy_id=_job_strategy(job),
-                    title_en=f"Job {job}: {state}",
-                    title_ru=f"Job {job}: {_STATE_RU.get(state, state)}",
+                    title_en=f"Job {label}: {state}",
+                    title_ru=f"Job {label}: {_STATE_RU.get(state, state)}",
                     detail_en=f"{dur:.1f} s · exit {code} · attempts {attempts}",
                     detail_ru=f"{dur:.1f} с · exit {code} · попыток {attempts}",
                     context={
                         "job": job,
+                        **({"partial": partial} if partial else {}),
                         "state": state,
                         "exit_code": code,
                         "duration_s": round(dur, 2),
