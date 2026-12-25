@@ -14,7 +14,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,6 +32,7 @@ from hl_quant.apps.crowdcent.v3_pipeline import (
     build_daily_slot_specs,
 )
 from hl_quant.common.degradation import note_degraded
+from hl_quant.common.env import env_str
 from hl_quant.common.io import write_json_atomic
 
 __all__ = [
@@ -259,10 +259,10 @@ def _resolve_colab_auth_mode(auth_mode: str | None = "auto") -> str:
     raw = str(auth_mode or "auto").strip().lower()
     if raw in ("adc", "oauth2"):
         return raw
-    env_auth = str(os.getenv("COLAB_CLI_AUTH") or "").strip().lower()
+    env_auth = env_str("COLAB_CLI_AUTH", "").strip().lower()
     if env_auth in ("adc", "oauth2"):
         return env_auth
-    gac = str(os.getenv("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
+    gac = env_str("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if gac and Path(gac).is_file():
         return "adc"
     default_adc = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
