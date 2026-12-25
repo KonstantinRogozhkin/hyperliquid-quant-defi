@@ -324,6 +324,7 @@ class _Exchange:
         self.refusing, self.oid, self.open, self.sent = False, 0, {}, []  # type: ignore[var-annotated]
         self.fills: list[dict[str, Any]] | None = []  # ``None``: the request fails
         self.positions: list[dict[str, Any]] = []
+        self.refusal = RATE_LIMITED
         self.cancels_unreadable = False
         self.pulled: list[list[str]] = []  # sides taken off by each cancel request
 
@@ -345,7 +346,7 @@ class _Exchange:
     def _place(self, orders: list[ex.PlannedOrder], kind: str) -> list[dict[str, Any]]:
         self.sent.append((kind, orders[0].coin))
         if self.refusing:
-            return [{"mode": "testnet_live", "response": _statuses({"error": RATE_LIMITED})} for _ in orders]
+            return [{"mode": "testnet_live", "response": _statuses({"error": self.refusal})} for _ in orders]
         out = []
         for o in orders:
             self.oid += 1
@@ -381,11 +382,11 @@ def _bbo(coin: str, px: float) -> dict[str, Any]:
     return {"channel": "bbo", "data": {"coin": coin, "time": int(time.time() * 1000), "bbo": sides}}
 
 
-def _session(venue: _Exchange, coins: list[str], max_inventory_usd: float = 100.0, **kwargs: Any) -> dict[str, Any]:
+def _session(venue: _Exchange, coins: list[str], min_action_interval_ms: int = 0, **kwargs: Any) -> dict[str, Any]:
     with httpx.Client(transport=httpx.MockTransport(venue.handler)) as client:
         return asyncio.run(mm.run_multi_coin_mm_ws_session(
-            coins, venue, account_address=ADDR, execute_live=True, client=client, min_action_interval_ms=0,  # type: ignore[arg-type]
-            params=mm.ASParams(base_order_usd=30.0, max_inventory_usd=max_inventory_usd), **kwargs,
+            coins, venue, account_address=ADDR, execute_live=True, client=client,  # type: ignore[arg-type]
+            min_action_interval_ms=min_action_interval_ms, params=mm.ASParams(base_order_usd=30.0), **kwargs,
         ))
 
 
@@ -405,6 +406,33 @@ def test_address_rate_limit_pauses_every_coin_but_a_shock_still_pulls_quotes() -
     btc = _session(venue, ["BTC", "ETH"], ws_messages=messages())["summaries"]["BTC"]
     assert venue.sent == [("place", "ETH"), ("place", "BTC"), ("cancel", "ETH")]  # it used to be 20 packets for BTC
     assert btc.halt_events.count("address_rate_limited") == 1 and btc.rate_limit_throttles == 19
+
+
+def test_refused_order_waits_for_the_action_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only an accepted order used to start the interval: a refused one was sent again with the next book message."""
+    venue = _Exchange()
+    venue.refusing, venue.refusal = True, "Post only order would have immediately matched, bbo was 89990@90010."
+
+    class Socket:
+        async def __aenter__(self) -> Socket:
+            return self
+
+        async def __aexit__(self, *_a: Any) -> bool:
+            return False
+
+        async def send(self, _msg: str) -> None:
+            return None
+
+        async def recv(self) -> str:
+            await asyncio.sleep(0.02)
+            return json.dumps(_bbo("BTC", 90_000))
+
+    monkeypatch.setattr(websockets, "connect", lambda *_a, **_k: Socket())
+    out = _session(
+        venue, ["BTC"], min_action_interval_ms=400, duration_sec=1.0, enable_lead_lag=False, enable_dead_man_switch=False
+    )["summaries"]["BTC"]
+    assert out.ticks_observed > 15 and 1 <= venue.sent.count(("place", "BTC")) <= 3
+    assert "address_rate_limited" not in out.halt_events
 
 
 def test_rate_limit_pause_still_pulls_a_side_the_model_has_dropped() -> None:
