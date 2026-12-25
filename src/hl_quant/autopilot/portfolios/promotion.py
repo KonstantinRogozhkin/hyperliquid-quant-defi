@@ -10,6 +10,10 @@ open, and a day with a gap of more than 6 hours between ticks is not covered. On
 cover, the daily delta (candidate minus live fund) is valued on the live fund's NAV at the day's open and
 scored with the forward trial's own rule (``excess.score_excess``, shared with the trial cohort):
 
+Only the days both ran the policies they run now are counted: the comparison starts at the last ``config_hash``
+change of either ledger, and for an AI Arena arm not before the Arena's current period. Days against a policy the
+fund has already replaced say nothing about replacing the one it runs.
+
 * at least 30 aligned days;
 * the stationary-bootstrap 95% CI of the mean daily delta lies above 0;
 * the summed delta stays above 0 without the candidate's best day;
@@ -24,12 +28,14 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT, arena_period_start_ms
 from hl_quant.autopilot.portfolios.excess import (
-    LEDGER_COLUMNS,
+    LEDGER_COLUMNS as EXCESS_COLUMNS,
     MAX_DRAWDOWN_PCT,
     MIN_DAYS,
     daily_excess,
     day_iso,
+    latest_epoch,
     max_drawdown_pct,
     paired_delta_usd,
     score_excess,
@@ -37,15 +43,39 @@ from hl_quant.autopilot.portfolios.excess import (
 )
 from hl_quant.autopilot.portfolios.spec import PRIMARY_ID
 
+# What the gate reads from a tick ledger: the excess over Tier-0 and the policy each tick ran on.
+LEDGER_COLUMNS = (*EXCESS_COLUMNS, "config_hash")
+
+
+def _policy_start_ms(ticks: pd.DataFrame | None) -> int | None:
+    """First tick of the policy this ledger runs now, or ``None`` when the ledger does not name its policies."""
+    if ticks is None or ticks.empty or not {"tick_ms", "config_hash"} <= set(ticks.columns):
+        return None
+    current = latest_epoch(ticks)
+    # Without a hash on its last tick the current policy is unknown: nothing before it can be counted.
+    return int(ticks["tick_ms"].max() if current.empty else current["tick_ms"].iloc[0])
+
 
 def promotion_gate(
-    candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataFrame | None, *, has_limits: bool = True
+    candidate_ticks: pd.DataFrame | None,
+    primary_ticks: pd.DataFrame | None,
+    *,
+    has_limits: bool = True,
+    since_ms: int | None = None,
 ) -> dict[str, Any]:
     """Score a virtual portfolio's track against the live fund's on their aligned days. Read only.
 
     ``has_limits=False`` marks a portfolio without risk limits (the forward trial's unconstrained control, profile
     A): it is scored like any other but never ``ready``, since the live fund's file must list every limit.
+    ``since_ms`` starts the comparison no earlier than that (a cohort's own period).
     """
+    starts = [ms for ms in (since_ms, _policy_start_ms(candidate_ticks), _policy_start_ms(primary_ticks)) if ms]
+    since = max(starts, default=None)
+    if since is not None:
+        candidate_ticks, primary_ticks = (
+            None if ticks is None or "tick_ms" not in ticks.columns else ticks[ticks["tick_ms"] >= since]
+            for ticks in (candidate_ticks, primary_ticks)
+        )
     candidate = daily_excess(candidate_ticks)
     primary = daily_excess(primary_ticks)
     aligned = [
@@ -99,7 +129,11 @@ def promotion_gate(
 
 def promotion_field(spec: Any, candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataFrame | None) -> dict[str, Any]:
     """``{"promotion": ...}`` for a virtual portfolio's compare row; a portfolio without limits is never ready."""
-    return {"promotion": promotion_gate(candidate_ticks, primary_ticks, has_limits=spec.policy is not None)}
+    since_ms: int | None = None
+    if spec.cohort == AI_ARENA_COHORT and candidate_ticks is not None and len(candidate_ticks):
+        since_ms = arena_period_start_ms(int(candidate_ticks["tick_ms"].max()))
+    gate = promotion_gate(candidate_ticks, primary_ticks, has_limits=spec.policy is not None, since_ms=since_ms)
+    return {"promotion": gate}
 
 
 __all__ = ["LEDGER_COLUMNS", "MIN_DAYS", "daily_excess", "promotion_field", "promotion_gate", "virtual_excess_pct"]
