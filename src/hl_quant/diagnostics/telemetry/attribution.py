@@ -562,12 +562,13 @@ def build_autopilot_attribution_payload(
             )
     cum_turnover_usd = max(cum_turnover_usd, rebal_turnover_sum)
 
-    # The fund state files risk-budget cuts under ``cap_breach``: next to a complete journal it would count them twice.
+    # The fund state files risk-budget cuts under ``cap_breach``: the journal has already counted those.
     state_reasons = dict_or_empty((ap or {}).get("rebalance_reasons"))
     if cutoff_ms <= 0 and sum(int(_f(v)) for v in state_reasons.values()) > sum(rebalance_reasons.values()):
         for rk, rv in state_reasons.items():
             nr = normalize_rebalance_reason(str(rk))
-            rebalance_reasons[nr] = max(rebalance_reasons.get(nr, 0), int(_f(rv)))
+            named = rebalance_reasons.get("risk_budget", 0) if nr == "cap_breach" else 0
+            rebalance_reasons[nr] = max(rebalance_reasons.get(nr, 0), int(_f(rv)) - named)
 
     # Pairwise sleeve return correlation matrix (Ledoit-Wolf shrunk for short windows) & max 24h sleeve NAV move (intraday, Day-1 ready)
     series_map: dict[str, pd.Series] = {}

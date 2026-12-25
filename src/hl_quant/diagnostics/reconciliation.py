@@ -830,7 +830,7 @@ def build_doctor_diagnostics_payload(
         )
     )
 
-    from hl_quant.diagnostics.doctor import anomaly_from_check, complete_anomaly_entries, evaluate_system_invariants
+    from hl_quant.diagnostics.doctor import anomaly_from_check, complete_anomaly_entries, evaluate_system_invariants, utf8_safe
 
     invariants, invariants_summary, active_anomalies = evaluate_system_invariants(
         data_root,
@@ -948,10 +948,10 @@ def build_doctor_diagnostics_payload(
             "warn": warn_cnt,
             "crit": crit_cnt,
         },
-        "checks": checks,
+        "checks": utf8_safe(checks),
         "invariants_summary": invariants_summary,
-        "invariants": invariants,
-        "active_anomalies": complete_anomaly_entries(active_anomalies),
+        "invariants": utf8_safe(invariants),
+        "active_anomalies": utf8_safe(complete_anomaly_entries(active_anomalies)),
     }
 
 

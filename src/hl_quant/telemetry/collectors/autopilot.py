@@ -78,6 +78,9 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
                 b.emit("hl_portfolio_netting_savings_usd", ap_rt.get("netting_fee_savings_usd"), help_text="Estimated cross-sleeve portfolio netting fee savings USD")
             if ap_rt.get("netting_efficiency_pct") is not None:
                 b.emit("hl_portfolio_netting_efficiency_pct", ap_rt.get("netting_efficiency_pct"), help_text="Cross-sleeve portfolio netting efficiency %")
+        # The fund also holds a book through the overlay, which is not in the sleeve weights.
+        overlay = dict_or_empty(ap_st.get("portable_alpha_overlay_usd"))
+        gross_usd = _num(ap_st.get("gross_equity_usd")) or 0.0
         for sl in ap_st.get("sleeves") or []:
             if not isinstance(sl, dict) or not sl.get("name"):
                 continue
@@ -86,7 +89,8 @@ def collect_autopilot(b: _PromBuilder, ctx: MetricsContext) -> None:
             b.emit("hl_autopilot_sleeve_actual_pct", sl.get("actual_weight_pct"), help_text="Autopilot sleeve actual weight %", labels=s_lbl)
             b.emit("hl_autopilot_sleeve_drift_pct", sl.get("drift_pct"), help_text="Autopilot sleeve weight drift %", labels=s_lbl)
             b.emit("hl_autopilot_sleeve_allocation_usd", sl.get("allocation_usd"), help_text="Autopilot sleeve allocation USD", labels=s_lbl)
-            ctx.fund_weights_pct[str(sl["name"])] = _num(sl.get("actual_weight_pct")) or 0.0
+            overlay_pct = (_num(overlay.get(sl["name"])) or 0.0) / gross_usd * 100.0 if gross_usd > 0.0 else 0.0
+            ctx.fund_weights_pct[str(sl["name"])] = round((_num(sl.get("actual_weight_pct")) or 0.0) + overlay_pct, 4)
         cta_assets = (ap_st.get("cta_state") or {}).get("assets") or {}
         if isinstance(cta_assets, dict):
             for coin, ainfo in cta_assets.items():

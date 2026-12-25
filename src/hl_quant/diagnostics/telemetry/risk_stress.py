@@ -203,13 +203,14 @@ def build_risk_stress_payload(
         if str(c).strip().upper() != "BTC" and not _is_non_crypto_symbol(str(c))
     )
 
-    # Net altcoins of the XS books and the promoted pool, scaled to the fund's money in each of them
+    # Net altcoins of the XS books and the promoted pool, scaled to the fund's money in each of them (overlay included)
+    overlay_usd = dict_or_empty((ap_norm or {}).get("portable_alpha_overlay_usd"))
     for x_strat in sorted(_XSEC_ENGINE_SLEEVES):
         s_doc = ov[x_strat] if isinstance(ov.get(x_strat), dict) else _read_json(data_root / _STRATEGY_FOLDERS[x_strat] / "state.json")
         s_eq = _f(s_doc.get("equity_usd")) if isinstance(s_doc, dict) else 0.0
         if not isinstance(s_doc, dict) or s_eq <= 0.0:
             continue
-        x_scale = alloc_map.get(x_strat, 0.0) / s_eq if has_autopilot else 1.0
+        x_scale = (alloc_map.get(x_strat, 0.0) + max(0.0, _f(overlay_usd.get(x_strat)))) / s_eq if has_autopilot else 1.0
         alt_net_usd += x_scale * sum(
             _f(p.get("signed_notional_usd"))
             for coin, p in dict_or_empty(s_doc.get("positions")).items()

@@ -120,6 +120,17 @@ def complete_anomaly_entries(entries: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
+def utf8_safe(value: Any) -> Any:
+    """``value`` without lone surrogates: half of an emoji in a vendor's name fails the encoding of the whole answer."""
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {utf8_safe(k): utf8_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [utf8_safe(v) for v in value]
+    return value
+
+
 def evaluate_system_invariants(
     data_root: Path,
     *,

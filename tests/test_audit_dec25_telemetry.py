@@ -99,6 +99,8 @@ def test_a_malformed_anomaly_never_takes_the_doctor_down(tmp_path: Path, monkeyp
         {},
         "plain text",
         None,
+        {"id": "half_emoji", "message": "coin \ud83d", "metric_value": {"\ud83d": ["\ud83d"]}},
+        {"id": "not_json", "message": "not json", "metric_value": float("nan"), "threshold": {1, 2}, 5: object()},
     ]
     evaluate = doctor_module.evaluate_system_invariants
 
@@ -113,7 +115,7 @@ def test_a_malformed_anomaly_never_takes_the_doctor_down(tmp_path: Path, monkeyp
         assert response.status_code == 200, path
         shown = response.json()["active_anomalies"][-len(broken) :]
         assert [a["message"] for a in shown] == [
-            "only_an_id", "only a summary", "{'text': 'x'}", "UNKNOWN_ANOMALY", "plain text", "None",
+            "only_an_id", "only a summary", "{'text': 'x'}", "UNKNOWN_ANOMALY", "plain text", "None", "coin ?", "not json",
         ]
         assert all(isinstance(a[k], str) for a in shown for k in ("code", "severity", "component", "message"))
 
@@ -246,6 +248,11 @@ def test_desk_totals_and_risk_figures_cover_every_paper_book() -> None:
     assert _by_strategy(got, "hl_strategy_fund_weight_pct") == {
         "spot_perp_hlp": 0.0, "xs_funding_vr_paper": 7.85, "xsec_alpha_paper": 0.0,
     }
+    # Held through the overlay alone, the book is still the fund's: its drawdown stays a critical alert.
+    overview["autopilot"]["portable_alpha_overlay_usd"] = {"xsec_alpha_paper": 12_450.0}
+    got = _samples(render_prometheus_metrics(overview, analytics=analytics))
+    assert _by_strategy(got, "hl_strategy_fund_weight_pct")["xsec_alpha_paper"] == 5.0
+    assert (got["hl_desk_total_open_positions"], got["hl_desk_experimental_open_positions"]) == (25, 0)
 
 
 def test_testnet_execution_gauges_measure_testnet_only(tmp_path: Path) -> None:
@@ -320,7 +327,7 @@ def test_fund_report_names_risk_cuts_and_measures_one_turnover(tmp_path: Path) -
     # A journal shorter than the counters of the state (an old install) still shows those counters.
     _write(tmp_path / "hl_autopilot" / "state.json", {**fund, "rebalance_reasons": {"weight_drift": 90, "cap_breach": 3}})
     old = build_autopilot_attribution_payload(tmp_path, window="itd", now_ms=now)
-    assert old["rebalance_reasons"]["weight_drift"] == 90
+    assert old["rebalance_reasons"] == {"weight_drift": 90, "cap_breach": 1, "risk_budget": 2}  # the cuts still count once
 
 
 def test_the_altcoin_stress_sees_the_xs_books_of_the_fund(tmp_path: Path) -> None:
@@ -334,9 +341,14 @@ def test_the_altcoin_stress_sees_the_xs_books_of_the_fund(tmp_path: Path) -> Non
         "sleeve_allocations_usd": {"xs_funding_vr_paper": 25_000.0, "xsec_alpha_paper": 0.0, "tier0_lending_reserve": 225_000.0},
     }
     overview = {"autopilot": fund, "xs_funding_vr_paper": book, "xsec_alpha_paper": book}
-    stress = {s["scenario"]: s["portfolio_pnl_usd"] for s in build_risk_stress_payload(tmp_path, overview=overview)["scenarios"]}
+
+    def alts_down() -> float:
+        return next(s["portfolio_pnl_usd"] for s in build_risk_stress_payload(tmp_path, overview=overview)["scenarios"] if s["scenario"] == "alts_down_35")
+
     # Half of the held book: ($9 000 - $3 000) / 2 = $3 000 of net altcoins; the unfunded book adds nothing.
-    assert stress["alts_down_35"] == -1_050.0
+    assert alts_down() == -1_050.0
+    fund["portable_alpha_overlay_usd"] = {"xsec_alpha_paper": 5_000.0}  # a tenth of the other book
+    assert alts_down() == -1_260.0
 
 
 def test_the_dormant_model_message_counts_the_coins_in_selection(tmp_path: Path) -> None:
