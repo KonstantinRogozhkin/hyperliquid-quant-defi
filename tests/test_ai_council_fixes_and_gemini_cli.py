@@ -107,13 +107,21 @@ def test_gemini_cli_env_scrubbing_and_model_fallback(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("HL_TESTNET_PRIVATE_KEY", "0xdeadbeef")
     monkeypatch.setenv("HL_AI_COUNCIL_GEMINI_API_KEY", "secret-council")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot123:abc")
-    monkeypatch.setenv("SAFE_KEEP_VAR", "ok")
+    monkeypatch.setenv("SOME_NEW_WORKER_VAR", "secret-nobody-listed")
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
 
     clean = gemini_cli.build_scrubbed_gemini_cli_env()
-    for leaked in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "HL_TESTNET_PRIVATE_KEY", "HL_AI_COUNCIL_GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN"):
+    for leaked in (
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "HL_TESTNET_PRIVATE_KEY",
+        "HL_AI_COUNCIL_GEMINI_API_KEY",
+        "TELEGRAM_BOT_TOKEN",
+        "SOME_NEW_WORKER_VAR",
+    ):
         assert leaked not in clean
     assert clean["NO_BROWSER"] == "true"
-    assert clean["SAFE_KEEP_VAR"] == "ok"
+    assert clean["PATH"] and clean["LC_ALL"] == "C.UTF-8"
 
     assert gemini_cli.normalize_agy_model("gemini-4-helium", "high") == ("gemini-helium-high", "high")
     assert gemini_cli.normalize_agy_model("gemini-4-neon", None) == ("gemini-4-neon-high", "high")

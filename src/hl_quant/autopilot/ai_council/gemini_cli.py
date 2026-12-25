@@ -36,18 +36,33 @@ _AGY_EFFORT_SUFFIXED_BASES: frozenset[str] = frozenset({
 })
 _SAFE_STATUS_RE = re.compile(r"[^A-Za-z0-9_-]")
 
-_SCRUBBED_ENV_PREFIXES: tuple[str, ...] = (
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "HL_AI_COUNCIL_",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "OPENROUTER_API_KEY",
-    "HL_TESTNET_",
-    "HL_MM_TESTNET_",
-    "TELEGRAM_",
-    "DOKPLOY_",
-)
+# All the CLI may inherit from the worker: what it needs to start and to reach the network. An allowlist, so a key
+# added to the worker later stays out without anyone remembering this file.
+_CLI_ENV_NAMES: frozenset[str] = frozenset({
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "TZ",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "LANGUAGE",
+    "GEMINI_CLI_HOME",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+})
+_CLI_ENV_PREFIXES: tuple[str, ...] = ("LC_", "XDG_")
 
 _MODEL_NOT_FOUND_MARKERS: tuple[str, ...] = (
     "not found",
@@ -116,11 +131,11 @@ def resolve_gemini_cli_bin() -> str | None:
 
 def build_scrubbed_gemini_cli_env() -> dict[str, str]:
     """Build a minimal subprocess env forcing OAuth and withholding all API/trading secrets."""
-    clean: dict[str, str] = {}
-    for key, value in os.environ.items():
-        if key.startswith(_SCRUBBED_ENV_PREFIXES):
-            continue
-        clean[key] = value
+    clean = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in _CLI_ENV_NAMES or key.startswith(_CLI_ENV_PREFIXES)
+    }
     home_override = env_str("GEMINI_CLI_HOME").strip()
     if home_override:
         clean["HOME"] = home_override
@@ -177,7 +192,7 @@ def _precompute_toolset_records(toolset: QuantToolset) -> tuple[dict[str, Any], 
         key = name if name not in outputs else f"{name}_{idx}"
         outputs[key] = result
         summary = {k: v for k, v in result.items() if k != "validation"}
-        records.append(ToolCallRecord(name=name, arguments=args, result_summary=summary))
+        records.append(ToolCallRecord(name=name, arguments=args, result_summary=summary, precomputed=True))
     return outputs, records
 
 

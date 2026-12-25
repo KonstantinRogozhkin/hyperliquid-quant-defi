@@ -289,6 +289,7 @@ export function AiArenaInspector({
                             {tools.map((tc, ti) => (
                               <div key={`${tc.name}-${ti}`} style={{ fontSize: 12, padding: "6px 8px", borderRadius: 6, background: "rgba(255,255,255,0.03)" }}>
                                 <code>{tc.name}</code>
+                                {tc.precomputed && <span className="muted"> · {t("precomputed, not called by the model", "посчитано заранее, модель не вызывала")}</span>}
                                 <div className="muted" style={{ marginTop: 2, wordBreak: "break-word" }}>
                                   {JSON.stringify(tc.arguments)} → {JSON.stringify(tc.result_summary)}
                                 </div>

@@ -8,7 +8,13 @@ from typing import Any
 
 import numpy as np
 
-from hl_quant.autopilot.ai_council.packet import DAYS_PER_YEAR, FundStatePacket, SleeveStateRow
+from hl_quant.autopilot.ai_council.packet import (
+    DAYS_PER_YEAR,
+    FundStatePacket,
+    SleeveStateRow,
+    move_cost_frac,
+    reserve_sleeve_id,
+)
 from hl_quant.autopilot.ai_council.validator import validate_allocation
 
 STRESS_SCENARIOS: tuple[str, ...] = (
@@ -101,12 +107,11 @@ class QuantToolset:
         turnover_one_way = 0.0
         cost_usd = 0.0
         for sid, row in self._by_id.items():
-            cand_w = max(0.0, float(weights.get(sid, 0.0)))
-            dw = abs(cand_w - row.current_weight)
-            if dw <= 1e-9:
+            dw = max(0.0, float(weights.get(sid, 0.0))) - row.current_weight
+            if abs(dw) <= 1e-9:
                 continue
-            turnover_one_way += 0.5 * dw
-            cost_usd += nav * dw * row.deployed_frac * (row.rebalance_cost_bps_oneway / 1e4)
+            turnover_one_way += 0.5 * abs(dw)
+            cost_usd += nav * move_cost_frac(row, dw)
         return round(turnover_one_way, 6), round(cost_usd, 4)
 
     def _expected_apr_pct(self, weights: Mapping[str, float]) -> float:
@@ -138,6 +143,69 @@ class QuantToolset:
         sharpe = (excess_apr / ann_vol) if ann_vol > 1e-8 else 0.0
         sortino = sharpe * 1.15 if sharpe > 0 else sharpe
         return round(ann_vol * 100.0, 4), round(max(-20.0, min(20.0, sharpe)), 4), round(max(-20.0, min(20.0, sortino)), 4)
+
+    def _execution_preview(
+        self, weights: Mapping[str, float], *, cost_usd: float, apr_gain_pct: float, payback_days: float | None
+    ) -> dict[str, Any] | None:
+        """Would the executor trade these weights now, by the bands and pauses in ``packet.execution``."""
+        rules = self.packet.execution
+        if rules is None:
+            return None
+        reserve = reserve_sleeve_id(self.packet)
+        shifts: dict[str, float] = {}
+        bought = cut = stack_held = stack_kept = 0.0
+        for sid, row in self._by_id.items():
+            w = max(0.0, float(weights.get(sid, 0.0)))
+            shift = shifts[sid] = w - row.current_weight
+            if row.asset_class == "passive_fixed":
+                stack_held += row.current_weight
+                stack_kept += w
+            if shift > 0.0 and sid != reserve:
+                bought += shift
+            elif shift < 0.0 and not row.is_passive and not (w <= 1e-6 and row.open_positions_count == 0):
+                cut -= shift
+        outflow = -shifts.get(reserve or "", 0.0)
+        from_reserve = (
+            outflow >= rules.from_reserve.min_shift
+            and bought > 0.005
+            and (cut <= 0.005 or (rules.reserve_over_cap and outflow >= max(0.10, 3.0 * cut) and bought >= 2.0 * cut))
+        )
+        if rules.free is not None and cost_usd <= 0.01 and apr_gain_pct > 0.0:
+            kind, rule = "free", rules.free
+        elif from_reserve:
+            kind, rule = "from_reserve", rules.from_reserve
+        else:
+            kind, rule = "rotation", rules.rotation
+        largest = round(max((abs(d) for d in shifts.values()), default=0.0), 5)
+        total = round(sum(abs(d) for d in shifts.values()), 5)
+        max_payback = rules.yield_stack_sale_max_payback_days
+        hours: float | None = None
+        reason: str | None = None
+        if largest < rule.min_shift and (rule.min_total_shift is None or total < rule.min_total_shift):
+            reason = "below_band"
+        elif (
+            max_payback is not None
+            and cost_usd > 0.01
+            and stack_kept < min(stack_held, self.packet.constraints.max_yield_stack_weight) - 0.01
+            and (apr_gain_pct <= 0.0 or payback_days is None or payback_days > max_payback)
+        ):
+            reason = "yield_stack_sale_does_not_pay_back"
+        elif stack_held - stack_kept >= 0.005 and rules.yield_stack_sale_hours_left > max(0.0, rule.hours_left):
+            reason, hours = "yield_stack_bought_recently", rules.yield_stack_sale_hours_left
+        elif rule.hours_left > 0.0:
+            reason, hours = "cooldown", rule.hours_left
+        step = rules.max_active_step
+        return {
+            "will_trade": reason is None,
+            "reason": reason,
+            "hours_until_trade": 0.0 if reason is None else hours,
+            "rule": kind,
+            "largest_shift": largest,
+            "total_shift": total,
+            "cut_to_max_active_step": sorted(
+                sid for sid, d in shifts.items() if step and not self._by_id[sid].is_passive and abs(d) > step + 1e-6
+            ),
+        }
 
     def simulate_allocation(self, candidate_weights: dict[str, float]) -> dict[str, Any]:
         """Simulate expected return, risk, rebalance cost, payback, 2x cost stress, and hard-limit validity."""
@@ -200,6 +268,9 @@ class QuantToolset:
             "issuer_exposure": {
                 k: round(v, 5) for k, v in sorted(issuer_exp.items(), key=lambda kv: -abs(kv[1]))[:5]
             },
+            "execution": self._execution_preview(
+                candidate_weights, cost_usd=rebal_cost_usd, apr_gain_pct=exp_apr - cur_apr, payback_days=payback_days
+            ),
             "validation": validation.model_dump(),
         }
 
@@ -260,7 +331,7 @@ class QuantToolset:
             return self.compute_correlation_matrix(sleeve_ids, window_days)
 
         def simulate_allocation(candidate_weights: dict[str, float]) -> dict[str, Any]:
-            """Simulate expected APR, Sharpe, turnover, rebalance cost, 2x cost stress, and risk validation."""
+            """Simulate expected APR, Sharpe, turnover, rebalance cost, 2x cost stress, risk validation, and execution."""
             return self.simulate_allocation(candidate_weights)
 
         def stress_test_portfolio(

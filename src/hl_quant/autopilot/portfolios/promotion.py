@@ -130,7 +130,7 @@ def promotion_gate(
 def promotion_field(spec: Any, candidate_ticks: pd.DataFrame | None, primary_ticks: pd.DataFrame | None) -> dict[str, Any]:
     """``{"promotion": ...}`` for a virtual portfolio's compare row; a portfolio without limits is never ready."""
     since_ms: int | None = None
-    if spec.cohort == AI_ARENA_COHORT and candidate_ticks is not None and len(candidate_ticks):
+    if spec.cohort == AI_ARENA_COHORT and candidate_ticks is not None and len(candidate_ticks.get("tick_ms", ())):
         since_ms = arena_period_start_ms(int(candidate_ticks["tick_ms"].max()))
     gate = promotion_gate(candidate_ticks, primary_ticks, has_limits=spec.policy is not None, since_ms=since_ms)
     return {"promotion": gate}
