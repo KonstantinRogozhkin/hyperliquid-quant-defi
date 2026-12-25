@@ -297,6 +297,9 @@ export const GLOSSARY = {
   dmSources: { en: "Data sources", ru: "Источники данных" },
   dmSingleLeg: { en: "Price vs entry", ru: "Цена против входа" },
   dmReserve: { en: "Yield reserve", ru: "Доходный резерв" },
+  dmStackPt: { en: "Fixed-rate Pendle PT", ru: "Pendle PT с фиксированной ставкой" },
+  dmStackFloating: { en: "Yield-bearing stablecoin", ru: "Доходный стейблкоин" },
+  dmStackHedged: { en: "Hedged HYPE staking", ru: "Стейкинг HYPE с хеджем" },
 
   /* ───────────────────────────── Market Radar: scanner-row modal & cell tips ───────────────────────────── */
   kpiBorosTop: { en: "Top Fixed Rate (Pendle Boros)", ru: "Лучшая фикс. ставка (Boros)" },

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { dealCategory, dealKey, isExpDeal, isFundRow, matchesSleeveDeal, modalDeal } from "../fundDeals";
 import type { DealCategory, DealRow, FundDeals } from "../fundDeals";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
@@ -201,6 +201,7 @@ export function OpenDealsSection({
   const [query, setQuery] = useState<string>("");
   const [sort, setSort] = useState<DealSortKey>("default");
   const [showAll, setShowAll] = useState<boolean>(false);
+  const sectionRef = useRef<HTMLElement>(null);
   const { rows: openDeals, inFundDollars, dealCount } = deals;
 
   const accountDeals = data?.payback?.open_positions ?? [];
@@ -267,7 +268,14 @@ export function OpenDealsSection({
     // past row 20 or outside the current filter is revealed rather than dropped.
     resetFilters();
     setShowAll(true);
-    setOpenDealKey(initialDealKey);
+    const row = openDeals.find((d) => dealKey(d) === initialDealKey);
+    if (row && modalDeal(row) === null) {
+      // A basket leg has no chart to open: leave its rows in the table instead.
+      setQuery(row.symbol);
+      sectionRef.current?.scrollIntoView?.({ block: "start" });
+    } else {
+      setOpenDealKey(initialDealKey);
+    }
     onInitialDealConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialDealKey, onInitialDealConsumed]);
@@ -296,7 +304,7 @@ export function OpenDealsSection({
 
   return (
     <>
-      <section className="card">
+      <section className="card" ref={sectionRef} style={{ scrollMarginTop: 84 }}>
         <div className="section-header">
           <div>
             <SectionTitle k="secActiveDeals" suffix={dealCount === null ? undefined : ` (${fmtInt(dealCount)})`} />

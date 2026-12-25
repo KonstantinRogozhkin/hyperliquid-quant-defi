@@ -30,7 +30,7 @@
 |  | `ai_council_tick` | `48 */3 * * *` | Решения AI Арены (`HL_AI_COUNCIL_ENABLED`) |
 |  | `allocation_archive` | `46 * * * *` | Архив весов, позиций и рыночного контекста |
 | **Книги стратегий** | `cex_dex_paper` | `19,49 * * * *` | Фандинг Hyperliquid против CEX |
-|  | `cross_dex_paper` | `22,52 * * * *` | Hyperliquid × Lighter × Extended |
+|  | `cross_dex_paper` | `22,52 * * * *` | Hyperliquid против Lighter, Extended, Aster, Variational и GRVT |
 |  | `spot_perp_paper` | `27,57 * * * *` | Спот + перп на HyperCore |
 |  | `hip3_paper` | `24,54 * * * *` | Кросс-билдер арбитраж HIP-3 |
 |  | `boros_paper` | `23 * * * *` | Pendle Boros: фиксированная ставка против плавающей |

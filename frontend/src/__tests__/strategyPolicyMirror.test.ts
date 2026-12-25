@@ -29,9 +29,15 @@ let hip3Config = "";
 let autopilotYaml = "";
 let fundYaml = "";
 let composeYaml = "";
+let issuerPeg = "";
+let yieldStackPy = "";
+let autopilotConfig = "";
 
 beforeAll(async () => {
-  [schedulerYaml, commandsPy, spotPerpCli, hip3Cli, xsecConfig, hip3Config, autopilotYaml, fundYaml, composeYaml] =
+  [
+    schedulerYaml, commandsPy, spotPerpCli, hip3Cli, xsecConfig, hip3Config, autopilotYaml, fundYaml, composeYaml,
+    issuerPeg, yieldStackPy, autopilotConfig,
+  ] =
     await Promise.all(
       [
         "config/strategies/scheduler_defaults.yaml",
@@ -43,6 +49,9 @@ beforeAll(async () => {
         "config/strategies/autopilot.yaml",
         "config/portfolios/autopilot.yaml",
         "docker-compose.dokploy.yml",
+        "src/hl_quant/portfolio/issuer_peg.py",
+        "src/hl_quant/autopilot/yield_stack.py",
+        "src/hl_quant/autopilot/config.py",
       ].map(repoFile),
     );
 });
@@ -180,6 +189,32 @@ describe("strategy guides quote the running limits", () => {
     expect(ru).toContain(`Смешивает ${weight("nfrc_weight")}/${weight("var_ratio_weight")}`);
     expect(en).toContain(`${short}h and ${long}h horizons`);
     expect(ru).toContain(`${short}ч и ${long}ч`);
+  });
+
+  it("Yield Stack: what it holds, the issuer stop and the caps per issuer", () => {
+    const { en, ru } = texts("hyperevm_yield_stack");
+    // Pendle PTs of several issuers on other chains, not delta-neutral HyperEVM vaults
+    for (const text of [en, ru]) {
+      expect(text).toContain("Pendle PT");
+      expect(text).not.toMatch(/delta-neutral|дельта-нейтральн|Kinetiq|Valantis/i);
+    }
+    expect(en).toMatch(/main risk is an issuer's stablecoin losing its peg/i);
+    expect(ru).toMatch(/главный риск: обесценивание стейблкоина эмитента/i);
+    const weight = pct(Number(find(fundYaml, /^ {6}hyperevm_yield_stack: ([\d.]+)/m)));
+    expect(en).toContain(`keeps ${weight}% of its capital`);
+    expect(ru).toContain(`держит здесь ${weight}% капитала`);
+    for (const name of ["NO_BUY_BELOW", "STOP_BELOW"]) {
+      const price = Number(find(issuerPeg, new RegExp(`^${name} = ([\\d.]+)`, "m")));
+      expect(en).toContain(`below $${price}`);
+      expect(ru).toContain(`ниже $${price}`);
+    }
+    const cap = pct(cliDefault("max-single-protocol-yield-stack-weight"));
+    const creditCap = pct(Number(find(yieldStackPy, /_CREDIT_PROTOCOL_CAP = \{"usdai": ([\d.]+)\}/)));
+    expect(en).toContain(`${cap}% of the fund, ${creditCap}% for the credit-backed USD.AI`);
+    expect(ru).toContain(`${cap}% фонда, для кредитного USD.AI ${creditCap}%`);
+    const days = dataclassDefault(autopilotConfig, "yield_stack_switch_payback_days");
+    expect(en).toContain(`within ${days} days`);
+    expect(ru).toContain(`за ${days} дней`);
   });
 
   it("promoted pool: gross leverage of the example basket", () => {

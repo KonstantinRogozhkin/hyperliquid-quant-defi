@@ -837,6 +837,9 @@
           "min_oi_usd",
           "limit",
           "include_cross_venue",
+          "coin",
+          "venue",
+          "min_spread_apr_pct",
           "force"
         ],
         "include_in_schema": true,
@@ -1800,6 +1803,9 @@
           "min_oi_usd",
           "limit",
           "include_cross_venue",
+          "coin",
+          "venue",
+          "min_spread_apr_pct",
           "force"
         ],
         "include_in_schema": true,

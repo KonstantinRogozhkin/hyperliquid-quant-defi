@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { fmtPct, fmtUsd, signCls } from "../helpers";
+import { paletteDeals } from "../commandPaletteDeals";
+import type { DealRow } from "../fundDeals";
+import { signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { STRATEGY_GUIDES } from "../strategyGuides";
-import type { OverviewPayload, PaybackOpenPositionRow, WorkspaceId } from "../types";
+import type { OverviewPayload, WorkspaceId } from "../types";
 
 export interface PaletteItem {
   id: string;
-  group: "section" | "strategy" | "deal" | "action";
+  group: "section" | "strategy" | "deal" | "book" | "action";
   icon: string;
   title: string;
   subtitle?: string;
@@ -20,10 +22,14 @@ const GROUP_LABELS: Record<PaletteItem["group"], { en: string; ru: string }> = {
   section: { en: "Sections", ru: "Разделы" },
   strategy: { en: "Strategies", ru: "Стратегии" },
   deal: { en: "Open Fund Deals", ru: "Открытые сделки фонда" },
+  book: { en: "Strategy accounts, not the fund", ru: "Счета стратегий, не фонд" },
   action: { en: "Quick Actions", ru: "Быстрые действия" },
 };
 
-const GROUP_ORDER: readonly PaletteItem["group"][] = ["section", "deal", "strategy", "action"];
+const GROUP_ORDER: readonly PaletteItem["group"][] = ["section", "deal", "book", "strategy", "action"];
+
+/** The fund holds about 60 rows; more matches than this would push the strategies off the list. */
+const MAX_DEAL_MATCHES = 12;
 
 export function CommandPalette({
   open,
@@ -43,7 +49,7 @@ export function CommandPalette({
   onTogglePro?: () => void;
   onRefresh: () => void;
   onNavigate: (ws: WorkspaceId, sub?: string) => void;
-  onSelectDeal?: (deal: PaybackOpenPositionRow) => void;
+  onSelectDeal?: (deal: DealRow) => void;
   onSelectStrategy?: (strategyId: string) => void;
 }) {
   const { lang, setLang, t } = useLang();
@@ -116,8 +122,8 @@ export function CommandPalette({
         id: "sec-spreads",
         group: "section",
         icon: "⚡",
-        title: t("Cross-Exchange Spreads (8 Venues)", "Межбиржевые спреды (8 бирж)"),
-        subtitle: t("Live funding arbitrage across CEX & DEX with L2 depth", "Живой арбитраж фандинга на 8 биржах и глубина стакана L2"),
+        title: t("Cross-Exchange Spreads", "Межбиржевые спреды"),
+        subtitle: t("Live funding arbitrage across CEX & DEX with L2 depth", "Живой арбитраж фандинга на CEX и DEX и глубина стакана L2"),
         meta: "/markets/spreads",
         keywords: "radar spreads funding arb binance bybit okx lighter сканер спреды фандинг арбитраж",
         onSelect: () => onNavigate("radar", "spreads"),
@@ -240,33 +246,19 @@ export function CommandPalette({
         group: "section",
         icon: "⚙️",
         title: t("System Health & Background Jobs", "Система и фоновые задачи"),
-        subtitle: t("Worker heartbeat, 21 cron jobs, SLA freshness & SHA", "Пульс воркера, 21 задача cron, свежесть данных и SHA"),
+        subtitle: t("Worker heartbeat, cron jobs, SLA freshness & SHA", "Пульс воркера, задачи cron, свежесть данных и SHA"),
         meta: "/ops/system",
         keywords: "system worker cron jobs freshness sla sha система воркер задачи здоровье",
         onSelect: () => onNavigate("system"),
       },
     ];
 
-    // Live open deals from payback
-    const openDeals = data?.payback?.open_positions ?? [];
-    for (const d of openDeals.slice(0, 30)) {
-      const stratLabel = lang === "ru" ? d.strategy_label_ru : d.strategy_label_en;
+    for (const { deal, ...item } of paletteDeals(data, lang)) {
       items.push({
-        id: `deal-${d.strategy_id}-${d.symbol}`,
-        group: "deal",
+        ...item,
         icon: "💎",
-        title: `${d.symbol} · ${stratLabel}`,
-        subtitle: `${d.direction} · ${fmtUsd(d.notional_usd, 0)}`,
-        meta: `${fmtPct(d.live_apr_pct, 1)} APR · ${fmtUsd(d.net_pnl_usd)}`,
-        metaCls: signCls(d.net_pnl_usd),
-        keywords: `${d.symbol} ${d.strategy_id} ${d.strategy_label_en} ${d.strategy_label_ru} ${d.direction} deal position сделка позиция`,
-        onSelect: () => {
-          if (onSelectDeal) {
-            onSelectDeal(d);
-          } else {
-            onNavigate("portfolio", "summary");
-          }
-        },
+        metaCls: signCls(deal.net_pnl_usd),
+        onSelect: () => (onSelectDeal ? onSelectDeal(deal) : onNavigate("portfolio", "summary")),
       });
     }
 
@@ -345,12 +337,14 @@ export function CommandPalette({
       return [...sections, ...deals, ...actions];
     }
     const tokens = q.split(/\s+/).filter(Boolean);
+    let dealMatches = 0;
     return allItems
       .filter((item) => {
         const hay = `${item.title} ${item.subtitle ?? ""} ${item.meta ?? ""} ${item.keywords}`.toLowerCase();
         return tokens.every((tok) => hay.includes(tok));
       })
-      .slice(0, 24);
+      .filter((item) => item.group !== "deal" || ++dealMatches <= MAX_DEAL_MATCHES)
+      .slice(0, 36);
   }, [allItems, query]);
 
   const grouped = useMemo(() => {

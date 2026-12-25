@@ -247,11 +247,17 @@ class LiveArbService(LiveDeskServiceBase):
         min_oi_usd: float = 0.0,
         limit: int = 80,
         include_cross_venue: bool = False,
+        coin: str = "",
+        venue: str = "",
+        min_spread_apr_pct: float = 0.0,
         force: bool = False,
         now_s: float | None = None,
         background: bool = False,
     ) -> dict[str, Any]:
         """Fetch live Hyperliquid vs CEX + 5-DEX funding & basis spreads (cached 4–5s under single universe key).
+
+        ``coin`` (part of a ticker), ``venue`` (either leg) and ``min_spread_apr_pct`` narrow the rows before
+        ``limit`` cuts the list, highest APR first; ``total_candidates`` counts the pairs that passed.
 
         ``background`` marks the SWR refresh: it bypasses the cache like ``force`` but does not wait for venues
         on their slow-venue cooldown, otherwise one slow venue delays every refresh by the full deadline.
@@ -268,11 +274,17 @@ class LiveArbService(LiveDeskServiceBase):
         vol_floor = max(0.0, raw_vol)
         oi_floor = max(0.0, raw_oi)
         lim_n = max(1, int(limit))
+        coin_part = coin.strip().upper()
+        venue_id = venue.strip().lower()
         cache_key = f"arb_spreads:{'cross' if include_cross_venue else 'hl'}"
 
         def _filter_and_slice(all_rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
             filtered: list[dict[str, Any]] = []
             for r in all_rows:
+                if r["spread_apr_pct"] < min_spread_apr_pct or coin_part not in str(r["coin"]).upper():
+                    continue
+                if venue_id and venue_id not in (r["leg_a_venue"], r["leg_b_venue"]):
+                    continue
                 if not bool(r.get("_leg_a_vol_missing", False)) and float(r.get("_hl_vol_usd", 0.0)) < vol_floor:
                     continue
                 if not bool(r.get("_venue_vol_missing", False)) and float(r.get("_venue_vol_usd", 0.0)) < vol_floor:

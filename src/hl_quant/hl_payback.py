@@ -893,8 +893,8 @@ def _build_closed_deals_analytics(
                     {
                         "_ts_ms": t_ms,
                         "strategy_id": "spot_perp_paper",
-                        "strategy_label_en": "Spot + Perp + HLP",
-                        "strategy_label_ru": "Спот + Перп + HLP",
+                        "strategy_label_en": "Spot + Perp",
+                        "strategy_label_ru": "Спот + Перп",
                         "symbol": sym,
                         "closed_at_utc": str(row.get("observed_at_utc") or _fmt_ts(t_ms)),
                         "hours_held": round(max(0.0, hrs), 1),
@@ -931,8 +931,8 @@ def _build_closed_deals_analytics(
     summaries.append(
         {
             "strategy_id": "spot_perp_paper",
-            "label_en": f"Spot + Perp + HLP ({sp_tag})",
-            "label_ru": f"Спот + Перп + HLP ({sp_tag})",
+            "label_en": f"Spot + Perp ({sp_tag})",
+            "label_ru": f"Спот + Перп ({sp_tag})",
             "closed_count": sp_closed_cnt,
             "paid_back_count": sp_paid_cnt,
             "payback_hit_rate_pct": round((sp_paid_cnt / sp_closed_cnt) * 100.0, 1) if sp_closed_cnt > 0 else None,
@@ -1788,8 +1788,8 @@ def build_payback_payload(
         open_positions_rows.append(
             {
                 "strategy_id": "spot_perp_paper",
-                "strategy_label_en": "Spot + Perp + HLP",
-                "strategy_label_ru": "Спот + Перп + HLP",
+                "strategy_label_en": "Spot + Perp",
+                "strategy_label_ru": "Спот + Перп",
                 "symbol": sym,
                 "direction": f"Long {format_spot_leg_label(sym, p)} / Short Perp",
                 "notional_usd": round(perp_ntl, 2),
@@ -1826,8 +1826,8 @@ def build_payback_payload(
         open_positions_rows.append(
             {
                 "strategy_id": "spot_perp_paper",
-                "strategy_label_en": "Spot + Perp + HLP",
-                "strategy_label_ru": "Спот + Перп + HLP",
+                "strategy_label_en": "Spot + Perp",
+                "strategy_label_ru": "Спот + Перп",
                 "symbol": "HLP Vault",
                 "direction": "Idle USDC Reserve",
                 "notional_usd": round(sp_hlp_usd, 2),
@@ -1850,8 +1850,8 @@ def build_payback_payload(
         open_positions_rows.append(
             {
                 "strategy_id": "spot_perp_paper",
-                "strategy_label_en": "Spot + Perp + HLP",
-                "strategy_label_ru": "Спот + Перп + HLP",
+                "strategy_label_en": "Spot + Perp",
+                "strategy_label_ru": "Спот + Перп",
                 "symbol": "Tier-0 Treasury Sweep",
                 "direction": "HyperEVM Lending Reserve",
                 "notional_usd": round(sp_swept, 2),
@@ -1883,8 +1883,8 @@ def build_payback_payload(
     sp_rotation = _observed_rotation(sp_ticks_df, sp_daily_fees)
     sp_row = _finalize_strategy_row(
         strategy_id="spot_perp_paper",
-        label_en=f"Spot + Perp + HLP ({sp_tag})",
-        label_ru=f"Спот + Перп + HLP ({sp_tag})",
+        label_en=f"Spot + Perp ({sp_tag})",
+        label_ru=f"Спот + Перп ({sp_tag})",
         category="Market Neutral",
         is_live=False,
         starting_capital_usd=sp_start,
@@ -3400,8 +3400,8 @@ def build_payback_payload(
         },
         {
             "strategy_id": "spot_perp_paper",
-            "label_en": f"Spot + Perp + HLP ({sp_tag})",
-            "label_ru": f"Спот + Перп + HLP ({sp_tag})",
+            "label_en": f"Spot + Perp ({sp_tag})",
+            "label_ru": f"Спот + Перп ({sp_tag})",
             "days_observed": round(sp_days, 1),
             "daily_carry_usd": round(sp_gross_daily, 2),
             "daily_fee_burn_usd": round(sp_daily_fees, 2),
