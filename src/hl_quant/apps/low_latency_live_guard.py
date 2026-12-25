@@ -523,6 +523,10 @@ class LiveInventoryTracker:
     def live_open_orders(self) -> list[dict[str, Any]] | None:
         return list(self._live_open_orders) if self._live_open_orders is not None else None
 
+    def forget_account(self) -> None:
+        """Read the account anew on the next tick, whatever its age: an order sent since may be in the book."""
+        self._last_ok_ms = None
+
     def reconcile_live_resting_orders(
         self,
         resting_orders: Sequence[tuple[int, str]],
