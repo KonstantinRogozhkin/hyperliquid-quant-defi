@@ -35,6 +35,12 @@ Real execution is approached in stages, in a package of its own. The Testnet exe
 A `STOP` file, the global circuit breaker, a 15% drawdown, a venue that lost half of its deposit or an unhedged leg
 close the book at once and latch. `--clear-halt "<reason>"` lifts the latch and journals the reason.
 
+A leg that lost its hedge stays on the book and is sold or bought back at the market at once, or on every next tick
+while its venue has no usable book. Every other stop of the fund's books (market stress, an unreadable or stale
+`circuit_breaker.json`) only stops new pairs. A pair is also refused when a leg would push its venue above
+`max_leverage` of what is left of the deposit. Planned orders are written down before the session starts, so an
+interrupted tick leaves a trace and its signal is not taken twice.
+
 ## Consequences
 
 - The result to look at is `summary` in `hl_cex_dex_canary_dry/state.json`: share of pairs filled as maker on both
