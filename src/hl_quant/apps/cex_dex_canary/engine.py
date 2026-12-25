@@ -238,7 +238,7 @@ def _keep_naked_leg(state: dict[str, Any], result: PairResult) -> None:
     plan = result.plan
     done = next(leg for leg in plan.legs if leg.filled)
     fee, naked, entry_px, fees_usd = done.fee_usd(), done, float(done.fill_px or 0.0), done.fee_usd()
-    side = done.side
+    side, open_pnl = done.side, 0.0
     if plan.action == "close":
         pair = state["pairs"].pop(plan.coin)
         pnl = _leg_signs(pair)[done.venue] * pair["qty"] * (entry_px - pair["entry_px"][done.venue])
@@ -246,10 +246,11 @@ def _keep_naked_leg(state: dict[str, Any], result: PairResult) -> None:
         state["venue_pnl_usd"][done.venue] = round(state["venue_pnl_usd"][done.venue] + pnl, 6)
         naked = next(leg for leg in plan.legs if not leg.filled)
         entry_px, fees_usd, side = pair["entry_px"][naked.venue], 0.0, -naked.side
+        open_pnl = pair["open_pnl_usd"][naked.venue]  # the last mark holds until its venue has a book again
     state["venue_pnl_usd"][done.venue] = round(state["venue_pnl_usd"][done.venue] - fee, 6)
     state["naked_legs"][f"{plan.pair_id}:{naked.venue}"] = {
         "coin": plan.coin, "venue": naked.venue, "symbol": naked.symbol, "side": side, "qty": naked.qty,
-        "entry_px": entry_px, "fees_usd": round(fees_usd, 6), "open_pnl_usd": 0.0, "since_ms": result.finished_ms,
+        "entry_px": entry_px, "fees_usd": round(fees_usd, 6), "open_pnl_usd": open_pnl, "since_ms": result.finished_ms,
     }  # fmt: skip
 
 

@@ -34,16 +34,22 @@ def _margin_guard(base: str, pos: dict[str, Any], *, tick: SpotTick) -> tuple[fl
     return max_lev, min_liq_dist, min_margin_for_liq, max(perp_ntl / max(target_lev, 1.0), min_margin_for_liq)
 
 
-def _move_to_own_margin(base: str, pos: dict[str, Any], *, tick: SpotTick, book: SpotBook) -> None:
+def _move_to_own_margin(base: str, pos: dict[str, Any], *, tick: SpotTick, book: SpotBook, hlp_floor_usd: float) -> None:
     """Fund a short that was opened against a spot token HyperCore does not take as collateral.
 
     Until 25 December 2026 the book counted 85% of any spot leg as margin. The exchange never offered that, so the
-    pair gets its own margin from free cash once instead of being liquidated for the book's accounting error.
+    pair gets its own margin from free cash (and from the idle cash parked in HLP above ``hlp_floor_usd``) once
+    instead of being liquidated for the book's accounting error.
     """
     perp_ntl = float(pos.get("perp_notional_usd", 0.0))
     mmr = _PerpMMR(pos.get("max_leverage", 10))
     _, _, _, target_margin = _margin_guard(base, pos, tick=tick)
-    topup = min(max(0.0, target_margin - float(pos["perp_margin_usd"])), max(0.0, book.free_cash))
+    need = max(0.0, target_margin - float(pos["perp_margin_usd"]))
+    if tick.cfg.enable_idle_hlp_sweep:
+        released = max(0.0, min(book.hlp_usd - hlp_floor_usd, need - book.free_cash))
+        book.hlp_usd = round(book.hlp_usd - released, 4)
+        book.free_cash = round(book.free_cash + released, 4)
+    topup = min(need, max(0.0, book.free_cash))
     margin = round(float(pos["perp_margin_usd"]) + topup, 4)
     book.free_cash = round(book.free_cash - topup, 4)
     pos.update(
@@ -86,7 +92,7 @@ def rebalance_margin(*, tick: SpotTick, book: SpotBook) -> None:
             perp_ntl = float(pos.get("perp_notional_usd", 0.0))
             is_rev_pos = pos.get("direction") == "reverse"
             if pos.get("portfolio_margin") and portfolio_margin_haircut(pos.get("spot_token"), tick.cfg) is None:
-                _move_to_own_margin(base, pos, tick=tick, book=book)
+                _move_to_own_margin(base, pos, tick=tick, book=book, hlp_floor_usd=base_target_hlp_step3)
             is_pm_pos = bool(pos.get("portfolio_margin")) and not is_rev_pos
             if is_pm_pos:
                 hc_pre = float(pos.get("pm_collateral_haircut", tick.cfg.portfolio_margin_collateral_haircut))

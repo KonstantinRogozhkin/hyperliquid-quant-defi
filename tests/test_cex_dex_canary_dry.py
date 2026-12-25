@@ -293,6 +293,26 @@ def test_a_leg_without_its_hedge_stays_on_the_book_until_it_is_closed(desk: Desk
     assert state["naked_legs"] == {} and state["equity_usd"] == pytest.approx(500.0 + state["realized_pnl_usd"], abs=1e-6)
 
 
+def test_the_gain_of_a_leg_left_alone_is_not_forgotten_while_its_venue_is_dark(desk: Desk) -> None:
+    """Ten dollars up: Hyperliquid books the loss of its short, and the equal gain on Bybit still counts."""
+    _opened(desk)
+    desk.pairs.clear()
+    desk.ex.now += 30 * MIN
+    desk.ex.mid = {HYPERLIQUID: 110.0, BYBIT: 110.0}
+    start, sleep = desk.ex.now, desk.ex.sleep
+    desk.ex.moves = [(start + 8_000, HYPERLIQUID, 109.90)]
+
+    def _bybit_dark(seconds: float) -> None:
+        sleep(seconds)
+        desk.ex.down = {BYBIT} if desk.ex.now >= start + 16_000 else set()
+
+    desk.ex.sleep = _bybit_dark  # type: ignore[method-assign]
+    state = desk.tick()["state"]
+    (leg,) = state["naked_legs"].values()
+    assert (leg["venue"], leg["open_pnl_usd"]) == (BYBIT, pytest.approx(10.0 * leg["qty"], abs=0.1))
+    assert state["equity_usd"] == pytest.approx(500.0, abs=0.3)
+
+
 def test_blind_session_is_not_counted_as_a_missed_order(desk: Desk) -> None:
     desk.paper("ETH")
     sleep = desk.ex.sleep

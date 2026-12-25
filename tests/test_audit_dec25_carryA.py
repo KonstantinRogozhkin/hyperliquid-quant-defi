@@ -170,6 +170,17 @@ def test_open_pairs_move_to_their_own_margin_without_a_close(tmp_path: Path, mon
     assert again["trades_this_tick"] == [] and set(again["state"]["positions"]) == {"ZEC", "HYPE"}
 
 
+def test_own_margin_comes_from_the_idle_hlp_reserve_when_cash_runs_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The book parks idle cash in HLP: a pair is not liquidated for the lack of money that lies there."""
+    cfg = _prod_cfg(tmp_path, monkeypatch)
+    _spot_state(tmp_path, {"ZEC": _held("ZEC", "UZEC", "@272", own_margin=378.0)}, equity=20_000.0, hlp_reserve_usd=11_600.0, swept_treasury_usd=22.0)
+    res = _spot_tick(tmp_path, cfg, WED, [_market("ZEC", "UZEC", "@272", max_lev=10)], exit_only=True)
+    zec = res["state"]["positions"]["ZEC"]
+    assert [t["action"] for t in res["trades_this_tick"]] == ["MARGIN_TOPUP"]
+    assert zec["perp_margin_usd"] == pytest.approx(8_001.6 / 1.5, rel=1e-3)
+    assert res["state"]["equity_usd"] == pytest.approx(20_000.0, abs=3.0)
+
+
 def test_a_short_without_cash_for_its_own_margin_is_still_liquidated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = _prod_cfg(tmp_path, monkeypatch)
     _spot_state(tmp_path, {"ZEC": _held("ZEC", "UZEC", "@272", own_margin=378.0)}, equity=8_378.0)
@@ -337,6 +348,26 @@ def test_lighter_outage_does_not_stop_the_exits_of_other_venues(tmp_path: Path, 
     )  # fmt: skip
     assert [t["coin"] for t in res["trades"] if t["action"] == "CLOSE"] == ["SOL"]
     assert set(res["state"]["positions"]) == {"ZEC"}  # no quote of its own venue: held as it is
+
+
+def test_the_scan_looks_at_the_venues_of_the_book(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two of three refusals of the book were on Aster, GRVT and Variational, and the scan read dYdX and Paradex instead."""
+    from scripts.analytics import run_cross_dex_arb_scan as scan
+
+    cfg = _prod_cfg(tmp_path, monkeypatch, "cross_dex_paper")
+    optional = ("extended", "dydx", "paradex", "aster", "variational", "grvt")
+    asked: list[str] = []
+
+    def fetcher(venue: str) -> Any:
+        return lambda *_a, **_kw: asked.append(venue) or {"SOL": _q(venue, 0.0)}
+
+    monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda _c: {"SOL": _q("hyperliquid", 40.0)})
+    for venue in ("lighter", *optional):
+        monkeypatch.setattr(cds, f"fetch_{venue}_quotes", fetcher(venue))
+    res = CliRunner().invoke(scan.app, ["--no-l2-depth", "--output-dir", str(tmp_path / "scan")])
+    assert res.exit_code == 0, res.output
+    book = {"lighter", *(v for v in optional if getattr(cfg, f"enable_{v}"))}
+    assert set(asked) == set(pd.read_parquet(tmp_path / "scan/opportunities.parquet")["other_dex"]) == book
 
 
 # --------------------------------------------------------------------------- the EWMAs of a spread
