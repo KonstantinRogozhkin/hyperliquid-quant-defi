@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -52,7 +52,7 @@ def scan_pairs(
     markets: list[dict[str, Any]] | None = None,
     book_fetcher: Any = None,
     hlp_summary: tuple[float, float] | None = None,
-    include_bases: set[str] | None = None,
+    include_bases: Collection[str] | None = None,
     info_url: str = HL_INFO_URL,
     now_ms: int | None = None,
     funding_history_map: dict[str, Any] | None = None,
@@ -84,7 +84,7 @@ def scan_pairs(
                 http_client,
                 info_url=info_url,
                 min_spot_vol_usd=10_000.0,
-                include_bases=held_bases,
+                include_bases=include_bases,
                 bus_snapshot=bus_snapshot,
                 bus_data_root=bus_data_root,
                 now_ms=ts_ms,

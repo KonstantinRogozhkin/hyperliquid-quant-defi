@@ -3132,9 +3132,10 @@ def test_f16_spot_perp_portfolio_margin_accounting(
         hlp_summary=(12.0, 100_000_000.0),
     )
     st_pm = r_pm["state"]
-    assert st_pm["positions"]["ETH"]["portfolio_margin"] is True
-    assert st_pm["positions"]["ETH"]["pm_collateral_credit_usd"] > 0.0
-    assert st_pm["positions"]["ETH"]["perp_margin_usd"] < r_seg["state"]["positions"]["ETH"]["perp_margin_usd"]
+    assert st_pm["positions"]["BTC"]["portfolio_margin"] is True
+    assert st_pm["positions"]["BTC"]["pm_collateral_credit_usd"] > 0.0
+    assert st_pm["positions"]["BTC"]["perp_margin_usd"] < r_seg["state"]["positions"]["BTC"]["perp_margin_usd"]
+    assert st_pm["positions"]["ETH"]["portfolio_margin"] is False  # HyperCore does not take UETH as collateral
 
 
 def test_f16_spot_perp_yield_collateral_disabled_control(

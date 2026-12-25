@@ -12,6 +12,7 @@ from hl_quant.alpha.carry.spot_perp.sizing import (
     _resolve_spot_collateral_apr_pct,
     compute_spot_perp_exit_roe_hurdle_apr,
     compute_spot_perp_locked_roe_hurdle_apr,
+    loop_collateral_token,
 )
 from hl_quant.apps.spot_perp.context import SpotMarket, SpotSources, SpotTick
 from hl_quant.apps.spot_perp.market import _split_raw_l2_book
@@ -167,7 +168,10 @@ def close_positions(
                 )
                 col_apr_exit = _resolve_spot_collateral_apr_pct(
                     base,
-                    str(pos.get("spot_token") or opp.spot_token),
+                    loop_collateral_token(
+                        str(pos.get("spot_token") or opp.spot_token),
+                        khype_loop=bool(pos.get("khype_collateral_loop")),
+                    ),
                     market.ys_inputs,
                     tick.cfg,
                     direction=("reverse" if is_rev_exit else "forward"),

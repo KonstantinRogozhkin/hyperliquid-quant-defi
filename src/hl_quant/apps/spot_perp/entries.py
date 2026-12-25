@@ -5,9 +5,12 @@ from datetime import datetime, timezone
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.spot_perp.models import SpotPerpOpportunity
 from hl_quant.alpha.carry.spot_perp.sizing import (
+    _is_khype_loop_eligible,
     _is_liquid_pair,
     _resolve_spot_collateral_apr_pct,
     compute_spot_perp_locked_roe_hurdle_apr,
+    loop_collateral_token,
+    portfolio_margin_haircut,
     resolve_tier_perp_leverage,
 )
 from hl_quant.apps.spot_perp.allocation import size_and_verify_borrow
@@ -75,6 +78,7 @@ def allocate_entries(
                 is_sq_o = o.base_symbol.upper() in tick.squeeze_coins
                 use_pm_o = bool(
                     tick.cfg.enable_portfolio_margin
+                    and portfolio_margin_haircut(o.spot_token, tick.cfg) is not None
                     and o.direction != "reverse"
                     and not o.only_isolated
                     and not o.is_proxy_hedge
@@ -94,8 +98,21 @@ def allocate_entries(
                 else:
                     cap_eff_o = o_cap_eff
                 eff_opp_apr = (o.net_deposit_apr_pct / o_cap_eff) if o_cap_eff > 0 else 0.0
+                use_loop_o = _is_khype_loop_eligible(
+                    o.base_symbol,
+                    o.spot_token,
+                    tick.cfg,
+                    direction=o.direction,
+                    use_portfolio_margin=use_pm_o,
+                    only_isolated=o.only_isolated,
+                    is_proxy_hedge=o.is_proxy_hedge,
+                )
                 col_apr_o = _resolve_spot_collateral_apr_pct(
-                    o.base_symbol, o.spot_token, market.ys_inputs, tick.cfg, direction=o.direction
+                    o.base_symbol,
+                    loop_collateral_token(o.spot_token, khype_loop=use_loop_o),
+                    market.ys_inputs,
+                    tick.cfg,
+                    direction=o.direction,
                 )
                 base_roe_o = eff_opp_apr * cap_eff_o if (use_pm_o or is_sq_o) else o.net_deposit_apr_pct
                 expected_roe_o = base_roe_o + col_apr_o * cap_eff_o

@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 import httpx
 from hl_quant.common.http import make_client
@@ -179,7 +179,7 @@ def scan_spot_perp_opportunities(
     markets: list[dict[str, Any]] | None = None,
     book_fetcher: Any = None,
     hlp_summary: tuple[float, float] | None = None,
-    include_bases: set[str] | None = None,
+    include_bases: Collection[str] | None = None,
     info_url: str = HL_INFO_URL,
     now_ms: int | None = None,
     funding_history_map: dict[str, Any] | None = None,
@@ -239,8 +239,8 @@ def run_spot_perp_paper_tick(
     bus_data_root: Path | None = None,
 ) -> dict[str, Any]:
     """Run one idempotent single-venue HyperCore Spot+Perp + 10% HLP paper tick."""
-    squeeze_coins = _extract_upside_squeeze_coins(liq_signals)
     ts_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    squeeze_coins = _extract_upside_squeeze_coins(liq_signals, now_ms=ts_ms)
     obs_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
@@ -288,7 +288,7 @@ def run_spot_perp_paper_tick(
     )
     http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     try:
-        held_bases = set((state.get("positions") or {}).keys())
+        held_pairs = {base: pos.get("spot_pair") for base, pos in (state.get("positions") or {}).items()}
         fh_cache: dict[str, list[float]] = {}
         eff_data_root = data_root or state_dir.parent
         tier0_apr_eff, yield_stack_apr_eff, ys_inputs = _load_yield_benchmarks(eff_data_root, cfg)
@@ -322,7 +322,7 @@ def run_spot_perp_paper_tick(
             markets=markets,
             book_fetcher=book_fetcher,
             hlp_summary=hlp_summary,
-            include_bases=held_bases,
+            include_bases=held_pairs,
             info_url=info_url,
             now_ms=ts_ms,
             funding_history_map=state.get("funding_history_by_symbol") or {},

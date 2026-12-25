@@ -15,6 +15,7 @@ import pytest
 from hl_quant import hl_autopilot as ap
 from hl_quant import hl_payback as pb
 from hl_quant import hl_spot_perp_arb as spa
+from hl_quant.alpha.carry.spot_perp.models import PORTFOLIO_MARGIN_LTV
 
 
 def _flat_book(
@@ -583,12 +584,12 @@ def test_f16_yield_bearing_collateral_expanded_and_portfolio_margin_accounting(t
     )
     pos_eth = r1["state"]["positions"]["ETH"]
     pos_btc = r1["state"]["positions"]["BTC"]
-    assert pos_eth["portfolio_margin"] is True
+    assert (pos_btc["portfolio_margin"], pos_eth["portfolio_margin"]) == (True, False)  # HyperCore takes UBTC, not UETH
     assert pos_eth["collateral_apr_pct"] == pytest.approx(3.2)
     assert pos_btc["collateral_apr_pct"] == pytest.approx(1.2)
     # cap_eff_pm = 1 / 1.10 = 0.90909 -> ~$18,181.82 spot notional on $20k slot
-    assert pos_eth["spot_notional_usd"] == pytest.approx(20_000.0 / 1.10, rel=1e-3)
-    assert pos_eth["pm_collateral_credit_usd"] == pytest.approx(pos_eth["spot_notional_usd"] * 0.85, rel=1e-3)
+    assert pos_btc["spot_notional_usd"] == pytest.approx(20_000.0 / 1.10, rel=1e-3)
+    assert pos_btc["pm_collateral_credit_usd"] == pytest.approx(pos_btc["spot_notional_usd"] * 0.50, rel=1e-3)
     # Equity MUST NOT double-count pm_collateral_credit_usd!
     assert r1["state"]["equity_usd"] == pytest.approx(100_000.0 - pos_eth["entry_cost_usd"] - pos_btc["entry_cost_usd"], abs=0.5)
 
@@ -609,8 +610,8 @@ def test_f16_yield_bearing_collateral_expanded_and_portfolio_margin_accounting(t
     assert "ETH" in r2["state"]["positions"]
     assert "BTC" in r2["state"]["positions"]
     assert r2["state"]["cum_collateral_yield_usd"] > 1.5
-    assert r2["state"]["positions"]["ETH"]["perp_margin_usd"] > 0.0
-    assert any(t["action"] == "MARGIN_TOPUP" for t in r2["trades_this_tick"])
+    assert r2["state"]["positions"]["BTC"]["perp_margin_usd"] > 0.0
+    assert any(t["action"] == "MARGIN_TOPUP" and t["base_symbol"] == "BTC" for t in r2["trades_this_tick"])
 
 
 # --------------------------------------------------------------------------- F17: Reverse Carry Equity Conservation
@@ -981,17 +982,17 @@ def test_r2_pm_squeeze_cap_eff_and_tick_time_hurdle(tmp_path: Path) -> None:
     assert pos_btc["portfolio_margin"] is False
     assert pos_btc["spot_notional_usd"] == pytest.approx(20_000.0 * (1.25 / 2.25), rel=1e-2)
 
-    # 2) SOL under PM=True (no squeeze) at 14% APR -> cap_eff=1/1.1 -> expected_roe=12.73% >= 12.0% HLP hurdle -> OPENS!
+    # 2) HYPE under PM=True (no squeeze) at 14% APR -> cap_eff=1/1.1 -> expected_roe=12.73% >= 12.0% HLP hurdle -> OPENS!
     r_pm = spa.run_spot_perp_paper_tick(
         state_dir=tmp_path / "pm",
         cfg=cfg_sq,
         now_ms=t0,
-        markets=[_mkt("SOL", "SOL", spot_pair="@143", spot_px=100.0, perp_px=100.0, funding_apr=14.0)],
+        markets=[_mkt("HYPE", "HYPE", spot_pair="@107", spot_px=100.0, perp_px=100.0, funding_apr=14.0)],
         book_fetcher=books,
         hlp_summary=(12.0, 1e8),
     )
-    assert "SOL" in r_pm["state"]["positions"]
-    assert r_pm["state"]["positions"]["SOL"]["portfolio_margin"] is True
+    assert "HYPE" in r_pm["state"]["positions"]
+    assert r_pm["state"]["positions"]["HYPE"]["portfolio_margin"] is True
 
 
 def test_r2_boros_tier_breakdown_conservation_and_half_life_sanitization(tmp_path: Path) -> None:
@@ -1236,21 +1237,21 @@ def test_r3_idle_hlp_sweep_releases_cash_for_portfolio_margin_roe(tmp_path: Path
     assert "BTC" in r0["state"]["positions"]
     assert r0["state"]["hlp_reserve_usd"] > 44_000.0
 
-    # SOL at 14.0% APR: non-PM net_deposit_apr_pct (~11.05%) < 12.0% hurdle,
-    # while PM expected_roe (~12.73%) >= 12.0% hurdle -> must release swept HLP cash and open SOL.
+    # HYPE at 14.0% APR: non-PM net_deposit_apr_pct (~11.05%) < 12.0% hurdle,
+    # while PM expected_roe (~12.73%) >= 12.0% hurdle -> must release swept HLP cash and open HYPE.
     r1 = spa.run_spot_perp_paper_tick(
         state_dir=tmp_path,
         cfg=cfg,
         now_ms=t0 + 4 * 3_600_000,
         markets=[
             _mkt("BTC", "UBTC", spot_pair="@142", spot_px=100.0, perp_px=100.0, funding_apr=30.0),
-            _mkt("SOL", "SOL", spot_pair="@143", spot_px=100.0, perp_px=100.0, funding_apr=14.0),
+            _mkt("HYPE", "HYPE", spot_pair="@107", spot_px=100.0, perp_px=100.0, funding_apr=14.0),
         ],
         book_fetcher=books,
         hlp_summary=(12.0, 1e8),
     )
-    assert "SOL" in r1["state"]["positions"]
-    assert r1["state"]["positions"]["SOL"]["portfolio_margin"] is True
+    assert "HYPE" in r1["state"]["positions"]
+    assert r1["state"]["positions"]["HYPE"]["portfolio_margin"] is True
     assert r1["state"]["hlp_reserve_usd"] < 15_000.0
 
 
@@ -1419,7 +1420,10 @@ def test_f11_f20_spot_perp_rejects_locked_book_and_halt_reason_even_with_l2_fall
     assert res_halt["state"]["positions"] == {}
 
 
-def test_f15_f16_pm_deleverage_case_a_case_b_and_unrecoverable_conservation(tmp_path: Path) -> None:
+def test_f15_f16_pm_deleverage_case_a_case_b_and_unrecoverable_conservation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The arithmetic of any haircut, as if HyperCore took AAVE at full value.
+    monkeypatch.setitem(PORTFOLIO_MARGIN_LTV, "AAVE", 1.0)
+
     def _aave_mkt(px: float, max_lev: int = 10, funding_apr: float = 30.0) -> dict[str, Any]:
         return _mkt(
             "AAVE",

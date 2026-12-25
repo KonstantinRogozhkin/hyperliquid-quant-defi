@@ -52,6 +52,11 @@ def _open_trade_rows(
         for key, pos in raw_positions.items():
             if not isinstance(pos, dict):
                 continue
+            locked_apr = _opt_f(pos.get("boros_locked_apr_pct")) if pos.get("rate_mode") == "boros_fixed" else None
+            if locked_apr is not None:
+                # The funding leg is swapped: the pair earns the fixed rate, on capital that includes the Boros margin.
+                margin_with_boros = _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))) + _f(pos.get("boros_margin_usd"))
+                pos = {**pos, "live_funding_apr_pct": locked_apr, "margin_locked_usd": margin_with_boros}
             pair = str(pos.get("pair") or pos.get("symbol") or pos.get("coin") or key)
             sleeve_tag = str(pos.get("sleeve") or book_sleeve or ("h2_bounce" if strategy == "micro_alpha_paper" else ""))
             if strategy == "listing_short_paper":

@@ -172,7 +172,7 @@
       "val": 14.6547
      }
     },
-    "free_cash_usd": 86999.7438,
+    "free_cash_usd": 81901.3115,
     "funding_history_by_symbol": {
      "BTC": [
       {
@@ -263,7 +263,7 @@
       "cum_khype_borrow_cost_usd": 0.0,
       "cum_net_collateral_yield_usd": 0.0,
       "direction": "forward",
-      "effective_perp_leverage": 1.053,
+      "effective_perp_leverage": 1.667,
       "entry_cost_usd": 0.8909000000000001,
       "entry_exec_basis_bps": -2.0,
       "entry_funding_apr_pct": -25.0,
@@ -311,11 +311,11 @@
       "opened_ms": 1700000100000,
       "payback_achieved": false,
       "perp_limit_px": 80008.0,
-      "perp_liq_distance_pct": 91.14,
+      "perp_liq_distance_pct": 56.83,
       "perp_margin_usd": 1270.0164,
       "perp_notional_usd": 12728.8636,
-      "pm_collateral_credit_usd": 10818.1818,
-      "pm_collateral_haircut": 0.15,
+      "pm_collateral_credit_usd": 6363.6364,
+      "pm_collateral_haircut": 0.5,
       "portfolio_margin": true,
       "qty": 0.1590909090909091,
       "rate_mode": "floating",
@@ -374,7 +374,7 @@
       "borrow_venue": null,
       "borrow_verified": null,
       "build_sha": "dev",
-      "capital_lock_multiplier": 1.0996,
+      "capital_lock_multiplier": 1.5002,
       "collateral_apr_pct": 3.0,
       "config_hash": "d759ba84c393",
       "cum_basis_mtm_usd": 0.0,
@@ -385,7 +385,7 @@
       "cum_khype_borrow_cost_usd": 0.0,
       "cum_net_collateral_yield_usd": 0.0,
       "direction": "forward",
-      "effective_perp_leverage": 1.053,
+      "effective_perp_leverage": 2.0,
       "entry_cost_usd": 4.4545,
       "entry_exec_basis_bps": -2.0,
       "entry_funding_apr_pct": 30.0,
@@ -421,7 +421,7 @@
       "live_mark_basis_bps": 4.0,
       "locked_roe_at_entry_pct": 29.99,
       "mae_bps": -3.77,
-      "margin_locked_usd": 1267.7495,
+      "margin_locked_usd": 6366.1818,
       "max_leverage": 25,
       "mfe_bps": 0.0,
       "missing_quote_ticks": 0,
@@ -439,12 +439,12 @@
       },
       "payback_achieved": false,
       "perp_limit_px": 2500.25,
-      "perp_liq_distance_pct": 91.1,
-      "perp_margin_usd": 1267.7495,
+      "perp_liq_distance_pct": 47.06,
+      "perp_margin_usd": 6366.1818,
       "perp_notional_usd": 12732.3636,
-      "pm_collateral_credit_usd": 10818.1818,
-      "pm_collateral_haircut": 0.15,
-      "portfolio_margin": true,
+      "pm_collateral_credit_usd": 0.0,
+      "pm_collateral_haircut": 0.0,
+      "portfolio_margin": false,
       "qty": 5.090909090909091,
       "rate_mode": "floating",
       "signal_source": "spot_1h_funding",
@@ -486,7 +486,7 @@
       ]
      }
     },
-    "rebalances_count": 0,
+    "rebalances_count": 1,
     "recent_gate_passes": [
      {
       "apr_pct": 30.0,
@@ -508,22 +508,22 @@
     "risk_telemetry": {
      "active_assets": 2,
      "asset_tier_breakdown_usd": {
-      "Crypto - Large Cap": 27992.31,
-      "Free USDC Buffer": 86999.74
+      "Crypto - Large Cap": 33090.74,
+      "Free USDC Buffer": 81901.31
      },
      "gross_leverage": 0.359,
      "khype_cdp_debt_usd": 0.0,
      "leverage_30d_avg": 0.484,
      "leverage_30d_max": 0.609,
-     "min_perp_liq_distance_pct": 91.1,
+     "min_perp_liq_distance_pct": 47.06,
      "nav_guard_reason": "",
      "nav_guard_triggered": false,
      "net_delta_pct": -0.0067,
      "net_delta_usd": -6.68,
      "venue_breakdown_usd": {
-      "Free USDC Reserve": 86999.74,
+      "Free USDC Reserve": 81901.31,
       "HyperCore HLP Vault": -14998.96,
-      "HyperCore Perp Margin": 2537.77,
+      "HyperCore Perp Margin": 7636.2,
       "HyperCore Spot": 25454.55
      },
      "venues_count": 1
@@ -608,7 +608,7 @@
   "data/paper/hl_spot_perp_paper/pm/trades.parquet": {
    "dtypes": {
     "action": "str",
-    "alo_post_only_safe": "bool",
+    "alo_post_only_safe": "object",
     "base_symbol": "str",
     "benchmark_tier0_apr_at_entry": "float64",
     "borrow_apr_pct": "float64",
@@ -696,6 +696,36 @@
      true,
      "dev",
      "d759ba84c393"
+    ],
+    [
+     1700014500000,
+     "2023-11-15 02:15 UTC",
+     "MARGIN_TOPUP",
+     "ETH",
+     "@151",
+     null,
+     null,
+     null,
+     null,
+     5098.43,
+     null,
+     null,
+     -9.0,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     0.0,
+     "spot_is_not_pm_collateral",
+     null,
+     null,
+     null,
+     null,
+     null,
+     "dev",
+     "0b1e000f2776"
     ]
    ]
   }
@@ -870,7 +900,7 @@
      "val": 14.6547
     }
    },
-   "free_cash_usd": 86999.7438,
+   "free_cash_usd": 81901.3115,
    "funding_history_by_symbol": {
     "BTC": [
      {
@@ -961,7 +991,7 @@
      "cum_khype_borrow_cost_usd": 0.0,
      "cum_net_collateral_yield_usd": 0.0,
      "direction": "forward",
-     "effective_perp_leverage": 1.053,
+     "effective_perp_leverage": 1.667,
      "entry_cost_usd": 0.8909000000000001,
      "entry_exec_basis_bps": -2.0,
      "entry_funding_apr_pct": -25.0,
@@ -1009,11 +1039,11 @@
      "opened_ms": 1700000100000,
      "payback_achieved": false,
      "perp_limit_px": 80008.0,
-     "perp_liq_distance_pct": 91.14,
+     "perp_liq_distance_pct": 56.83,
      "perp_margin_usd": 1270.0164,
      "perp_notional_usd": 12728.8636,
-     "pm_collateral_credit_usd": 10818.1818,
-     "pm_collateral_haircut": 0.15,
+     "pm_collateral_credit_usd": 6363.6364,
+     "pm_collateral_haircut": 0.5,
      "portfolio_margin": true,
      "qty": 0.1590909090909091,
      "rate_mode": "floating",
@@ -1072,7 +1102,7 @@
      "borrow_venue": null,
      "borrow_verified": null,
      "build_sha": "dev",
-     "capital_lock_multiplier": 1.0996,
+     "capital_lock_multiplier": 1.5002,
      "collateral_apr_pct": 3.0,
      "config_hash": "d759ba84c393",
      "cum_basis_mtm_usd": 0.0,
@@ -1083,7 +1113,7 @@
      "cum_khype_borrow_cost_usd": 0.0,
      "cum_net_collateral_yield_usd": 0.0,
      "direction": "forward",
-     "effective_perp_leverage": 1.053,
+     "effective_perp_leverage": 2.0,
      "entry_cost_usd": 4.4545,
      "entry_exec_basis_bps": -2.0,
      "entry_funding_apr_pct": 30.0,
@@ -1119,7 +1149,7 @@
      "live_mark_basis_bps": 4.0,
      "locked_roe_at_entry_pct": 29.99,
      "mae_bps": -3.77,
-     "margin_locked_usd": 1267.7495,
+     "margin_locked_usd": 6366.1818,
      "max_leverage": 25,
      "mfe_bps": 0.0,
      "missing_quote_ticks": 0,
@@ -1137,12 +1167,12 @@
      },
      "payback_achieved": false,
      "perp_limit_px": 2500.25,
-     "perp_liq_distance_pct": 91.1,
-     "perp_margin_usd": 1267.7495,
+     "perp_liq_distance_pct": 47.06,
+     "perp_margin_usd": 6366.1818,
      "perp_notional_usd": 12732.3636,
-     "pm_collateral_credit_usd": 10818.1818,
-     "pm_collateral_haircut": 0.15,
-     "portfolio_margin": true,
+     "pm_collateral_credit_usd": 0.0,
+     "pm_collateral_haircut": 0.0,
+     "portfolio_margin": false,
      "qty": 5.090909090909091,
      "rate_mode": "floating",
      "signal_source": "spot_1h_funding",
@@ -1184,7 +1214,7 @@
      ]
     }
    },
-   "rebalances_count": 0,
+   "rebalances_count": 1,
    "recent_gate_passes": [
     {
      "apr_pct": 30.0,
@@ -1206,22 +1236,22 @@
    "risk_telemetry": {
     "active_assets": 2,
     "asset_tier_breakdown_usd": {
-     "Crypto - Large Cap": 27992.31,
-     "Free USDC Buffer": 86999.74
+     "Crypto - Large Cap": 33090.74,
+     "Free USDC Buffer": 81901.31
     },
     "gross_leverage": 0.359,
     "khype_cdp_debt_usd": 0.0,
     "leverage_30d_avg": 0.484,
     "leverage_30d_max": 0.609,
-    "min_perp_liq_distance_pct": 91.1,
+    "min_perp_liq_distance_pct": 47.06,
     "nav_guard_reason": "",
     "nav_guard_triggered": false,
     "net_delta_pct": -0.0067,
     "net_delta_usd": -6.68,
     "venue_breakdown_usd": {
-     "Free USDC Reserve": 86999.74,
+     "Free USDC Reserve": 81901.31,
      "HyperCore HLP Vault": -14998.96,
-     "HyperCore Perp Margin": 2537.77,
+     "HyperCore Perp Margin": 7636.2,
      "HyperCore Spot": 25454.55
     },
     "venues_count": 1
@@ -1236,6 +1266,20 @@
    "treasury_lending_apr_pct": 5.79
   },
   "status": "ok",
-  "trades_this_tick": []
+  "trades_this_tick": [
+   {
+    "action": "MARGIN_TOPUP",
+    "base_symbol": "ETH",
+    "build_sha": "dev",
+    "config_hash": "0b1e000f2776",
+    "cost_usd": 0.0,
+    "funding_apr_pct": -9.0,
+    "notional_usd": 5098.43,
+    "observed_at_utc": "2023-11-15 02:15 UTC",
+    "reason": "spot_is_not_pm_collateral",
+    "spot_pair": "@151",
+    "tick_ms": 1700014500000
+   }
+  ]
  }
 }
