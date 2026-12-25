@@ -252,7 +252,11 @@ def _describe_sleeves(
             dd_val = as_float(s_info.get("trailing_dd_pct"))
             if dd_val >= cfg.sleeve_dd_stop_pct:
                 dd_brake_actions[s_name] = f"stop({dd_val:.2f}%>={cfg.sleeve_dd_stop_pct:.1f}%)"
-            elif dd_val >= cfg.sleeve_dd_warn_pct:
+            elif dd_val >= cfg.sleeve_dd_warn_pct and (
+                s_name in model.dd_halved
+                # Without an allocator of its own (or with an AI decision) the brake is the halved ceiling.
+                or 0.0 < model.target_weights.get(s_name, 0.0) >= allocation.breaches.tick_hard_caps.get(s_name, 1.0) - 1e-4
+            ):
                 dd_brake_actions[s_name] = f"halve({dd_val:.2f}%>={cfg.sleeve_dd_warn_pct:.1f}%)"
 
     look_through_hlp_weight_pct = round(
