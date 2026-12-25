@@ -162,6 +162,17 @@ def test_first_tick_rebuilds_the_ledger_or_leaves_old_legs_unknown(tmp_path: Pat
     assert row["net_pnl_usd"] is None and row["earned_carry_usd"] is None and compare["open_pnl_usd"] is None
 
 
+def test_a_broken_journal_never_stops_the_fund_tick(tmp_path: Path) -> None:
+    from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
+
+    _book(tmp_path, _leg(1.0, opened_ms=NOW_MS - DAY), now_ms=NOW_MS)
+    _journals(tmp_path, entered_ms=NOW_MS - 3 * DAY)
+    pd.DataFrame({"tick_ms": [NOW_MS - H], "after_weights_json": ["{broken"]}).to_parquet(tmp_path / "hl_autopilot" / "rebalances.parquet")
+    state = _fund(5_000.0, ms=NOW_MS, ledger={"as_of_ms": 1, "sleeves": {}})
+    book_open_leg_pnl(state, data_root=tmp_path, fund_dir=tmp_path / "hl_autopilot", prev_ms=NOW_MS - H, now_ms=NOW_MS)
+    assert LEDGER_KEY not in state
+
+
 # --- Testnet: records without a capital base (testnet-7, payback-4), P&L with flows (prod-api-1) --------------------
 
 

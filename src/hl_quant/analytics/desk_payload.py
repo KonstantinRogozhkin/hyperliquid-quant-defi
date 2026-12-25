@@ -140,12 +140,12 @@ def _compute_metrics_by_window(
 def _last_tick_before(
     ticks: tuple[list[str], list[float], list[float] | None], cutoff_ms: int
 ) -> tuple[str, float, float] | None:
-    """``(stamp, gross, net)`` of the last tick before the cutoff; ``None`` when the ledger starts inside the window."""
+    """``(stamp, gross, net)`` of the last tick up to the cutoff; ``None`` when the ledger starts inside the window."""
     dates, gross, net = ticks
     found = None
     for i, raw in enumerate(dates):
         dt = _to_utc_dt(str(raw))
-        if dt is None or int(dt.timestamp() * 1000.0) >= cutoff_ms:
+        if dt is None or int(dt.timestamp() * 1000.0) > cutoff_ms:
             break
         found = i
     return None if found is None else (str(dates[found]), gross[found], (net or gross)[found])
@@ -156,7 +156,7 @@ def _slice_and_rebase_curve(
 ) -> dict[str, Any]:
     """Slice a daily/intraday curve to ``>= cutoff_ms`` and rebase gross/net shares to ``1.0`` at window start.
 
-    ``start`` is the book's last tick before the cutoff (``_last_tick_before``): the window then starts there, as its
+    ``start`` is the book's last tick up to the cutoff (``_last_tick_before``): the window then starts there, as its
     return does (``FundLedger.bounds``), and not at the close of that UTC day.
     """
     if cutoff_ms <= 0:

@@ -14,6 +14,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Mapping
 import json
+import logging
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -23,8 +24,20 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.common.parquet import read_parquet_cached
 from hl_quant.domain.positions import position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY
+from hl_quant.log_safety import safe_exc_summary
 
-__all__ = ["IDLE_LEG", "LEDGER_KEY", "LegPnl", "accrue_open_leg_pnl", "book_legs", "fund_leg_pnl", "is_resting_order"]
+__all__ = [
+    "IDLE_LEG",
+    "LEDGER_KEY",
+    "LegPnl",
+    "accrue_open_leg_pnl",
+    "book_legs",
+    "book_open_leg_pnl",
+    "fund_leg_pnl",
+    "is_resting_order",
+]
+
+logger = logging.getLogger(__name__)
 
 LEDGER_KEY = "open_leg_pnl"
 # The book's free cash in Tier-0: one lot, held as long as the fund holds the sleeve.
@@ -104,8 +117,9 @@ class _History:
         nav0 = as_float(ticks.sort_values("tick_ms")["equity_usd"].iloc[0])
         start = as_int(ticks["tick_ms"].min())
         trades = read_parquet_cached(fund_dir / "rebalances.parquet")
-        rows = [] if trades is None or trades.empty else trades.sort_values("tick_ms").to_dict("records")
-        rows = [r for r in rows if as_int(r.get("tick_ms")) < now_ms]
+        if trades is not None and len(trades) and "tick_ms" not in trades.columns:
+            return  # A journal without a clock tells nothing about when the fund held what.
+        rows = [] if trades is None else sorted(trades.to_dict("records"), key=lambda r: as_int(r["tick_ms"]))
         if not rows:
             total = sum(capital.values())
             self.held = [(start, nav0, {k: v / total for k, v in capital.items()} if total > 0.0 else {})]
@@ -114,6 +128,8 @@ class _History:
         if before is not None:
             self.held.append((start, nav0, before))
         for row in rows:
+            if as_int(row["tick_ms"]) >= now_ms:
+                break  # The trade of this very tick: the interval before it is what is being booked.
             after = self._weights(row, "after_weights_json")
             if after is None:
                 self.held = []  # An old row without weights: the holdings are known only after it.
@@ -239,6 +255,15 @@ def accrue_open_leg_pnl(
             },
         }
     return {"as_of_ms": now_ms, "sleeves": sleeves}
+
+
+def book_open_leg_pnl(state: dict[str, Any], **tick: Any) -> None:
+    """Put the ledger of this tick into ``state``. It is for display: a failure drops it and never stops the fund."""
+    try:
+        state[LEDGER_KEY] = accrue_open_leg_pnl(state, **tick)
+    except Exception as exc:  # noqa: BLE001 - the next tick rebuilds the ledger from the journals
+        logger.warning("open_leg_pnl_failed: %s", safe_exc_summary(exc))
+        state.pop(LEDGER_KEY, None)
 
 
 def fund_leg_pnl(fund_state: Mapping[str, Any] | None, sleeve: str, book: Mapping[str, Any] | None) -> dict[str, LegPnl | None]:

@@ -417,9 +417,8 @@ def build_portfolio_compare_payload(
                 pnl = read_cta_pnl(cta_state).net_usd
         extra_cash = cash_fields(state if pid != "crisis_cta" else None, equity=equity, gross_equity=gross_equity, is_fund=(pid == "autopilot" or own is not None), open_count=len(open_rows))
         curve = _curve(curves.get(pid))
-        excess = virtual_excess_pct(own, start_cap)
-        if pid == "autopilot":  # One benchmark for the live fund: the figure /analytics publishes.
-            excess = opt_finite_float(t0_summary.get("excess_return_vs_tier0_pct"))
+        # One benchmark for the live fund: the figure /analytics publishes.
+        excess = opt_finite_float(t0_summary.get("excess_return_vs_tier0_pct")) if pid == "autopilot" else virtual_excess_pct(own, start_cap)
         if excess is None and curve and ret_all is not None and len(curve["dates"]) >= 2:
             t0_ret = _tier0_return_between(tier0_shares, curve["dates"][0], curve["dates"][-1])
             excess = None if t0_ret is None else ret_all - t0_ret
