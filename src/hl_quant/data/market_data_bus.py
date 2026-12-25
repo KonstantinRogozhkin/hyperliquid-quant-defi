@@ -1010,7 +1010,7 @@ class MarketDataDaemon:
                             try:
                                 raw = await asyncio.wait_for(ws.recv(), timeout=recv_timeout)
                             except asyncio.TimeoutError:
-                                continue
+                                raw = None  # nothing yet: skipped below, silence is checked on the next pass
 
                             if isinstance(raw, bytes):
                                 raw_text = raw.decode("utf-8", errors="replace")

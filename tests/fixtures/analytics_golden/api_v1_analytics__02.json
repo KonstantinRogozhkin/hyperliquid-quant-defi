@@ -452,7 +452,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.3962
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -595,7 +595,7 @@
      "sortino_net": null,
      "strategy_id": "spot_perp_paper",
      "window": "24h",
-     "window_return_pct": 0.3962
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -666,7 +666,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.1894
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -809,7 +809,7 @@
      "sortino_net": null,
      "strategy_id": "cex_dex_paper",
      "window": "24h",
-     "window_return_pct": 0.1894
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -866,7 +866,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.4755
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -1009,7 +1009,7 @@
      "sortino_net": null,
      "strategy_id": "boros_paper",
      "window": "24h",
-     "window_return_pct": 0.4755
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -1067,7 +1067,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.2372
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -1210,7 +1210,7 @@
      "sortino_net": null,
      "strategy_id": "micro_alpha_paper",
      "window": "24h",
-     "window_return_pct": 0.2372
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -1445,7 +1445,7 @@
      "max_dd_net_pct": 1.19,
      "metrics_by_window": {
       "24h": {
-       "return_pct": -1.19
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -1588,7 +1588,7 @@
      "sortino_net": null,
      "strategy_id": "crisis_cta",
      "window": "24h",
-     "window_return_pct": -1.19
+     "window_return_pct": null
     }
    ],
    "market_exposure": {},
