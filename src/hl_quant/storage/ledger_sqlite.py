@@ -491,7 +491,6 @@ def compact_and_rollover_db(
     while archive_path.exists():
         archive_path = Path(f"{db_path}.archive.{ts_v}.{idx}")
         idx += 1
-    hot_backup_fn(archive_path)
 
     open_cloids = {rec.cloid for rec in open_orders}
     open_rows: list[sqlite3.Row] = []
@@ -529,7 +528,9 @@ def compact_and_rollover_db(
 
     tmp_db = db_path.with_name(f".{db_path.name}.{os.getpid()}.{time.time_ns()}.compact.tmp")
     new_conn: sqlite3.Connection | None = None
+    replaced = False
     try:
+        hot_backup_fn(archive_path)
         dst_conn = sqlite3.connect(str(tmp_db), timeout=busy_timeout_ms / 1000.0)
         try:
             dst_conn.row_factory = sqlite3.Row
@@ -623,6 +624,7 @@ def compact_and_rollover_db(
             Path(f"{db_path}{suffix}").unlink(missing_ok=True)
             Path(f"{tmp_db}{suffix}").unlink(missing_ok=True)
         tmp_db.replace(db_path)
+        replaced = True
         new_conn = open_rw_connection(
             db_path,
             schema_sql=schema_sql,
@@ -631,6 +633,8 @@ def compact_and_rollover_db(
             synchronous_mode=synchronous_mode,
         )
     finally:
+        if not replaced:  # the ledger still holds everything; every retry would leave one more full copy
+            archive_path.unlink(missing_ok=True)
         tmp_db.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm", "-journal"):
             Path(f"{tmp_db}{suffix}").unlink(missing_ok=True)
