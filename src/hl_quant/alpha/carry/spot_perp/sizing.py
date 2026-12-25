@@ -98,7 +98,7 @@ def loop_collateral_token(spot_token: str, *, khype_loop: bool) -> str:
     return "KHYPE" if khype_loop and str(spot_token or "").upper() == "HYPE" else spot_token
 
 
-def portfolio_margin_haircut(spot_token: str, cfg: SpotPerpPaperConfig) -> float | None:
+def portfolio_margin_haircut(spot_token: str | None, cfg: SpotPerpPaperConfig) -> float | None:
     """Share of the spot leg that is no margin for the short; ``None`` when HyperCore does not take the token at all."""
     ltv = PORTFOLIO_MARGIN_LTV.get(str(spot_token or "").upper())
     if ltv is None:
