@@ -346,7 +346,9 @@ class LiveArbService(LiveDeskServiceBase):
         venue_fetchers = self._venue_fetchers()
 
         bundle_key = "arb_spreads:venues_bundle"
-        bundle_ok, cached_bundle, _ = self._cache_get(bundle_key, eff_ttl, now_mono)
+        # The two tables (Hyperliquid pairs, all pairs) share one read of the venues per ``ttl_s``: refreshed in turns
+        # on their own 2s, they would double the Hyperliquid weight.
+        bundle_ok, cached_bundle, _ = self._cache_get(bundle_key, ttl_s if background else eff_ttl, now_mono)
         if bundle_ok and isinstance(cached_bundle, dict):
             quotes_by_venue = {
                 str(v_k): dict(v_q)

@@ -410,6 +410,26 @@ def test_cached_table_polls_leave_room_for_opening_pairs(tmp_path: Path, monkeyp
     assert 429 in [client.get("/api/v1/live/arb-spreads").status_code for _ in range(130)]
 
 
+def test_both_spread_tables_share_one_read_of_hyperliquid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.api import live_arb_service
+
+    clock = {"t": 1_000.0}
+    fake_time = type("_T", (), {"monotonic": staticmethod(lambda: clock["t"]), "time": staticmethod(time.time)})
+    monkeypatch.setattr(live_arb_service, "time", fake_time)
+    reads: list[float] = []
+    desk = _desk(monkeypatch, {"hyperliquid": {}, "binance": _quotes("binance", ["SOL"])})
+    hl = _quotes("hyperliquid", ["SOL"])
+    monkeypatch.setattr(
+        LiveDeskService, "_venue_fetchers",
+        lambda _self: {"hyperliquid": lambda _c: (reads.append(clock["t"]), hl)[1], "binance": lambda _c: hl},
+    )
+    # Two visitors, one per table, whose background refreshes come 2.5s apart for a minute.
+    for step in range(24):
+        clock["t"] = 1_000.0 + 2.5 * step
+        desk.get_live_arb_spreads(min_day_vol_usd=0.0, include_cross_venue=bool(step % 2), force=True, background=True)
+    assert len(reads) <= 60 / 4
+
+
 # --------------------------------------------------------------------------- livedata-5, ext:P2-api-3: live spreads
 
 

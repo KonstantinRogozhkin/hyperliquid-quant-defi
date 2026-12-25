@@ -2,7 +2,8 @@
 
 Hyperliquid allows 1,200 weight a minute per IP. The backend shares its IP with the worker, whose ticks and risk
 watch read prices and candles through the same allowance, so anonymous history requests get only a part of it.
-The live arb table is not charged here: its own cache keeps it at one 20-weight call per 4 seconds for all visitors.
+The live arb table is not charged here: its own cache keeps it at one 20-weight call per 4 seconds (300 a minute)
+for all visitors together.
 """
 
 from __future__ import annotations
