@@ -144,7 +144,7 @@ def _model_targets(
             if ctx.risk_policy.enable_cboe_skew_filter:
                 from hl_quant.portfolio.cboe_skew_filter import read_latest_cboe_skew
 
-                cboe_skew_val = read_latest_cboe_skew(ctx.data_root)
+                cboe_skew_val = read_latest_cboe_skew(ctx.data_root, now_ms=ctx.ts_ms)
             target_weights, evidence_allocation = allocate(
                 ctx.sleeves,
                 target_weights,

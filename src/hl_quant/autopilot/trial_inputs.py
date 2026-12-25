@@ -1,7 +1,7 @@
 """Freeze the inputs of the virtual portfolios' ticks and name the economic revision of the code.
 
-``freeze_inputs`` copies the child books, benchmarks, circuit breaker and reserve quotes every tick reads, and
-fails if a writer touched them meanwhile. ``economic_revision`` hashes the code that moves P&L (frontend
+``freeze_inputs`` copies the child books, benchmarks, circuit breaker, reserve quotes and the Cboe SKEW close every
+tick reads, and fails if a writer touched them meanwhile. ``economic_revision`` hashes the code that moves P&L (frontend
 releases and docs do not count); the forward-trial summary logs each change of it.
 """
 
@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from hl_quant.portfolio.cboe_skew_filter import CBOE_SKEW_FILES
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.portfolio.pt_series import PT_SERIES_FILE
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
@@ -80,7 +81,13 @@ def economic_revision() -> str:
 
 
 def _inventory(root: Path) -> dict[Path, tuple[int, int, int]]:
-    paths = {Path("circuit_breaker.json"), Path("hl_autopilot/reserve_peg.json"), Path(ISSUER_PRICE_FILE), Path(PT_SERIES_FILE)}
+    paths = {
+        Path("circuit_breaker.json"),
+        Path("hl_autopilot/reserve_peg.json"),
+        Path(ISSUER_PRICE_FILE),
+        Path(PT_SERIES_FILE),
+        *(Path(name) for name in CBOE_SKEW_FILES),
+    }
     paths.update(
         Path(folder) / name
         for folder in _FOLDERS | set(telemetry_sleeve_folders().values()) | set(SHADOW_ORTHOGONAL_SLEEVE_FOLDERS.values())
