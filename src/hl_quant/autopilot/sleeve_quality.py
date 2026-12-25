@@ -26,6 +26,7 @@ from hl_quant.portfolio.regimes import (
 )
 from hl_quant.portfolio.projection import _sleeve_sharpe_and_vol as _sleeve_sharpe_and_vol
 from hl_quant.common.num import as_float, as_int
+from hl_quant.common.parquet import read_parquet_file
 from hl_quant.autopilot.config import AutopilotConfig, logger
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _effective_yield_stack_cap
 
@@ -304,7 +305,7 @@ def _read_sleeve_epoch_start_equity_usd(ticks_path: Path) -> float | None:
     if not path.is_file():
         return None
     try:
-        df = pd.read_parquet(path)
+        df = read_parquet_file(path)
     except Exception:
         return None
     return _epoch_start_equity_from_ticks(df, path)

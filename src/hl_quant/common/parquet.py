@@ -26,6 +26,16 @@ def _parquet_version(path: Path) -> tuple[int, int, int, int]:
     return st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns
 
 
+def read_parquet_file(path: Path) -> pd.DataFrame:
+    """Read a file that another process may replace at any moment.
+
+    ``pd.read_parquet(path)`` opens the path twice, for the footer and for the data. A writer that replaces the file
+    in between makes the read fail, and a failed read of a book's ticks looks like a book without history.
+    """
+    with path.open("rb") as stream:
+        return pd.read_parquet(stream)
+
+
 def read_parquet_cached(
     path: Path,
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
@@ -42,7 +52,7 @@ def read_parquet_cached(
             if cached is not None and cached[0] == version:
                 df = cached[1]
             else:
-                df = pd.read_parquet(key)
+                df = read_parquet_file(key)
                 # A writer may have atomically replaced this file while Arrow read it.
                 if _parquet_version(key) == version:
                     with _GLOBAL_PARQUET_LOCK:

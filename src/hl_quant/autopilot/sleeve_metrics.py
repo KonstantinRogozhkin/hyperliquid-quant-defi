@@ -17,6 +17,7 @@ from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _o
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
+from hl_quant.common.parquet import read_parquet_file
 from hl_quant.domain.mm_universe import last_mm_universe
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
@@ -125,7 +126,7 @@ def _read_sleeve_tick_track(
     if not ticks_path.is_file():
         return [], [], []
     try:
-        df = pd.read_parquet(ticks_path)
+        df = read_parquet_file(ticks_path)
         if df.empty or eq_col not in df.columns:
             return [], [], []
         work = _ordered_ticks(df).copy()
@@ -165,7 +166,7 @@ def _read_sleeve_trailing_dd_pct(ticks_path: Path) -> float:
     if not ticks_path.is_file():
         return 0.0
     try:
-        df = pd.read_parquet(ticks_path)
+        df = read_parquet_file(ticks_path)
         if df.empty:
             return 0.0
         eq_col = next((c for c in ("net_equity_usd", "equity_usd", "gross_equity_usd") if c in df.columns), None)
@@ -200,7 +201,7 @@ def _read_sleeve_daily_returns_and_days(
     if not ticks_path.is_file():
         return {}, 0, 0.0
     try:
-        df = pd.read_parquet(ticks_path)
+        df = read_parquet_file(ticks_path)
         if df.empty:
             return {}, 0, 0.0
         eff_eq_col = eq_col if eq_col in df.columns else next(
@@ -1139,7 +1140,7 @@ def collect_desk_sleeve_metrics(
             and t_path.is_file()
         ):
             try:
-                _cdf = pd.read_parquet(t_path)
+                _cdf = read_parquet_file(t_path)
                 _cts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in _cdf.columns), None)
                 if _cts_col is not None and "tick_costs_usd" in _cdf.columns and len(_cdf) >= 6:
                     _cord = _cdf.copy()

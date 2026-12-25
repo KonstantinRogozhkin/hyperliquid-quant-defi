@@ -14,6 +14,7 @@ import pandas as pd
 from hl_quant.autopilot.tick_history import _numeric_column, _ordered_ticks
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.num import as_float
+from hl_quant.common.parquet import read_parquet_file
 from hl_quant.autopilot.config import HOURS_PER_YEAR, logger
 from hl_quant.autopilot.sleeve_quality import _slice_current_config_epoch, standardize_returns_for_cusum
 
@@ -29,7 +30,7 @@ def extract_ticks_parquet_z_returns(
     if not path.is_file():
         return []
     try:
-        df = pd.read_parquet(path)
+        df = read_parquet_file(path)
     except Exception:
         return []
     if df is None or df.empty:
