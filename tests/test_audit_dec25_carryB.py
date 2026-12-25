@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pandas as pd
 import pytest
 
@@ -24,7 +25,13 @@ from hl_quant.apps.hip3_tradfi_mm import Hip3TradfiMmConfig, run_hip3_tradfi_mm_
 from hl_quant.apps.hlp_flow_liq import HlpFlowLiqConfig, run_hlp_flow_liq_paper_tick
 from hl_quant.apps.options_vrp import OptionsVrpConfig, run_options_vrp_paper_tick
 from hl_quant.data.uw_feed import NON_US_EQUITY_COLLISIONS, run_uw_feed_sync
-from hl_quant.domain.instruments import SSE_HOLIDAYS, hip3_pair_session_base, is_hip3_underlying_off_hours
+from hl_quant.domain.instruments import (
+    HKEX_HOLIDAYS,
+    SSE_HOLIDAYS,
+    TSE_HOLIDAYS,
+    hip3_pair_session_base,
+    is_hip3_underlying_off_hours,
+)
 
 H = 3_600_000
 
@@ -53,6 +60,11 @@ CHRISTMAS = _ms(2026, 12, 25, 15, 0)  # 10:00 New York, 23:00 Shanghai
         # The Seoul share of the same company, and Unitree on the Shanghai STAR market.
         ("xyz:SKHX", {"us": True, "asia": False, "sat": True, "xmas": True}),
         ("para:UNITREE", {"us": True, "asia": False, "sat": True, "xmas": True}),
+        # Hong Kong and Tokyo: pairs of these stocks are on the production watch list.
+        ("xyz:SHEIN", {"us": True, "asia": False, "sat": True, "xmas": True}),
+        ("xyz:MINIMAX", {"us": True, "asia": False, "sat": True, "xmas": True}),
+        ("xyz:ZHIPU", {"us": True, "asia": False, "sat": True, "xmas": True}),
+        ("xyz:KIOXIA", {"us": True, "asia": False, "sat": True, "xmas": True}),
         # Not listed anywhere yet.
         ("io:OAI", {"us": False, "asia": False, "sat": False, "xmas": False}),
     ],
@@ -77,6 +89,27 @@ def test_shanghai_lunch_break_and_the_published_2027_holidays() -> None:
     ]  # fmt: skip
     assert [d.strftime("%a %m-%d") for d in sorted(SSE_HOLIDAYS)] == published
     assert shut(2027, 2, 8, 2, 0) and not shut(2027, 2, 15, 2, 0)
+
+
+def test_hong_kong_and_tokyo_sessions() -> None:
+    def shut(ticker: str, *utc: int) -> bool:
+        return is_hip3_underlying_off_hours(ticker, _ms(*utc))
+
+    # 11:59, 12:30, 13:00 and 16:00 in Hong Kong; 11:29, 12:00, 12:30 and 15:30 in Tokyo.
+    hours = [(3, 59), (4, 30), (5, 0), (8, 0)]
+    assert [shut("SHEIN", 2026, 12, 22, *t) for t in hours] == [False, True, False, True]
+    hours = [(2, 29), (3, 0), (3, 30), (6, 30)]
+    assert [shut("KIOXIA", 2026, 12, 22, *t) for t in hours] == [False, True, False, True]
+    # The eve of the Lunar New Year is a half day in Hong Kong and an ordinary day in Tokyo.
+    assert [shut("SHEIN", 2027, 2, 5, 3, 0), shut("SHEIN", 2027, 2, 5, 6, 0), shut("KIOXIA", 2027, 2, 5, 6, 0)] == [False, True, False]
+    # HKEX circular CT/077/26 of 2026-06-01, and the Cabinet Office list of Japan with the year-end closing.
+    assert " ".join(d.strftime("%a%m%d") for d in sorted(HKEX_HOLIDAYS) if d.year == 2027) == (
+        "Fri0101 Mon0208 Tue0209 Fri0326 Mon0329 Mon0405 Thu0513 Wed0609 Thu0701 Thu0916 Fri1001 Fri1008 Mon1227"
+    )
+    assert " ".join(d.strftime("%a%m%d") for d in sorted(TSE_HOLIDAYS) if d.year == 2027) == (
+        "Fri0101 Mon0111 Thu0211 Tue0223 Mon0322 Thu0429 Mon0503 Tue0504 Wed0505 Mon0719 Wed0811 Mon0920 Thu0923"
+        " Mon1011 Wed1103 Tue1123 Fri1231"
+    )
 
 
 # --------------------------------------------------------------------------- HIP-3 book
@@ -146,9 +179,10 @@ def test_earnings_blackout_reaches_the_2026_listings(tmp_path: Path) -> None:
         assert (blocked, len(state["positions"])) == (([], 1) if sym == "ANT" else (["earnings_blackout"], 0)), sym
 
 
-def test_unknown_maximum_leverage_is_not_a_liquidation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("px", [100.3, 99.7])  # against the short leg, then against the long one
+def test_unknown_maximum_leverage_is_not_a_liquidation(tmp_path: Path, px: float) -> None:
     _hip3(tmp_path, US_DAY, [_mkt("xyz", 60.0), _mkt("io", 0.0)])
-    moved = _hip3(tmp_path, US_DAY + H, [_mkt("xyz", 60.0, px=100.3, lev=0), _mkt("io", 0.0, px=100.3, lev=0)])
+    moved = _hip3(tmp_path, US_DAY + H, [_mkt("xyz", 60.0, px=px, lev=0), _mkt("io", 0.0, px=px, lev=0)])
     assert list(moved["state"]["positions"]) == ["NVDA"] and moved["trades"] == []
 
 
@@ -393,16 +427,18 @@ def _boros_market(now: int, *, venue: str, floating: float, days: float | None =
     }  # fmt: skip
 
 
-def _boros_book(directory: Path, *, venue: str = "hyperliquid", maturity: int = MATURITY, side: str = "short_yu") -> None:
-    """A book that holds one position opened at ``T0``."""
+def _boros_book(
+    directory: Path, *, venue: str = "hyperliquid", maturity: int = MATURITY, side: str = "short_yu", opened: int = T0
+) -> None:
+    """A book that holds one position opened at ``opened``."""
     pos = {
         "market_id": "7", "symbol": f"{venue.upper()}-ETH", "underlying": "ETH", "venue": venue, "side": side, "notional_usd": 25_000.0,
         "entry_fixed_apr_pct": 8.0, "last_floating_apr_pct": 5.0, "last_mark_apr_pct": 8.0, "is_spread_market": False,
-        "collateral_posted_usd": 1_000.0, "days_to_maturity": round((maturity - T0) / 86_400_000.0, 3), "maturity_ts": maturity // 1000,
-        "opened_ms": T0, "hours_held": 0.0, "cum_funding_usd": 0.0, "cum_cost_usd": 0.0, "mtm_value_usd": 0.0, "settle_fee_apr_pct": 0.0,
+        "collateral_posted_usd": 1_000.0, "days_to_maturity": round((maturity - opened) / 86_400_000.0, 3), "maturity_ts": maturity // 1000,
+        "opened_ms": opened, "hours_held": 0.0, "cum_funding_usd": 0.0, "cum_cost_usd": 0.0, "mtm_value_usd": 0.0, "settle_fee_apr_pct": 0.0,
     }  # fmt: skip
     directory.mkdir(parents=True, exist_ok=True)
-    doc = {"starting_capital_usd": 25_000.0, "equity_usd": 25_000.0, "last_tick_ms": T0, "positions": {"7": pos}}
+    doc = {"starting_capital_usd": 25_000.0, "equity_usd": 25_000.0, "last_tick_ms": opened, "positions": {"7": pos}}
     (directory / "state.json").write_text(json.dumps(doc), encoding="utf-8")
 
 
@@ -435,39 +471,105 @@ def test_a_maturity_that_contradicts_the_days_left_is_not_used(tmp_path: Path) -
     assert pos["days_to_maturity"] == 20.0
 
 
-@pytest.mark.parametrize(("venue", "step_h"), [("hyperliquid", 1), ("gate", 8), ("okx", 8)])
+def _settlements(monkeypatch: pytest.MonkeyPatch, step_h: int, down: set[int]) -> tuple[list[tuple[int, float]], list[tuple[str, str]]]:
+    """Coupons of a venue that settles every ``step_h`` hours, served in the format of each venue, and the host and
+    symbol of the requests; requests number ``down`` fail."""
+    first = _ms(2026, 12, 20, 0, 0)
+    coupons = [(first + k * step_h * H + 61, 6e-6 * step_h * (1 + k % 3)) for k in range(200 // step_h)]
+    asked: list[tuple[str, str]] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        q: dict[str, Any] = dict(request.url.params) or json.loads(request.content)
+        sym = str(q.get("coin") or q.get("contract") or q.get("instId") or q["symbol"])
+        asked.append((request.url.host, sym))
+        if len(asked) in down:
+            return httpx.Response(503)
+        if "contract" in q:  # Gate counts in seconds
+            return httpx.Response(200, json=[{"t": t // 1000, "r": str(r)} for t, r in coupons if int(q["from"]) <= t // 1000 <= int(q["to"])])
+        if "instId" in q:  # OKX: newest first, older than ``after``
+            seen = [e for e in reversed(coupons) if e[0] < int(q.get("after") or 10**14)][: int(q.get("limit") or 100)]
+            return httpx.Response(200, json={"code": "0", "data": [{"instId": sym, "fundingTime": str(t), "realizedRate": str(r), "fundingRate": str(r)} for t, r in seen]})
+        window = [e for e in coupons if int(q["startTime"]) <= e[0] <= int(q["endTime"])]
+        if "coin" in q:
+            return httpx.Response(200, json=[{"coin": sym, "time": t, "fundingRate": str(r)} for t, r in window])
+        if "category" in q:
+            rows = [{"symbol": sym, "fundingRateTimestamp": str(t), "fundingRate": str(r)} for t, r in reversed(window)]
+            return httpx.Response(200, json={"retCode": 0, "result": {"list": rows}})
+        return httpx.Response(200, json=[{"symbol": sym, "fundingTime": t, "fundingRate": str(r)} for t, r in window])
+
+    monkeypatch.setattr(floating, "make_client", lambda **_kw: httpx.Client(transport=httpx.MockTransport(serve)))
+    return coupons, asked
+
+
+@pytest.mark.parametrize(
+    ("venue", "step_h", "opened", "down"),
+    [
+        ("hyperliquid", 1, T0, set()),
+        ("gate", 8, T0, set()),
+        ("okx", 8, T0, set()),
+        ("binance", 8, T0, set()),
+        ("bybit", 8, T0, set()),
+        # Opened after a coupon: seven ticks pass before the first settlement of the position.
+        ("gate", 8, T0 + H, set()),
+        # The history is down on the first ticks of the position, then for more than a day.
+        ("hyperliquid", 1, T0, {1, 2, 3}),
+        ("hyperliquid", 1, T0, set(range(5, 35))),
+    ],
+)
 def test_boros_floating_leg_ends_at_the_settled_rates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, venue: str, step_h: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, venue: str, step_h: int, opened: int, down: set[int]
 ) -> None:
     """The rate seen between settlements is a forecast. After each coupon the book holds what the venue paid."""
     maturity = _ms(2027, 1, 29, 0, 0)
-    first = _ms(2026, 12, 20, 0, 0)
-    coupons = [(first + k * step_h * H + 61, 6e-6 * step_h * (1 + k % 3)) for k in range(200 // step_h)]
-    asked: list[tuple[str, ...]] = []
-
-    def hl(_client: Any, coin: str, start: int, end: int) -> list[tuple[int, float]]:
-        asked.append(("hyperliquid", coin))
-        return [e for e in coupons if start <= e[0] <= end]
-
-    def cex(_client: Any, name: str, symbol: str, start: int, end: int, *, now_ms: int) -> list[tuple[int, float]]:
-        asked.append((name, symbol))
-        return [e for e in coupons if start <= e[0] <= min(end, now_ms)]
-
-    monkeypatch.setattr(floating, "_fetch_hl_settled_funding_events", hl)
-    monkeypatch.setattr(floating, "_fetch_cex_settled_funding_events", cex)
-    _boros_book(tmp_path, venue=venue, maturity=maturity)
+    coupons, asked = _settlements(monkeypatch, step_h, down)
+    _boros_book(tmp_path, venue=venue, maturity=maturity, opened=opened)
+    ticks = max(25, max(down, default=0) + 2)
     pos: dict[str, Any] = {}
-    for k in range(1, 26):
-        now = T0 + k * H
+    for k in range(1, ticks + 1):
+        now = opened + k * H
         market = _boros_market(now, venue=venue, floating=25.0, maturity=maturity)  # the forecast is far off
         pos = _boros(tmp_path, now, [market], settle_from_venues=True)["state"]["positions"]["7"]
-    now, last = T0 + 25 * H, max(t for t, _ in coupons if t <= T0 + 25 * H)
-    settled = sum(rate * min(1.0, (t - T0) / (step_h * H)) for t, rate in coupons if T0 < t <= now)
+    now, last = opened + ticks * H, max(t for t, _ in coupons if t <= opened + ticks * H)
+    settled = sum(rate * min(1.0, (t - opened) / (step_h * H)) for t, rate in coupons if opened < t <= now)
     forecast = 0.25 * (now - last) / H / 8760.0
-    fixed = 0.08 * 25 / 8760.0
-    assert pos["float_settled_ms"] == last
+    fixed = 0.08 * ticks / 8760.0
+    assert pos["float_settled_ms"] == pytest.approx(last, abs=1_000)
     assert pos["cum_funding_usd"] == pytest.approx(25_000.0 * (fixed - settled - forecast), abs=0.02)
-    assert set(asked) == {(venue, {"hyperliquid": "ETH", "gate": "ETH_USDT", "okx": "ETH-USDT-SWAP"}[venue])}
+    assert set(asked) == {
+        {
+            "hyperliquid": ("api.hyperliquid.xyz", "ETH"),
+            "gate": ("api.gateio.ws", "ETH_USDT"),
+            "okx": ("www.okx.com", "ETH-USDT-SWAP"),
+            "binance": ("fapi.binance.com", "ETHUSDT"),
+            "bybit": ("api.bybit.com", "ETHUSDT"),
+        }[venue]
+    }
+
+
+def test_boros_settles_only_its_own_forecasts_after_a_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The previous release accrues without the record of forecasts, so the hours it ran stay as it booked them."""
+    maturity = _ms(2027, 1, 29, 0, 0)
+    coupons, _ = _settlements(monkeypatch, 8, set())
+    _boros_book(tmp_path, venue="gate", maturity=maturity, opened=T0 + H)
+
+    def tick(hour: int) -> dict[str, Any]:
+        now = T0 + (1 + hour) * H
+        market = _boros_market(now, venue="gate", floating=5.0, maturity=maturity)
+        return _boros(tmp_path, now, [market], settle_from_venues=True)["state"]["positions"]["7"]
+
+    tick(1)
+    record = {k: v for k, v in json.loads((tmp_path / "state.json").read_text())["positions"]["7"].items() if k.startswith("float_")}
+    with monkeypatch.context() as patch:
+        patch.setattr(bp, "settle_floating", lambda *_a, **_kw: 0.0)
+        for hour in range(2, 6):
+            kept = tick(hour)
+            assert {k: kept[k] for k in record} == record
+    for hour in range(6, 9):  # the coupon of 16:00 is seen at 16:20
+        pos = tick(hour)
+    paid, rate = next(e for e in coupons if e[0] > T0 + 2 * H)
+    settled = rate * (paid - (T0 + 6 * H)) / (8 * H)  # since the last tick of the old release
+    booked = 0.05 * (5 + (T0 + 9 * H - paid) / H) / 8760.0
+    assert pos["cum_funding_usd"] == pytest.approx(25_000.0 * (0.08 * 8 / 8760.0 - settled - booked), abs=0.02)
 
 
 @pytest.mark.parametrize("history", ["down", "hole"])
@@ -478,7 +580,7 @@ def test_boros_keeps_the_current_rate_without_a_full_history(tmp_path: Path, mon
     now = T0 + H
     market = _boros_market(now, venue="hyperliquid", floating=5.0)
     pos = _boros(tmp_path, now, [market], settle_from_venues=True)["state"]["positions"]["7"]
-    assert pos["cum_funding_usd"] == pytest.approx(25_000.0 * 0.03 / 8760.0, abs=1e-3) and "float_settled_ms" not in pos
+    assert pos["cum_funding_usd"] == pytest.approx(25_000.0 * 0.03 / 8760.0, abs=1e-3) and pos["float_settled_ms"] == T0
 
 
 # --------------------------------------------------------------------------- Stat-Arb
