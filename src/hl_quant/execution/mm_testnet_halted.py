@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 import logging
 from pathlib import Path
 import time
@@ -63,10 +64,12 @@ async def cancel_active_orders_for_cb_halt(
     *,
     cancel_ok_fn: Callable[[Any], bool],
     cancel_gone_fn: Callable[[Any], bool],
+    sides: Collection[str] = ("buy", "sell"),
 ) -> None:
-    """Fast-cancel all resting orders across ``coin_list`` when the circuit breaker trips."""
+    """Fast-cancel the resting orders of ``sides`` across ``coin_list`` when quoting must stop."""
     for c_cb in coin_list:
-        to_c_cb = [{"coin": c_cb, "oid": o["oid"]} for o in active_orders[c_cb].values() if o.get("oid") is not None]
+        pulled = {side: o for side, o in active_orders[c_cb].items() if side in sides}
+        to_c_cb = [{"coin": c_cb, "oid": o["oid"]} for o in pulled.values() if o.get("oid") is not None]
         if not to_c_cb:
             continue
         if cb_reason:
@@ -76,11 +79,12 @@ async def cancel_active_orders_for_cb_halt(
             c_resps_cb = await asyncio.to_thread(adapter.cancel_all_open_orders, to_c_cb, fast=True)
         except Exception as exc:
             c_resps_cb = [{"status": "err", "response": str(exc)}]
-        if cancel_ok_fn(c_resps_cb):
+        cancelled = cancel_ok_fn(c_resps_cb)
+        if cancelled:
             stats[c_cb]["cancelled"] += len(to_c_cb)
-            active_orders[c_cb].clear()
-        elif cancel_gone_fn(c_resps_cb):
-            active_orders[c_cb].clear()
+        if cancelled or cancel_gone_fn(c_resps_cb):
+            for side in pulled:
+                active_orders[c_cb].pop(side, None)
         last_action_mono[c_cb] = now_mono
 
 
@@ -96,18 +100,23 @@ def close_leftovers(address: str, make_adapter: Callable[[], ExchangeAdapter], a
     """Cancel the orders and close (reduce-only) the positions a cut-off session left; ``False`` when there are none.
 
     A halt stops quoting, not the exposure: a position left by a failed exit used to run without any limit until the
-    operator reset the halt. Nothing is quoted here, and the halt itself stays.
+    operator reset the halt. Nothing is quoted here, and the halt itself stays. Raises when the account cannot be
+    read or a cancel is not confirmed: "unknown" is not "nothing left".
     """
     with httpx.Client(timeout=15.0) as http:
         state = fetch_clearinghouse_state_checked(http, address)
         if state is None:
-            return False
+            raise RuntimeError("account state unavailable")
         positions = [e.get("position") for e in state["assetPositions"] if isinstance(e, dict)]
         held = any(isinstance(p, dict) and abs(as_float(p.get("szi"))) > 1e-12 for p in positions)
-        if not held and not fetch_open_orders_checked(http, address):
+        if not held and fetch_open_orders_checked(http, address) == []:
             return False
         meta = fetch_testnet_meta(http)
-        asyncio.run(close_inherited_inventory(http, make_adapter(), address, state, meta, audit_log_path=audit_log_path))
+        after = asyncio.run(
+            close_inherited_inventory(http, make_adapter(), address, state, meta, audit_log_path=audit_log_path)
+        )
+        if after is None:
+            raise RuntimeError("open orders or account state not confirmed after the cleanup")
         return True
 
 

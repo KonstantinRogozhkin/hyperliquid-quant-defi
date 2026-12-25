@@ -118,6 +118,11 @@ def test_lead_lag_needs_a_move_of_the_reference(tmp_path: Path) -> None:
     assert rows[1]["lead_impulse_bps"] == 0.0 and rows[1]["lead_pulls_count"] == 0 and rows[1]["last_bid_px"] is not None
     # A real move of the reference counts net of our own since it was last seen: 5.0 - 2.8 bps.
     assert rows[2]["lead_impulse_bps"] == pytest.approx(2.2, abs=0.05) and rows[2]["lead_pulls_count"] == 1
+    # The next run finds the reference where it was, but the basis is 15 minutes old: it starts anew, or the first real
+    # move of that run would be taken for basis drift.
+    later = T0 + 900_000
+    assert _tick(tmp_path, 180.3, later, cex_mids={COIN: 180.09})["lead_impulse_bps"] == 0.0
+    assert _tick(tmp_path, 180.3, later + 1_500, cex_mids={COIN: 180.18})["lead_impulse_bps"] == pytest.approx(5.0, abs=0.05)
 
 
 def test_rejected_hip3_tkan_model_predicts_zero_after_a_reload() -> None:
@@ -171,7 +176,8 @@ def offline_paper_tick(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("offline_paper_tick")
-def test_persistent_ws_loop_stops_when_the_breaker_trips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_persistent_ws_loop_stops_when_the_breaker_trips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: bool) -> None:
     breaker = tmp_path / "circuit_breaker.json"
     stopped: list[bool] = []
 
@@ -180,6 +186,8 @@ def test_persistent_ws_loop_stops_when_the_breaker_trips(tmp_path: Path, monkeyp
         assert not stop_event.is_set()
         now_ms = int(time.time() * 1000)
         reasons = [{"code": "h6_critical_stress", "detail": "test"}]
+        if unreadable:
+            monkeypatch.setattr(paper_tick, "fund_entry_halt", lambda *_a: 1 / 0)
         breaker.write_text(json.dumps({"tripped": True, "severity": "halted", "reasons": reasons, "evaluated_at_ms": now_ms}))
         await asyncio.wait_for(stop_event.wait(), timeout=5.0)
         stopped.append(True)
@@ -314,11 +322,15 @@ class _Exchange:
 
     def __init__(self) -> None:
         self.refusing, self.oid, self.open, self.sent = False, 0, {}, []  # type: ignore[var-annotated]
-        self.fills: list[dict[str, Any]] = []
+        self.fills: list[dict[str, Any]] | None = []  # ``None``: the request fails
         self.positions: list[dict[str, Any]] = []
+        self.cancels_unreadable = False
+        self.pulled: list[list[str]] = []  # sides taken off by each cancel request
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
+        if body["type"] == "userFills" and self.fills is None:
+            return httpx.Response(502)
         levels = [[{"px": "89990", "sz": "5"}], [{"px": "90010", "sz": "5"}]]
         answers: dict[str, Any] = {
             "clearinghouseState": {"assetPositions": self.positions, "marginSummary": {"accountValue": "330"}},
@@ -346,9 +358,10 @@ class _Exchange:
 
     def cancel_all_open_orders(self, orders: list[dict[str, Any]], *, fast: bool = False) -> list[dict[str, Any]]:
         self.sent.append(("cancel", orders[0]["coin"]))
-        for o in orders:
-            self.open.pop(int(o["oid"]), None)
-        return _reply(_statuses(*["success"] * len(orders)), requests=orders)
+        if self.cancels_unreadable:
+            return UNREADABLE
+        self.pulled.append([self.open[int(o["oid"])]["side"] for o in orders if int(o["oid"]) in self.open])
+        return _reply(_statuses(*["success" if self.open.pop(int(o["oid"]), None) else GONE for o in orders]), requests=orders)
 
     def place_ioc_order(self, order: ex.PlannedOrder) -> dict[str, Any]:
         self.sent.append((f"ioc {order.side} {order.sz} reduce_only={order.reduce_only}", order.coin))
@@ -368,11 +381,11 @@ def _bbo(coin: str, px: float) -> dict[str, Any]:
     return {"channel": "bbo", "data": {"coin": coin, "time": int(time.time() * 1000), "bbo": sides}}
 
 
-def _session(venue: _Exchange, coins: list[str], **kwargs: Any) -> dict[str, Any]:
+def _session(venue: _Exchange, coins: list[str], max_inventory_usd: float = 100.0, **kwargs: Any) -> dict[str, Any]:
     with httpx.Client(transport=httpx.MockTransport(venue.handler)) as client:
         return asyncio.run(mm.run_multi_coin_mm_ws_session(
             coins, venue, account_address=ADDR, execute_live=True, client=client, min_action_interval_ms=0,  # type: ignore[arg-type]
-            params=mm.ASParams(base_order_usd=30.0), **kwargs,
+            params=mm.ASParams(base_order_usd=30.0, max_inventory_usd=max_inventory_usd), **kwargs,
         ))
 
 
@@ -394,6 +407,23 @@ def test_address_rate_limit_pauses_every_coin_but_a_shock_still_pulls_quotes() -
     assert btc.halt_events.count("address_rate_limited") == 1 and btc.rate_limit_throttles == 19
 
 
+def test_rate_limit_pause_still_pulls_a_side_the_model_has_dropped() -> None:
+    venue = _Exchange()
+
+    def messages() -> Any:
+        yield _bbo("BTC", 90_000)
+        venue.refusing = True
+        yield _bbo("ETH", 90_000)  # refused: the pause starts for the whole address
+        bid = next(oid for oid, row in venue.open.items() if row["side"] == "B")
+        fill = {"coin": "BTC", "oid": bid, "side": "B", "px": "90000", "sz": "0.0012", "tid": 1, "time": int(time.time() * 1000)}
+        yield {"channel": "userFills", "data": {"fills": [fill]}}  # partly filled up to the inventory limit
+        yield _bbo("BTC", 90_000)
+
+    _session(venue, ["BTC", "ETH"], ws_messages=messages())
+    assert venue.sent[:3] == [("place", "BTC"), ("place", "ETH"), ("cancel", "BTC")]
+    assert venue.pulled[0] == ["B"]  # the bid does not wait for the pause to end, the unloading ask stays
+
+
 def test_refused_dead_man_switch_is_reported_and_quoting_goes_on(caplog: pytest.LogCaptureFixture) -> None:
     venue = _Exchange()
     out = _session(venue, ["BTC"], ws_messages=[_bbo("BTC", 90_000)], enable_dead_man_switch=True)["summaries"]["BTC"]
@@ -413,8 +443,10 @@ def test_dead_man_switch_is_armed_only_on_an_explicit_ok(reply: Any, refusal: st
     assert mm_session.arm_dead_man_switch(SimpleNamespace(schedule_cancel=lambda _t: reply), T0) == refusal
 
 
-@pytest.mark.parametrize("told_before_the_drop", [True, False])
-def test_reconnect_holds_quotes_while_a_fill_is_missing(monkeypatch: pytest.MonkeyPatch, told_before_the_drop: bool) -> None:
+@pytest.mark.parametrize(("told_before_the_drop", "rest_down_too"), [(True, False), (False, False), (False, True)])
+def test_reconnect_holds_quotes_while_a_fill_is_missing(
+    monkeypatch: pytest.MonkeyPatch, told_before_the_drop: bool, rest_down_too: bool
+) -> None:
     """A bid was filled around a socket drop and ``userFills`` lags: the next quote must not use the old inventory."""
     venue = _Exchange()
     connections: list[int] = []
@@ -424,6 +456,7 @@ def test_reconnect_holds_quotes_while_a_fill_is_missing(monkeypatch: pytest.Monk
         def __init__(self) -> None:
             connections.append(1)
             self.n = 0
+            venue.fills = []
 
         async def __aenter__(self) -> Socket:
             return self
@@ -438,7 +471,7 @@ def test_reconnect_holds_quotes_while_a_fill_is_missing(monkeypatch: pytest.Monk
             self.n += 1
             await asyncio.sleep(0.02)
             if len(connections) > 1 or self.n == 1:
-                return json.dumps(_bbo("BTC", 90_000))
+                return json.dumps(_bbo("BTC", 90_000 if len(connections) == 1 else 90_040))
             if self.n == 2:
                 bid = next(oid for oid, row in venue.open.items() if row["side"] == "B")
                 venue.open.pop(bid)
@@ -446,6 +479,8 @@ def test_reconnect_holds_quotes_while_a_fill_is_missing(monkeypatch: pytest.Monk
                     upd = {"order": {"coin": "BTC", "oid": bid, "sz": "0.0"}, "status": "filled"}
                     return json.dumps({"channel": "orderUpdates", "data": [upd]})
             sent_before_drop.append(len(venue.sent))
+            if rest_down_too:
+                venue.fills = None
             raise ConnectionResetError("drop")
 
     monkeypatch.setattr(websockets, "connect", lambda *_a, **_k: Socket())
@@ -453,6 +488,18 @@ def test_reconnect_holds_quotes_while_a_fill_is_missing(monkeypatch: pytest.Monk
     assert len(connections) == 2 and out.ticks_observed > 3
     assert "unsynced_order_fill_pending" in out.halt_events
     assert ("place", "BTC") not in venue.sent[sent_before_drop[0]:]
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_session_does_not_quote_over_an_old_order_it_could_not_cancel(unreadable: bool, caplog: pytest.LogCaptureFixture) -> None:
+    """Nothing tracks an order of the previous session: quotes on top of it would double the exposure."""
+    venue = _Exchange()
+    venue.cancels_unreadable = unreadable
+    venue.open = {7: {"coin": "BTC", "side": "B", "limitPx": "80000", "sz": "0.001"}}
+    out = _session(venue, ["BTC"], ws_messages=[_bbo("BTC", 90_000)], close_inherited=True)["summaries"]["BTC"]
+    assert out.quotes_placed == (0 if unreadable else 2)
+    assert ("init_clearinghouse_unavailable" in out.halt_events) is unreadable
+    assert ("mm_inherited_orders_may_still_rest count=1" in caplog.text) is unreadable
 
 
 # --------------------------------------------------------------------------- halted Testnet MM
@@ -515,6 +562,15 @@ def test_halted_maker_reports_a_position_it_could_not_close(
     out = _run_halted(out_dir, "--flatten-on-exit")
     assert (out["leftovers"], out["open_positions_count"]) == ("close_failed", 1)
     assert "mm_halted_with_open_position count=1" in caplog.text
+
+
+def test_halted_maker_reports_an_order_it_could_not_cancel(halted_cli: tuple[_Exchange, list[Any], Path]) -> None:
+    venue, _built, out_dir = halted_cli
+    venue.cancels_unreadable = True
+    venue.open = {7: {"coin": "BTC", "side": "B", "limitPx": "80000", "sz": "0.001"}}
+    assert _run_halted(out_dir, "--flatten-on-exit")["leftovers"] == "close_failed"
+    venue.cancels_unreadable = False  # the next run tries again
+    assert _run_halted(out_dir, "--flatten-on-exit")["leftovers"] == "close_attempted" and venue.open == {}
 
 
 def test_reset_during_a_ledger_update_is_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1983,9 +1983,11 @@ async def run_multi_coin_mm_ws_session(
                     if rate_paused_until == 0.0:
                         st["halt_events"].append("address_rate_limited")
                     rate_paused_until = time.monotonic() + ADDRESS_RATE_LIMIT_PAUSE_SEC
-            elif rate_paused and urgent_pull and active_orders[c_name] and elapsed_ms >= min_action_interval_ms:
-                # Nothing can be re-quoted, but cancels have a higher limit of their own: a shock still pulls the quotes.
-                await cancel_active_orders_for_cb_halt([c_name], active_orders, stats, last_action_mono, adapter, None, now_mono, cancel_ok_fn=_cancel_response_ok, cancel_gone_fn=_cancel_response_confirmed_gone)
+            elif rate_paused and elapsed_ms >= min_action_interval_ms:
+                # Nothing can be re-quoted, but cancels have a higher limit of their own: a shock still pulls both quotes,
+                # and a side the model has dropped (inventory limit) does not rest until the pause ends.
+                pull = [s for s, px, sz in (("buy", dec.bid_px, dec.bid_sz), ("sell", dec.ask_px, dec.ask_sz)) if urgent_pull or px is None or sz <= 0]
+                await cancel_active_orders_for_cb_halt([c_name], active_orders, stats, last_action_mono, adapter, None, now_mono, cancel_ok_fn=_cancel_response_ok, cancel_gone_fn=_cancel_response_confirmed_gone, sides=pull)
 
             if not synthetic_wakeup:
                 quote_rows.append(
@@ -2132,10 +2134,8 @@ async def run_multi_coin_mm_ws_session(
                     if execute_live and account_address:
                         oo_rc = await asyncio.to_thread(fetch_open_orders_checked, http, account_address)
                         uf_rc = await asyncio.to_thread(fetch_user_fills_checked, http, account_address)
-                        if uf_rc is None and any(all_mm_oids.values()):
-                            ws_fills_unsynced = True
-                        elif uf_rc is not None:
-                            now_rc_ms = int(time.time() * 1000)
+                        now_rc_ms = int(time.time() * 1000)
+                        if uf_rc is not None:
                             if oo_rc is not None:
                                 for cn in coin_list:
                                     if ambiguous_by_coin[cn]:
@@ -2150,22 +2150,22 @@ async def run_multi_coin_mm_ws_session(
                                         )
                             for fl in uf_rc:
                                 _ingest_live_fill(fl, default_ts_ms=now_rc_ms, check_session_window=True)
-                            if oo_rc is not None:
-                                live_by_coin: dict[str, set[int]] = {c: set() for c in coin_list}
-                                for o in oo_rc:
-                                    if isinstance(o, dict) and o.get("oid") is not None:
-                                        cn = str(o.get("coin") or "")
-                                        if cn in live_by_coin:
-                                            live_by_coin[cn].add(int(o["oid"]))
-                                for cn in coin_list:
-                                    for sk in list(active_orders[cn].keys()):
-                                        oid_v = active_orders[cn][sk].get("oid")
-                                        if oid_v is not None and int(oid_v) not in live_by_coin[cn]:
-                                            active_orders[cn].pop(sk, None)
-                                            if not any(f.get("oid") == int(oid_v) for f in stats[cn]["fills"]):
-                                                unsynced_fill_oids[int(oid_v)] = now_rc_ms
-                            # Gone from the book without a fill in ``userFills``: hold quotes until the inventory is known.
-                            ws_fills_unsynced = bool(unsynced_fill_oids)
+                        if oo_rc is not None:
+                            live_by_coin: dict[str, set[int]] = {c: set() for c in coin_list}
+                            for o in oo_rc:
+                                if isinstance(o, dict) and o.get("oid") is not None:
+                                    cn = str(o.get("coin") or "")
+                                    if cn in live_by_coin:
+                                        live_by_coin[cn].add(int(o["oid"]))
+                            for cn in coin_list:
+                                for sk in list(active_orders[cn].keys()):
+                                    oid_v = active_orders[cn][sk].get("oid")
+                                    if oid_v is not None and int(oid_v) not in live_by_coin[cn]:
+                                        active_orders[cn].pop(sk, None)
+                                        if not any(f.get("oid") == int(oid_v) for f in stats[cn]["fills"]):
+                                            unsynced_fill_oids[int(oid_v)] = now_rc_ms
+                        # Gone from the book without a fill in ``userFills``: hold quotes until the inventory is known.
+                        ws_fills_unsynced = bool(unsynced_fill_oids) or (uf_rc is None and any(all_mm_oids.values()))
                     backoff_s = min(0.5 * reconnects, max(0.0, deadline - time.monotonic()))
                     if backoff_s > 0:
                         await asyncio.sleep(backoff_s)

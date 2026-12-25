@@ -56,9 +56,11 @@ async def _run_ws_until_entry_halt(data_root: Path, **loop_kwargs: Any) -> dict[
     stop = asyncio.Event()
 
     async def _watch() -> None:
-        while not await asyncio.to_thread(fund_entry_halt, data_root, int(time.time() * 1000)):
-            await asyncio.sleep(WS_BREAKER_POLL_SEC)
-        stop.set()
+        try:
+            while not await asyncio.to_thread(fund_entry_halt, data_root, int(time.time() * 1000)):
+                await asyncio.sleep(WS_BREAKER_POLL_SEC)
+        finally:  # a breaker that cannot be read stops the loop too
+            stop.set()
 
     watch = asyncio.create_task(_watch())
     try:

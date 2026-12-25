@@ -227,7 +227,8 @@ async def close_inherited_inventory(
 
     A session unwinds only its own delta on top of ``start_sz``, so a position left by a kill or a failed exit
     IOC would stay for ever and the next leftovers would pile up on it. Call this only for a dedicated account:
-    every resting order on it is cancelled and every position is closed (reduce-only IOC).
+    every resting order on it is cancelled and every position is closed (reduce-only IOC). ``None`` when an old order
+    may still rest: nothing tracks it, so the caller must not quote on top of it.
     """
     positions = {
         str(pos.get("coin") or ""): (float(pos.get("szi") or 0.0), abs(float(pos.get("positionValue") or 0.0)))
@@ -236,16 +237,22 @@ async def close_inherited_inventory(
     }
     held = {c: v for c, v in positions.items() if c in meta and abs(v[0]) > 1e-12}
     open_orders = fetch_open_orders_checked(http, account_address)
-    if not held and not open_orders:
+    if not held and open_orders == []:
         return state
+    orders_gone = open_orders == []
+    quotes: dict[str, tuple[float, float, int]] = {}
     try:
         if open_orders:
-            await asyncio.to_thread(adapter.cancel_all_open_orders, open_orders)
+            reply = await asyncio.to_thread(adapter.cancel_all_open_orders, open_orders)
+            orders_gone = cancel_response_ok(reply) or cancel_response_confirmed_gone(reply)
+    except Exception as exc:
+        # Intentional broad catch: exchange SDK may raise arbitrary errors; the book is read again below.
+        logger.warning("mm_inherited_cancel_failed: %s", safe_exc_summary(exc))
+    try:
         quotes = two_sided_bbo(fetch_testnet_book_tops(http, sorted(held))) if held else {}
     except Exception as exc:
-        # Intentional broad catch: exchange SDK may raise arbitrary errors; the leftover stays as ``start_sz``.
+        # Intentional broad catch: the leftover stays as ``start_sz``.
         logger.warning("mm_inherited_cleanup_failed: %s", safe_exc_summary(exc))
-        return fetch_clearinghouse_state_checked(http, account_address)
     rows: list[dict[str, Any]] = []
     for coin, (szi, value_usd) in sorted(held.items()):
         if coin not in quotes:
@@ -271,4 +278,7 @@ async def close_inherited_inventory(
         from hl_quant.common.jsonl_log import MM_AUDIT_LOG
 
         MM_AUDIT_LOG.append(audit_log_path, rows)
+    if not orders_gone and fetch_open_orders_checked(http, account_address) != []:
+        logger.warning("mm_inherited_orders_may_still_rest count=%s", "unknown" if open_orders is None else len(open_orders))
+        return None
     return fetch_clearinghouse_state_checked(http, account_address)

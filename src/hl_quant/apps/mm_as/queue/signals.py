@@ -13,7 +13,7 @@ from hl_quant.alpha.mm.toxicity import (
     is_calibration_entry_healthy,
     OrderFlowToxicityEstimator,
 )
-from hl_quant.apps.mm_as.lead_lag import compute_funding_settlement_overlay_bps, LeadLagEstimator
+from hl_quant.apps.mm_as.lead_lag import BASIS_MAX_AGE_HALF_LIVES, compute_funding_settlement_overlay_bps, LeadLagEstimator
 from hl_quant.apps.mm_as.paper_state import (
     _resolve_adverse_markout_pause_state,
     _resolve_session_vol_throttle,
@@ -54,10 +54,11 @@ def compute_floors(tk: QueueTick, cand: CoinQuote) -> Flow:
     prev_basis_bps = cand.prev_s.get("lead_basis_bps")
     cand.prev_basis_ms = int(cand.prev_s.get("lead_basis_updated_ms") or 0)
     # The reference is re-read less often than the book. At the same price as last time its market has shown no move,
-    # and the impulse would be our own mid with the sign flipped.
+    # and the impulse would be our own mid with the sign flipped. An expired basis starts anew at any price.
     prev_ref_px = cand.prev_s.get("lead_ref_px")
     cand.lead_ref_px = float(raw_cex_mid) if cand.lead_active and raw_cex_mid is not None else prev_ref_px
-    cand.lead_ref_moved = cand.lead_active and (prev_basis_bps is None or cand.lead_ref_px != prev_ref_px)
+    basis_expired = ts_ms - cand.prev_basis_ms > 1_000.0 * BASIS_MAX_AGE_HALF_LIVES * LeadLagEstimator().basis_half_life_sec
+    cand.lead_ref_moved = cand.lead_active and (prev_basis_bps is None or basis_expired or cand.lead_ref_px != prev_ref_px)
     if cand.lead_ref_moved and raw_cex_mid is not None:
         lead_est = LeadLagEstimator()
         if prev_basis_bps is not None:
