@@ -287,15 +287,15 @@ def accrue_idle_cash_reserve_yield(
     """Compute idempotent Tier-0 reserve yield accrual on unallocated sleeve cash.
 
     Resolves live Tier-0 stablecoin lending APR via ``resolve_live_reserve_benchmark_apr`` when
-    ``reserve_apr_pct`` is ``None``; a blocked reserve guard makes that live rate 0, as in the fund.
+    ``reserve_apr_pct`` is ``None``. A blocked reserve guard makes any rate 0, as in the fund: the CLIs pass a number.
     Never double-accrues when ``now_ms <= last_idle_accrual_ms``.
     """
     if not enabled:
         eff_apr = 0.0
-    elif reserve_apr_pct is not None:
-        eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0))
     elif reserve_yield_blocked(data_root, now_ms):
         eff_apr = 0.0
+    elif reserve_apr_pct is not None:
+        eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0))
     else:
         eff_apr = max(0.0, resolve_live_reserve_benchmark_apr(data_root)[0])
 
