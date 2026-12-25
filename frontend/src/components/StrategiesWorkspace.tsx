@@ -450,7 +450,7 @@ export function StrategiesWorkspace({
                 );
               })()}
               <div className="kpi-sub">
-                {t("ALO fill", "Исп. ALO")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)} ·{" "}
+                {t("ALO fill, all time", "Исп. ALO за всё время")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}, {t("7 days", "за 7 дней")} {fmtPct(data?.attribution?.alo_fill_rate_7d_pct, 1, false)} ·{" "}
                 {t("Fee", "Комиссия")} {fmtBps(data?.attribution?.effective_fee_bps, 2)}
               </div>
             </div>

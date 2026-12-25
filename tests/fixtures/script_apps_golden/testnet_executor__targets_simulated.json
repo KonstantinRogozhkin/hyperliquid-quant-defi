@@ -62,6 +62,7 @@
    "foreign_coins": [],
    "free_margin_usd": 20000.0,
    "high_water_mark_usd": 20000.0,
+   "idle_targets": {},
    "is_agent_wallet": null,
    "l2_liquidity_rejections": {},
    "leg_reconciliation": null,

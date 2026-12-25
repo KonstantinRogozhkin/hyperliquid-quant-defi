@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from hl_quant.common import make_client, read_json_safe, write_json_atomic
+from hl_quant.common.num import as_float as _f
 from hl_quant.execution.snapshot_rollforward import (
     OwnFill,
     external_flow_since_snapshot,
@@ -26,14 +27,6 @@ from hl_quant.execution.snapshot_rollforward import (
 )
 
 TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
-
-
-def _f(v: object, default: float = 0.0) -> float:
-    try:
-        x = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return x if math.isfinite(x) else default
 
 
 def reconcile_ledger_vs_exchange(
@@ -178,7 +171,7 @@ def _read_order_ledger_known_coins(data_root: Path) -> set[str]:
         return set()
     try:
         with OrderLedger(ledger_path, read_only=True) as ledger:
-            return ledger.get_known_coins()
+            return ledger.get_known_coins(venue="testnet_live")
     except (sqlite3.Error, OSError):
         return set()
 
@@ -202,7 +195,7 @@ def _latest_live_executor_known_coins(data_root: Path) -> set[str] | None:
         return set(ledger_coins) if ledger_coins else None
     if not live_records:
         return set(ledger_coins) if ledger_coins else None
-    latest_live = live_records[-1]
+    latest_live = next((r for r in reversed(live_records) if not r.get("event")), live_records[-1])
     known: set[str] = set()
     # 1. Any coin submitted or targeted by any historical live executor cycle remains executor-known.
     #    Handles both DryRunAdapter (top-level ``coin``) and HyperliquidTestnetSDKAdapter (nested ``order.coin``),
@@ -306,10 +299,12 @@ def run_reconciliation_tick(
     flow_adj_usd = 0.0
     flow_adj_status = "not_applied"
     own_fills: dict[str, list[OwnFill]] = {}
+    ledger_drift: list[str] = []
     if clearinghouse_state is None:
         if not account_address:
             raise ValueError("account_address is required when clearinghouse_state is not provided")
         from hl_quant import hl_testnet_executor as ex
+        from hl_quant.apps.testnet_executor.ack_drift import next_boot_drift
 
         own_client = client is None
         http_client = client or make_client(timeout=20.0, retries=2)
@@ -321,6 +316,9 @@ def run_reconciliation_tick(
                 if abs(float(sz_v)) > 1e-12 and c_k in acct.position_notional_usd:
                     ex_marks[str(c_k)] = abs(float(acct.position_notional_usd[c_k])) / abs(float(sz_v))
             own_fills = own_fills_since_snapshot(data_root, acct.recent_fills)
+            if local_positions is None:
+                # The risk snapshot below is the exchange itself minutes ago; only the ledger knows what we traded.
+                ledger_drift = next_boot_drift(data_root, acct, ex_marks, max_pos_drift_usd=max_pos_drift_usd)
             if local_equity_usd is None:
                 flow_adj_usd, flow_adj_status = external_flow_since_snapshot(
                     http_client, data_root=data_root, account_address=account_address
@@ -382,7 +380,8 @@ def run_reconciliation_tick(
             for ex_c, ex_ntl in sorted(ex_pos.items()):
                 if abs(ex_ntl) > max_pos_drift_usd and ex_c not in known_exec_coins:
                     report["breaches"].append(f"untracked_exchange_position:{ex_c}=${abs(ex_ntl):.2f}")
-            report["ok"] = len(report["breaches"]) == 0
+        report["breaches"].extend(ledger_drift)
+        report["ok"] = len(report["breaches"]) == 0
     report["local_equity_flow_adjust_usd"] = round(flow_adj_usd, 2)
     report["local_equity_flow_adjust_status"] = flow_adj_status
     report["own_fills_since_snapshot"] = sum(len(rows) for rows in own_fills.values())

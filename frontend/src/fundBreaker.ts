@@ -9,6 +9,7 @@ type WithBreaker = Pick<OverviewPayload, "circuit_breaker"> | null | undefined;
 
 const REASONS: Record<string, Bi> = {
   h6_critical_stress: { en: "Short-term order-book / oracle stress (H6)", ru: "Кратковременный стресс стакана / оракула (H6)" },
+  h6_feed_stale: { en: "Market stress scan is out of date (H6)", ru: "Скан рыночного стресса устарел (H6)" },
   mark_oracle_divergence: { en: "Mark vs Oracle price divergence", ru: "Расхождение Mark и Oracle цены" },
   nav_guard_triggered: { en: "Autopilot NAV Guard triggered", ru: "Сработал NAV Guard автопилота" },
   reconciliation_drift: { en: "Exchange vs ledger reconciliation drift", ru: "Расхождение локального учёта с биржей" },

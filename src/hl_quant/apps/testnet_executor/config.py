@@ -10,11 +10,13 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 
 import typer
 
 from hl_quant.common.env import data_dir as env_data_dir, data_root as env_data_root, env_bool_strict
 from hl_quant import hl_testnet_executor as ex
+from hl_quant.execution.breaker_freshness import h6_feed_gap
 
 # Repository root (four levels above this file), the same directory the CLI script resolves as ``ROOT``.
 ROOT = Path(__file__).resolve().parents[4]
@@ -67,14 +69,17 @@ _load_stat_arb_targets = ex.stat_arb_state_to_target_weights
 
 
 def _load_h6_stressed_coins(onchain_events_json: Path | None) -> set[str]:
-    """Return coins flagged with H6 mark/oracle or crowded-funding stress (block new entries)."""
+    """Return coins flagged with H6 mark/oracle or crowded-funding stress (block new entries).
+
+    A stale snapshot flags no coin: the circuit breaker already stops every entry for it.
+    """
     if onchain_events_json is None or not onchain_events_json.is_file():
         return set()
     try:
         doc = json.loads(onchain_events_json.read_text(encoding="utf-8"))
     except Exception:
         return set()
-    if not isinstance(doc, dict):
+    if not isinstance(doc, dict) or h6_feed_gap(doc, int(time.time() * 1000)):
         return set()
     out: set[str] = set()
     for ev in doc.get("h6_events") or []:

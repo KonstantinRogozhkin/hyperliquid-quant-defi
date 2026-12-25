@@ -75,6 +75,7 @@
     "blocked_entry_coins",
     "cancel_unconfirmed_coins",
     "enable_beta_hedge_fallback",
+    "expected_net_weight",
     "force_residual_unwind",
     "foreign_coins",
     "initial_bbo",
@@ -185,6 +186,7 @@
    "foreign_coins": [],
    "free_margin_usd": 927.56,
    "high_water_mark_usd": 937.56,
+   "idle_targets": {},
    "is_agent_wallet": null,
    "l2_liquidity_rejections": {},
    "leg_reconciliation": {
@@ -430,6 +432,7 @@
      "foreign_coins": [],
      "free_margin_usd": 927.56,
      "high_water_mark_usd": 937.56,
+     "idle_targets": {},
      "is_agent_wallet": null,
      "l2_liquidity_rejections": {},
      "leverage_updates": [

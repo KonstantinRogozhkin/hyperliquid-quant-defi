@@ -324,7 +324,7 @@ def exec_stat_arb_dry_run(root: Path, mp: pytest.MonkeyPatch) -> dict[str, Any]:
         calls=calls,
     )
     offline_http(mp)
-    _write_json(root / "onchain.json", {"h6_events": [{"coin": "SOL", "alert": False, "stress_type": "NONE"}]})
+    _write_json(root / "onchain.json", {"ts_ms": _EXEC_NOW, "h6_events": [{"coin": "SOL", "alert": False, "stress_type": "NONE"}]})
     sa = _stat_arb_state(root, 5_000.0)
     cli = invoke(
         load_script("testnet_executor"),
@@ -342,7 +342,7 @@ def exec_composite_no_core(root: Path, mp: pytest.MonkeyPatch) -> dict[str, Any]
         calls=calls,
     )
     offline_http(mp)
-    _write_json(root / "onchain.json", {"h6_events": [{"coin": "THIN", "alert": True}]})
+    _write_json(root / "onchain.json", {"ts_ms": _EXEC_NOW, "h6_events": [{"coin": "THIN", "alert": True}]})
     _write_json(root / "mm" / "mm_audit.jsonl", {})
     sp = _write_json(
         root / "hl_spot_perp_paper" / "state.json",

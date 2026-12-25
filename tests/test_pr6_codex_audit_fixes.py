@@ -277,7 +277,7 @@ def test_p1_4_and_p1_5_circuit_breaker_h6_events_and_no_wallclock_release(tmp_pa
     oc_dir = tmp_path / "hl_onchain_events"
     oc_dir.mkdir(parents=True, exist_ok=True)
     (oc_dir / "latest_snapshot.json").write_text(
-        json.dumps({"h6_events": [{"coin": "BTC", "stress_type": "CRASH_BOOK_STRESS", "alert": True}]}),
+        json.dumps({"ts_ms": t0, "h6_events": [{"coin": "BTC", "stress_type": "CRASH_BOOK_STRESS", "alert": True}]}),
         encoding="utf-8",
     )
     st = cb.evaluate_global_circuit_breaker(tmp_path, now_ms=t0)
@@ -286,7 +286,7 @@ def test_p1_4_and_p1_5_circuit_breaker_h6_events_and_no_wallclock_release(tmp_pa
     assert any(r["code"] == "h6_critical_stress" for r in st["reasons"])
 
     # Clean signal written on disk, cooldown elapsed, but evaluate_global_circuit_breaker NOT called yet
-    (oc_dir / "latest_snapshot.json").write_text(json.dumps({"h6_events": []}), encoding="utf-8")
+    (oc_dir / "latest_snapshot.json").write_text(json.dumps({"ts_ms": t0 + 180 * 60_000, "h6_events": []}), encoding="utf-8")
     still_halted, _ = cb.is_entries_halted(tmp_path, now_ms=t0 + 180 * 60_000)
     assert still_halted is True
 
