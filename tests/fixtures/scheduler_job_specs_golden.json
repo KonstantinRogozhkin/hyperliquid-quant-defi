@@ -124,7 +124,7 @@
    },
    {
     "name": "cex_dex_paper",
-    "description": "HL x OKX/Bybit/Binance Multi-Venue Paper Tick (30m :19,:49)",
+    "description": "HL x CEX Multi-Venue Paper Tick (30m :19,:49)",
     "cron_expr": "19,49 * * * *",
     "minutes": [19, 49],
     "hours": null,
@@ -219,7 +219,7 @@
    },
    {
     "name": "spot_perp_paper",
-    "description": "HyperCore Native Spot+Perp Funding Arb + 15% HLP Paper Tick (30m :27,:57)",
+    "description": "HyperCore Native Spot+Perp Funding Arb Paper Tick (30m :27,:57)",
     "cron_expr": "27,57 * * * *",
     "minutes": [27, 57],
     "hours": null,
@@ -371,7 +371,7 @@
    },
    {
     "name": "autopilot_allocator",
-    "description": "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+    "description": "Capital Autopilot Multi-Strategy Allocator (4h :40)",
     "cron_expr": "40 */4 * * *",
     "minutes": [40],
     "hours": [0, 4, 8, 12, 16, 20],
@@ -1098,7 +1098,7 @@
    },
    {
     "name": "autopilot_allocator",
-    "description": "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)",
+    "description": "Capital Autopilot Multi-Strategy Allocator (1h :40)",
     "cron_expr": "40 * * * *",
     "minutes": [40],
     "hours": null,
@@ -1656,7 +1656,7 @@
    },
    {
     "name": "cex_dex_paper",
-    "description": "HL x OKX/Bybit/Binance Multi-Venue Paper Tick (30m :19,:49)",
+    "description": "HL x CEX Multi-Venue Paper Tick (30m :19,:49)",
     "cron_expr": "19,49 * * * *",
     "minutes": [19, 49],
     "hours": null,
@@ -1721,7 +1721,7 @@
    },
    {
     "name": "spot_perp_paper",
-    "description": "HyperCore Native Spot+Perp Funding Arb + 15% HLP Paper Tick (30m :27,:57)",
+    "description": "HyperCore Native Spot+Perp Funding Arb Paper Tick (30m :27,:57)",
     "cron_expr": "27,57 * * * *",
     "minutes": [27, 57],
     "hours": null,
@@ -1828,7 +1828,7 @@
    },
    {
     "name": "autopilot_allocator",
-    "description": "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+    "description": "Capital Autopilot Multi-Strategy Allocator (4h :40)",
     "cron_expr": "40 */4 * * *",
     "minutes": [40],
     "hours": [0, 4, 8, 12, 16, 20],
@@ -2250,7 +2250,7 @@
    },
    {
     "name": "cex_dex_paper",
-    "description": "HL x OKX/Bybit/Binance Multi-Venue Paper Tick (30m :19,:49)",
+    "description": "HL x CEX Multi-Venue Paper Tick (30m :19,:49)",
     "cron_expr": "19,49 * * * *",
     "minutes": [19, 49],
     "hours": null,
@@ -2315,7 +2315,7 @@
    },
    {
     "name": "spot_perp_paper",
-    "description": "HyperCore Native Spot+Perp Funding Arb + 15% HLP Paper Tick (30m :27,:57)",
+    "description": "HyperCore Native Spot+Perp Funding Arb Paper Tick (30m :27,:57)",
     "cron_expr": "27,57 * * * *",
     "minutes": [27, 57],
     "hours": null,
@@ -2712,7 +2712,7 @@
    },
    {
     "name": "cex_dex_paper",
-    "description": "HL x OKX/Bybit/Binance Multi-Venue Paper Tick (30m :19,:49)",
+    "description": "HL x CEX Multi-Venue Paper Tick (30m :19,:49)",
     "cron_expr": "19,49 * * * *",
     "minutes": [19, 49],
     "hours": null,

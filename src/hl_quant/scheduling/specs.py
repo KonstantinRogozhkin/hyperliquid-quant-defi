@@ -358,7 +358,7 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="cex_dex_paper",
-            description="HL x OKX/Bybit/Binance Multi-Venue Paper Tick (30m :19,:49)",
+            description="HL x CEX Multi-Venue Paper Tick (30m :19,:49)",
             cron_expr="19,49 * * * *",
             minutes=(19, 49),
             hours=None,
@@ -426,7 +426,7 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="spot_perp_paper",
-            description="HyperCore Native Spot+Perp Funding Arb + 15% HLP Paper Tick (30m :27,:57)",
+            description="HyperCore Native Spot+Perp Funding Arb Paper Tick (30m :27,:57)",
             cron_expr="27,57 * * * *",
             minutes=(27, 57),
             hours=None,
@@ -540,9 +540,9 @@ def build_job_specs() -> list[JobSpec]:
         ),
         JobSpec(
             name="autopilot_allocator",
-            description="Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (1h :40)"
+            description="Capital Autopilot Multi-Strategy Allocator (1h :40)"
             if ap_hourly
-            else "Capital Autopilot Multi-Strategy Allocator + <=5% Crisis-CTA (4h :40)",
+            else "Capital Autopilot Multi-Strategy Allocator (4h :40)",
             cron_expr="40 * * * *" if ap_hourly else "40 */4 * * *",
             minutes=(40,),
             hours=None if ap_hourly else four_hour,
