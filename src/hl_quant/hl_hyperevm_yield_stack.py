@@ -13,7 +13,7 @@ delta-neutral stack directly against passive **HLP** (`~$152.5M` TVL).
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import html
 import math
@@ -25,6 +25,7 @@ from hl_quant.common.http import make_client
 
 from hl_quant import hl_boros_fixed_funding as boros, hl_hyperevm_defi as evm
 from hl_quant.common.degradation import note_degraded
+from hl_quant.data.borrow_rates_public import parse_loan_markets
 from hl_quant.data.defillama import DEFILLAMA_LEND_BORROW_URL, DEFILLAMA_POOLS_URL, get_defillama
 from hl_quant.data.pendle_pt import (
     EXCLUDED_ASSETS as EXCLUDED_ASSETS,
@@ -116,6 +117,8 @@ class HyperEvmYieldInputs:
     tori_strusd_tvl_usd: float = 0.0
     midas_mhyper_apy_pct: float = 0.0
     midas_mhyper_tvl_usd: float = 0.0
+    # Issuers DefiLlama shows at zero: a day it did not measure. Their yields above are 30-day means and buy nothing.
+    unrated_issuers: tuple[str, ...] = ()
     pendle_feed_ok: bool = False
     pendle_pt_markets: tuple[dict[str, Any], ...] = ()
     # Every live series of the allowlisted stable PTs, entry filters aside: prices lots already held.
@@ -141,6 +144,8 @@ class YieldStackStrategyRow:
     chain: str = "HyperEVM"
     liquidity_usd: float = 0.0
     borrow_apr_pct: float = 0.0  # loan rate behind a PT loop
+    # Net APR at the 30-day mean HYPE funding, for rows whose own rate follows the last hour of it.
+    mean_apr_pct: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -230,6 +235,8 @@ def build_hyperevm_yield_strategies(
         if has_hype_30d_hist
         else inp.hype_funding_apr_pct
     )
+    # How far the last hour is below the 30-day mean: what a hedged row earns less than usual right now.
+    funding_dip_apr = max(0.0, inp.hype_funding_30d_apr_pct - inp.hype_funding_apr_pct) if has_hype_30d_hist else 0.0
 
     has_boros = (
         inp.boros_hype_fixed_bid_apr_pct is not None
@@ -282,6 +289,7 @@ def build_hyperevm_yield_strategies(
             key_risks="Падение/отрицательный фандинг HYPE, kHYPE депег",
             issuer_group="kinetiq",
             liquidity_usd=round(inp.khype_tvl_usd, 2),
+            mean_apr_pct=round(net_flt + funding_dip_apr * cap_eff, 2),
         )
     )
 
@@ -341,6 +349,7 @@ def build_hyperevm_yield_strategies(
             allocatable=not loop_blocked,
             issuer_group="kinetiq",
             liquidity_usd=round(inp.khype_tvl_usd, 2),
+            mean_apr_pct=None if use_boros_loop else round(net_loop + funding_dip_apr, 2),
         )
     )
 
@@ -352,26 +361,29 @@ def build_hyperevm_yield_strategies(
         else -math.inf
     )
     use_boros_st = st_fix_net > st_flt_net
-    gross_st = inp.sthype_apy_pct + (
-        float(net_boros_leg_apr) if use_boros_st and net_boros_leg_apr is not None else eff_hype_funding_apr
-    )
-    net_st = st_fix_net if use_boros_st else st_flt_net
-    st_cap_eff = boros_cap_eff if use_boros_st else cap_eff
-    rows.append(
-        YieldStackStrategyRow(
-            name="stHYPE + Short HYPE Perp" + (" + Boros Fix" if use_boros_st else ""),
-            rate_type="Fixed (Boros)" if use_boros_st else "Floating",
-            gross_stacked_apr_pct=round(gross_st, 2),
-            capital_efficiency_pct=round(st_cap_eff * 100.0, 1),
-            net_deposit_apr_pct=round(net_st, 2),
-            spread_vs_hlp_pct=round(net_st - inp.hlp_apr_pct, 2),
-            perp_leverage=lev,
-            liq_buffer_pct=liq_buf_pct,
-            key_risks="stHYPE ликвидность/депег, доливка маржи при ралли HYPE",
-            issuer_group="sthype",
-            liquidity_usd=round(inp.sthype_tvl_usd, 2),
+    # The floating row stays next to a better fixed one: a lot already held in it still earns the floating rate.
+    for fixed_st in (True, False) if use_boros_st else (False,):
+        gross_st = inp.sthype_apy_pct + (
+            float(net_boros_leg_apr) if fixed_st and net_boros_leg_apr is not None else eff_hype_funding_apr
         )
-    )
+        net_st = st_fix_net if fixed_st else st_flt_net
+        st_cap_eff = boros_cap_eff if fixed_st else cap_eff
+        rows.append(
+            YieldStackStrategyRow(
+                name="stHYPE + Short HYPE Perp" + (" + Boros Fix" if fixed_st else ""),
+                rate_type="Fixed (Boros)" if fixed_st else "Floating",
+                gross_stacked_apr_pct=round(gross_st, 2),
+                capital_efficiency_pct=round(st_cap_eff * 100.0, 1),
+                net_deposit_apr_pct=round(net_st, 2),
+                spread_vs_hlp_pct=round(net_st - inp.hlp_apr_pct, 2),
+                perp_leverage=lev,
+                liq_buffer_pct=liq_buf_pct,
+                key_risks="stHYPE ликвидность/депег, доливка маржи при ралли HYPE",
+                issuer_group="sthype",
+                liquidity_usd=round(inp.sthype_tvl_usd, 2),
+                mean_apr_pct=None if fixed_st else round(net_st + funding_dip_apr * cap_eff, 2),
+            )
+        )
 
     # 4b. Valantis stHYPE Restaking + Short HYPE (when live APY available)
     if inp.valantis_sthype_apy_pct > 0.0:
@@ -401,11 +413,12 @@ def build_hyperevm_yield_strategies(
                 allocatable=not val_cooldown_gated,
                 issuer_group="valantis",
                 liquidity_usd=round(inp.valantis_sthype_tvl_usd, 2),
+                mean_apr_pct=round(val_net + funding_dip_apr * cap_eff, 2),
             )
         )
 
     # 4c. Unlevered Liminal Basis LIMUSD (explicitly NO looping when borrow > supply)
-    if inp.liminal_limusd_apy_pct > 0.0:
+    if inp.liminal_limusd_apy_pct != 0.0:
         lim_loop_blocked = inp.limusd_borrow_apr_pct > inp.liminal_limusd_apy_pct
         rows.append(
             YieldStackStrategyRow(
@@ -457,8 +470,8 @@ def build_hyperevm_yield_strategies(
             "Институциональный кураторский vault, риск контрагента/моста (-0.40% фрикция)",
         ),
     ):
-        if v_apy > 0.40:
-            v_net = round(max(0.0, v_apy - 0.40), 2)
+        if v_apy != 0.0:
+            v_net = round(v_apy - 0.40, 2)
             rows.append(
                 YieldStackStrategyRow(
                     name=v_name,
@@ -491,7 +504,7 @@ def build_hyperevm_yield_strategies(
         pt_sym = str(pt_m.get("symbol") or pt_m.get("name") or "PT")
         if bool(pt_m.get("is_hype_lst")):
             pt_gross = max(0.0, pt_implied - pt_drag) + eff_hype_funding_apr
-            pt_net = round(max(0.0, pt_gross) * cap_eff, 2)
+            pt_net = round(pt_gross * cap_eff, 2)
             rows.append(
                 YieldStackStrategyRow(
                     name=f"Pendle {pt_sym} ({pt_days:.0f}d) + Short HYPE Perp",
@@ -506,6 +519,7 @@ def build_hyperevm_yield_strategies(
                     issuer_group=pt_group or "kinetiq",
                     chain=pt_chain,
                     liquidity_usd=round(pt_liq, 2),
+                    mean_apr_pct=round(pt_net + funding_dip_apr * cap_eff, 2),
                 )
             )
         else:
@@ -548,6 +562,12 @@ def build_hyperevm_yield_strategies(
             )
         )
 
+    rows = [
+        replace(r, rate_type="Blocked (No Rate Today)", allocatable=False)
+        if r.issuer_group in inp.unrated_issuers and r.rate_type in ("Floating", "Variable (LIMUSD Loop)")
+        else r
+        for r in rows
+    ]
     rows.sort(key=lambda r: (not r.allocatable, r.rate_type == "Benchmark", -r.net_deposit_apr_pct))
     return rows
 
@@ -659,6 +679,7 @@ def fetch_hyperevm_yield_inputs(
     axis_susdx_apy = axis_susdx_tvl = 0.0
     tori_strusd_apy = tori_strusd_tvl = 0.0
     midas_mhyper_apy = midas_mhyper_tvl = 0.0
+    unrated: dict[str, bool] = {}
     hyperlend_usdc_pool_id = ""
     loop_stable_borrow_pool_ids: set[str] = set()
     limusd_borrow_pool_ids: set[str] = set()
@@ -687,6 +708,8 @@ def fetch_hyperevm_yield_inputs(
         # Conservative 30d-mean smoothing prevents 1-day utilization/reward spikes (e.g. HyperLend 9.3%,
         # Morpho ROXLIM 11.5%, LHYPE 9.2%) from poisoning Tier-0 or Yield Stack hurdles.
         apy = min(raw_apy, mean30_apy) if mean30_apy > 0.0 else raw_apy
+        # A zero is a day without a reading, not a rate. An issuer of the stack stays listed at its 30-day mean.
+        issuer_apy = mean30_apy if (no_reading := raw_apy == 0.0 and mean30_apy > 0.0) else apy
         if "hyperliquid" not in chain and "hyperevm" not in chain:
             # Extract allowlisted audited cross-chain institutional stable/delta-neutral vaults (zero extra network calls)
             il_risk = str(p.get("ilRisk") or "no").strip().lower()
@@ -696,27 +719,29 @@ def fetch_hyperevm_yield_inputs(
                 or raw_apy <= 0.0
                 or (_f(apy_base_raw, 0.0) / max(raw_apy, 1e-9)) >= 0.50
             )
-            if tvl < MIN_CROSS_CHAIN_VAULT_TVL_USD or il_risk != "no" or not organic_ok or apy <= 0.0:
+            if tvl < MIN_CROSS_CHAIN_VAULT_TVL_USD or il_risk != "no" or not organic_ok:
                 continue
-            if proj == "ethena-usde" and sym == "SUSDE" and tvl >= susde_dl_tvl:
+            if chain == "ethereum" and "axis" in proj and "SUSDX" in sym and tvl >= axis_susdx_tvl:
+                axis_susdx_apy, axis_susdx_tvl, unrated["axis"] = issuer_apy, tvl, no_reading
+            elif chain == "ethereum" and "tori" in proj and "STRUSD" in sym and tvl >= tori_strusd_tvl:
+                tori_strusd_apy, tori_strusd_tvl, unrated["tori"] = issuer_apy, tvl, no_reading
+            elif chain == "ethereum" and "midas" in proj and sym in ("MHYPER", "MFONE") and tvl >= midas_mhyper_tvl:
+                midas_mhyper_apy, midas_mhyper_tvl, unrated["midas"] = issuer_apy, tvl, no_reading
+            elif apy <= 0.0:
+                continue
+            elif proj == "ethena-usde" and sym == "SUSDE" and tvl >= susde_dl_tvl:
                 susde_dl_apy, susde_dl_tvl = apy, tvl
             elif chain == "arbitrum" and proj == "morpho-blue" and sym in ("GTUSDGP", "BBQUSDG") and tvl >= arb_morpho_gtusdgp_tvl:
                 arb_morpho_gtusdgp_apy, arb_morpho_gtusdgp_tvl = apy, tvl
             elif chain == "ethereum" and proj == "fluid-lite" and sym == "USDC" and tvl >= eth_fluid_lite_usdc_tvl:
                 eth_fluid_lite_usdc_apy, eth_fluid_lite_usdc_tvl = apy, tvl
-            elif chain == "ethereum" and "axis" in proj and "SUSDX" in sym and tvl >= axis_susdx_tvl:
-                axis_susdx_apy, axis_susdx_tvl = apy, tvl
-            elif chain == "ethereum" and "tori" in proj and "STRUSD" in sym and tvl >= tori_strusd_tvl:
-                tori_strusd_apy, tori_strusd_tvl = apy, tvl
-            elif chain == "ethereum" and "midas" in proj and sym in ("MHYPER", "MFONE") and tvl >= midas_mhyper_tvl:
-                midas_mhyper_apy, midas_mhyper_tvl = apy, tvl
             continue
         if proj == "kinetiq-khype" and sym == "KHYPE" and tvl >= khype_tvl:
             khype_apy, khype_tvl = apy, tvl
         elif proj == "sthype" and sym == "STHYPE" and tvl >= sthype_tvl:
             sthype_apy, sthype_tvl = apy, tvl
         elif "valantis" in proj and "STHYPE" in sym and tvl >= min_yield_stack_tvl_usd and tvl >= valantis_sthype_tvl:
-            valantis_sthype_apy, valantis_sthype_tvl = apy, tvl
+            valantis_sthype_apy, valantis_sthype_tvl, unrated["valantis"] = issuer_apy, tvl, no_reading
         elif proj == "hyperliquid-earn" and "USDC" in sym and tvl >= hl_earn_usdc_tvl:
             hl_earn_usdc_apy, hl_earn_usdc_tvl = apy, tvl
         elif "hyperbeat" in proj and "USDC" in sym and tvl >= hyperbeat_usdc_tvl:
@@ -741,9 +766,8 @@ def fetch_hyperevm_yield_inputs(
             if pool_id and tvl >= min_yield_stack_tvl_usd:
                 loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "felix-cdp" and sym == "WHYPE":
+            # Collateral TVL only: a loan against WHYPE is not one against kHYPE.
             felix_whype_tvl = max(felix_whype_tvl, tvl)
-            if pool_id and tvl >= min_yield_stack_tvl_usd:
-                loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "felix-cdp" and "KHYPE" in sym and pool_id and tvl >= min_yield_stack_tvl_usd:
             loop_stable_borrow_pool_ids.add(pool_id)
         elif proj in ("felix-cdp", "felix") and sym == "FEUSD" and tvl > felix_stab_tvl:
@@ -756,7 +780,7 @@ def fetch_hyperevm_yield_inputs(
             if pool_id and tvl >= min_yield_stack_tvl_usd:
                 loop_stable_borrow_pool_ids.add(pool_id)
         elif proj == "liminal-basis" and "LIMUSD" in sym and tvl >= min_yield_stack_tvl_usd and tvl >= liminal_limusd_tvl:
-            liminal_limusd_apy, liminal_limusd_tvl = apy, tvl
+            liminal_limusd_apy, liminal_limusd_tvl, unrated["liminal"] = issuer_apy, tvl, no_reading
         elif proj == "liminal-basis" and "HYPE" in sym:
             liminal_apy = max(liminal_apy, apy)
         elif proj == "hyperliquid-hlp" and tvl >= hlp_tvl:
@@ -778,45 +802,20 @@ def fetch_hyperevm_yield_inputs(
         if rlb.status_code != 200:
             note_degraded(__name__, "hyperlend_reserves", RuntimeError(f"lendBorrow HTTP {rlb.status_code}"))
         else:
-            lb_rows = rlb.json()
-            if isinstance(lb_rows, dict):
-                lb_rows = lb_rows.get("data")
-            if isinstance(lb_rows, list):
-                for row in lb_rows:
-                    if not isinstance(row, dict):
-                        continue
-                    pid = str(row.get("pool") or "")
-                    if not pid:
-                        continue
-                    b_base = _f(row.get("apyBaseBorrow"), 0.0)
-                    b_rew = _f(row.get("apyRewardBorrow"), 0.0)
-                    net_b = max(0.0, b_base - b_rew) if b_base > 0.0 else 0.0
-                    tot_sup = _f(row.get("totalSupplyUsd"), 0.0)
-                    tot_bor = _f(row.get("totalBorrowUsd"), 0.0)
-                    util_pct = (
-                        min(100.0, max(0.0, (tot_bor / tot_sup) * 100.0))
-                        if (tot_sup > 0.0 and tot_bor >= 0.0)
-                        else None
-                    )
-                    util_ok = util_pct is not None and util_pct <= BORROW_POOL_MAX_UTILIZATION_PCT
-                    if pid in loop_stable_borrow_pool_ids and net_b > 0.0:
-                        if util_ok and tot_sup >= min_yield_stack_tvl_usd:
-                            liquid_khype_borrow_aprs.append(net_b)
-                        else:
-                            rejected_khype_borrow_aprs.append(net_b)
-                    if pid in limusd_borrow_pool_ids and net_b > 0.0:
-                        (liquid_limusd_borrow_aprs if util_ok else rejected_limusd_borrow_aprs).append(net_b)
-                    if pid == hyperlend_usdc_pool_id:
-                        hyperlend_usdc_util_pct = util_pct
+            for loan in parse_loan_markets(rlb.json()):
+                util_ok = loan.utilization_pct is not None and loan.utilization_pct <= BORROW_POOL_MAX_UTILIZATION_PCT
+                if loan.pool == hyperlend_usdc_pool_id:
+                    hyperlend_usdc_util_pct = loan.utilization_pct
+                if loan.borrow_apr_pct <= 0.0 or not loan.in_dollars:
+                    continue
+                if loan.pool in loop_stable_borrow_pool_ids:
+                    usable = util_ok and loan.supplied_usd >= min_yield_stack_tvl_usd
+                    (liquid_khype_borrow_aprs if usable else rejected_khype_borrow_aprs).append(loan.borrow_apr_pct)
+                if loan.pool in limusd_borrow_pool_ids:
+                    (liquid_limusd_borrow_aprs if util_ok else rejected_limusd_borrow_aprs).append(loan.borrow_apr_pct)
     except Exception as exc:
         note_degraded(__name__, "hyperlend_reserves", exc)
-    khype_borrow_pool_unavailable = not liquid_khype_borrow_aprs
-    if liquid_khype_borrow_aprs:
-        khype_borrow_apr = min(liquid_khype_borrow_aprs)
-    elif rejected_khype_borrow_aprs:
-        khype_borrow_apr = min(rejected_khype_borrow_aprs)
-    else:
-        khype_borrow_apr = 0.0
+    khype_borrow_apr = min(liquid_khype_borrow_aprs or rejected_khype_borrow_aprs or [0.0])
     limusd_borrow_apr = min(liquid_limusd_borrow_aprs or rejected_limusd_borrow_aprs or [0.0])
     hyperlend_util_gated = hyperlend_usdc_util_pct is None or hyperlend_usdc_util_pct > HYPERLEND_MAX_SAFE_UTILIZATION_PCT
 
@@ -860,7 +859,7 @@ def fetch_hyperevm_yield_inputs(
         felix_usdc_apy_pct=round(felix_usdc_apy, 2),
         felix_usdc_tvl_usd=round(felix_usdc_tvl, 2),
         khype_borrow_apr_pct=round(khype_borrow_apr, 2),
-        khype_borrow_pool_unavailable=khype_borrow_pool_unavailable,
+        khype_borrow_pool_unavailable=not liquid_khype_borrow_aprs,
         limusd_borrow_apr_pct=round(limusd_borrow_apr, 2),
         limusd_borrow_pool_unavailable=not liquid_limusd_borrow_aprs,
         hyperlend_usdc_utilization_pct=None if hyperlend_usdc_util_pct is None else round(hyperlend_usdc_util_pct, 2),
@@ -891,6 +890,7 @@ def fetch_hyperevm_yield_inputs(
         tori_strusd_tvl_usd=round(tori_strusd_tvl, 2),
         midas_mhyper_apy_pct=round(midas_mhyper_apy, 2),
         midas_mhyper_tvl_usd=round(midas_mhyper_tvl, 2),
+        unrated_issuers=tuple(sorted(issuer for issuer, missing in unrated.items() if missing)),
         pendle_feed_ok=pendle_ok,
         pendle_pt_markets=tuple(pendle_pts),
         pendle_pt_marks=tuple(pendle_marks),

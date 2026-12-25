@@ -2760,7 +2760,12 @@ def build_payback_payload(
                         ),
                         default=0.0,
                     )
-                ys_dir_daily = alloc_usd * (max(0.0, ys_eff_apr) / 100.0) / 365.0
+                fund_own_rows[s_name] = yield_stack_rows(
+                    autopilot or {}, alloc_usd, stack_apr_pct=max(0.0, ys_eff_apr), tier0_apr_pct=eff_tier0_apr_ap,
+                    exit_cost_bps=AutopilotConfig().yield_stack_rebalance_cost_bps,
+                    blocked=reserve_blocked,
+                )
+                ys_dir_daily = sum(r["carry_per_day_usd"] for r in fund_own_rows[s_name])
                 if "hyperevm_yield_stack" in ap_sleeve_cum_pnl:
                     ys_dir_earned = max(0.0, _sf(ap_sleeve_cum_pnl.get("hyperevm_yield_stack"), 0.0))
                 else:
@@ -2772,11 +2777,6 @@ def build_payback_payload(
                 ap_gross_daily += ys_dir_daily
                 ap_earned_carry += ys_dir_earned
                 ap_reserve_ntl += alloc_usd
-                fund_own_rows[s_name] = yield_stack_rows(
-                    autopilot or {}, alloc_usd, stack_apr_pct=max(0.0, ys_eff_apr), tier0_apr_pct=eff_tier0_apr_ap,
-                    exit_cost_bps=AutopilotConfig().yield_stack_rebalance_cost_bps,
-                    blocked=reserve_blocked,
-                )
                 # Unlike Tier-0, leaving the stack is not free: the fund pays this on every withdrawal.
                 ap_exit_cost += sum(r["entry_plus_exit_cost_usd"] for r in fund_own_rows[s_name])
             elif s_name == "crisis_cta":
