@@ -80,6 +80,7 @@ class ApiContext:
     worker_state_signature: Callable[[], tuple[Any, ...]]
     refresher: BackgroundRefresher
     serving_scope: Callable[[], tuple[Any, ...]]
+    warmers: list[Callable[[], Any]]
 
 
 def make_lifespan(
@@ -253,6 +254,9 @@ def build_api_context(
         turn=refresher.turn,
     )
 
+    # Routes of the home page that a router keeps built between visits, next to the overview and the analytics.
+    warmers: list[Callable[[], Any]] = []
+
     def _warm_once() -> None:
         ov_fp = freshness.artifact_fingerprint(id(api.collect_dashboard_payload), ttl_seconds=30, include_ttl_bucket=False)
         ov_etag = freshness.weak_etag(
@@ -261,8 +265,9 @@ def build_api_context(
         if not overview_builder.is_hot(ov_etag):
             with refresher.turn:
                 overview_builder.response_bytes(ov_etag)
-        with refresher.turn:
-            analytics_cache.get()
+        for warm in (analytics_cache.get, *warmers):
+            with refresher.turn:
+                warm()
 
     def _close_owned_live_desk() -> None:
         close = getattr(live_desk, "close", None)
@@ -306,4 +311,5 @@ def build_api_context(
         worker_state_signature=freshness.worker_state_signature,
         refresher=refresher,
         serving_scope=freshness.serving_scope,
+        warmers=warmers,
     )

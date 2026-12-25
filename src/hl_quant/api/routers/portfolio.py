@@ -108,6 +108,9 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
             stale_for=stale_for,
         )
 
+    # The site often stands idle longer than a copy may be served, and the home page opens with this payload.
+    ctx.warmers.append(lambda: _compare_payload(ctx.analytics_cache.get()))
+
     @router.get("/api/v1/portfolios", response_model=PortfolioCompareResponse)
     def portfolios(response: Response) -> Response:
         """Every running portfolio side by side: results, daily equity curve, open positions."""

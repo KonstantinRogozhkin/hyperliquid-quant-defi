@@ -210,6 +210,26 @@ def test_last_copy_is_not_served_after_its_limit(tmp_path: Path, monkeypatch: py
     assert client.get("/api/v1/risk/stress").json()["generation"] == 2
 
 
+def test_home_page_portfolios_are_built_before_the_first_visitor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After an idle hour there is no recent copy to serve: the warmup loop keeps this payload built."""
+    from hl_quant import hl_portfolio_compare
+
+    monkeypatch.setattr(api_app.time, "time", lambda: 1_800_000_005.0)
+    built = threading.Semaphore(0)
+    builders: list[str] = []
+
+    def compare(_root: Path, *, analytics: Any) -> dict[str, Any]:
+        builders.append(threading.current_thread().name)
+        built.release()
+        return {"portfolios": [], "generation": len(builders)}
+
+    monkeypatch.setattr(hl_portfolio_compare, "build_portfolio_compare_payload", compare)
+    with TestClient(create_app(data_root=tmp_path, build_sha="dec25", warmup=True)) as client:
+        assert built.acquire(timeout=20.0), "the warmup loop did not build the payload"
+        assert client.get("/api/v1/portfolios").json()["generation"] == 1
+    assert builders == ["hl-api-warmup"]
+
+
 # --------------------------------------------------------------------------- prod-api-9: /overview?include=
 
 
