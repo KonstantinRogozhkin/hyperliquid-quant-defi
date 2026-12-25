@@ -103,6 +103,11 @@ services:
       HL_TESTNET_MAX_CHILD_USD: ${HL_TESTNET_MAX_CHILD_USD:-250}
       HL_TESTNET_MAX_ALT_WEIGHT: ${HL_TESTNET_MAX_ALT_WEIGHT:-0.08}
       HL_TESTNET_MAX_CAPITAL_LOSS_PCT: ${HL_TESTNET_MAX_CAPITAL_LOSS_PCT:-}
+      # Liquidity floors for new entries, described in the operations runbook; the values are the code defaults.
+      HL_TESTNET_MIN_TOP5_DEPTH_USD: ${HL_TESTNET_MIN_TOP5_DEPTH_USD:-500}
+      HL_TESTNET_LIQUIDITY_CTX_SOURCE: ${HL_TESTNET_LIQUIDITY_CTX_SOURCE:-mainnet}
+      HL_TESTNET_MIN_ENTRY_DAY_VOL_USD: ${HL_TESTNET_MIN_ENTRY_DAY_VOL_USD:-50000000}
+      HL_TESTNET_MIN_ENTRY_OI_USD: ${HL_TESTNET_MIN_ENTRY_OI_USD:-15000000}
       # Live Testnet MM (job mm_testnet_live) quotes only on its own account: a dedicated wallet
       # (address + its key) or a sub-account of the master above (address only; the master key signs
       # with vaultAddress). Without either the job stays disabled.
@@ -138,6 +143,7 @@ services:
       HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE: "${HL_SPOT_PERP_IDLE_SWEEP_MAX_HLP_SHARE:-0.0}"
       HL_ENABLE_SOFT_PERSISTENCE_ENTRY: ${HL_ENABLE_SOFT_PERSISTENCE_ENTRY:-true}
       HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP: ${HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP:-true}
+      HL_ENABLE_METAMODEL_PAPER: ${HL_ENABLE_METAMODEL_PAPER:-false}
       HL_USE_XS_META_COMBINER: ${HL_USE_XS_META_COMBINER:-true}
       HL_XS_META_INCLUDE_PROMOTED_POOL: ${HL_XS_META_INCLUDE_PROMOTED_POOL:-true}
       UW_API_KEY: ${UW_API_KEY:-}

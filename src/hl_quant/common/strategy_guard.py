@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import builtins as _py_builtins
+from functools import lru_cache
 import importlib
 import os
 from pathlib import Path
@@ -146,18 +147,25 @@ def _check_attr_name(name: str) -> None:
         raise StrategySandboxError(f"forbidden attribute access: {name}")
 
 
-def _check_module(module: ModuleType, label: str) -> None:
-    name = module.__name__
-    if name.split(".")[0] not in ALLOWED_IMPORTS or any(name == m or name.startswith(f"{m}.") for m in FORBIDDEN_MODULES):
+def _check_module_name(name: str, label: str) -> None:
+    parts = name.split(".")
+    if (
+        parts[0] not in ALLOWED_IMPORTS
+        or any(p.startswith("__") for p in parts)
+        or any(name == m or name.startswith(f"{m}.") for m in FORBIDDEN_MODULES)
+    ):
         raise StrategySandboxError(f"forbidden module access: {label} ({name})")
 
 
 def _import_or_none(name: str) -> ModuleType | None:
+    _check_module_name(name, name)  # before the import: it runs the module's code in this process
     try:
         module = importlib.import_module(name)
     except ImportError:
         return None
-    _check_module(module, name)
+    except SystemExit as exc:
+        raise StrategySandboxError(f"module exits on import: {name}") from exc
+    _check_module_name(module.__name__, name)
     return module
 
 
@@ -178,7 +186,7 @@ def _imported_objects(tree: ast.AST) -> dict[str, Any]:
                 _check_attr_name(alias.name)
                 obj = getattr(module, alias.name, None)
                 if isinstance(obj, ModuleType):
-                    _check_module(obj, f"{node.module}.{alias.name}")
+                    _check_module_name(obj.__name__, f"{node.module}.{alias.name}")
                 bound[alias.asname or alias.name] = obj
     return bound
 
@@ -206,7 +214,7 @@ def _check_module_reach(tree: ast.AST) -> None:
                 warnings.simplefilter("ignore")
                 obj = getattr(obj, parent.attr, None)
             if isinstance(obj, ModuleType):
-                _check_module(obj, label)
+                _check_module_name(obj.__name__, label)
             cur = parent
 
 
@@ -251,6 +259,16 @@ def validate_strategy_source(source: str) -> None:
             for attr in node.kwd_attrs:  # ``case Cls(attr=x)`` reads an attribute without an ast.Attribute
                 _check_attr_name(attr)
     _check_module_reach(tree)
+
+
+@lru_cache(maxsize=1024)
+def validate_strategy_source_once(source: str) -> None:
+    """:func:`validate_strategy_source` remembered per process by the exact source text.
+
+    For readers that reload a whole model registry on every dashboard rebuild. A rejected source raises and is
+    checked again each time; the sandbox still validates the source itself before every run.
+    """
+    validate_strategy_source(source)
 
 
 def restricted_import(

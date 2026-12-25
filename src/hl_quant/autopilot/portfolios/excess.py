@@ -98,6 +98,15 @@ def _tier0_growth(ts: np.ndarray, apr: np.ndarray, a: int, b: int) -> float:
     return growth
 
 
+def latest_epoch(ticks: pd.DataFrame) -> pd.DataFrame:
+    """Ticks since the last change of ``config_hash``: the days the portfolio ran the policy it runs now."""
+    frame = ticks.sort_values("tick_ms", kind="stable").drop_duplicates("tick_ms", keep="last")
+    if frame.empty or pd.isna(frame.config_hash.iloc[-1]) or not frame.config_hash.iloc[-1]:
+        return frame.iloc[:0]
+    changed = frame.config_hash.ne(frame.config_hash.shift()).fillna(True)
+    return frame[changed.cumsum() == changed.sum()]
+
+
 def common_ticks(ledgers: Iterable[pd.DataFrame | None]) -> frozenset[int]:
     """Tick times every ledger has. An out-of-cycle tick of one arm is in none of the others."""
     sets = [set(clean_ledger(df)["tick_ms"].astype("int64")) for df in ledgers]
@@ -247,6 +256,7 @@ __all__ = [
     "common_ticks",
     "daily_excess",
     "day_iso",
+    "latest_epoch",
     "max_drawdown_pct",
     "paired_delta_usd",
     "paired_test",

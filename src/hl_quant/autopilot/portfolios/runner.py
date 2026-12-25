@@ -41,13 +41,17 @@ from hl_quant.autopilot.trial_inputs import freeze_inputs
 from hl_quant.common.io import dict_or_empty, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.domain.sleeve_pnl import SleevePnl
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, frozen_exposure_cache
 from hl_quant.log_safety import safe_exc_summary
 
 # A child book written while its files are copied spoils the snapshot; the copy is retried this many times.
 FREEZE_ATTEMPTS = 3
 TICK_SNAPSHOT_VERSION = 1
-_RUN_INPUTS_PREFIX = ".frozen-run-"
+_FROZEN_PREFIX = ".frozen-"
+_RUN_INPUTS_PREFIX = f"{_FROZEN_PREFIX}run-"
+# A copy no run can still be using (the longest job is far shorter): its process was killed before it could clean up.
+FROZEN_LEFTOVER_MS = 24 * 3_600_000
 # A snapshot older than this is not ticked on: the primary fund stopped ticking, and stale prices would
 # only add a misleading point to every portfolio's track.
 TICK_SNAPSHOT_MAX_AGE_MS = 3 * 3_600_000
@@ -94,7 +98,7 @@ def frozen_inputs(data_root: Path, market: dict[str, Any]) -> Iterator[Path]:
     base = Path(data_root) / PORTFOLIOS_DIR
     base.mkdir(parents=True, exist_ok=True)
     for attempt in range(1, FREEZE_ATTEMPTS + 1):
-        with TemporaryDirectory(dir=base, prefix=".frozen-") as tmp:
+        with TemporaryDirectory(dir=base, prefix=_FROZEN_PREFIX) as tmp:
             frozen = Path(tmp)
             try:
                 freeze_inputs(Path(data_root), frozen, market)
@@ -107,18 +111,26 @@ def frozen_inputs(data_root: Path, market: dict[str, Any]) -> Iterator[Path]:
             return
 
 
+def _is_leftover(copy: Path) -> bool:
+    try:
+        return time.time() * 1000.0 - copy.stat().st_mtime * 1000.0 > FROZEN_LEFTOVER_MS
+    except OSError:  # another process removed it
+        return False
+
+
 @contextmanager
 def run_inputs(data_root: Path, market: dict[str, Any], *, now_ms: int) -> Iterator[tuple[Path, Callable[[], None]]]:
     """``(frozen copy, finished)`` for one run of the portfolio job on the snapshot of ``now_ms``.
 
     A deploy can kill the run halfway. The copy therefore stays on disk until ``finished()`` is called: the next
     run on the same snapshot gives the remaining arms the inputs the first ones had, not the books of a later
-    moment. The job lock allows one run at a time, so a copy of any other snapshot is a leftover.
+    moment. The job lock allows one run at a time, so a copy of any other snapshot is a leftover. An unnamed copy may
+    belong to the AI Council, which runs beside this job: only an old one is a leftover.
     """
     base = Path(data_root) / PORTFOLIOS_DIR
     kept = base / f"{_RUN_INPUTS_PREFIX}{now_ms}"
-    for old in base.glob(f"{_RUN_INPUTS_PREFIX}*"):
-        if old != kept:
+    for old in base.glob(f"{_FROZEN_PREFIX}*"):
+        if old != kept and (old.name.startswith(_RUN_INPUTS_PREFIX) or _is_leftover(old)):
             shutil.rmtree(old, ignore_errors=True)
     if not kept.is_dir():
         with frozen_inputs(data_root, market) as frozen:
@@ -153,6 +165,7 @@ def run_portfolio_ticks(
         return {}
     results: dict[str, Any] = {}
     exposures: dict[str, dict[str, float]] = {}
+    books: dict[str, SleevePnl] = {}
     with run_inputs(data_root, deepcopy(market), now_ms=now_ms) as (frozen, finished):
         # One reading of the child books for every portfolio of this run.
         sleeves = _read_tick_sleeves(frozen, cfg)
@@ -160,6 +173,9 @@ def run_portfolio_ticks(
         for spec in todo:
             results[spec.id] = _tick_one(data_root, frozen, cfg, market, sleeves, costs, spec, now_ms)
         if cohort_arms(todo, AI_ARENA_COHORT):
+            from hl_quant.autopilot.ai_council.packet import read_book_ledgers
+
+            books = read_book_ledgers(frozen)
             exposures, _ = extract_sleeve_exposures_per_usd(
                 frozen,
                 cta_state=dict_or_empty((portfolio_store(data_root).read_state() or {}).get("cta_state")),
@@ -210,6 +226,7 @@ def run_portfolio_ticks(
                 sleeve_exposures=exposures,
                 btc_dvol=market.get("btc_dvol") if isinstance(market, dict) else None,
                 daily_closes=(market.get("closes") or market.get("closes_map")) if isinstance(market, dict) else None,
+                books=books,
             )
             # The :55 repeat of this snapshot reads the books later than the tick did, and by then the file may hold
             # the packet the models answered.

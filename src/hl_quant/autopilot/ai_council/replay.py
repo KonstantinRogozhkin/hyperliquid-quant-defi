@@ -8,7 +8,7 @@ import math
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from hl_quant.autopilot.ai_council.packet import DAYS_PER_YEAR, FundStatePacket
+from hl_quant.autopilot.ai_council.packet import DAYS_PER_YEAR, FundStatePacket, move_cost_frac, reserve_sleeve_id
 from hl_quant.autopilot.ai_council.validator import DecisionOutput, hold_weights, validate_allocation
 
 
@@ -59,11 +59,11 @@ def _rebalance_cost_frac(packet: FundStatePacket, prev_w: Mapping[str, float], t
     for row in packet.sleeves:
         pw = max(0.0, float(prev_w.get(row.sleeve_id, 0.0)))
         tw = max(0.0, float(target_w.get(row.sleeve_id, 0.0)))
-        dw = abs(tw - pw)
-        if dw <= 1e-9:
+        dw = tw - pw
+        if abs(dw) <= 1e-9:
             continue
-        turnover += 0.5 * dw
-        cost_frac += dw * row.deployed_frac * (row.rebalance_cost_bps_oneway / 1e4)
+        turnover += 0.5 * abs(dw)
+        cost_frac += move_cost_frac(row, dw)
     return turnover, cost_frac
 
 
@@ -91,8 +91,7 @@ def oracle_step_weights(step: EpisodeStep) -> dict[str, float]:
     pkt = step.packet
     c = pkt.constraints
     by_id = {s.sleeve_id: s for s in pkt.sleeves}
-    reserves = [s.sleeve_id for s in pkt.sleeves if s.asset_class == "passive_reserve"]
-    reserve_id = reserves[0] if reserves else pkt.sleeves[0].sleeve_id
+    reserve_id = reserve_sleeve_id(pkt) or pkt.sleeves[0].sleeve_id
     out = {s.sleeve_id: 0.0 for s in pkt.sleeves}
     for s in pkt.sleeves:
         if s.lockup_hours_remaining > 0.0:

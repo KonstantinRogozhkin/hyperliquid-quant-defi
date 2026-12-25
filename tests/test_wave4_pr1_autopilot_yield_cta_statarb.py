@@ -76,7 +76,8 @@ def test_khype_borrow_ignores_sub_2m_dust_pool() -> None:
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         inp = hys.fetch_hyperevm_yield_inputs(client)
 
-    assert inp.khype_borrow_apr_pct == pytest.approx(3.85)
+    # The 46% dust pool is ignored, and so is Felix WHYPE at 3.85%: that loan is not against kHYPE.
+    assert inp.khype_borrow_apr_pct == pytest.approx(6.80)
     assert inp.susde_live_apr_pct == pytest.approx(4.83)
     assert inp.arb_morpho_gtusdgp_apy_pct == pytest.approx(8.02)
     assert inp.eth_fluid_lite_usdc_apy_pct == pytest.approx(7.71)

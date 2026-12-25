@@ -147,7 +147,8 @@ def test_ci_release_and_prod_drift_workflows_hardened() -> None:
         assert run_docker_re.search(p), p
     assert not run_docker_re.search("frontend/package.json.bak")
 
-    assert rel["jobs"]["deploy-dokploy"]["timeout-minutes"] == 25
+    # A cancelled job would leave a half-finished rollback: deploy, wait for a stuck one, rollback and its checks fit.
+    assert rel["jobs"]["deploy-dokploy"]["timeout-minutes"] == 30
 
     drift_steps = drift["jobs"]["drift"]["steps"]
     assert drift_steps[0]["with"]["persist-credentials"] is False

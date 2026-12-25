@@ -22,12 +22,15 @@ from hl_quant import hl_testnet_risk as risk
 from hl_quant import paper_tracker as pt
 from hl_quant.apps.testnet_executor.config import _redact_transfer_error
 from hl_quant.apps.testnet_executor.core import (
+    LEDGER_OPEN_ERRORS,
     ensure_position_baseline,
     ledger_tracked_adapter,
     run_executor_with_v2_core,
 )
+from hl_quant.apps.testnet_executor.leg_audit import write_leg_audit
 from hl_quant.apps.testnet_executor.plan import ExecutorPlan
 from hl_quant.common.jsonl_log import append_jsonl
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 from hl_quant.risk.xs_neutrality import check_account
 
@@ -232,8 +235,8 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     "error": _redact_transfer_error(f"{type(exc).__name__}: {exc}"),
                 }
         if eff_audit_log is not None and execute_testnet:
-            # Write transfer records to a dedicated sibling log so hl_testnet_audit.jsonl remains
-            # strictly cycle-schema records for reanchor_hwm_after_flatten and Prometheus tails.
+            # Write transfer records to a dedicated sibling log: hl_testnet_audit.jsonl holds only cycles (and
+            # their leg records, marked by ``event``) for reanchor_hwm_after_flatten and Prometheus tails.
             transfer_audit_path = eff_audit_log.with_name("hl_testnet_transfers.jsonl")
             try:
                 transfer_audit_path.parent.mkdir(parents=True, exist_ok=True)
@@ -362,18 +365,24 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
             if wd_violations or wd_orphans or wd_sl_triggered:
                 result = _run_rebalance_cycle(exec_kwargs)
             else:
+                wd_ledger_down = False
                 if eff_use_execution_core:
                     wd_ledger_path = default_order_ledger_path(ledger_data_root)
-                    with OrderLedger(wd_ledger_path) as wd_ledger:
-                        if execute_testnet:
-                            ensure_position_baseline(
-                                wd_ledger, account=account, venue="testnet_live", foreign_coins=foreign_coin_set,
-                                mark_prices=reference_px,
+                    try:
+                        with OrderLedger(wd_ledger_path) as wd_ledger:
+                            if execute_testnet:
+                                ensure_position_baseline(
+                                    wd_ledger, account=account, venue="testnet_live", foreign_coins=foreign_coin_set,
+                                    mark_prices=reference_px,
+                                )
+                            wd_ledger.export_summary_json(
+                                wd_ledger_path.parent / "summary.json",
+                                now_ms=int(time.time() * 1000),
                             )
-                        wd_ledger.export_summary_json(
-                            wd_ledger_path.parent / "summary.json",
-                            now_ms=int(time.time() * 1000),
-                        )
+                    except LEDGER_OPEN_ERRORS as exc:
+                        # The bookkeeping can wait; the leg check below must not.
+                        typer.echo(f"order_ledger_unavailable={safe_exc_summary(exc)}", err=True)
+                        wd_ledger_down = True
                 result = {
                     "mode": "testnet_live" if execute_testnet else "dry_run",
                     "status": "watchdog_flat" if not wd_managed_pos else "watchdog_ok",
@@ -389,6 +398,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     "foreign_coins": sorted(foreign_coin_set),
                     "target_weights": valid_targets,
                     "orders": [],
+                    **({"ledger_unavailable": True} if wd_ledger_down else {}),
                 }
         else:
             with contextlib.ExitStack() as seq_stack:
@@ -426,6 +436,8 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
             and not cycle_violations
             and not bool(result.get("boot_reconciliation_halted"))
         )
+        # A dollar-neutral XS book must not chase the net that a stop or a filter left in its targets.
+        expected_net_weight = 0.0 if xs_constraints is not None and "dollar" in xs_constraints.limits else None
         has_open_managed_pos = False
         residual_delta_pct_nav = 0.0
         residual_delta_usd = 0.0
@@ -443,8 +455,10 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     net_res_usd += float(account.position_notional_usd[c])
                 elif c in bbo:
                     net_res_usd += sz * 0.5 * (bbo[c][0] + bbo[c][1])
-            expected_res_net = perp_eq * sum(float(w) for c, w in post_sl_targets.items() if c not in foreign_coin_set)
-            residual_delta_usd = abs(net_res_usd - expected_res_net)
+            expected_w = expected_net_weight
+            if expected_w is None:
+                expected_w = sum(float(w) for c, w in post_sl_targets.items() if c not in foreign_coin_set)
+            residual_delta_usd = abs(net_res_usd - perp_eq * expected_w)
             residual_delta_pct_nav = residual_delta_usd / perp_eq * 100.0
         two_leg_events = (
             (result.get("two_leg_sequential") or {}).get("events")
@@ -512,6 +526,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                     pair_groups=sa_final_pairs if uses_stat_arb else None,
                     cancel_unconfirmed_coins=unconfirmed_first_leg_coins or None,
                     blocked_entry_coins=set(result.get("entry_blocked_coins") or ()) or None,
+                    expected_net_weight=expected_net_weight,
                 )
             if watchdog_only and eff_audit_log is not None and leg_reconciliation and leg_reconciliation.get("actions"):
                 wd_log_path = eff_audit_log.with_name("hl_testnet_watchdog.jsonl")
@@ -538,6 +553,8 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
             result["post_fill_neutrality"] = measured
             if not measured["ok"] and result.get("status") == "ok":
                 result["status"] = "neutrality_review"
+        if execute_testnet:
+            write_leg_audit(eff_audit_log, result, leg_reconciliation, watchdog=watchdog_only, hwm_usd=hwm)
     tg_resp = None
     if telegram:
         token, chat_id, thread_id = pt.load_telegram_credentials(
@@ -573,3 +590,5 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
             default=str,
         )
     )
+    if result.get("ledger_unavailable"):
+        raise typer.Exit(1)  # positions are protected, but the worker must report the broken ledger

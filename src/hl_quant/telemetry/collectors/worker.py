@@ -168,6 +168,15 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
             b.emit("hl_worker_job_ok", job_ok, help_text="1 if job last state is ok", labels=lbl)
             b.emit("hl_worker_job_failed", state == "failed", help_text="1 if job last state is failed", labels=lbl)
             b.emit("hl_worker_job_interrupted", state == "interrupted", help_text="1 if job last state is interrupted", labels=lbl)
+            partial_runs = job.get("partial_runs")
+            for partial, run in sorted(partial_runs.items()) if isinstance(partial_runs, dict) else ():
+                if isinstance(run, dict):
+                    b.emit(
+                        "hl_worker_job_partial_failed",
+                        run.get("state") == "failed",
+                        help_text="1 if the last off-schedule run of one part of the job (a book's stops, one portfolio) failed",
+                        labels={**lbl, "partial": str(partial)},
+                    )
             b.emit(
                 "hl_worker_job_runs_ok_total",
                 job.get("runs_ok"),

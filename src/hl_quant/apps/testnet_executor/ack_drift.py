@@ -9,16 +9,50 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+import tempfile
 import time
 from typing import Any
 
 from hl_quant import hl_testnet_executor as ex
-from hl_quant.apps.testnet_executor.core import _build_mark_prices
+from hl_quant.apps.testnet_executor.core import LEDGER_OPEN_ERRORS, _build_mark_prices
 from hl_quant.apps.testnet_executor.plan import resolve_foreign_scope
-from hl_quant.storage.ledger_baseline import record_position_baseline
+from hl_quant.common.degradation import note_degraded
+from hl_quant.common.env import env_str
+from hl_quant.storage.ledger_baseline import ledger_is_unused, record_position_baseline
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 
 VENUE = "testnet_live"
+
+
+def next_boot_drift(
+    data_root: Path, account: ex.AccountSnapshot, marks: dict[str, float], *, max_pos_drift_usd: float
+) -> list[str]:
+    """Position breaches that the boot check of the next executor cycle would report for this account.
+
+    The check itself runs on a throwaway copy of the ledger, because it writes what it ingests and finds. Without the
+    account's recent fills an ordinary fill of a resting order would look like a drift, so there is no answer then.
+    """
+    ledger_path = default_order_ledger_path(data_root)
+    if account.recent_fills is None or not ledger_path.is_file():
+        return []
+    mm_audit_log = data_root / "hl_mm_testnet" / "mm_audit.jsonl"
+    foreign_coins, foreign_oids = resolve_foreign_scope(account, env_str("HL_MM_COINS"), mm_audit_log)
+    try:
+        with tempfile.TemporaryDirectory(prefix="hl_ledger_check_") as tmp:
+            with OrderLedger(ledger_path, read_only=True) as ledger:
+                if ledger_is_unused(ledger, venue=VENUE):
+                    return []
+                copy_path = ledger.hot_backup(Path(tmp) / ledger_path.name)
+            with OrderLedger(copy_path) as copy:
+                report = copy.reconcile_on_boot(
+                    account.open_orders, account.positions_sz, recent_fills=account.recent_fills, venue=VENUE,
+                    foreign_coins=foreign_coins, foreign_order_oids=foreign_oids, max_pos_drift_usd=max_pos_drift_usd,
+                    mark_prices=marks,
+                )
+    except LEDGER_OPEN_ERRORS as exc:
+        note_degraded(__name__, "order_ledger", exc)  # the executor reports a broken ledger itself
+        return []
+    return [b for b in report.breaches if b.startswith("boot_position_drift")]
 
 
 def acknowledge_position_drift(

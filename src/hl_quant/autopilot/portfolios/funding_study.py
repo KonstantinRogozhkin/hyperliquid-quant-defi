@@ -22,7 +22,10 @@ from hl_quant.common.portfolio_store import PORTFOLIOS_DIR, portfolio_store
 FUNDING_ARMS = ("funding_control", "funding_vr25", "funding_vr5", "funding_vr7", "funding_mix", "funding_reserve")
 # How much of the live V5 fund's result comes from its XS baskets, and from funding shock alone.
 V5_ARMS = ("v5_study_control", "v5_study_half_xs", "v5_study_no_shock", "v5_study_no_xs")
-STUDIES = {"funding_study": FUNDING_ARMS, "v5_study": V5_ARMS}
+# What the DVOL-VRP and Cboe SKEW filters add to the same V5 control. The arm without XS shows whether a filter beats
+# simply not holding what it scales down.
+V5_FILTER_ARMS = ("v5_study_control", "lab_v5_dvol_vrp", "lab_v5_cboe_skew", "v5_study_no_xs")
+STUDIES = {"funding_study": FUNDING_ARMS, "v5_study": V5_ARMS, "v5_filter_study": V5_FILTER_ARMS}
 SLEEVES = tuple(dict.fromkeys([*(k for k, _ in V1_TARGETS), *XS]))
 
 

@@ -121,6 +121,7 @@ def collect_metamodel_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
             leverage=mm_lev,
             max_dd_pct=max_dd,
             current_dd_pct=_lb_current_dd("metamodel"),
+            fund_weight_pct=ctx.fund_weights_pct.get("metamodel_paper"),
             share_price=round(eq / sc, 6) if sc > 0 else 1.0,
             sharpe_90d=sh90,
             beta_btc=beta,

@@ -148,6 +148,8 @@ class CoinQuote:
     lead_impulse_bps: Any = None
     lead_pulled: Any = None
     lead_pulls_delta: Any = None
+    lead_ref_moved: Any = None
+    lead_ref_px: Any = None
     maker_fee_delta: Any = None
     micro_px: Any = None
     mid: Any = None

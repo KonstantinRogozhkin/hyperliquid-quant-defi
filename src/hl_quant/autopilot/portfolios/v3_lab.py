@@ -14,6 +14,7 @@ from hl_quant.autopilot.portfolios.excess import (
     common_ticks,
     daily_excess,
     day_iso,
+    latest_epoch,
     max_drawdown_pct,
     paired_delta_usd,
     paired_test,
@@ -24,14 +25,6 @@ from hl_quant.common.portfolio_store import PRIMARY_ID, portfolio_store
 
 CONTROL = "lab_v3_control"
 ARMS = (CONTROL, "lab_v3_half_overlay", "lab_v3_funding_vr")
-
-
-def _latest_epoch(ticks: pd.DataFrame) -> pd.DataFrame:
-    frame = ticks.sort_values("tick_ms", kind="stable").drop_duplicates("tick_ms", keep="last")
-    if frame.empty or pd.isna(frame.config_hash.iloc[-1]) or not frame.config_hash.iloc[-1]:
-        return frame.iloc[:0]
-    changed = frame.config_hash.ne(frame.config_hash.shift()).fillna(True)
-    return frame[changed.cumsum() == changed.sum()]
 
 
 def _window(ticks: pd.DataFrame, start: int, end: int, marks: frozenset[int]) -> dict[str, Any]:
@@ -74,7 +67,7 @@ def compare_lab(
     A day closes at the last tick all arms share, so one arm's urgent tick near midnight does not end the series.
     """
     report: dict[str, Any] = {"as_of_ms": now_ms, "days": 0, "windows": {}, "comparisons": {}}
-    frames = {k: _latest_epoch(ledgers[k][ledgers[k].tick_ms <= now_ms]) for k in arms}
+    frames = {k: latest_epoch(ledgers[k][ledgers[k].tick_ms <= now_ms]) for k in arms}
     marks = common_ticks(frames.values())
     daily = {k: daily_excess(df, marks=marks) for k, df in frames.items()}
     days: list[int] = []
@@ -137,7 +130,7 @@ def transfer_costs(ticks: pd.DataFrame, transfers: pd.DataFrame, now_ms: int) ->
     if {"tick_ms", "reason", "trigger_reason"} <= set(transfers):
         for row in transfers.dropna(subset=["tick_ms"]).drop_duplicates("tick_ms", keep="last").to_dict("records"):
             trigger = str(row["trigger_reason"])
-            if trigger == "hard_limit_breach" or str(row["reason"]) in {"paper_risk_budget", "hard_limit_breach"}:
+            if {trigger, str(row["reason"])} & {"paper_risk_budget", "hard_limit_breach"}:
                 labels[int(row["tick_ms"])] = "protective"
             elif trigger == "regime_shift":
                 labels[int(row["tick_ms"])] = "regime_shift"

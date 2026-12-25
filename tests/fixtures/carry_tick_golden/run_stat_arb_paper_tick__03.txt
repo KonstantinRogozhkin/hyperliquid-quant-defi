@@ -481,7 +481,7 @@
       ],
       "trailing_stop_bps": 10.0,
       "used_l2_fallback": true,
-      "vol_scale": 1.0,
+      "vol_scale": 0.5,
       "z_hook_partial_probe": false
      }
     },
@@ -549,6 +549,8 @@
     "equity_usd": "float64",
     "exit_only": "bool",
     "free_cash_usd": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "float64",
     "nav_guard_triggered": "bool",
     "observed_at_utc": "str",
     "open_pairs": "int64",
@@ -576,7 +578,9 @@
      false,
      false,
      "dev",
-     "f0f9185daa45"
+     "f0f9185daa45",
+     null,
+     null
     ],
     [
      1700003700000,
@@ -593,7 +597,9 @@
      false,
      false,
      "dev",
-     "86712f3d3c2b"
+     "86712f3d3c2b",
+     10050.26,
+     0.101
     ]
    ]
   },
@@ -1204,7 +1210,7 @@
      ],
      "trailing_stop_bps": 10.0,
      "used_l2_fallback": true,
-     "vol_scale": 1.0,
+     "vol_scale": 0.5,
      "z_hook_partial_probe": false
     }
    },

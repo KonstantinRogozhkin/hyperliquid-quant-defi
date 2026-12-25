@@ -87,8 +87,6 @@ def extract_unconfirmed_cancel_orders(
                 for req_oid, st_item in zip(req_oids, statuses, strict=False):
                     if _is_cancel_status_confirmed(st_item):
                         confirmed_oids.add(int(req_oid))
-            elif env.get("oid") is not None:
-                confirmed_oids.add(int(env["oid"]))
         elif env.get("oid") is not None:
             used_structured = True
             if _is_cancel_status_confirmed(env):
@@ -522,6 +520,10 @@ class LiveInventoryTracker:
     @property
     def live_open_orders(self) -> list[dict[str, Any]] | None:
         return list(self._live_open_orders) if self._live_open_orders is not None else None
+
+    def forget_account(self) -> None:
+        """Read the account anew on the next tick, whatever its age: an order sent since may be in the book."""
+        self._last_ok_ms = None
 
     def reconcile_live_resting_orders(
         self,

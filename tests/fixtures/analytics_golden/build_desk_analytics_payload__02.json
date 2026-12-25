@@ -1858,7 +1858,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.0458
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -2626,7 +2626,7 @@
     "factor_days": 64,
     "rows": [
      {
-      "alpha_ann_pct": 23.73,
+      "alpha_ann_pct": null,
       "beta": 0.0607,
       "days": 24,
       "id": "spot_perp",
@@ -2756,7 +2756,7 @@
       ]
      },
      {
-      "alpha_ann_pct": 25.68,
+      "alpha_ann_pct": null,
       "beta": 0.0777,
       "days": 24,
       "id": "cross_dex",
@@ -2895,7 +2895,7 @@
       "scatter": []
      },
      {
-      "alpha_ann_pct": 34.41,
+      "alpha_ann_pct": null,
       "beta": 0.0462,
       "days": 24,
       "id": "hip3_paper",
@@ -3031,7 +3031,7 @@
     "factor_days": 64,
     "rows": [
      {
-      "alpha_ann_pct": 25.36,
+      "alpha_ann_pct": null,
       "beta": -0.061,
       "days": 24,
       "id": "spot_perp",
@@ -3161,7 +3161,7 @@
       ]
      },
      {
-      "alpha_ann_pct": 28.48,
+      "alpha_ann_pct": null,
       "beta": -0.0389,
       "days": 24,
       "id": "cross_dex",
@@ -3300,7 +3300,7 @@
       "scatter": []
      },
      {
-      "alpha_ann_pct": 36.04,
+      "alpha_ann_pct": null,
       "beta": -0.0252,
       "days": 24,
       "id": "hip3_paper",
@@ -3436,7 +3436,7 @@
     "factor_days": 64,
     "rows": [
      {
-      "alpha_ann_pct": 24.69,
+      "alpha_ann_pct": null,
       "beta": -0.0202,
       "days": 24,
       "id": "spot_perp",
@@ -3566,7 +3566,7 @@
       ]
      },
      {
-      "alpha_ann_pct": 27.28,
+      "alpha_ann_pct": null,
       "beta": -0.0217,
       "days": 24,
       "id": "cross_dex",
@@ -3705,7 +3705,7 @@
       "scatter": []
      },
      {
-      "alpha_ann_pct": 33.01,
+      "alpha_ann_pct": null,
       "beta": -0.0394,
       "days": 24,
       "id": "hip3_paper",
@@ -3841,7 +3841,7 @@
     "factor_days": 64,
     "rows": [
      {
-      "alpha_ann_pct": 26.6,
+      "alpha_ann_pct": null,
       "beta": -0.0005,
       "days": 24,
       "id": "spot_perp",
@@ -3971,7 +3971,7 @@
       ]
      },
      {
-      "alpha_ann_pct": 27.76,
+      "alpha_ann_pct": null,
       "beta": 0.0063,
       "days": 24,
       "id": "cross_dex",
@@ -4110,7 +4110,7 @@
       "scatter": []
      },
      {
-      "alpha_ann_pct": 50.37,
+      "alpha_ann_pct": null,
       "beta": -0.0608,
       "days": 24,
       "id": "hip3_paper",

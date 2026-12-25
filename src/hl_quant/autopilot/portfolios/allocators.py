@@ -31,7 +31,14 @@ from typing import Any
 import numpy as np
 
 from hl_quant.autopilot.config import AutopilotConfig
-from hl_quant.autopilot.evidence_allocation import EvidencePolicy, _complete_daily_returns, evidence_target_weights
+from hl_quant.autopilot.evidence_allocation import (
+    EvidencePolicy,
+    _complete_daily_returns,
+    elapsed_days_utc,
+    evidence_target_weights,
+    tier0_apr_by_day,
+    tier0_daily_returns,
+)
 from hl_quant.autopilot.expected_returns import _select_payback_return_series
 from hl_quant.autopilot.risk_budget import DAY_MS, QUARANTINE, RESERVE, XS, PaperRiskPolicy, coin_weights
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine
@@ -119,6 +126,18 @@ def _dated_daily_returns(info: dict[str, Any]) -> dict[str, float]:
     return {}
 
 
+def _common_days(
+    names: list[str], dated_tracks: dict[str, dict[str, float]] | None, *, lookback_days: int, min_days: int = 2
+) -> list[str]:
+    """UTC days every sleeve has a complete return for; empty when fewer than ``min_days`` are shared."""
+    if not dated_tracks or not all(dated_tracks.get(k) for k in names):
+        return []
+    common = sorted(set.intersection(*(set(dated_tracks[k]) for k in names)))
+    if lookback_days > 0:
+        common = common[-lookback_days:]
+    return common if len(common) >= max(2, min_days) else []
+
+
 def _aligned_return_matrix(
     names: list[str],
     tracks: dict[str, np.ndarray],
@@ -131,26 +150,34 @@ def _aligned_return_matrix(
 
     Every sleeve passed the history gate on its own track; the shared window must clear the same gate.
     """
-    if dated_tracks and all(dated_tracks.get(k) for k in names):
-        common = sorted(set.intersection(*(set(dated_tracks[k]) for k in names)))
-        if lookback_days > 0:
-            common = common[-lookback_days:]
-        if len(common) >= max(2, min_days):
-            return np.column_stack([[dated_tracks[k][d] for d in common] for k in names]), len(common)
+    common = _common_days(names, dated_tracks, lookback_days=lookback_days, min_days=min_days)
+    if common and dated_tracks:
+        return np.column_stack([[dated_tracks[k][d] for d in common] for k in names]), len(common)
     n = min(int(tracks[k].size) for k in names)
     return np.column_stack([tracks[k][-n:] for k in names]), n
+
+
+def _excess_over_tier0(
+    matrix: np.ndarray, days: list[str], sleeves: Mapping[str, Mapping[str, Any]], *, tier0_apr_pct: float
+) -> np.ndarray:
+    """Rows of daily returns minus what Tier-0 paid on that day (today's rate when the rows carry no dates)."""
+    if not days:
+        return matrix - max(0.0, tier0_apr_pct) / 100.0 / DAYS_PER_YEAR
+    return matrix - tier0_daily_returns(days, tier0_apr_by_day(sleeves), tier0_apr_pct=tier0_apr_pct)[:, None]
 
 
 SHARPE_CAP = 99.0
 
 
-def track_stats(daily: np.ndarray, *, tier0_apr_pct: float) -> dict[str, float]:
+def track_stats(
+    daily: np.ndarray, *, tier0_apr_pct: float, tier0_daily: np.ndarray | None = None
+) -> dict[str, float]:
     """Annualized Sharpe of the excess over Tier-0 and the peak-to-trough drawdown of the track."""
     n = int(daily.size)
     out: dict[str, float] = {"days": float(n), "sharpe": 0.0, "max_drawdown_pct": 0.0, "excess_apr_pct": 0.0}
     if n < 2:
         return out
-    excess = daily - max(0.0, tier0_apr_pct) / 100.0 / DAYS_PER_YEAR
+    excess = daily - (max(0.0, tier0_apr_pct) / 100.0 / DAYS_PER_YEAR if tier0_daily is None else tier0_daily)
     sd = float(np.std(excess, ddof=1))
     mean = float(np.mean(excess))
     out["excess_apr_pct"] = round(mean * DAYS_PER_YEAR * 100.0, 4)
@@ -187,7 +214,9 @@ class SleeveSelection:
         for name in sorted(out):
             if name in PASSIVE or out[name] <= 0.0:
                 continue
-            reason = self.rejects(name, sleeves.get(name) or {}, tier0_apr_pct=tier0_apr_pct)
+            reason = self.rejects(
+                name, sleeves.get(name) or {}, tier0_apr_pct=tier0_apr_pct, tier0_by_day=tier0_apr_by_day(sleeves)
+            )
             if reason:
                 dropped[name] = reason
                 out[name] = 0.0
@@ -195,12 +224,22 @@ class SleeveSelection:
             out[RESERVE] = max(0.0, 1.0 - sum(v for k, v in out.items() if k != RESERVE))
         return out, dropped
 
-    def rejects(self, name: str, info: dict[str, Any], *, tier0_apr_pct: float) -> str | None:
+    def rejects(
+        self,
+        name: str,
+        info: dict[str, Any],
+        *,
+        tier0_apr_pct: float,
+        tier0_by_day: Mapping[str, float] | None = None,
+    ) -> str | None:
         if not self.admits(name):
             return "not_allowed"
         if self.min_sharpe is None and self.max_drawdown_pct is None:
             return None
-        stats = track_stats(daily_track(info), tier0_apr_pct=tier0_apr_pct)
+        daily = daily_track(info)
+        days = elapsed_days_utc(info, int(daily.size)) if tier0_by_day else []
+        paid = tier0_daily_returns(days, tier0_by_day or {}, tier0_apr_pct=tier0_apr_pct) if days else None
+        stats = track_stats(daily, tier0_apr_pct=tier0_apr_pct, tier0_daily=paid)
         if stats["days"] < max(2.0, self.min_track_days):
             return None
         if self.min_sharpe is not None and stats["sharpe"] < self.min_sharpe:
@@ -335,6 +374,7 @@ class StatisticalPolicy(PaperRiskPolicy):
             out[key] = max(0.0, float(weight))
         candidates: list[str] = []
         dropped: dict[str, str] = {}
+        by_day = tier0_apr_by_day(sleeves)
         names = self.selection.allowed or tuple(k for k in base if k not in PASSIVE)
         for name in sorted(set(names)):
             if name in PASSIVE:
@@ -343,7 +383,7 @@ class StatisticalPolicy(PaperRiskPolicy):
             if not info.get("active"):
                 dropped[name] = "inactive"
                 continue
-            reason = self.selection.rejects(name, info, tier0_apr_pct=tier0_apr_pct)
+            reason = self.selection.rejects(name, info, tier0_apr_pct=tier0_apr_pct, tier0_by_day=by_day)
             if reason:
                 dropped[name] = reason
                 continue
@@ -353,7 +393,7 @@ class StatisticalPolicy(PaperRiskPolicy):
         estimated = [n for n in candidates if tracks[n].size >= self.min_history_days]
         incubating = [n for n in candidates if n not in estimated]
         dated = {n: _dated_daily_returns(sleeves.get(n) or {}) for n in estimated}
-        raw = self._scores(estimated, tracks, tier0_apr_pct=tier0_apr_pct, dated_tracks=dated)
+        raw = self._scores(estimated, tracks, sleeves, tier0_apr_pct=tier0_apr_pct, dated_tracks=dated)
         incubation = self.incubation_weight if incubating else 0.0
         if incubating and incubation * len(incubating) > self.active_budget:
             incubation = self.active_budget / len(incubating)
@@ -388,6 +428,7 @@ class StatisticalPolicy(PaperRiskPolicy):
         self,
         names: list[str],
         tracks: dict[str, np.ndarray],
+        sleeves: dict[str, dict[str, Any]],
         *,
         tier0_apr_pct: float,
         dated_tracks: dict[str, dict[str, float]] | None = None,
@@ -403,9 +444,13 @@ class StatisticalPolicy(PaperRiskPolicy):
         if self.method == "risk_parity":
             vol = np.std(matrix, axis=0, ddof=1)
             return {k: 1.0 / max(float(v), 1e-6) for k, v in zip(names, vol, strict=True)}
-        excess = matrix - max(0.0, tier0_apr_pct) / 100.0 / DAYS_PER_YEAR
+        days = _common_days(names, dated_tracks, lookback_days=self.lookback_days, min_days=self.min_history_days)
+        excess = _excess_over_tier0(matrix, days, sleeves, tier0_apr_pct=tier0_apr_pct)
         mu = np.mean(excess, axis=0) * (n / (n + max(0.0, self.mean_shrink_days)))
         cov, _ = ledoit_wolf_shrink_cov(excess)
+        # An idle sleeve differs from Tier-0 by rounding. Without a floor that difference over its own near-zero
+        # variance takes the whole budget, up or down with the last decimal of the rate.
+        cov += np.diag(np.maximum(0.0, _flat_track_daily_vol() ** 2 - np.diag(cov)))
         return dict(zip(names, _long_only_tangency(mu, cov), strict=True))
 
 
@@ -432,11 +477,14 @@ def _long_only_tangency(mu: np.ndarray, cov: np.ndarray) -> list[float]:
 _EVIDENCE_VOL_FLOOR_PCT = 1.0
 
 
+def _flat_track_daily_vol() -> float:
+    return _EVIDENCE_VOL_FLOOR_PCT / 100.0 / math.sqrt(DAYS_PER_YEAR)
+
+
 def _excess_t_stats(names: list[str], excess: np.ndarray) -> dict[str, float]:
     """t-statistic of each sleeve's mean daily excess return (rows are days, columns are sleeves)."""
     n = int(excess.shape[0])
-    floor = _EVIDENCE_VOL_FLOOR_PCT / 100.0 / math.sqrt(DAYS_PER_YEAR)
-    error = np.maximum(np.std(excess, axis=0, ddof=1), floor) / math.sqrt(n)
+    error = np.maximum(np.std(excess, axis=0, ddof=1), _flat_track_daily_vol()) / math.sqrt(n)
     return {k: float(t) for k, t in zip(names, np.mean(excess, axis=0) / error, strict=True)}
 
 
@@ -770,6 +818,7 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         priors = dict(self.prior_weights)
         candidates: list[str] = []
         dropped: dict[str, str] = {}
+        by_day = tier0_apr_by_day(sleeves)
         names = self.selection.allowed or tuple(k for k in base if k not in PASSIVE)
         pap_grad_cap: float | None = None
         for name in sorted(set(names)):
@@ -787,7 +836,7 @@ class VolTargetSharpePolicy(StatisticalPolicy):
                 if pap_grad_cap <= 0.0:
                     dropped[name] = "graduation_shadow"
                     continue
-            reason = self.selection.rejects(name, info, tier0_apr_pct=tier0_apr_pct)
+            reason = self.selection.rejects(name, info, tier0_apr_pct=tier0_apr_pct, tier0_by_day=by_day)
             if reason:
                 dropped[name] = reason
                 continue
@@ -823,7 +872,10 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             daily_floor = floor_v / 100.0 / math.sqrt(DAYS_PER_YEAR)
             inv_vol = 1.0 / np.maximum(vol, daily_floor)
             inv_vol_n = inv_vol / max(float(np.sum(inv_vol)), 1e-12)
-            excess = matrix - max(0.0, tier0_apr_pct) / 100.0 / DAYS_PER_YEAR
+            days = _common_days(
+                estimated, dated, lookback_days=self.lookback_days, min_days=self.min_history_days
+            )
+            excess = _excess_over_tier0(matrix, days, sleeves, tier0_apr_pct=tier0_apr_pct)
             mu = np.mean(excess, axis=0) * (n / (n + max(0.0, self.mean_shrink_days)))
             cov, _ = ledoit_wolf_shrink_cov(excess)
             # Add diagonal risk only, retaining correlations' cross terms and PSD.

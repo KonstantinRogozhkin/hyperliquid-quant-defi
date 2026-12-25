@@ -238,6 +238,15 @@ def compute_strategy_readiness_and_capacity(
         except Exception:
             pass
 
+    # A listing book that never traded only collects the reserve rate: that is no evidence of a strategy.
+    listing = (_read_json(data_root / analytics_artifact_dirs("listing")[sid] / "state.json") or {}) if engine_of(sid) == "listing" else None
+    no_trades = (
+        listing is not None
+        and _f(listing.get("closed_trades_count")) <= 0.0
+        and not listing.get("positions")
+        and _f(listing.get("gross_notional_usd")) <= 0.0
+    )
+
     # 1. Risk-Adjusted Return (25%) — never award free points when Sharpe is unavailable (<14d)
     sharpe_is_fallback = sh is None
     sharpe_score = _linear_score(float(sh), 0.0, 2.0) if sh is not None else 0.0
@@ -556,8 +565,10 @@ def compute_strategy_readiness_and_capacity(
                 payback_score = _linear_score(net_pnl / fees, 0.25, 1.5)
     else:
         payback_is_fallback = True
-        payback_fallback_reason = "state_file_unavailable"
+        payback_fallback_reason = "no_closed_trades" if no_trades else ("not_scored" if listing else "state_file_unavailable")
 
+    if no_trades:
+        sharpe_score = drawdown_score = neutrality_score = 0.0
     if cost_yield_ratio is not None and cost_yield_ratio > 0.5:
         exec_score = max(0.0, exec_score - min(50.0, (cost_yield_ratio - 0.5) * 50.0))
 
@@ -583,6 +594,8 @@ def compute_strategy_readiness_and_capacity(
         binding_constraints.append("payback_zero")
     if underwater_since_inception:
         binding_constraints.append("underwater_since_inception")
+    if no_trades:
+        binding_constraints.append("no_trading_activity")
 
     axes_explain: dict[str, dict[str, Any]] = {
         "sharpe": {
@@ -654,6 +667,8 @@ def compute_strategy_readiness_and_capacity(
             )
             else "Sandbox"
         )
+    elif no_trades:
+        tier = "Observation"
     elif score_pct >= 70.0 and days >= 14:
         tier = "Curated Core"
     elif score_pct >= 45.0:

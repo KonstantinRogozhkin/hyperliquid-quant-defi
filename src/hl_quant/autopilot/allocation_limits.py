@@ -202,6 +202,18 @@ class ConstrainedWeights:
     optimizer_target_jump_pct: float | None
 
 
+def _rest_to_tier0(blended: dict[str, float]) -> dict[str, float]:
+    """Smoothed weights made to add up to 1.
+
+    A sleeve that left the targets goes to zero at once while the others approach theirs step by step, so the sum
+    falls short. The rest waits in Tier-0: spread over the others, it would lift each above what the model wants.
+    """
+    total = sum(blended.values())
+    out = {k: v / max(1.0, total) for k, v in blended.items()}
+    out["tier0_lending_reserve"] = out.get("tier0_lending_reserve", 0.0) + max(0.0, 1.0 - total)
+    return out
+
+
 def _constrain_weights(
     market: TickMarket,
     ctx: TickContext,
@@ -238,8 +250,8 @@ def _constrain_weights(
                 base_blended[k] = 0.0
                 continue
             base_v = alpha * tgt_v + (1.0 - alpha) * prev_v
-            if k in breaches.cusum_budget_scales_tick and prev_v > tgt_v:
-                # Never pull CUSUM-quarantined/warned sleeves back above their CUSUM-capped target via prev_targets
+            if (k in breaches.cusum_budget_scales_tick or k in model.dd_halved) and prev_v > tgt_v:
+                # Never pull a sleeve cut by CUSUM or the drawdown brake back above that target via prev_targets
                 base_v = tgt_v
             base_blended[k] = base_v
             if k in breaches.cusum_budget_scales_tick:
@@ -310,9 +322,8 @@ def _constrain_weights(
                 if rem_draw > 1e-9 and tot_down_room > 1e-9:
                     for dk, droom in down_rooms.items():
                         blended[dk] -= rem_draw * (droom / tot_down_room)
-        b_tot = sum(blended.values())
-        if b_tot > 0.0:
-            normed_blended = {k: v / b_tot for k, v in blended.items()}
+        if sum(blended.values()) > 0.0:
+            normed_blended = _rest_to_tier0(blended)
             cta_floor_target = min(cfg.min_crisis_cta_floor_weight, cfg.max_directional_weight)
             if (
                 cta_floor_target > 0.0

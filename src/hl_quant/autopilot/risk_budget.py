@@ -129,6 +129,15 @@ class PaperRiskPolicy:
         """Hedged carry sleeves that may take over capital a frozen fund pulls out of riskier ones."""
         return frozenset()
 
+    def loss_allowance(self, budget: dict[str, Any]) -> float | None:
+        """Full size of the limit :func:`next_loss_buffer` measures to: the day's loss or the drawdown from the peak."""
+        if budget["mode"] == "defensive":
+            return None
+        opening, peak = budget["opening_net_usd"], budget["peak_net_usd"]
+        daily = opening * (self.freeze_loss if budget["mode"] == "normal" else self.defensive_loss)
+        drawdown = peak * self.defensive_drawdown
+        return round(daily if opening - daily >= peak - drawdown else drawdown, 4)
+
     def epoch_fields(self) -> dict[str, Any]:
         """Policy fields that identify the fund's config epoch (unset opt-ins stay out)."""
         out = dict(vars(self))
@@ -512,14 +521,43 @@ class AllocationBudget:
         limited = self.limit(held, held)
         return any(limited[k] < v - 1e-9 for k, v in held.items() if k not in (RESERVE, CASH))
 
+    def broken_limit(self, held: dict[str, float]) -> dict[str, Any]:
+        """The first limit the held weights break, in the order ``limit`` applies them, for the rebalance journal."""
+        delta = coin_weights(held, self.exposures)
+        worst = max(delta, key=lambda c: cap_usage(delta[c], self.cap_for(c)), default="")
+        closed = sum(held.get(key, 0.0) for key in self.policy.quarantined_sleeves())
+        net_cap = self.policy.net_delta_cap * self.nav_ratio if self.policy.net_delta_cap > 0.0 else float("inf")
+        shares = (
+            ("closed_sleeve", "", closed, 0.0),
+            ("cta_cap", "", held.get("crisis_cta", 0.0), self.policy.cta_cap),
+            ("xs_cap", "", sum(held.get(key, 0.0) for key in XS), self.policy.xs_cap),
+            ("coin_cap", worst, abs(delta.get(worst, 0.0)), self.cap_for(worst)),
+            ("net_delta_cap", "", abs(sum(delta.values())), net_cap),
+        )
+        name, coin, value, cap = next((s for s in shares if s[2] > s[3] + 1e-10), ("", "", 0.0, 0.0))
+        if self.mode == "defensive" and any(held.get(key, 0.0) > 0.0 for key in RISK_ON):
+            name, coin, value, cap = "loss_budget", "", 0.0, 0.0
+        return {
+            "risk_limit": name or None,
+            "risk_coin": coin or None,
+            "risk_value_pct": round(100 * value, 4) if cap else None,
+            "risk_limit_pct": round(100 * cap, 4) if cap else None,
+        }
+
 
 def _position_mark(
     mid: float, fallback: float, identity: list[float], previous: Any,
-    *, now_ms: int, monitoring: bool,
+    *, now_ms: int, monitoring: bool, stop_only: bool = False, expired: bool = False,
 ) -> dict[str, Any]:
-    """Carry the original observation time, never the time of a retry without a quote."""
+    """Carry the original observation time, never the time of a retry without a quote.
+
+    A tick waits for a fresh quote once the last one is too old. ``stop_only`` ticks go on at that price: they sell a
+    broken issuer of the Yield Stack and trade nothing else. The mark is then ``expired``, and an ordinary tick after
+    it waits as before.
+    """
     mark: dict[str, Any] = {"identity": identity, "price": fallback}
     if mid > 0:
+        expired = False
         mark["price"] = mid
         if monitoring:
             mark["observed_ms"] = now_ms
@@ -529,9 +567,12 @@ def _position_mark(
         if observed > 0 and price > 0:
             if monitoring:
                 mark["observed_ms"] = observed
-            elif price != fallback and not 0 <= now_ms - observed <= WATCH_PRICE_TTL_MS:
-                raise ValueError("Risk watch price expired, waiting for a fresh quote")
+            expired = price != fallback and not 0 <= now_ms - observed <= WATCH_PRICE_TTL_MS
             mark["price"] = price
+    if expired and not monitoring:
+        if not stop_only:
+            raise ValueError("Risk watch price expired, waiting for a fresh quote")
+        mark["expired"] = True
     return mark
 
 
@@ -544,6 +585,7 @@ def marked_xs_book(
     now_ms: int = 0,
     monitoring: bool = False,
     allocations: dict[str, float] | None = None,
+    stop_only: bool = False,
 ) -> tuple[dict[str, float], dict[str, dict[str, float]], dict[str, Any]]:
     """One set of marks for both NAV and delta. Never overwrite child positions."""
     marked = {}
@@ -578,9 +620,12 @@ def marked_xs_book(
                 # ledger already contains the move since its previous price.
                 checkpoint = prior.get(symbol) or {}
                 identity = [child_ms, as_int(pos.get("opened_ms")), last, qty]
-                fallback = as_float(checkpoint.get("price"), last) if checkpoint.get("identity") == identity else last
+                if checkpoint.get("identity") != identity:
+                    checkpoint = {}
+                fallback = as_float(checkpoint.get("price"), last)
                 prices[symbol] = _position_mark(
                     mid, fallback, identity, observed.get(symbol), now_ms=now_ms, monitoring=monitoring,
+                    stop_only=stop_only, expired=bool(checkpoint.get("expired")),
                 )
                 price = prices[symbol]["price"]
                 equity += qty * (price - last)
@@ -751,6 +796,7 @@ def check_paper_book(
             "has_mids": bool(mids),
             "estimated_net_usd": round(estimate, 4),
             "next_loss_buffer_usd": next_loss_buffer(budget, estimate, policy),
+            "next_loss_allowance_usd": policy.loss_allowance(budget),
             "since_tick_usd": {name: round(delta * net / gross, 4) for name, delta in changes.items()},
             "quotes_required": len(required),
             "quotes_received": sum(as_float(mids.get(symbol)) > 0 for symbol in required),

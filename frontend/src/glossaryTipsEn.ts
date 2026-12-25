@@ -50,7 +50,7 @@ export const GLOSSARY_TIPS_EN = {
   secBoros:
     "Boros lets you swap a floating funding rate for a fixed one (like a fixed-rate loan). If the fixed rate is higher than the current floating one, it may be worth locking it in.",
   secYieldStack:
-    "Combined strategies on HyperEVM (staking, lending, hedging stacked together) and their net yield compared with simply depositing into HLP.",
+    "What the Yield Stack scanner sees now: Pendle PTs and yield-bearing stablecoins on Ethereum, Monad, Arbitrum and HyperEVM, plus hedged HYPE staking, and their net yield compared with simply depositing into HLP. The fund holds only some of these rows.",
 
   /* ───────────────────────────── 5-DEX & Paper ───────────────────────────── */
   kpiDualEquity:
@@ -426,7 +426,7 @@ export const GLOSSARY_TIPS_EN = {
   colR2:
     "Share of the strategy's daily ups and downs explained by the market. Low = the market does not drive the results.",
   colAlpha:
-    "Alpha — yearly return the strategy earns on its own, independent of market moves.",
+    "Alpha — yearly return the strategy earns on its own, independent of market moves. Needs 30 full days; the partial first day is not counted.",
   colDays:
     "Number of days used in the calculation. More days = more reliable.",
   colYear:
@@ -551,6 +551,12 @@ export const GLOSSARY_TIPS_EN = {
     "A protective trend (CTA) leg has only one side, so there is no spread. The chart shows the asset price and the entry level: for a short, the price falling below the line is profit.",
   dmReserve:
     "Idle cash parked in the HLP vault or a stablecoin lending market. It has no legs and no spread: it simply earns interest, with no trading fees, while waiting for a better trade.",
+  dmStackPt:
+    "A bond in the issuer's stablecoin. Held to maturity, it pays par and earns the rate fixed at entry. Until then its price moves with the market rate and with the price of that stablecoin. The main risk is the stablecoin losing its peg.",
+  dmStackFloating:
+    "An issuer's dollar token with a floating rate and no maturity date. The main risks are the token losing its peg and a failure of the issuer.",
+  dmStackHedged:
+    "Staked HYPE with a HYPE short of about the same size, so the price of HYPE mostly cancels out. It earns the staking rate and the funding of the short. The main risks are negative funding, which turns the yield into a cost, and the staking token trading below HYPE.",
 
   /* ───────────────────────────── Market Radar: scanner-row modal & cell tips ───────────────────────────── */
   kpiBorosTop:

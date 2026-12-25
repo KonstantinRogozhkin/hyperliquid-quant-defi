@@ -176,7 +176,7 @@ def test_m2_grafana_16_jobs_and_prometheus_grafana_alert_parity():
     prom_by_name = {r["alert"]: r for g in prom["groups"] for r in g["rules"]}
     graf_by_uid = {r["uid"]: r for g in graf["groups"] for r in g["rules"]}
 
-    assert len(prom_by_name) == len(graf_by_uid) == 47
+    assert len(prom_by_name) == len(graf_by_uid) == 52
     assert prom_by_name["HLBoundedNavGuardTriggered"]["expr"] == "hl_desk_nav_guard_active > 0"
     assert graf_by_uid["hl-crit-nav-guard"]["data"][0]["model"]["expr"] == "hl_desk_nav_guard_active"
     assert "hl_artifact_exists" in prom_by_name["HLArtifactStale"]["expr"]
@@ -640,7 +640,7 @@ def test_h19_m18_l4_analytics_net_streaks_risk_exposure_and_single_parquet_read(
     orig_read_parquet = pd.read_parquet
 
     def counting_read_parquet(path, *args, **kwargs):
-        p = Path(path).resolve()
+        p = Path(getattr(path, "name", path)).resolve()  # the cached reader passes an open file
         read_counts[p] = read_counts.get(p, 0) + 1
         return orig_read_parquet(path, *args, **kwargs)
 

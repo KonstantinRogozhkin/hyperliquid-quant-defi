@@ -34,7 +34,7 @@ def evaluate_signals(
     timeout: float,
     budget: float,
 ) -> Iterator[SignalResult]:
-    """Return results in registry order, with a single wall clock budget for all sandbox processes."""
+    """Results in registry order, at each model's own size (gross up to 1.0), with one time budget for all."""
     if market is None or len(market.hours) < 25 or len(prices) < max(4, min_assets):
         for _ in entries:
             yield SignalResult(deferred="market")
@@ -62,7 +62,7 @@ def evaluate_signals(
             gross = float(np.sum(np.abs(values)))
             if gross <= 1e-6:
                 return SignalResult()
-            weights = zip(market.coins, values / gross, strict=True)
+            weights = zip(market.coins, values / max(1.0, gross), strict=True)
             return SignalResult({str(coin): float(w) for coin, w in weights if abs(w) > 1e-6})
         except (ss.StrategySandboxError, ValueError, KeyError, IndexError) as exc:
             if remaining < timeout and str(exc) == f"strategy execution timed out after {remaining:.1f}s":

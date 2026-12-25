@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hl_quant.alpha.carry import lifecycle as lc
 from hl_quant.apps.cex_dex.context import PairMarket, PairTick
 from hl_quant.apps.cex_dex.valuation import PairBook
 from hl_quant.common.num import as_float
@@ -216,13 +217,17 @@ def close_pair(*, close_coin: str, reason: str, tick: PairTick, market: PairMark
         exit_cost = cost_from_bps(leg_ntl, tick.cfg.normal_exit_bps_for(cv))
     if reason == "split_margin_leg_liquidation":
         hl_def = max(0.0, -as_float(c_pos.get("hl_margin_usd")))
-        cex_def = max(0.0, -as_float(c_pos.get("cex_margin_usd")))
-        relief = hl_def + cex_def
-        if relief > 0.0:
+        cex_margin = as_float(c_pos.get("cex_margin_usd"))
+        cex_mmr = as_float(c_pos.get("cex_mmr")) or lc.FALLBACK_LEG_MMR
+        cex_leg_liquidated = cex_margin <= as_float(c_pos.get("cex_notional_usd")) * cex_mmr
+        # A negative margin is the venue's loss. What is left above zero is the venue's too: a centralized exchange
+        # takes the position over at its bankruptcy price and puts the rest of the margin into its insurance fund.
+        relief = hl_def - (cex_margin if cex_leg_liquidated else 0.0)
+        if relief != 0.0:
             book.tick_basis_mtm_usd += relief
             c_pos["cum_basis_mtm_usd"] = round(as_float(c_pos.get("cum_basis_mtm_usd")) + relief, 4)
             c_pos["hl_margin_usd"] = round(max(0.0, as_float(c_pos.get("hl_margin_usd"))), 4)
-            c_pos["cex_margin_usd"] = round(max(0.0, as_float(c_pos.get("cex_margin_usd"))), 4)
+            c_pos["cex_margin_usd"] = 0.0 if cex_leg_liquidated else cex_margin
             c_pos["margin_locked_usd"] = round(c_pos["hl_margin_usd"] + c_pos["cex_margin_usd"], 4)
     _settle_close(
         tick=tick,

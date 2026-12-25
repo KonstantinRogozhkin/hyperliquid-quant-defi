@@ -16,7 +16,7 @@ from hl_quant.autopilot.config import (
     AutopilotConfig,
 )
 from hl_quant.autopilot.cta_settlement import _settle_cta
-from hl_quant.autopilot.cta_tick import _mark_cta
+from hl_quant.autopilot.cta_tick import _cta_cost_bps, _mark_cta
 from hl_quant.autopilot.fee_accounting import _reconcile_costs, _settle_fees
 from hl_quant.autopilot.fund_checkpoint import _append_tick_row, _record_netting, _record_portfolio
 from hl_quant.autopilot.fund_telemetry import AccountClose, _closing_exposure, _describe_constraints, _describe_sleeves
@@ -44,7 +44,8 @@ from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
-from hl_quant.portfolio.issuer_peg import with_issuer_pegs
+from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers, with_issuer_pegs
+from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
 from hl_quant.portfolio.pt_series import with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
 from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
@@ -166,6 +167,9 @@ def _run_autopilot_tick_locked(
             reserve_guard_reason=guard.reason,
         )
     watch_marks = watch.get("price_checkpoints") or {}
+    pegs = (sleeves.get(RESERVE) or {}).get("yield_stack_pegs") or IssuerPegs()
+    stop_due = bool(pegs.due_stops(held_issuers(state)))
+    hl_down = stop_due and not market_snapshot and watch.get("has_mids") is False
     offline_closes = daily_closes is not None
     market = _load_tick_market(
         client,
@@ -181,6 +185,8 @@ def _run_autopilot_tick_locked(
         watch_marks=watch_marks,
         sleeves=sleeves,
         btc_dvol=btc_dvol,
+        stop_due=stop_due,
+        hl_down=hl_down,
     )
     if publish_guard and guard and market_snapshot:
         # The fund's other portfolios tick on this snapshot later and must see the reserve as it was now.
@@ -221,6 +227,7 @@ def _run_autopilot_tick_locked(
         cb_halted=cb_halted,
         cb_halt_reason=cb_halt_reason,
         reserve_blocked=bool(guard and guard.blocked),
+        stop_only=hl_down or market.prices_expired,
     )
 
     cta = _mark_cta(market, ctx, offline_closes, watch_marks)
@@ -236,7 +243,9 @@ def _run_autopilot_tick_locked(
     plan = _plan_transfers(ctx, allocation, bands)
     stack = book.ys_mix
     stack_bps = stack_leg_cost_bps(cfg, stack.fractions, stack.lots) if stack else None
-    costs = RebalanceCosts(cfg, sleeves, holdings.gross_before_rebal, stack_bps)
+    costs = RebalanceCosts(
+        cfg, sleeves, holdings.gross_before_rebal, stack_bps, cta_bps=_cta_cost_bps(cfg, cta.cta_snap["weights"])
+    )
     quote = _price_rotation(ctx, allocation, bands, plan, costs)
     decision = _decide_rebalance(ctx, allocation, bands, plan, quote)
     rotation = RebalanceProposal(bands=bands, plan=plan, costs=costs, quote=quote, decision=decision)
@@ -265,6 +274,9 @@ def _run_autopilot_tick_locked(
     reserve_paused = ctx.pause_reserve_accrual
     _record_portfolio(ctx, allocation, rotation, closing)
     weighted_lev = _record_netting(market, ctx, allocation, closing)
+    book_open_leg_pnl(
+        state, data_root=data_root, fund_dir=out_dir, prev_ms=prev_ms, now_ms=ts_ms, clamped=book.nav_guard_triggered
+    )
     if guard:
         state["risk_telemetry"]["reserve_guard"] = {
             **guard.public(), "cash_usd": round(gross.alloc_usd.get("uninvested_cash", 0.0), 2)

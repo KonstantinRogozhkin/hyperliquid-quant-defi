@@ -678,6 +678,7 @@
      "all_time": 20.11,
      "ytd": 20.11
     },
+    "gross_equity_usd": 255606.59,
     "gross_returns": {
      "30d": 1.4,
      "7d": null,
@@ -737,6 +738,7 @@
      "all_time": 16.88,
      "ytd": 16.88
     },
+    "net_equity_usd": null,
     "net_returns": {
      "30d": 1.19,
      "7d": null,
@@ -909,10 +911,10 @@
     "max_dd_net_pct": 0.01,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.0405
+      "return_pct": null
      },
      "7d": {
-      "return_pct": 0.19
+      "return_pct": null
      },
      "itd": {
       "return_pct": 1.28
@@ -1104,10 +1106,10 @@
     "max_dd_net_pct": 0.12,
     "metrics_by_window": {
      "24h": {
-      "return_pct": -0.0329
+      "return_pct": null
      },
      "7d": {
-      "return_pct": 0.05
+      "return_pct": null
      },
      "itd": {
       "return_pct": 1.14

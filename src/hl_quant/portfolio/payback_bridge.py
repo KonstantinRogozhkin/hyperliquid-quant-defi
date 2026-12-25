@@ -1,12 +1,15 @@
-"""Realized cumulative P&L attribution helpers for Autopilot payback cards."""
+"""Realized cumulative P&L attribution and pace helpers for Autopilot payback cards."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from hl_quant.common.num import as_float
+import pandas as pd
+
+from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine
+from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation, _post_bootstrap_cost_usd
 
 _RESERVE_SLEEVES = frozenset(
     {
@@ -15,6 +18,68 @@ _RESERVE_SLEEVES = frozenset(
         "hyperevm_yield_stack",
     }
 )
+
+
+def observed_daily_income(ticks: pd.DataFrame | None, columns: tuple[str, ...], days: float) -> float | None:
+    """A book's income per day over the same ticks and span as its rotation cost; ``None`` where that is not observed."""
+    if ticks is None or _observed_rotation(ticks, 1.0) == 0.0 or not set(columns) <= set(ticks.columns):
+        return None
+    ordered = ticks.sort_values(next(c for c in _TS_COL_CANDIDATES if c in ticks.columns)).iloc[1:]
+    return float(sum(pd.to_numeric(ordered[c], errors="coerce").fillna(0.0).sum() for c in columns)) / max(days, 1.0)
+
+
+def recurring_daily_cost(ticks: pd.DataFrame, cost_col: str, span_days: float) -> tuple[float, float]:
+    """``(recurring cost per day, one-off cost)`` of a window of the fund's ticks.
+
+    One-off are the days, two at most, that cost over five times the average of the remaining ones: a burst that has
+    ended says nothing about the days ahead. A window of less than a week is too short to tell them apart, and so is one
+    whose other days cost nothing: a rebalance every ten days is a recurring cost too.
+    """
+    days = pd.to_datetime(pd.to_numeric(ticks["tick_ms"], errors="coerce"), unit="ms", utc=True).dt.date
+    costs = pd.to_numeric(ticks[cost_col], errors="coerce").fillna(0.0).abs()
+    daily = sorted((float(v) for v in costs.groupby(days).sum()), reverse=True)
+    rest = daily[2:]
+    one_off = [d for d in daily[:2] if d > 5.0 * sum(rest) / len(rest)] if len(daily) >= 7 and sum(rest) > 0.0 else []
+    return (sum(daily) - sum(one_off)) / max(span_days - len(one_off), 1.0), sum(one_off)
+
+
+def rebalance_pace(ticks: pd.DataFrame | None, days: float) -> tuple[float, float, float]:
+    """``(recurring cost per day, one-off cost, cost per day with the one-off days)`` of the fund's rebalances.
+
+    Over its last 14 days, the first build excluded.
+    """
+    column = "rebalance_cost_usd"
+    if ticks is None or len(ticks) <= 2 or not {column, "tick_ms"} <= set(ticks.columns):
+        daily = _post_bootstrap_cost_usd(ticks, column, 0.0) / max(days, 1.0)
+        return daily, 0.0, daily
+    after_build = ticks.sort_values("tick_ms").iloc[1:]
+    end_ms = as_float(after_build["tick_ms"].max())
+    window = after_build[after_build["tick_ms"] >= end_ms - 14 * 86_400_000]
+    span_days = (end_ms - as_float(window["tick_ms"].min(), end_ms)) / 86_400_000.0
+    span_days = max(min(days, 14.0), span_days, 1.0)
+    recurring, one_off = recurring_daily_cost(window, column, span_days)
+    total = float(pd.to_numeric(window[column], errors="coerce").fillna(0.0).abs().sum())
+    return recurring, one_off, total / span_days
+
+
+def gate_fee_ratio(churn: Mapping[str, Any], pace: float) -> tuple[float | None, float, str, str]:
+    """``(costs / carry, carry less costs per day, note EN, note RU)`` of the fund for the Go-Live gate.
+
+    The forecast leaves one-off rebalances out; the gate to real money counts every cost of the window.
+    """
+    ratio = opt_finite_float(churn.get("fee_to_carry_ratio"))
+    costs = opt_finite_float(churn.get("daily_fee_burn_all_costs_usd"))
+    if costs is None or costs <= as_float(churn.get("daily_fee_burn_usd")) + 0.005:
+        return ratio, pace, "", ""
+    carry = as_float(churn.get("daily_carry_usd"))
+    ratio = costs / carry if carry > 0.01 else None
+    return ratio, carry - costs, ", one-off costs included", ", с разовыми издержками"
+
+
+def paid_back_count(closed: Sequence[Mapping[str, Any]], closed_count: int, state: Mapping[str, Any] | None) -> int:
+    """Closed trades that ended ahead; the book's own counter is used only for closes the journal misses."""
+    paid = sum(1 for row in closed if row["paid_back"])
+    return paid if len(closed) >= closed_count else max(paid, int(as_float((state or {}).get("payback_achieved_count"))))
 
 
 def is_realized_carry_sleeve(sleeve_name: str) -> bool:

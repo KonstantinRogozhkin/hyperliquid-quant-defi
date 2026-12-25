@@ -17,7 +17,8 @@ from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _o
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
-from hl_quant.domain.mm_universe import last_mm_universe
+from hl_quant.common.parquet import read_parquet_file
+from hl_quant.domain.mm_universe import last_mm_universe, markout_60s_of_all_fills_bps
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
@@ -26,7 +27,7 @@ from hl_quant.portfolio.tick_spacing import spaced_ticks
 from hl_quant.portfolio.yield_stack_feed import pt_marks
 from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
-from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns
+from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns, tier0_apr_history
 from hl_quant.autopilot.market_data import _metamodel_position_gross
 
 
@@ -125,7 +126,7 @@ def _read_sleeve_tick_track(
     if not ticks_path.is_file():
         return [], [], []
     try:
-        df = pd.read_parquet(ticks_path)
+        df = read_parquet_file(ticks_path)
         if df.empty or eq_col not in df.columns:
             return [], [], []
         work = _ordered_ticks(df).copy()
@@ -165,7 +166,7 @@ def _read_sleeve_trailing_dd_pct(ticks_path: Path) -> float:
     if not ticks_path.is_file():
         return 0.0
     try:
-        df = pd.read_parquet(ticks_path)
+        df = read_parquet_file(ticks_path)
         if df.empty:
             return 0.0
         eq_col = next((c for c in ("net_equity_usd", "equity_usd", "gross_equity_usd") if c in df.columns), None)
@@ -200,7 +201,7 @@ def _read_sleeve_daily_returns_and_days(
     if not ticks_path.is_file():
         return {}, 0, 0.0
     try:
-        df = pd.read_parquet(ticks_path)
+        df = read_parquet_file(ticks_path)
         if df.empty:
             return {}, 0, 0.0
         eff_eq_col = eq_col if eq_col in df.columns else next(
@@ -646,7 +647,7 @@ def collect_desk_sleeve_metrics(
             )
             w_markout += f_cnt * markout_val
             if s_val.get("vw_markout_60s_bps") is not None or s_val.get("avg_markout_60s_bps") is not None:
-                m60 = as_float(s_val.get("vw_markout_60s_bps", s_val.get("avg_markout_60s_bps")), float("nan"))
+                m60 = as_float(markout_60s_of_all_fills_bps(s_val), as_float(s_val.get("avg_markout_60s_bps"), float("nan")))
                 if math.isfinite(m60) and f_cnt > 0:
                     w_markout_60s += f_cnt * m60
                     fills_60s += f_cnt
@@ -995,11 +996,12 @@ def collect_desk_sleeve_metrics(
     out["tier0_lending_reserve"] = {
         "active": True,
         "apr_pct": round(tier0_apr, 2),
+        **({"apr_by_day": by_day} if (by_day := tier0_apr_history(data_root)) else {}),
         "yield_stack_apr_pct": round(ys_apr, 2),
         "yield_stack_healthy": ys_healthy,
         "yield_stack_protocol_count": len(ys_protocol_aprs),
         "yield_stack_protocol_aprs": {k: round(v, 4) for k, v in ys_protocol_aprs.items()},
-        # Every allocatable instrument by id, plus blocked loops for their borrow rate, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
+        # Every row by id, those closed to new money included, so a held lot is marked at its own quote (portfolio.yield_stack_mix).
         "yield_stack_instrument_quotes": ys_instrument_quotes,
         **ys_feed,
         "live_hyperliquid_earn_usdc_apy_pct": round(as_float(ys_inputs.get("hyperliquid_earn_usdc_apy_pct"), 0.0), 4),
@@ -1139,7 +1141,7 @@ def collect_desk_sleeve_metrics(
             and t_path.is_file()
         ):
             try:
-                _cdf = pd.read_parquet(t_path)
+                _cdf = read_parquet_file(t_path)
                 _cts_col = next((c for c in ("ts_ms", "tick_ms", "timestamp_ms") if c in _cdf.columns), None)
                 if _cts_col is not None and "tick_costs_usd" in _cdf.columns and len(_cdf) >= 6:
                     _cord = _cdf.copy()

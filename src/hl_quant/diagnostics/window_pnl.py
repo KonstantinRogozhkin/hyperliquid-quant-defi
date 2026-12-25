@@ -1,7 +1,8 @@
 """Per-sleeve P&L of the fund over a time window, on the capital each sleeve held at the time.
 
-The fund does not journal per-sleeve P&L per tick, so it is rebuilt from the rebalance log: between two
-rebalances a sleeve's money grows with the sleeve's own equity from the weight the first one left.
+Each fund tick journals what every sleeve earned in it (``sleeve_pnl_json``). Ticks without that record are
+rebuilt from the rebalance log: between two rebalances a sleeve's money grows with the sleeve's own equity from the
+weight the first one left.
 Applying the whole window's return to today's allocation instead hides a sleeve that was cut after its loss.
 """
 
@@ -108,7 +109,23 @@ def window_sleeve_pnl(
 
     curves: dict[str, _Curve] = {}
     out: dict[str, float] = {}
-    for anchor, seg_start, seg_end, held in _segments(rebalances, parse_weights, start_ms, end_ms, allocations_now):
+    # Runs of ticks without a record of their own are rebuilt: older ones, and those old code wrote during a rollback.
+    runs: list[list[float]] = []
+    mark = start_ms
+    records = ticks["sleeve_pnl_json"] if "sleeve_pnl_json" in ticks.columns else [None] * len(ticks)
+    for tick_ms, record in zip(ticks["tick_ms"], records, strict=True):
+        if tick_ms <= start_ms:
+            continue
+        if isinstance(record, str):
+            for sleeve, usd in parse_weights(record).items():
+                out[sleeve] = out.get(sleeve, 0.0) + usd
+        elif runs and runs[-1][1] == mark:
+            runs[-1][1] = float(tick_ms)
+        else:
+            runs.append([mark, float(tick_ms)])
+        mark = float(tick_ms)
+    segments = [seg for lo, hi in runs for seg in _segments(rebalances, parse_weights, lo, hi, allocations_now)]
+    for anchor, seg_start, seg_end, held in segments:
         for sleeve, usd in held.items():
             if sleeve in _STRATEGY_FOLDERS:
                 curve = curves.setdefault(sleeve, _Curve(data_root / _STRATEGY_FOLDERS[sleeve] / "ticks.parquet"))

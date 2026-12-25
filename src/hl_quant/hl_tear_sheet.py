@@ -51,9 +51,7 @@ def _read_parquet_cached(path: Path) -> pd.DataFrame:
 def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
     """Load all available live JSON/Parquet outputs under ``data_root`` (e.g. ``data/paper``)."""
     attr = read_json_safe(data_root / "hl_testnet_attribution" / "attribution.json")
-    mm_sum = read_json_safe(data_root / "hl_mm_testnet" / "summary.json") or read_json_safe(
-        data_root / "hl_mm_paper_queue" / "summary.json"
-    )
+    mm_live = read_json_safe(data_root / "hl_mm_testnet" / "summary.json")
     mm_cal = read_json_safe(data_root / "hl_mm_calibration" / "calibration.json")
     evm = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json")
     if isinstance(evm, dict) and not evm.get("observed_at_utc") and evm.get("observed_at_ms"):
@@ -142,7 +140,8 @@ def collect_tear_sheet_data(data_root: Path) -> dict[str, Any]:
         "generated_at_utc": datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "attribution": attr,
         "paper": paper_info,
-        "mm_session": mm_sum,
+        "mm_session": mm_live or read_json_safe(data_root / "hl_mm_paper_queue" / "summary.json"),
+        "mm_session_live": bool(mm_live),
         "mm_calibration": mm_cal,
         "hyperevm": evm,
         "liq_funding": liq,
@@ -195,8 +194,8 @@ def format_tear_sheet_markdown(d: dict[str, Any]) -> str:
         tot_mod = sum(int(s.get("quotes_modified") or 0) for s in sums.values() if isinstance(s, dict))
         coins_txt = ", ".join(sums.keys())
         lines.append(
-            f"| **Avellaneda–Stoikov MM v2** (WS `bbo+l2Book`, Lead-Lag, `batchModify`, `scheduleCancel`) | ✅ Live Testnet | "
-            f"Монеты `{coins_txt}` · `bbo`-тиков {tot_bbo}, `batchModify` {tot_mod}, сделок {tot_fills}, оборот **${tot_vol:,.2f}**, Net PnL **{tot_pnl:+.4f}$**, 100% Maker |"
+            f"| **Avellaneda–Stoikov MM v2** (WS `bbo+l2Book`, Lead-Lag, `batchModify`, `scheduleCancel`) | {'✅ Live Testnet' if d.get('mm_session_live') else '🟡 Paper: очередь на живых котировках, без ордеров'} | "
+            f"Монеты `{coins_txt}` · `bbo`-тиков {tot_bbo}, `batchModify` {tot_mod}, сделок {tot_fills}, оборот **${tot_vol:,.2f}**, Net PnL **{tot_pnl:+.4f}$** |"
         )
 
     if d.get("mm_calibration"):
@@ -236,6 +235,7 @@ def format_tear_sheet_markdown(d: dict[str, Any]) -> str:
         )
 
     lat = d.get("latency_bench") or {}
+    maker = (d.get("attribution") or {}).get("maker_volume_share_pct")
     lines += [
         "",
         "## 2. Бенчмарк горячего пути котирования (`tick-to-quote`)",
@@ -246,7 +246,7 @@ def format_tear_sheet_markdown(d: dict[str, Any]) -> str:
         "",
         "## 3. Архитектурные гарантии и риск-контроль",
         "",
-        "- **Zero Taker Crossing:** жёсткое округление Hyperliquid (`5 sig figs`, `6 - szDecimals`) + BBO-кламп (`Alo`), подтверждено **100.0% Maker** на живых Testnet-филлах.",
+        f"- **Zero Taker Crossing:** жёсткое округление Hyperliquid (`5 sig figs`, `6 - szDecimals`) + BBO-кламп (`Alo`)" + (f", доля maker на живых Testnet-филлах **{float(maker):.1f}%**." if maker is not None else "."),
         "- **Изоляция маржи и ликвидаций:** автоматическая фильтрация `onlyIsolated`/`strictIsolated` активов + `update_leverage` (`cross:3x`) + ежедневный аудит дистанции до `liquidationPx`.",
         "- **Защита от токсичного потока и обрыва связи:** Binance Futures WS Lead-Lag toxic-side pull (`>= 2 б.п.`), атомарный `batchModify`, нативный `scheduleCancel` (Dead Man's Switch) и `--flatten-on-exit`.",
         "- **Прозрачный ончейн-учёт:** поправка на реальный пег `USDT0/USDC` (1bp пул), расчёт проскальзывания по V3-ликвидности $L$ на клипах `$5k/$25k/$100k` и проверка консенсуса через нативные `L1Read` прекомпилы.",

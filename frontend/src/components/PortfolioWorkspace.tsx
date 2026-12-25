@@ -249,7 +249,7 @@ export function PortfolioWorkspace({
                 <div className="kpi-value">{fmtUsd(liveTnEquityUsd)}</div>
                 <div className="kpi-sub">
                   {t("Maker", "Мейкер")} {fmtPct(data?.attribution?.maker_volume_share_pct, 1, false)} ·{" "}
-                  {t("ALO Fill", "Исп. ALO")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}
+                  {t("ALO fill, all time", "Исп. ALO за всё время")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}, {t("7 days", "за 7 дней")} {fmtPct(data?.attribution?.alo_fill_rate_7d_pct, 1, false)}
                 </div>
               </div>
             )}

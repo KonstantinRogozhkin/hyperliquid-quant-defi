@@ -231,12 +231,6 @@
      "long_peaks": {},
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 1.0,
-       "ret": 0.0
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -304,6 +298,10 @@
     "net_return_pct": 0.0005,
     "net_share_price": 1.000005,
     "observed_at_utc": "2026-12-09 08:06 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1796803600000,
+     "sleeves": {}
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -612,6 +610,14 @@
     "sleeve_pnl_backfill_v1": true,
     "sleeve_pnl_backfill_v2": true,
     "sleeve_pnl_backfill_v3": true,
+    "sleeve_trade_ms": {
+     "hlp_savings_reserve": {
+      "buy": 1796803600000
+     },
+     "stat_arb_paper": {
+      "trim": 1796803600000
+     }
+    },
     "sleeves": [
      {
       "actual_weight_pct": 0.0,
@@ -850,6 +856,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64"
    },
@@ -877,6 +884,7 @@
      0.0,
      false,
      0.0,
+     "{\"tier0_lending_reserve\": 1.3413}",
      5.0,
      false,
      "dev",
@@ -1033,12 +1041,6 @@
     "long_peaks": {},
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 1.0,
-      "ret": 0.0
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },
@@ -1106,6 +1108,10 @@
    "net_return_pct": 0.0005,
    "net_share_price": 1.000005,
    "observed_at_utc": "2026-12-09 08:06 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1796803600000,
+    "sleeves": {}
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,
@@ -1414,6 +1420,14 @@
    "sleeve_pnl_backfill_v1": true,
    "sleeve_pnl_backfill_v2": true,
    "sleeve_pnl_backfill_v3": true,
+   "sleeve_trade_ms": {
+    "hlp_savings_reserve": {
+     "buy": 1796803600000
+    },
+    "stat_arb_paper": {
+     "trim": 1796803600000
+    }
+   },
    "sleeves": [
     {
      "actual_weight_pct": 0.0,

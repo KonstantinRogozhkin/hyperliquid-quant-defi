@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { cascadeBiasLabel, fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { cascadeBiasLabel, fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, num, nySessionLabel, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { OverviewPayload } from "../types";
 import { decodeReason, splitReasons } from "../scannerReasons";
@@ -21,11 +21,15 @@ import {
 import { LiveAccountTab } from "./LiveAccountTab";
 import { LegChip } from "./PositionSpreadModal";
 import { ScannerPairModal } from "./ScannerPairModal";
+import { SignalsEmpty } from "./SignalsEmpty";
 import { SortableTable } from "./SortableTable";
 import { KpiLabel, SectionTitle, Tip } from "./Tooltip";
 
 type ScanList = "persist" | "live" | "spot";
 type ScanRow = { key: string; base: string; short?: string; long?: string };
+
+const livePairKey = (o: { base_symbol: string; short_symbol: string; long_symbol: string }) =>
+  `${o.base_symbol}|${o.short_symbol}|${o.long_symbol}`;
 
 /** Make a table row open the scanner modal by mouse or keyboard. */
 function rowProps(label: string, open: () => void) {
@@ -70,7 +74,7 @@ export function MarketRadarWorkspace({
   const [activeOnly, setActiveOnly] = useState<boolean>(true);
   const [hip3Query, setHip3Query] = useState<string>("");
   const [hip3Tab, setHip3Tab] = useState<"persistence" | "live">("persistence");
-  const [scanSel, setScanSel] = useState<{ list: ScanList; key: string } | null>(null);
+  const [scanSel, setScanSel] = useState<{ list: ScanList; key: string; order: string[] } | null>(null);
 
   const crossDexFiltered = useMemo(() => {
     const rows = data?.cross_dex_all ?? [];
@@ -100,9 +104,10 @@ export function MarketRadarWorkspace({
     return q ? rows.filter((r) => r.base_symbol.toUpperCase().includes(q)) : rows;
   }, [data, hip3Query]);
 
-  const spotScanRows = useMemo(() => (data?.spot_perp_scan?.opportunities ?? []).slice(0, 10), [data]);
+  const spotScanRows = data?.spot_perp_scan?.opportunities ?? [];
   // Selection is tracked by a stable row key so overview refreshes never silently swap the open row. Live HIP-3
   // rows are keyed by their exact pair (one base can appear with several builder combinations / directions).
+  // `order` is the table as it was sorted when the row was opened: the modal steps through it in the same order.
   const scanRows = useMemo((): ScanRow[] => {
     if (!scanSel) return [];
     const rows: ScanRow[] =
@@ -110,14 +115,14 @@ export function MarketRadarWorkspace({
         ? hip3PersistenceFiltered.map((r) => ({ key: r.base_symbol, base: r.base_symbol, short: r.short_symbol, long: r.long_symbol }))
         : scanSel.list === "live"
           ? hip3LiveOppsFiltered.map((o) => ({
-              key: `${o.base_symbol}|${o.short_symbol}|${o.long_symbol}`,
+              key: livePairKey(o),
               base: o.base_symbol,
               short: o.short_symbol,
               long: o.long_symbol,
             }))
           : spotScanRows.map((o) => ({ key: o.base_symbol, base: o.base_symbol }));
-    const seen = new Set<string>();
-    return rows.filter((r) => (seen.has(r.key) ? false : (seen.add(r.key), true)));
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    return [...new Set([...scanSel.order, ...byKey.keys()])].flatMap((key) => byKey.get(key) ?? []);
   }, [scanSel, hip3PersistenceFiltered, hip3LiveOppsFiltered, spotScanRows]);
   const scanIdx = scanSel ? scanRows.findIndex((r) => r.key === scanSel.key) : -1;
   const scanRow = scanIdx >= 0 ? scanRows[scanIdx] : null;
@@ -126,9 +131,9 @@ export function MarketRadarWorkspace({
   }, [scanSel, scanIdx, data]);
   const stepScan = (delta: number) => {
     if (!scanSel || scanIdx < 0 || scanRows.length === 0) return;
-    setScanSel({ list: scanSel.list, key: scanRows[(scanIdx + delta + scanRows.length) % scanRows.length].key });
+    setScanSel({ ...scanSel, key: scanRows[(scanIdx + delta + scanRows.length) % scanRows.length].key });
   };
-  const openScan = (list: ScanList, key: string) => setScanSel({ list, key });
+  const openScan = (list: ScanList, key: string, order: string[]) => setScanSel({ list, key, order });
 
   const topHip3 = useMemo(() => {
     const list = (data?.frontier_history?.hip3_persistence ?? []).filter(
@@ -245,7 +250,7 @@ export function MarketRadarWorkspace({
   const renderFreshnessPill = (key: string, label: string) => {
     const info = data?.artifact_freshness?.[key];
     if (!info || !info.exists) return null;
-    const ageText = info.age_minutes != null ? `${Math.round(info.age_minutes)}${t("m", "м")}` : "ok";
+    const ageText = info.age_minutes != null ? fmtInt(info.age_minutes, t("m", "м")) : "ok";
     return (
       <span
         key={key}
@@ -309,9 +314,9 @@ export function MarketRadarWorkspace({
                     <td className="num">{fmtPct(pos.entry_spread_apr_pct, 1)}</td>
                     <td className={`num ${num(pos.live_spread_apr_pct) === null ? "muted" : pos.live_spread_apr_pct >= 10 ? "pos" : pos.live_spread_apr_pct < 0 ? "neg" : "warn"}`}>{fmtPct(pos.live_spread_apr_pct, 1)}</td>
                     <td className="num">{fmtBps(pos.entry_exec_basis_bps, 2)}</td>
-                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtUsd(pos.cum_funding_usd)}</td>
-                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtUsd(pos.cum_basis_mtm_usd)}</td>
-                    <td className={`num ${signCls(pos.net_pnl_usd)}`}>{fmtUsd(pos.net_pnl_usd)}</td>
+                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtSignedUsd(pos.cum_funding_usd)}</td>
+                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtSignedUsd(pos.cum_basis_mtm_usd)}</td>
+                    <td className={`num ${signCls(pos.net_pnl_usd)}`}>{fmtSignedUsd(pos.net_pnl_usd)}</td>
                   </tr>
                 );
               })}
@@ -593,8 +598,8 @@ export function MarketRadarWorkspace({
             </h2>
             <div className="section-sub">
               {t(
-                "Cross-exchange funding spreads across 8 venues, HIP-3 equities, Boros fixed rates, and whale/stress signals",
-                "Межбиржевые спреды фандинга на 8 биржах, акции HIP-3, фиксированные ставки Boros и сигналы китов",
+                "Cross-exchange funding spreads, HIP-3 equities, Boros fixed rates, and whale/stress signals",
+                "Межбиржевые спреды фандинга, акции HIP-3, фиксированные ставки Boros и сигналы китов",
               )}
             </div>
           </div>
@@ -606,7 +611,7 @@ export function MarketRadarWorkspace({
               aria-pressed={radarView === "spreads"}
               onClick={() => setRadarView("spreads")}
             >
-              {proMode ? t("Cross-Exchange Spreads (8 Venues Live)", "Межбиржевые спреды (8 бирж Live)") : t("Cross-exchange spreads", "Межбиржевые спреды")}
+              {proMode ? t("Cross-Exchange Spreads (Live)", "Межбиржевые спреды (Live)") : t("Cross-exchange spreads", "Межбиржевые спреды")}
             </button>
             <button
               type="button"
@@ -697,7 +702,7 @@ export function MarketRadarWorkspace({
               <div>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <SectionTitle k="secHip3Persist" />
-                  {data?.hip3?.ny_session && <span className="badge badge-cyan">{data.hip3.ny_session}</span>}
+                  {data?.hip3?.ny_session && <span className="badge badge-cyan">{t("US stocks", "Биржа США")}: {nySessionLabel(data.hip3.ny_session, data.hip3.observed_at_ms, lang)}</span>}
                 </div>
                 <div className="section-sub">
                   {t(
@@ -748,7 +753,7 @@ export function MarketRadarWorkspace({
                 {(sorted) => (
                   <>
                     {sorted.map((r) => (
-                      <tr key={r.base_symbol} {...rowProps(t(`Open history for ${r.base_symbol}`, `Открыть историю ${r.base_symbol}`), () => openScan("persist", r.base_symbol))}>
+                      <tr key={r.base_symbol} {...rowProps(t(`Open history for ${r.base_symbol}`, `Открыть историю ${r.base_symbol}`), () => openScan("persist", r.base_symbol, sorted.map((x) => x.base_symbol)))}>
                         <td><strong>{r.base_symbol}</strong></td>
                         <td><Tip focusable={false} className={`badge badge-tip ${r.active_in_latest_tick === false ? "badge-warn" : "badge-ok"}`} text={g(r.active_in_latest_tick === false ? "cellHip3Stale" : "cellHip3Active").tip}>{r.active_in_latest_tick === false ? t(`Stale (-${r.ticks_since_last_seen ?? 1}t)`, `Устар. (-${r.ticks_since_last_seen ?? 1}т)`) : t("Active", "Активна")}</Tip></td>
                         <td><span className="deal-legs"><LegChip side="short" label={r.short_symbol} /><LegChip side="long" label={r.long_symbol} /></span></td>
@@ -774,7 +779,7 @@ export function MarketRadarWorkspace({
                 {(sorted) => (
                   <>
                     {sorted.map((o) => (
-                      <tr key={`${o.base_symbol}-${o.short_symbol}-${o.long_symbol}`} {...rowProps(t(`Open history for ${o.base_symbol}`, `Открыть историю ${o.base_symbol}`), () => openScan("live", `${o.base_symbol}|${o.short_symbol}|${o.long_symbol}`))}>
+                      <tr key={`${o.base_symbol}-${o.short_symbol}-${o.long_symbol}`} {...rowProps(t(`Open history for ${o.base_symbol}`, `Открыть историю ${o.base_symbol}`), () => openScan("live", livePairKey(o), sorted.map(livePairKey)))}>
                         <td><strong>{o.base_symbol}</strong></td>
                         <td><span className="deal-legs"><LegChip side="short" label={o.short_symbol} /><LegChip side="long" label={o.long_symbol} /></span></td>
                         <td className={`num ${signCls(o.spread_apr_pct, 1)}`}>{fmtPct(o.spread_apr_pct, 1)}</td>
@@ -811,7 +816,7 @@ export function MarketRadarWorkspace({
                   )}
                 </span>
               </div>
-              <SortableTable rows={(data?.boros?.markets ?? []).slice(0, 10)} columns={borosCols(proMode)}>
+              <SortableTable rows={data?.boros?.markets ?? []} columns={borosCols(proMode)}>
                 {(sorted) => (
                   <>
                     {sorted.map((m) => {
@@ -891,7 +896,7 @@ export function MarketRadarWorkspace({
                   {sorted.map((o) => {
                     const reasons = o.eligible ? [] : splitReasons(o.reject_reason).map((c) => decodeReason(c, lang));
                     return (
-                      <tr key={`${o.base_symbol}-${o.spot_pair}`} {...rowProps(t(`Open history for ${o.base_symbol}`, `Открыть историю ${o.base_symbol}`), () => openScan("spot", o.base_symbol))}>
+                      <tr key={`${o.base_symbol}-${o.spot_pair}`} {...rowProps(t(`Open history for ${o.base_symbol}`, `Открыть историю ${o.base_symbol}`), () => openScan("spot", o.base_symbol, sorted.map((x) => x.base_symbol)))}>
                         <td><strong>{o.base_symbol}</strong></td>
                         <td className="mono">{o.spot_pair}</td>
                         <td className={`num ${signCls(o.funding_apr_pct, 1)}`}>{fmtPct(o.funding_apr_pct, 1)}</td>
@@ -923,7 +928,7 @@ export function MarketRadarWorkspace({
                 <SectionTitle k="secHip3Paper" />
                 <div className="mono muted">
                   {data?.hip3_paper?.observed_at_utc ?? t("awaiting first tick", "ожидание первого тика")}
-                  {data?.hip3_paper?.ny_session ? ` · ${data.hip3_paper.ny_session}` : ""}
+                  {data?.hip3_paper?.ny_session ? ` · ${t("US stocks", "Биржа США")}: ${nySessionLabel(data.hip3_paper.ny_session, data.hip3_paper.observed_at_utc, lang)}` : ""}
                 </div>
               </div>
               <div className="kpi-grid">
@@ -971,9 +976,9 @@ export function MarketRadarWorkspace({
                     <td className={`num ${signCls(pos.live_spread_apr_pct, 1)}`}>{fmtPct(pos.live_spread_apr_pct, 1)}</td>
                     <td className={`num ${pos.live_oracle_div_bps > 15 ? "warn" : ""}`}>{fmtBps(pos.live_oracle_div_bps)}</td>
                     <td className="num">{fx(pos.hours_held, 1, t("h", "ч"))}</td>
-                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtUsd(pos.cum_funding_usd)}</td>
-                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtUsd(pos.cum_basis_mtm_usd)}</td>
-                    <td className={`num ${signCls(pos.net_pnl_usd)}`}><strong>{fmtUsd(pos.net_pnl_usd)}</strong></td>
+                    <td className={`num ${signCls(pos.cum_funding_usd)}`}>{fmtSignedUsd(pos.cum_funding_usd)}</td>
+                    <td className={`num ${signCls(pos.cum_basis_mtm_usd)}`}>{fmtSignedUsd(pos.cum_basis_mtm_usd)}</td>
+                    <td className={`num ${signCls(pos.net_pnl_usd)}`}><strong>{fmtSignedUsd(pos.net_pnl_usd)}</strong></td>
                   </tr>
                 ))}
               </SortableTable>
@@ -1026,12 +1031,7 @@ export function MarketRadarWorkspace({
             </div>
 
             {humanSignals.length === 0 ? (
-              <div className="muted">
-                {t(
-                  "Market microstructure is currently calm — no dense whale liquidation walls or stress alerts.",
-                  "Рынок в спокойном режиме — крупных стенок ликвидаций и аномалий стакана сейчас нет.",
-                )}
-              </div>
+              <SignalsEmpty data={data} />
             ) : (
               <div className="signal-grid">
                 {humanSignals.map((sig) => (

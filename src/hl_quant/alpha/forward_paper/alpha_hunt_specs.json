@@ -42,7 +42,7 @@
         "top_k": 12,
         "max_weight": 0.10
       },
-      "signal_version": 1
+      "signal_version": 2
     },
     {
       "candidate_id": "AH1_C2_INST_VS_UPBIT_48H",
@@ -93,10 +93,9 @@
       "params": {
         "z_window_days": 30,
         "target_gross": 0.50,
-        "scale_slope": 0.70,
-        "rebalance_days": 2
+        "scale_slope": 0.70
       },
-      "signal_version": 1
+      "signal_version": 2
     },
     {
       "candidate_id": "AH1_E2_HIP3_OPT_CP_OI_5D",

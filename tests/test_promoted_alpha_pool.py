@@ -1866,7 +1866,7 @@ def test_evaluate_signals_serializes_wide_market_npz_once_per_batch(monkeypatch:
         vals -= float(vals.mean())
         expected = {
             str(c): float(w)
-            for c, w in zip(market.coins, vals / float(np.sum(np.abs(vals))), strict=True)
+            for c, w in zip(market.coins, vals / max(1.0, float(np.sum(np.abs(vals)))), strict=True)
             if abs(w) > 1e-6
         }
         assert res.weights == pytest.approx(expected)
@@ -2218,7 +2218,7 @@ def test_promoted_alpha_pool_95_models_execute_and_are_strictly_causal() -> None
             active_firing += 1
             assert all(np.isfinite(w) for w in r.weights.values()), m.public_id
             assert abs(sum(r.weights.values())) < 1e-6, m.public_id
-            assert abs(sum(abs(w) for w in r.weights.values()) - 1.0) < 1e-5, m.public_id
+            assert 0.0 < sum(abs(w) for w in r.weights.values()) <= 1.0 + 1e-5, m.public_id  # its own size, at most 1.0
     # On 672h market, at least 55 of the 67 models fire active signals simultaneously
     assert active_firing >= 55, f"Too few models fired active weights: {active_firing}/67"
 

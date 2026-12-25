@@ -574,6 +574,9 @@ hl_spot_perp_scan_top_apr_pct 14
 # HELP hl_global_circuit_breaker_tripped 1 if Global Emergency Circuit Breaker is tripped, 0 otherwise
 # TYPE hl_global_circuit_breaker_tripped gauge
 hl_global_circuit_breaker_tripped 1
+# HELP hl_fund_circuit_breaker_tripped 1 while the circuit breaker stops new risk in the paper fund and its books
+# TYPE hl_fund_circuit_breaker_tripped gauge
+hl_fund_circuit_breaker_tripped 1
 # HELP hl_autopilot_gross_equity_usd Capital Autopilot master gross equity USD
 # TYPE hl_autopilot_gross_equity_usd gauge
 hl_autopilot_gross_equity_usd 250200
@@ -955,6 +958,12 @@ hl_strategy_sharpe_90d{strategy="testnet_alo_live",category="Live Testnet",mode=
 # TYPE hl_strategy_beta_btc gauge
 hl_strategy_beta_btc{strategy="neutral_autopilot",category="Master Vault",mode="paper"} -0.01
 hl_strategy_beta_btc{strategy="spot_perp_hlp",category="Market Neutral",mode="paper"} 0.002
+# HELP hl_strategy_fund_weight_pct Share of the fund held in this strategy %
+# TYPE hl_strategy_fund_weight_pct gauge
+hl_strategy_fund_weight_pct{strategy="spot_perp_hlp",category="Market Neutral",mode="paper"} 35
+hl_strategy_fund_weight_pct{strategy="cross_dex_v2",category="Market Neutral",mode="paper"} 19
+hl_strategy_fund_weight_pct{strategy="mm_paper_queue",category="Experiments",mode="paper"} 0.02
+hl_strategy_fund_weight_pct{strategy="boros_paper",category="Rates",mode="paper"} 10.5
 # HELP hl_payback_breakeven_required_usd USD required to reach breakeven including estimated exit fees
 # TYPE hl_payback_breakeven_required_usd gauge
 hl_payback_breakeven_required_usd{strategy="autopilot"} 40
@@ -985,13 +994,13 @@ hl_payback_closed_hit_rate_pct{strategy="spot_perp_paper"} 75
 hl_payback_golive_readiness_pct 50
 # HELP hl_desk_total_paper_equity_usd Sum of standalone paper sleeve equities USD (excludes Master Vault wrapper)
 # TYPE hl_desk_total_paper_equity_usd gauge
-hl_desk_total_paper_equity_usd 499650
+hl_desk_total_paper_equity_usd 669400
 # HELP hl_desk_total_open_positions Total open positions across core portfolio strategies (excludes 0%-weight experiments)
 # TYPE hl_desk_total_open_positions gauge
-hl_desk_total_open_positions 26
-# HELP hl_desk_experimental_open_positions Total open positions across experimental / sandbox strategies (metamodel, testnet, mm_paper_queue)
+hl_desk_total_open_positions 28
+# HELP hl_desk_experimental_open_positions Total open positions across books without fund money and sandbox strategies (metamodel, testnet, mm_paper_queue)
 # TYPE hl_desk_experimental_open_positions gauge
-hl_desk_experimental_open_positions 1
+hl_desk_experimental_open_positions 7
 # HELP hl_desk_nav_guard_active 1 if any desk strategy ledger currently has Bounded NAV Sanity Guard active
 # TYPE hl_desk_nav_guard_active gauge
 hl_desk_nav_guard_active 0

@@ -239,6 +239,95 @@ def test_order_ledger_oversized_rollover_preserves_open_orders_positions_and_rec
             ledger._require_conn().execute("DELETE FROM order_events WHERE seq = 1")
 
 
+@pytest.mark.parametrize("fails_at", ["archive", "compact", "reopen", "any_open"])
+def test_failed_rollover_keeps_the_ledger_usable_and_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails_at: str
+) -> None:
+    ledger = OrderLedger(tmp_path / "order_ledger.sqlite3", auto_checkpoint=False, max_db_bytes=100_000)
+
+    def _add(i: int, *events: OrderEventType) -> None:
+        for event in events:
+            ledger.append_event(
+                event, cloid=f"0x{i:032x}", venue="paper_l2", strategy_id="s", coin="BTC", side="buy",
+                limit_px=1.0, order_sz=1.0, ts_ms=1_000 + i,
+            )
+
+    for i in range(200):
+        _add(i, OrderEventType.ORDER_SUBMITTED, OrderEventType.ORDER_CANCELLED)
+    _add(200, OrderEventType.ORDER_SUBMITTED)
+    before = ledger._require_conn()
+    full = sqlite3.OperationalError("database or disk is full")
+
+    def _fail(*_a: object, **_k: object) -> None:
+        raise full
+
+    with monkeypatch.context() as patch:
+        if fails_at == "archive":
+            patch.setattr(OrderLedger, "hot_backup", _fail)
+        elif fails_at == "compact":
+            patch.setattr("hl_quant.storage.ledger_sqlite.generate_cloid", _fail)
+            patch.setattr(OrderLedger, "get_net_positions", lambda _self, venue: {"BTC": 1.0})
+            _add_fill = dict(venue="paper_l2", strategy_id="s", coin="BTC", side="buy", fill_sz=1.0, fill_px=1.0)
+            ledger.append_event(OrderEventType.ORDER_FILLED, cloid="0x" + "f" * 32, ts_ms=5_000, **_add_fill)
+        elif fails_at == "reopen":  # the new file is already in place
+            patch.setattr("hl_quant.storage.ledger_sqlite.open_rw_connection", _fail)
+        else:
+            patch.setattr(sqlite3, "connect", _fail)
+        for _ in range(3):
+            assert ledger.run_deferred_maintenance(force=True) is True
+    assert "OrderLedger rollover" in caplog.text and "disk is full" in caplog.text
+
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):  # nothing waits for the garbage collector
+        before.execute("SELECT 1")
+    _add(201, OrderEventType.ORDER_SUBMITTED)
+    assert len(ledger.get_open_orders(venue="paper_l2")) == 2
+    archives = list(tmp_path.glob("*.archive.*"))
+    # A retry leaves no second full copy of a ledger that is still in place; a replaced one keeps its archive.
+    assert len(archives) == (1 if fails_at == "reopen" else 0)
+    ledger.close()
+
+
+def test_failed_rollover_keeps_the_archive_once_it_touched_the_live_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader blocks the checkpoint, so the last events are only in the WAL that the rollover removes before the swap."""
+    db_path = tmp_path / "order_ledger.sqlite3"
+    ledger = OrderLedger(db_path, auto_checkpoint=False, max_db_bytes=0, busy_timeout_ms=1_000)
+
+    def _add(i: int) -> None:
+        ledger.append_event(
+            OrderEventType.ORDER_CANCELLED, cloid=f"0x{i:032x}", venue="paper_l2", strategy_id="s", coin="BTC", side="buy",
+            limit_px=1.0, order_sz=1.0, ts_ms=1_000 + i,
+        )
+
+    _add(0)
+    ledger.wal_checkpoint("TRUNCATE")
+    reader = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)  # as the API opens it
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM order_events").fetchone()
+    for i in range(1, 20):
+        _add(i)
+
+    real_replace = Path.replace
+
+    def _replace(self: Path, target: Path) -> Path:
+        if self.name.endswith(".compact.tmp"):
+            raise OSError("Input/output error")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _replace)
+    with pytest.raises(OSError, match="Input/output"):
+        ledger.rotate_if_oversized(max_db_bytes=1)
+    reader.close()
+    ledger.close()
+    counts = []
+    for path in (*tmp_path.glob("*.archive.*"), db_path):
+        conn = sqlite3.connect(path)
+        counts.append(conn.execute("SELECT count(*) FROM order_events").fetchone()[0])
+        conn.close()
+    assert max(counts) == 20, counts
+
+
 def test_low_latency_runner_reconcile_on_boot_anti_churn_and_paper_fills(tmp_path: Path) -> None:
     db_path = default_order_ledger_path(tmp_path)
     t0 = int(datetime(2026, 12, 7, 14, 30, 0, tzinfo=timezone.utc).timestamp() * 1000)

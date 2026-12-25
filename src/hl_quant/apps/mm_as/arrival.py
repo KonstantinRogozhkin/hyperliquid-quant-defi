@@ -293,6 +293,11 @@ def calibrate_as_arrival_intensity(
     eff_med_book_sp = round(float(np.median(spreads_bps)), 3)
     eff_implied_min_half = round(eff_adv_term + max(0.0, maker_fee_bps), 2)
     fit_pts = int(sum(1 for row in raw_curve if row["hits"] > 0))
+    # Touches inside the spread are not in the regression and its zero-hit point is imputed. With one observed rate
+    # (a single trade is enough) or two points, the depth grid sets kappa and R^2 is 1.0: that slope is not measured.
+    observed_rates = {raw_curve[k]["hits"] for k in use_idxs if raw_curve[k]["hits"] > 0}
+    if len(use_idxs) < 3 or len(observed_rates) < 2:
+        fit_pts = min(fit_pts, len(observed_rates))
     eff_adv_share = round(adv_share, 4)
     eff_is_growth_mode = (
         bool(is_growth_mode)

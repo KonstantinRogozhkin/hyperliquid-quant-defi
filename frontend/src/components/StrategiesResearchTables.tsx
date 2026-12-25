@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { fmtBps, fmtPct, fmtPriceUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtBps, fmtPct, fmtPriceUsd, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type {
@@ -56,7 +56,7 @@ export function TestnetPerCoinTable({ rows }: { rows: readonly CoinAttributionRo
                 <td className="mono">{c.leverage_mode}</td>
                 <td className="num">{c.fills_count}</td>
                 <td className={`num ${c.fills_count === 0 ? "muted" : ""}`}>{c.fills_count === 0 ? "—" : fmtPct(c.maker_share_pct, 0, false)}</td>
-                <td className={`num ${signCls(c.net_pnl_usd)}`}>{fmtUsd(c.net_pnl_usd)}</td>
+                <td className={`num ${signCls(c.net_pnl_usd)}`}>{fmtSignedUsd(c.net_pnl_usd)}</td>
                 <td className="num">{fmtBps(c.vw_markout_bps, 1)}</td>
                 <td className={`num ${(c.liq_distance_pct ?? 999) < 20 ? "warn" : ""}`}>{c.liq_distance_pct !== null ? fmtPct(c.liq_distance_pct, 1, false) : "—"}</td>
                 <td className="num">{c.adl_rank_score !== null ? <span className={`badge ${c.adl_rank_score >= 2.0 ? "badge-warn" : "badge-ok"}`}>{fx(c.adl_rank_score, 2)}</span> : "—"}</td>
@@ -109,6 +109,7 @@ export function TestnetAuditTable({ rows }: { rows: readonly TestnetAuditRecord[
               <td>
                 <span className={`badge ${rec.status === "ok" ? "badge-ok" : rec.derisk_mode === "orphan_unwind_only" && (rec.violations ?? []).length > 0 && (rec.violations ?? []).every((v) => v.startsWith("missing_quote:")) ? "badge-warn" : "badge-danger"}`}>{rec.status}</span>
                 {rec.derisk_mode && rec.derisk_mode !== "none" && <> <span className="badge badge-warn">{rec.derisk_mode}</span></>}
+                {rec.event === "leg_reconciliation" && <> <span className="badge">{t("leg check", "сверка ног")}</span></>}
               </td>
               <td className="num">{rec.cancelled_count}</td>
               <td className="num">{rec.placed_count}</td>
@@ -317,7 +318,7 @@ export function MetaPaperPositionsTable({ rows }: { rows: readonly PaperPosition
                 <td className="num">{showCexWeight ? fmtPct(pos.cex_weight * 100, 2) : "—"}</td>
                 <td className="num">{fmtPriceUsd(pos.last_hl_px)}</td>
                 <td className="num">{fmtBps(pos.l2_spread_bps, 2)}</td>
-                <td className={`num ${signCls(pos.cum_pnl_usd)}`}>{fmtUsd(pos.cum_pnl_usd)}</td>
+                <td className={`num ${signCls(pos.cum_pnl_usd)}`}>{fmtSignedUsd(pos.cum_pnl_usd)}</td>
               </tr>
             );
           })}

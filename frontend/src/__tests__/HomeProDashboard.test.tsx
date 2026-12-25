@@ -40,9 +40,10 @@ afterEach(() => {
   localStorage.removeItem("hl_desk_lang");
 });
 
-it("measures the loss allowance left against the day's opening or peak equity", () => {
-  // buffer 161 + (peak 250 950 - estimate 250 818 = 132) -> 161 / 293
-  expect(lossBudgetLeft(watch)).toBeCloseTo(161 / 293, 6);
+it("measures the loss allowance left against the limit in force, not the all-time peak", () => {
+  expect(lossBudgetLeft({ ...watch, next_loss_allowance_usd: 251 })).toBeCloseTo(161 / 251, 6);
+  // Without the limit's size: buffer 161 + today's loss (opening 250 908 - estimate 250 818 = 90)
+  expect(lossBudgetLeft(watch)).toBeCloseTo(161 / 251, 6);
   expect(lossBudgetLeft({ ...watch, next_loss_buffer_usd: null })).toBeNull();
   expect(lossBudgetLeft({ ...watch, estimated_net_usd: 251_100 })).toBe(1);
 });
@@ -70,7 +71,7 @@ it("renders the PRO risk tiles with trend, limit meter and quote sync state", ()
   // -$90 on a $250 908 opening and +0.33% since the $250k launch
   expect(panel).toHaveTextContent("-0.04%");
   expect(panel).toHaveTextContent("+0.33%");
-  expect(screen.getByRole("meter")).toHaveAttribute("aria-valuenow", "55");
+  expect(screen.getByRole("meter")).toHaveAttribute("aria-valuenow", "64");
   expect(screen.getAllByRole("img").length).toBe(2);
 });
 

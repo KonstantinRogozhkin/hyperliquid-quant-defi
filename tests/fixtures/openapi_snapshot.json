@@ -3215,6 +3215,50 @@
               ],
               "title": "Reason"
             },
+            "risk_coin": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Coin"
+            },
+            "risk_limit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit"
+            },
+            "risk_limit_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit Pct"
+            },
+            "risk_value_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Value Pct"
+            },
             "tick_ms": {
               "anyOf": [
                 {
@@ -5176,6 +5220,38 @@
                 "default": false,
                 "title": "Include Cross Venue",
                 "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "coin",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "min_spread_apr_pct",
+              "required": false,
+              "schema": {
+                "default": 0.0,
+                "title": "Min Spread Apr Pct",
+                "type": "number"
               }
             },
             {
@@ -9260,6 +9336,50 @@
               ],
               "title": "Reason"
             },
+            "risk_coin": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Coin"
+            },
+            "risk_limit": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit"
+            },
+            "risk_limit_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Limit Pct"
+            },
+            "risk_value_pct": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Risk Value Pct"
+            },
             "tick_ms": {
               "anyOf": [
                 {
@@ -11221,6 +11341,38 @@
                 "default": false,
                 "title": "Include Cross Venue",
                 "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "coin",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "min_spread_apr_pct",
+              "required": false,
+              "schema": {
+                "default": 0.0,
+                "title": "Min Spread Apr Pct",
+                "type": "number"
               }
             },
             {

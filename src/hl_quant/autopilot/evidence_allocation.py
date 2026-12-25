@@ -20,7 +20,9 @@ profiles, so ``D - B`` in the forward trial measures the allocation rule itself:
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -65,6 +67,37 @@ def _complete_daily_returns(rets: list[float], dts: list[float] | None) -> list[
     return [math.expm1(log_sums[d]) for d in sorted(log_sums) if hours[d] >= 24.0 - 1e-6]
 
 
+def tier0_apr_by_day(sleeves: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
+    """Tier-0 rate (APR %) per UTC day the fund's journal recorded, from the reserve's sleeve record."""
+    known = (sleeves.get(RESERVE) or {}).get("apr_by_day")
+    return dict(known) if isinstance(known, dict) else {}
+
+
+def tier0_daily_returns(days: Sequence[str], by_day: Mapping[str, float], *, tier0_apr_pct: float) -> np.ndarray:
+    """What Tier-0 paid on each of ``days``, as a daily return at the rate of that day.
+
+    Idle capital earns the reserve rate of its day. Against today's rate its past days turn into an excess as
+    soon as the rate falls, and a sleeve that has not traded for weeks reads as the best one. A day the journal
+    has no rate for takes the last known one before it, or the first known one; an empty journal means today's.
+    """
+    known = sorted(by_day)
+    rates: list[float] = []
+    for day in days:
+        before = [d for d in known if d <= day]
+        rates.append(float(by_day[before[-1] if before else known[0]]) if known else float(tier0_apr_pct))
+    return np.maximum(np.asarray(rates, dtype=float), 0.0) / 100.0 / 365.0
+
+
+def elapsed_days_utc(s_info: Mapping[str, Any], n: int) -> list[str]:
+    """UTC dates of the first ``n`` elapsed 24h buckets of ``full_returns``; empty without timestamps."""
+    ends, dts = s_info.get("full_returns_end_ms"), s_info.get("full_returns_dt_hours")
+    if not (isinstance(ends, list) and isinstance(dts, list) and ends and len(ends) == len(dts)):
+        return []
+    # The middle of a bucket names its day: most of the 24h fall on it.
+    middle = float(ends[0]) / 1000.0 - float(dts[0]) * 3600.0 + 43_200.0
+    return [datetime.fromtimestamp(middle + i * 86_400.0, tz=timezone.utc).strftime("%Y-%m-%d") for i in range(n)]
+
+
 @dataclass(frozen=True)
 class EvidencePolicy(PaperRiskPolicy):
     """Paper risk limits of profile B plus the evidence allocation rule."""
@@ -91,7 +124,9 @@ class EvidencePolicy(PaperRiskPolicy):
         )
 
 
-def sleeve_evidence(s_info: dict[str, Any], *, tier0_apr_pct: float) -> dict[str, float]:
+def sleeve_evidence(
+    s_info: dict[str, Any], *, tier0_apr_pct: float, tier0_by_day: Mapping[str, float] | None = None
+) -> dict[str, float]:
     """Daily excess over Tier-0 on the sleeve's whole live track (config epochs are not cut)."""
     full = s_info.get("full_returns")
     if isinstance(full, list) and len(full) >= 2:
@@ -103,7 +138,12 @@ def sleeve_evidence(s_info: dict[str, Any], *, tier0_apr_pct: float) -> dict[str
     hours = sum(max(0.05, d) for d in dts) if dts is not None else float(len(rets)) * 4.0
     days = hours / 24.0
     daily = np.asarray(_complete_daily_returns(rets, dts), dtype=float)
-    excess = daily - max(0.0, tier0_apr_pct) / 100.0 / 365.0
+    dates = elapsed_days_utc(s_info, int(daily.size)) if tier0_by_day else []
+    excess = daily - (
+        tier0_daily_returns(dates, tier0_by_day or {}, tier0_apr_pct=tier0_apr_pct)
+        if dates
+        else max(0.0, tier0_apr_pct) / 100.0 / 365.0
+    )
     n = int(excess.size)
     if n < 2:
         return {"days": round(days, 2), "n_days": n, "t_stat": 0.0, "excess_apr_pct": 0.0}
@@ -136,12 +176,13 @@ def evidence_target_weights(
     decisions: dict[str, dict[str, Any]] = {}
     proven: dict[str, float] = {}
     incubating: list[str] = []
+    by_day = tier0_apr_by_day(sleeves)
     for name in sorted(k for k in base if k not in NON_SLEEVE_KEYS):
         info = sleeves.get(name) or {}
         if not info.get("active") or as_float(base.get(name), 0.0) <= 1e-6:
             out[name] = 0.0
             continue
-        ev = sleeve_evidence(info, tier0_apr_pct=tier0_apr_pct)
+        ev = sleeve_evidence(info, tier0_apr_pct=tier0_apr_pct, tier0_by_day=by_day)
         if ev["days"] < policy.min_evidence_days:
             decision = "incubating"
             incubating.append(name)

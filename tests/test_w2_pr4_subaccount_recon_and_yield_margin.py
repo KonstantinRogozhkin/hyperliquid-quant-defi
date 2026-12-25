@@ -106,8 +106,8 @@ def test_w2_pr4_spot_perp_yield_bearing_collateral(tmp_path: Path):
                 "positions": {
                     "HYPE": {
                         "base_symbol": "HYPE",
-                        "spot_pair": "@107",
-                        "spot_token": "HYPE",
+                        "spot_pair": "@336",
+                        "spot_token": "KHYPE",
                         "qty": 500.0,
                         "last_spot_px": 20.0,
                         "last_perp_px": 20.0,
@@ -128,8 +128,8 @@ def test_w2_pr4_spot_perp_yield_bearing_collateral(tmp_path: Path):
     markets = [
         {
             "base_symbol": "HYPE",
-            "spot_pair": "@107",
-            "spot_token": "HYPE",
+            "spot_pair": "@336",
+            "spot_token": "KHYPE",
             "quote_token": "USDC",
             "spot_mid_px": 20.0,
             "perp_mark_px": 20.0,

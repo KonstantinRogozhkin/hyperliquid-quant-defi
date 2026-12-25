@@ -6,8 +6,8 @@ context, vaults, sub-accounts and idle HIP-3 dexes keep their own longer TTLs (`
 
 Moved verbatim from ``hl_quant.live_desk`` (a re-export facade). :class:`LiveDeskService` reads
 ``clearinghouseState``, ``spotClearinghouseState``, ``frontendOpenOrders``, ``userFills``,
-``userVaultEquities``, ``subAccounts`` and ``userAbstraction`` concurrently on Mainnet or Testnet,
-with Unified vs Standard account equity deduplication, and inherits the cross-venue arb readers.
+``userVaultEquities``, ``delegatorSummary``, ``subAccounts`` and ``userAbstraction`` concurrently on
+Mainnet or Testnet, with Unified vs Standard account equity deduplication, and inherits the cross-venue arb readers.
 Authorization (session + ``can_access_address``) is enforced by the route, see
 ``hl_quant.api.routers.live``.
 """
@@ -100,9 +100,16 @@ class LiveDeskService(LiveArbService):
         ok, cached, _ = self._cache_get(cache_key, HIP3_DEX_LIST_TTL_S, time.monotonic())
         if ok:
             return cached
-        raw = self._post_hl_info(info_url, {"type": "perpDexs"})
-        if not isinstance(raw, list):
-            raise RuntimeError("Invalid perpDexs response")
+        try:
+            raw = self._post_hl_info(info_url, {"type": "perpDexs"})
+            if not isinstance(raw, list):
+                raise RuntimeError("Invalid perpDexs response")
+        except Exception:
+            # The list changes rarely: the last known one keeps the account whole until the next snapshot.
+            known, last_names, _ = self._cache_get(cache_key, math.inf, time.monotonic())
+            if known:
+                return last_names
+            raise
         names = [str(d["name"]).strip() for d in raw if isinstance(d, dict) and str(d.get("name") or "").strip()]
         self._cache_put(cache_key, names, time.monotonic())
         return names
@@ -215,6 +222,7 @@ class LiveDeskService(LiveArbService):
             ),
         )
         fut_vaults = self._account_pool.submit(_tracked, "vaults", lambda: _rare_info("userVaultEquities"))
+        fut_staking = self._account_pool.submit(_tracked, "staking", lambda: _rare_info("delegatorSummary"))
         fut_subs = self._account_pool.submit(_tracked, "subaccounts", lambda: _rare_info("subAccounts"))
         fut_abs = self._account_pool.submit(_abstraction)
         meta_ttl = max(ttl_s, MARKET_CTX_TTL_S / ttl_div)
@@ -238,15 +246,22 @@ class LiveDeskService(LiveArbService):
             if d not in dex_states
         }
 
-        ch = fut_ch.result()
-        if not isinstance(ch, dict):
-            raise RuntimeError("Invalid clearinghouseState response")
-        spot_raw = fut_spot.result()
-        if not isinstance(spot_raw, dict):
-            raise RuntimeError("Invalid spotClearinghouseState response")
+        try:
+            ch = fut_ch.result()
+            if not isinstance(ch, dict):
+                raise RuntimeError("Invalid clearinghouseState response")
+            spot_raw = fut_spot.result()
+            if not isinstance(spot_raw, dict):
+                raise RuntimeError("Invalid spotClearinghouseState response")
+        except Exception:
+            # There is no account without these two: do not spend Hyperliquid weight on the rest of it.
+            for queued in (*dex_state_futs.values(), fut_oo, fut_fills, fut_vaults, fut_staking, fut_subs, fut_abs):
+                queued.cancel()
+            raise
         oo_raw = fut_oo.result()
         fills_raw = fut_fills.result()
         vaults_raw = fut_vaults.result()
+        staking_raw = fut_staking.result()
         subs_raw = fut_subs.result()
         abs_raw = fut_abs.result()
         perp_meta: dict[str, dict[str, float]] = {}
@@ -489,6 +504,15 @@ class LiveDeskService(LiveArbService):
                     }
                 )
 
+        # Staked HYPE (delegated, idle in the staking account or on its 7-day way out) is in no other balance.
+        staking = dict_or_empty(staking_raw)
+        staked_hype = sum(_f(staking.get(k)) for k in ("delegated", "undelegated", "totalPendingWithdrawal"))
+        hype_px = _f((perp_meta.get("HYPE") or {}).get("mark_px")) or _f(spot_px_map.get("HYPE"))
+        if staked_hype > 0.0 and hype_px <= 0.0:
+            _mark_degraded("staking")
+        staking_failed = "staking" in degraded_sections
+        staking_usd: float | None = None if staking_failed else staked_hype * hype_px
+
         # Parse Subaccounts
         subaccounts: list[dict[str, Any]] = []
         if isinstance(subs_raw, list):
@@ -518,8 +542,8 @@ class LiveDeskService(LiveArbService):
             spot_total_usd: float | None = None if spot_incomplete else spot_usdc_total + non_usdc_spot_usd
             total_net_worth_usd: float | None = (
                 None
-                if (effective_perp_eq is None or vaults_failed)
-                else effective_perp_eq + vaults_total_usd
+                if (effective_perp_eq is None or vaults_failed or staking_usd is None)
+                else effective_perp_eq + vaults_total_usd + staking_usd
             )
         else:
             effective_perp_eq = None if hip3_incomplete else perps_eq + hip3_eq
@@ -528,8 +552,8 @@ class LiveDeskService(LiveArbService):
             spot_total_usd = None if spot_incomplete else spot_usdc_total + non_usdc_spot_usd
             total_net_worth_usd = (
                 None
-                if (effective_perp_eq is None or spot_total_usd is None or vaults_failed)
-                else effective_perp_eq + spot_total_usd + vaults_total_usd
+                if (effective_perp_eq is None or spot_total_usd is None or vaults_failed or staking_usd is None)
+                else effective_perp_eq + spot_total_usd + vaults_total_usd + staking_usd
             )
 
         gross_leverage = (
@@ -654,6 +678,8 @@ class LiveDeskService(LiveArbService):
                 "spot_total_usd": round(spot_total_usd, 2) if spot_total_usd is not None else None,
                 "spot_non_usdc_usd": None if spot_incomplete else round(non_usdc_spot_usd, 2),
                 "vaults_equity_usd": None if vaults_failed else round(vaults_total_usd, 2),
+                "staking_hype": None if staking_failed else round(staked_hype, 4),
+                "staking_equity_usd": None if staking_usd is None else round(staking_usd, 2),
                 "open_positions_count": len(positions),
                 "open_orders_count": None if oo_failed else len(open_orders),
             },

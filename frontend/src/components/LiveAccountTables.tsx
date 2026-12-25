@@ -17,7 +17,7 @@ interface BalanceUnifiedRow {
   badgeLabel: string;
   balance: number | null;
   locked: number | null;
-  valueUsd: number;
+  valueUsd: number | null;
 }
 
 function liqBufferPct(markPx: number | null, liqPx: number | null): number | null {
@@ -193,7 +193,7 @@ export function WalletBalancesTable({ account }: { account: LiveAccountPayload }
         badgeLabel: "SPOT",
         balance: num(b.total),
         locked: num(b.hold),
-        valueUsd: num(b.value_usd) ?? 0,
+        valueUsd: num(b.value_usd),
       })),
       ...account.vaults.map((v) => ({
         key: `vault-${v.vault_address}`,
@@ -203,7 +203,7 @@ export function WalletBalancesTable({ account }: { account: LiveAccountPayload }
         badgeLabel: "VAULT",
         balance: null,
         locked: null,
-        valueUsd: num(v.equity_usd) ?? 0,
+        valueUsd: num(v.equity_usd),
       })),
       ...account.subaccounts.map((sa) => ({
         key: `sub-${sa.address}`,
@@ -212,7 +212,7 @@ export function WalletBalancesTable({ account }: { account: LiveAccountPayload }
         badgeLabel: `SUB (${shortAddr(sa.address)})`,
         balance: null,
         locked: null,
-        valueUsd: num(sa.equity_usd) ?? 0,
+        valueUsd: num(sa.equity_usd),
       })),
     ],
     [account.spot_balances, account.vaults, account.subaccounts],
@@ -300,7 +300,7 @@ export function WalletRecentFillsTable({ fills }: { fills: readonly FillRow[] })
                 {fl.fee_usd !== null ? fmtUsd(fl.fee_usd, 3) : `${fmtGrouped(fl.fee_raw ?? 0, 4)} ${fl.fee_token}`}
               </td>
               <td className={`num ${signCls(fl.closed_pnl_usd, 3)}`}>{fmtSignedUsd(fl.closed_pnl_usd, 3)}</td>
-              <td className="mono muted">{fl.time_utc?.slice(11, 19) ?? "—"}</td>
+              <td className="mono muted">{fl.time_utc?.slice(0, 19) ?? "—"}</td>
             </tr>
           ))}
         </tbody>

@@ -4,22 +4,19 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
-import os
 from pathlib import Path
-import threading
-import time
 from typing import Any
 
 import httpx
-import pandas as pd
 
 from hl_quant.apps.crowding_fade.config import HL_INFO_URL, CrowdingFadeConfig
 from hl_quant.apps.entry_halt import halt_note
+from hl_quant.apps.shadow_ledger import commit_shadow_tick, leg_funding, load_shadow_state, record_leg
 from hl_quant.common.deadband import legs_held_by_deadband
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float
 from hl_quant.execution.fund_halt import fund_entry_halt
+from hl_quant.storage.paper_ledger import serialized_tick
 
 HOURS_PER_YEAR = 8760.0
 
@@ -228,34 +225,6 @@ def compute_crowding_fade_targets(
     }
 
 
-def _append_tick(ticks_path: Path, row: dict[str, Any]) -> None:
-    new_df = pd.DataFrame([row])
-    if ticks_path.is_file():
-        try:
-            old_df = pd.read_parquet(ticks_path)
-            df = pd.concat([old_df, new_df], ignore_index=True).drop_duplicates(subset=["tick_ms"], keep="last")
-        except Exception as exc:
-            corrupt_path = ticks_path.with_name(f"{ticks_path.name}.corrupt.{int(time.time_ns())}")
-            try:
-                os.replace(ticks_path, corrupt_path)
-            except OSError as rename_exc:
-                note_degraded(__name__, "append_tick_quarantine_corrupt", rename_exc)
-            note_degraded(__name__, "append_tick_read_parquet", exc)
-            df = new_df
-    else:
-        df = new_df
-    ticks_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = ticks_path.with_name(
-        f".{ticks_path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
-    )
-    try:
-        df.to_parquet(tmp_path, index=False)
-        os.replace(tmp_path, ticks_path)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-
-
 def _init_state(cfg: CrowdingFadeConfig, ts_ms: int) -> dict[str, Any]:
     return {
         "strategy_id": cfg.strategy_id,
@@ -281,6 +250,7 @@ def _init_state(cfg: CrowdingFadeConfig, ts_ms: int) -> dict[str, Any]:
     }
 
 
+@serialized_tick
 def run_crowding_fade_paper_tick(
     client: httpx.Client | None,
     *,
@@ -294,10 +264,10 @@ def run_crowding_fade_paper_tick(
     ts_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
     state_dir.mkdir(parents=True, exist_ok=True)
     state_path = state_dir / "state.json"
-    ticks_path = state_dir / "ticks.parquet"
+    trades: list[dict[str, Any]] = []
 
-    state = read_json_safe(state_path)
-    if not isinstance(state, dict) or not state.get("starting_capital_usd"):
+    state = load_shadow_state(state_path)
+    if state is None:
         state = _init_state(eff_cfg, ts_ms)
         prev_ms = ts_ms
         dt_hours = 0.0
@@ -365,6 +335,7 @@ def run_crowding_fade_paper_tick(
             "signed_notional_usd": round(signed_ntl, 4),
             "net_pnl_usd": round(as_float(pos.get("net_pnl_usd")) + price_pnl + funding_pnl, 4),
             "last_funding_ms": ts_ms if ctx else int(funded_ms),
+            **leg_funding(pos, funding_pnl),
         }
         kept_positions.append(updated)
         pos_by_coin[coin] = updated
@@ -380,6 +351,9 @@ def run_crowding_fade_paper_tick(
         fee = turnover * cost_rate
         equity -= fee
         cum_costs += fee
+        for p in kept_positions:
+            leg_fee = as_float(p.get("notional_usd")) * cost_rate
+            trades.append(record_leg(p, None, ts_ms=ts_ms, px=as_float(p["mark_px"]), cost_usd=leg_fee, reason="dd_stop"))
         kept_positions = []
         pos_by_coin = {}
 
@@ -418,22 +392,24 @@ def run_crowding_fade_paper_tick(
             equity -= fee
             cum_costs += fee
             if abs(tgt_ntl) < 10.0:
+                if cur_pos is not None:
+                    trades.append(record_leg(cur_pos, None, ts_ms=ts_ms, px=mark_px, cost_usd=fee, reason="rebalance"))
                 continue
             qty = tgt_ntl / mark_px
-            next_positions.append(
-                {
-                    "coin": coin,
-                    "side": "long" if qty > 0.0 else "short",
-                    "qty": round(qty, 6),
-                    "entry_px": round(mark_px, 6),
-                    "mark_px": round(mark_px, 6),
-                    "notional_usd": round(abs(tgt_ntl), 4),
-                    "signed_notional_usd": round(tgt_ntl, 4),
-                    "crowding_score": scores.get(coin, 0.0),
-                    "net_pnl_usd": round(-fee, 4) if cur_pos is None else round(as_float(cur_pos.get("net_pnl_usd")) - fee, 4),
-                    "last_funding_ms": int(as_float((cur_pos or {}).get("last_funding_ms"), float(ts_ms))),
-                }
-            )
+            new_pos = {
+                "coin": coin,
+                "side": "long" if qty > 0.0 else "short",
+                "qty": round(qty, 6),
+                "entry_px": round(mark_px, 6),
+                "mark_px": round(mark_px, 6),
+                "notional_usd": round(abs(tgt_ntl), 4),
+                "signed_notional_usd": round(tgt_ntl, 4),
+                "crowding_score": scores.get(coin, 0.0),
+                "net_pnl_usd": round(-fee, 4) if cur_pos is None else round(as_float(cur_pos.get("net_pnl_usd")) - fee, 4),
+                "last_funding_ms": int(as_float((cur_pos or {}).get("last_funding_ms"), float(ts_ms))),
+            }
+            trades.append(record_leg(cur_pos, new_pos, ts_ms=ts_ms, px=mark_px, cost_usd=fee, reason="rebalance"))
+            next_positions.append(new_pos)
         kept_positions = next_positions
         rebal_cnt += 1
         last_rebal_ms = ts_ms
@@ -470,10 +446,11 @@ def run_crowding_fade_paper_tick(
         "crowding_snapshot": snap_meta,
         **halt_note(state, entry_halt, ts_ms),
     }
-    write_json_atomic(state_path, new_state)
-    _append_tick(
-        ticks_path,
-        {
+    commit_shadow_tick(
+        state_dir,
+        new_state,
+        trades=trades,
+        tick={
             "tick_ms": ts_ms,
             "equity_usd": round(equity, 4),
             "return_pct": ret_pct,

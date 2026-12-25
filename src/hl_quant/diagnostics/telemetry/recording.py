@@ -523,6 +523,8 @@ def stamp_strategy_tick_artifacts(
                             or pos.get("live_spread_apr_pct")
                         )
                         fixed_apr = _opt_f(pos.get("entry_fixed_apr_pct"))
+                        if fixed_apr is None and pos.get("rate_mode") == "boros_fixed":
+                            fixed_apr = _opt_f(pos.get("boros_locked_apr_pct"))
                         pos_open_ms = int(_f(pos.get("opened_ms") or pos.get("settle_hour_ms") or pos.get("entry_ms"), 0.0))
                         pos_hold_h = _opt_f(pos.get("hours_held"))
                         is_new_open = (

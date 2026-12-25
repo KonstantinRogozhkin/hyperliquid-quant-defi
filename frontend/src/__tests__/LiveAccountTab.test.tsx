@@ -134,6 +134,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
             hl_markets_count: 150,
             venues_ok: ["hyperliquid", "binance", "lighter"],
             venues_failed: {},
+            price_mismatch_count: 3,
             total_candidates: 2,
             count: 2,
             rows: [
@@ -176,6 +177,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
                 venue_vol_m: 980.0,
                 hl_oi_m: 410.0,
                 venue_oi_m: 1200.0,
+                risk_flags: ["PRICE_GAP"],
               },
             ],
           }),
@@ -210,6 +212,8 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
               spot_total_usd: 14050.0,
               spot_non_usdc_usd: 2050.0,
               vaults_equity_usd: 1200.0,
+              staking_hype: 10.0,
+              staking_equity_usd: 250.0,
               open_positions_count: 1,
               open_orders_count: 1,
             },
@@ -294,6 +298,9 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     // Switching to PRO mode reveals Entry Basis column
     await user.click(screen.getByRole("button", { name: "PRO" }));
     expect(within(spreadsSection).getByText("Entry Basis")).toBeInTheDocument();
+    // A torn market is flagged in its row, pairs beyond the 15% limit are counted above the table.
+    expect(within(spreadsSection).getByText(/Price gap/)).toBeInTheDocument();
+    expect(within(spreadsSection).getByText(/prices over 15% apart: 3/)).toBeInTheDocument();
 
     // Filter to CEX only -> TRUMP (DEX) disappears, ETH (Binance CEX) remains
     await user.click(within(spreadsSection).getByRole("button", { name: "CEX" }));
@@ -308,6 +315,7 @@ describe("4-Workspace UX v2, Simple/PRO mode & MetaMask SIWE", () => {
     expect(personalSignCalls).toHaveLength(1);
     expect(await screen.findByText("$15 250")).toBeInTheDocument();
     expect(screen.getByText("Admin Access")).toBeInTheDocument();
+    expect(screen.getByText(/HYPE staking: \$250/)).toBeInTheDocument();
 
     // Switch sub-tabs inside clean wallet card (Active Orders & Spot & HLP)
     await user.click(screen.getByRole("button", { name: /Active Orders/i }));
@@ -971,7 +979,7 @@ describe("Upgraded Market Scanner & MarketRadarWorkspace", () => {
     expect(screen.getByText("Thin")).toBeInTheDocument();
 
     // HIP-3 Live L2 Opps toggle & NY_OPEN badge
-    expect(screen.getByText("NY_OPEN")).toBeInTheDocument();
+    expect(screen.getByText("US stocks: NY_OPEN")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Live L2 Opps" }));
     expect(screen.getByText("NVDA")).toBeInTheDocument();
     // legs render as Short / Long chips

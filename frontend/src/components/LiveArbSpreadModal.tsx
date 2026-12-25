@@ -4,6 +4,7 @@ import { startVisiblePolling } from "../visibilityPolling";
 import { fmtBps, fmtInt, fmtPct, fmtPriceUsd, fmtUsd, fx, signCls } from "../helpers";
 import { DepthClipsTable } from "./OpsTables";
 import { useLang } from "../i18n";
+import type { GonePair } from "../liveArbSpreads";
 import type {
   LiveArbDepthPayload,
   LiveArbHistoryPayload,
@@ -22,6 +23,7 @@ import {
   parseLegs,
   type RangeKey,
 } from "./PositionSpreadModal";
+import { PairGoneNotice } from "./LiveArbNotes";
 import { FundingChart } from "./ScannerPairModal";
 
 const DEPTH_CLIP_PRESETS = [5000, 10000, 25000, 50000] as const;
@@ -131,8 +133,8 @@ function describeRiskFlag(
       };
     default:
       return {
-        label: flag,
-        tip: t("Risk flag reported by the live arbitrage scanner.", "Флаг риска от живого сканера арбитражных спредов."),
+        label: flag === "PRICE_GAP" ? t("Price Gap", "Разрыв цены") : flag,
+        tip: flag === "PRICE_GAP" ? t("The two prices of this coin are more than 5% apart: the market is torn, and the gap can move against you.", "Цены монеты на двух биржах расходятся больше чем на 5%: рынок разорван, и разрыв может пойти против вас.") : t("Risk flag reported by the live arbitrage scanner.", "Флаг риска от живого сканера арбитражных спредов."),
         tone: "warn",
       };
   }
@@ -276,12 +278,17 @@ function LiveTicksChart({ ticks }: { ticks: LiveArbLiveTick[] }) {
 
 export function LiveArbSpreadModal({
   row,
+  gone,
+  onOpenReversed,
   onClose,
   onPrev,
   onNext,
   position,
 }: {
   row: LiveArbSpreadRow;
+  /** Set when the pair left the scan: `row` then holds its last known figures. */
+  gone?: GonePair | null;
+  onOpenReversed?: () => void;
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
@@ -301,8 +308,6 @@ export function LiveArbSpreadModal({
   const closeRef = useRef<HTMLButtonElement>(null);
   const depthAbortRef = useRef<AbortController | null>(null);
   const depthSeqRef = useRef<number>(0);
-
-  const isHlAnchored = !row.venue.includes(":");
 
   // Fetch 7-day price basis + realized funding spread history
   useEffect(() => {
@@ -352,16 +357,9 @@ export function LiveArbSpreadModal({
     };
   }, [row.coin, row.venue, row.short_hl]);
 
-  // Fetch executable L2 orderbook depth simulator (HL-anchored pairs)
+  // Fetch executable L2 orderbook depth simulator (both books of the pair)
   const loadDepth = useCallback(
     async (clipUsd: number) => {
-      if (!isHlAnchored) {
-        depthAbortRef.current?.abort();
-        setDepthData(null);
-        setDepthError(null);
-        setDepthLoading(false);
-        return;
-      }
       depthAbortRef.current?.abort();
       const ctrl = new AbortController();
       depthAbortRef.current = ctrl;
@@ -398,7 +396,7 @@ export function LiveArbSpreadModal({
         }
       }
     },
-    [isHlAnchored, row.coin, row.venue, row.short_hl],
+    [row.coin, row.venue, row.short_hl],
   );
 
   useEffect(() => {
@@ -457,7 +455,7 @@ export function LiveArbSpreadModal({
   const liveApr = row.spread_apr_pct;
 
   let verdict: { tone: "ok" | "warn" | "info"; text: string } | null = null;
-  if (Number.isFinite(liveApr) && liveApr > 0 && realized7d !== null) {
+  if (!gone && Number.isFinite(liveApr) && liveApr > 0 && realized7d !== null) {
     const ctx = t(
       `Live spread is ${fmtPct(liveApr, 1)}; over the last 7 days this pair realized ${fmtPct(realized7d, 1)}${posShare !== null ? ` (positive ${fx(posShare, 0)}% of hours)` : ""}.`,
       `Текущий спред ${fmtPct(liveApr, 1)}; за последние 7 дней пара фактически собирала ${fmtPct(realized7d, 1)}${posShare !== null ? ` (в плюсе ${fx(posShare, 0)}% часов)` : ""}.`,
@@ -593,8 +591,10 @@ export function LiveArbSpreadModal({
           </div>
         </div>
 
+        {gone && <PairGoneNotice gone={gone} onOpenReversed={onOpenReversed} />}
+
         {/* Key Metrics Strip */}
-        <div className="dm-kpis">
+        <div className="dm-kpis" style={gone ? { opacity: 0.5 } : undefined}>
           <div className="dm-kpi">
             <div className="dm-kpi-label">{t("Gross Spread APR", "Валовый спред APR")}</div>
             <div className="dm-kpi-value pos">{fmtPct(row.spread_apr_pct, 1)}</div>
@@ -788,38 +788,31 @@ export function LiveArbSpreadModal({
                 )}
               </h3>
               <div className="section-sub">
-                {!isHlAnchored
+                {depthData
                   ? t(
-                      "L2 orderbook simulation is currently available for Hyperliquid-anchored spreads.",
-                      "Симуляция глубины стакана L2 сейчас доступна для пар с ногой на Hyperliquid.",
+                      `Observed ${depthData.observed_at_utc} · Book mid basis ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Maker RT ${fmtBps(depthData.maker_rt_bps, 1)} / Taker RT ${fmtBps(depthData.taker_rt_bps, 1)}`,
+                      `Снимок ${depthData.observed_at_utc} · Базис по миду стакана ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Комиссии RT Maker ${fmtBps(depthData.maker_rt_bps, 1)} / Taker ${fmtBps(depthData.taker_rt_bps, 1)}`,
                     )
-                  : depthData
-                    ? t(
-                        `Observed ${depthData.observed_at_utc} · Book mid basis ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Maker RT ${fmtBps(depthData.maker_rt_bps, 1)} / Taker RT ${fmtBps(depthData.taker_rt_bps, 1)}`,
-                        `Снимок ${depthData.observed_at_utc} · Базис по миду стакана ${fmtBps(depthData.book_mid_basis_bps, 1, true)} · Комиссии RT Maker ${fmtBps(depthData.maker_rt_bps, 1)} / Taker ${fmtBps(depthData.taker_rt_bps, 1)}`,
-                      )
-                    : t(
-                        "Simulating fill across HL & venue orderbooks…",
-                        "Симуляция исполнения по стаканам HL и площадки…",
-                      )}
+                  : t(
+                      `Simulating fill across the ${hlLegLabel} and ${counterLabel} orderbooks…`,
+                      `Симуляция исполнения по стаканам ${hlLegLabel} и ${counterLabel}…`,
+                    )}
               </div>
             </div>
-            {isHlAnchored && (
-              <div className="controls">
-                <div className="segmented" role="group" aria-label={t("Clip size USD", "Размер ордера USD")}>
-                  {DEPTH_CLIP_PRESETS.map((clip) => (
-                    <button
-                      key={clip}
-                      type="button"
-                      className={`btn btn-sm ${depthClipUsd === clip ? "tab-active" : ""}`}
-                      onClick={() => setDepthClipUsd(clip)}
-                    >
-                      ${clip / 1000}k
-                    </button>
-                  ))}
-                </div>
+            <div className="controls">
+              <div className="segmented" role="group" aria-label={t("Clip size USD", "Размер ордера USD")}>
+                {DEPTH_CLIP_PRESETS.map((clip) => (
+                  <button
+                    key={clip}
+                    type="button"
+                    className={`btn btn-sm ${depthClipUsd === clip ? "tab-active" : ""}`}
+                    onClick={() => setDepthClipUsd(clip)}
+                  >
+                    ${clip / 1000}k
+                  </button>
+                ))}
               </div>
-            )}
+            </div>
           </div>
 
           {depthError && (
@@ -828,11 +821,11 @@ export function LiveArbSpreadModal({
             </div>
           )}
 
-          {isHlAnchored && depthLoading && !depthData && (
+          {depthLoading && !depthData && (
             <div className="muted">{t("Fetching live L2 orderbooks…", "Загрузка живых стаканов L2…")}</div>
           )}
 
-          {isHlAnchored && depthData && <DepthClipsTable clips={depthData.clips} activeClipUsd={depthClipUsd} />}
+          {depthData && <DepthClipsTable clips={depthData.clips} activeClipUsd={depthClipUsd} />}
         </div>
 
         {/* Footer: data sources & warnings */}

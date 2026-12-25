@@ -255,7 +255,11 @@ def fetch_hypercore_funding_1h(
     fresh_ttl_ms: int = 4 * MS_PER_HOUR,
     max_pages: int = 16,
 ) -> pd.DataFrame:
-    """Fetch paginated HyperCore hourly fundingHistory with incremental parquet caching."""
+    """Fetch paginated HyperCore hourly fundingHistory with incremental parquet caching.
+
+    Pages come oldest first, so a page that fails cuts off the newest hours. Such a history is returned for this run,
+    marked in ``attrs["incomplete"]``, and never cached: the next run would take it for a full one.
+    """
     cache_path = cache_dir / "funding" / f"{_safe_coin_filename(coin)}.parquet" if cache_dir else None
     cached = _normalize_funding_df(pd.read_parquet(cache_path)) if (cache_path and cache_path.is_file()) else _normalize_funding_df([])
 
@@ -265,11 +269,15 @@ def fetch_hypercore_funding_1h(
         max_ts = int(cached["ts_ms"].max())
         covers_start = min_ts <= cursor + 24 * MS_PER_HOUR
         is_fresh = max_ts >= int(end_ms) - fresh_ttl_ms
-        if covers_start and is_fresh:
+        # Caches written before this check hold cut-off histories with a hole behind the last page: fill it.
+        hours = cached.loc[cached["ts_ms"] >= cursor, "ts_ms"].to_numpy(dtype=np.int64)
+        holes = np.flatnonzero(np.diff(hours) > 24 * MS_PER_HOUR)
+        if covers_start and is_fresh and not len(holes):
             return cached[(cached["ts_ms"] >= start_ms) & (cached["ts_ms"] <= end_ms)].reset_index(drop=True)
         if covers_start:
-            cursor = max(cursor, max_ts - 6 * MS_PER_HOUR)
+            cursor = max(cursor, (int(hours[holes[0]]) if len(holes) else max_ts) - 6 * MS_PER_HOUR)
 
+    incomplete = False
     new_rows: list[dict[str, Any]] = []
     for _ in range(max_pages):
         if cursor >= int(end_ms):
@@ -279,7 +287,11 @@ def fetch_hypercore_funding_1h(
             info_url,
             {"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": int(end_ms)},
         )
-        if not isinstance(chunk, list) or not chunk:
+        if not isinstance(chunk, list):
+            incomplete = True
+            note_degraded(__name__, "funding_history_page", RuntimeError(f"{coin}: no answer, newest hours are missing"))
+            break
+        if not chunk:
             break
         new_rows.extend(r for r in chunk if isinstance(r, dict))
         last_ts = max(int(r.get("time", 0)) for r in chunk if isinstance(r, dict))
@@ -290,13 +302,13 @@ def fetch_hypercore_funding_1h(
     if new_rows:
         fetched = _normalize_funding_df(new_rows)
         combined = _normalize_funding_df(pd.concat([cached, fetched], ignore_index=True)) if not cached.empty else fetched
-        if cache_path is not None and not combined.empty:
+        if cache_path is not None and not combined.empty and not incomplete:
             _write_parquet_atomic(combined, cache_path)
     else:
         combined = cached
-    if combined.empty:
-        return combined
-    return combined[(combined["ts_ms"] >= start_ms) & (combined["ts_ms"] <= end_ms)].reset_index(drop=True)
+    out = combined[(combined["ts_ms"] >= start_ms) & (combined["ts_ms"] <= end_ms)].reset_index(drop=True)
+    out.attrs["incomplete"] = incomplete
+    return out
 
 
 def fetch_hypercore_universe_panel(

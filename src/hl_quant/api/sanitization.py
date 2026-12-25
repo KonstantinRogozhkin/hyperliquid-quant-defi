@@ -12,16 +12,10 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.env import expose_account_address
+from hl_quant.common.redaction import _BOT_TOKEN_RE as _BOT_TOKEN_RE, _HEX64_RE as _HEX64_RE, redact_secrets as _redact_secrets
 from hl_quant.metrics import read_v2_architecture_summary
 from hl_quant.common.portfolio_store import portfolio_store
 
-_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
-_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
-_SK_KEY_RE = re.compile(r"\bsk-(?:proj-|ant-[A-Za-z0-9_-]*-)?[A-Za-z0-9_-]{20,}\b")
-_AIZA_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
-_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")
-_UW_KEY_RE = re.compile(r"(?i)\bUW_API_KEY\s*[:=]\s*['\"]?[A-Za-z0-9._~+/=-]{4,}['\"]?")
-_HLRO_TOKEN_RE = re.compile(r"\bhlro_[A-Za-z0-9._-]{8,}")
 _EVM_ADDR_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
 _ADDRESS_KEYS = frozenset(
     {"account_address", "user_address", "wallet_address", "subaccount_address", "conflicting_subaccount"}
@@ -55,26 +49,6 @@ def _mask_evm_address(addr: str) -> str:
     if len(s) == 42 and s.lower().startswith("0x") and all(ch in "0123456789abcdefABCDEF" for ch in s[2:]):
         return f"{s[:6]}...{s[-4:]}"
     return addr
-
-
-def _redact_secrets(text: str) -> str:
-    s = text
-    if "bot" in s:
-        s = _BOT_TOKEN_RE.sub("bot[REDACTED]", s)
-    if len(s) >= 64:
-        s = _HEX64_RE.sub("0x[REDACTED_KEY]", s)
-    if "sk-" in s:
-        s = _SK_KEY_RE.sub("sk-[REDACTED]", s)
-    if "AIza" in s:
-        s = _AIZA_KEY_RE.sub("AIza[REDACTED]", s)
-    if "hlro_" in s:
-        s = _HLRO_TOKEN_RE.sub("hlro_[REDACTED]", s)
-    s_low = s.lower()
-    if "bearer" in s_low:
-        s = _BEARER_RE.sub("Bearer [REDACTED]", s)
-    if "uw_api_key" in s_low:
-        s = _UW_KEY_RE.sub("UW_API_KEY=[REDACTED]", s)
-    return s
 
 
 def _redact_error_text(text: str, *, expose_addr: bool) -> str:

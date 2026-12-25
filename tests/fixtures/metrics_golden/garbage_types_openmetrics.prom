@@ -46,6 +46,9 @@ hl_spot_perp_scan_eligible_pairs 0
 # HELP hl_global_circuit_breaker_tripped 1 if Global Emergency Circuit Breaker is tripped, 0 otherwise
 # TYPE hl_global_circuit_breaker_tripped gauge
 hl_global_circuit_breaker_tripped 0
+# HELP hl_fund_circuit_breaker_tripped 1 while the circuit breaker stops new risk in the paper fund and its books
+# TYPE hl_fund_circuit_breaker_tripped gauge
+hl_fund_circuit_breaker_tripped 0
 # HELP hl_autopilot_nav_guard_triggers_total Capital Autopilot bounded NAV guard triggers
 # TYPE hl_autopilot_nav_guard_triggers_total counter
 hl_autopilot_nav_guard_triggers_total 0
@@ -178,7 +181,7 @@ hl_desk_total_paper_equity_usd 0
 # HELP hl_desk_total_open_positions Total open positions across core portfolio strategies (excludes 0%-weight experiments)
 # TYPE hl_desk_total_open_positions gauge
 hl_desk_total_open_positions 0
-# HELP hl_desk_experimental_open_positions Total open positions across experimental / sandbox strategies (metamodel, testnet, mm_paper_queue)
+# HELP hl_desk_experimental_open_positions Total open positions across books without fund money and sandbox strategies (metamodel, testnet, mm_paper_queue)
 # TYPE hl_desk_experimental_open_positions gauge
 hl_desk_experimental_open_positions 0
 # HELP hl_desk_nav_guard_active 1 if any desk strategy ledger currently has Bounded NAV Sanity Guard active

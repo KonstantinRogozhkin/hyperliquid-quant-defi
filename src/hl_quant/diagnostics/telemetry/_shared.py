@@ -98,6 +98,7 @@ CANONICAL_REBALANCE_REASONS = frozenset(
         "risk_parity_shift",
         "readiness_change",
         "cap_breach",
+        "risk_budget",
         "initial",
         "other",
     }
@@ -330,7 +331,9 @@ def normalize_rebalance_reason(raw: str | None) -> str:
         return s
     if "initial" in s:
         return "initial"
-    if "hard_limit" in s or "cap" in s or "breach" in s:
+    if s == "paper_risk_budget":
+        return "risk_budget"
+    if "hard_limit" in s or "cap" in s or "breach" in s or s in {"drawdown_brake", "volatility_target"}:
         return "cap_breach"
     if "readiness" in s or "gate" in s:
         return "readiness_change"

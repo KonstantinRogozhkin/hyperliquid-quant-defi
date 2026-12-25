@@ -28,13 +28,13 @@ def register_telemetry_routes(router: APIRouter, ctx: ApiContext) -> None:
     @router.get("/api/v1/payback", response_model=PaybackResponse)
     def payback_telemetry(response: Response) -> Response:
         api._no_store(response)
-        ov = _build_overview_payload(sanitized=True)
-        pb = ov.get("payback") if isinstance(ov, dict) else None
-        if isinstance(pb, dict):
-            return prevalidated_json(pb, response)
-        return prevalidated_json(
-            _cached_subroute("payback", lambda: api.build_payback_payload(resolved_data_root)), response
-        )
+
+        def _build() -> dict[str, Any]:
+            pb = _build_overview_payload(sanitized=False).get("payback")
+            return pb if isinstance(pb, dict) else api.build_payback_payload(resolved_data_root)
+
+        payload = _cached_subroute("payback", _build, include_freshness=True, stale_for=response)
+        return prevalidated_json(payload, response)
 
     @router.get("/api/v1/events/latest")
     def events_latest(response: Response) -> dict[str, Any]:

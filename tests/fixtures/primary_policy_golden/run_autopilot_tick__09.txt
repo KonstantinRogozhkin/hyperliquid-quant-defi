@@ -71,6 +71,10 @@
     "policy_floor_cold_start_payback_override": "bool",
     "reason": "str",
     "rebalance_payback_days_est": "object",
+    "risk_coin": "object",
+    "risk_limit": "str",
+    "risk_limit_pct": "object",
+    "risk_value_pct": "object",
     "tick_ms": "int64",
     "trigger_reason": "str",
     "turnover_pct": "float64",
@@ -99,7 +103,11 @@
      "dev",
      "978209c364b7",
      "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.0, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.0, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.3, \"stat_arb_paper\": 0.3, \"tier0_lending_reserve\": 0.4, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
-     "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.1, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.05, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.0, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.4, \"uninvested_cash\": 0.44999999999999996, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}"
+     "{\"boros_paper\": 0.0, \"cex_dex_paper\": 0.1, \"crisis_cta\": 0.0, \"cross_dex_paper\": 0.0, \"hip3_paper\": 0.0, \"hlp_savings_reserve\": 0.0, \"hyperevm_yield_stack\": 0.0, \"metamodel_paper\": 0.0, \"micro_alpha_paper\": 0.05, \"mm_as_sleeve\": 0.0, \"promoted_alpha_pool_paper\": 0.0, \"spot_perp_paper\": 0.0, \"stat_arb_paper\": 0.0, \"tier0_lending_reserve\": 0.4, \"uninvested_cash\": 0.44999999999999996, \"xs_clv_pressure_paper\": 0.0, \"xs_funding_shock_paper\": 0.0, \"xs_funding_vr_paper\": 0.0, \"xs_session_vol_paper\": 0.0, \"xsec_alpha_paper\": 0.0}",
+     "closed_sleeve",
+     null,
+     null,
+     null
     ]
    ]
   },
@@ -222,12 +230,6 @@
      },
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 2.0,
-       "ret": -0.00046995
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -364,6 +366,41 @@
     "net_return_pct": 0.0,
     "net_share_price": 1.0,
     "observed_at_utc": "2026-12-02 10:26 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1796207200000,
+     "sleeves": {
+      "cex_dex_paper": {
+       "idle_share": 0.1,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.1
+      },
+      "micro_alpha_paper": {
+       "idle_share": 0.05,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.05
+      }
+     }
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -412,7 +449,7 @@
      "circuit_breaker_halted": false,
      "circuit_breaker_reason": "",
      "cta_directional_exposure_pct": 0.0,
-     "cta_net_ret_pct": -0.047,
+     "cta_net_ret_pct": 0.0,
      "cusum_decay_brake": {
       "braked_sleeves": [],
       "budget_scales": {},
@@ -1059,6 +1096,7 @@
     "reserve_accrual_paused": "bool",
     "reserve_guard_reason": "str",
     "reserve_peg_observed_ms": "int64",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64",
     "yield_stack_apr_pct": "float64",
@@ -1077,7 +1115,7 @@
      1.0,
      0.0,
      0.0,
-     -0.047,
+     0.0,
      0.0,
      45.0,
      true,
@@ -1088,6 +1126,7 @@
      0.0,
      false,
      0.0,
+     "{}",
      4.0,
      "peg_unavailable",
      0,
@@ -1331,12 +1370,6 @@
     },
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 2.0,
-      "ret": -0.00046995
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },
@@ -1473,6 +1506,41 @@
    "net_return_pct": 0.0,
    "net_share_price": 1.0,
    "observed_at_utc": "2026-12-02 10:26 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1796207200000,
+    "sleeves": {
+     "cex_dex_paper": {
+      "idle_share": 0.1,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.1
+     },
+     "micro_alpha_paper": {
+      "idle_share": 0.05,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.05
+     }
+    }
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,
@@ -1521,7 +1589,7 @@
     "circuit_breaker_halted": false,
     "circuit_breaker_reason": "",
     "cta_directional_exposure_pct": 0.0,
-    "cta_net_ret_pct": -0.047,
+    "cta_net_ret_pct": 0.0,
     "cusum_decay_brake": {
      "braked_sleeves": [],
      "budget_scales": {},

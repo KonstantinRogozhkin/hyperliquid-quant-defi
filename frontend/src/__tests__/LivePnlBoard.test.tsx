@@ -201,7 +201,7 @@ describe("LivePnlBoard", () => {
 
     const table = screen.getByTestId("live-pnl-table");
     // Default "Active & Allocated" excludes 0%-weight Sandbox metamodel_paper
-    expect(table.textContent).toContain("HyperEVM Delta-Neutral Yield Stack");
+    expect(table.textContent).toContain("Yield Stack");
     expect(table.textContent).toContain("Cross-Sectional Funding-Vol + Variance-Ratio");
     expect(table.textContent).not.toContain("Metamodel");
     // Realized Net P&L for xs_funding_vr_paper = 1227.38 - 200 = +1,027
@@ -262,7 +262,7 @@ describe("LivePnlBoard", () => {
 
     const board = await screen.findByTestId("live-pnl-board");
     expect(board.textContent).toContain("Живая PnL-таблица и статус Автопилота");
-    expect(board.textContent).toContain("Доходный стек HyperEVM");
+    expect(board.textContent).toContain("Yield Stack");
     expect(board.textContent).toContain("37%");
   });
 

@@ -72,6 +72,42 @@ class BorrowReserveState:
 
 
 @dataclass(frozen=True, slots=True)
+class LoanMarket:
+    """One row of DefiLlama's ``lendBorrow``. ``utilization_pct`` is ``None`` when the row does not say."""
+
+    pool: str
+    borrow_apr_pct: float
+    utilization_pct: float | None
+    supplied_usd: float
+    in_dollars: bool
+
+
+def parse_loan_markets(payload: Any) -> list[LoanMarket]:
+    """Loan markets of DefiLlama's ``lendBorrow`` with the rate net of rewards and the share of the cash lent out.
+
+    An isolated market (Morpho, Felix) lends ``mintedCoin`` against another token: its supply is that collateral, and
+    ``debtCeilingUsd`` is what is left to borrow. Debt over collateral is a loan-to-value and stops at the liquidation
+    limit, so it never shows an empty market. A pooled market lends its own supply and names no minted coin.
+    """
+    rows = payload.get("data") if isinstance(payload, Mapping) else payload
+    out: list[LoanMarket] = []
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, Mapping) or not row.get("pool"):
+            continue
+        base, reward, supplied, borrowed = (
+            opt_finite_float(row.get(key)) or 0.0
+            for key in ("apyBaseBorrow", "apyRewardBorrow", "totalSupplyUsd", "totalBorrowUsd")
+        )
+        minted = str(row.get("mintedCoin") or "").upper()
+        free = opt_finite_float(row.get("debtCeilingUsd")) if minted else None
+        cash = supplied if free is None else borrowed + free
+        used = min(100.0, max(0.0, borrowed / cash * 100.0)) if cash > 0.0 and borrowed >= 0.0 else None
+        rate = max(0.0, base - reward) if base > 0.0 else 0.0
+        out.append(LoanMarket(str(row["pool"]), rate, used, supplied, not minted or "USD" in minted))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
 class BorrowGateDecision:
     """Fail-closed live borrow rate and utilization gate evaluation."""
 

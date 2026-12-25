@@ -5,6 +5,7 @@ Extracted verbatim from ``hl_quant.hl_autopilot`` (now a re-export facade)."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import math
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ import pandas as pd
 from hl_quant.autopilot.tick_history import _numeric_column, _ordered_ticks
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.num import as_float
+from hl_quant.common.parquet import read_parquet_file
+from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.autopilot.config import HOURS_PER_YEAR, logger
 from hl_quant.autopilot.sleeve_quality import _slice_current_config_epoch, standardize_returns_for_cusum
 
@@ -29,7 +32,7 @@ def extract_ticks_parquet_z_returns(
     if not path.is_file():
         return []
     try:
-        df = pd.read_parquet(path)
+        df = read_parquet_file(path)
     except Exception:
         return []
     if df is None or df.empty:
@@ -202,3 +205,19 @@ def apply_treasury_auto_sweep_to_state(
         max(new_idle_yield, as_float(state.get("cum_tier0_lending_yield_usd"))), 4
     )
     return state
+
+
+def tier0_apr_history(data_root: Path) -> dict[str, float]:
+    """Mean Tier-0 rate (APR %) the fund's ticks recorded on each UTC day."""
+    ticks_path = portfolio_store(data_root).ticks
+    if not ticks_path.is_file():
+        return {}
+    try:
+        df = pd.read_parquet(ticks_path, columns=["tick_ms", "tier0_lending_apr_pct"]).dropna()
+        days = pd.to_datetime(df["tick_ms"], unit="ms", utc=True).dt.strftime("%Y-%m-%d")
+        rates = df["tier0_lending_apr_pct"].astype(float).groupby(days).mean()
+    except Exception as exc:
+        # Intentional broad catch: a journal without the column or an unreadable one only loses the history.
+        logger.debug("tier0 rate history skipped: %s", exc)
+        return {}
+    return {str(day): round(float(rate), 4) for day, rate in rates.items() if math.isfinite(float(rate))}

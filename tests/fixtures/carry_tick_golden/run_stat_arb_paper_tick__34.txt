@@ -222,6 +222,8 @@
     "equity_usd": "float64",
     "exit_only": "bool",
     "free_cash_usd": "float64",
+    "gross_leverage": "float64",
+    "gross_notional_usd": "float64",
     "nav_guard_triggered": "bool",
     "observed_at_utc": "str",
     "open_pairs": "int64",
@@ -249,7 +251,9 @@
      false,
      false,
      "dev",
-     "f62461741ebd"
+     "f62461741ebd",
+     null,
+     null
     ],
     [
      1796003600000,
@@ -266,7 +270,9 @@
      false,
      false,
      "dev",
-     "f62461741ebd"
+     "f62461741ebd",
+     21875.0,
+     0.226
     ]
    ]
   },

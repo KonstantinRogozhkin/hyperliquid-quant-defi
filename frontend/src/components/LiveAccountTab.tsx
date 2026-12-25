@@ -11,13 +11,11 @@ import {
 } from "../helpers";
 import { apiErrorMessage, apiFetch, ensureOk } from "../apiClient";
 import { useLang } from "../i18n";
+import { cutOffTotal, samePair, useFollowedPair, useLiveArbSpreads } from "../liveArbSpreads";
 import { startVisiblePolling } from "../visibilityPolling";
-import type {
-  LiveAccountPayload,
-  LiveArbSpreadRow,
-  LiveArbSpreadsPayload,
-} from "../types";
+import type { LiveAccountPayload, LiveArbSpreadRow } from "../types";
 import { useWalletSession } from "../walletSession";
+import { NoSpreads, SpreadsShown } from "./LiveArbNotes";
 import { LiveArbSpreadModal } from "./LiveArbSpreadModal";
 import {
   WalletBalancesTable,
@@ -127,10 +125,6 @@ export function LiveAccountTab({
   const [accountLoading, setAccountLoading] = useState<boolean>(false);
   const [accountError, setAccountError] = useState<string | null>(null);
 
-  const [spreads, setSpreads] = useState<LiveArbSpreadsPayload | null>(null);
-  const [spreadsLoading, setSpreadsLoading] = useState<boolean>(showSpreads);
-  const [spreadsError, setSpreadsError] = useState<string | null>(null);
-
   const [venueTypeFilter, setVenueTypeFilter] = useState<"ALL" | "CEX" | "DEX">("ALL");
   const [venueFilter, setVenueFilter] = useState<string>("ALL");
   const [coinFilter, setCoinFilter] = useState<string>("");
@@ -143,19 +137,29 @@ export function LiveAccountTab({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
 
   const [selectedRow, setSelectedRow] = useState<LiveArbSpreadRow | null>(null);
+  const {
+    spreads,
+    loading: spreadsLoading,
+    error: spreadsError,
+    load: loadSpreads,
+    pending: spreadsPending,
+  } = useLiveArbSpreads(showSpreads, {
+    scope: proMode ? pairScope : "hl",
+    coin: coinFilter,
+    venue: venueFilter,
+    minSpreadApr,
+    minVolUsd,
+  });
 
   const mountedRef = useRef<boolean>(true);
   const accountReqSeqRef = useRef<number>(0);
   const accountAbortRef = useRef<AbortController | null>(null);
-  const spreadsReqSeqRef = useRef<number>(0);
-  const spreadsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       accountAbortRef.current?.abort();
-      spreadsAbortRef.current?.abort();
     };
   }, []);
 
@@ -225,49 +229,6 @@ export function LiveAccountTab({
     [showWallet, session?.authenticated, session?.address, selectedAddress, network, expireSession],
   );
 
-  const loadSpreads = useCallback(
-    async (force = false) => {
-      if (!showSpreads) return;
-      spreadsAbortRef.current?.abort();
-      const controller = new AbortController();
-      spreadsAbortRef.current = controller;
-      const seq = ++spreadsReqSeqRef.current;
-      setSpreadsLoading(true);
-      try {
-        const params = new URLSearchParams({ limit: "500" });
-        if (proMode && pairScope === "all") params.set("include_cross_venue", "true");
-        if (force) params.set("force", "true");
-        const url = `/api/v1/live/arb-spreads?${params.toString()}`;
-        const res = await apiFetch(url, { signal: controller.signal });
-        if (!mountedRef.current || controller.signal.aborted || seq !== spreadsReqSeqRef.current) {
-          return;
-        }
-        await ensureOk(res, url);
-        const body = (await res.json()) as LiveArbSpreadsPayload;
-        if (!mountedRef.current || controller.signal.aborted || seq !== spreadsReqSeqRef.current) {
-          return;
-        }
-        setSpreads(body);
-        setSpreadsError(null);
-      } catch (err) {
-        if (
-          !mountedRef.current ||
-          controller.signal.aborted ||
-          (err instanceof DOMException && err.name === "AbortError") ||
-          seq !== spreadsReqSeqRef.current
-        ) {
-          return;
-        }
-        setSpreadsError(apiErrorMessage(err));
-      } finally {
-        if (mountedRef.current && !controller.signal.aborted && seq === spreadsReqSeqRef.current) {
-          setSpreadsLoading(false);
-        }
-      }
-    },
-    [showSpreads, proMode, pairScope],
-  );
-
   const handleRowSelect = useCallback((row: LiveArbSpreadRow) => {
     setSelectedRow(row);
   }, []);
@@ -288,6 +249,8 @@ export function LiveAccountTab({
   const isDegraded = (...sections: string[]) => sections.some((name) => account?.degraded_sections?.includes(name));
   const sectionCount = (section: string | string[], count: number) =>
     isDegraded(...[section].flat()) ? "—" : fmtInt(count);
+  // The accounts of HIP-3 builder dexes are separate requests: without them positions and orders are incomplete.
+  const ORDER_SECTIONS = ["open_orders", "hip3", "hip3_orders"];
   const sectionDown = t("Hyperliquid did not return this section, so it is unknown now.", "Hyperliquid не прислал этот раздел: данных сейчас нет.");
 
   const sortProps = (field: Exclude<ArbSortField, "default">) => ({
@@ -383,7 +346,7 @@ export function LiveAccountTab({
         const effVolUsd = Math.min(r.hl_vol_m, r.venue_vol_m > 0 ? r.venue_vol_m : r.hl_vol_m) * 1e6;
         if (effVolUsd < minVolUsd) return false;
       }
-      if (hideTraps && r.risk_flags?.some((f) => f === "ADVERSE_BASIS" || f === "ORACLE_DECOUPLING")) {
+      if (hideTraps && r.risk_flags?.some((f) => f === "ADVERSE_BASIS" || f === "ORACLE_DECOUPLING" || f === "PRICE_GAP")) {
         return false;
       }
       return true;
@@ -424,8 +387,8 @@ export function LiveAccountTab({
   const pageSize = 60;
   const [spreadLimit, setSpreadLimit] = useState(pageSize);
   const visibleSpreads = useMemo(
-    () => filteredSpreads.slice(0, simpleMarket ? spreadLimit : pageSize),
-    [filteredSpreads, simpleMarket, spreadLimit],
+    () => filteredSpreads.slice(0, spreadLimit),
+    [filteredSpreads, spreadLimit],
   );
   const venues = useMemo(() => {
     const labels = new Map<string, string>();
@@ -443,19 +406,11 @@ export function LiveAccountTab({
 
   const selectedRowIndex = useMemo(() => {
     if (!selectedRow) return -1;
-    return visibleSpreads.findIndex(
-      (r) => r.coin === selectedRow.coin && r.venue === selectedRow.venue && r.short_hl === selectedRow.short_hl,
-    );
+    return visibleSpreads.findIndex((r) => samePair(r, selectedRow));
   }, [selectedRow, visibleSpreads]);
 
-  const activeModalRow = useMemo(() => {
-    if (!selectedRow) return null;
-    if (selectedRowIndex >= 0) return visibleSpreads[selectedRowIndex];
-    const fresh = (spreads?.rows ?? []).find(
-      (r) => r.coin === selectedRow.coin && r.venue === selectedRow.venue && r.short_hl === selectedRow.short_hl,
-    );
-    return fresh ?? selectedRow;
-  }, [selectedRow, selectedRowIndex, visibleSpreads, spreads]);
+  const { row: activeModalRow, gone: modalPairGone } = useFollowedPair(selectedRow, spreads);
+  const hiddenTotal = cutOffTotal(spreads, minSpreadApr);
 
   const availableAccounts = session?.available_accounts ?? [];
   const summary = account?.summary;
@@ -515,7 +470,7 @@ export function LiveAccountTab({
                 <div className="section-sub">
                   {session?.authenticated
                     ? t(
-                        `Live updates every ${pollSec || "manual"}s · 0 load when tab is closed`,
+                        `${pollSec ? `Live updates every ${pollSec}s` : "Manual updates"} · 0 load when tab is closed`,
                         `Живое обновление (${pollSec ? `${pollSec}с` : "вручную"}) · 0 нагрузки при закрытой вкладке`,
                       )
                     : t(
@@ -694,7 +649,7 @@ export function LiveAccountTab({
                         <span className="badge badge-cyan" style={{ marginRight: 6 }}>
                           {account.is_unified_account ? "Unified" : "Standard"}
                         </span>
-                        {account.network.toUpperCase()} · {shortAddr(account.account_address)}
+                        {account.network.toUpperCase()} · {shortAddr(account.account_address)}{summary.staking_equity_usd ? ` · ${t("HYPE staking", "Стейкинг HYPE")}: ${fmtUsd(summary.staking_equity_usd)}` : ""}
                       </div>
                     </div>
 
@@ -736,7 +691,7 @@ export function LiveAccountTab({
                       <div className="card">
                         <div className="kpi-label">{t("Active Exposure", "Позиции и ордера")}</div>
                         <div className="kpi-value">
-                          {summary.open_positions_count} / {summary.open_orders_count ?? "—"}
+                          {sectionCount("hip3", summary.open_positions_count)} / {summary.open_orders_count ?? "—"}
                         </div>
                         <div className="kpi-sub">
                           {t("Gross Notional", "Номинал")}: {fmtUsd(summary.gross_notional_usd)} · Δ{" "}
@@ -752,8 +707,8 @@ export function LiveAccountTab({
                       <div className="subtabs" role="group" aria-label={t("Account details", "Детали счёта")}>
                         {(
                           [
-                            ["positions", `${t("Positions", "Открытые позиции")} (${account.positions.length})`],
-                            ["orders", `${t("Active Orders", "Активные ордера")} (${sectionCount("open_orders", account.open_orders.length)})`],
+                            ["positions", `${t("Positions", "Открытые позиции")} (${sectionCount("hip3", account.positions.length)})`],
+                            ["orders", `${t("Active Orders", "Активные ордера")} (${sectionCount(ORDER_SECTIONS, account.open_orders.length)})`],
                             [
                               "balances",
                               `${t("Spot & HLP", "Spot и HLP")} (${sectionCount(["vaults", "subaccounts"], account.spot_balances.length + account.vaults.length + account.subaccounts.length)})`,
@@ -776,10 +731,9 @@ export function LiveAccountTab({
                         <>
                           {account.positions.length === 0 ? (
                             <div className="muted">
-                              {t(
-                                "No open perpetual positions on this account.",
-                                "На этом счёте сейчас нет открытых фьючерсных позиций.",
-                              )}
+                              {isDegraded("hip3")
+                                ? sectionDown
+                                : t("No open perpetual positions on this account.", "На этом счёте сейчас нет открытых фьючерсных позиций.")}
                             </div>
                           ) : (
                             <WalletPositionsTable positions={account.positions} proMode={proMode} />
@@ -791,7 +745,7 @@ export function LiveAccountTab({
                         <>
                           {account.open_orders.length === 0 ? (
                             <div className="muted">
-                              {isDegraded("open_orders") ? sectionDown : t("No active resting orders on the book.", "Нет активных заявок в стакане.")}
+                              {isDegraded(...ORDER_SECTIONS) ? sectionDown : t("No active resting orders on the book.", "Нет активных заявок в стакане.")}
                             </div>
                           ) : (
                             <WalletOpenOrdersTable orders={account.open_orders} />
@@ -830,11 +784,11 @@ export function LiveAccountTab({
                       {/* Legacy full view used by standalone LiveAccountTab tests */}
                       <section className="card">
                         <h3 className="section-title" style={{ marginBottom: 10 }}>
-                          {t("Open Perpetual Positions", "Открытые фьючерсные позиции")} ({account.positions.length})
+                          {t("Open Perpetual Positions", "Открытые фьючерсные позиции")} ({sectionCount("hip3", account.positions.length)})
                         </h3>
                         {account.positions.length === 0 ? (
                           <div className="muted">
-                            {t("No open perpetual positions on this account.", "Нет открытых фьючерсных позиций.")}
+                            {isDegraded("hip3") ? sectionDown : t("No open perpetual positions on this account.", "Нет открытых фьючерсных позиций.")}
                           </div>
                         ) : (
                           <WalletLegacyPositionsTable positions={account.positions} />
@@ -843,7 +797,7 @@ export function LiveAccountTab({
 
                       <section className="card">
                         <h3 className="section-title" style={{ marginBottom: 10 }}>
-                          {t("Resting Open Orders", "Активные ордера")} ({sectionCount("open_orders", account.open_orders.length)})
+                          {t("Resting Open Orders", "Активные ордера")} ({sectionCount(ORDER_SECTIONS, account.open_orders.length)})
                         </h3>
                         {account.open_orders.map((oo, idx) => (
                           <div key={String(oo.oid ?? idx)} className="mono" style={{ fontSize: 13 }}>
@@ -879,8 +833,8 @@ export function LiveAccountTab({
             <div>
               <h2 className="section-title">
                 {simpleMarket ? t("Exchange data", "Данные бирж") : t(
-                  "Live Cross-Exchange Arbitrage Spreads (8 Exchanges)",
-                  "Живые межбиржевые арбитражные спреды (8 бирж)",
+                  "Live Cross-Exchange Arbitrage Spreads",
+                  "Живые межбиржевые арбитражные спреды",
                 )}
               </h2>
               <div className="section-sub">
@@ -898,7 +852,7 @@ export function LiveAccountTab({
                               : t(
                               `Updated ${spreads.observed_at_utc ?? "—"} · ${venuesOk.length} live feeds (${venuesOk.join(", ")})`,
                               `Обновлено ${spreads.observed_at_utc ?? "—"} · активных бирж: ${venuesOk.length} (${venuesOk.join(", ")})`,
-                            )}
+                            )}{spreads.price_mismatch_count ? ` · ${t("hidden, prices over 15% apart", "скрыто пар с разрывом цены больше 15%")}: ${fmtInt(spreads.price_mismatch_count)}` : ""}
                           </span>
                           {failedEntries.map(([v, err]) => (
                             <span key={`fail-${v}`} className="badge badge-danger" title={err}>
@@ -907,7 +861,7 @@ export function LiveAccountTab({
                           ))}
                           {staleEntries.map(([v, ageS]) => (
                             <span key={`stale-${v}`} className="badge badge-warn">
-                              {t("Stale", "Устарел")}: {v} ({Math.round(ageS)}
+                              {t("Stale", "Устарел")}: {v} ({fmtInt(ageS)}
                               {t("s", "с")})
                             </span>
                           ))}
@@ -1037,7 +991,7 @@ export function LiveAccountTab({
                 {(
                   [
                     ["hl", t("HL pairs", "Только HL")],
-                    ["all", t("All 8×8", "Все 8×8")],
+                    ["all", t("All venue pairs", "Все пары бирж")],
                   ] as const
                 ).map(([scope, label]) => (
                   <button
@@ -1118,9 +1072,7 @@ export function LiveAccountTab({
               )}
             </div>
           ) : filteredSpreads.length === 0 ? (
-            <div className="muted">
-              {t("No cross-exchange pairs match current filters.", "Нет межбиржевых пар под выбранные фильтры.")}
-            </div>
+            <NoSpreads pending={spreadsPending} received={spreads?.rows?.length ?? 0} total={hiddenTotal} />
           ) : (
             <div className="table-wrap">
               <table className={simpleMarket ? "market-table" : undefined}>
@@ -1150,10 +1102,7 @@ export function LiveAccountTab({
                 </thead>
                 <tbody>
                   {visibleSpreads.map((row) => {
-                    const isSelected =
-                      selectedRow?.coin === row.coin &&
-                      selectedRow?.venue === row.venue &&
-                      selectedRow?.short_hl === row.short_hl;
+                    const isSelected = selectedRow !== null && samePair(selectedRow, row);
                     const effPayback = row.effective_breakeven_hours ?? row.breakeven_hours;
                     const paybackTitle =
                       row.effective_breakeven_hours !== undefined &&
@@ -1207,10 +1156,10 @@ export function LiveAccountTab({
                                     </span>
                                   );
                                 }
-                                if (flag === "ORACLE_DECOUPLING") {
+                                if (flag === "ORACLE_DECOUPLING" || flag === "PRICE_GAP") {
                                   return (
                                     <span key={flag} className="badge badge-danger">
-                                      {t("⚠️ Oracle", "⚠️ Оракул")}
+                                      {flag === "PRICE_GAP" ? t("⚠️ Price gap", "⚠️ Разрыв цены") : t("⚠️ Oracle", "⚠️ Оракул")}
                                     </span>
                                   );
                                 }
@@ -1324,14 +1273,20 @@ export function LiveAccountTab({
             </div>
           )}
 
-          {simpleMarket && visibleSpreads.length < filteredSpreads.length && (
-            <button type="button" className="btn more-spreads" onClick={() => setSpreadLimit((n) => n + pageSize)}>
-              {t("Show more pairs", "Показать ещё пары")}
-            </button>
+          {filteredSpreads.length > 0 && (
+            <SpreadsShown
+              shown={visibleSpreads.length}
+              matching={filteredSpreads.length}
+              received={spreads?.rows?.length ?? 0}
+              total={hiddenTotal}
+              onMore={() => setSpreadLimit((n) => n + pageSize)}
+            />
           )}
           {activeModalRow && (
             <LiveArbSpreadModal
               row={activeModalRow}
+              gone={modalPairGone}
+              onOpenReversed={() => setSelectedRow(modalPairGone?.reversed ?? null)}
               onClose={() => setSelectedRow(null)}
               position={
                 selectedRowIndex >= 0 && visibleSpreads.length > 1

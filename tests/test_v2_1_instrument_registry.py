@@ -155,9 +155,10 @@ def test_asset_class_and_us_equity_classification() -> None:
     assert classify_asset_class("xyz:GOLD") is AssetClass.COMMODITY
     assert classify_asset_class("xyz:SILVER") is AssetClass.COMMODITY
     assert classify_asset_class("xyz:CL") is AssetClass.COMMODITY
-    assert classify_asset_class("io:ANTH") is AssetClass.PRE_IPO
-    assert classify_asset_class("xyz:SPCX") is AssetClass.PRE_IPO
-    assert classify_asset_class("xyz:ANT") is AssetClass.PRE_IPO
+    assert classify_asset_class("io:OAI") is AssetClass.PRE_IPO
+    # Nasdaq listings: SPCX since 2026-06-12, SKHY (ADS) since 2026-07-10, ANT since 2026-11-19
+    for listed in ("xyz:SPCX", "xyz:SKHY", "xyz:ANT", "io:ANTH"):
+        assert classify_asset_class(listed) is AssetClass.US_EQUITY
     assert classify_asset_class("xyz:EUR") is AssetClass.FX
     assert classify_asset_class("xyz:JPY") is AssetClass.FX
 
@@ -167,7 +168,8 @@ def test_asset_class_and_us_equity_classification() -> None:
     assert is_hip3_us_equity("xyz:SP500") is False
     assert is_hip3_us_equity("xyz:GOLD") is False
     assert is_hip3_us_equity("io:SKHX") is False
-    assert is_hip3_us_equity("io:ANTH") is False
+    assert is_hip3_us_equity("io:OAI") is False
+    assert is_hip3_us_equity("io:ANTH") is True
     assert is_hip3_us_equity("xyz:EUR") is False
 
 
@@ -202,7 +204,8 @@ def test_trading_session_calendar_23x5_and_off_hours() -> None:
     sun_ms = _et_ms(2026, 12, 6, 12, 0)
     assert is_hip3_underlying_off_hours("GOLD", sun_ms) is False
     assert is_hip3_underlying_off_hours("xyz:GOLD", sun_ms) is False
-    assert is_hip3_underlying_off_hours("io:ANTH", sun_ms) is False
+    assert is_hip3_underlying_off_hours("io:OAI", sun_ms) is False
+    assert is_hip3_underlying_off_hours("io:ANTH", sun_ms) is True
     assert is_hip3_underlying_off_hours("xyz:BTC", sun_ms) is False
     assert is_hip3_underlying_off_hours("NVDA", sun_ms) is True
     assert is_hip3_underlying_off_hours("xyz:NVDA", sun_ms) is True

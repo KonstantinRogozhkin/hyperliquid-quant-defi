@@ -15,9 +15,27 @@ from hl_quant.autopilot.expected_returns import compute_rebalance_expected_daily
 from hl_quant.autopilot.rebalance_plan import PlannedTransfers, RebalanceBands
 from hl_quant.autopilot.sleeve_quality import _sleeve_health_baseline_equity_usd
 from hl_quant.autopilot.tick_inputs import _ALPHA_SLEEVES, TickContext
+from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float
 from hl_quant.hl_portfolio_netting import compute_rebalance_flow_netting
 from hl_quant.log_safety import safe_exc_summary
+
+
+def _paid_flow_usd(netting_doc: dict[str, Any]) -> tuple[float, float]:
+    """``(gross flow, crossed flow)`` of the sleeves other than Crisis-CTA, whose fees are not in the netted cost.
+
+    An order of the CTA crossed with a sleeve's saves the sleeve its own side only.
+    """
+    gross = crossed = 0.0
+    for row in netting_doc.get("per_coin") or []:
+        flows = {k: as_float(v) for k, v in dict_or_empty(row.get("sleeves")).items()}
+        bought = sum(v for v in flows.values() if v > 0.0)
+        sold = -sum(v for v in flows.values() if v < 0.0)
+        for sleeve, flow in flows.items():
+            if sleeve != "crisis_cta" and flow != 0.0:
+                gross += abs(flow)
+                crossed += abs(flow) * min(bought, sold) / (bought if flow > 0.0 else sold)
+    return gross, crossed
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +47,8 @@ class RebalanceCosts:
     gross_before_rebal: float
     # One-way cost of the lots the stack holds now (``stack_leg_cost_bps``); None when it holds none.
     stack_bps: float | None = None
+    # One-way cost of Crisis-CTA's whole book at this tick's weights, in bps of its capital.
+    cta_bps: float = 0.0
 
     def bps(self, k_name: str) -> float:
         if self.cfg.use_sleeve_maker_rebalance_costs:
@@ -67,6 +87,14 @@ class RebalanceCosts:
         """
         dw = abs(as_float(tgt_w.get("hyperevm_yield_stack")) - as_float(act_w.get("hyperevm_yield_stack")))
         return self.yield_stack_leg_cost_usd(max(0.0, gross_usd) * dw)
+
+    def cta_flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], gross_usd: float) -> float:
+        """Cost of giving Crisis-CTA more or less capital: every leg of its book is traded in proportion.
+
+        Turnover inside its weights is charged apart (``cta_cost_ret``), on the capital it held before.
+        """
+        dw = abs(as_float(tgt_w.get("crisis_cta")) - as_float(act_w.get("crisis_cta")))
+        return max(0.0, gross_usd) * dw * self.cta_bps / 1e4
 
     @property
     def min_deployed(self) -> float:
@@ -134,6 +162,10 @@ class RebalanceCosts:
             return 0.0
         gross_flow = max(0.0, as_float(netting_doc.get("gross_flow_notional_usd")))
         netted_offset = max(0.0, as_float(netting_doc.get("netted_offset_usd")))
+        if netted_offset > 1e-6 and "crisis_cta" in (netting_doc.get("participating_sleeves") or []):
+            gross_flow, paid_offset = _paid_flow_usd(netting_doc)
+            raw_savings *= paid_offset / netted_offset
+            netted_offset = paid_offset
         if gross_flow <= 1e-6 or netted_offset <= 1e-6:
             return 0.0
         eff_frac = max(0.0, min(1.0, netted_offset / gross_flow))
@@ -166,6 +198,7 @@ class RotationQuote:
     eff_deadband_triggered: bool
     eff_rebal_cooldown_ok: bool
     est_yield_stack_cost_usd: float = 0.0
+    est_cta_cost_usd: float = 0.0
 
 
 def _price_rotation(
@@ -225,7 +258,22 @@ def _price_rotation(
         if not is_initial
         else 0.0
     )
-    est_rebal_cost_usd = max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd) + est_yield_stack_cost_usd
+    cta_floor_eff_pb = min(cfg.min_crisis_cta_floor_weight, cfg.max_directional_weight)
+    cta_floor_funding = bool(
+        planned_exec_weights.get("crisis_cta", 0.0) > actual_weights.get("crisis_cta", 0.0) + 0.005
+        and allocation.holdings.cta_active_now
+        and cta_floor_eff_pb > 0.0
+        and actual_weights.get("crisis_cta", 0.0) < cta_floor_eff_pb - 0.005
+    )
+    # A hedge below its floor is funded whatever its entry costs, so that cost does not weigh on the plan's payback.
+    est_cta_cost_usd = (
+        0.0
+        if is_initial or cta_floor_funding
+        else costs.cta_flow_cost_usd(planned_exec_weights, actual_weights, gross_before_rebal)
+    )
+    est_rebal_cost_usd = (
+        max(0.0, est_naive_cost_usd - est_flow_netting_savings_usd) + est_yield_stack_cost_usd + est_cta_cost_usd
+    )
 
     delta_expected_daily_net_carry_usd = 0.0
     payback_uncertainty_diag: dict[str, Any] = {
@@ -336,13 +384,6 @@ def _price_rotation(
         else:
             # Close the zero-cost negative-carry loophole: even a 0-fee transfer must not
             # degrade expected daily carry (except activating an under-floor Crisis-CTA hedge).
-            cta_floor_eff_pb = min(cfg.min_crisis_cta_floor_weight, cfg.max_directional_weight)
-            cta_floor_funding = bool(
-                allocation.holdings.cta_active_now
-                and cta_floor_eff_pb > 0.0
-                and actual_weights.get("crisis_cta", 0.0) < cta_floor_eff_pb - 0.005
-                and bands.exec_target_weights.get("crisis_cta", 0.0) > actual_weights.get("crisis_cta", 0.0) + 0.005
-            )
             rebal_payback_ok = (delta_expected_daily_net_carry_usd > 1e-9) or cta_floor_funding
 
     # Guard paid non-policy Yield Stack exits even when FixedTargetPolicy disables global payback gating.
@@ -405,4 +446,5 @@ def _price_rotation(
         eff_deadband_triggered=eff_deadband_triggered,
         eff_rebal_cooldown_ok=eff_rebal_cooldown_ok,
         est_yield_stack_cost_usd=est_yield_stack_cost_usd,
+        est_cta_cost_usd=est_cta_cost_usd,
     )

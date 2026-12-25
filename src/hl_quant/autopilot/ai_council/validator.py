@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from hl_quant.autopilot.ai_council.packet import FundStatePacket, SleeveStateRow
+from hl_quant.autopilot.ai_council.packet import FundStatePacket, SleeveStateRow, reserve_sleeve_id
 
 
 # Models round the weights they repeat: a holding within 1% of the current one has not grown.
@@ -44,10 +44,6 @@ class ValidationResult(BaseModel):
 
 def _sleeve_by_id(packet: FundStatePacket) -> dict[str, SleeveStateRow]:
     return {s.sleeve_id: s for s in packet.sleeves}
-
-
-def _find_reserve_weight(weights: Mapping[str, float], by_id: Mapping[str, SleeveStateRow]) -> float:
-    return sum(v for k, v in weights.items() if k in by_id and by_id[k].asset_class == "passive_reserve")
 
 
 def _find_fixed_weight(weights: Mapping[str, float], by_id: Mapping[str, SleeveStateRow]) -> float:
@@ -117,6 +113,8 @@ def validate_allocation(
         sleeve_cap = c.max_active_sleeve_weight if row.max_weight is None else min(c.max_active_sleeve_weight, row.max_weight)
         if not row.is_passive and _grew_over(w, cur_w, sleeve_cap):
             violations.append(f"active_sleeve_above_cap:{sid}:{w:.4f}>{sleeve_cap:.4f}")
+        elif row.is_passive and row.max_weight is not None and _grew_over(w, cur_w, row.max_weight):
+            violations.append(f"sleeve_above_cap:{sid}:{w:.4f}>{row.max_weight:.4f}")
         if row.is_xs_cluster:
             xs_total += w
             xs_held += cur_w
@@ -138,14 +136,15 @@ def validate_allocation(
             coin_net[coin] = coin_net.get(coin, 0.0) + w * frac
             coin_held[coin] = coin_held.get(coin, 0.0) + cur_w * frac
 
-    tier0_w = _find_reserve_weight(clean, by_id)
+    reserve_id = reserve_sleeve_id(packet)
+    tier0_w = clean.get(reserve_id, 0.0) if reserve_id is not None else 0.0
     ys_w = _find_fixed_weight(clean, by_id)
     held = {sid: row.current_weight for sid, row in by_id.items()}
     if _grew_over(xs_total, xs_held, c.xs_cap):
         violations.append(f"xs_cap_exceeded:{xs_total:.4f}>{c.xs_cap:.4f}")
     if _grew_over(cta_total, cta_held, c.cta_cap):
         violations.append(f"cta_cap_exceeded:{cta_total:.4f}>{c.cta_cap:.4f}")
-    if tier0_w < c.min_tier0_weight - 1e-6 and tier0_w < _find_reserve_weight(held, by_id) / _ROUNDING - 1e-6:
+    if tier0_w < c.min_tier0_weight - 1e-6 and tier0_w < held.get(reserve_id or "", 0.0) / _ROUNDING - 1e-6:
         violations.append(f"min_tier0_violated:{tier0_w:.4f}<{c.min_tier0_weight:.4f}")
     if _grew_over(ys_w, _find_fixed_weight(held, by_id), c.max_yield_stack_weight):
         violations.append(f"max_yield_stack_exceeded:{ys_w:.4f}>{c.max_yield_stack_weight:.4f}")
@@ -176,6 +175,6 @@ def hold_weights(packet: FundStatePacket) -> dict[str, float]:
     raw = {s.sleeve_id: max(0.0, s.current_weight) for s in packet.sleeves}
     total = sum(raw.values())
     if total <= 1e-9:
-        reserve = next((s.sleeve_id for s in packet.sleeves if s.asset_class == "passive_reserve"), None)
+        reserve = reserve_sleeve_id(packet)
         return {k: (1.0 if k == reserve else 0.0) for k in raw}
     return {k: round(v / total, 6) for k, v in raw.items()}

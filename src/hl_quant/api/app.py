@@ -59,7 +59,7 @@ from hl_quant.diagnostics.doctor import (
     build_testnet_alo_diagnostics,
     compute_job_phase_sla,
 )
-from hl_quant.domain.strategy_registry import api_route_aliases, artifact_file_entry
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, api_route_aliases, artifact_file_entry
 from hl_quant.hl_analytics_risk import (
     STRATEGY_NAMES,
     _read_parquet_cached,
@@ -155,11 +155,13 @@ __all__ = [
     "_enforce_same_origin",
     "_extract_prometheus_metric_names",
     "_has_explicit_param",
+    "_mask_evm_address",
     "_merge_prometheus_blocks",
     "_strip_prometheus_families",
     "_no_store",
     "_normalize_trades_status",
     "_normalize_trades_strategy",
+    "_opt_float",
     "_read_json",
     "_public_risk_watch",
     "_read_metamodel_positions",
@@ -423,6 +425,8 @@ def _audit_record(rec: dict[str, Any]) -> dict[str, Any]:
         "capital_base_usd": _opt_float(rec.get("capital_base_usd")),
         "capital_loss_pct": _opt_float(rec.get("capital_loss_pct")),
     }
+    if rec.get("event"):  # not a rebalance cycle: the orders and the neutrality check that followed one
+        out["event"] = str(rec["event"])
     if "surveillance_meta" in rec:
         out["surveillance_meta"] = sanitize_json(rec.get("surveillance_meta"))
     return out
@@ -680,9 +684,13 @@ def _normalize_trades_strategy(strategy: str | None) -> tuple[str | None, str]:
 
 
 def _resolve_strategy_route_id(raw_id: str, extra_aliases: dict[str, str] | None = None) -> str:
+    """Analytics id of a strategy named by any id or alias of the registry; an unknown name comes back as is."""
     cleaned = str(raw_id or "").strip()
     aliases = {**_STRATEGY_ROUTE_ALIASES, **(extra_aliases or {})}
-    return aliases.get(cleaned, cleaned)
+    if cleaned in aliases or cleaned in STRATEGY_NAMES:
+        return aliases.get(cleaned, cleaned)
+    spec = STRATEGY_REGISTRY.resolve(cleaned)
+    return spec.analytics_id if spec is not None and spec.analytics_id else cleaned
 
 
 class _DefaultNoStoreMiddleware:
@@ -927,8 +935,9 @@ def _enforce_same_origin(request: Request, expected_host: str, allowed_cors_orig
     _ = allowed_cors_origins  # CORS is GET-only and non-credentialed; never bypasses auth CSRF checks.
     origin = request.headers.get("origin", "").strip()
     if not origin:
+        # Browsers send Origin with every POST; without one only our own page or a non-browser client may pass.
         sec_fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
-        if sec_fetch_site == "cross-site":
+        if sec_fetch_site not in {"", "same-origin", "none"}:
             raise HTTPException(status_code=403, detail="Cross-site auth request rejected")
         return
     try:

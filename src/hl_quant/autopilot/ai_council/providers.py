@@ -96,6 +96,8 @@ class ToolCallRecord(BaseModel):
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     result_summary: dict[str, Any] = Field(default_factory=dict)
+    # Computed by the client and put into the prompt: the model did not call the tool.
+    precomputed: bool = False
 
 
 class LLMCallResult(BaseModel):
@@ -444,7 +446,9 @@ class OpenAIClient(_BaseHttpLLMClient):
             input_tokens=in_tok,
             cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+            estimated_cost_usd=_estimate_cost_usd(
+                self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+            ),
         )
 
     def generate_with_tools(
@@ -556,7 +560,9 @@ class OpenAIClient(_BaseHttpLLMClient):
             input_tokens=in_tok,
             cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+            estimated_cost_usd=_estimate_cost_usd(
+                self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+            ),
         )
 
 
@@ -676,7 +682,9 @@ class AnthropicClient(_BaseHttpLLMClient):
             input_tokens=in_tok,
             cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+            estimated_cost_usd=_estimate_cost_usd(
+                self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+            ),
         )
 
 
@@ -781,7 +789,9 @@ class GeminiClient(_BaseHttpLLMClient):
             input_tokens=in_tok,
             cached_input_tokens=cached_in_tok,
             output_tokens=out_tok,
-            estimated_cost_usd=_estimate_cost_usd(self.provider, in_tok, out_tok, model=self.model),
+            estimated_cost_usd=_estimate_cost_usd(
+                self.provider, in_tok, out_tok, model=self.model, cached_input_tokens=cached_in_tok
+            ),
         )
 
 

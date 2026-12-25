@@ -39,9 +39,9 @@ The v2 dashboard (`uid: hl-quant-defi-overview`, 8 rows) includes:
 7. **On-Chain Alpha (H2/H4/H5/H6) & Avellaneda-Stoikov MM** — whale liquidation walls, empirical $\kappa$ & $R^2$, `p50/p99` tick-to-quote latency.
 8. **16 UTC Worker Jobs Table & Artifact Freshness**.
 
-## 3. Critical & Warning Alert Rules (47 Rules — Exact Parity)
+## 3. Critical & Warning Alert Rules (52 Rules — Exact Parity)
 
-Two equivalent alert rule formats are provided (16 critical + 31 warning = 47 rules each):
+Two equivalent alert rule formats are provided (19 critical + 33 warning = 52 rules each):
 - **Prometheus native rules:** `docs/grafana/prometheus_alerts.yml` (include in `/etc/prometheus/alerts.yml` on `Prometheus 85`).
 - **Grafana Unified Alerting provisioning:** `docs/grafana/grafana_alert_rules.yml` (or configured directly in Grafana Alerting UI under folder **Hyperliquid Quant DeFi**).
 
@@ -52,14 +52,20 @@ Critical alerts covered, among others:
 - `HLHIP3OracleDivergenceCritical` (`> 30 bps`)
 - `HLSpotPerpDeltaOrMarginCritical` (`|Δ| > 2%` or perp liq distance `< 15%`)
 - `HLAutopilotRiskLimitBreach` (CTA sleeve `> 6%` or drift `> 6%`)
-- `HLStrategyDrawdownOrApiQuotaCritical` (current drawdown `hl_strategy_current_dd_pct > 5%` or API `> 0.85 req/$`)
+- `HLFundDrawdownCritical` (the live paper fund is more than `5%` below its peak; its own rule, so a losing book cannot hide it)
+- `HLStrategyDrawdownOrApiQuotaCritical` (a strategy with fund money: current drawdown `hl_strategy_current_dd_pct > 5%`, one alert per strategy; or API `> 0.85 req/$`)
+- `HLFundCircuitBreakerTripped` (the circuit breaker stops new risk in the fund), `HLMetricsRenderErrors` (sections of `/metrics` fail to build, so other alerts can stay silent)
+- `HLDoctorCriticalChecks` (one alert per check, `hl_doctor_check_status{check_id}`)
 - `HLYieldStackIssuerDepegCritical` (stablecoin of a Yield Stack issuer below `$0.97`; the fund sells a held lot after a second such reading)
 
 Warning alerts covered, among others:
-- `HLArtifactStale`, `HLDailyArtifactStale` (`mm_calibration` / `settlement_study` > 1620 min or missing), `HLSettlementStudyDegraded`, `HLTestnetALOFillRateLow`
+- `HLArtifactStale`, `HLDailyArtifactStale` (`mm_calibration` / `settlement_study` > 1620 min, `data_backup` / `uw_feed` > 1800 min, or missing), `HLSettlementStudyDegraded`, `HLTestnetALOFillRateLow`
+- `HLUnfundedStrategyDrawdown` (a book the fund holds none of is more than `5%` below its peak), `HLGlobalCircuitBreakerTripped` (Testnet is stopped; the fund has the critical rule), `HLDoctorWarningChecks` (one alert per check)
 - `HLTestnetDrawdownWarning`, `HLTestnetOrphanPositions`, `HLTestnetMarkOracleDislocation`, `HLTestnetCoinMarkOracleDislocation`
 - `HLTestnetRiskProbeStale`, `HLTestnetAttributionStale`, `HLTestnetExecutorStale` (audit log > 300 min), `HLOnchainEventsStale` (> 45 min)
 - `HLMarketDataFeedDown` (live price WebSocket closed or its snapshot older than 5 min, for 10 min)
 - `HLYieldStackIssuerPegWeak` (stablecoin of a Yield Stack issuer below `$0.99`, no more buying), `HLYieldStackIssuerPricesStale` (its readings older than an hour)
+
+> **Order of an update:** the rules use metrics of the same release (`hl_strategy_fund_weight_pct`, `hl_doctor_check_status`, `hl_fund_circuit_breaker_tripped`). Deploy the backend first, then load the rule files.
 
 > **Note on Telegram delivery in Grafana:** Ensure either Grafana's built-in **Contact points** has a Telegram bot token + `chat_id`, or fix `telegram_configs[].chat_id` on external `Alertmanager Telegram` (`http://host.docker.internal:19093`).

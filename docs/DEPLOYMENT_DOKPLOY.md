@@ -103,7 +103,7 @@ Under **GitHub → Settings → Secrets and variables → Actions**:
 
 1. Every change enters `main` via a **Pull Request** gated by `ci.yml` (`tests` + `frontend`).
 2. Merging to `main` triggers `.github/workflows/release.yml`:
-   - `gate`: verifies the target commit is still the tip of `main`.
+   - `gate`: verifies that `main` has no newer commit that needs a release of its own. A newer docs commit starts no release, so it does not stop this one.
    - `verify-typecheck` (sharded pyright), `verify-unit` (`ruff`, `check-portfolio`, `pytest`) and `verify-frontend` (`tsc` + Vitest) run on the exact release SHA in parallel with the image build.
    - `build-and-push`: builds `hl-backend`, `hl-worker`, `hl-frontend` with `BUILD_SHA=$GITHUB_SHA`, runs pre-push container smoke tests (`/healthz`, `/build-info.json`, `/api/v1/overview`, worker 47-job scheduler & SDK check), waits until all three `verify-*` jobs succeeded, and only then pushes immutable `ghcr.io/<owner>/hl-*:sha-<GITHUB_SHA>` tags.
    - `deploy-dokploy` (needs every `verify-*` job and `build-and-push`): calls `scripts/ops/deploy_dokploy.py` to pin `DEPLOY_SHA=<GITHUB_SHA>` in Dokploy, trigger `compose.deploy`, wait for `status == done`, and assert frontend, backend, and `worker_status.build_sha` all serve the exact `GITHUB_SHA`.

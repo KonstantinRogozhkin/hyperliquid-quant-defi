@@ -1,7 +1,7 @@
 """Strictly causal pure-NumPy/Pandas signal adapters for the 4 Alpha Hunt v1 forward-paper tracks.
 
 Delegates to the shared kernels in :mod:`hl_quant.alpha.multi_class_signals` with strict
-``bar_utc < as_of_utc`` / ``day < as_of_day`` / ``date < as_of_day`` cutoffs and zero ML dependencies.
+closed-bar / ``day < as_of_day`` / ``date < as_of_day`` cutoffs and zero ML dependencies.
 
 Return contract matches ``goal100_signals.py`` and ``super_alpha_signals.py``:
 - ``None``: required feed/history missing -> skip rebalance.
@@ -46,7 +46,7 @@ def _ah1_btc_resid_mr(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_ts: pd
         return None
     sub = df.copy()
     sub["bar_utc"] = pd.to_datetime(sub["bar_utc"], utc=True)
-    sub = sub[sub["bar_utc"] < cutoff_ts]
+    sub = sub[sub["bar_utc"] < cutoff_ts.floor("4h")]  # closed bars only: the tick runs 50 minutes into the current one
     if sub.empty:
         return None
     close = sub.pivot_table(index="bar_utc", columns="coin", values="close", aggfunc="last").sort_index()
@@ -60,14 +60,13 @@ def _ah1_btc_resid_mr(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_ts: pd
         return None
 
     p = spec.params
-    # On 4h bars, multiply bar dollar volume by 6 to approximate 24h sum inside rolling(168)/7
-    dvol_equiv = qvol * 6.0
     scores = compute_c3_btc_resid_mr_scores(
         close,
-        dvol_equiv,
+        qvol,
         beta_window_hours=int(p.get("beta_window_bars", 18)),
         rev_window_hours=int(p.get("rev_window_bars", 6)),
         min_daily_vol_usd=float(p.get("min_daily_vol_usd", 1_000_000.0)),
+        week_bars=42,
     )
     if scores.empty:
         return None
@@ -89,11 +88,11 @@ def _ah1_inst_vs_upbit(spec: Goal100Spec, snapshot: MarketSnapshot, cutoff_day: 
     sub = sub[sub["day"] < cutoff_day]
     if sub.empty:
         return None
-    venues = set(sub["venue"].astype(str).str.lower().unique())
-    if "upbit" not in venues or not ({"coinbase", "kraken"} & venues):
-        return None
-
     sub["venue"] = sub["venue"].astype(str).str.lower()
+    # An exchange without the last closed day would count as zero volume and turn the signs of a third of the book.
+    last_day = sub[sub["day"] == cutoff_day - pd.Timedelta(days=1)]
+    if not {"coinbase", "kraken", "upbit"} <= set(last_day["venue"]):
+        return None
     cb = sub[sub["venue"] == "coinbase"].pivot_table(index="day", columns="coin", values="quote_vol", aggfunc="sum").sort_index()
     kr = sub[sub["venue"] == "kraken"].pivot_table(index="day", columns="coin", values="quote_vol", aggfunc="sum").sort_index()
     up = sub[sub["venue"] == "upbit"].pivot_table(index="day", columns="coin", values="quote_vol", aggfunc="sum").sort_index()
@@ -144,7 +143,8 @@ def _ah1_uw_callimb_fade(
         z_window_days=int(p.get("z_window_days", 30)),
         target_gross=float(p.get("target_gross", 0.50)),
         scale_slope=float(p.get("scale_slope", 0.70)),
-        rebalance_days=int(p.get("rebalance_days", 2)),
+        rebalance_days=1,  # the tracker keeps the 48h step
+        lag_days=0,  # ``agg`` ends on the last closed day
     )
     pos = float(pos_s.iloc[-1])
     if not np.isfinite(pos) or abs(pos) < 1e-6:

@@ -6,7 +6,7 @@ from typing import Any
 
 from hl_quant import cross_dex_scanner as cds
 from hl_quant.alpha.carry.cex_dex.models import CEX_VENUES
-from hl_quant.alpha.carry.cex_dex.spreads import _hours_to_upcoming_cex_settlement
+from hl_quant.alpha.carry.cex_dex.spreads import _hours_to_upcoming_cex_settlement, settles_hourly
 from hl_quant.apps.cex_dex.context import EntryBudget, PairMarket, PairTick
 from hl_quant.apps.cex_dex.history import SpreadHistory
 from hl_quant.apps.cex_dex.market import fetch_binance_open_interest_usd
@@ -132,7 +132,7 @@ def screen_spread(
         next_funding_ms=next_cex_ms_cand,
         interval_hours=cex_interval_h_cand,
     )
-    cand_is_hourly_or_continuous = bool(cex_interval_h_cand <= 1.05 or v in ("kraken_futures", "deribit_usdc"))
+    cand_is_hourly_or_continuous = settles_hourly(v, cex_interval_h_cand)
     cand_cex_open_window_ok = (
         (not tick.cfg.enforce_cex_settlement_clock) or cand_is_hourly_or_continuous or (hrs_to_cex_cand <= 6.5)
     )

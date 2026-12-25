@@ -9,6 +9,7 @@ type WithBreaker = Pick<OverviewPayload, "circuit_breaker"> | null | undefined;
 
 const REASONS: Record<string, Bi> = {
   h6_critical_stress: { en: "Short-term order-book / oracle stress (H6)", ru: "Кратковременный стресс стакана / оракула (H6)" },
+  h6_feed_stale: { en: "Market stress scan is out of date (H6)", ru: "Скан рыночного стресса устарел (H6)" },
   mark_oracle_divergence: { en: "Mark vs Oracle price divergence", ru: "Расхождение Mark и Oracle цены" },
   nav_guard_triggered: { en: "Autopilot NAV Guard triggered", ru: "Сработал NAV Guard автопилота" },
   reconciliation_drift: { en: "Exchange vs ledger reconciliation drift", ru: "Расхождение локального учёта с биржей" },
@@ -58,13 +59,16 @@ function reasonText(codes: string[]): Bi {
   return { en: labels.map((l) => l.en).join("; "), ru: labels.map((l) => l.ru).join("; ") };
 }
 
+/** Books whose page id is not the key their state has in `/overview`. */
+const OVERVIEW_KEY: Record<string, string> = { spot_perp: "spot_perp_paper", cross_dex: "cross_dex_paper", metamodel: "paper", metamodel_paper: "paper" };
+
 /** Why the books open nothing now, or null. `strategyId`: what that book itself recorded on its last tick. */
 export function entryHaltReason(data: OverviewPayload | null, strategyId?: string): Bi | null {
   if (strategyId === undefined) {
     const fund = fundBreaker(data?.circuit_breaker);
     return fund?.tripped ? reasonText((fund.reasons ?? []).map((r: CircuitBreakerReason) => r.code ?? "")) : null;
   }
-  const book = (data as Record<string, unknown> | null)?.[strategyId] as { entry_halt?: { reason?: unknown } } | null | undefined;
+  const book = (data as Record<string, unknown> | null)?.[OVERVIEW_KEY[strategyId] ?? strategyId] as { entry_halt?: { reason?: unknown } } | null | undefined;
   const reason = book?.entry_halt?.reason;
   return typeof reason === "string" && reason ? reasonText(reason.split(",")) : null;
 }

@@ -35,6 +35,7 @@ def _emit_strategy_row(
     sharpe_90d: Any = None,
     beta_btc: Any = None,
     current_dd_pct: Any = None,
+    fund_weight_pct: Any = None,
 ) -> None:
     """Emit standardized unified strategy-leaderboard gauges sharing identical labels."""
     lbl = {"strategy": strategy, "category": category, "mode": mode}
@@ -62,6 +63,8 @@ def _emit_strategy_row(
         b.emit("hl_strategy_sharpe_90d", sharpe_90d, help_text="Trailing 90D Sharpe ratio (>=5 calendar days)", labels=lbl)
     if beta_btc is not None:
         b.emit("hl_strategy_beta_btc", beta_btc, help_text="OLS beta against BTC daily simple returns", labels=lbl)
+    if fund_weight_pct is not None:
+        b.emit("hl_strategy_fund_weight_pct", fund_weight_pct, help_text="Share of the fund held in this strategy %", labels=lbl)
 
 
 def collect_spot_perp_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
@@ -102,6 +105,7 @@ def collect_spot_perp_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
             leverage=_num(sp_rt.get("gross_leverage")) or 0.0,
             max_dd_pct=max_dd,
             current_dd_pct=_lb_current_dd("spot_perp"),
+            fund_weight_pct=ctx.fund_weights_pct.get("spot_perp_paper"),
             share_price=_num(sp.get("share_price")) or (eq / sc if sc > 0 else 1.0),
             sharpe_90d=sh90,
             beta_btc=beta,
@@ -150,6 +154,7 @@ def collect_cross_dex_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None
             leverage=round(gross_ntl / max(eq, 1.0), 3),
             max_dd_pct=max_dd,
             current_dd_pct=_lb_current_dd("cross_dex"),
+            fund_weight_pct=ctx.fund_weights_pct.get("cross_dex_paper"),
             share_price=round(eq / sc, 6) if sc > 0 else 1.0,
             sharpe_90d=sh90,
             beta_btc=beta,
@@ -199,6 +204,7 @@ def collect_hip3_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             leverage=round(gross_ntl / max(eq, 1.0), 3),
             max_dd_pct=max_dd,
             current_dd_pct=_lb_current_dd("hip3_paper"),
+            fund_weight_pct=ctx.fund_weights_pct.get("hip3_paper"),
             share_price=round(eq / sc, 6) if sc > 0 else 1.0,
             sharpe_90d=sh90,
             beta_btc=beta,
@@ -251,6 +257,7 @@ def collect_cex_dex_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             leverage=round(gross_ntl / max(eq, 1.0), 3),
             max_dd_pct=max_dd,
             current_dd_pct=_lb_current_dd("cex_dex_paper"),
+            fund_weight_pct=ctx.fund_weights_pct.get("cex_dex_paper"),
             share_price=round(eq / sc, 6) if sc > 0 else 1.0,
             sharpe_90d=sh90,
             beta_btc=beta,
@@ -302,6 +309,7 @@ def collect_stat_arb_strategy_row(b: _PromBuilder, ctx: MetricsContext) -> None:
             leverage=round(gross_ntl / max(eq, 1.0), 3),
             max_dd_pct=max_dd,
             current_dd_pct=_lb_current_dd("stat_arb_paper"),
+            fund_weight_pct=ctx.fund_weights_pct.get("stat_arb_paper"),
             share_price=round(eq / sc, 6) if sc > 0 else 1.0,
             sharpe_90d=sh90,
             beta_btc=beta,
@@ -315,6 +323,7 @@ def collect_extra_strategy_rows(b: _PromBuilder, ctx: MetricsContext) -> None:
     overview = ctx.overview
     boros_live_apr = ctx.boros_live_apr
     boros_util_pct = ctx.boros_util_pct
+    _lb_fields, _, _ = leaderboard_lookups(ctx)
     for extra_key, extra_cat in (
         ("boros_paper", "Rates"),
         ("micro_alpha_paper", "MicroAlpha"),
@@ -343,6 +352,13 @@ def collect_extra_strategy_rows(b: _PromBuilder, ctx: MetricsContext) -> None:
             if es_lev is None:
                 es_lev = _num(extra_st.get("gross_leverage")) or 0.0
             es_live_apr = boros_live_apr if extra_key == "boros_paper" else 0.0
+            _, _, es_sharpe, es_beta = _lb_fields(extra_key, es_ret)
+            es_weight = ctx.fund_weights_pct.get(extra_key)
+            ctx.total_paper_eq += es_eq
+            if es_weight:
+                ctx.total_open_pos += int(es_pos)
+            else:
+                ctx.exp_open_pos += int(es_pos)
             _emit_strategy_row(
                 b,
                 strategy=extra_key,
@@ -362,6 +378,9 @@ def collect_extra_strategy_rows(b: _PromBuilder, ctx: MetricsContext) -> None:
                 max_dd_pct=_num(es.get("max_dd_pct")) or 0.0,
                 current_dd_pct=_num(es.get("current_dd_pct")),
                 share_price=_num(es.get("share_price")) or (round(es_eq / es_sc, 6) if es_sc > 0 else 1.0),
+                sharpe_90d=es_sharpe,
+                beta_btc=es_beta,
+                fund_weight_pct=es_weight,
             )
             if extra_key == "boros_paper" and boros_util_pct > 0.0:
                 b.emit(

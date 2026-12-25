@@ -196,10 +196,10 @@
      "capacity": {
       "allocated_usd": 251000.0,
       "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-      "capacity_cap_usd": 2250000.0,
+      "capacity_cap_usd": 2800000.0,
       "deployed_notional_usd": 0.0,
       "deployed_utilization_pct": 0.0,
-      "utilization_pct": 11.2
+      "utilization_pct": 9.0
      },
      "category": "Master Vault",
      "current_dd_gross_pct": 0.0,
@@ -218,6 +218,7 @@
       "all_time": null,
       "ytd": null
      },
+     "gross_equity_usd": 251000.0,
      "gross_returns": {
       "30d": null,
       "7d": null,
@@ -275,6 +276,7 @@
       "all_time": null,
       "ytd": null
      },
+     "net_equity_usd": 250800.0,
      "net_returns": {
       "30d": null,
       "7d": null,
@@ -452,7 +454,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.3962
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -595,7 +597,7 @@
      "sortino_net": null,
      "strategy_id": "spot_perp_paper",
      "window": "24h",
-     "window_return_pct": 0.3962
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -666,7 +668,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.1894
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -809,7 +811,7 @@
      "sortino_net": null,
      "strategy_id": "cex_dex_paper",
      "window": "24h",
-     "window_return_pct": 0.1894
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -866,7 +868,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.4755
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -1009,7 +1011,7 @@
      "sortino_net": null,
      "strategy_id": "boros_paper",
      "window": "24h",
-     "window_return_pct": 0.4755
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -1067,7 +1069,7 @@
      "max_dd_net_pct": 0.0,
      "metrics_by_window": {
       "24h": {
-       "return_pct": 0.2372
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -1210,7 +1212,7 @@
      "sortino_net": null,
      "strategy_id": "micro_alpha_paper",
      "window": "24h",
-     "window_return_pct": 0.2372
+     "window_return_pct": null
     },
     {
      "apy_min_days": 14.0,
@@ -1445,7 +1447,7 @@
      "max_dd_net_pct": 1.19,
      "metrics_by_window": {
       "24h": {
-       "return_pct": -1.19
+       "return_pct": null
       },
       "7d": {
        "return_pct": null
@@ -1588,7 +1590,7 @@
      "sortino_net": null,
      "strategy_id": "crisis_cta",
      "window": "24h",
-     "window_return_pct": -1.19
+     "window_return_pct": null
     }
    ],
    "market_exposure": {},
@@ -1775,7 +1777,7 @@
       "neutrality_warmup_fallback"
      ],
      "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-     "capacity_cap_usd": 2250000.0,
+     "capacity_cap_usd": 2800000.0,
      "deployed_notional_usd": 0.0,
      "deployed_utilization_pct": 0.0,
      "id": "autopilot",
@@ -1786,7 +1788,7 @@
      "score_pct": 58.2,
      "strategy_id": "autopilot",
      "tier": "Sandbox",
-     "utilization_pct": 11.2
+     "utilization_pct": 9.0
     },
     {
      "allocated_usd": 100000.0,

@@ -120,14 +120,14 @@ def test_h8_and_opp2_relaxed_carry_min_streak_spacing_defaults_and_crm_parity(
         assert crm_cmds[sleeve] == cmd + ["--exit-only"]
 
 
-def test_opp1_xsec_alpha_rebalance_cadence_2h_default_and_override(
+def test_opp1_xsec_alpha_rebalance_cadence_6h_default_and_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("HL_XSEC_ALPHA_REBAL_HOURS", raising=False)
     jobs = {j.name: j for j in build_job_specs()}
     cmd = jobs["xsec_alpha_paper"].build_command(REPO_ROOT, tmp_path, False)
     idx = cmd.index("--rebalance-interval-hours")
-    assert cmd[idx + 1] == "2.0"
+    assert cmd[idx + 1] == "6.0"
 
     monkeypatch.setenv("HL_XSEC_ALPHA_REBAL_HOURS", "4.0")
     cmd_override = jobs["xsec_alpha_paper"].build_command(REPO_ROOT, tmp_path, False)
@@ -523,10 +523,10 @@ def test_h12_m7_prometheus_and_grafana_alerts_strict_parity() -> None:
     graf = yaml.safe_load((REPO_ROOT / "docs/grafana/grafana_alert_rules.yml").read_text(encoding="utf-8"))
 
     # Rule counts preserved
-    assert len(prom["groups"][0]["rules"]) == 16
-    assert len(prom["groups"][1]["rules"]) == 31
-    assert len(graf["groups"][0]["rules"]) == 16
-    assert len(graf["groups"][1]["rules"]) == 31
+    assert len(prom["groups"][0]["rules"]) == 19
+    assert len(prom["groups"][1]["rules"]) == 33
+    assert len(graf["groups"][0]["rules"]) == 19
+    assert len(graf["groups"][1]["rules"]) == 33
 
     prom_by_name = {r["alert"]: r for g in prom["groups"] for r in g["rules"]}
     graf_by_uid = {r["uid"]: r for g in graf["groups"] for r in g["rules"]}
@@ -534,7 +534,7 @@ def test_h12_m7_prometheus_and_grafana_alerts_strict_parity() -> None:
     # 1) HLCarryNegativeExcessROE aligned to < -0.5 (Doctor INV-04)
     assert prom_by_name["HLCarryNegativeExcessROE"]["expr"].strip() == "hl_position_excess_roe_vs_tier0_pct < -0.5"
     g_roe = graf_by_uid["hl-warn-carry-neg-excess-roe"]
-    assert g_roe["data"][0]["model"]["expr"] == "min(hl_position_excess_roe_vs_tier0_pct)"
+    assert g_roe["data"][0]["model"]["expr"] == "min by (strategy, coin) (hl_position_excess_roe_vs_tier0_pct)"
     assert g_roe["data"][1]["model"]["conditions"][0]["evaluator"] == {"type": "lt", "params": [-0.5]}
 
     # 2) HLAutopilotUnattributedPnLHigh gated with max_sleeve_nav_move_24h_pct < 0.5 & dynamic INV-01 threshold

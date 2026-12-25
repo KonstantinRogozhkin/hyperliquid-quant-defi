@@ -1,6 +1,7 @@
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { liveHistory, rowHoldings, rowReturnPct } from "../portfolioHistory";
+import { pnlPct } from "../portfoliosHelpers";
 import { isFundPortfolioId } from "../routes";
 import { humanSleeveName } from "../strategyGuideMeta";
 import type { PortfolioCompareRow } from "../types";
@@ -34,6 +35,8 @@ export function HomePortfolioPreview({
   const top = holdings.slice(0, COLORS.length);
   const equity = row.net_equity_usd ?? row.equity_usd;
   const start = num(row.starting_capital_usd);
+  const earnedPct = pnlPct(row);
+  const afterFees = num(row.return_pct);
   const facts: Array<{ label: string; value: string; cls?: string }> = [
     { label: t("Over Tier-0", "Сверх Tier-0"), value: fmtPct(row.excess_vs_tier0_pct), cls: signCls(row.excess_vs_tier0_pct) },
     { label: t("Max drawdown", "Макс. просадка"), value: fmtPct(row.max_drawdown_pct, 2, false) },
@@ -63,11 +66,14 @@ export function HomePortfolioPreview({
         <div>
           <div className="kpi-label">{t("Equity, demo account", "Капитал, демо-счёт")}</div>
           <div className="home-fund-equity">{fmtUsd(equity, 0)}</div>
-          <div className={`home-fund-delta ${signCls(row.return_pct)}`}>
-            {fmtSignedUsd(row.pnl_usd)} ({fmtPct(row.return_pct)})
+          <div className={`home-fund-delta ${signCls(earnedPct)}`}>
+            {fmtSignedUsd(row.pnl_usd)} ({fmtPct(earnedPct)})
             <span className="muted">
               {" "}
               · {t("Start", "Старт")} {fmtUsd(start, 0)}
+              {earnedPct !== null && afterFees !== null && Math.abs(earnedPct - afterFees) >= 0.05 && (
+                <> · {t("after fund fees", "после комиссий фонда")} {fmtPct(afterFees)}</>
+              )}
             </span>
           </div>
         </div>

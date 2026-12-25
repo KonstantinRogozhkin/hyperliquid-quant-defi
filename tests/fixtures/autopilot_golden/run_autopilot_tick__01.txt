@@ -157,12 +157,6 @@
      "long_peaks": {},
      "net_exposure": 0.0,
      "positions_qty": {},
-     "return_history": [
-      {
-       "dt_h": 1.0,
-       "ret": 0.0
-      }
-     ],
      "short_troughs": {},
      "weights": {}
     },
@@ -260,6 +254,26 @@
     "net_return_pct": 0.0008,
     "net_share_price": 1.000008,
     "observed_at_utc": "2026-12-08 03:20 UTC",
+    "open_leg_pnl": {
+     "as_of_ms": 1796700000000,
+     "sleeves": {
+      "cex_dex_paper": {
+       "idle_share": 0.4729427,
+       "legs": {
+        "idle_cash": [
+         0,
+         [
+          0.0,
+          0.0,
+          0.0
+         ],
+         null
+        ]
+       },
+       "share": 0.4729427
+      }
+     }
+    },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
     "perf_fee_migrated_v2": true,
@@ -920,6 +934,7 @@
     "pre_rebalance_max_drift_pct": "float64",
     "rebalance_cost_usd": "float64",
     "rebalanced": "bool",
+    "sleeve_pnl_json": "str",
     "tick_ms": "int64",
     "tier0_lending_apr_pct": "float64"
    },
@@ -947,6 +962,7 @@
      0.0,
      false,
      0.0,
+     "{\"hyperevm_yield_stack\": 1.4269, \"tier0_lending_reserve\": 0.7606}",
      6.5,
      false,
      "dev",
@@ -1243,12 +1259,6 @@
     "long_peaks": {},
     "net_exposure": 0.0,
     "positions_qty": {},
-    "return_history": [
-     {
-      "dt_h": 1.0,
-      "ret": 0.0
-     }
-    ],
     "short_troughs": {},
     "weights": {}
    },
@@ -1346,6 +1356,26 @@
    "net_return_pct": 0.0008,
    "net_share_price": 1.000008,
    "observed_at_utc": "2026-12-08 03:20 UTC",
+   "open_leg_pnl": {
+    "as_of_ms": 1796700000000,
+    "sleeves": {
+     "cex_dex_paper": {
+      "idle_share": 0.4729427,
+      "legs": {
+       "idle_cash": [
+        0,
+        [
+         0.0,
+         0.0,
+         0.0
+        ],
+        null
+       ]
+      },
+      "share": 0.4729427
+     }
+    }
+   },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
    "perf_fee_migrated_v2": true,

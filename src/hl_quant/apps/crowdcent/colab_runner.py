@@ -30,6 +30,7 @@ from hl_quant.apps.crowdcent.pipeline import validate_submission_df
 from hl_quant.apps.crowdcent.v3_pipeline import (
     _submitted_slots_for_current_period,
     build_daily_slot_specs,
+    raise_if_late,
 )
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
@@ -543,6 +544,9 @@ def _run_single_vm_batch(
                 "torch_device": str(worker_out.get("torch_device", "none")),
                 "used_uncrowded": bool(worker_out.get("used_uncrowded", False)),
                 "n_crypto_regime_cols": int(worker_out.get("n_crypto_regime_cols", 0)),
+                "macro_refresh_status": dict(worker_out.get("macro_refresh_status") or {}),
+                "funding_cut_off_coins": int(worker_out.get("funding_cut_off_coins", 0)),
+                "skipped_slots": list(worker_out.get("skipped_slots") or []),
                 "slots": local_slots,
             }
         except Exception as exc:
@@ -620,6 +624,35 @@ def run_daily_multi_slot_colab(
         t0 = time.monotonic()
         vm_runs: list[dict[str, Any]] = []
         batch_errors: list[dict[str, Any]] = []
+        slot_results: list[dict[str, Any]] = []
+
+        def _send_batch(vr: dict[str, Any]) -> None:
+            for out in vr["slots"]:
+                slot_num = int(out["slot"])
+                try:
+                    slot_path = Path(str(out["submission_path"]))
+                    sub_df = pd.read_parquet(slot_path)
+                    validate_submission_df(sub_df, list(vr["expected_ids"]))
+                    entry = {k: v for k, v in out.items() if k != "notes"}
+                    if slot_num == primary_slot:
+                        sub_df.to_parquet(cfg.cache_dir / "submission_latest.parquet", index=False)
+                    if not predict_only:
+                        entry["receipt"] = client.submit_predictions(
+                            slot_path,
+                            slot=slot_num,
+                            queue_next=cfg.queue_next,
+                            is_experimental=bool(out["is_experimental"]),
+                            notes=str(out["notes"]),
+                        )
+                        write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
+                        if slot_num == primary_slot:
+                            write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
+                    slot_results.append(entry)
+                except Exception as exc:
+                    batch_errors.append(
+                        {"batch_idx": vr["session_name"], "slots": [slot_num], "error": f"{type(exc).__name__}: {exc}"}
+                    )
+
         try:
             with ThreadPoolExecutor(max_workers=len(batches)) as pool:
                 future_to_meta = {
@@ -638,7 +671,10 @@ def run_daily_multi_slot_colab(
                 for fut in as_completed(future_to_meta):
                     b_idx, b_slots = future_to_meta[fut]
                     try:
-                        vm_runs.append(fut.result())
+                        vr = fut.result()
+                        vm_runs.append(vr)
+                        # Sent at once: the other machine may still be retrying when the period closes.
+                        _send_batch(vr)
                     except Exception as exc:
                         batch_errors.append(
                             {"batch_idx": b_idx, "slots": b_slots, "error": f"{type(exc).__name__}: {exc}"}
@@ -654,35 +690,7 @@ def run_daily_multi_slot_colab(
             raise RuntimeError(f"All Colab batches failed: {msg}")
 
         vm_runs.sort(key=lambda r: str(r["session_name"]))
-        all_slots: list[dict[str, Any]] = []
-        for vr in vm_runs:
-            expected_ids = list(vr["expected_ids"])
-            for out in vr["slots"]:
-                slot_path = Path(str(out["submission_path"]))
-                sub_df = pd.read_parquet(slot_path)
-                validate_submission_df(sub_df, expected_ids)
-                if int(out["slot"]) == primary_slot:
-                    sub_df.to_parquet(cfg.cache_dir / "submission_latest.parquet", index=False)
-                all_slots.append(out)
-        all_slots.sort(key=lambda s: int(s["slot"]))
-
-        slot_results: list[dict[str, Any]] = []
-        for out in all_slots:
-            entry = {k: v for k, v in out.items() if k != "notes"}
-            if not predict_only:
-                slot_num = int(out["slot"])
-                receipt = client.submit_predictions(
-                    Path(str(out["submission_path"])),
-                    slot=slot_num,
-                    queue_next=cfg.queue_next,
-                    is_experimental=bool(out["is_experimental"]),
-                    notes=str(out["notes"]),
-                )
-                entry["receipt"] = receipt
-                write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
-                if slot_num == primary_slot:
-                    write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
-            slot_results.append(entry)
+        slot_results.sort(key=lambda s: int(s["slot"]))
 
         used_lgb = any(bool(vr.get("used_lightgbm", False)) for vr in vm_runs)
         used_xgb = any(bool(vr.get("used_xgboost", False)) for vr in vm_runs)
@@ -718,6 +726,9 @@ def run_daily_multi_slot_colab(
                     "torch_device": vr.get("torch_device", "none"),
                     "used_uncrowded": vr.get("used_uncrowded", False),
                     "n_crypto_regime_cols": vr.get("n_crypto_regime_cols", 0),
+                    "macro_refresh_status": vr.get("macro_refresh_status", {}),
+                    "funding_cut_off_coins": vr.get("funding_cut_off_coins", 0),
+                    "skipped_slots": vr.get("skipped_slots", []),
                     "slots": [int(s["slot"]) for s in vr["slots"]],
                 }
                 for vr in vm_runs
@@ -732,6 +743,7 @@ def run_daily_multi_slot_colab(
                 f"Submitted completed slots {[int(s['slot']) for s in slot_results]}, "
                 f"but failed batch(es): {msg}"
             )
+        raise_if_late(slot_results)
         return result_payload
     finally:
         if owns_cc:

@@ -134,6 +134,12 @@ def _decision_cost_usd(doc: dict[str, Any]) -> float:
     return round(float(opt_finite_float(doc.get("total_cost_usd")) or 0.0), 6)
 
 
+def _model_calls(stage: dict[str, Any]) -> int:
+    """Tool calls the model made itself: a client without tools precomputes some and puts them into the prompt."""
+    calls = [tc for tc in stage.get("tool_calls") or [] if isinstance(tc, dict)]
+    return sum(1 for tc in calls if not tc.get("precomputed"))
+
+
 def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | None = None) -> dict[str, Any]:
     path = Path(data_root) / "hl_ai_council" / "decisions" / portfolio_id / "audit.jsonl"
     if not jsonl_generations(path):
@@ -185,7 +191,7 @@ def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | No
         dec_root = dict_or_empty(doc.get("decision"))
         stages = [st for st in (doc.get("stages") or []) if isinstance(st, dict)]
         models = [str(st.get("model") or "") for st in stages if str(st.get("model") or "").strip()]
-        tools_total = sum(len(st.get("tool_calls") or []) for st in stages)
+        tools_total = sum(_model_calls(st) for st in stages)
         recent.append(
             {
                 "generated_at_ms": int(opt_finite_float(doc.get("generated_at_ms")) or 0) or None,
@@ -237,6 +243,7 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
                 "name": str(tc.get("name") or ""),
                 "arguments": dict_or_empty(tc.get("arguments")),
                 "result_summary": dict_or_empty(tc.get("result_summary")),
+                "precomputed": bool(tc.get("precomputed")),
             }
             for tc in raw_tools[:_MAX_TOOL_CALLS_PER_STAGE]
         ]
@@ -258,7 +265,7 @@ def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
                 "rationale_summary": _truncate_text(str(dec.get("rationale_summary") or ""), 1200),
                 "valid_constraints": bool(st.get("valid_constraints", True)),
                 "fallback_reason": st.get("fallback_reason"),
-                "tool_calls_count": len(raw_tools),
+                "tool_calls_count": _model_calls(st),
                 "tool_calls": tool_calls_out,
                 "input_tokens": int(opt_finite_float(st.get("input_tokens")) or 0),
                 "output_tokens": int(opt_finite_float(st.get("output_tokens")) or 0),

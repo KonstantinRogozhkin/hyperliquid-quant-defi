@@ -359,7 +359,7 @@ def test_held_limusd_loop_is_marked_at_its_real_carry_and_left_when_the_loan_get
     assert mix.reason == "held" and mix.lots["liminal"]["mark_apr_pct"] == pytest.approx(2 * 10.0 - 8.5 - 0.35)
     # At 20% the loop loses money: it earned exactly that over the hour, and is replaced by the plain vault.
     mix = _mix(held, lots, {"liminal": 10.0}, _limusd(10.0, 20.0))
-    assert mix.period_return == pytest.approx(-0.35 / 100 / 8760)
+    assert mix.period_return == pytest.approx((1 - 0.35 / 100) ** (1 / 8760) - 1)
     assert mix.reason == "forced_blocked_loop(liminal)"
     assert mix.lots["liminal"]["instrument"] == "Liminal Basis (LIMUSD, Unlevered)"
     assert mix.switch_cost_usd == pytest.approx(100_000.0 * 2 * 5.0 / 1e4, rel=1e-3)

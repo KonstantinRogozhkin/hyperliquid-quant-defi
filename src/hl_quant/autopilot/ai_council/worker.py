@@ -19,6 +19,7 @@ from hl_quant.autopilot.ai_council.council import (
 )
 from hl_quant.autopilot.ai_council.packet import (
     build_fund_state_packet,
+    read_book_ledgers,
     record_episode_snapshot,
 )
 from hl_quant.autopilot.ai_council.providers import (
@@ -280,6 +281,7 @@ def run_ai_council_tick(
 
     with frozen_inputs(data_root, dict(market)) as frozen:
         sleeves = _read_tick_sleeves(frozen, cfg)
+        books = read_book_ledgers(frozen)
         btc_dvol_val = market.get("btc_dvol") if isinstance(market, dict) else None
         closes_map_val = (market.get("closes") or market.get("closes_map")) if isinstance(market, dict) else None
         spec_packets: dict[str, Any] = {}
@@ -304,6 +306,7 @@ def run_ai_council_tick(
                 sleeve_exposures=exposures,
                 btc_dvol=btc_dvol_val,
                 daily_closes=closes_map_val,
+                books=books,
             )
         canonical_spec = next(
             (s for s in specs if s.cohort == AI_ARENA_COHORT and s.id in spec_packets),
@@ -325,6 +328,7 @@ def run_ai_council_tick(
                 sleeve_exposures=exposures,
                 btc_dvol=btc_dvol_val,
                 daily_closes=closes_map_val,
+                books=books,
             )
     episode_path = record_episode_snapshot(data_root, episode_packet, ts_ms=snap_ts_ms)
 

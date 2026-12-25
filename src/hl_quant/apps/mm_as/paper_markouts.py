@@ -187,26 +187,31 @@ def _build_historical_60s_price_lookup(
     return lookup
 
 
-# Rows without this mark priced fills at the quote of the previous run, up to 15 minutes old.
-MARKOUT_60S_BASIS = "live_quote_v2"
+# How the fills behind the realized 60s markout were priced; rows with another mark start over. Without a mark: at
+# the quote of the previous run, up to 15 minutes old. ``live_quote_v2``: after the adverse move that caused the fill.
+MARKOUT_60S_BASIS = "live_quote_v3"
 
 
 def _restart_incomparable_60s_markouts(summaries: Mapping[str, Any], *, now_ms: int) -> None:
     """Start the realized 60s markout over for rows measured on another basis (telemetry only, no P&L).
 
     The old aggregate cannot be corrected (the individual fills are gone) nor mixed with the new one. It is kept
-    in ``realized_60s_superseded``; until new fills mature the row shows the synthetic estimate.
+    in ``realized_60s_superseded`` (one set aside before it, under ``earlier``); until new fills mature the row
+    shows the synthetic estimate.
     """
     for row in summaries.values():
         if not isinstance(row, dict) or row.get("markout_60s_basis") == MARKOUT_60S_BASIS:
             continue
         if int(row.get("realized_60s_fills_count") or 0) > 0:
+            earlier = row.get("realized_60s_superseded")
+            after_the_move = row.get("markout_60s_basis") == "live_quote_v2"
             row["realized_60s_superseded"] = {
-                "reason": "fills priced at the quote of the previous run",
+                "reason": f"fills priced {'after the adverse move that caused them' if after_the_move else 'at the quote of the previous run'}",
                 "vw_markout_60s_bps": row.get("realized_vw_markout_60s_bps"),
                 "fills_count": row.get("realized_60s_fills_count"),
                 "fill_notional_usd": row.get("realized_60s_fill_notional_usd"),
                 "superseded_at_ms": int(now_ms),
+                **({"earlier": earlier} if earlier else {}),
             }
             row["vw_markout_60s_bps"] = row.get("synthetic_vw_markout_60s_bps")
             row["markout_60s_source"] = "synthetic_sqrt_fallback"

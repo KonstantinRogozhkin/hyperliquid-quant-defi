@@ -34,19 +34,24 @@ def _present(path: Path) -> bool:
     return True
 
 
-def _validate_checkpoint(state: dict[str, Any], *, nonnegative: bool) -> None:
+def _validate_checkpoint(
+    state: dict[str, Any], *, nonnegative: bool, positions_type: type | tuple[type, ...] = dict
+) -> None:
     equity = opt_finite_float(state.get("equity_usd"))
     positions = state.get("positions")
+    legs = list(positions.values()) if isinstance(positions, dict) else positions or []
     if (
         equity is None
         or (nonnegative and equity < 0)
-        or not isinstance(positions, dict)
-        or not all(isinstance(pos, dict) for pos in positions.values())
+        or not isinstance(positions, positions_type)
+        or not all(isinstance(pos, dict) for pos in legs)
     ):
         raise ValueError("Invalid paper checkpoint for existing ledger")
 
 
-def read_paper_state(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
+def read_paper_state(
+    path: Path, *, strict: bool = False, positions_type: type | tuple[type, ...] = dict
+) -> dict[str, Any] | None:
     """Legacy child strategies can bootstrap broken JSON only before their first row."""
     active = any(_present(path.parent / name) for name in _HISTORY)
     try:
@@ -58,7 +63,7 @@ def read_paper_state(path: Path, *, strict: bool = False) -> dict[str, Any] | No
     if active:
         if state is None:
             raise ValueError("Missing paper checkpoint for existing ledger")
-        _validate_checkpoint(state, nonnegative=strict)
+        _validate_checkpoint(state, nonnegative=strict, positions_type=positions_type)
     return state
 
 
@@ -118,13 +123,14 @@ def commit_paper_tick(
     trade_key: list[str] | None = None,
     expected_version: str | None = None,
     require_nonnegative: bool = False,
+    positions_type: type | tuple[type, ...] = dict,
     json_default: Callable[[Any], Any] | None = str,
 ) -> None:
     """Publish one recoverable decision per strategy, including exit-only updates."""
     with paper_ledger_lock(directory):
         if expected_version is not None and checkpoint_version(directory) != expected_version:
             raise ValueError("Stale paper plan: checkpoint changed since planning")
-        _validate_checkpoint(state, nonnegative=require_nonnegative)
+        _validate_checkpoint(state, nonnegative=require_nonnegative, positions_type=positions_type)
         with stage_tick(directory, _FILES) as stage:
             if ticks:
                 append_frame(stage / "ticks.parquet", pd.DataFrame(ticks), dedup_subset=tick_key)

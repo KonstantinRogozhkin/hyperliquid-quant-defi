@@ -90,8 +90,8 @@ def _price_execution(
         )
         rebal_flow_netting_savings_usd = 0.0
     else:
-        # HLP/lending transfers and undeployed flat-sleeve cash carry 0 bps trading fee;
-        # CTA turnover is already charged separately via cta_cost_ret.
+        # HLP/lending transfers and undeployed flat-sleeve cash carry 0 bps trading fee; CTA turnover inside its
+        # weights is already charged separately via cta_cost_ret, a change of its capital is added below.
         raw_rebal_cost = costs.trading_cost_usd(
             eff_target_weights, limits.actual_weights, allocation.holdings.gross_before_rebal
         )
@@ -116,6 +116,9 @@ def _price_execution(
         rebal_cost_usd = round(
             max(0.0, raw_rebal_cost - rebal_flow_netting_savings_usd)
             + costs.yield_stack_flow_cost_usd(
+                eff_target_weights, limits.actual_weights, allocation.holdings.gross_before_rebal
+            )
+            + costs.cta_flow_cost_usd(
                 eff_target_weights, limits.actual_weights, allocation.holdings.gross_before_rebal
             ),
             4,
@@ -274,11 +277,17 @@ def _book_rebalance(
             rebal_reason = "paper_risk_budget"
         elif breaches.hard_breach:
             rebal_reason = "hard_limit_breach"
+        elif rotation.decision.risk_cut_reason:
+            rebal_reason = rotation.decision.risk_cut_reason
         elif bands.max_drift_pct >= ctx.cfg.rebalance_deadband_pct:
             rebal_reason = f"deadband_drift({bands.max_drift_pct:.2f}%)"
+        elif bands.is_reserve_to_alpha and not 0.0 < bands.effective_l1_deadband_pct <= bands.l1_drift_pct:
+            # Idle Tier-0 moves into the sleeves on a narrower band of its own.
+            rebal_reason = f"reserve_to_alpha_drift({bands.max_drift_pct:.2f}%)"
         else:
             rebal_reason = f"deadband_l1_drift({bands.l1_drift_pct:.2f}%)"
-        canon_rebal_reason = "cap_breach" if breaches.hard_breach or limits.budget_breach else "weight_drift"
+        protective = breaches.hard_breach or limits.budget_breach or bool(rotation.decision.risk_cut_reason)
+        canon_rebal_reason = "cap_breach" if protective else "weight_drift"
         rebal_reasons_map = dict(state.get("rebalance_reasons") or {})
         rebal_reasons_map[canon_rebal_reason] = as_int(rebal_reasons_map.get(canon_rebal_reason), 0) + 1
         state["rebalance_reasons"] = rebal_reasons_map
@@ -301,6 +310,10 @@ def _book_rebalance(
         ap_cfg_hash = compute_config_hash(ctx.epoch_config)
         if breaches.hard_breach:
             rebal_trigger_reason = "hard_limit_breach"
+        elif risk_cut_only:
+            # A cut by a limit is not a shift of the model's targets: marked as one, it would hold up the next
+            # planned rebalance for a day.
+            rebal_trigger_reason = "paper_risk_budget" if protective else "drift_band_breach"
         elif is_regime_shift(
             rebal_optimizer_target_jump_pct, rebal_market_nav_drift_pct, deadband_pct=ctx.cfg.rebalance_deadband_pct
         ):
@@ -335,6 +348,7 @@ def _book_rebalance(
                     "config_hash": ap_cfg_hash,
                     "before_weights_json": json.dumps(before_weights_snap, sort_keys=True),
                     "after_weights_json": json.dumps(actual_weights, sort_keys=True),
+                    **(limits.budget.broken_limit(limits.held) if limits.budget and limits.budget_breach else {}),
                 }
             ],
         )
@@ -363,7 +377,8 @@ def _book_residuals(
     holdings = allocation.holdings
     breaches = allocation.breaches
     limits = allocation.limits
-    alloc_usd = book.alloc_usd
+    # A copy: ``without_new_money`` compares the stack after the sweep with the one marked before it.
+    alloc_usd = dict(book.alloc_usd)
     actual_weights = limits.actual_weights
     hlp_tranches = holdings.hlp_tranches
     hlp_last_deposit_ts_ms = holdings.hlp_last_deposit_ts_ms
@@ -377,6 +392,7 @@ def _book_residuals(
     rebal_flow_netting_savings_usd = rotation.quote.est_flow_netting_savings_usd
     if (
         not ctx.reserve_blocked
+        and not ctx.stop_only
         and not book.nav_guard_triggered
         and not book.is_initial
         and (not limits.budget or limits.budget.mode == "normal")
@@ -443,6 +459,8 @@ def _book_residuals(
                     )
                 elif dk == "hyperevm_yield_stack":
                     exit_cost_d = round(costs.yield_stack_leg_cost_usd(dv_f), 4)
+                elif dk == "crisis_cta":
+                    exit_cost_d = round(costs.cta_flow_cost_usd({}, {dk: 1.0}, dv_f), 4)
                 else:
                     exit_cost_d = 0.0
                 dust_exit_cost_usd += exit_cost_d
@@ -457,9 +475,11 @@ def _book_residuals(
             t0_info_tail = ctx.sleeves.get("tier0_lending_reserve") or {}
             eff_ys_cap_tail = _effective_yield_stack_cap(eff_cfg, t0_info_tail)
             ys_apr_tail, _ = _compute_yield_stack_blended_apr(eff_cfg, t0_info_tail, max(eff_ys_cap_tail, 0.05))
+            # Up to the stack's target: a paid purchase above it would only be sold back.
+            ys_target_tail = min(eff_ys_cap_tail, as_float(limits.target_weights.get("hyperevm_yield_stack"), 0.0))
             ys_room_usd = max(
                 0.0,
-                (eff_ys_cap_tail - actual_weights.get("hyperevm_yield_stack", 0.0)) * gross_before_rebal,
+                (ys_target_tail - actual_weights.get("hyperevm_yield_stack", 0.0)) * gross_before_rebal,
             )
             ys_can_receive_tail = (
                 ctx.cfg.enable_yield_stack_priority_sweep
@@ -521,6 +541,13 @@ def _book_residuals(
             before_weights = dict(actual_weights)
             if tot_after_tail > 0.0:
                 actual_weights = {k: round(max(0.0, as_float(v)) / tot_after_tail, 4) for k, v in alloc_usd.items()}
+            # The next plan must not undo the sweep within hours, as it must not undo a rebalance.
+            ctx.state["sleeve_trade_ms"] = book_sleeve_trades(
+                rotation.decision.recent_trades,
+                {k: actual_weights.get(k, 0.0) - before_weights.get(k, 0.0) for k in {*actual_weights, *before_weights}},
+                ts_ms=ctx.ts_ms,
+                trim=True,
+            )
             tail_sweep_usd = round(swept_total_usd, 2)
             rebal_reason = "zero_target_tail_sweep"
             from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha

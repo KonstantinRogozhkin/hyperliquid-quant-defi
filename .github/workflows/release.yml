@@ -21,11 +21,9 @@ concurrency:
   group: release-main
   cancel-in-progress: false
 
+# Jobs that run code of dependencies (verify-*) get no write access; the two that publish ask for their own.
 permissions:
-  actions: read
   contents: read
-  packages: write
-  deployments: write
 
 jobs:
   gate:
@@ -37,21 +35,23 @@ jobs:
       namespace: ${{ steps.check.outputs.namespace }}
       built_at: ${{ steps.check.outputs.built_at }}
     env:
-      GH_TOKEN: ${{ github.token }}
       TARGET_SHA: ${{ github.sha }}
       REPO_OWNER: ${{ github.repository_owner }}
     steps:
-      - name: Verify commit is still main tip
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 300
+          persist-credentials: false
+
+      # A newer docs commit starts no release, so it does not supersede this one (see the script).
+      - name: Verify no newer commit of main needs its own release
         id: check
         run: |
           set -euo pipefail
-          current_sha="$(curl -fsS --retry 3 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/main" \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')"
-          if [ "$current_sha" != "$TARGET_SHA" ]; then
-            echo "::notice title=Release superseded::main moved to $current_sha; skipping obsolete SHA $TARGET_SHA"
+          is_current="$(python3 scripts/ops/check_release_tip.py "$TARGET_SHA" HEAD)"
+          if [ "$is_current" != "true" ]; then
+            echo "::notice title=Release superseded::main has newer code to release; skipping obsolete SHA $TARGET_SHA"
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -134,6 +134,10 @@ jobs:
     if: needs.gate.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      actions: read # job statuses of this run
+      contents: read
+      packages: write
     env:
       GH_TOKEN: ${{ github.token }}
       REGISTRY: ghcr.io
@@ -340,7 +344,11 @@ jobs:
     needs: [gate, verify-typecheck, verify-unit, verify-frontend, build-and-push]
     if: needs.gate.outputs.ready == 'true' && vars.DOKPLOY_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Deploy (10) + wait for a stuck one (3) + rollback (10) + its checks (3), and some slack.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      deployments: write
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ needs.gate.outputs.sha }}
@@ -354,17 +362,14 @@ jobs:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
 
-      - name: Confirm SHA is still main tip before production rollout
+      - name: Confirm SHA is still the code main would release before production rollout
         id: tip
         run: |
           set -euo pipefail
-          current_sha="$(curl -fsS --retry 3 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/main" \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')"
-          if [ "$current_sha" != "$SHA" ]; then
-            echo "::notice title=Deploy superseded::main moved to $current_sha; skipping Dokploy rollout for obsolete SHA $SHA"
+          git fetch --quiet --no-tags --depth=300 origin main
+          is_current="$(python3 scripts/ops/check_release_tip.py "$SHA" FETCH_HEAD)"
+          if [ "$is_current" != "true" ]; then
+            echo "::notice title=Deploy superseded::main has newer code to release; skipping Dokploy rollout for obsolete SHA $SHA"
             echo "is_tip=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

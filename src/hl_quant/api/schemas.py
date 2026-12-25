@@ -792,6 +792,10 @@ class PortfolioRebalanceRecordModel(_FlexibleModel):
     turnover_pct: float | None = None
     turnover_usd: float | None = None
     cost_usd: float | None = None
+    risk_limit: str | None = None
+    risk_coin: str | None = None
+    risk_value_pct: float | None = None
+    risk_limit_pct: float | None = None
 
 
 class PortfolioDetailResponse(_FlexibleModel):

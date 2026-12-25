@@ -12,6 +12,8 @@ from hl_quant.alpha.carry.spot_perp.sizing import (
     _PerpMMR,
     _resolve_spot_collateral_apr_pct,
     is_good_settlement_entry_window,
+    loop_collateral_token,
+    portfolio_margin_haircut,
     resolve_tier_perp_leverage,
 )
 from hl_quant.apps.spot_perp.budget import EntryBudget
@@ -45,6 +47,7 @@ class EntryTerms:
     mmr_open: float
     net_col_yield_on_notional: float
     opp_total_net_apr: float
+    pm_haircut: float | None  # set for a portfolio-margin entry only
     rt_cost_bps_hurdle: float
     use_khype_loop_open: bool
     use_pm_open: bool
@@ -203,8 +206,10 @@ def price_candidate(
     if is_squeeze_open:
         eff_lev_open = min(eff_lev_open, 1.25)
 
+    pm_haircut = portfolio_margin_haircut(opp.spot_token, tick.cfg)
     use_pm_open = bool(
         tick.cfg.enable_portfolio_margin
+        and pm_haircut is not None
         and opp.direction != "reverse"
         and not opp.only_isolated
         and not opp.is_proxy_hedge
@@ -261,9 +266,6 @@ def price_candidate(
     ):
         slot_eq *= max(0.25, tick.cfg.slow_payback_slot_scale)
 
-    col_apr_open = _resolve_spot_collateral_apr_pct(
-        opp.base_symbol, opp.spot_token, market.ys_inputs, tick.cfg, direction=opp.direction
-    )
     use_khype_loop_open = _is_khype_loop_eligible(
         opp.base_symbol,
         opp.spot_token,
@@ -272,6 +274,13 @@ def price_candidate(
         use_portfolio_margin=use_pm_open,
         only_isolated=opp.only_isolated,
         is_proxy_hedge=opp.is_proxy_hedge,
+    )
+    col_apr_open = _resolve_spot_collateral_apr_pct(
+        opp.base_symbol,
+        loop_collateral_token(opp.spot_token, khype_loop=use_khype_loop_open),
+        market.ys_inputs,
+        tick.cfg,
+        direction=opp.direction,
     )
     khype_own_margin_ratio = 0.0
     khype_borrowed_ratio = 0.0
@@ -355,6 +364,7 @@ def price_candidate(
         mmr_open=mmr_open,
         net_col_yield_on_notional=net_col_yield_on_notional,
         opp_total_net_apr=opp_total_net_apr,
+        pm_haircut=pm_haircut if use_pm_open else None,
         rt_cost_bps_hurdle=rt_cost_bps_hurdle,
         use_khype_loop_open=use_khype_loop_open,
         use_pm_open=use_pm_open,

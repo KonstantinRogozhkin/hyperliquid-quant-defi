@@ -54,7 +54,7 @@ def build_limusd_loop_row_kwargs(
     A loop that does not pay (or whose loan pool is unusable) stays in the snapshot as a blocked row at its real,
     possibly negative, net APR: that is what a loop already held earns.
     """
-    if liminal_limusd_apy_pct <= 0.0 or limusd_borrow_apr_pct <= 0.0:
+    if liminal_limusd_apy_pct == 0.0 or limusd_borrow_apr_pct <= 0.0:
         return None
     loop_net = liminal_limusd_apy_pct * LIMUSD_LOOP_LEVERAGE - limusd_borrow_apr_pct - LIMUSD_LOOP_FRICTION_PCT
     neg_carry_blocked = (

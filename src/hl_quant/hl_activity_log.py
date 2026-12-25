@@ -27,7 +27,9 @@ from typing import Any
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import clean_text
-from hl_quant.diagnostics.activity_sources import audit_tail, recent_trade_rows, tail_records
+from hl_quant.diagnostics.activity_sources import (
+    audit_tail, executor_status_level, leg_reconciliation_text, recent_trade_rows, tail_records,
+)
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
 from hl_quant.hl_diagnostics_doctor import CANONICAL_STRATEGY_MAP, canonical_strategy_id
 from hl_quant.common.portfolio_store import portfolio_store
@@ -214,7 +216,10 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]
         counts_en = f"placed {placed} · cancelled {cancelled} · rejected {rejected} · ${notional:,.0f}"
         counts_ru = f"выставлено {placed} · отменено {cancelled} · отклонено {rejected} · ${notional:,.0f}"
 
-        if status == "kill_switch_triggered":
+        if rec.get("event") == "leg_reconciliation":
+            level, title_en, title_ru, orders = leg_reconciliation_text(rec)
+            detail_en, detail_ru = f"{orders}{counts_en}", f"{orders}{counts_ru}"
+        elif status == "kill_switch_triggered":
             level = "error"
             title_en, title_ru = "Kill-switch triggered", "Сработал kill-switch"
             derisk = str(rec.get("derisk_mode") or "")
@@ -264,13 +269,7 @@ def _testnet_audit_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]
                 title_en, title_ru = "Executor cycle: no changes", "Цикл исполнителя без изменений"
                 detail_en, detail_ru = counts_en, counts_ru
         else:
-            low = status.lower()
-            if "fail" in low or "err" in low:
-                level = "error"
-            elif any(k in low for k in ("skip", "block", "halt", "noop")):
-                level = "warn" if "noop" not in low else "info"
-            else:
-                level = "info"
+            level = executor_status_level(status)
             title_en, title_ru = f"Executor: {status}", f"Исполнитель: {status}"
             detail_en, detail_ru = counts_en, counts_ru
 
@@ -493,11 +492,10 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) ->
             ts_ms = _i(rec.get("ts_ms"))
             if ts_ms <= 0:
                 continue
-            job = str(rec.get("job") or "?")[:64]
-            state = str(rec.get("state") or "unknown")
-            dur = _f(rec.get("duration_s"))
-            code = rec.get("exit_code")
-            attempts = _i(rec.get("attempts")) or 1
+            job, partial = str(rec.get("job") or "?")[:64], str(rec.get("partial") or "")[:64]
+            label = f"{job} ({partial})" if partial else job  # a run of one book or portfolio, not of the whole job
+            state, dur = str(rec.get("state") or "unknown"), _f(rec.get("duration_s"))
+            code, attempts = rec.get("exit_code"), _i(rec.get("attempts")) or 1
             events.append(
                 _event(
                     source=WORKER_RUNS_FILE,
@@ -507,12 +505,13 @@ def _scheduler_events(data_root: Path, tail_fn: TailFn, hidden: Counter[str]) ->
                     category="scheduler",
                     mode="system",
                     strategy_id=_job_strategy(job),
-                    title_en=f"Job {job}: {state}",
-                    title_ru=f"Job {job}: {_STATE_RU.get(state, state)}",
+                    title_en=f"Job {label}: {state}",
+                    title_ru=f"Job {label}: {_STATE_RU.get(state, state)}",
                     detail_en=f"{dur:.1f} s · exit {code} · attempts {attempts}",
                     detail_ru=f"{dur:.1f} с · exit {code} · попыток {attempts}",
                     context={
                         "job": job,
+                        **({"partial": partial} if partial else {}),
                         "state": state,
                         "exit_code": code,
                         "duration_s": round(dur, 2),

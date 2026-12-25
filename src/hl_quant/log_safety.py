@@ -8,20 +8,9 @@ swallowed-and-logged exception goes through :func:`safe_exc_summary` first.
 
 from __future__ import annotations
 
-import re
-
-_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
-_HEX64_RE = re.compile(r"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
-_EVM40_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+from hl_quant.common.redaction import redact_log_text as redact_log_text
 
 DEFAULT_MAX_LEN = 200
-
-
-def redact_log_text(text: str) -> str:
-    """Redact Telegram bot tokens and 64-hex keys, and mask 40-hex EVM addresses."""
-    s = _BOT_TOKEN_RE.sub("bot[REDACTED]", text)
-    s = _HEX64_RE.sub("0x[REDACTED_KEY]", s)
-    return _EVM40_RE.sub(lambda m: f"{m.group(0)[:6]}...{m.group(0)[-4:]}", s)
 
 
 def safe_exc_summary(exc: BaseException, *, max_len: int = DEFAULT_MAX_LEN) -> str:

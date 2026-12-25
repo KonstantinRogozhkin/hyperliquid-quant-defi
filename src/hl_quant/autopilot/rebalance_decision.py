@@ -12,8 +12,10 @@ from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.rebalance_costs import RebalanceCosts, RotationQuote
 from hl_quant.autopilot.rebalance_plan import PlannedTransfers, RebalanceBands
 from hl_quant.autopilot.regime_shift_guard import evaluate_non_protective_regime_shift_gate
+from hl_quant.autopilot.risk_budget import XS
 from hl_quant.autopilot.sleeve_quality import _sleeve_health_baseline_equity_usd
 from hl_quant.autopilot.tick_inputs import _ALPHA_SLEEVES, TickContext
+from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
 from hl_quant.portfolio.sleeve_trades import (
     MIN_SLEEVE_TRADE_WEIGHT,
@@ -23,6 +25,10 @@ from hl_quant.portfolio.sleeve_trades import (
     rotation_shift_pct,
     traded_within,
 )
+
+
+# How far over the volatility target the held XS baskets may drift before they are cut back to it.
+XS_VOL_TOLERANCE = 0.10
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +41,8 @@ class RebalanceDecision:
     derisk_blocked_payback_only: bool
     should_rebalance: bool
     rebalance_skip_reason: str
+    # Why a risk rule of the allocator sold ``derisk_blocked_payback_donors`` on its own, empty when none did.
+    risk_cut_reason: str = ""
 
 
 def _below_reserve_donors(
@@ -66,6 +74,36 @@ def _below_reserve_donors(
         if estimate_sleeve_expected_apr_pct(sk, ctx.sleeves, cfg=ctx.cfg, tier0_apr_pct=tier0_apr) < tier0_apr:
             out.add(sk)
     return frozenset(out)
+
+
+def _risk_cuts(
+    allocation: AllocationSnapshot, actual_weights: dict[str, float], planned_exec_weights: dict[str, float]
+) -> dict[str, str]:
+    """Sleeves held above a weight that a risk rule of the allocator cut, with the rule.
+
+    Selling a book that is expected to earn 45% into a 5% reserve never pays back, so the payback gate would keep
+    exactly the position the rule wants smaller. Like the trims of a coin limit these cuts skip the gate, the
+    deadband and the cooldown, touch only the sleeves of the rule, and leave ordinary noise alone.
+    """
+    over = {k: v - planned_exec_weights.get(k, 0.0) for k, v in actual_weights.items()}
+    cuts: dict[str, str] = {}
+    record = allocation.model.evidence_allocation
+    vol_scale = min(
+        as_float(record.get("vol_scale"), 1.0), as_float(dict_or_empty(record.get("holdings_vol")).get("scale"), 1.0)
+    )
+    held_xs = sum(actual_weights.get(k, 0.0) for k in XS)
+    planned_xs = sum(planned_exec_weights.get(k, 0.0) for k in XS)
+    # The scaled weights sit on the volatility target, so the excess of weight is the excess of volatility.
+    if (
+        vol_scale < 1.0
+        and held_xs > planned_xs * (1.0 + XS_VOL_TOLERANCE)
+        and held_xs - planned_xs > MIN_SLEEVE_TRADE_WEIGHT
+    ):
+        cuts.update({k: "volatility_target" for k in XS if over.get(k, 0.0) > 1e-4})
+    cuts.update(
+        {k: "drawdown_brake" for k in allocation.model.dd_halved if over.get(k, 0.0) > MIN_SLEEVE_TRADE_WEIGHT}
+    )
+    return cuts
 
 
 def _decide_rebalance(
@@ -195,7 +233,9 @@ def _decide_rebalance(
             try:
                 _rb_df_rs = pd.read_parquet(ctx.rebal_path)
                 if not _rb_df_rs.empty and "trigger_reason" in _rb_df_rs.columns:
-                    _rs_rows = _rb_df_rs[_rb_df_rs["trigger_reason"] == "regime_shift"]
+                    _rs_rows = _rb_df_rs[
+                        (_rb_df_rs["trigger_reason"] == "regime_shift") & (_rb_df_rs["reason"] != "paper_risk_budget")
+                    ]
                     if not _rs_rows.empty:
                         last_rs_ms = as_int(_rs_rows.iloc[-1].get("tick_ms"), 0)
             except Exception as exc:
@@ -281,9 +321,13 @@ def _decide_rebalance(
                 )
                 if is_degraded_donor:
                     derisk_blocked_payback_donors.add(sk)
+    risk_cuts: dict[str, str] = {}
+    if not (is_initial or book.nav_guard_triggered or ctx.cb_halted or hard_breach or normal_rebal_due):
+        risk_cuts = _risk_cuts(allocation, actual_weights, planned_exec_weights)
+        derisk_blocked_payback_donors |= risk_cuts.keys()
     derisk_blocked_payback_only = bool(derisk_blocked_payback_donors)
 
-    should_rebalance = (not book.nav_guard_triggered) and (
+    should_rebalance = (not book.nav_guard_triggered) and (not ctx.stop_only) and (
         (is_initial and not ctx.cb_halted)
         or normal_rebal_due
         or hard_breach
@@ -295,6 +339,8 @@ def _decide_rebalance(
     if not should_rebalance and not is_initial:
         if book.nav_guard_triggered:
             rebalance_skip_reason = "nav_guard_triggered"
+        elif ctx.stop_only:
+            rebalance_skip_reason = "stale_prices_stop_only"
         elif bands.hlp_lockup_blocked_w > 1e-6 and bands.model_deadband_triggered and not eff_deadband_triggered:
             rebalance_skip_reason = "hlp_lockup_active"
         elif eff_deadband_triggered and ctx.cb_halted and not hard_breach:
@@ -316,6 +362,7 @@ def _decide_rebalance(
         derisk_blocked_payback_only=derisk_blocked_payback_only,
         should_rebalance=should_rebalance,
         rebalance_skip_reason=rebalance_skip_reason,
+        risk_cut_reason=min(risk_cuts.values(), default=""),
     )
 
 

@@ -11,6 +11,7 @@ from hl_quant.apps.hip3.config import EXIT_PROFILE
 from hl_quant.apps.hip3.context import Hip3Tick
 from hl_quant.apps.hip3.state import _active_protective_blocks, _advance_basis_widen
 from hl_quant.common.num import as_float, as_int
+from hl_quant.domain.instruments import hip3_pair_session_base
 from hl_quant.persistence_clock import streak_count
 
 
@@ -64,7 +65,10 @@ def evaluate_exits(tk: Hip3Tick) -> None:
                 if not mkt
             }
             if not missing_dexes <= online_dexes:
-                # Venue feed outage: hold position untouched rather than force-closing on synthetic slippage.
+                # Venue feed outage: hold the pair rather than force-closing on synthetic slippage. The leg that is
+                # still quoted was marked and checked for liquidation in ``mark_positions``.
+                pos["venue_silent_since_ms"] = as_int(pos.get("venue_silent_since_ms"), 0) or ts_ms
+                pos["venue_silent_hours"] = round((ts_ms - pos["venue_silent_since_ms"]) / 3_600_000.0, 2)
                 continue
             # Wall-clock ticks, not invocations (see cross_dex_paper).
             pos["missing_streak"] = pc.advance_streak(
@@ -79,7 +83,8 @@ def evaluate_exits(tk: Hip3Tick) -> None:
                 exit_reason = "delisted_or_missing"
         else:
             pos["missing_quote_ticks"] = 0
-            pos.pop("missing_streak", None)
+            for stale in ("missing_streak", "venue_silent_since_ms", "venue_silent_hours"):
+                pos.pop(stale, None)
             live_apr = float(pos.get("live_spread_apr_pct", 0.0))
             pos_ewma = float(pos.get("ewma_spread_apr_pct", live_apr))
             live_ora = float(pos.get("live_oracle_div_bps", 0.0))
@@ -91,7 +96,8 @@ def evaluate_exits(tk: Hip3Tick) -> None:
             econ = lc.soft_exit_economics_for(
                 cfg, notional_usd=leg_ntl_chk, live_apr_pct=live_apr, est_exit_cost_usd=est_exit_chk, paid_back=paid_back_now
             )
-            sym_off_hours = hip3.is_hip3_underlying_off_hours(base, ts_ms, ny_session=ny_session)
+            session_base = hip3_pair_session_base(base, str(pos["short_symbol"]), str(pos["long_symbol"]))
+            sym_off_hours = hip3.is_hip3_underlying_off_hours(session_base, ts_ms, ny_session=ny_session)
             defer_soft = bool(cfg.defer_off_hours_soft_exits and sym_off_hours)
             hyst_dt_h = lc.hysteresis_step_hours(
                 now_ms=ts_ms,

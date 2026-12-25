@@ -235,10 +235,17 @@ def _compute_30d_leverage_stats(ticks_path: Path, current_leverage: float, now_m
     return round(avg_lev, 3), round(max_lev, 3)
 
 
-def _extract_upside_squeeze_coins(liq_signals: dict[str, Any] | None) -> set[str]:
-    """Extract coins with active ``upside_squeeze`` or short-liq cluster within 15% upside."""
+# Two runs of the 4h ``liq_funding_alpha`` job plus an hour: an older map says nothing about today's liquidations.
+MAX_LIQ_SIGNALS_AGE_MS = 9 * 3_600_000
+
+
+def _extract_upside_squeeze_coins(liq_signals: dict[str, Any] | None, *, now_ms: int | None = None) -> set[str]:
+    """Extract coins with active ``upside_squeeze`` or short-liq cluster within 15% upside; a stale map names none."""
     out: set[str] = set()
     if not isinstance(liq_signals, dict):
+        return out
+    observed_ms = as_int(liq_signals.get("observed_at_ms"), 0)
+    if now_ms is not None and observed_ms > 0 and now_ms - observed_ms > MAX_LIQ_SIGNALS_AGE_MS:
         return out
 
     def _check_entry(coin: str, item: Any) -> None:

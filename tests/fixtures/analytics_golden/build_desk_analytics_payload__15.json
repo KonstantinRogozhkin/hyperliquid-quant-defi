@@ -319,10 +319,10 @@
     "capacity": {
      "allocated_usd": 250000.0,
      "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-     "capacity_cap_usd": 2500000.0,
+     "capacity_cap_usd": 3100000.0,
      "deployed_notional_usd": 0.0,
      "deployed_utilization_pct": 0.0,
-     "utilization_pct": 10.0
+     "utilization_pct": 8.1
     },
     "category": "Master Vault",
     "current_dd_gross_pct": 0.0,
@@ -341,6 +341,7 @@
      "all_time": null,
      "ytd": null
     },
+    "gross_equity_usd": 250000.0,
     "gross_returns": {
      "30d": null,
      "7d": null,
@@ -398,6 +399,7 @@
      "all_time": null,
      "ytd": null
     },
+    "net_equity_usd": 250000.0,
     "net_returns": {
      "30d": null,
      "7d": null,
@@ -587,7 +589,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.1579
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -797,7 +799,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.1259
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -1007,7 +1009,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.1579
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -1217,7 +1219,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.2379
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -1427,7 +1429,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.1899
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -1637,7 +1639,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.1899
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -1848,7 +1850,7 @@
     "max_dd_net_pct": 0.0,
     "metrics_by_window": {
      "24h": {
-      "return_pct": 0.1259
+      "return_pct": null
      },
      "7d": {
       "return_pct": null
@@ -2142,7 +2144,7 @@
      "neutrality_warmup_fallback"
     ],
     "bottleneck_note": "Child sleeves L2 + Tier-0/HLP reserve",
-    "capacity_cap_usd": 2500000.0,
+    "capacity_cap_usd": 3100000.0,
     "deployed_notional_usd": 0.0,
     "deployed_utilization_pct": 0.0,
     "id": "autopilot",
@@ -2153,7 +2155,7 @@
     "score_pct": 54.5,
     "strategy_id": "autopilot",
     "tier": "Sandbox",
-    "utilization_pct": 10.0
+    "utilization_pct": 8.1
    },
    {
     "allocated_usd": 100200.0,

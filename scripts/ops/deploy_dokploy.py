@@ -14,11 +14,13 @@ Optional env:
   DOKPLOY_SHA_VAR        Env var name in Dokploy Compose (default: ``DEPLOY_SHA``)
   DOKPLOY_ALLOW_AUTO_DEPLOY  Set ``true`` to skip the ``autoDeploy == false`` safety check
   DOKPLOY_DEPLOY_TIMEOUT_S   Max seconds to wait for Dokploy deployment completion (default: 600)
-  DOKPLOY_VERIFY_TIMEOUT_S   Max seconds to poll live ``/build-info.json`` endpoints (default: 180)
+  DOKPLOY_VERIFY_TIMEOUT_S   Max seconds to poll live probes, and for a rollback to wait for a timed-out deploy (default: 180)
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
+from functools import partial
 import json
 import os
 import re
@@ -304,18 +306,14 @@ def deploy_sha_to_dokploy(
     if extract_env_var(refreshed.get("env") or "", sha_var) != sha:
         raise RuntimeError(f"Dokploy did not persist {sha_var}={sha}")
 
+    wait = partial(wait_for_latest_deployment, client, compose_id=compose_id, poll_interval_s=poll_interval_s)
+    before_ids: set[str] = set()
     deploy_triggered = False
     try:
         before_ids = {str(item.get("deploymentId")) for item in client.list_deployments(compose_id)}
         client.trigger_deploy(compose_id, title=f"CI tested release {sha[:12]}")
         deploy_triggered = True
-        tracked_id = wait_for_latest_deployment(
-            client,
-            compose_id=compose_id,
-            before_ids=before_ids,
-            deploy_timeout_s=deploy_timeout_s,
-            poll_interval_s=poll_interval_s,
-        )
+        tracked_id = wait(before_ids=before_ids, deploy_timeout_s=deploy_timeout_s)
         verified = verify_live_probes(
             public_url,
             expected_sha=sha,
@@ -332,18 +330,17 @@ def deploy_sha_to_dokploy(
     except Exception:
         if previous_sha != sha:
             try:
-                client.update_compose_env(compose_id, old_env)
+                # Only the SHA goes back: the owner may have edited other variables while the deploy was running.
+                with suppress(RuntimeError):
+                    old_env = client.get_compose(compose_id).get("env") or old_env
+                client.update_compose_env(compose_id, upsert_env_var(old_env, sha_var, previous_sha or ""))
                 print(f"[deploy] rolled back {sha_var} to previous={previous_sha!r} after failure", flush=True)
                 if deploy_triggered and previous_sha:
+                    with suppress(RuntimeError):  # after a timeout the failed deploy may still be running: let it end
+                        wait(before_ids=before_ids, deploy_timeout_s=verify_timeout_s)
                     rb_before = {str(item.get("deploymentId")) for item in client.list_deployments(compose_id)}
                     client.trigger_deploy(compose_id, title=f"Rollback to {previous_sha[:12]}")
-                    wait_for_latest_deployment(
-                        client,
-                        compose_id=compose_id,
-                        before_ids=rb_before,
-                        deploy_timeout_s=deploy_timeout_s,
-                        poll_interval_s=poll_interval_s,
-                    )
+                    wait(before_ids=rb_before, deploy_timeout_s=deploy_timeout_s)
                     verify_live_probes(public_url, expected_sha=previous_sha, verify_timeout_s=verify_timeout_s)
                     print(f"[deploy] redeployed previous {sha_var}={previous_sha[:12]} cleanly", flush=True)
             except Exception as rb_exc:

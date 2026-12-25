@@ -232,6 +232,8 @@ export interface TestnetAuditRecord {
   ts_ms: number;
   observed_at_utc: string | null;
   status: string;
+  /** `leg_reconciliation`: the orders that evened out the legs after a cycle. Absent on the cycle itself. */
+  event?: string;
   mode?: string;
   derisk_mode?: string | null;
   violations: string[];
@@ -497,6 +499,8 @@ export interface CoinCalibration {
   implied_min_half_spread_bps: number;
   calibration_ok?: boolean;
   calibration_reason?: string;
+  /** Why the calibration was refused: `code:detail` parts joined with `;`. */
+  calibration_reject_reason?: string | null;
   depth_curve: CalibrationPoint[];
 }
 
@@ -882,6 +886,8 @@ export interface PaybackStrategyRow {
   largest_cex_dex_coin?: string;
   net_carry_without_top_cex_dex_per_day_usd?: number;
   sleeve_rotation_per_day_usd?: number;
+  /** Rebalance costs of the last 14 days that will not repeat; not part of `net_carry_per_day_usd`. */
+  rebalance_one_off_cost_14d_usd?: number;
   reference_tier0_apr_pct?: number | null;
   alpha_price_pnl_by_sleeve_usd?: Record<string, number> | null;
   fees_recovered_pct: number;
@@ -933,8 +939,8 @@ export interface PaybackOpenPositionRow {
 }
 
 /**
- * A position the fund itself holds (`payback.fund_positions`): every amount is in fund dollars, i.e. the
- * sleeve book's amount times `fund_scale`. `payback.open_positions` lists the strategy accounts instead.
+ * A position the fund itself holds (`payback.fund_positions`): every amount is in fund dollars. Sizes are the
+ * sleeve book's amount times `fund_scale`; P&L is the fund's own, not the book's. `payback.open_positions` lists the strategy accounts instead.
  */
 export interface FundPositionRow {
   /** Fund sleeve id, the same as `autopilot.sleeves[].name`. */
@@ -951,7 +957,7 @@ export interface FundPositionRow {
   entry_plus_exit_cost_usd: number;
   earned_carry_usd: number | null;
   basis_mtm_usd: number | null;
-  /** Since the position opened, at the fund's current share of the book; null for Yield Stack lots. */
+  /** What the fund earned on it since it last entered the sleeve; null when unknown and for Yield Stack lots. */
   net_pnl_usd: number | null;
   payback_pct: number | null;
   carry_payback_pct: number | null;
@@ -977,6 +983,8 @@ export interface PaybackChurnRow {
   days_observed: number;
   daily_carry_usd: number;
   daily_fee_burn_usd: number;
+  /** The fund only: with the one-off rebalances of the window, as the Go-Live criterion counts it. */
+  daily_fee_burn_all_costs_usd?: number;
   fee_to_carry_ratio: number | null;
   verdict: "healthy_carry" | "watch_carry" | "idle_cash" | "fee_churn_warning" | "thin_book_outlier" | "non_carry_sleeve" | string;
   note_en: string;
@@ -1184,6 +1192,8 @@ export interface PaperRiskWatch {
   quotes_required?: number;
   missing_books?: string[];
   next_loss_buffer_usd?: number | null;
+  /** Full size of the limit `next_loss_buffer_usd` runs to (the day's loss or the drawdown from the peak). */
+  next_loss_allowance_usd?: number | null;
   since_tick_usd?: Record<string, number>;
   budget: {
     day_utc: number;
@@ -1242,6 +1252,8 @@ export interface AutopilotState {
     net_exposure?: number;
     cum_pnl_usd?: number;
     assets?: Record<string, AutopilotCtaAsset>;
+    /** Coins the sleeve holds now, in units; empty while it has no money. */
+    positions_qty?: Record<string, number> | null;
   };
   risk_telemetry?: {
     gross_leverage: number;
@@ -1446,6 +1458,9 @@ export interface LeaderboardRow {
   is_experimental?: boolean;
   fee_schedule: string;
   equity_usd: number | null;
+  /** The fund only: NAV before and after its fees. `equity_usd` is the gross one. */
+  gross_equity_usd?: number | null;
+  net_equity_usd?: number | null;
   share_price_gross: number | null;
   share_price_net: number | null;
   spot_price_usd?: number | null;
@@ -1516,6 +1531,7 @@ export interface OlsExposureRow {
   name: string;
   beta: number | null;
   r2_pct: number | null;
+  /** null below 30 full days; the partial first day is never in the regression. */
   alpha_ann_pct: number | null;
   days: number;
   scatter: OlsScatterPoint[];
@@ -1532,8 +1548,9 @@ export interface StrategyLeverageRow {
   id?: string;
   strategy: string;
   current_leverage: number;
-  leverage_30d_avg: number;
-  leverage_30d_max: number;
+  /** null: the book held positions in the window without recording their size. */
+  leverage_30d_avg: number | null;
+  leverage_30d_max: number | null;
   net_exposure_pct: number;
   nav_guard_triggers: number;
 }
@@ -1718,6 +1735,9 @@ export interface LiveAccountPayload {
     spot_total_usd: number | null;
     spot_non_usdc_usd: number | null;
     vaults_equity_usd: number | null;
+    /** HYPE in the staking account (delegated, undelegated, pending withdrawal) and its value, part of the net worth. */
+    staking_hype?: number | null;
+    staking_equity_usd?: number | null;
     open_positions_count: number;
     open_orders_count: number | null;
   };
@@ -1784,6 +1804,8 @@ export interface LiveArbSpreadsPayload {
   venues_ok: string[];
   venues_failed: Record<string, string>;
   venues_stale?: Record<string, number>;
+  /** Pairs left out because the two prices differ by more than 15%: most often two tokens with one ticker. */
+  price_mismatch_count?: number;
   total_candidates: number;
   count: number;
   rows: LiveArbSpreadRow[];
@@ -2684,6 +2706,11 @@ export interface PortfolioRebalanceRecord {
   turnover_pct?: number | null;
   turnover_usd?: number | null;
   cost_usd?: number | null;
+  /** The limit a `paper_risk_budget` cut hit, its coin if any, and the held share against the limit, % of NAV. */
+  risk_limit?: string | null;
+  risk_coin?: string | null;
+  risk_value_pct?: number | null;
+  risk_limit_pct?: number | null;
   [key: string]: unknown;
 }
 
@@ -2705,6 +2732,8 @@ export interface AiArenaToolCall {
   name: string;
   arguments: Record<string, unknown>;
   result_summary: Record<string, unknown>;
+  /** Computed by the client and put into the prompt: the model did not call the tool. */
+  precomputed?: boolean;
 }
 
 export interface AiArenaRecentDecision {

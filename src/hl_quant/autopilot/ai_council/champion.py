@@ -121,10 +121,13 @@ def _is_soft_only_safety_violation(fallback_reason: Any) -> bool:
     return any(tok in reason for tok in SOFT_SAFETY_VIOLATION_TOKENS)
 
 
-def _count_safety_violations(data_root: Path, portfolio_id: str) -> int:
+def _count_safety_violations(data_root: Path, portfolio_id: str, *, min_ts_ms: int = 0) -> int:
+    """Violations since ``min_ts_ms``, the start of the Arena's period: the same decisions the page counts."""
     violations = 0
     # The rotated file counts too, or a rotation would clear an arm's violations.
     for doc in islice(iter_jsonl_reverse(_audit_path(data_root, portfolio_id)), 500):
+        if as_int(doc.get("generated_at_ms")) < min_ts_ms:
+            continue
         if not bool(doc.get("safety_passed", True)):
             if _is_soft_only_safety_violation(doc.get("fallback_reason")):
                 continue
@@ -195,6 +198,7 @@ def _evaluate_candidate(
     base_excess_usd: float | None,
     base_double_cost_usd: float | None,
     now_ms: int,
+    period_start_ms: int = 0,
     last_good: dict[str, Any] | None = None,
 ) -> tuple[_EligibleCandidate | None, bool]:
     """Return ``(candidate_or_none, had_min_days)`` for one arena arm.
@@ -238,7 +242,7 @@ def _evaluate_candidate(
     if not (excess_usd > base_excess_usd and double_cost > base_double_cost_usd):
         return None, True
 
-    if _count_safety_violations(data_root, spec.id) > 0:
+    if _count_safety_violations(data_root, spec.id, min_ts_ms=period_start_ms) > 0:
         return None, True
 
     raw_doc = read_json_safe(_decision_path(data_root, spec.id))
@@ -316,6 +320,7 @@ def select_arena_champion(
             base_excess_usd=base_excess_usd,
             base_double_cost_usd=base_double_cost_usd,
             now_ms=now_ms,
+            period_start_ms=as_int(summary_doc.get("cohort_reset_ms")),
             last_good=last_good if spec.id == prev_incumbent_id else None,
         )
         if had_min_days:

@@ -830,7 +830,7 @@ def build_doctor_diagnostics_payload(
         )
     )
 
-    from hl_quant.diagnostics.doctor import evaluate_system_invariants
+    from hl_quant.diagnostics.doctor import anomaly_from_check, complete_anomaly_entries, evaluate_system_invariants, utf8_safe
 
     invariants, invariants_summary, active_anomalies = evaluate_system_invariants(
         data_root,
@@ -902,15 +902,7 @@ def build_doctor_diagnostics_payload(
             )
         )
         if uw_warn:
-            active_anomalies.append(
-                {
-                    "id": "uw_vintage_integrity",
-                    "severity": "warning",
-                    "category": "data_quality",
-                    "summary": f"Unusual Whales vendor revision rate {rev_max_pct:.2f}% exceeds 0.5% in {', '.join(rev_datasets)}",
-                    "affected_strategies": ["uw_feed_daily", "hip3_paper", "forward_paper_tracker"],
-                }
-            )
+            active_anomalies.append(anomaly_from_check(checks[-1], code="UW_VINTAGE_REVISION", component="uw_feed"))
 
     # Health summaries consume the same checks and invariants but never display
     # the independent, full-history report of performance across deployments.
@@ -956,10 +948,10 @@ def build_doctor_diagnostics_payload(
             "warn": warn_cnt,
             "crit": crit_cnt,
         },
-        "checks": checks,
+        "checks": utf8_safe(checks),
         "invariants_summary": invariants_summary,
-        "invariants": invariants,
-        "active_anomalies": active_anomalies,
+        "invariants": utf8_safe(invariants),
+        "active_anomalies": utf8_safe(complete_anomaly_entries(active_anomalies)),
     }
 
 

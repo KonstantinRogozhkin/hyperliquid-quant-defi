@@ -11,6 +11,8 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.degradation import note_degraded
+from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import as_float
 
 
 def tail_records(tail_fn: Callable[[Path, int], list[str]], path: Path, limit: int) -> list[tuple[str, dict[str, Any]]]:
@@ -50,3 +52,22 @@ def recent_trade_rows(df: pd.DataFrame, limit: int) -> pd.DataFrame:
 
 
 __all__ = ["audit_tail", "recent_trade_rows", "tail_records"]
+
+
+def executor_status_level(status: str) -> str:
+    low = status.lower()
+    if "fail" in low or "err" in low:
+        return "error"
+    return "warn" if any(k in low for k in ("skip", "block", "halt")) and "noop" not in low else "info"
+
+
+def leg_reconciliation_text(rec: dict[str, Any]) -> tuple[str, str, str, str]:
+    """``(level, title_en, title_ru, orders)`` of the executor's follow-up record: what it traded to even the legs out."""
+    orders = [dict_or_empty(r.get("order")) for r in rec.get("orders") or [] if isinstance(r, dict)]
+    signs = {"buy": "+", "sell": "-"}
+    listed = "".join(
+        f"{o.get('coin')} {signs.get(str(o.get('side')), '')}${as_float(o.get('notional_usd')):,.0f} · " for o in orders[:4]
+    )
+    if rec.get("status") != "ok":
+        return "warn", "Executor: positions are not hedged", "Исполнитель: позиции не уравновешены", listed
+    return "warn", "Executor evened out the legs", "Исполнитель выровнял ноги пары", listed

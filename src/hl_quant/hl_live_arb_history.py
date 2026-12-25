@@ -403,15 +403,15 @@ def build_live_arb_history_payload(
     live_basis_bps: float | None = None
     if long_q.mark_px > 0.0 and short_q.mark_px > 0.0:
         live_basis_bps = (short_q.mark_px - long_q.mark_px) / long_q.mark_px * 1e4
-        if not points or (now - points[-1]["ts_ms"]) >= 60_000:
-            points.append(
-                {
-                    "ts_ms": now,
-                    "long_px": round(long_q.mark_px, 8),
-                    "short_px": round(short_q.mark_px, 8),
-                    "spread_bps": round(live_basis_bps, 3),
-                }
-            )
+        points = [p for p in points if now - p["ts_ms"] >= 60_000]  # the bar still open ends at ``now`` too
+        points.append(
+            {
+                "ts_ms": now,
+                "long_px": round(long_q.mark_px, 8),
+                "short_px": round(short_q.mark_px, 8),
+                "spread_bps": round(live_basis_bps, 3),
+            }
+        )
         sources.append("live_marks")
 
     long_f, short_f = funding_maps

@@ -80,7 +80,7 @@ def _settle_overlay(
         (hwm_gross_share_pa - pre_ov_gross_share) / max(hwm_gross_share_pa, 1e-6) * 100.0,
     )
     realized_port_vol_pct = _compute_realized_portfolio_ann_vol_pct(ctx.ticks_path, pre_ov_gross, ctx.ts_ms)
-    if book.nav_guard_triggered:
+    if book.nav_guard_triggered or ctx.stop_only:
         pa_post_overlay_usd = dict(prev_overlay_usd)
         pa_telemetry = compute_portable_alpha_overlay(
             alloc_usd,
@@ -102,7 +102,7 @@ def _settle_overlay(
         pa_telemetry["overlay_total_weight_pct"] = round(
             sum(pa_post_overlay_usd.values()) / max(pre_ov_gross, 1.0) * 100.0, 2
         )
-        pa_telemetry["reason"] = "nav_guard_preserved"
+        pa_telemetry["reason"] = "nav_guard_preserved" if book.nav_guard_triggered else "stale_prices_preserved"
     else:
         pa_telemetry = compute_portable_alpha_overlay(
             alloc_usd,

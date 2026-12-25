@@ -4,6 +4,8 @@
 # Precedence (unchanged): an explicitly set env var ALWAYS wins, even when it is set to an
 # empty string (``os.environ.get(name, default)`` semantics); the value here is used only
 # when the env var is absent.
+# In production the worker sees only the variables listed in docker-compose.dokploy.yml (worker.environment).
+# Setting any other key in Dokploy has no effect: change its value here, through a PR.
 #
 # Rules enforced by hl_quant.common.config_loader.load_scheduler_param_defaults:
 # - keys are env var names (^HL_[A-Z0-9_]+$), each defined exactly once across all sections;
@@ -25,7 +27,7 @@ jobs:
   # Parameters read by more than one job.
   shared:
     HL_MM_MIN_BOOK_SPREAD_BPS: "1.2"   # mm_calibration + mm_paper_queue
-    HL_XS_MARGIN_BUFFER_SHARE: "0.02"  # xsec_alpha + 4 xs_* dispersion sleeves
+    HL_XS_MARGIN_BUFFER_SHARE: "0.05"  # the 4 xs_* dispersion sleeves
 
   market_snapshot:
     HL_SNAPSHOT_COINS: "BTC,ETH,SOL,HYPE,DOGE,XRP,SUI,ENA,WIF,kPEPE,AVAX,LINK,TAO"
@@ -116,19 +118,24 @@ jobs:
     HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_USD: "500"
     HL_MICRO_ALPHA_MIN_ADAPTIVE_CLIP_SCALE: "0.08"
 
+  # The XS books and the promoted pool: read by their standalone jobs and, since both build one config, by the
+  # XS meta-combiner that replaces them on production, its exit-only stop tick and the live stop watch
+  # (hl_quant.apps.xsec.book_params). Changing a value changes the running books: it opens a new config
+  # epoch, which forces a rebalance.
   xsec_alpha_paper:
     HL_XSEC_ALPHA_GROSS_LEV: "1.8"
     HL_XSEC_ALPHA_MARGIN_LEV: "3.0"
-    HL_XSEC_ALPHA_REBAL_HOURS: "2.0"
-    HL_XSEC_ALPHA_FSHOCK_WEIGHT: "0.0"
-    HL_XSEC_ALPHA_PDISLOC_WEIGHT: "0.0"
+    HL_XSEC_ALPHA_REBAL_HOURS: "6.0"
+    HL_XSEC_ALPHA_FSHOCK_WEIGHT: "0.1"
+    HL_XSEC_ALPHA_PDISLOC_WEIGHT: "0.1"
+    HL_XSEC_ALPHA_MARGIN_BUFFER_SHARE: "0.02"
 
   xs_funding_shock_paper:
     HL_XS_FSHOCK_GROSS_LEV: "1.5"
     HL_XS_FSHOCK_MARGIN_LEV: "3.0"
     HL_XS_FSHOCK_MIN_OI_USD: "6000000"
     HL_XS_FSHOCK_MIN_VOL_USD: "5000000"
-    HL_XS_FSHOCK_MAX_IMPACT_BPS: "12.0"
+    HL_XS_FSHOCK_MAX_IMPACT_BPS: "16.0"
     HL_XS_FSHOCK_REBAL_HOURS: "1.0"
     HL_XS_FSHOCK_EMA_ALPHA: "0.08"
     HL_XS_FSHOCK_DEADBAND_FRAC: "0.03"
@@ -138,17 +145,17 @@ jobs:
     HL_XS_SVOL_MARGIN_LEV: "3.0"
     HL_XS_SVOL_MIN_OI_USD: "6000000"
     HL_XS_SVOL_MIN_VOL_USD: "5000000"
-    HL_XS_SVOL_MAX_IMPACT_BPS: "12.0"
-    HL_XS_SVOL_REBAL_HOURS: "4.0"
-    HL_XS_SVOL_EMA_ALPHA: "0.08"
-    HL_XS_SVOL_DEADBAND_FRAC: "0.05"
+    HL_XS_SVOL_MAX_IMPACT_BPS: "20.0"
+    HL_XS_SVOL_REBAL_HOURS: "1.0"
+    HL_XS_SVOL_EMA_ALPHA: "0.04"
+    HL_XS_SVOL_DEADBAND_FRAC: "0.03"
 
   xs_clv_pressure_paper:
     HL_XS_CLV_GROSS_LEV: "1.25"
     HL_XS_CLV_MARGIN_LEV: "3.0"
     HL_XS_CLV_MIN_OI_USD: "6000000"
     HL_XS_CLV_MIN_VOL_USD: "5000000"
-    HL_XS_CLV_MAX_IMPACT_BPS: "12.0"
+    HL_XS_CLV_MAX_IMPACT_BPS: "20.0"
     HL_XS_CLV_REBAL_HOURS: "1.0"
     HL_XS_CLV_EMA_ALPHA: "0.03"
     HL_XS_CLV_DEADBAND_FRAC: "0.06"
@@ -158,7 +165,7 @@ jobs:
     HL_XS_FVR_MARGIN_LEV: "3.0"
     HL_XS_FVR_MIN_OI_USD: "6000000"
     HL_XS_FVR_MIN_VOL_USD: "5000000"
-    HL_XS_FVR_MAX_IMPACT_BPS: "12.0"
+    HL_XS_FVR_MAX_IMPACT_BPS: "20.0"
     HL_XS_FVR_REBAL_HOURS: "1.0"
     HL_XS_FVR_EMA_ALPHA: "0.025"
     HL_XS_FVR_DEADBAND_FRAC: "0.03"

@@ -55,20 +55,13 @@ def main(
             rebalance_shadows=rebalance_shadows,
         )
     st = res["state"]
-    typer.echo(
-        json.dumps(
-            {
-                "strategy": st["strategy"],
-                "ts_ms": st["ts_ms"],
-                "pretrade_netting_efficiency_pct": st["pretrade_netting_efficiency_pct"],
-                "gross_flow_usd": st["gross_flow_usd"],
-                "net_flow_usd": st["net_flow_usd"],
-                "fee_savings_usd": st["fee_savings_usd"],
-                "sleeve_results": res["sleeve_results"],
-            },
-            indent=2,
-        )
-    )
+    keys = ("strategy", "ts_ms", "pretrade_netting_efficiency_pct", "gross_flow_usd", "net_flow_usd", "fee_savings_usd")
+    typer.echo(json.dumps({**{k: st[k] for k in keys}, "sleeve_results": res["sleeve_results"]}, indent=2))
+    failed = {sid: row["error"] for sid, row in res["sleeve_results"].items() if row.get("error")}
+    if failed:
+        # The job fails, so that the broken book is seen; code 2 stops a retry, which would tick the good books twice.
+        typer.echo(f"xs books outside the fund failed: {failed}", err=True)
+        raise typer.Exit(2)
 
 
 if __name__ == "__main__":

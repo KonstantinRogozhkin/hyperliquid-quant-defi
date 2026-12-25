@@ -360,7 +360,7 @@ def test_venue_adapter_modify_only_cancels_old_oid_when_confirmed_and_boot_ms_cl
 # --------------------------------------------------------------------------- 7. OrderLedger
 
 
-def test_order_ledger_rollover_clears_conn_and_reconcile_unpriced_drift(tmp_path: Path) -> None:
+def test_order_ledger_failed_rollover_reopens_and_reconcile_unpriced_drift(tmp_path: Path) -> None:
     db = tmp_path / "ledger.sqlite3"
     with OrderLedger(db, max_db_bytes=0) as ledger:
         ledger.append_event(
@@ -386,7 +386,8 @@ def test_order_ledger_rollover_clears_conn_and_reconcile_unpriced_drift(tmp_path
         with patch("hl_quant.storage.order_ledger.compact_and_rollover_db", side_effect=RuntimeError("boom")):
             with pytest.raises(RuntimeError, match="boom"):
                 ledger.rotate_if_oversized(max_db_bytes=1)
-        assert ledger._conn is None
+        # The caller's connection may be closed by now: the ledger opens the file again and goes on.
+        assert ledger._require_conn().execute("SELECT count(*) FROM order_events").fetchone()[0] >= 1
 
 
 def test_order_ledger_nested_shared_to_exclusive_lock_upgrade(tmp_path: Path) -> None:

@@ -65,8 +65,9 @@ def test_ci_runs_frontend_tests_for_the_files_the_mirror_test_reads() -> None:
 
     source = (ROOT / MIRROR_TEST).read_text(encoding="utf-8")
     listed = [path for block in re.findall(r"\[([^\[\]]*)\]\.map\(repoFile\)", source) for path in re.findall(r'"([^"]+)"', block)]
-    assert source.count("repoFile)") == 2 and len(listed) == 11  # a new way to read a file must be parsed here too
+    assert source.count("repoFile)") == 2 and len(listed) == 14  # a new way to read a file must be parsed here too
     assert all((ROOT / path).is_file() for path in listed)
+    listed += re.findall(r'repoFile\("([^"]+)"\)', source)
     assert [path for path in listed if not run_fe.search(path)] == []
     assert run_fe.search("config/portfolios/evidence.yaml")
     assert not run_fe.search("src/hl_quant/scheduling/runner.py")
@@ -360,9 +361,9 @@ def _quote(dex: str, coin: str, *, apr: float = 5.0, vol: float = 1e7) -> cds.De
 
 def _scan(monkeypatch: pytest.MonkeyPatch, out: Path, venues: dict[str, Any]) -> Result:
     monkeypatch.setattr(cds, "fetch_hyperliquid_quotes", lambda _c: {"SOL": _quote("hyperliquid", "SOL")})
-    for name in ("lighter", "extended", "dydx", "paradex"):
+    for name in ("lighter", "extended", "aster", "variational", "grvt"):
 
-        def fetch(_c: Any, name: str = name) -> Any:
+        def fetch(_c: Any, name: str = name, **_kw: Any) -> Any:
             if name not in venues:
                 raise RuntimeError("HTTP 503")
             return venues[name]

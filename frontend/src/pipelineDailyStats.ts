@@ -1,4 +1,4 @@
-import { forwardHoldDays } from "./pipelineModelLabels";
+import { passedForwardDay } from "./pipelineModelLabels";
 import type { PromotedAlphaPoolModel } from "./types";
 
 export interface PipelineDailyCohortRow {
@@ -64,7 +64,7 @@ function emptyRow(date: string): PipelineDailyCohortRow {
 
 function accumulateModel(row: PipelineDailyCohortRow, m: PromotedAlphaPoolModel): void {
   row.created += 1;
-  if (forwardHoldDays(m.stage_verified) >= 1) {
+  if (passedForwardDay(m)) {
     row.oosPassed += 1;
   }
   if (m.status === "retired") {

@@ -4,7 +4,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any
 
-from hl_quant.alpha.carry.spot_perp.models import SpotPerpPaperConfig
+from hl_quant.alpha.carry.spot_perp.models import PORTFOLIO_MARGIN_LTV, SpotPerpPaperConfig
 from hl_quant.common.num import as_float
 
 
@@ -69,25 +69,19 @@ def _resolve_spot_collateral_apr_pct(
         return 0.0
     b = str(base_symbol or "").upper()
     tok = str(spot_token or "").upper()
-    if tok in ("KHYPE", "STHYPE") or b == "HYPE":
+    if tok in ("KHYPE", "STHYPE"):
         kh = as_float(ys_inputs.get("khype_apy_pct"))
         sh = as_float(ys_inputs.get("sthype_apy_pct"))
-        if tok == "KHYPE" and kh > 0.0:
-            return kh
-        if tok == "STHYPE" and sh > 0.0:
-            return sh
-        return max(kh, sh, float(cfg.default_lst_collateral_apr_pct))
+        live = (kh, sh) if tok == "KHYPE" else (sh, kh)
+        return next((v for v in live if v > 0.0), float(cfg.default_lst_collateral_apr_pct))
+    if b == "HYPE":
+        return 0.0  # plain HYPE on HyperCore is not staked
     if b == "FEUSD" or tok == "FEUSD":
         return max(as_float(ys_inputs.get("morpho_feusd_apy_pct")), float(cfg.default_lst_collateral_apr_pct))
-    if tok == "WBETH":
-        return max(as_float(ys_inputs.get("wbeth_apy_pct")), 0.0)
-    if tok == "BNSOL":
-        return max(as_float(ys_inputs.get("bnsol_apy_pct")), as_float(ys_inputs.get("sol_staking_apy_pct")), 0.0)
     if tok in ("UETH", "ETH") or b == "ETH":
         return max(
             as_float(ys_inputs.get("ueth_apy_pct")),
             as_float(ys_inputs.get("eth_staking_apy_pct")),
-            as_float(ys_inputs.get("wbeth_apy_pct")),
             float(cfg.default_ueth_collateral_apr_pct),
         )
     if tok in ("UBTC", "BTC") or b == "BTC":
@@ -97,6 +91,19 @@ def _resolve_spot_collateral_apr_pct(
             float(cfg.default_ubtc_collateral_apr_pct),
         )
     return 0.0
+
+
+def loop_collateral_token(spot_token: str, *, khype_loop: bool) -> str:
+    """The token that backs the pair: the kHYPE loop mints its plain HYPE leg into kHYPE."""
+    return "KHYPE" if khype_loop and str(spot_token or "").upper() == "HYPE" else spot_token
+
+
+def portfolio_margin_haircut(spot_token: str | None, cfg: SpotPerpPaperConfig) -> float | None:
+    """Share of the spot leg that is no margin for the short; ``None`` when HyperCore does not take the token at all."""
+    ltv = PORTFOLIO_MARGIN_LTV.get(str(spot_token or "").upper())
+    if ltv is None:
+        return None
+    return min(0.95, max(1.0 - ltv, float(cfg.portfolio_margin_collateral_haircut)))
 
 
 def compute_spot_perp_locked_roe_hurdle_apr(

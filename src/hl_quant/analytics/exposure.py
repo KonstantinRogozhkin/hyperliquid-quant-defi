@@ -44,13 +44,15 @@ def _leverage_history_stats(
     state_ts_ms: int = 0,
     window_days: float = 30.0,
     parquet_cache: dict[Path, pd.DataFrame] | None = None,
-) -> tuple[float, float]:
+) -> tuple[float | None, float | None]:
     """``(avg, max)`` gross leverage over the trailing window from a tick ledger.
 
     Uses ``gross_leverage`` when the ledger records it (backfilling pre-migration ``NaN`` rows from
     ``gross_notional_usd / equity_usd``), ``gross_hl + gross_cex`` (metamodel), else
     ``gross_notional_usd / equity_usd``.
     Falls back to the current leverage only when no history exists or ``state.json`` is newer than ``ticks.parquet``.
+    ``(None, None)`` when the ledger held pairs in the window without recording their size: today's leverage is not
+    the history.
     """
     vals: list[float] = []
     max_tick_ms = 0
@@ -82,7 +84,12 @@ def _leverage_history_stats(
                 eq = pd.to_numeric(work_df.loc[mask, "equity_usd"], errors="coerce")
                 lev = ntl / eq.where(eq > 0)
             else:
-                lev = pd.Series(dtype=float)
+                lev = pd.Series(float("nan"), index=work_df.index[mask])
+            if "open_pairs" in work_df.columns:
+                flat = pd.to_numeric(work_df.loc[mask, "open_pairs"], errors="coerce") == 0
+                lev = lev.mask(lev.isna() & flat, 0.0)
+                if lev.isna().any():
+                    return None, None
             vals = [float(x) for x in lev.dropna().tolist() if math.isfinite(float(x))]
     if not vals or (state_ts_ms > max_tick_ms > 0):
         vals.append(float(current_leverage))

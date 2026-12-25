@@ -451,11 +451,13 @@ def _compute_sleeve_deploy_epochs(
     raw_priors = [ep for idx, ep in enumerate(evaluated_epochs) if idx != cur_idx]
     all_prior_epochs = [ep for ep in raw_priors if ep["duration_hours"] >= min_h - 1e-9]
     filtered_short_count = len(raw_priors) - len(all_prior_epochs)
+    # Short epochs are left out of the list only. A deploy that lived for one hourly tick lasts 0 h here, and
+    # without its P&L the totals would not add up to the NAV.
     prior_totals = {
-        "net_pnl_usd": round(sum(_f(ep.get("net_pnl_usd")) for ep in all_prior_epochs), 4),
-        "fees_usd": round(sum(_f(ep.get("fees_usd")) for ep in all_prior_epochs), 4),
-        "trades_count": sum(int(_f(ep.get("trades_count"))) for ep in all_prior_epochs),
-        "count": len(all_prior_epochs),
+        "net_pnl_usd": round(sum(_f(ep.get("net_pnl_usd")) for ep in raw_priors), 4),
+        "fees_usd": round(sum(_f(ep.get("fees_usd")) for ep in raw_priors), 4),
+        "trades_count": sum(int(_f(ep.get("trades_count"))) for ep in raw_priors),
+        "count": len(raw_priors),
     }
     prior_epochs = all_prior_epochs[-MAX_PRIOR_EPOCHS:] if len(all_prior_epochs) > MAX_PRIOR_EPOCHS else all_prior_epochs
     prior_truncated_count = len(all_prior_epochs) - len(prior_epochs)

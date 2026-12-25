@@ -47,6 +47,28 @@ from hl_quant.apps.mm_paper.warmup import (
 )
 
 
+# How often a running WebSocket loop re-reads the circuit breaker.
+WS_BREAKER_POLL_SEC = 5.0
+
+
+async def _run_ws_until_entry_halt(data_root: Path, **loop_kwargs: Any) -> dict[str, Any]:
+    """The persistent WebSocket loop, stopped when the circuit breaker trips: the next run only unwinds."""
+    stop = asyncio.Event()
+
+    async def _watch() -> None:
+        try:
+            while not await asyncio.to_thread(fund_entry_halt, data_root, int(time.time() * 1000)):
+                await asyncio.sleep(WS_BREAKER_POLL_SEC)
+        finally:  # a breaker that cannot be read stops the loop too
+            stop.set()
+
+    watch = asyncio.create_task(_watch())
+    try:
+        return await mm.run_mm_paper_ws_loop(data_root, stop_event=stop, **loop_kwargs)
+    finally:
+        watch.cancel()
+
+
 def _hip3_fee_maps(hip3_markets: Sequence[Any] | None) -> tuple[dict[str, bool], dict[str, float]]:
     """``({coin: growth_mode}, {coin: deployer_fee_scale})`` of the fetched HIP-3 markets."""
     named = [(str(getattr(m, "full_symbol", "")), m) for m in (hip3_markets or ()) if str(getattr(m, "full_symbol", ""))]
@@ -385,7 +407,7 @@ def run_mm_paper_tick(
                     return mm.fetch_deribit_btc_dvol(dvol_client)
 
             res = asyncio.run(
-                mm.run_mm_paper_ws_loop(
+                _run_ws_until_entry_halt(
                     data_root,
                     coins=coin_tuple,
                     params=params,

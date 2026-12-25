@@ -4,7 +4,7 @@ import { apiFetch, apiJson, ensureOk } from "../apiClient";
 import { FETCH_TIMEOUT_MS, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { rowReturnPct } from "../portfolioHistory";
-import { limitRows } from "../portfolioLimitLabels";
+import { limitRows, RISK_REASON_LABELS } from "../portfolioLimitLabels";
 import type {
   PaperRiskWatch,
   PortfolioDetailPayload,
@@ -17,7 +17,7 @@ import { startVisiblePolling } from "../visibilityPolling";
 import { EquityCurveChart } from "./Charts";
 import { isRiskWatchUsable, lossBudgetLeft, NEAR_LIMIT_SHARE } from "./FundRiskWatch";
 import { PortfolioDailyAndCorrelation, PortfolioEquity } from "./PerformanceHistory";
-import { PortfolioWeightsCard, PortfolioRebalancesCard } from "./PortfolioPageTables";
+import { PortfolioAbout, PortfolioWeightsCard, PortfolioRebalancesCard } from "./PortfolioPageTables";
 import { ago, applyLive, basisBadge, liveStatus, PortfolioPositionsTable, statusBadge, type T } from "./PortfoliosWorkspace";
 
 export { limitRows };
@@ -79,7 +79,7 @@ export function sleeveWeights(state: PortfolioDetailState | null | undefined): S
 const REASON_LABELS: Record<string, { en: string; ru: string }> = {
   deadband_drift: { en: "Weight drift past the band", ru: "Отклонение веса за порогом" },
   deadband_l1_drift: { en: "Total drift past the band", ru: "Суммарное отклонение за порогом" },
-  paper_risk_budget: { en: "Daily risk budget", ru: "Дневной бюджет риска" },
+  ...RISK_REASON_LABELS,
   hard_limit_breach: { en: "Hard limit breach", ru: "Нарушен жёсткий лимит" },
   cap_breach: { en: "Cap breach", ru: "Превышен лимит доли" },
   full_target: { en: "Full move to target", ru: "Полный переход к цели" },
@@ -478,7 +478,7 @@ export function PortfolioPage({
                 {t("updated", "обновлён")} {ago(row.last_update_ms, nowMs, t)}
               </small>
             </div>
-            {spec?.description && <div className="section-sub">{spec.description}</div>}
+            <PortfolioAbout description={spec?.description} isPrimary={payload.is_primary} />
           </div>
           <div className="controls">
             <span className={`badge ${liveBadge.cls}`} title={liveBadge.title} data-testid="portfolio-live-status">

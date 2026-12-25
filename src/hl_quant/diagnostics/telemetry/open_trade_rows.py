@@ -52,6 +52,11 @@ def _open_trade_rows(
         for key, pos in raw_positions.items():
             if not isinstance(pos, dict):
                 continue
+            locked_apr = _opt_f(pos.get("boros_locked_apr_pct")) if pos.get("rate_mode") == "boros_fixed" else None
+            if locked_apr is not None:
+                # The funding leg is swapped: the pair earns the fixed rate, on capital that includes the Boros margin.
+                margin_with_boros = _f(pos.get("margin_locked_usd"), _f(pos.get("perp_margin_usd"))) + _f(pos.get("boros_margin_usd"))
+                pos = {**pos, "live_funding_apr_pct": locked_apr, "margin_locked_usd": margin_with_boros}
             pair = str(pos.get("pair") or pos.get("symbol") or pos.get("coin") or key)
             sleeve_tag = str(pos.get("sleeve") or book_sleeve or ("h2_bounce" if strategy == "micro_alpha_paper" else ""))
             if strategy == "listing_short_paper":
@@ -68,13 +73,13 @@ def _open_trade_rows(
                 if na > 0.0 or nb > 0.0:
                     raw_ntl = 0.5 * (na + nb)
             notional = abs(_f(raw_ntl))
-            entry_spr = _opt_f(
-                pos.get("entry_spread_apr_pct")
-                or pos.get("entry_funding_apr_pct")
-                or pos.get("entry_fixed_apr_pct")
-                or pos.get("entry_apr_pct")
+            entry_spr = _first_opt_f(
+                pos.get("entry_spread_apr_pct"),
+                pos.get("entry_funding_apr_pct"),
+                pos.get("entry_fixed_apr_pct"),
+                pos.get("entry_apr_pct"),
             )
-            avg_spr = _opt_f(pos.get("live_spread_apr_pct") or pos.get("live_funding_apr_pct"))
+            avg_spr = _first_opt_f(pos.get("live_spread_apr_pct"), pos.get("live_funding_apr_pct"))
             is_long_settle_open = (
                 strategy == "micro_alpha_paper"
                 and sleeve_tag.startswith("settlement")
@@ -143,9 +148,11 @@ def _open_trade_rows(
             o_spot_entry = (
                 entry_spr
                 if is_long_settle_open and entry_spr is not None
-                else _opt_f(pos.get("spot_apr_at_entry") or pos.get("entry_funding_apr_pct") or entry_spr)
+                else _first_opt_f(pos.get("spot_apr_at_entry"), pos.get("entry_funding_apr_pct"), entry_spr)
             )
-            o_ewma24_entry = _opt_f(pos.get("ewma_24h_apr_at_entry") or pos.get("entry_ewma_apr_pct") or pos.get("ewma_floating_apr_pct"))
+            o_ewma24_entry = _first_opt_f(
+                pos.get("ewma_24h_apr_at_entry"), pos.get("entry_ewma_apr_pct"), pos.get("ewma_floating_apr_pct")
+            )
             o_ewma7d_entry = _opt_f(pos.get("ewma_7d_apr_at_entry"))
             o_sig_src = _clean_str(pos.get("signal_source"), default="")
             if not o_sig_src:
@@ -173,7 +180,7 @@ def _open_trade_rows(
                     o_sig_src = "promoted_neutral_alpha_pool_8feat"
                 else:
                     o_sig_src = "ewma_funding_spread" if o_ewma24_entry is not None else "spot_1h_funding"
-            o_locked_roe_entry = _opt_f(pos.get("locked_roe_at_entry_pct") or pos.get("gross_locked_roe_apr_pct"))
+            o_locked_roe_entry = _first_opt_f(pos.get("locked_roe_at_entry_pct"), pos.get("gross_locked_roe_apr_pct"))
             if o_locked_roe_entry is None and entry_spr is not None and o_cap_mult > 0.0:
                 o_locked_roe_entry = round(entry_spr / o_cap_mult, 2)
             o_bench_t0 = _opt_f(pos.get("benchmark_tier0_apr_at_entry"))
@@ -195,14 +202,14 @@ def _open_trade_rows(
             )
 
             # Live health telemetry for open positions
-            cur_spot_apr = _opt_f(pos.get("live_spot_spread_apr_pct") or pos.get("live_funding_apr_pct"))
+            cur_spot_apr = _first_opt_f(pos.get("live_spot_spread_apr_pct"), pos.get("live_funding_apr_pct"))
             if cur_spot_apr is None and strategy == "boros_paper":
                 b_sgn = 1.0 if str(pos.get("side") or "long_yu") == "long_yu" else -1.0
                 if _opt_f(pos.get("last_floating_apr_pct")) is not None and _opt_f(pos.get("entry_fixed_apr_pct")) is not None:
                     cur_spot_apr = round(b_sgn * (_f(pos.get("last_floating_apr_pct")) - _f(pos.get("entry_fixed_apr_pct"))), 2)
             if cur_spot_apr is None:
                 cur_spot_apr = avg_spr
-            cur_ewma24_apr = _opt_f(pos.get("ewma_24h_apr_pct") or pos.get("ewma_spread_apr_pct") or avg_spr or cur_spot_apr)
+            cur_ewma24_apr = _first_opt_f(pos.get("ewma_24h_apr_pct"), pos.get("ewma_spread_apr_pct"), avg_spr, cur_spot_apr)
             live_locked_roe = cap_eff["gross_roe_on_locked_pct"] if isinstance(cap_eff, dict) else None
             live_excess_t0 = cap_eff["excess_roe_vs_tier0_pct"] if isinstance(cap_eff, dict) else None
 
@@ -392,6 +399,8 @@ def _open_trade_rows(
                 **({"collateral_yield_usd": round(o_collat_yield_usd, 4)} if abs(o_collat_yield_usd) > 1e-6 else {}),
                 "settlement_capture_usd": 0.0,
                 "net_pnl_usd": o_net_pnl_usd,
+                # The part of net_pnl_usd already booked by partial closes; the rest is the open mark-to-market.
+                **({"partial_realized_pnl_usd": round(open_partial_net, 4)} if abs(open_partial_net) > 1e-6 else {}),
                 "payback_achieved": o_payback_achieved,
                 "exit_reason": None,
                 "exit_reason_raw": None,

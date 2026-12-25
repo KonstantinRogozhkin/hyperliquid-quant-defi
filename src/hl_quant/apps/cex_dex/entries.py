@@ -13,7 +13,7 @@ from hl_quant.apps.cex_dex.history import SpreadHistory
 from hl_quant.apps.cex_dex.pricing import quote_entry
 from hl_quant.apps.cex_dex.rotation import check_payback_and_rotate
 from hl_quant.apps.cex_dex.state import _resolve_canonical_blacklist
-from hl_quant.apps.cex_dex.valuation import PairBook
+from hl_quant.apps.cex_dex.valuation import PairBook, awaits_settlement
 from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.common.num import as_float
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
@@ -99,10 +99,8 @@ def allocate_pairs(
         )
 
     def has_rotatable_slot() -> bool:
-        if book.defer_soft_cex_exit:
-            return False
         for p in book.positions.values():
-            if p.get("split_margin_leg_liquidated"):
+            if p.get("split_margin_leg_liquidated") or awaits_settlement(p, tick=tick):
                 continue
             if bool(p.get("payback_achieved")):
                 return True

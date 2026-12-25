@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import time
 
 import pytest
 
@@ -45,6 +46,7 @@ def test_h6_stressed_coins_block_new_entries_but_allow_reduce_only(tmp_path: Pat
     ev_path.write_text(
         json.dumps(
             {
+                "ts_ms": int(time.time() * 1000),
                 "h6_events": [
                     {"coin": "WLFI", "stress_type": "CROWDED_FUNDING_BASIS", "alert": False},
                     {"coin": "TRUMP", "stress_type": "ORACLE_DECOUPLING", "alert": False},

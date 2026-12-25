@@ -40,6 +40,7 @@ def carry_unquoted_lots(
     *,
     pt_feed_ok: bool,
     marks: Iterable[PtMark] = (),
+    closed: Iterable[str] = (),
     quotes_ms: int = 0,
     now_ms: int = 0,
     runoff_days: float = 15.0,
@@ -48,8 +49,10 @@ def carry_unquoted_lots(
 
     A PT lot is kept for as long as the Pendle feed is down: no answer is not a missing issuer. Any other lot is
     kept until ``MISSING_CONFIRM_SNAPSHOTS`` different snapshots (``quotes_ms``) in a row leave its issuer out.
+    ``closed`` issuers have a rate that is not open to new money, zero or negative too: they are quoted, not missing.
     """
     marks = list(marks)
+    quoted = {*protocol_aprs, *closed}
     carried: dict[str, InstrumentQuote] = {}
     lots = {str(p): dict(lot) for p, lot in held_lots.items() if isinstance(lot, Mapping)}
     for p, lot in lots.items():
@@ -57,7 +60,7 @@ def carry_unquoted_lots(
             continue
         feed_down = bool(lot.get("fixed")) and not pt_feed_ok
         if not feed_down:
-            if p in protocol_aprs or series_mark(marks, lot) is not None or runs_off(lot, now_ms, runoff_days):
+            if p in quoted or series_mark(marks, lot) is not None or runs_off(lot, now_ms, runoff_days):
                 lot.pop("missing_snapshots", None)
                 lot.pop("missing_quotes_ms", None)
                 continue
@@ -98,12 +101,14 @@ def carry_unquoted_held_lots(state: dict[str, Any], t0_info: dict[str, Any], *, 
     if not held or not lots:
         return t0_info
     aprs = dict_or_empty(t0_info.get("yield_stack_protocol_aprs"))
+    quotes = dict_or_empty(t0_info.get("yield_stack_instrument_quotes")).values()
     carried, state["yield_stack_held_lots"] = carry_unquoted_lots(
         held,
         lots,
         aprs,
         pt_feed_ok=t0_info.get("yield_stack_pt_feed_ok") is not False,
         marks=held_pt_marks(t0_info),
+        closed={str(q.get("group")) for q in quotes if isinstance(q, dict) and q.get("tradable") is False},
         quotes_ms=as_int(t0_info.get("yield_stack_quotes_ms")),
         now_ms=now_ms,
     )

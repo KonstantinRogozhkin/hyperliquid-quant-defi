@@ -56,7 +56,7 @@ def _scheduler_param_names_in_code() -> set[str]:
 
 def test_repository_profile_loads_as_flat_string_map() -> None:
     defaults = load_scheduler_param_defaults()
-    assert len(defaults) == 117
+    assert len(defaults) == 118
     assert all(isinstance(v, str) for v in defaults.values())
     # Textual values survive verbatim (no YAML float coercion).
     assert defaults["HL_LISTING_SHORT_SLOT_FRAC"] == "0.10"

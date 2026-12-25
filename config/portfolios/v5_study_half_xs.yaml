@@ -3,7 +3,8 @@ name: "V5 Study · Half XS"
 runner: virtual
 enabled: true
 description: >
-  V5 with the XS cluster cap at 0.18, about half of what the control targets.
+  V5 with the XS cluster cap at 0.18. The control's own XS weight moves with the market, so the share of it this
+  arm keeps does too (77% on 2026-12-25).
 risk_profile: neutral
 limits:
   xs_cap: 0.18

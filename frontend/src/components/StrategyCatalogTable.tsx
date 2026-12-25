@@ -2,7 +2,7 @@ import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { churnVerdictBadge } from "../churnVerdict";
 import type { GlossaryKey } from "../glossary";
-import { fmtCostUsd, fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtCostUsd, fmtInt, fmtPct, fmtScore, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { buildCatalogRows, canonicalCatalogId, type CatalogStrategyItem } from "../strategyCatalog";
 import { getStrategyGuide, STRATEGY_GUIDE_GROUPS, type StrategyGuideGroup } from "../strategyGuides";
@@ -350,7 +350,7 @@ function StrategyInlineDossier({
                     <div key={ax.key} className="sc-axis-item">
                       <div className="sc-axis-row">
                         <span className="muted">{ax.label}</span>
-                        <span className="mono">{Math.round(pct)}</span>
+                        <span className="mono">{fmtInt(pct)}</span>
                       </div>
                       <div className="bar-track sc-mini-track">
                         <div className={`bar-fill ${barCls}`} style={{ width: `${pct}%` }} />
@@ -586,7 +586,6 @@ export function StrategyCatalogTable({
       num(data?.autopilot?.net_equity_usd) ??
       (childAllocSum > 0 ? childAllocSum : null);
     const fundAprPct = masterRow?.displayAprKind === "loss" ? null : (masterRow?.currentAprPct ?? null);
-    const fundDailyUsd = masterRow?.dailyCarryUsd ?? null;
     const totalPositions =
       masterRow?.openPositionsCount ??
       childCore.reduce((acc, r) => acc + (r.openPositionsCount ?? 0), 0);
@@ -602,7 +601,8 @@ export function StrategyCatalogTable({
       childAllocSum,
       fundEquityUsd,
       fundAprPct,
-      fundDailyUsd,
+      fundPaceAprPct: masterRow?.forecastAprPct ?? null, // the same forecast as the $ a day below it
+      fundDailyUsd: masterRow?.dailyCarryUsd ?? null,
       totalPositions,
       warningCount,
     };
@@ -759,7 +759,7 @@ export function StrategyCatalogTable({
             <div className="sc-cell-stack">
               <strong>{fmtUsd(row.equityUsd, 0)}</strong>
               {row.netReturnPct !== null || row.netDeltaUsd !== null ? (
-                <span className={`sc-sub-mono ${signCls(row.netReturnPct ?? row.netDeltaUsd)}`}>
+                <span className={`sc-sub-mono ${signCls(row.netReturnPct ?? row.netDeltaUsd)}`} title={t("Percent after the fund's fee model, dollars before it", "Процент после модели комиссий фонда, доллары до неё")}>
                   {row.netReturnPct !== null ? fmtPct(row.netReturnPct, 2) : ""}
                   {row.netDeltaUsd !== null && Math.abs(row.netDeltaUsd) >= 0.5
                     ? `${row.netReturnPct !== null ? " · " : ""}${fmtSignedUsd(row.netDeltaUsd, 0)}`
@@ -803,7 +803,7 @@ export function StrategyCatalogTable({
                 </span>
                 {readinessPct !== null && (
                   <span className="sc-ready-score">
-                    {Math.round(readinessPct)}
+                    {fmtInt(readinessPct)}
                     <span className="muted">/100</span>
                   </span>
                 )}
@@ -884,7 +884,7 @@ export function StrategyCatalogTable({
                   </strong>
                 ) : row.daysTracked !== null && row.daysTracked < 14 ? (
                   <span className="muted" style={{ fontSize: 11.5 }}>
-                    {t(`Warmup ${Math.round(row.daysTracked)}/14d`, `Прогрев ${Math.round(row.daysTracked)}/14д`)}
+                    {t(`Warmup ${fmtInt(row.daysTracked)}/14d`, `Прогрев ${fmtInt(row.daysTracked)}/14д`)}
                   </span>
                 ) : (
                   <span className="muted">—</span>
@@ -1160,8 +1160,8 @@ export function StrategyCatalogTable({
 
         <div className="card sc-kpi-card">
           <div className="kpi-label">{t("Blended Yield Pace", "Текущий темп")}</div>
-          <div className={`sc-kpi-val ${signCls(summary.fundAprPct, 1)}`}>
-            {summary.fundAprPct !== null ? `${fmtPct(summary.fundAprPct, 1)} APR` : "—"}
+          <div className={`sc-kpi-val ${signCls(summary.fundPaceAprPct, 1)}`}>
+            {summary.fundPaceAprPct !== null ? `${fmtPct(summary.fundPaceAprPct, 1)} APR` : "—"}
           </div>
           <div className="kpi-sub">
             {summary.fundDailyUsd !== null
@@ -1365,7 +1365,7 @@ export function StrategyCatalogTable({
                   <td className="num">
                     {visibleFooter.avgReadiness !== null ? (
                       <>
-                        <strong>{Math.round(visibleFooter.avgReadiness)}/100</strong>
+                        <strong>{fmtScore(visibleFooter.avgReadiness, 100)}</strong>
                         <div className="sc-sub-mono muted">{t("avg ready", "ср. готовн.")}</div>
                       </>
                     ) : (
@@ -1443,7 +1443,7 @@ export function StrategyCatalogTable({
                       </div>
                     </td>
                     <td className="num">
-                      <span className="muted">0.0%</span>
+                      <span className="muted">{fmtPct(0)}</span>
                     </td>
                     <td className="num">
                       <div className="sc-cell-stack">

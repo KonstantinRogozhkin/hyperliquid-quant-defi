@@ -37,6 +37,7 @@ from hl_quant.domain.contracts import (
     fill_dedup_key,
     generate_cloid,
 )
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.storage.ledger_sqlite import (
     DEFAULT_BUSY_TIMEOUT_MS as _DEFAULT_BUSY_TIMEOUT_MS,
     DEFAULT_CHECKPOINT_INTERVAL_SEC as _DEFAULT_CHECKPOINT_INTERVAL_SEC,
@@ -421,8 +422,8 @@ class OrderLedger:
             if self._max_db_bytes > 0:
                 try:
                     self.rotate_if_oversized(max_db_bytes=self._max_db_bytes)
-                except Exception:
-                    pass
+                except Exception as exc:  # the ledger goes on with the oversized file and retries later
+                    _logger.warning("OrderLedger rollover of %s failed: %s", self.db_path, safe_exc_summary(exc))
             else:
                 prune_ledger_backups(self.db_path, max_corrupt_snapshots=_DEFAULT_MAX_CORRUPT_SNAPSHOTS)
         finally:
@@ -459,7 +460,9 @@ class OrderLedger:
                     side_sign_fn=_side_sign,
                 )
             except Exception:
-                self._conn = None
+                # It may have closed the connection or replaced the file. Without an identity the next access opens
+                # the file again (``_sync_conn_identity``), however often that fails while the disk is full.
+                conn.close()
                 self._db_identity = None
                 raise
             self._conn = new_conn

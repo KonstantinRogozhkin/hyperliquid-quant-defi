@@ -27,10 +27,14 @@ from hl_quant.api.live_service_base import (
     cache_ttl_s,
     logger,
 )
+from hl_quant.common.hl_weight import HyperliquidWeightExceeded, weight_exceeded
 
 
 # Must exceed the pairs of one "all pairs" scan: a smaller cap evicts each pair before its next tick.
 MAX_SPREAD_HISTORY_PAIRS = 10_000
+# Prices of one coin this far apart (log) are shown with the PRICE_GAP flag. Beyond the shared 15% parity limit
+# (``cds.is_mark_price_parity_ok``) the pair is taken for two tokens with one ticker and only counted.
+PRICE_GAP_LOG = 0.05
 
 
 class LiveArbService(LiveDeskServiceBase):
@@ -148,11 +152,15 @@ class LiveArbService(LiveDeskServiceBase):
             risk_flags.append("INTERVAL_MISMATCH")
         if (est_bbo_slip_bps or 0.0) > 15.0:
             risk_flags.append("WIDE_BBO")
+        if abs(math.log(q_a.mark_px / q_b.mark_px)) > PRICE_GAP_LOG:
+            risk_flags.append("PRICE_GAP")
 
         score = 100
         if "ADVERSE_BASIS" in risk_flags:
             score -= 35
         if "ORACLE_DECOUPLING" in risk_flags:
+            score -= 30
+        if "PRICE_GAP" in risk_flags:
             score -= 30
         if "LOW_OI" in risk_flags:
             score -= 20
@@ -239,11 +247,17 @@ class LiveArbService(LiveDeskServiceBase):
         min_oi_usd: float = 0.0,
         limit: int = 80,
         include_cross_venue: bool = False,
+        coin: str = "",
+        venue: str = "",
+        min_spread_apr_pct: float = 0.0,
         force: bool = False,
         now_s: float | None = None,
         background: bool = False,
     ) -> dict[str, Any]:
         """Fetch live Hyperliquid vs CEX + 5-DEX funding & basis spreads (cached 4–5s under single universe key).
+
+        ``coin`` (part of a ticker), ``venue`` (either leg) and ``min_spread_apr_pct`` narrow the rows before
+        ``limit`` cuts the list, highest APR first; ``total_candidates`` counts the pairs that passed.
 
         ``background`` marks the SWR refresh: it bypasses the cache like ``force`` but does not wait for venues
         on their slow-venue cooldown, otherwise one slow venue delays every refresh by the full deadline.
@@ -260,11 +274,17 @@ class LiveArbService(LiveDeskServiceBase):
         vol_floor = max(0.0, raw_vol)
         oi_floor = max(0.0, raw_oi)
         lim_n = max(1, int(limit))
+        coin_part = coin.strip().upper()
+        venue_id = venue.strip().lower()
         cache_key = f"arb_spreads:{'cross' if include_cross_venue else 'hl'}"
 
         def _filter_and_slice(all_rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
             filtered: list[dict[str, Any]] = []
             for r in all_rows:
+                if r["spread_apr_pct"] < min_spread_apr_pct or coin_part not in str(r["coin"]).upper():
+                    continue
+                if venue_id and venue_id not in (r["leg_a_venue"], r["leg_b_venue"]):
+                    continue
                 if not bool(r.get("_leg_a_vol_missing", False)) and float(r.get("_hl_vol_usd", 0.0)) < vol_floor:
                     continue
                 if not bool(r.get("_venue_vol_missing", False)) and float(r.get("_venue_vol_usd", 0.0)) < vol_floor:
@@ -327,6 +347,7 @@ class LiveArbService(LiveDeskServiceBase):
                 "venues_ok": cached["venues_ok"],
                 "venues_failed": cached["venues_failed"],
                 "venues_stale": cached.get("venues_stale", {}),
+                "price_mismatch_count": cached.get("price_mismatch_count", 0),
                 "total_candidates": tot_cands,
                 "rows": rows_sliced,
                 "count": len(rows_sliced),
@@ -337,7 +358,9 @@ class LiveArbService(LiveDeskServiceBase):
         venue_fetchers = self._venue_fetchers()
 
         bundle_key = "arb_spreads:venues_bundle"
-        bundle_ok, cached_bundle, _ = self._cache_get(bundle_key, eff_ttl, now_mono)
+        # The two tables (Hyperliquid pairs, all pairs) share one read of the venues per ``ttl_s``: refreshed in turns
+        # on their own 2s, they would double the Hyperliquid weight.
+        bundle_ok, cached_bundle, _ = self._cache_get(bundle_key, ttl_s if background else eff_ttl, now_mono)
         if bundle_ok and isinstance(cached_bundle, dict):
             quotes_by_venue = {
                 str(v_k): dict(v_q)
@@ -492,6 +515,7 @@ class LiveArbService(LiveDeskServiceBase):
 
         hl_quotes = quotes_by_venue.get("hyperliquid") or {}
         all_rows: list[dict[str, Any]] = []
+        price_mismatch_count = 0
         venue_order = (
             "binance",
             "bybit",
@@ -527,7 +551,8 @@ class LiveArbService(LiveDeskServiceBase):
                 if h.mark_px <= 0 or o.mark_px <= 0:
                     continue
                 # Guard against symbol collisions (e.g. different tokens sharing a ticker)
-                if abs(math.log(h.mark_px / o.mark_px)) > 0.05:
+                if not cds.is_mark_price_parity_ok(h.mark_px, o.mark_px):
+                    price_mismatch_count += 1
                     continue
                 all_rows.append(
                     self._build_arb_row(
@@ -568,9 +593,10 @@ class LiveArbService(LiveDeskServiceBase):
                             continue
                         if q1.mark_px <= 0 or q2.mark_px <= 0:
                             continue
-                        if abs(math.log(q1.mark_px / q2.mark_px)) > 0.05:
-                            continue
                         if abs(q1.funding_apr_pct - q2.funding_apr_pct) < 15.0:
+                            continue
+                        if not cds.is_mark_price_parity_ok(q1.mark_px, q2.mark_px):
+                            price_mismatch_count += 1
                             continue
                         all_rows.append(
                             self._build_arb_row(
@@ -598,6 +624,7 @@ class LiveArbService(LiveDeskServiceBase):
             "venues_ok": sorted(venues_ok),
             "venues_failed": venues_failed,
             "venues_stale": venues_stale,
+            "price_mismatch_count": price_mismatch_count,
             "_all_rows": all_rows,
         }
         if hl_quotes:
@@ -614,6 +641,7 @@ class LiveArbService(LiveDeskServiceBase):
             "venues_ok": cache_payload["venues_ok"],
             "venues_failed": cache_payload["venues_failed"],
             "venues_stale": cache_payload["venues_stale"],
+            "price_mismatch_count": cache_payload["price_mismatch_count"],
             "total_candidates": tot_cands,
             "rows": sliced,
             "count": len(sliced),
@@ -714,7 +742,7 @@ class LiveArbService(LiveDeskServiceBase):
         q_b_map = fut_qb.result(timeout=self._arb_deadline_s)
         q_a = q_a_map.get(clean_coin)
         q_b = q_b_map.get(clean_coin)
-        if q_a is None or q_b is None:
+        if q_a is None or q_b is None or min(q_a.mark_px, q_b.mark_px) <= 0.0:
             raise MarketNotFoundError(f"Market {clean_coin} not found on {leg_a_venue} and {leg_b_venue}")
 
         def _fetch_leg_book(
@@ -940,5 +968,10 @@ class LiveArbService(LiveDeskServiceBase):
             now_ms=int(wall_now * 1000),
         )
         done_mono = time.monotonic()
+        if weight_exceeded(result.get("warnings")):
+            ok, older, _ = self._cache_get(cache_key, 3600.0, done_mono)
+            if ok and isinstance(older, dict):
+                return older
+            raise HyperliquidWeightExceeded("live arb history")
         self._cache_put(cache_key, result, done_mono)
         return result

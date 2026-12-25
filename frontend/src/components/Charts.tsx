@@ -1,5 +1,5 @@
 import { useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { fmtBps, fmtDuration, fmtGrouped, fmtPct, fmtUsd, signCls } from "../helpers";
+import { fmtBps, fmtDuration, fmtGrouped, fmtPct, fmtSignedUsd, fmtUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { CoinCalibration, OlsScatterPoint, PaybackForecastPoint, PaybackHistoryPoint } from "../types";
 
@@ -864,9 +864,7 @@ export function PaybackFanChart({
               <div className="chart-hover-items mono">
                 <span className="chart-hover-item">
                   {t("Realized Equity:", "Факт капитала:")}{" "}
-                  <strong>{fmtAxisUsd(fanHover.equity)}</strong> (
-                  {fanHover.equity >= startingCapitalUsd ? "+" : ""}
-                  {fmtAxisUsd(fanHover.equity - startingCapitalUsd)})
+                  <strong>{fmtAxisUsd(fanHover.equity)}</strong> ({fmtSignedUsd(fanHover.equity - startingCapitalUsd, 0)})
                 </span>
               </div>
             </>

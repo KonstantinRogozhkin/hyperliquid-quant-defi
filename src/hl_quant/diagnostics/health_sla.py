@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
-from hl_quant.domain.mm_universe import quoted_mm_universe
+from hl_quant.domain.mm_universe import markout_60s_of_all_fills_bps, quoted_mm_universe
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
     STRATEGY_REGISTRY,
@@ -199,7 +199,7 @@ def build_mm_feature_health(
         t_key = "hip3_growth_0_3bps" if is_growth else "core_standard_1_5bps"
         fills_c = max(0, int(_f(csum.get("fills_count"), _f(csum.get("fills")))))
         net_pnl_c = _f(csum.get("net_pnl_usd"))
-        mk60 = _opt_f(csum.get("vw_markout_60s_bps"))
+        mk60 = markout_60s_of_all_fills_bps(csum)
         if mk60 is None:
             mk60 = _opt_f(csum.get("vw_markout_30s_bps"))
         tier_acc[t_key]["fills"] += fills_c
@@ -345,6 +345,7 @@ def build_mm_feature_health(
         "uncalibrated_active": sorted(uncalibrated_active),
         "calibrated_but_halted": sorted(calibrated_but_halted),
         "paused_coins": sorted(paused_coins),
+        "selected_coins_count": len(active_coins) + len(paused_coins),
         "fresh_ok_calibrated": sorted(fresh_ok_cal),
         "fresh_toxic_calibrated": sorted(fresh_toxic_cal),
         "fresh_nontoxic_failed_calibrated": sorted(fresh_nontoxic_fail_cal),

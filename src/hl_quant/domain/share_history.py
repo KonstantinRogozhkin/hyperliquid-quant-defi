@@ -35,6 +35,25 @@ def _to_utc_dt(raw: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def last_tick_upto(
+    ticks: tuple[list[str], list[float], list[float] | None], cutoff_ms: int
+) -> tuple[str, float, float] | None:
+    """``(stamp, gross, net)`` of the last tick up to the cutoff, where a window that starts there begins.
+
+    ``None`` when the ledger starts inside the window, or has no tick in it: a book that stopped has no window result.
+    """
+    dates, gross, net = ticks
+    found = -1
+    for i, raw in enumerate(dates):
+        dt = _to_utc_dt(str(raw))
+        if dt is None or int(dt.timestamp() * 1000.0) > cutoff_ms:
+            break
+        found = i
+    if found < 0 or found == len(dates) - 1:
+        return None
+    return str(dates[found]), gross[found], (net or gross)[found]
+
+
 def _quarter_key(dt: datetime | None) -> tuple[int, int] | None:
     if dt is None:
         return None

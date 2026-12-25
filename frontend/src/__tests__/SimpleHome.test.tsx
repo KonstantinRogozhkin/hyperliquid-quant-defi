@@ -98,6 +98,14 @@ it("shows the client portfolio summary, fund details and plain-language allocati
   expect(screen.getByTestId("simple-wallet-card")).toHaveTextContent("Connect wallet");
 });
 
+it("does not call a losing fund paid back when only its interest covered the fees", () => {
+  const losing = { ...payback, status_code: "churn_exceeds_carry", fees_recovered_pct: 100, current_equity_usd: 249_055 } as PaybackStrategyRow;
+  render(<LangProvider><SimpleHome data={overview(watch)} primaryPayback={losing} openDealsCount={0} walletSession={null} onNavigate={() => undefined} /></LangProvider>);
+  const fund = screen.getByTestId("simple-fund-card");
+  expect(fund).toHaveTextContent("Fund fees100% covered by interest and funding");
+  expect(fund).toHaveTextContent("Expected return, price moves excluded7.8% a year");
+});
+
 it("never presents an incomplete or stale estimate as a normal risk check", () => {
   const { rerender } = render(view(overview({ ...watch, quotes_received: 12 })));
   expect(screen.getByTestId("simple-home")).toHaveTextContent("Fund status: Partial estimate");

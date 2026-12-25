@@ -152,8 +152,7 @@ def mark_positions(tick: CrossDexTick, settled_hl: dict[Any, float]) -> None:
         pos["live_spread_apr_pct"] = live_dir_apr
         prev_ewma_pos = as_float(pos.get("ewma_spread_apr_pct"), as_float(pos.get("entry_spread_apr_pct"), live_dir_apr))
         if pos_dt_hours > 0.0 and cfg.exit_ewma_half_life_hours > 0.0:
-            w_alpha = 1.0 - math.exp(-math.log(2.0) * pos_dt_hours / cfg.exit_ewma_half_life_hours)
-            w_alpha = max(0.05, min(0.95, w_alpha))
+            w_alpha = min(0.95, 1.0 - math.exp(-math.log(2.0) * pos_dt_hours / cfg.exit_ewma_half_life_hours))
             new_ewma_pos = w_alpha * live_dir_apr + (1.0 - w_alpha) * prev_ewma_pos
         else:
             new_ewma_pos = prev_ewma_pos

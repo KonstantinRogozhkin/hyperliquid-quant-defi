@@ -49,7 +49,7 @@ def collect_testnet_attribution(b: _PromBuilder, ctx: MetricsContext) -> None:
     testnet_hwm_val: float | None = None
     audit_recent = overview.get("testnet_audit_recent")
     if isinstance(audit_recent, list) and audit_recent:
-        dict_audits = [rec for rec in audit_recent if isinstance(rec, dict)]
+        dict_audits = [rec for rec in audit_recent if isinstance(rec, dict) and not rec.get("event")]
         latest_audit = (
             next((rec for rec in dict_audits if str(rec.get("mode") or "") != "dry_run"), dict_audits[0])
             if dict_audits

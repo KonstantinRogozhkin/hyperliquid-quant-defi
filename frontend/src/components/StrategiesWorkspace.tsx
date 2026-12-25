@@ -4,6 +4,7 @@ import {
   fmtBps,
   fmtInt,
   fmtPct,
+  fmtSignedUsd,
   fmtUsd,
   fx,
   normalizeSplitLabel,
@@ -16,7 +17,8 @@ import {
 import { useLang } from "../i18n";
 import type { AnalyticsPayload, CoinAttributionRow, OverviewPayload, SettlementStat } from "../types";
 import { AnalyticsRiskTab } from "./AnalyticsRiskTab";
-import { EquityCurveChart, KappaCalibrationChart } from "./Charts";
+import { EquityCurveChart } from "./Charts";
+import { KappaCalibrationCards } from "./KappaCalibrationCards";
 import { buildCatalogRows, StrategyCatalogTable } from "./StrategyCatalogTable";
 import { StrategyDetailModal, type ModalTab } from "./StrategyDetailModal";
 import { StrategyGuideSection } from "./StrategyGuidePanel";
@@ -191,38 +193,6 @@ export function StrategiesWorkspace({
     : data?.settlement_meta?.degraded
       ? data.settlement_meta
       : null;
-
-  const kappaBlock =
-    Object.keys(data?.mm_calibration ?? {}).length === 0 ? (
-      <section className="card muted">
-        {t(
-          "Avellaneda–Stoikov κ calibration curves will appear after the daily calibration job runs.",
-          "Кривые калибровки κ Avellaneda–Stoikov появятся после выполнения суточной задачи калибровки.",
-        )}
-      </section>
-    ) : (
-      <div className="grid-2">
-        {Object.values(data?.mm_calibration ?? {}).map((cal) => (
-          <section className="card" key={cal.coin}>
-            <div className="section-header">
-              <SectionTitle k="secKappa" suffix={` (${cal.coin})`} />
-              <div className="filter-row">
-                {cal.calibration_ok === false && (
-                  <span className="badge badge-warn">{t("Low sample / fallback", "Малая выборка")}</span>
-                )}
-                <span className="badge badge-cyan">R² = {fx(cal.r2_fit, 3)}</span>
-              </div>
-            </div>
-            <KappaCalibrationChart cal={cal} />
-            <div className="kpi-sub" style={{ marginTop: 8 }}>
-              κ = {fx(cal.kappa_per_bp, 3, "/bp")} · σ_τ = {fmtBps(cal.empirical_sigma_tau_bps, 2)} ·{" "}
-              {t("Min half-spread", "Мин. полуспред")} = {fmtBps(cal.implied_min_half_spread_bps, 2)} ·{" "}
-              {cal.trades_count} {p(cal.trades_count, "trade", "trades", "сделка", "сделки", "сделок")}
-            </div>
-          </section>
-        ))}
-      </div>
-    );
 
   return (
     <div className="stack" data-testid={section === "lab" ? "lab-workspace" : "strategies-workspace"}>
@@ -450,14 +420,14 @@ export function StrategiesWorkspace({
                 );
               })()}
               <div className="kpi-sub">
-                {t("ALO fill", "Исп. ALO")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)} ·{" "}
+                {t("ALO fill, all time", "Исп. ALO за всё время")} {fmtPct(data?.attribution?.real_alo_fill_rate_pct, 1, false)}, {t("7 days", "за 7 дней")} {fmtPct(data?.attribution?.alo_fill_rate_7d_pct, 1, false)} ·{" "}
                 {t("Fee", "Комиссия")} {fmtBps(data?.attribution?.effective_fee_bps, 2)}
               </div>
             </div>
             <div className="card">
               <KpiLabel k="kpiNetAttr" />
               <div className={`kpi-value ${signCls(data?.attribution?.net_attributed_pnl_usd)}`}>
-                {fmtUsd(data?.attribution?.net_attributed_pnl_usd)}
+                {fmtSignedUsd(data?.attribution?.net_attributed_pnl_usd)}
               </div>
               <div className="kpi-sub">
                 {t("VW Markout", "VW маркаут")} {fmtBps(data?.attribution?.vw_markout_bps, 2)}
@@ -563,7 +533,7 @@ export function StrategiesWorkspace({
           </section>
 
           {proMode ? (
-            kappaBlock
+            <KappaCalibrationCards calibration={data?.mm_calibration} />
           ) : (
             <details className="details-pro">
               <summary>
@@ -572,7 +542,7 @@ export function StrategiesWorkspace({
                   "📐 Показать кривые микроструктурной калибровки κ (Avellaneda–Stoikov)",
                 )}
               </summary>
-              <div style={{ marginTop: 12 }}>{kappaBlock}</div>
+              <div style={{ marginTop: 12 }}><KappaCalibrationCards calibration={data?.mm_calibration} /></div>
             </details>
           )}
         </div>
@@ -593,6 +563,7 @@ export function StrategiesWorkspace({
           {(() => {
             const pool = data?.promoted_alpha_pool_summary;
             const poolSleeve = data?.promoted_alpha_pool_paper;
+            const poolReturnPct = num(pool?.sleeve_total_return_pct) ?? num(poolSleeve?.total_return_pct);
             const poolModels = pool?.models ?? [];
             const tiers = pool?.tier_counts ?? {};
             return (
@@ -628,8 +599,8 @@ export function StrategiesWorkspace({
                       </span>
                     )}
                     {poolSleeve && (
-                      <span className={`badge ${signCls(poolSleeve.total_return_pct)}`}>
-                        {fmtUsd(poolSleeve.equity_usd)} ({fmtPct(poolSleeve.total_return_pct)})
+                      <span className={`badge ${signCls(poolReturnPct)}`}>
+                        {fmtUsd(poolSleeve.equity_usd)} ({fmtPct(poolReturnPct)})
                       </span>
                     )}
                     {pool?.graduation && (() => {

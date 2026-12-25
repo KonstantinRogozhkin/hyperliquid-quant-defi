@@ -16,11 +16,12 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, is_metamodel_disabled, metamodel_churn_row, resolve_hlp_reserve_earned_usd
+from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, gate_fee_ratio, is_metamodel_disabled, metamodel_churn_row, observed_daily_income, paid_back_count, rebalance_pace, resolve_hlp_reserve_earned_usd
 from hl_quant.common.num import strict_float
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation, _parse_utc_ms, _post_bootstrap_cost_usd, _sleeve_churn_cost_usd, _ticks_observed_days
 from hl_quant.portfolio.fund_positions import SleeveBook, build_fund_positions, is_resting_order, yield_stack_rows
+from hl_quant.portfolio.compare_equity import testnet_daily_equity
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec, metamodel_position_gross
 from hl_quant.hl_funding_survival import (
     HORIZONS_H as SURVIVAL_HORIZONS_H,
@@ -287,15 +288,15 @@ def accrue_idle_cash_reserve_yield(
     """Compute idempotent Tier-0 reserve yield accrual on unallocated sleeve cash.
 
     Resolves live Tier-0 stablecoin lending APR via ``resolve_live_reserve_benchmark_apr`` when
-    ``reserve_apr_pct`` is ``None``; a blocked reserve guard makes that live rate 0, as in the fund.
+    ``reserve_apr_pct`` is ``None``. A blocked reserve guard makes any rate 0, as in the fund: the CLIs pass a number.
     Never double-accrues when ``now_ms <= last_idle_accrual_ms``.
     """
     if not enabled:
         eff_apr = 0.0
-    elif reserve_apr_pct is not None:
-        eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0))
     elif reserve_yield_blocked(data_root, now_ms):
         eff_apr = 0.0
+    elif reserve_apr_pct is not None:
+        eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0))
     else:
         eff_apr = max(0.0, resolve_live_reserve_benchmark_apr(data_root)[0])
 
@@ -557,7 +558,7 @@ def _build_testnet_usd_history(
 ) -> tuple[list[dict[str, Any]], int]:
     today_str = now_utc.strftime("%Y-%m-%d")
     audit_path = data_root / "hl_testnet_audit.jsonl"
-    by_day: dict[str, float] = {}
+    recs: list[tuple[int, float, float | None]] = []
     min_live_ts_ms = 0
     if audit_path.is_file():
         try:
@@ -578,11 +579,10 @@ def _build_testnet_usd_history(
                     continue
                 if min_live_ts_ms == 0 or ts_ms < min_live_ts_ms:
                     min_live_ts_ms = ts_ms
-                adj_eq = starting_capital_usd + (eq - cap_b) if cap_b > 0 else eq
-                day_s = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
-                by_day[day_s] = adj_eq
+                recs.append((ts_ms, eq, cap_b if cap_b > 0 else None))
         except OSError:
             pass
+    by_day = testnet_daily_equity(recs, starting_capital_usd)
     if not by_day:
         prev_day = (now_utc - timedelta(days=1)).strftime("%Y-%m-%d")
         return (
@@ -641,7 +641,8 @@ def _build_forecast_fan(
                 "date": dt_str,
                 "current_pace_usd": round(current_equity_usd + cur_delta, 2),
                 "target_mode_usd": round(current_equity_usd + target_daily * d, 2),
-                "conservative_usd": round(current_equity_usd + cons_daily * d, 2),
+                # The cautious case never beats the current pace, a losing one included.
+                "conservative_usd": round(current_equity_usd + min(cur_delta, cons_daily * d), 2),
             }
         )
     return points
@@ -886,13 +887,14 @@ def _build_closed_deals_analytics(
                     net_v = _sf(row_fund, 0.0) + _sf(row_basis, 0.0) + _sf(row_collat, 0.0) - rt_c
                 else:
                     net_v = None
-                paid_ok = bool(row.get("paid_back")) if row.get("paid_back") is not None and not pd.isna(row.get("paid_back")) else (bool(net_v is not None and net_v >= 0.0))
+                flag = row.get("paid_back")
+                paid_ok = net_v >= 0.0 if net_v is not None else flag is not None and not pd.isna(flag) and bool(flag)
                 sp_closed_rows.append(
                     {
                         "_ts_ms": t_ms,
                         "strategy_id": "spot_perp_paper",
-                        "strategy_label_en": "Spot + Perp + HLP",
-                        "strategy_label_ru": "Спот + Перп + HLP",
+                        "strategy_label_en": "Spot + Perp",
+                        "strategy_label_ru": "Спот + Перп",
                         "symbol": sym,
                         "closed_at_utc": str(row.get("observed_at_utc") or _fmt_ts(t_ms)),
                         "hours_held": round(max(0.0, hrs), 1),
@@ -903,10 +905,7 @@ def _build_closed_deals_analytics(
                     }
                 )
     sp_closed_cnt = max(len(sp_closed_rows), int(_sf((sp_state or {}).get("closed_positions_count"), 0.0)))
-    sp_paid_cnt = max(
-        sum(1 for r in sp_closed_rows if r["paid_back"]),
-        int(_sf((sp_state or {}).get("payback_achieved_count"), 0.0)),
-    )
+    sp_paid_cnt = paid_back_count(sp_closed_rows, sp_closed_cnt, sp_state)
     sp_has_row_net = any(r["net_pnl_usd"] is not None for r in sp_closed_rows)
     sp_has_missing_row_net = any(r["net_pnl_usd"] is None for r in sp_closed_rows)
     sp_state_has_cum = isinstance(sp_state, dict) and (
@@ -932,8 +931,8 @@ def _build_closed_deals_analytics(
     summaries.append(
         {
             "strategy_id": "spot_perp_paper",
-            "label_en": f"Spot + Perp + HLP ({sp_tag})",
-            "label_ru": f"Спот + Перп + HLP ({sp_tag})",
+            "label_en": f"Spot + Perp ({sp_tag})",
+            "label_ru": f"Спот + Перп ({sp_tag})",
             "closed_count": sp_closed_cnt,
             "paid_back_count": sp_paid_cnt,
             "payback_hit_rate_pct": round((sp_paid_cnt / sp_closed_cnt) * 100.0, 1) if sp_closed_cnt > 0 else None,
@@ -1049,7 +1048,7 @@ def _build_closed_deals_analytics(
                         }
                     )
         closed_cnt = max(len(c_rows), int(_sf((st_doc or {}).get("closed_pairs_count"), 0.0)))
-        paid_cnt = max(sum(1 for r in c_rows if r["paid_back"]), int(_sf((st_doc or {}).get("payback_achieved_count"), 0.0)))
+        paid_cnt = paid_back_count(c_rows, closed_cnt, st_doc)
         summaries.append(
             {
                 "strategy_id": st_id,
@@ -1315,17 +1314,12 @@ def _build_go_live_gate(
 
     hit_rate_pct = (tot_paid / tot_closed * 100.0) if tot_closed > 0 else 0.0
 
-    f2c = ap_churn.get("fee_to_carry_ratio")
-    f2c_val = _sf(f2c, 9.99) if f2c is not None else None
+    f2c_val, ap_pace, one_off_en, one_off_ru = gate_fee_ratio(ap_churn, ap_pace)
 
     attr = dict_or_empty(ov.get("attribution"))
     alo_fill = _sf(attr.get("real_alo_fill_rate_pct"), 0.0)
     total_fills = int(_sf(attr.get("total_fills"), 0.0))
-    tn_risk = (
-        testnet_risk
-        if isinstance(testnet_risk, dict)
-        else dict_or_empty(ov.get("testnet_risk"))
-    )
+    tn_risk = testnet_risk if isinstance(testnet_risk, dict) else dict_or_empty(ov.get("testnet_risk"))
     tn_risk_present = bool(
         isinstance(tn_risk, dict)
         and any(
@@ -1371,9 +1365,7 @@ def _build_go_live_gate(
         raw_td = bridge_doc.get("total_tracking_diff_bps")
         if raw_td is not None and math.isfinite(_sf(raw_td, float("nan"))):
             bridge_diff_bps = round(_sf(raw_td, 0.0), 2)
-        bridge_comp = (
-            dict_or_empty(bridge_doc.get("bridge_components_bps"))
-        )
+        bridge_comp = dict_or_empty(bridge_doc.get("bridge_components_bps"))
         raw_um = bridge_doc.get("universe_mismatch_bps")
         if raw_um is None:
             raw_um = bridge_comp.get("universe_mismatch_bps")
@@ -1393,6 +1385,9 @@ def _build_go_live_gate(
         and all(completeness.get(k) is True for k in ("has_paper_comparison", "comparable_sources", "has_window_fills"))
     )
     recon_pass = recon_present and recon_ok and comparable and not bridge_breached
+    not_comparable = ("Insufficient matched fills or returns", "Нет сопоставимых исполнений или доходностей")
+    if "+" in str(attr.get("signal_source") or ""):  # the bridge compares with one book, see its ``comparable``
+        not_comparable = ("Nothing to compare with: the signal mixes several books", "Сравнивать не с чем: сигнал собран из нескольких книг")
 
     c1_pass = ap_days >= 14.0
     c2_pass = tot_closed >= 5 and hit_rate_pct >= 60.0
@@ -1475,10 +1470,10 @@ def _build_go_live_gate(
             "target_en": "<= 0.50x & +carry",
             "target_ru": "<= 0.50x и +кэри",
             "actual_en": (
-                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/d)" if f2c_val is not None else f"No carry ({_fmt_signed_usd(ap_pace)}/d)"
+                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/d){one_off_en}" if f2c_val is not None else f"No carry ({_fmt_signed_usd(ap_pace)}/d)"
             ),
             "actual_ru": (
-                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/дн)" if f2c_val is not None else f"Нет кэри ({_fmt_signed_usd(ap_pace)}/дн)"
+                f"{f2c_val:.2f}x ({_fmt_signed_usd(ap_pace)}/дн){one_off_ru}" if f2c_val is not None else f"Нет кэри ({_fmt_signed_usd(ap_pace)}/дн)"
             ),
             "passed": c4_pass,
             "progress_pct": (
@@ -1496,13 +1491,13 @@ def _build_go_live_gate(
             "actual_en": (
                 f"{alo_fill:.1f}% ({total_fills} fills)"
                 + (" · No risk telemetry" if not tn_risk_present else "")
-                + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
+                + (f" · {'capital loss' if tn_cap_loss_pct > tn_dd_pct else 'DD'} {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
                 + (f" · {tn_unmanaged_orphans} orphan(s)" if tn_orphans_active else "")
             ),
             "actual_ru": (
                 f"{alo_fill:.1f}% ({total_fills} филл.)"
                 + (" · Нет данных риска" if not tn_risk_present else "")
-                + (f" · DD {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
+                + (f" · {'потеря капитала' if tn_cap_loss_pct > tn_dd_pct else 'DD'} {tn_worst_dd_pct:.1f}%" if tn_dd_breached else "")
                 + (f" · {tn_unmanaged_orphans} сирот" if tn_orphans_active else "")
             ),
             "testnet_risk_telemetry_present": tn_risk_present,
@@ -1591,7 +1586,7 @@ def _build_go_live_gate(
                     else (
                         f"Bridge diff {bridge_diff_bps:+.0f} bps"
                         if (comparable and bridge_breached and bridge_diff_bps is not None)
-                        else ("Clean" if comparable else "Insufficient matched fills or returns")
+                        else ("Clean" if comparable else not_comparable[0])
                     )
                 )
             ),
@@ -1604,7 +1599,7 @@ def _build_go_live_gate(
                     else (
                         f"Мост {bridge_diff_bps:+.0f} б.п."
                         if (comparable and bridge_breached and bridge_diff_bps is not None)
-                        else ("Чисто" if comparable else "Нет сопоставимых исполнений или доходностей")
+                        else ("Чисто" if comparable else not_comparable[1])
                     )
                 )
             ),
@@ -1793,8 +1788,8 @@ def build_payback_payload(
         open_positions_rows.append(
             {
                 "strategy_id": "spot_perp_paper",
-                "strategy_label_en": "Spot + Perp + HLP",
-                "strategy_label_ru": "Спот + Перп + HLP",
+                "strategy_label_en": "Spot + Perp",
+                "strategy_label_ru": "Спот + Перп",
                 "symbol": sym,
                 "direction": f"Long {format_spot_leg_label(sym, p)} / Short Perp",
                 "notional_usd": round(perp_ntl, 2),
@@ -1831,8 +1826,8 @@ def build_payback_payload(
         open_positions_rows.append(
             {
                 "strategy_id": "spot_perp_paper",
-                "strategy_label_en": "Spot + Perp + HLP",
-                "strategy_label_ru": "Спот + Перп + HLP",
+                "strategy_label_en": "Spot + Perp",
+                "strategy_label_ru": "Спот + Перп",
                 "symbol": "HLP Vault",
                 "direction": "Idle USDC Reserve",
                 "notional_usd": round(sp_hlp_usd, 2),
@@ -1855,8 +1850,8 @@ def build_payback_payload(
         open_positions_rows.append(
             {
                 "strategy_id": "spot_perp_paper",
-                "strategy_label_en": "Spot + Perp + HLP",
-                "strategy_label_ru": "Спот + Перп + HLP",
+                "strategy_label_en": "Spot + Perp",
+                "strategy_label_ru": "Спот + Перп",
                 "symbol": "Tier-0 Treasury Sweep",
                 "direction": "HyperEVM Lending Reserve",
                 "notional_usd": round(sp_swept, 2),
@@ -1888,8 +1883,8 @@ def build_payback_payload(
     sp_rotation = _observed_rotation(sp_ticks_df, sp_daily_fees)
     sp_row = _finalize_strategy_row(
         strategy_id="spot_perp_paper",
-        label_en=f"Spot + Perp + HLP ({sp_tag})",
-        label_ru=f"Спот + Перп + HLP ({sp_tag})",
+        label_en=f"Spot + Perp ({sp_tag})",
+        label_ru=f"Спот + Перп ({sp_tag})",
         category="Market Neutral",
         is_live=False,
         starting_capital_usd=sp_start,
@@ -2159,6 +2154,7 @@ def build_payback_payload(
     cx_swept = 0.0
     cx_idle_yield = 0.0
     cx_res_daily = 0.0
+    cx_average: float | None = None
     cx_pos_list: list[tuple[str, dict[str, Any]]] = []
     cx_tag = _fmt_cap_tag(_sf((cx_state or {}).get("starting_capital_usd"), 100_000.0))
     if isinstance(cx_state, dict):
@@ -2231,6 +2227,8 @@ def build_payback_payload(
         )
         cx_daily_fees = cx_churn_costs / max(cx_days, 1.0)
         cx_rotation = _observed_rotation(cx_ticks_df, cx_daily_fees)
+        # Pairs open and close all day: the income is the average of the same days as the rotation cost, not of this minute.
+        cx_average = observed_daily_income(cx_ticks_df, ("tick_funding_usd", "tick_idle_yield_usd"), cx_days)
         cx_row = _finalize_strategy_row(
             strategy_id="cex_dex_paper",
             label_en=f"CEX×DEX HL×OKX/Bybit/Bin ({cx_tag})",
@@ -2243,7 +2241,7 @@ def build_payback_payload(
             est_exit_cost_usd=cx_exit_cost,
             earned_carry_usd=cx_fund + cx_idle_yield,
             basis_mtm_usd=cx_basis,
-            gross_carry_per_day_usd=cx_daily + cx_res_daily,
+            gross_carry_per_day_usd=cx_daily + cx_res_daily if cx_average is None else cx_average,
             ongoing_fee_burn_per_day_usd=cx_rotation,
             mgmt_fee_per_day_usd=0.0,
             open_positions_count=len(cx_pos_list),
@@ -2469,6 +2467,8 @@ def build_payback_payload(
         now_utc=now,
         days_observed=mm_days,
     )
+    if mm_disabled:  # A switched-off book has no pace to project.
+        mm_row["forecast_30d"] = mm_row["forecast_90d"] = []
 
     # 5. Capital Autopilot ($250k) — aggregates ALL sleeves (incl. HLP Savings Reserve & Crisis CTA) minus 1% mgmt fee
     ap_start = _sf((autopilot or {}).get("starting_capital_usd"), 250_000.0)
@@ -2493,7 +2493,7 @@ def build_payback_payload(
 
     cd_total_daily = cd_daily + cd_res_daily
     h3_total_daily = h3_daily + h3_res_daily
-    cx_total_daily = cx_daily + cx_res_daily
+    cx_total_daily = cx_daily + cx_res_daily if cx_average is None else cx_average
     sleeve_by_name = {
         "spot_perp_paper": (sp_eq, sp_days, sp_gross_daily, sp_fund + sp_hlp_yield + sp_col_yield + sp_idle_yield, sp_costs, sp_open_entry_costs, sp_exit_cost, sp_active_ntl, sp_hlp_usd + sp_swept, len(sp_pos_list), sp_rotation),
         "cross_dex_paper": (cd_eq, cd_days, cd_total_daily, cd_fund + cd_idle_yield, cd_costs, cd_open_entry_costs, cd_exit_cost, cd_active_ntl, cd_swept, len(cd_pos_list), cd_rotation),
@@ -2525,21 +2525,21 @@ def build_payback_payload(
 
     # The same books for ``fund_positions`` (Spot+Perp lists its own reserves among its rows).
     fund_books: dict[str, SleeveBook] = {}
-    fund_books["spot_perp_paper"] = SleeveBook(sp_eq, _book_deal_rows("spot_perp_paper"))
+    fund_books["spot_perp_paper"] = SleeveBook(sp_eq, _book_deal_rows("spot_perp_paper"), state=sp_state)
     fund_books["cross_dex_paper"] = SleeveBook(
-        cd_eq, _book_deal_rows("cross_dex_paper"), idle_usd=cd_swept, idle_apr_pct=cd_res_apr, idle_yield_usd=cd_idle_yield
+        cd_eq, _book_deal_rows("cross_dex_paper"), idle_usd=cd_swept, idle_apr_pct=cd_res_apr, state=cd_state
     )
     fund_books["hip3_paper"] = SleeveBook(
-        h3_eq, _book_deal_rows("hip3_paper"), idle_usd=h3_swept, idle_apr_pct=h3_res_apr, idle_yield_usd=h3_idle_yield
+        h3_eq, _book_deal_rows("hip3_paper"), idle_usd=h3_swept, idle_apr_pct=h3_res_apr, state=h3_state
     )
-    fund_books["metamodel_paper"] = SleeveBook(mm_eq, _book_deal_rows("metamodel_paper"))
+    fund_books["metamodel_paper"] = SleeveBook(mm_eq, _book_deal_rows("metamodel_paper"), state=mm_state)
     if cx_row is not None:
         fund_books["cex_dex_paper"] = SleeveBook(
-            cx_eq, _book_deal_rows("cex_dex_paper"), idle_usd=cx_swept, idle_apr_pct=cx_res_apr, idle_yield_usd=cx_idle_yield
+            cx_eq, _book_deal_rows("cex_dex_paper"), idle_usd=cx_swept, idle_apr_pct=cx_res_apr, state=cx_state
         )
     if sa_row is not None:
         fund_books["stat_arb_paper"] = SleeveBook(
-            sa_eq, _book_deal_rows("stat_arb_paper"), idle_usd=sa_swept, idle_apr_pct=max(0.0, sa_t0_apr), idle_yield_usd=sa_idle_yield
+            sa_eq, _book_deal_rows("stat_arb_paper"), idle_usd=sa_swept, idle_apr_pct=max(0.0, sa_t0_apr), state=sa_state
         )
     fund_own_rows: dict[str, list[dict[str, Any]]] = {}
     _fallback_t0_apr_pb = resolve_live_reserve_benchmark_apr(data_root)[0]
@@ -2608,7 +2608,7 @@ def build_payback_payload(
         )
         fund_books[_es_id] = SleeveBook(
             _es_eq, state=_es_state, exit_cost_rate=_es_exit_rate,
-            idle_usd=_es_swept, idle_apr_pct=max(0.0, _es_t0_apr), idle_yield_usd=_es_idle_yield,
+            idle_usd=_es_swept, idle_apr_pct=max(0.0, _es_t0_apr),
         )
     ap_cx_ratio = 0.0
     ap_rotation_daily = 0.0
@@ -2760,7 +2760,12 @@ def build_payback_payload(
                         ),
                         default=0.0,
                     )
-                ys_dir_daily = alloc_usd * (max(0.0, ys_eff_apr) / 100.0) / 365.0
+                fund_own_rows[s_name] = yield_stack_rows(
+                    autopilot or {}, alloc_usd, stack_apr_pct=max(0.0, ys_eff_apr), tier0_apr_pct=eff_tier0_apr_ap,
+                    exit_cost_bps=AutopilotConfig().yield_stack_rebalance_cost_bps,
+                    blocked=reserve_blocked,
+                )
+                ys_dir_daily = sum(r["carry_per_day_usd"] for r in fund_own_rows[s_name])
                 if "hyperevm_yield_stack" in ap_sleeve_cum_pnl:
                     ys_dir_earned = max(0.0, _sf(ap_sleeve_cum_pnl.get("hyperevm_yield_stack"), 0.0))
                 else:
@@ -2772,11 +2777,6 @@ def build_payback_payload(
                 ap_gross_daily += ys_dir_daily
                 ap_earned_carry += ys_dir_earned
                 ap_reserve_ntl += alloc_usd
-                fund_own_rows[s_name] = yield_stack_rows(
-                    autopilot or {}, alloc_usd, stack_apr_pct=max(0.0, ys_eff_apr), tier0_apr_pct=eff_tier0_apr_ap,
-                    exit_cost_bps=AutopilotConfig().yield_stack_rebalance_cost_bps,
-                    blocked=reserve_blocked,
-                )
                 # Unlike Tier-0, leaving the stack is not free: the fund pays this on every withdrawal.
                 ap_exit_cost += sum(r["entry_plus_exit_cost_usd"] for r in fund_own_rows[s_name])
             elif s_name == "crisis_cta":
@@ -2916,13 +2916,19 @@ def build_payback_payload(
                 ap_active_ntl += b_act * ov_ratio
                 ap_reserve_ntl = max(0.0, ap_reserve_ntl - ov_m_u)
         from hl_quant.autopilot.market_data import _load_local_funding_apr_map as _fund_leg_funding_apr
+        from hl_quant.autopilot.portfolios.runner import read_tick_snapshot
 
+        tick_market = read_tick_snapshot(data_root, now_ms=now_ms)  # has every perp; the carry scans quote only their coins
         fund_positions = build_fund_positions(
             ap_sleeves,
             books=fund_books,
             fund_rows=fund_own_rows,
+            fund_state=autopilot,
             overlay_usd=dict_or_empty(ap_pa_pb.get("overlay_usd")) if ap_pa_pb.get("enabled") else None,
-            funding_apr_by_coin=_fund_leg_funding_apr(data_root),
+            funding_apr_by_coin={
+                **_fund_leg_funding_apr(data_root),
+                **dict_or_empty(tick_market[1].get("funding") if tick_market else None),
+            },
             now_ms=now_ms,
         )
         _ex_c, _ex_a = attribute_remaining_autopilot_pnl(autopilot, ap_sleeve_cum_pnl, _ap_attributed_cum_sleeves, ap_alpha_price_pnl_by_sleeve)
@@ -2957,26 +2963,13 @@ def build_payback_payload(
     else:
         eff_mgmt_mult = 1.0
     ap_mgmt_daily = ap_eq * eff_mgmt_mult * 0.01 / 365.0
-    ap_post_reb = _post_bootstrap_cost_usd(ap_ticks_df, "rebalance_cost_usd", 0.0)
-    ap_rebal_span_d = max(ap_days, 1.0)
-    if (
-        ap_ticks_df is not None
-        and len(ap_ticks_df) > 2
-        and "rebalance_cost_usd" in ap_ticks_df.columns
-        and "tick_ms" in ap_ticks_df.columns
-    ):
-        post_df = ap_ticks_df.sort_values("tick_ms").iloc[1:]
-        max_t_ms = int(_sf(post_df["tick_ms"].max(), 0.0))
-        if max_t_ms > 0:
-            win_df = post_df[post_df["tick_ms"] >= max_t_ms - 14 * 86_400_000]
-            if not win_df.empty:
-                ap_post_reb = float(win_df["rebalance_cost_usd"].fillna(0.0).abs().sum())
-                span_d = (max_t_ms - int(_sf(win_df["tick_ms"].min(), max_t_ms))) / 86_400_000.0
-                ap_rebal_span_d = max(min(ap_days, 14.0), span_d, 1.0)
-    ap_rebal_daily = ap_post_reb / ap_rebal_span_d
+    ap_rebal_daily, ap_rebal_one_off, ap_rebal_all_daily = rebalance_pace(ap_ticks_df, ap_days)
     ap_daily_fee_burn = ap_mgmt_daily + ap_rebal_daily + ap_rotation_daily
     spot_net_daily = ap_gross_daily - ap_daily_fee_burn
-    ap_gross_daily -= (cx_daily - sum(cx_projected.values())) * ap_cx_ratio
+    if cx_average is None:
+        ap_gross_daily -= (cx_daily - sum(cx_projected.values())) * ap_cx_ratio
+    else:
+        spot_net_daily += (cx_daily + cx_res_daily - cx_average) * ap_cx_ratio
     ap_basis_mtm = (ap_eq - ap_start) - ap_earned_carry - ap_alpha_price_pnl + ap_sunk_fees
     ap_tag = _fmt_cap_tag(ap_start)
     ap_row = _finalize_strategy_row(
@@ -3010,7 +3003,7 @@ def build_payback_payload(
         days_observed=ap_days,
     )
     ap_row["spot_net_carry_per_day_usd"] = round(spot_net_daily, 2)
-    if ap_cx_ratio > 0 and cx_projected:
+    if ap_cx_ratio > 0 and cx_projected and cx_average is None:
         leader, contribution = max(cx_projected.items(), key=lambda entry: entry[1])
         if contribution > 0:
             ap_row["largest_cex_dex_coin"] = leader
@@ -3021,6 +3014,7 @@ def build_payback_payload(
     ap_row["net_equity_usd"] = round(ap_eq, 2)
     ap_row["reference_tier0_apr_pct"] = None if reserve_blocked else ap_rt_pb_top.get("tier0_lending_apr_pct")
     ap_row["sleeve_rotation_per_day_usd"] = round(ap_rotation_daily, 2)
+    ap_row["rebalance_one_off_cost_14d_usd"] = round(ap_rebal_one_off, 2)
     ap_row["observed_net_apr_pct"] = None
     ap_row["observed_net_pnl_per_day_usd"] = None
     if ap_ticks_df is not None and "tick_ms" in ap_ticks_df:
@@ -3388,10 +3382,13 @@ def build_payback_payload(
             "days_observed": round(ap_days, 1),
             "daily_carry_usd": round(ap_gross_daily, 2),
             "daily_fee_burn_usd": round(ap_daily_fee_burn, 2),
+            "daily_fee_burn_all_costs_usd": round(ap_daily_fee_burn - ap_rebal_daily + ap_rebal_all_daily, 2),
             "fee_to_carry_ratio": round(ap_daily_fee_burn / max(ap_gross_daily, 0.01), 2) if ap_gross_daily > 0.01 else None,
             "verdict": ap_verdict,
-            "note_en": f"HLP + active sleeves earn {_fmt_signed_usd(ap_gross_daily)}/day vs -${ap_daily_fee_burn:.2f}/day management, rebalancing and sleeve turnover.",
-            "note_ru": f"Резерв HLP и активные рукава дают {_fmt_signed_usd(ap_gross_daily)}/день против -${ap_daily_fee_burn:.2f}/день управления, ребаланса и ротации позиций.",
+            "note_en": f"HLP + active sleeves earn {_fmt_signed_usd(ap_gross_daily)}/day vs -${ap_daily_fee_burn:.2f}/day management, rebalancing and sleeve turnover."
+            + (f" One-off rebalances of the last 14 days (-${ap_rebal_one_off:.2f}) are not in the pace." if ap_rebal_one_off > 0.0 else ""),
+            "note_ru": f"Резерв HLP и активные рукава дают {_fmt_signed_usd(ap_gross_daily)}/день против -${ap_daily_fee_burn:.2f}/день управления, ребаланса и ротации позиций."
+            + (f" Разовые ребалансы за 14 дней (-${ap_rebal_one_off:.2f}) в темп не входят." if ap_rebal_one_off > 0.0 else ""),
             "worst_coin": None,
             "worst_coin_pnl_usd": None,
             "worst_coin_share_pct": None,
@@ -3403,8 +3400,8 @@ def build_payback_payload(
         },
         {
             "strategy_id": "spot_perp_paper",
-            "label_en": f"Spot + Perp + HLP ({sp_tag})",
-            "label_ru": f"Спот + Перп + HLP ({sp_tag})",
+            "label_en": f"Spot + Perp ({sp_tag})",
+            "label_ru": f"Спот + Перп ({sp_tag})",
             "days_observed": round(sp_days, 1),
             "daily_carry_usd": round(sp_gross_daily, 2),
             "daily_fee_burn_usd": round(sp_daily_fees, 2),

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ from hl_quant.autopilot.market_data import (
 from hl_quant.autopilot.risk_budget import (
     XS,
     PaperRiskPolicy,
+    held_cta_symbols,
     marked_xs_book,
 )
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
@@ -35,8 +38,13 @@ from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine
 from hl_quant.log_safety import safe_exc_summary
-from hl_quant.portfolio.coin_risk import CoinRisk, held_symbols, load_coin_risk, refresh_coin_closes
+from hl_quant.portfolio.coin_risk import CoinRisk, _last_day, held_symbols, load_coin_risk, refresh_coin_closes
 from hl_quant.portfolio.sleeve_trades import without_tail_sweeps
+
+# Time the daily candles of the CTA and of the coin limits may take within one tick (the job has 180 s in all).
+CANDLES_BUDGET_S = 30.0
+# Stored closes older than this do not stand in for a coin whose candles were not read.
+STORED_CLOSES_MAX_AGE_DAYS = 3
 
 # Registry order also defines the stable order of floating-point sums in the rebalance plan.
 _ALPHA_SLEEVES = (
@@ -302,6 +310,8 @@ class TickMarket:
     xs_exposures: dict[str, dict[str, float]] | None
     coin_risk: CoinRisk
     xs_marks: dict[str, Any] | None
+    # Legs without a price an ordinary tick accepts (only when ``stop_due``).
+    prices_expired: bool = False
 
 
 def _cta_universe_coins(data_root: Path, cfg: AutopilotConfig) -> list[str]:
@@ -359,8 +369,12 @@ def _load_tick_market(
     watch_marks: dict[str, Any],
     sleeves: dict[str, dict[str, Any]],
     btc_dvol: float | None,
+    stop_due: bool = False,
+    hl_down: bool = False,
 ) -> TickMarket:
-    live = daily_closes is None and not market_snapshot
+    """Prices of one tick. ``stop_due``: a broken issuer waits to be sold, and its PT does not trade on Hyperliquid, so
+    old prices of the other legs do not hold the tick back. ``hl_down``: do not even wait for Hyperliquid's answer."""
+    live = daily_closes is None and not market_snapshot and not hl_down
     own_client = client is None and live
     http_client = client or (make_client(timeout=20.0, retries=2) if own_client else None)
     live_marks: dict[str, float] = {}
@@ -369,38 +383,15 @@ def _load_tick_market(
             closes_map = market_snapshot["closes"]
             live_marks = market_snapshot["mids"]
             live_funding_map = market_snapshot["funding"]
+        elif daily_closes is None and hl_down:
+            # The closes stored by the last tick keep the CTA signals in the state; no leg is traded on them.
+            stored = dict_or_empty((read_json_safe(data_root / "hl_benchmarks" / "daily_closes.json") or {}).get("benchmarks"))
+            cta_coins = _cta_universe_coins(data_root, cfg)
+            closes_map = {c: [float(p["close"]) for p in stored[c][-75:]] for c in cta_coins if stored.get(c)}
+            live_funding_map = {}
         elif daily_closes is None:
             assert http_client is not None
-            # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
-            # while CTA TSMOM slices the trailing 60 completed daily closes below.
             cta_coins = _cta_universe_coins(data_root, cfg)
-            dated_bars = fetch_hypercore_daily_closes_with_dates(
-                http_client, tuple(cta_coins), lookback_days=370, now_ms=ts_ms, info_url=info_url
-            )
-            if dated_bars:
-                bench_path = data_root / "hl_benchmarks" / "daily_closes.json"
-                existing_bench_doc = read_json_safe(bench_path) or {}
-                existing_benchmarks = dict_or_empty(existing_bench_doc.get("benchmarks"))
-                merged_benchmarks = {**existing_benchmarks, **dated_bars}
-                write_json_atomic(
-                    bench_path,
-                    {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
-                )
-            closes_map = {c: [float(p["close"]) for p in pts[-75:]] for c, pts in dated_bars.items() if pts}
-            if risk_policy is not None and risk_policy.needs_coin_risk():
-                funded = dict_or_empty(state.get("sleeve_allocations_usd"))
-                # The promoted pool holds dozens of coins; read them only once the fund owns a share of it.
-                books = [k for k in XS if k != "promoted_alpha_pool_paper" or as_float(funded.get(k)) > 0.0]
-                # The coin limit covers every sleeve with a net coin delta, Micro-Alpha included.
-                symbols = held_symbols(data_root, [f"hl_{name}" for name in (*books, "micro_alpha_paper")])
-                refresh_coin_closes(
-                    data_root,
-                    symbols,
-                    lambda coins, days: fetch_hypercore_daily_closes_with_dates(
-                        http_client, coins, lookback_days=days, now_ms=ts_ms, info_url=info_url
-                    ),
-                    now_ms=ts_ms,
-                )
             builder_dexes = builder_venues(cta_coins)
             live_marks = fetch_mid_prices(http_client, info_url, builder_dexes)
             # Fetch live HyperCore + HIP-3 builder perp funding rates so CTA shorts/longs accrue exact signed funding
@@ -444,6 +435,43 @@ def _load_tick_market(
             except Exception as exc:
                 # Intentional broad catch: best-effort paper-tick enrichment; an injected httpx client/transport may raise anything.
                 logger.warning("autopilot_live_funding_fetch_failed: %s", safe_exc_summary(exc))
+            # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
+            # while CTA TSMOM slices the trailing 60 completed daily closes below.
+            # NAV, risk cuts and PT stops need prices, not candles, and the job is killed after 180 s: the candles
+            # come last and stop at their own deadline. A coin that was not read keeps its stored days.
+            candles_deadline = time.monotonic() + CANDLES_BUDGET_S
+            dated_bars = fetch_hypercore_daily_closes_with_dates(
+                http_client, tuple(cta_coins), lookback_days=370, now_ms=ts_ms, info_url=info_url,
+                deadline_s=candles_deadline,
+            )
+            bench_path = data_root / "hl_benchmarks" / "daily_closes.json"
+            existing_benchmarks = dict_or_empty((read_json_safe(bench_path) or {}).get("benchmarks"))
+            if dated_bars:
+                merged_benchmarks = {**existing_benchmarks, **dated_bars}
+                write_json_atomic(
+                    bench_path,
+                    {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
+                )
+            oldest = datetime.fromtimestamp(ts_ms / 1000.0 - STORED_CLOSES_MAX_AGE_DAYS * 86_400, tz=timezone.utc)
+            for coin in cta_coins:
+                if coin not in dated_bars and _last_day(existing_benchmarks.get(coin)) >= oldest.strftime("%Y-%m-%d"):
+                    dated_bars[coin] = existing_benchmarks[coin]
+            closes_map = {c: [float(p["close"]) for p in pts[-75:]] for c, pts in dated_bars.items() if pts}
+            if risk_policy is not None and risk_policy.needs_coin_risk():
+                funded = dict_or_empty(state.get("sleeve_allocations_usd"))
+                # The promoted pool holds dozens of coins; read them only once the fund owns a share of it.
+                books = [k for k in XS if k != "promoted_alpha_pool_paper" or as_float(funded.get(k)) > 0.0]
+                # The coin limit covers every sleeve with a net coin delta, Micro-Alpha included.
+                symbols = held_symbols(data_root, [f"hl_{name}" for name in (*books, "micro_alpha_paper")])
+                refresh_coin_closes(
+                    data_root,
+                    symbols,
+                    lambda coins, days: fetch_hypercore_daily_closes_with_dates(
+                        http_client, coins, lookback_days=days, now_ms=ts_ms, info_url=info_url,
+                        deadline_s=candles_deadline,
+                    ),
+                    now_ms=ts_ms,
+                )
         else:
             closes_map = dict(daily_closes)
             live_funding_map = {}
@@ -458,7 +486,7 @@ def _load_tick_market(
         if own_client and http_client is not None:
             http_client.close()
 
-    if market_snapshot is not None and not market_snapshot:
+    if market_snapshot is not None and not market_snapshot and not hl_down:
         market_snapshot.update(closes=closes_map, mids=live_marks, funding=live_funding_map)
         if cfg.enable_cta_regime_gate or btc_dvol is not None:
             market_snapshot["btc_dvol"] = btc_dvol
@@ -474,10 +502,14 @@ def _load_tick_market(
             watch_marks=watch_marks,
             now_ms=ts_ms,
             allocations=state.get("sleeve_allocations_usd") if risk_policy else None,
+            stop_only=stop_due,
         )
         for name, equity in marked.items():
             if name in sleeves:
                 sleeves[name]["equity_usd"] = equity
+    unquoted_cta = stop_due and daily_closes is None and any(
+        as_float(live_marks.get(coin)) <= 0.0 for coin in held_cta_symbols(state)
+    )
     return TickMarket(
         closes_map=closes_map,
         live_marks=live_marks,
@@ -488,6 +520,8 @@ def _load_tick_market(
             load_coin_risk(data_root, ts_ms) if risk_policy is not None and risk_policy.needs_coin_risk() else CoinRisk()
         ),
         xs_marks=xs_marks,
+        prices_expired=unquoted_cta
+        or any(mark.get("expired") for legs in (xs_marks or {}).values() for mark in legs.values()),
     )
 
 
@@ -516,6 +550,8 @@ class TickContext:
     cb_halted: bool
     cb_halt_reason: str
     reserve_blocked: bool = False
+    # No fresh prices, and a broken issuer to sell: every other position stays as it is.
+    stop_only: bool = False
 
     @property
     def pause_reserve_accrual(self) -> bool:

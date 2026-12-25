@@ -256,7 +256,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/live/arb-spreads",
     auth: "public",
-    params: "min_day_vol_usd=250000, min_oi_usd=0, limit=80, include_cross_venue=false, force=false",
+    params: "min_day_vol_usd=250000, min_oi_usd=0, limit=80, include_cross_venue=false, coin=, venue=, min_spread_apr_pct=0, force=false",
     summaryEn: "Live cross-exchange funding arbitrage spreads across 17 venues: Hyperliquid, Binance, Bybit, OKX, Gate.io, Bitget, MEXC, Kraken Futures, Deribit USDC, Phemex, Lighter, Extended, Aster, dYdX v4, Paradex, Variational, and GRVT.",
     summaryRu: "Живые кросс-биржевые спреды фандинга по 17 площадкам: Hyperliquid, Binance, Bybit, OKX, Gate.io, Bitget, MEXC, Kraken Futures, Deribit USDC, Phemex, Lighter, Extended, Aster, dYdX v4, Paradex, Variational и GRVT.",
   },

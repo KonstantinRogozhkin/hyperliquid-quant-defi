@@ -122,6 +122,11 @@ def _base_sleeves(rng: random.Random, *, regime: str) -> tuple[list[SleeveStateR
             },
         ),
     ]
+    # A synthetic book reports every total: the standalone QuantAllocBench schema has no "not reported".
+    for row in sleeves:
+        for total in ("cum_funding_usd", "cum_basis_usd", "cum_costs_usd", "fee_drag_ratio", "turnover_daily"):
+            if getattr(row, total) is None:
+                setattr(row, total, 0.0)
     next_ret = {
         "sleeve_01": (0.03 if regime == "liquidity_issuer_stress" else 0.14) / 365.0,
         "sleeve_02": rf / 365.0 / 100.0,

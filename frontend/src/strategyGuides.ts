@@ -7,7 +7,10 @@
  * enough for the entry bundle; this module only adds the long texts and is loaded in its own chunk.
  */
 
+import policy from "./fundPolicy.json";
+import { fmtPct, fmtPriceUsd } from "./helpers";
 import {
+  humanSleeveName,
   STRATEGY_GUIDE_META,
   type LocalizedText,
   type StrategyGuideId,
@@ -35,6 +38,11 @@ export interface StrategyGuide extends StrategyGuideMeta {
   /** Honest risks and automated protections built into the engine. */
   risksAndGuards: LocalizedText;
 }
+
+const { guards } = policy;
+const NO_BUY = fmtPriceUsd(guards.issuer_no_buy_below);
+const STOP = fmtPriceUsd(guards.issuer_stop_below);
+const STACK_WEIGHT = fmtPct(policy.yield_stack_weight * 100, 0, false);
 
 type StrategyGuideBody = Omit<StrategyGuide, keyof StrategyGuideMeta>;
 
@@ -282,15 +290,15 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
     group: "alpha",
     tagline: {
       en: "Ranks the most liquid Hyperliquid coins by their 24h move (excluding BTC), buys coins that got overly beaten down, and shorts coins that spiked too fast.",
-      ru: "Раз в 2 часа сравнивает самые ликвидные монеты Hyperliquid по движению за сутки (очищенному от BTC): покупает перепроданные и шортит слишком резко взлетевшие.",
+      ru: "Раз в 6 часов сравнивает самые ликвидные монеты Hyperliquid по движению за сутки (очищенному от BTC): покупает перепроданные и шортит слишком резко взлетевшие.",
     },
     neutrality: {
       en: "Dollar- and BTC-beta neutral basket — balanced long and short baskets cancel out BTC direction.",
       ru: "Долларово- и BTC-нейтральная корзина — одинаковый риск в лонгах и шортах, направление биткоина вычитается математически.",
     },
     howItWorks: {
-      en: "In crypto, individual altcoins constantly overshoot over 24 hours due to emotional chasing or forced liquidations, and then give back part of that move. Every 2 hours we strip out BTC's move from the top ultra-liquid Hyperliquid coins, buy the biggest relative losers, and short the biggest relative winners with smooth volatility-adjusted weights.",
-      ru: "На крипторынке отдельные альткоины регулярно «перелетают» за сутки из-за эмоций толпы или ликвидаций, а затем откатываются обратно. Каждые 2 часа стратегия очищает суточную доходность топ-ликвидных монет от движения биткоина, покупает сильнее всего просевшие относительно рынка и шортит перегретых лидеров, плавно выравнивая веса по волатильности.",
+      en: "In crypto, individual altcoins constantly overshoot over 24 hours due to emotional chasing or forced liquidations, and then give back part of that move. Every 6 hours we strip out BTC's move from the top ultra-liquid Hyperliquid coins, buy the biggest relative losers, and short the biggest relative winners with smooth volatility-adjusted weights.",
+      ru: "На крипторынке отдельные альткоины регулярно «перелетают» за сутки из-за эмоций толпы или ликвидаций, а затем откатываются обратно. Каждые 6 часов стратегия очищает суточную доходность топ-ликвидных монет от движения биткоина, покупает сильнее всего просевшие относительно рынка и шортит перегретых лидеров, плавно выравнивая веса по волатильности.",
     },
     howItEarns: {
       en: [
@@ -385,8 +393,8 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Трендовые расхождения между монетами и недели институциональной ротации, когда реальный капитал перетекает в отдельных лидеров.",
     },
     risksAndGuards: {
-      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.08), Deribit BTC DVOL spike throttling (0.40x when DVOL >= 65 or +12%/24h), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
-      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,08), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
+      en: "Main risk is sudden momentum-crash reversals during acute panic spikes. Protected by slow hourly EMA smoothing (0.04), Deribit BTC DVOL spike throttling (0.40x when DVOL >= 65 or +12%/24h), strict LIQ30 liquidity & OI caps, BTC-beta neutralization, and drawdown governors (8% half / 12% halt).",
+      ru: "Главный риск — резкий разворот трендовых лидеров во время внезапной паники на рынке. Защита: медленное плавное обновление весов (EMA 0,04), авто-тормоз при скачке волатильности BTC DVOL на Deribit (0,40× при DVOL >= 65 или +12%/24ч), строгий фильтр ликвидности LIQ30, обнуление BTC-беты и защитное снижение плеча при просадке 8% (стоп на 12%).",
     },
   },
   xs_clv_pressure_paper: {
@@ -429,38 +437,38 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
   xs_funding_vr_paper: {
     group: "alpha",
     tagline: {
-      en: "Combines 30-day volatility-adjusted funding carry with 14-day Lo-MacKinlay mean-reversion persistence — structurally defensive and orthogonal to short-term reversal.",
-      ru: "Объединяет 30-дневный фандинг с поправкой на волатильность и 14-дневный тест устойчивости тренда/отката (Variance-Ratio) — устойчивый, низкокоррелированный фактор.",
+      en: "Combines how loosely a coin's funding follows its own price (30 days) with a 14-day test of trend persistence (Lo-MacKinlay Variance Ratio) — little correlated with short-term reversal.",
+      ru: "Объединяет два признака: насколько фандинг монеты расходится с её собственной ценой (30 дней) и насколько устойчиво её движение (14 дней, Variance Ratio) — фактор мало связан с суточным откатом.",
     },
     neutrality: {
       en: "Dollar- and BTC-beta neutral basket across top-30 liquid Hyperliquid coins (LIQ30), with post-deadband neutrality projection (|net_delta| <= 2.5%).",
       ru: "Долларово- и BTC-нейтральная корзина по топ-30 ликвидным монетам Hyperliquid (LIQ30) с контролем нейтральности после deadband (|net_delta| <= 2,5%).",
     },
     howItWorks: {
-      en: "Blends 60% 30-day Normalized Funding Rate Carry (cumulative 30d funding divided by realized 30d volatility, identifying coins with structurally high funding per unit of risk) and 40% 14-day Lo-MacKinlay Variance Ratio across 4h/12h/24h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.025) rebalancing keeps fees near zero.",
-      ru: "Смешивает 60% 30-дневного фандинга, делённого на 30-дневную волатильность (ищет перегретый или недооценённый фандинг на единицу риска), и 40% 14-дневного Variance Ratio (горизонты 4ч/12ч/24ч), отделяющего шумный откат от устойчивого движения. Медленный EMA(0,025) удерживает издержки почти на нуле.",
+      en: "Blends 50/50: (1) the 30-day link between a coin's 8-hour move without BTC and its funding: we buy coins that rise without their funding rising, and short coins whose funding jumps together with the price; and (2) a 14-day Lo-MacKinlay Variance Ratio over 4h and 8h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.025) rebalancing keeps fees near zero.",
+      ru: "Смешивает 50/50: (1) связь 8-часового движения монеты без учёта BTC с её фандингом за 30 дней: покупаем монеты, которые растут без роста фандинга, и шортим те, где фандинг прыгает вместе с ценой; (2) 14-дневный Variance Ratio (горизонты 4ч и 8ч), отделяющий шумный откат от устойчивого движения. Медленный EMA(0,025) удерживает издержки почти на нуле.",
     },
     howItEarns: {
       en: [
-        "Earns persistent risk-adjusted funding dispersion across a 30-day cycle while avoiding noisy high-volatility funding traps.",
+        "Earns when moves backed by spot demand last longer than moves driven by leveraged perp chasers.",
         "Near-zero correlation to both 24h reversal and intraday session momentum, lowering total portfolio volatility.",
       ],
       ru: [
-        "Зарабатывает на устойчивой разнице фандинга за 30 дней с защитой от «ловушек» чрезмерно волатильных монет.",
+        "Зарабатывает на том, что рост на спросе живёт дольше, чем рост на плечах трейдеров перпов.",
         "Почти нулевая корреляция с 24-часовым откатом и дневным импульсом — снижает общую волатильность портфеля.",
       ],
     },
     example: {
-      en: "Coin X has paid persistently high funding for a month on calm volatility while Coin Y shows calm negative funding and clean mean-reversion structure. We short X and buy Y smoothly over weeks, harvesting carry and dispersion with minimal trading.",
-      ru: "Монета X целый месяц платит высокий фандинг при спокойной волатильности, а Монета Y имеет стабильно отрицательный фандинг. Алгоритм плавно держит шорт X и лонг Y неделями, собирая фандинг и расхождение почти без торговых комиссий.",
+      en: "Every rally of Coin X this month came with a jump in its funding, and the price kept falling back. Coin Y climbs steadily while its funding stays flat. We short X and buy Y smoothly over weeks, with minimal trading.",
+      ru: "Каждый рост Монеты X за месяц шёл вместе со скачком фандинга, и цена откатывалась. Монета Y растёт ровно, а её фандинг не меняется. Алгоритм плавно держит шорт X и лонг Y неделями почти без торговых комиссий.",
     },
     whenItShines: {
       en: "All-weather perp regimes, especially slow drift weeks and high-dispersion funding cycles where ultra-low turnover shines.",
       ru: "Всепогодный режим перпов, особенно недели спокойного дрейфа и устойчивых перекосов фандинга, где решает минимальный оборот.",
     },
     risksAndGuards: {
-      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by 30d volatility normalization, slow EMA(0.025) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
-      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: нормировка на 30-дневную волатильность, медленный EMA(0,025), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
+      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by volatility-scaled weights, slow EMA(0.025) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
+      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: веса с поправкой на волатильность, медленный EMA(0,025), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
     },
   },
   boros_paper: {
@@ -525,12 +533,12 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ],
     },
     example: {
-      en: "At 13:56 UTC a liquid altcoin shows +180% annualized funding. We short it with an offsetting BTC/ETH hedge, collect the 14:00 payout, and close 10 minutes later as crowded longs trim exposure.",
-      ru: "В 13:56 UTC по ликвидной монете фандинг зашкаливает за +180% годовых. Мы открываем шорт с бета-хеджем на BTC/ETH, получаем выплату в 14:00 и через 10 минут закрываем сделку на откате.",
+      en: "At 13:56 UTC a liquid altcoin shows +650% annualized funding, about 7.4 bps for the hour. That pays the fees of the coin and of its BTC/ETH hedge, so we short it with the hedge, collect the 14:00 payout, and close 10 minutes later as crowded longs trim exposure. At +180% the payout would not cover the fees, and the trade is skipped.",
+      ru: "В 13:56 UTC по ликвидной монете фандинг достиг +650% годовых, это около 7,4 б.п. за час. Этого хватает на комиссии самой монеты и хеджа на BTC/ETH, поэтому мы открываем шорт с хеджем, получаем выплату в 14:00 и через 10 минут закрываем сделку на откате. При +180% выплата не покрыла бы комиссии, и сделка пропускается.",
     },
     whenItShines: {
-      en: "Volatile sessions with extreme positive funding spikes (>50–200% APR) on liquid mid-cap coins.",
-      ru: "Оживлённые сессии с резкими всплесками положительного фандинга (выше 50–200% годовых) на ликвидных монетах.",
+      en: "Volatile sessions with extreme positive funding on liquid mid-cap coins. One payout has to cover all fees, so the rate must exceed about 440% APR for a coin with a beta of 0.5 and 960% for a beta of 2.5. Such hours are rare: the book can go weeks without a trade, with its money in the reserve.",
+      ru: "Оживлённые сессии с экстремальным положительным фандингом на ликвидных монетах. Одна выплата должна покрыть все комиссии, поэтому ставка нужна выше примерно 440% годовых для монеты с бетой 0,5 и 960% для беты 2,5. Такие часы редки: книга может неделями не торговать, деньги в это время лежат в резерве.",
     },
     risksAndGuards: {
       en: "Main risk is entering illiquid coins where slippage eats the 15-minute move or holding through a short squeeze. Protected by strict open-interest minimums ($5M+), exact :56:30 cron alignment, BTC/ETH beta hedge, and hard intrahour stop-losses.",
@@ -577,38 +585,38 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
   hyperevm_yield_stack: {
     group: "reserve",
     tagline: {
-      en: "Deploys passive reserve capital into audited delta-neutral DeFi vaults on HyperEVM (such as Liminal, Kinetiq, Valantis) with per-protocol risk caps.",
-      ru: "Размещает пассивную часть капитала в проверенные дельта-нейтральные DeFi-волты внутри экосистемы HyperEVM (Liminal, Kinetiq, Valantis и др.) с лимитом на каждый протокол.",
+      en: "The largest position of the fund: stablecoin yield, mostly fixed-rate Pendle PTs of several issuers on Ethereum, Monad and Arbitrum. The main risk is an issuer's stablecoin losing its peg.",
+      ru: "Самая большая позиция фонда: доходность стейблкоинов, в основном Pendle PT с фиксированной ставкой от нескольких эмитентов в сетях Ethereum, Monad и Arbitrum. Главный риск: обесценивание стейблкоина эмитента.",
     },
     neutrality: {
-      en: "Delta-neutral passive yield — designed to beat plain stablecoin lending without betting on token prices.",
-      ru: "Дельта-нейтральная пассивная доходность — обгоняет обычный стейблкоин-лендинг без ставки на рост или падение токенов.",
+      en: "No bet on BTC or altcoin prices. It is not risk-free: the money is in the dollar tokens of separate issuers, not in USDC.",
+      ru: "Не зависит от цены BTC и альткоинов. Но это не безрисковые деньги: они лежат в долларовых токенах отдельных эмитентов, а не в USDC.",
     },
     howItWorks: {
-      en: "Instead of leaving reserve funds in low-yield idle cash, the Autopilot scans live TVL, utilization, and net yields across HyperEVM protocols. It routes a capped portion of the portfolio into delta-neutral basis vaults and hedged liquid-staking strategies while blacklisting risky or opaque protocols.",
-      ru: "Вместо того чтобы держать резерв в низкодоходном кэше, Автопилот отслеживает живую ликвидность (TVL), загрузку пулов и чистые ставки в протоколах HyperEVM и направляет часть капитала в дельта-нейтральные базис-волты и захеджированный стейкинг, отсеивая сомнительные и перегруженные пулы.",
+      en: `The fund keeps ${STACK_WEIGHT} of its capital here. A Pendle PT works like a zero-coupon bond: the fund buys it below par and receives the issuer's stablecoin at par on the maturity date, so the rate is fixed at entry. Until that date the PT has a market price, which moves with the market rate and with the price of the stablecoin. A smaller part earns a floating rate and has no maturity date (Liminal's LIMUSD on HyperEVM). The rules also allow staked HYPE hedged with a short; the stack held none on 25 December 2026. A lot is swapped for a better rate only when the extra yield repays the cost within 14 days, and the money of a matured PT is invested again.`,
+      ru: `Фонд держит здесь ${STACK_WEIGHT} капитала. Pendle PT устроен как бескупонная облигация: фонд покупает его дешевле номинала и в дату погашения получает стейблкоин эмитента по номиналу, поэтому ставка известна уже при покупке. До этой даты у PT есть рыночная цена, она меняется вместе со ставками и с ценой стейблкоина. Меньшая часть приносит плавающую ставку без срока погашения (LIMUSD от Liminal в сети HyperEVM). Правила разрешают и стейкинг HYPE с хеджем шортом, но 25 декабря 2026 года его в стеке не было. Ради более высокой ставки лот меняют, только если прибавка окупает перекладку за 14 дней, а деньги из погашенного PT вкладываются снова.`,
     },
     howItEarns: {
       en: [
-        "Automated on-chain basis carry and liquid-staking yield (net of hedging costs).",
-        "Higher baseline passive APR than plain USDC lending while keeping overall desk risk low.",
+        "The discount of a PT to par: a fixed rate if the PT is held to maturity.",
+        "The floating yield of the issuers' dollar tokens, which they earn on hedged basis trades and loans.",
       ],
       ru: [
-        "Автоматизированный ончейн-кэри и доходность ликвидного стейкинга (за вычетом хеджа).",
-        "Более высокая базовая пассивная ставка, чем в обычном USDC-лендинге, без направленного риска.",
+        "Скидка PT к номиналу: фиксированная ставка, если держать PT до погашения.",
+        "Плавающая доходность долларовых токенов: эмитенты зарабатывают её на захеджированном базисе и займах.",
       ],
     },
     example: {
-      en: "Liminal's delta-neutral LIMUSD vault holds $9.5M TVL and pays ~10.5% APR from hedged perp basis. Autopilot allocates a capped share there so passive capital earns double digits.",
-      ru: "Дельта-нейтральный волт Liminal (LIMUSD) с TVL $9,5M приносит около 10,5% годовых за счёт захеджированного базиса. Автопилот держит там ограниченную долю резерва, повышая базовую доходность портфеля.",
+      en: "On 25 December 2026 the stack held four Pendle PTs: sUSDx 44%, strUSD 32%, sUSDai 13% and siUSD 1%, bought at 7–13% a year and maturing between January and March 2027. The remaining 11% was in LIMUSD at about 10% a year. The current lots are listed on the page of this strategy.",
+      ru: "25 декабря 2026 года в стеке было четыре Pendle PT: sUSDx 44%, strUSD 32%, sUSDai 13% и siUSD 1%. Они куплены под 7–13% годовых и погашаются с января по март 2027 года. Ещё 11% лежало в LIMUSD примерно под 10% годовых. Текущие лоты показаны на странице этой стратегии.",
     },
     whenItShines: {
-      en: "Steady day-to-day compounding across both calm and active markets whenever DeFi vault yields beat Tier-0 lending.",
-      ru: "Ежедневное спокойное накопление процента и в тихом, и в активном рынке, пока ставки проверенных волтов выше базового лендинга.",
+      en: "While these dollar tokens hold their peg and pay more than Tier-0 lending.",
+      ru: "Пока эти долларовые токены держат курс и платят больше, чем лендинг Tier-0.",
     },
     risksAndGuards: {
-      en: "Main risks are smart-contract vulnerabilities and protocol concentration. Protected by strict per-protocol caps, minimum TVL floors, pool utilization gates, and hard exclusion of exploited/opaque stablecoins.",
-      ru: "Главные риски — уязвимости смарт-контрактов и концентрация в одном протоколе. Защита: лимит доли на один протокол, минимальный порог TVL, запрет входа при перегрузке пула и чёрный список сомнительных протоколов.",
+      en: `The main risk is a depeg: a PT pays in the issuer's stablecoin, and the Pendle rate does not show that the coin has lost value. The price of the coins behind the PTs is checked every ${guards.issuer_reading_minutes} minutes: below ${NO_BUY} the fund buys no more, below ${STOP} twice in a row it sells the lot. A sudden crash is faster than this stop, and LIMUSD has no independent price to check. What limits the loss then is the cap per issuer: 20% of the fund, 5% for the credit-backed USD.AI. Selling a PT before maturity is not free: on 24 December 2026 the largest lot would have sold about 1% below its value, and in an emptier pool the loss is much larger. A smart-contract failure of Pendle or an issuer is not covered by any guard.`,
+      ru: `Главный риск: депег, то есть обесценивание стейблкоина. PT погашается стейблкоином эмитента, а по ставке Pendle не видно, что этот стейблкоин подешевел. Цену стейблкоинов под PT проверяем раз в ${guards.issuer_reading_minutes} минут: ниже ${NO_BUY} фонд не докупает, ниже ${STOP} дважды подряд продаёт лот. Мгновенный обвал быстрее этого стопа, а у LIMUSD нет независимой цены для проверки. Тогда потерю ограничивает только лимит на эмитента: 20% фонда, для кредитного USD.AI 5%. Продажа PT до погашения платная: 24 декабря 2026 года самый большой лот продался бы примерно на 1% дешевле своей оценки, а в опустевшем пуле потеря намного больше. От сбоя смарт-контракта Pendle или эмитента защиты нет.`,
     },
   },
   tier0_lending_reserve: {
@@ -903,5 +911,5 @@ export function sleeveDisplayName(rawName: string, lang: "en" | "ru"): string {
     const full = lang === "ru" ? guide.title.ru : guide.title.en;
     return full.replace(/\s*\([^)]*\)\s*/g, "").trim();
   }
-  return rawName.replace(/_paper$/, "").replace(/_/g, " ");
+  return humanSleeveName(rawName, lang);
 }

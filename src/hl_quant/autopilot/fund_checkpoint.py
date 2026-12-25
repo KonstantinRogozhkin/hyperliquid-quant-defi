@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
@@ -258,7 +259,7 @@ def _record_portfolio(
                 "min_rebalance_interval_hours": cfg.min_rebalance_interval_hours,
                 "est_rebalance_cost_usd": round(quote.est_rebal_cost_usd, 4),
                 "est_rebalance_cost_before_netting_usd": round(
-                    quote.est_naive_cost_usd + quote.est_yield_stack_cost_usd, 4
+                    quote.est_naive_cost_usd + quote.est_yield_stack_cost_usd + quote.est_cta_cost_usd, 4
                 ),
                 "delta_expected_daily_net_carry_usd": round(quote.delta_expected_daily_net_carry_usd, 4),
                 "point_delta_expected_daily_net_carry_usd": round(
@@ -536,6 +537,8 @@ def _append_tick_row(
                 "fund_sleeve_fees_usd": book.attributed_cost_usd,
                 "fund_fee_coverage_complete": not book.nav_guard_triggered and not book.incomplete_fee_sleeves,
                 "overlay_rebal_cost_usd": round(closing.ledger.tick_overlay_rebal_cost, 4),
+                # What each sleeve earned this tick; the window P&L of ``/autopilot/attribution`` sums it.
+                "sleeve_pnl_json": json.dumps({k: v for k, v in sorted(book.sleeve_tick_pnl.items()) if v}),
                 "tier0_lending_apr_pct": round(allocation.cta.tier0_apr_cta, 4),
                 **reserve_fields,
                 "nav_guard_triggered": book.nav_guard_triggered,

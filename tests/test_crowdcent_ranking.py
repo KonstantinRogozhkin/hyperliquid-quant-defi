@@ -759,7 +759,7 @@ def test_run_daily_multi_slot_colab_offloads_never_leaks_key_and_always_stops_vm
     )
     assert res["skipped"] is False
     assert res["used_lightgbm"] is True
-    assert submitted == [1, 2, 3, 4, 5]
+    assert sorted(submitted) == [1, 2, 3, 4, 5]  # each machine's slots are sent as soon as they are ready
     assert len(res["vm_runs"]) == 2
     stop_cmds = [c for c in commands if "stop" in c]
     assert len(stop_cmds) == 2

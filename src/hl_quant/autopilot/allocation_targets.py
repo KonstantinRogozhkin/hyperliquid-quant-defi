@@ -8,6 +8,8 @@ from typing import Any
 from hl_quant.autopilot.caps import _enforce_post_ewma_hard_caps, below_reserve_directional_cap
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.cta_tick import CtaValuation
+from hl_quant.autopilot.evidence_allocation import BASE_KEYS
+from hl_quant.autopilot.risk_budget import RESERVE
 from hl_quant.autopilot.sleeve_quality import _build_autopilot_smart_regime_summary
 from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
 from hl_quant.autopilot.weights import compute_autopilot_target_weights
@@ -27,6 +29,8 @@ class ModelTargets:
     target_weights: dict[str, float]
     # Decision record of a profile that replaces the model targets (forward-trial profile D).
     evidence_allocation: dict[str, Any] = field(default_factory=dict)
+    # Sleeves past the drawdown warning whose allocator weight this tick was cut in half.
+    dd_halved: frozenset[str] = frozenset()
 
 
 def _model_targets(
@@ -121,6 +125,7 @@ def _model_targets(
         protected_floors_out=post_ewma_floors,
     )
     evidence_allocation: dict[str, Any] = {}
+    dd_halved: frozenset[str] = frozenset()
     allocate = getattr(ctx.risk_policy, "allocate", None)
     if allocate is not None:
         tier0_apr = as_float(
@@ -144,7 +149,7 @@ def _model_targets(
             if ctx.risk_policy.enable_cboe_skew_filter:
                 from hl_quant.portfolio.cboe_skew_filter import read_latest_cboe_skew
 
-                cboe_skew_val = read_latest_cboe_skew(ctx.data_root)
+                cboe_skew_val = read_latest_cboe_skew(ctx.data_root, now_ms=ctx.ts_ms)
             target_weights, evidence_allocation = allocate(
                 ctx.sleeves,
                 target_weights,
@@ -160,6 +165,10 @@ def _model_targets(
             target_weights, evidence_allocation = allocate(
                 ctx.sleeves, target_weights, tier0_apr_pct=tier0_apr, min_tier0_weight=eff_cfg.min_tier0_reserve_weight
             )
+        if not isinstance(ctx.risk_policy, AiDecisionPolicy):
+            # An AI decision and its HOLD carry the weights held now: halved every tick, they would fade to zero.
+            # Its packet already names the halved ceiling of a sleeve in drawdown.
+            target_weights, dd_halved = _halve_sleeves_in_drawdown(target_weights, ctx.sleeves, cfg=eff_cfg)
         # The base model's protected floors belong to its own rule, not to this profile's; its hard
         # sleeve caps are shared risk limits and bind before the first booking too.
         post_ewma_floors = {}
@@ -186,7 +195,36 @@ def _model_targets(
         post_ewma_floors=post_ewma_floors,
         target_weights=target_weights,
         evidence_allocation=evidence_allocation,
+        dd_halved=dd_halved,
     )
+
+
+def _halve_sleeves_in_drawdown(
+    weights: dict[str, float], sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig
+) -> tuple[dict[str, float], frozenset[str]]:
+    """Half of the allocator's weight for each sleeve between the drawdown warning and the stop, the rest to Tier-0.
+
+    The hard cap halves the ceiling only. That is the whole weight for a fixed target, but an allocator with a 30%
+    ceiling gives a sleeve 5%, and half of the ceiling never touches it.
+    """
+    out = dict(weights)
+    if not cfg.enable_sleeve_dd_brake:
+        return out, frozenset()
+    halved = frozenset(
+        key
+        for key, weight in weights.items()
+        if key not in BASE_KEYS
+        and key != RESERVE
+        and weight > 0.0
+        and cfg.sleeve_dd_warn_pct
+        <= as_float((sleeves.get(key) or {}).get("trailing_dd_pct"))
+        < cfg.sleeve_dd_stop_pct
+    )
+    for key in halved:
+        out[key] *= 0.5
+    if halved:
+        out[RESERVE] = out.get(RESERVE, 0.0) + sum(out[key] for key in halved)
+    return out, halved
 
 
 def _release_fixed_sleeves_from_cusum(telemetry: dict[str, Any], cfg: AutopilotConfig) -> None:

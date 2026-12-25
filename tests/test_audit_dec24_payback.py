@@ -96,6 +96,20 @@ CEX_BOOK = {
                 "cum_funding_usd": 20.0, "cum_basis_mtm_usd": -2.0, "net_pnl_usd": 10.0},
     },
 }
+# What the fund earned per leg (``portfolio.open_leg_pnl``): it held half of both books for as long as they had the legs.
+LEDGER = {
+    "as_of_ms": NOW_MS,
+    "sleeves": {
+        "xs_clv_pressure_paper": {
+            "share": 0.5, "idle_share": 0.5,
+            "legs": {
+                "BTC": [NOW_MS - 10 * H, [-100.0, 10.0, 4.0], [-50.0, 5.0, 2.0]],
+                "ETH": [0, [40.0, 0.0, 2.0], [20.0, 0.0, 1.0]],
+            },
+        },
+        "cex_dex_paper": {"share": 0.5, "idle_share": 0.5, "legs": {"ENA": [0, [10.0, 20.0, 8.0], [5.0, 10.0, 4.0]]}},
+    },
+}
 STACK = {
     "yield_stack_apr_pct": 11.0,
     "yield_stack_held_mix": {"axis": 0.6, "liminal": 0.3},
@@ -126,6 +140,7 @@ def test_fund_positions_are_the_funds_own_positions_in_fund_dollars(tmp_path: Pa
             _sleeve("tier0_lending_reserve", 75_100.0),
             _sleeve("cross_dex_paper", 0.0),
         ],
+        open_leg_pnl=LEDGER,
         **STACK,
     )
     payload = _payback(tmp_path, fund)
@@ -196,12 +211,15 @@ def test_resting_micro_alpha_orders_are_not_positions(tmp_path: Path) -> None:
 
 def test_fund_open_pnl_is_the_open_positions_not_the_last_tick(tmp_path: Path) -> None:
     _write(tmp_path / "hl_xs_clv_pressure_paper" / "state.json", XS_BOOK)
-    fund = _fund([_sleeve("xs_clv_pressure_paper", 25_000.0, tick_pnl=7.0), _sleeve("tier0_lending_reserve", 225_100.0, tick_pnl=1.5)])
+    fund = _fund(
+        [_sleeve("xs_clv_pressure_paper", 25_000.0, tick_pnl=7.0), _sleeve("tier0_lending_reserve", 225_100.0, tick_pnl=1.5)],
+        open_leg_pnl=LEDGER,
+    )
     _write(tmp_path / "hl_autopilot" / "state.json", fund)
     analytics = {"leaderboard": [{"id": "autopilot", "name": "Fund", "equity_usd": 250_100.0}]}
     payload = build_portfolio_compare_payload(tmp_path, analytics=analytics, now_ms=NOW_MS, portfolio_specs=[])
     row = payload["portfolios"][0]
-    # -$60 of open book P&L, half of it the fund's: not the +$8.50 of the last hour.
+    # What the fund earned on the two legs: not the +$8.50 of the last hour.
     assert row["open_pnl_usd"] == -30.0
     assert {p["label"]: p["pnl_usd"] for p in row["positions"]} == {"xs_clv_pressure_paper": -30.0, "tier0_lending_reserve": None}
 

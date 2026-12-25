@@ -108,3 +108,53 @@ def test_deploy_rolls_back_env_on_failed_dokploy_status():
     with pytest.raises(RuntimeError, match="status='error'"):
         mod.deploy_sha_to_dokploy(client, compose_id="cmp-1", sha="e" * 40, poll_interval_s=0.01)
     assert mod.extract_env_var(client.env, "DEPLOY_SHA") == original_sha
+
+
+class _OwnerEditsEnvClient(_FakeDokployClient):
+    def trigger_deploy(self, compose_id: str, title: str = "") -> None:
+        if "Rollback" not in title:
+            self.env = self.env.replace("konstantinrogozhkin", "renamed") + "HL_NEW_SETTING=1\n"
+        super().trigger_deploy(compose_id, title)
+
+
+def test_rollback_restores_only_the_sha_and_keeps_edits_made_during_the_deploy():
+    client = _OwnerEditsEnvClient(final_status="error")
+    with pytest.raises(RuntimeError, match="status='error'"):
+        mod.deploy_sha_to_dokploy(client, compose_id="cmp-1", sha="e" * 40, poll_interval_s=0.01)
+    assert client.env == f"IMAGE_NAMESPACE=renamed\nDEPLOY_SHA={'1' * 40}\nHL_NEW_SETTING=1\n"
+
+
+@pytest.mark.parametrize("ends_after_polls", [5, None])
+def test_rollback_after_a_timeout_waits_for_the_running_deployment(monkeypatch, ends_after_polls):
+    """Two compose deployments at once would leave whichever finishes last; a stuck one must not block the rollback."""
+    clock = {"t": 0.0}
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(mod.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+    monkeypatch.setattr(mod, "verify_live_probes", lambda *_a, **_k: {})
+    still_running_at_rollback: list[bool] = []
+
+    class _SlowClient(_FakeDokployClient):
+        polls_after_timeout = 0
+
+        def list_deployments(self, _compose_id: str) -> list[dict[str, Any]]:
+            if clock["t"] >= 60 and len(self.deployments) == 2:
+                self.polls_after_timeout += 1
+                if ends_after_polls and self.polls_after_timeout >= ends_after_polls:
+                    self.deployments[1]["status"] = "done"
+            return list(self.deployments)
+
+        def trigger_deploy(self, _compose_id: str, title: str = "") -> None:
+            if "Rollback" in title:
+                still_running_at_rollback.append(self.deployments[1]["status"] == "running")
+                self.deployments.append({"deploymentId": "dep-rb", "status": "done", "title": title})
+            else:
+                self.deployments.append({"deploymentId": "dep-new", "status": "running", "title": title})
+
+    client = _SlowClient()
+    with pytest.raises(RuntimeError, match="timed out after 60s"):
+        mod.deploy_sha_to_dokploy(
+            client, compose_id="cmp-1", sha="f" * 40, deploy_timeout_s=60, verify_timeout_s=180, poll_interval_s=10.0
+        )
+    assert still_running_at_rollback == [ends_after_polls is None]
+    assert mod.extract_env_var(client.env, "DEPLOY_SHA") == "1" * 40
+    assert clock["t"] <= 60 + 180 + 60

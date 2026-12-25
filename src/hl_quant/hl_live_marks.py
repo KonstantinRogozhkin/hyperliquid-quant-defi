@@ -41,6 +41,7 @@ from hl_quant.telemetry.live_fund_nav import (
     is_perp_coin,
     perp_coins,
     position_delta,
+    row_at_state,
 )
 
 LIVE_MARKS_DIRNAME = "hl_live_marks"
@@ -59,6 +60,7 @@ LIVE_PNL_ENGINES = frozenset({"xsec"})
 LIVE_PNL_EXTRA_IDS = frozenset({"crisis_cta"})
 # Engines whose positions name tradable perp coins worth subscribing to.
 _POSITION_COIN_ENGINES = frozenset({"xsec", "carry", "pairs", "event", "listing", "cta"})
+
 def snapshot_candidates(data_root: Path) -> list[Path]:
     """Snapshot files to read, in order: the isolated live-marks store, then the shared bus store."""
     root = Path(data_root)
@@ -67,12 +69,8 @@ def snapshot_candidates(data_root: Path) -> list[Path]:
 
 # --------------------------------------------------------------------------- coins held by the books
 
-
 def open_position_coins(data_root: Path, *, max_coins: int = MAX_POSITION_COINS) -> list[str]:
-    """Perp coins in the paper books' open positions, largest total notional first.
-
-    Read-only over the books' ``state.json`` files; any unreadable book is skipped.
-    """
+    """Perp coins in the paper books' open positions, largest total notional first (unreadable books are skipped)."""
     from hl_quant.hl_strategy_updates import read_strategy_positions
 
     totals: dict[str, float] = {}
@@ -99,7 +97,6 @@ def open_position_coins(data_root: Path, *, max_coins: int = MAX_POSITION_COINS)
 
 
 # --------------------------------------------------------------------------- reading live prices
-
 
 @dataclass(frozen=True)
 class LiveMarks:
@@ -201,7 +198,6 @@ def load_live_marks(data_root: Path, *, now_ms: int | None = None) -> LiveMarks:
 
 # --------------------------------------------------------------------------- live overlay
 
-
 def _round(value: float | None, digits: int = 2) -> float | None:
     return None if value is None else round(value, digits)
 
@@ -217,13 +213,14 @@ def _book_overlay(base: dict[str, Any], snapshots: list[PositionSnapshot], marks
     from hl_quant.hl_portfolio_compare import compact_position
 
     positions: list[dict[str, Any]] = []
-    delta = 0.0
+    delta = open_pnl = 0.0
     live_n = stale_n = 0
     for snap in snapshots:
         compact = compact_position(snap)
         _coin, px, live, d = position_delta(snap, marks)
         if compact.get("notional_usd") is not None and abs(compact["notional_usd"] or 0.0) < 0.01:
             continue
+        open_pnl += compact.get("pnl_usd") or 0.0
         if live:
             live_n += 1
             delta += d
@@ -241,6 +238,8 @@ def _book_overlay(base: dict[str, Any], snapshots: list[PositionSnapshot], marks
             stale_n += 1
             positions.append({"label": compact["label"], "mark_px": None, "pnl_usd": None, "live": False})
     basis = "tick" if live_n == 0 else ("live" if stale_n == 0 else "partial")
+    if base.get("open_pnl_usd") is not None:
+        base = {**base, "open_pnl_usd": open_pnl}  # of the same positions as ``delta``, not of the cached row
     return _apply_delta(base, delta if live_n else 0.0, basis=basis, live_n=live_n, stale_n=stale_n, positions=positions)
 
 
@@ -294,17 +293,18 @@ def build_live_overlay(
             snapshots = snapshot_rows(pid, raw_rows)
         except Exception:  # noqa: BLE001 - an unreadable book keeps its tick values
             continue
-        overlays[pid] = _book_overlay(base, snapshots, marks)
+        # The CTA sleeve lives in the fund's state, whose equity is not its own.
+        row = base if pid in LIVE_PNL_EXTRA_IDS else row_at_state(base, state)
+        overlays[pid] = _book_overlay(row, snapshots, marks)
         book = book_now(state, snapshots, marks)
         if book is not None and pid not in LIVE_PNL_EXTRA_IDS:
             live_books[pid] = book
     books = fund_books(Path(data_root), live_books, marks, live_engines=LIVE_PNL_ENGINES) if funds and marks.available else {}
     for pid, state_path in funds.items():
         fund_state = read_json_safe(state_path)
-        delta, used = fund_delta(fund_state if isinstance(fund_state, dict) else None, books, marks)
-        overlays[pid] = _apply_delta(
-            rows_by_id[pid], delta, basis="estimate" if used else "tick", live_n=used, stale_n=0, positions=[]
-        )
+        delta, used = fund_delta(fund_state, books, marks)
+        row = row_at_state(rows_by_id[pid], fund_state)
+        overlays[pid] = _apply_delta(row, delta, basis="estimate" if used else "tick", live_n=used, stale_n=0, positions=[])
     return {
         "generated_at_ms": marks.now_ms,
         "marks": marks.status(),

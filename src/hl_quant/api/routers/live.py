@@ -15,9 +15,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from hl_quant.api.context import ApiContext
-from hl_quant.api.fanout_limits import FanoutRateLimiter
+from hl_quant.api.fanout_limits import FanoutRateLimiter, hyperliquid_budget_error
 from hl_quant.api.live_service_base import MarketNotFoundError
 from hl_quant.api.siwe_auth import SessionClaims
+from hl_quant.common.hl_weight import HyperliquidWeightExceeded
 
 
 def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -26,7 +27,8 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
     live_desk = ctx.live_desk
     siwe_auth = ctx.siwe_auth
 
-    _enforce_live_fanout_rate_limit = FanoutRateLimiter().enforce
+    live_fanout_limiter = FanoutRateLimiter()
+    _enforce_live_fanout_rate_limit = live_fanout_limiter.enforce
 
     def _resolve_read_auth_claims(request: Request) -> SessionClaims | None:
         cookie_tok = request.cookies.get(api.SESSION_COOKIE_NAME)
@@ -72,7 +74,9 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
         try:
             payload = live_desk.get_live_account(target_addr, network=net, force=bool(force))
         except Exception as exc:
-            api.logger.warning("live_account fetch failed (%s, %s): %s", net, target_addr, type(exc).__name__)
+            api.logger.warning(
+                "live_account fetch failed (%s, %s): %s", net, api._mask_evm_address(target_addr), type(exc).__name__
+            )
             raise HTTPException(status_code=502, detail="Upstream Hyperliquid API temporarily unavailable") from exc
         return api._sanitize_json_inner(payload, expose_addr=True)
 
@@ -84,12 +88,15 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
         min_oi_usd: float = Query(default=0.0, allow_inf_nan=False),
         limit: int = Query(default=80, ge=1),
         include_cross_venue: bool = False,
+        coin: str = Query(default="", max_length=32),
+        venue: str = Query(default="", max_length=32),
+        min_spread_apr_pct: float = Query(default=0.0, allow_inf_nan=False),
         force: bool = False,
     ) -> dict[str, Any]:
         api._no_store(response)
-        if not (math.isfinite(min_day_vol_usd) and math.isfinite(min_oi_usd)):
+        if not (math.isfinite(min_day_vol_usd) and math.isfinite(min_oi_usd) and math.isfinite(min_spread_apr_pct)):
             raise HTTPException(status_code=422, detail="Numeric filters must be finite")
-        _enforce_live_fanout_rate_limit(request)
+        rate_entry = _enforce_live_fanout_rate_limit(request)
         claims = _resolve_read_auth_claims(request)
         eff_force = bool(force) and (claims is not None)
         clamped_limit = min(int(limit), 500)
@@ -101,11 +108,16 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
                 min_oi_usd=clamped_oi,
                 limit=clamped_limit,
                 include_cross_venue=bool(include_cross_venue),
+                coin=coin,
+                venue=venue,
+                min_spread_apr_pct=float(min_spread_apr_pct),
                 force=eff_force,
             )
         except Exception as exc:
             api.logger.warning("live_arb_spreads fetch failed: %s", type(exc).__name__)
             raise HTTPException(status_code=502, detail="Upstream market feeds temporarily unavailable") from exc
+        if payload.get("cache_hit") is True:
+            live_fanout_limiter.served_from_cache(rate_entry)  # the table polls every 4s and must leave room for pairs
         return api._sanitize_json_inner(payload, expose_addr=False)
 
     @router.get("/api/v1/live/arb-depth")
@@ -176,6 +188,8 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
             )
         except MarketNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except HyperliquidWeightExceeded as exc:
+            raise hyperliquid_budget_error() from exc
         except Exception as exc:
             api.logger.warning("live_arb_history fetch failed (%s/%s): %s", clean_coin, clean_venue, type(exc).__name__)
             raise HTTPException(status_code=502, detail="Upstream spread history temporarily unavailable") from exc

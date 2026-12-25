@@ -661,6 +661,7 @@ def test_tier4_s4_boros_ttm_gate_hysteresis_and_expiry_settlement(
     snap_path = tmp_path / "boros_mature_snapshot.json"
     h.write_state_json(snap_path, h.make_boros_snapshot([m_mat], observed_at_ms=int(time.time() * 1000)).to_dict())
 
+    monkeypatch.setattr("hl_quant.apps.boros.floating._fetch_hl_settled_funding_events", lambda *_a, **_kw: None)  # the CLI has a live client
     cli_res = h.invoke_script_app(
         "run_hl_boros_paper_tick",
         ["--state-dir", str(b_dir), "--snapshot-path", str(snap_path)],

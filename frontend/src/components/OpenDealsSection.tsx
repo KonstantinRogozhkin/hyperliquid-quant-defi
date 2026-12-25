@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { dealCategory, dealKey, isExpDeal, isFundRow, matchesSleeveDeal, modalDeal } from "../fundDeals";
 import type { DealCategory, DealRow, FundDeals } from "../fundDeals";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
@@ -69,17 +69,23 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
   const { t } = useLang();
   const sum = (pick: (d: DealRow) => unknown) => rows.reduce((acc, d) => acc + (num(pick(d)) ?? 0), 0);
   const carryDay = sum((d) => d.carry_per_day_usd);
-  const netPnl = sum((d) => d.net_pnl_usd);
-  const reserves = rows.filter((d) => dealCategory(d) === "reserve").length;
-  const deals = rows.length - reserves;
+  const deals = rows.filter((d) => dealCategory(d) !== "reserve");
+  const reserves = rows.length - deals.length;
+  // A deal without a figure is not a zero: the total says how many it leaves out.
+  const missing = (pick: (d: DealRow) => unknown) => deals.filter((d) => num(pick(d)) === null).length;
+  const note = (n: number) => n > 0 && <div className="section-sub">{t(`no data: ${n}`, `нет данных: ${n}`)}</div>;
+  const noCarry = missing((d) => d.carry_per_day_usd);
+  const noPnl = missing((d) => d.net_pnl_usd);
+  // The P&L of the known part can have the other sign, so a part of it is not shown as the total.
+  const netPnl = noPnl > 0 || rows.every((d) => num(d.net_pnl_usd) === null) ? null : sum((d) => d.net_pnl_usd);
   return (
     <tfoot>
       <tr className="deals-total-row" data-testid="deals-total-row">
         <td colSpan={simpleFund ? 1 : 3}>
           <strong>
             {reserves > 0
-              ? t(`Total (deals: ${deals}, reserves: ${reserves})`, `Итого (сделок: ${deals}, резервов: ${reserves})`)
-              : t(`Total (deals: ${deals})`, `Итого (сделок: ${deals})`)}
+              ? t(`Total (deals: ${deals.length}, reserves: ${reserves})`, `Итого (сделок: ${deals.length}, резервов: ${reserves})`)
+              : t(`Total (deals: ${deals.length})`, `Итого (сделок: ${deals.length})`)}
           </strong>
         </td>
         {simpleFund && <td className="fund-total-spacer" />}
@@ -88,10 +94,12 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
         </td>
         <td className={`num ${signCls(carryDay)}`}>
           <strong>{fmtSignedUsd(carryDay)}</strong>
+          {note(noCarry)}
         </td>
         <td className="num muted">—</td>
         <td className={`num ${signCls(netPnl)}`}>
-          <strong>{fmtUsd(netPnl)}</strong>
+          <strong>{fmtSignedUsd(netPnl)}</strong>
+          {note(noPnl)}
         </td>
         <td colSpan={simpleFund ? 1 : 2} />
       </tr>
@@ -154,7 +162,7 @@ function ExperimentalDeals({ rows }: { rows: DealRow[] }) {
                   <td>🧪 {lang === "ru" ? d.strategy_label_ru : d.strategy_label_en}</td>
                   <td className="mono muted">{d.direction}</td>
                   <td className="num">{fmtUsd(d.notional_usd, 0)}</td>
-                  <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
+                  <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtSignedUsd(d.net_pnl_usd)}</td>
                 </tr>
               ))}
             </tbody>
@@ -193,25 +201,8 @@ export function OpenDealsSection({
   const [query, setQuery] = useState<string>("");
   const [sort, setSort] = useState<DealSortKey>("default");
   const [showAll, setShowAll] = useState<boolean>(false);
+  const sectionRef = useRef<HTMLElement>(null);
   const { rows: openDeals, inFundDollars, dealCount } = deals;
-
-  const resetFilters = () => {
-    setCatFilter("all");
-    onStratFilterChange("all");
-    setQuery("");
-    setSort("default");
-  };
-
-  useEffect(() => {
-    if (!initialDealKey) return;
-    // Clear any conflicting filters and expand the full list so a Cmd+K selection
-    // past row 20 or outside the current filter is revealed rather than dropped.
-    resetFilters();
-    setShowAll(true);
-    setOpenDealKey(initialDealKey);
-    onInitialDealConsumed?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialDealKey, onInitialDealConsumed]);
 
   const accountDeals = data?.payback?.open_positions ?? [];
   const expDeals = useMemo(() => accountDeals.filter((d) => isExpDeal(d, data)), [accountDeals, data]);
@@ -259,9 +250,39 @@ export function OpenDealsSection({
     [lang],
   );
   const colSort = useColumnSort(filteredDeals, dealColSpec, { lang });
+  // One order at a time: a choice in the list replaces a clicked column, and the other way round.
+  const sortByList = (next: DealSortKey) => {
+    setSort(next);
+    colSort.setSort(null);
+  };
+  const resetFilters = () => {
+    setCatFilter("all");
+    onStratFilterChange("all");
+    setQuery("");
+    sortByList("default");
+  };
+
+  useEffect(() => {
+    if (!initialDealKey) return;
+    // Clear any conflicting filters and expand the full list so a Cmd+K selection
+    // past row 20 or outside the current filter is revealed rather than dropped.
+    resetFilters();
+    setShowAll(true);
+    const row = openDeals.find((d) => dealKey(d) === initialDealKey);
+    if (row && modalDeal(row) === null) {
+      // A basket leg has no chart to open: leave its rows in the table instead.
+      setQuery(row.symbol);
+      sectionRef.current?.scrollIntoView?.({ block: "start" });
+    } else {
+      setOpenDealKey(initialDealKey);
+    }
+    onInitialDealConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDealKey, onInitialDealConsumed]);
+
   const visibleDeals = showAll ? colSort.sorted : colSort.sorted.slice(0, 20);
   const steppable = visibleDeals.filter((d) => modalDeal(d) !== null);
-  const hasActiveFilters = catFilter !== "all" || stratFilter !== "all" || query.trim() !== "" || sort !== "default";
+  const hasActiveFilters = catFilter !== "all" || stratFilter !== "all" || query.trim() !== "" || sort !== "default" || colSort.sort !== null;
 
   // Track the selected deal by identity, not row index: an overview refresh can drop / reorder positions.
   // Fall back to the strategy accounts when a deal was opened from Cmd+K (e.g. an isolated sandbox position).
@@ -283,7 +304,7 @@ export function OpenDealsSection({
 
   return (
     <>
-      <section className="card">
+      <section className="card" ref={sectionRef} style={{ scrollMarginTop: 84 }}>
         <div className="section-header">
           <div>
             <SectionTitle k="secActiveDeals" suffix={dealCount === null ? undefined : ` (${fmtInt(dealCount)})`} />
@@ -363,9 +384,10 @@ export function OpenDealsSection({
               <select
                 className="select"
                 aria-label={t("Sort open deals", "Сортировка сделок")}
-                value={sort}
-                onChange={(e) => setSort(e.target.value as DealSortKey)}
+                value={colSort.sort ? "column" : sort}
+                onChange={(e) => sortByList(e.target.value as DealSortKey)}
               >
+                {colSort.sort && <option value="column" disabled>{t("Sort: By column", "Сортировка: По столбцу")}</option>}
                 <option value="default">{t("Sort: Default", "Сортировка: По умолчанию")}</option>
                 <option value="notional_desc">{t("Notional ↓", "Объём ↓")}</option>
                 <option value="carry_desc">{t("Carry / Day ↓", "Доход / день ↓")}</option>
@@ -471,7 +493,7 @@ export function OpenDealsSection({
                             </Tip>
                           )}
                         </td>
-                        <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtUsd(d.net_pnl_usd)}</td>
+                        <td className={`num ${signCls(d.net_pnl_usd)}`}>{fmtSignedUsd(d.net_pnl_usd)}</td>
                         <td>
                           <DealStatusBadge deal={d} />
                         </td>
@@ -488,8 +510,8 @@ export function OpenDealsSection({
             {inFundDollars && (
               <div className="section-sub" style={{ marginTop: 8 }}>
                 {t(
-                  "Net PnL runs from the opening of each position and is scaled to the fund's current share of the book, so it is not the sleeve's contribution to the fund. Yield Stack lots have no PnL of their own and are left out of that total.",
-                  "Чистый PnL считается с открытия позиции и пересчитан на текущую долю фонда в книге, поэтому это не вклад рукава в результат фонда. По лотам Yield Stack PnL отдельно не ведётся, в этот итог они не входят.",
+                  "Net PnL is what the fund itself earned on a position since it last entered the sleeve. Closed positions are not in it, so it is not the whole result of the sleeve. A dash means the figure is not known; Yield Stack lots have no PnL of their own.",
+                  "Чистый PnL показывает, сколько на позиции заработал сам фонд с последнего входа в рукав. Закрытых позиций в нём нет, поэтому это не весь результат рукава. Прочерк значит, что цифра неизвестна; по лотам Yield Stack PnL отдельно не ведётся.",
                 )}
               </div>
             )}
