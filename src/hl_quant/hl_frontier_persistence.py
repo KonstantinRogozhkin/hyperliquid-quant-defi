@@ -31,6 +31,7 @@ from hl_quant import hl_hyperevm_yield_stack as ys_mod
 from hl_quant.common.io import write_json_atomic
 
 DEFAULT_MAX_WORKERS = 6
+_SNAPSHOT_DIRS = {"hip3": "hl_hip3_arb", "boros": "hl_boros", "yield": "hl_hyperevm_yield_stack"}
 
 
 def _write_parquet_atomic(path: Path, df: pd.DataFrame) -> None:
@@ -63,6 +64,7 @@ def _append_parquet(path: Path, rows: list[dict[str, Any]]) -> pd.DataFrame:
 def _fetch_frontier_snapshots(
     client: httpx.Client | None,
     *,
+    data_root: Path,
     hip3_snap: hip3_mod.Hip3ScannerSnapshot | None,
     boros_snap: boros_mod.BorosScannerSnapshot | None,
     yield_snap: ys_mod.HyperEvmYieldSnapshot | None,
@@ -80,39 +82,41 @@ def _fetch_frontier_snapshots(
       on the caller thread without spawning worker threads.
     - When ``client is None`` (live run), opens a pooled ``httpx.Client`` and fans out independent
       scanners across a bounded ``ThreadPoolExecutor(max_workers<=6)``.
+
+    Each snapshot is written once its scan ends; a failed scan fails the tick after the others. On an old Yield Stack
+    snapshot the fund stops accruing its whole reserve, whichever feed was down.
     """
-    tasks: list[tuple[str, Any]] = []
-    if hip3_snap is None:
-        tasks.append(("hip3", hip3_mod.run_hip3_builder_scan))
-    if boros_snap is None:
-        tasks.append(("boros", boros_mod.run_boros_fixed_funding_scan))
-    if yield_snap is None:
-        tasks.append(("yield", ys_mod.run_hyperevm_yield_stack_scan))
+    scans = (
+        ("hip3", hip3_snap, hip3_mod.run_hip3_builder_scan),
+        ("boros", boros_snap, boros_mod.run_boros_fixed_funding_scan),
+        ("yield", yield_snap, ys_mod.run_hyperevm_yield_stack_scan),
+    )
+
+    def _publish(key: str, snap: Any) -> Any:
+        write_json_atomic(data_root / _SNAPSHOT_DIRS[key] / "snapshot.json", snap.to_dict())
+        return snap
+
+    for key, given, _fn in scans:
+        if given is not None:
+            _publish(key, given)
+    tasks = [(key, fn) for key, given, fn in scans if given is None]
 
     fetched: dict[str, Any] = {}
     if tasks:
         if client is not None:
             for key, fn in tasks:
-                fetched[key] = fn(client)
+                fetched[key] = _publish(key, fn(client))
         else:
             workers = max(1, min(int(max_workers), DEFAULT_MAX_WORKERS))
-            eff_workers = max(1, min(workers, len(tasks)))
-            with make_client(
-                timeout=25.0, max_connections=workers + 4, max_keepalive_connections=workers + 2, retries=2
-            ) as own_client:
-                if eff_workers > 1:
-                    with ThreadPoolExecutor(max_workers=eff_workers) as pool:
-                        futures = [(key, pool.submit(fn, own_client)) for key, fn in tasks]
-                        for key, fut in futures:
-                            fetched[key] = fut.result()
-                else:
-                    for key, fn in tasks:
-                        fetched[key] = fn(own_client)
+            with (
+                make_client(timeout=25.0, max_connections=workers + 4, max_keepalive_connections=workers + 2, retries=2) as own,
+                ThreadPoolExecutor(max_workers=min(workers, len(tasks))) as pool,
+            ):
+                futures = [(key, pool.submit(lambda k=key, f=fn: _publish(k, f(own)))) for key, fn in tasks]
+                for key, fut in futures:
+                    fetched[key] = fut.result()
 
-    eff_hip3 = hip3_snap if hip3_snap is not None else fetched["hip3"]
-    eff_boros = boros_snap if boros_snap is not None else fetched["boros"]
-    eff_yield = yield_snap if yield_snap is not None else fetched["yield"]
-    return eff_hip3, eff_boros, eff_yield
+    return hip3_snap or fetched["hip3"], boros_snap or fetched["boros"], yield_snap or fetched["yield"]
 
 
 def compute_hip3_persistence_summary(
@@ -237,16 +241,12 @@ def run_frontier_persistence_tick(
 
     hip3_snap, boros_snap, yield_snap = _fetch_frontier_snapshots(
         client,
+        data_root=data_root,
         hip3_snap=hip3_snap,
         boros_snap=boros_snap,
         yield_snap=yield_snap,
         max_workers=max_workers,
     )
-
-    # Refresh module snapshots used by HTML desk dashboard
-    write_json_atomic(data_root / "hl_hip3_arb" / "snapshot.json", hip3_snap.to_dict())
-    write_json_atomic(data_root / "hl_boros" / "snapshot.json", boros_snap.to_dict())
-    write_json_atomic(data_root / "hl_hyperevm_yield_stack" / "snapshot.json", yield_snap.to_dict())
 
     hip3_rows = [
         {
