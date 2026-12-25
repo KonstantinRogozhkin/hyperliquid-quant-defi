@@ -87,8 +87,6 @@ def extract_unconfirmed_cancel_orders(
                 for req_oid, st_item in zip(req_oids, statuses, strict=False):
                     if _is_cancel_status_confirmed(st_item):
                         confirmed_oids.add(int(req_oid))
-            elif env.get("oid") is not None:
-                confirmed_oids.add(int(env["oid"]))
         elif env.get("oid") is not None:
             used_structured = True
             if _is_cancel_status_confirmed(env):

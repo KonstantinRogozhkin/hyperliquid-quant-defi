@@ -21,6 +21,7 @@ import websockets
 from hl_quant import hl_mm_avellaneda_stoikov as mm
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import mm_testnet_ledger as mtl
+from hl_quant.apps.low_latency_live_guard import extract_unconfirmed_cancel_orders
 from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner, LowLatencyRunnerConfig
 from hl_quant.apps.mm_calibration.fitting import _fit_coin_tkan_model
 from hl_quant.apps.mm_paper import tick as paper_tick
@@ -278,6 +279,13 @@ TWO = {"requests": [{"coin": "BTC", "oid": 1}, {"coin": "BTC", "oid": 2}]}
 def test_cancel_counts_only_when_every_order_is_confirmed(reply: Any, ok: bool, gone: bool) -> None:
     assert mm._cancel_response_ok(reply) is ok
     assert mm._cancel_response_confirmed_gone(reply) is gone
+
+
+def test_low_latency_cancel_without_a_status_is_not_confirmed() -> None:
+    no_status = _reply({"status": "ok", "response": {"type": "default"}})
+    assert extract_unconfirmed_cancel_orders([(1, "c1")], no_status) == [(1, "c1")]
+    assert extract_unconfirmed_cancel_orders([(1, "c1")], UNREADABLE) == [(1, "c1")]
+    assert extract_unconfirmed_cancel_orders([(1, "c1")], _reply(_statuses("success"))) == []
 
 
 class _UnreadableCancels:
