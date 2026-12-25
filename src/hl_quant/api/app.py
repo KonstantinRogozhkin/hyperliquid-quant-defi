@@ -155,6 +155,7 @@ __all__ = [
     "_enforce_same_origin",
     "_extract_prometheus_metric_names",
     "_has_explicit_param",
+    "_mask_evm_address",
     "_merge_prometheus_blocks",
     "_strip_prometheus_families",
     "_no_store",

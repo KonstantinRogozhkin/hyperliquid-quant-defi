@@ -1718,6 +1718,9 @@ export interface LiveAccountPayload {
     spot_total_usd: number | null;
     spot_non_usdc_usd: number | null;
     vaults_equity_usd: number | null;
+    /** HYPE in the staking account (delegated, undelegated, pending withdrawal) and its value, part of the net worth. */
+    staking_hype?: number | null;
+    staking_equity_usd?: number | null;
     open_positions_count: number;
     open_orders_count: number | null;
   };
@@ -1784,6 +1787,8 @@ export interface LiveArbSpreadsPayload {
   venues_ok: string[];
   venues_failed: Record<string, string>;
   venues_stale?: Record<string, number>;
+  /** Pairs left out because the two prices differ by more than 15%: most often two tokens with one ticker. */
+  price_mismatch_count?: number;
   total_candidates: number;
   count: number;
   rows: LiveArbSpreadRow[];

@@ -14,9 +14,10 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from hl_quant.api.context import ApiContext
-from hl_quant.api.fanout_limits import FailedPayloadCache, FanoutRateLimiter
+from hl_quant.api.fanout_limits import FailedPayloadCache, FanoutRateLimiter, hyperliquid_budget_error
 from hl_quant.api.responses import prevalidated_json
 from hl_quant.api.schemas import TradesResponse, TradeTimelineResponse
+from hl_quant.common.hl_weight import weight_exceeded
 
 
 def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -119,6 +120,8 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
             raise HTTPException(status_code=502, detail="Scanner history temporarily unavailable") from exc
         if payload is None:
             raise HTTPException(status_code=404, detail="Scanner row not found")
+        if weight_exceeded(payload.get("warnings")):
+            raise hyperliquid_budget_error()
         return api._sanitize_json_inner(payload, expose_addr=False)
 
     @router.get("/api/v1/trades", response_model=TradesResponse)

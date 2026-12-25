@@ -383,7 +383,7 @@ export function LiveAccountTab({
         const effVolUsd = Math.min(r.hl_vol_m, r.venue_vol_m > 0 ? r.venue_vol_m : r.hl_vol_m) * 1e6;
         if (effVolUsd < minVolUsd) return false;
       }
-      if (hideTraps && r.risk_flags?.some((f) => f === "ADVERSE_BASIS" || f === "ORACLE_DECOUPLING")) {
+      if (hideTraps && r.risk_flags?.some((f) => f === "ADVERSE_BASIS" || f === "ORACLE_DECOUPLING" || f === "PRICE_GAP")) {
         return false;
       }
       return true;
@@ -694,7 +694,7 @@ export function LiveAccountTab({
                         <span className="badge badge-cyan" style={{ marginRight: 6 }}>
                           {account.is_unified_account ? "Unified" : "Standard"}
                         </span>
-                        {account.network.toUpperCase()} · {shortAddr(account.account_address)}
+                        {account.network.toUpperCase()} · {shortAddr(account.account_address)}{summary.staking_equity_usd ? ` · ${t("HYPE staking", "Стейкинг HYPE")}: ${fmtUsd(summary.staking_equity_usd)}` : ""}
                       </div>
                     </div>
 
@@ -898,7 +898,7 @@ export function LiveAccountTab({
                               : t(
                               `Updated ${spreads.observed_at_utc ?? "—"} · ${venuesOk.length} live feeds (${venuesOk.join(", ")})`,
                               `Обновлено ${spreads.observed_at_utc ?? "—"} · активных бирж: ${venuesOk.length} (${venuesOk.join(", ")})`,
-                            )}
+                            )}{spreads.price_mismatch_count ? ` · ${t("hidden, prices over 15% apart", "скрыто пар с разрывом цены больше 15%")}: ${fmtInt(spreads.price_mismatch_count)}` : ""}
                           </span>
                           {failedEntries.map(([v, err]) => (
                             <span key={`fail-${v}`} className="badge badge-danger" title={err}>
@@ -1207,10 +1207,10 @@ export function LiveAccountTab({
                                     </span>
                                   );
                                 }
-                                if (flag === "ORACLE_DECOUPLING") {
+                                if (flag === "ORACLE_DECOUPLING" || flag === "PRICE_GAP") {
                                   return (
                                     <span key={flag} className="badge badge-danger">
-                                      {t("⚠️ Oracle", "⚠️ Оракул")}
+                                      {flag === "PRICE_GAP" ? t("⚠️ Price gap", "⚠️ Разрыв цены") : t("⚠️ Oracle", "⚠️ Оракул")}
                                     </span>
                                   );
                                 }

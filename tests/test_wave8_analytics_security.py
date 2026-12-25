@@ -331,7 +331,7 @@ def test_arb_endpoints_ignore_anon_force_rate_limit_and_preserve_public_spa(
     class _StubLiveDesk:
         def get_live_arb_spreads(self, **kwargs: Any) -> dict[str, Any]:
             observed_spread_forces.append(bool(kwargs.get("force")))
-            return {"cache_hit": True, "rows": []}
+            return {"cache_hit": False, "rows": []}
 
         def get_live_arb_depth(self, coin: str, venue: str, **kwargs: Any) -> dict[str, Any]:
             observed_depth_forces.append(bool(kwargs.get("force")))

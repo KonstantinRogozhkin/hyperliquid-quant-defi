@@ -131,8 +131,8 @@ function describeRiskFlag(
       };
     default:
       return {
-        label: flag,
-        tip: t("Risk flag reported by the live arbitrage scanner.", "Флаг риска от живого сканера арбитражных спредов."),
+        label: flag === "PRICE_GAP" ? t("Price Gap", "Разрыв цены") : flag,
+        tip: flag === "PRICE_GAP" ? t("The two prices of this coin are more than 5% apart: the market is torn, and the gap can move against you.", "Цены монеты на двух биржах расходятся больше чем на 5%: рынок разорван, и разрыв может пойти против вас.") : t("Risk flag reported by the live arbitrage scanner.", "Флаг риска от живого сканера арбитражных спредов."),
         tone: "warn",
       };
   }
