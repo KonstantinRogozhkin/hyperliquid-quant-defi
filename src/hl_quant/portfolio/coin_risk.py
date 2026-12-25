@@ -59,6 +59,11 @@ class CoinRisk:
         return 100.0 * math.sqrt(DAYS_PER_YEAR) * (_worst_rms(path) + unknown)
 
 
+def coin_cap(daily_vol: float, flat_cap: float, risk_cap: float) -> float:
+    """Largest net delta of one coin, as a share of NAV. ``risk_cap`` limits delta times daily volatility; 0 disables it."""
+    return min(flat_cap, risk_cap / max(daily_vol, 1e-6)) if risk_cap > 0.0 else flat_cap
+
+
 def cap_usage(delta: float, cap: float) -> float:
     """How much of its cap a delta uses. A closed cap is over at any delta."""
     return abs(delta) / cap if cap > 0 else (float("inf") if delta else 0.0)

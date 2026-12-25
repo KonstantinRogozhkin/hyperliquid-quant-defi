@@ -17,7 +17,7 @@ from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
 from hl_quant.common.portfolio_store import portfolio_store
-from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, load_coin_risk
+from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, coin_cap, load_coin_risk
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE, IssuerPegs, held_issuers
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
 
@@ -376,10 +376,7 @@ class AllocationBudget:
 
     def cap_for(self, coin: str) -> float:
         """Largest net delta one coin may have now, as a share of gross equity."""
-        cap = self.policy.coin_cap
-        if self.policy.coin_risk_cap > 0.0:
-            cap = min(cap, self.policy.coin_risk_cap / max(self.coin_risk.daily_vol(coin), 1e-6))
-        return cap * self.nav_ratio
+        return coin_cap(self.coin_risk.daily_vol(coin), self.policy.coin_cap, self.policy.coin_risk_cap) * self.nav_ratio
 
     def limit(self, proposed: dict[str, float], held: dict[str, float]) -> dict[str, float]:
         w = dict(proposed)
