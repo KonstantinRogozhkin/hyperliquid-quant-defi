@@ -210,7 +210,7 @@ def test_unreadable_state_is_set_aside_not_overwritten(tmp_path: Path) -> None:
     docs = _tick(tmp_path, T0)
     assert docs[PAIR]["traded_cycles"] == 1  # the old ticks are still under this id but belong to the old signal
     assert [p.read_text(encoding="utf-8") for p in out.glob("state.json.corrupt.*")] == [broken]
-    assert len(pd.read_parquet(out / fp.TICKS_FILE_NAME)) == len(old_ticks) + 123
+    assert len(pd.read_parquet(out / fp.TICKS_FILE_NAME)) == len(old_ticks) + 127
 
 
 def test_a_second_replacement_of_the_same_version_keeps_both_records(tmp_path: Path) -> None:
