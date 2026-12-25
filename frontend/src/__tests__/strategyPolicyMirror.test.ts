@@ -141,8 +141,8 @@ describe("strategy guides quote the running limits", () => {
     const hours = schedulerDefault("HL_XSEC_ALPHA_REBAL_HOURS");
     const { en, ru } = texts("xsec_alpha_paper");
     expect(en).toContain(`Every ${hours} hours`);
-    expect(ru).toContain(`Каждые ${hours} часа`);
-    expect(ru).toContain(`Раз в ${hours} часа`);
+    expect(ru).toContain(`Каждые ${hours} часов`);
+    expect(ru).toContain(`Раз в ${hours} часов`);
     const oiM = Number(find(commandsPy, /"HL_XSEC_ALPHA_MIN_OI_USD", "(\d+)" if use_rl/)) / 1e6;
     expect(en).toContain(`OI >= $${oiM}M`);
     expect(ru).toContain(`>= $${oiM}M`);
@@ -169,6 +169,17 @@ describe("strategy guides quote the running limits", () => {
       expect(quoted(en).length, id).toBeGreaterThan(0);
       expect(new Set([...quoted(en), ...quoted(ru)]), id).toEqual(new Set([alpha]));
     }
+  });
+
+  it("funding + variance ratio book: signal weights and horizons", async () => {
+    const source = await repoFile("src/hl_quant/hl_xs_funding_vr_paper.py");
+    const weight = (name: string) => Number(find(source, new RegExp(`^ {4}${name}: float = ([\\d.]+)`, "m"))) * 100;
+    const [short, long] = find(source, /^ {4}var_ratio_horizons: tuple\[int, \.\.\.\] = \((\d+, \d+)\)/m).split(", ");
+    const { en, ru } = texts("xs_funding_vr_paper");
+    expect(en).toContain(`Blends ${weight("nfrc_weight")}/${weight("var_ratio_weight")}`);
+    expect(ru).toContain(`Смешивает ${weight("nfrc_weight")}/${weight("var_ratio_weight")}`);
+    expect(en).toContain(`${short}h and ${long}h horizons`);
+    expect(ru).toContain(`${short}ч и ${long}ч`);
   });
 
   it("promoted pool: gross leverage of the example basket", () => {

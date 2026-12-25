@@ -120,14 +120,14 @@ def test_h8_and_opp2_relaxed_carry_min_streak_spacing_defaults_and_crm_parity(
         assert crm_cmds[sleeve] == cmd + ["--exit-only"]
 
 
-def test_opp1_xsec_alpha_rebalance_cadence_2h_default_and_override(
+def test_opp1_xsec_alpha_rebalance_cadence_6h_default_and_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("HL_XSEC_ALPHA_REBAL_HOURS", raising=False)
     jobs = {j.name: j for j in build_job_specs()}
     cmd = jobs["xsec_alpha_paper"].build_command(REPO_ROOT, tmp_path, False)
     idx = cmd.index("--rebalance-interval-hours")
-    assert cmd[idx + 1] == "2.0"
+    assert cmd[idx + 1] == "6.0"
 
     monkeypatch.setenv("HL_XSEC_ALPHA_REBAL_HOURS", "4.0")
     cmd_override = jobs["xsec_alpha_paper"].build_command(REPO_ROOT, tmp_path, False)

@@ -861,7 +861,7 @@ def job_command_builders(py: str, param_defaults: Mapping[str, str]) -> SimpleNa
                 ("--rebalance-interval-hours", "HL_XSEC_ALPHA_REBAL_HOURS"),
                 ("--funding-shock-weight", "HL_XSEC_ALPHA_FSHOCK_WEIGHT"),
                 ("--premium-disloc-weight", "HL_XSEC_ALPHA_PDISLOC_WEIGHT"),
-                ("--margin-buffer-share", "HL_XS_MARGIN_BUFFER_SHARE"),
+                ("--margin-buffer-share", "HL_XSEC_ALPHA_MARGIN_BUFFER_SHARE"),
             ),
             "--maker-alo",
             *(["--rl-ensemble"] if use_rl else []),

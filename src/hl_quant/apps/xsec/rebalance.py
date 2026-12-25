@@ -127,7 +127,7 @@ def schedule_rebalance(
 def _data_gap_betas(
     state: dict[str, Any], positions: dict[str, dict[str, Any]], latent: dict[str, float], *, ts_ms: int
 ) -> dict[str, float]:
-    """Held coins that may keep their leg through a failed history load, with their last known beta.
+    """Held coins that may keep their leg through a gap in their data, with their last known beta.
 
     A leg whose latent weight is gone or points the other way was already on its way out; it is not held.
     """
@@ -143,7 +143,7 @@ def _data_gap_betas(
 def _record_data_gaps(
     state: dict[str, Any], positions: dict[str, dict[str, Any]], sig_meta: dict[str, Any], *, ts_ms: int
 ) -> None:
-    """Remember since when each held coin has no usable history."""
+    """Remember since when each held coin has no usable data."""
     if sig_meta.get("reason") == "btc_history_unavailable":
         return  # no coin was checked on this tick
     since = dict_or_empty(state.get("data_gap_since_ms"))

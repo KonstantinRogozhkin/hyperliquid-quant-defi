@@ -725,9 +725,9 @@ def test_scheduler_and_dokploy_wire_20pct_apy_defaults_and_v2_shadow_jobs(
     assert hip_cmd[hip_cmd.index("--slot-notional-usd") + 1] == "7500"
 
     sv_cmd = jobs["xs_session_vol_paper"].build_command(Path("/app"), tmp_path, False)
-    assert sv_cmd[sv_cmd.index("--rebalance-interval-hours") + 1] == "4.0"
-    assert sv_cmd[sv_cmd.index("--weight-ema-alpha") + 1] == "0.08"
-    assert sv_cmd[sv_cmd.index("--rebalance-deadband-frac") + 1] == "0.05"
+    assert sv_cmd[sv_cmd.index("--rebalance-interval-hours") + 1] == "1.0"
+    assert sv_cmd[sv_cmd.index("--weight-ema-alpha") + 1] == "0.04"
+    assert sv_cmd[sv_cmd.index("--rebalance-deadband-frac") + 1] == "0.03"
 
     ap_yaml = load_strategy_config("autopilot")
     assert ap_yaml["value_flags"]["portable-alpha-max-single-sleeve-weight"]["default"] == "0.12"

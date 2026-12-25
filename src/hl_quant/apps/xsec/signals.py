@@ -29,10 +29,14 @@ from hl_quant.hl_rl_alpha_ensemble import (
     compute_rl_alpha_ensemble_snapshot,
 )
 
-# These rejections say that a history failed to load, not that the coin left the universe: its live price, OI,
-# volume and spread have already passed.
+# These rejections say that a coin's data did not arrive, not that it left the universe: either the exchange's
+# list came without the coin or its price or impact spread, or its history failed to load after its live price,
+# OI, volume and spread have passed.
 DATA_GAP_REASONS: frozenset[str] = frozenset(
     {
+        "missing_live_context",
+        "invalid_mark",
+        "missing_impact_spread",
         "short_history",
         "gappy_candles",
         "insufficient_btc_overlap",
@@ -66,8 +70,8 @@ def compute_xsec_target_weights(
     With ``LinearEmaXSecConfig`` the metadata also carries ``latent_weights``: the EMA before
     projection. Pass it back as ``prev_weights`` on the next tick instead of the returned targets.
 
-    ``data_gap_betas`` (coin -> last known BTC beta) lists the held coins that may outlive a failed history
-    load: they keep their ``prev_weights`` entry, get no fresh signal and are named in ``data_gap_held``.
+    ``data_gap_betas`` (coin -> last known BTC beta) lists the held coins that may outlive a gap in their data:
+    they keep their ``prev_weights`` entry, get no fresh signal and are named in ``data_gap_held``.
     ``coin_weight_limits`` tightens the weight cap of single coins (soft-trimmed legs).
     """
     bl = {str(c).strip().upper() for c in cfg.blacklisted_coins if str(c).strip()}
@@ -399,6 +403,9 @@ def compute_xsec_target_weights(
                     if vr_terms:
                         var_ratio_raw[coin] = float(np.mean(vr_terms))
 
+    for coin in held_coins or ():
+        if coin not in live_ctxs:
+            rejected[coin] = "missing_live_context"
     data_gap_held: dict[str, float] = {}
     for coin, beta_held in (data_gap_betas or {}).items():
         prev_held = float((prev_weights or {}).get(coin, 0.0))
@@ -606,7 +613,8 @@ def compute_xsec_target_weights(
                 "promoted_pool_last_replenished_date_utc": pool_snap.last_replenished_date_utc,
                 "promoted_pool_integrity_errors": list(pool_snap.integrity_errors),
             }
-        raw_w = dict(pool_snap.weights)
+        # The models rank a daily universe; the book trades only the coins that pass its filters now.
+        raw_w = {c: w for c, w in pool_snap.weights.items() if c in eligible_coins}
         # Winsorized inverse-vol scaling + bounded adverse-funding haircut for the blended pool
         pool_vols = [max(vols.get(c, 0.01), 0.004) for c in raw_w if abs(raw_w[c]) > 0.0]
         if pool_vols:

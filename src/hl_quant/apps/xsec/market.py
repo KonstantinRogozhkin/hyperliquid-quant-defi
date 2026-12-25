@@ -21,6 +21,7 @@ from hl_quant.alpha.xsec.config import (
 )
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
+from hl_quant.portfolio.pool_models import MODEL_UNIVERSE_FILE
 
 # Every caller of the shared cache trims it to this. It must exceed the longest request (the promoted pool, 864 h):
 # a cache that starts later than the request is never used, and each tick reloads the whole history of each coin.
@@ -234,7 +235,9 @@ def fetch_hypercore_candles_cached(
         max_cached = max(by_ts.keys())
         covers_start = min_cached <= start_i + 6 * MS_PER_HOUR or (prev_start_ms > 0 and prev_start_ms <= start_i)
         fresh_ref = max(max_cached, prev_end_ms)
-        if covers_start and int(fresh_ttl_ms) > 0 and fresh_ref >= end_i - int(fresh_ttl_ms):
+        # A cache of the previous hour ends with a bar that was still open: its close is not the hour's close.
+        same_hour = fresh_ref // MS_PER_HOUR >= end_i // MS_PER_HOUR
+        if covers_start and same_hour and int(fresh_ttl_ms) > 0 and fresh_ref >= end_i - int(fresh_ttl_ms):
             return [by_ts[t] for t in sorted(by_ts.keys()) if t + MS_PER_HOUR > start_i and t <= end_i]
 
     fetch_cursor = start_i
@@ -364,6 +367,10 @@ def funding_fetch_requirements(
         tracker = read_json_safe(directory / "model_tracker.json") or {}
         books.extend((tracker.get("models") or {}).values())
     coins = set(state.get("positions") or {})
+    if cfg.use_promoted_alpha_pool:
+        # Every coin that passed since the previous midnight, not only the coins of the day: the first tick after
+        # midnight already ranks the new ones.
+        coins.update((read_json_safe(directory / MODEL_UNIVERSE_FILE) or {}).get("last_passed_ms") or ())
     retries: dict[str, int] = {}
     for book in books:
         coins.update(book.get("last_weights") or {})

@@ -34,6 +34,9 @@ import pandas as pd
 
 from hl_quant import alpha_families as af
 from hl_quant.portfolio.funding import settle_funding
+from hl_quant.portfolio.pool_models import (
+    daily_model_universe, defer_broken_sandbox, hours_in_market, risk_scale as _risk_scale, unit_weights,
+)
 from hl_quant import strategy_sandbox as ss
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached
@@ -609,18 +612,6 @@ def build_live_8feat_wide_market(
     )
 
 
-def _risk_scale(r: np.ndarray) -> float:
-    """Newey-West with a sample variance floor so negative autocorrelation never boosts admission."""
-    centered = r - r.mean()
-    variance = float(np.var(r, ddof=1))
-    lags = min(len(r) - 1, max(1, int(4 * (len(r) / 100) ** (2 / 9))))
-    extra = sum(
-        2 * (1 - k / (lags + 1)) * float(centered[k:] @ centered[:-k]) / len(r)
-        for k in range(1, lags + 1)
-    )
-    return math.sqrt(variance + max(0.0, extra))
-
-
 def _rolling_sharpe_and_btc_corr(
     ret_hist: Sequence[float],
     btc_hist: Sequence[float],
@@ -929,14 +920,16 @@ def _update_model_tracker_entry(
     # 168h+ -> core) and automatically demotes back to shadow on live degradation, preventing an
     # offline registry_tier from bypassing live capital gates.
     effective_tier = "shadow"
-    obs_count = len(ret_hist)
+    active_steps = hours_in_market(ret_hist, dt_hist)
+    obs_count = len(active_steps)
     min_sandbox_obs = max(24, int(policy.live_promote_sandbox_min_hours * 0.75))
     min_core_obs = max(min_sandbox_obs, int(policy.live_promote_core_min_hours * 0.75))
     clean_live_hours = sum(min(d, 2.0) for d in dt_hist if d > 0.0)
-    eff_live_hours = min(live_hours, clean_live_hours) if dt_hist else 0.0
+    proof_hours = min(live_hours, clean_live_hours) if dt_hist else 0.0
+    eff_live_hours = min(proof_hours, sum(active_steps))
     btc_corr_finite = live_btc_corr is not None and math.isfinite(live_btc_corr)
     sharpe_finite = live_sharpe is not None and math.isfinite(live_sharpe)
-    tstat = live_tstat(live_sharpe, eff_live_hours)
+    tstat = live_tstat(live_sharpe, proof_hours)  # the Sharpe covers the idle hours too
 
     if quarantine_reason is None and not runtime_error and not pending:
         core_ok = (
@@ -1101,7 +1094,7 @@ def evaluate_promoted_alpha_pool_snapshot(
     market = build_live_8feat_wide_market(
         candles_by_coin,
         funding_by_coin,
-        eligible_coins=eligible_coins,
+        eligible_coins=daily_model_universe(state_dir, eligible_coins, now_ms),
         now_ms=now_ms,
         append_decision_bar=True,
     )
@@ -1223,10 +1216,10 @@ def evaluate_promoted_alpha_pool_snapshot(
     )
     # A replay of yesterday's bars must never earn a new hour of live track record.
     current_market = market if market is not None and market.hours[-1] == now_ms // MS_PER_HOUR * MS_PER_HOUR else None
-    signals = evaluate_signals(
+    signals = defer_broken_sandbox(evaluate_signals(
         runnable_active_entries, current_market, eligible_prices, min_assets=min_assets,
         timeout=registry.policy.per_model_timeout_seconds, budget=eff_budget,
-    )
+    ))
     for entry, signal in zip(runnable_active_entries, signals, strict=True):
         prev_rec = tracker_models.get(entry.public_id)
         if not isinstance(prev_rec, dict) or not _same_proof(prev_rec, entry, registry.policy):
@@ -1273,7 +1266,7 @@ def evaluate_promoted_alpha_pool_snapshot(
         else:
             tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
             if model_weights:
-                unit_weights_by_model[entry.public_id] = model_weights
+                unit_weights_by_model[entry.public_id] = unit_weights(model_weights)
                 effective_tier_by_model[entry.public_id] = eff_tier
                 # Equal weight across eligible live models: in-sample T0 Sharpe and tier did not
                 # predict forward results, and tilting toward leaders lost in replays.

@@ -390,7 +390,7 @@ def test_pending_time_stop_fetches_history_outside_signal_panel_once(tmp_path: P
         (tmp_path / folder).mkdir(parents=True)
         (tmp_path / folder / "state.json").write_text(json.dumps(state))
     scheduled = StopFunding(now)
-    coins, retries = xsmc._shared_funding_requirements(tmp_path, specs, configs, scheduled)
+    coins, retries = xsmc._shared_funding_requirements(tmp_path, specs, configs, scheduled, {})
     assert not coins and not retries
     assert scheduled.starts == {"TINY": (500_000 - 23) * hour - 300_000}
     cfg = xsec.XSecAlphaConfig()

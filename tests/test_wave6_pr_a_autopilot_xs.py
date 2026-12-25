@@ -520,9 +520,14 @@ def test_scheduler_wave6_pr_a_wiring(tmp_path: Path) -> None:
     assert ap_cmd[ap_cmd.index("--min-micro-alpha-weight") + 1] == "0.02"
     assert ap_cmd[ap_cmd.index("--min-xs-funding-shock-weight") + 1] == "0.06"
 
-    for job_name in ("xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper"):
+    for job_name, max_impact_bps in (
+        ("xs_funding_shock_paper", "16.0"),
+        ("xs_session_vol_paper", "20.0"),
+        ("xs_clv_pressure_paper", "20.0"),
+        ("xs_funding_vr_paper", "20.0"),
+    ):
         cmd = jobs[job_name].build_command(Path("/app"), tmp_path, False)
-        assert cmd[cmd.index("--max-impact-spread-bps") + 1] == "12.0"
+        assert cmd[cmd.index("--max-impact-spread-bps") + 1] == max_impact_bps
 
     clv_cmd = jobs["xs_clv_pressure_paper"].build_command(Path("/app"), tmp_path, False)
     assert clv_cmd[clv_cmd.index("--target-gross-leverage") + 1] == "1.25"
