@@ -58,6 +58,7 @@ def _compute_metrics_by_window(
     cutoff_ms: int,
     *,
     intraday: tuple[list[str], list[float]] | None = None,
+    now_ms: int | None = None,
 ) -> dict[str, Any]:
     net_rets = dict_or_empty(row.get("net_returns"))
 
@@ -97,6 +98,14 @@ def _compute_metrics_by_window(
             if r24_c is not None:
                 ret_24h = round(r24_c, 4)
 
+    # A book that stopped has no return over the last day or week, only over its own last ones.
+    idle_days = 0.0
+    last_dt = intra_dts[-1] if intra_dts else (curve_dts[-1] if curve_dts else None)
+    if now_ms is not None and last_dt is not None:
+        idle_days = now_ms / 86_400_000.0 - last_dt.timestamp() / 86_400.0
+        if not intra_dts:
+            idle_days -= 1.0  # a daily close is stamped at the start of its day
+
     # since_deploy return: prefer exact intraday timestamp cutoff when available, else daily curve
     since_deploy_ret: float | None = net_rets.get("all_time")
     if cutoff_ms > 0:
@@ -129,8 +138,8 @@ def _compute_metrics_by_window(
 
     return {
         "itd": {"return_pct": net_rets.get("all_time")},
-        "7d": {"return_pct": net_rets.get("7d")},
-        "24h": {"return_pct": ret_24h},
+        "7d": {"return_pct": net_rets.get("7d") if idle_days <= 7.0 else None},
+        "24h": {"return_pct": ret_24h if idle_days <= 1.0 else None},
         "since_deploy": {"return_pct": since_deploy_ret},
     }
 
@@ -712,7 +721,7 @@ def build_desk_analytics_payload(
         row["strategy_id"] = canonical_strategy_id(rid)
         row["mode"] = strategy_mode(rid)
         row["metrics_by_window"] = _compute_metrics_by_window(
-            row, curves.get(rid), deploy_cutoff_ms, intraday=intraday_map.get(rid)
+            row, curves.get(rid), deploy_cutoff_ms, intraday=intraday_map.get(rid), now_ms=observed_ms
         )
         idle_drag, cap_eff = _compute_row_idle_cash_and_capital_eff(data_root, rid, tier0_apr)
         if idle_drag is not None:
@@ -769,7 +778,7 @@ def build_desk_analytics_payload(
             row["strategy_id"] = "autopilot"
             row["mode"] = "paper"
             row["metrics_by_window"] = _compute_metrics_by_window(
-                row, curves.get("autopilot"), deploy_cutoff_ms, intraday=intraday_map.get("autopilot")
+                row, curves.get("autopilot"), deploy_cutoff_ms, intraday=intraday_map.get("autopilot"), now_ms=observed_ms
             )
             row["pnl_bridge"] = _compute_row_pnl_bridge(
                 data_root, "autopilot", row, tier0_apr=tier0_apr, parquet_cache=parquet_cache

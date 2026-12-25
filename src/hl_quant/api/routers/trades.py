@@ -18,6 +18,7 @@ from hl_quant.api.fanout_limits import FailedPayloadCache, FanoutRateLimiter, hy
 from hl_quant.api.responses import prevalidated_json
 from hl_quant.api.schemas import TradesResponse, TradeTimelineResponse
 from hl_quant.common.hl_weight import weight_exceeded
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 
 
 def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -139,6 +140,8 @@ def register_trades_routes(router: APIRouter, ctx: ApiContext) -> None:
         e_key = api._resolve_epoch_cache_key(resolved_data_root, e_clean, build_sha=resolved_sha)
         norm_status = api._normalize_trades_status(status)
         s_arg, s_key = api._normalize_trades_strategy(strategy)
+        if s_key == "__unknown__" and STRATEGY_REGISTRY.resolve(strategy) is None:
+            raise HTTPException(status_code=404, detail="Unknown strategy")
         eff_limit = min(int(limit), 1000)
         key = f"trades:{s_key}:{norm_status}:{w_clean}:{e_key or ''}"
         payload = _cached_subroute(

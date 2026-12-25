@@ -210,10 +210,11 @@ def test_limit_validation_and_pre_cache_canonicalization_prevent_cache_eviction(
     assert client.get("/api/v1/updates?limit=0").status_code == 422
     assert client.get("/api/v1/activity?limit=0").status_code == 422
 
-    # 150 requests with distinct garbage status / limit>1000 / unknown strategy must collapse
-    # onto a single canonical cache entry and NEVER recompute 150 times or evict subroute_cache!
+    # 150 requests with distinct garbage status / limit>1000 must collapse onto a single canonical cache
+    # entry and NEVER recompute 150 times or evict subroute_cache! An unknown strategy is a 404, never a build.
     for i in range(150):
-        r = client.get(f"/api/v1/trades?status=junk_{i}&limit={2000 + i}&strategy=bogus_{i}&window=itd")
+        assert client.get(f"/api/v1/trades?strategy=bogus_{i}").status_code == 404
+        r = client.get(f"/api/v1/trades?status=junk_{i}&limit={2000 + i}&strategy=autopilot&window=itd")
         assert r.status_code == 200
     assert len(trades_calls) == 1
     assert trades_calls[0]["status"] == "closed"

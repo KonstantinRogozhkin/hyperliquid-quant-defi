@@ -124,13 +124,11 @@ def _timeline_search_folders(req_id: str) -> dict[str, str]:
 
     Every sleeve mints its IDs as ``make_trade_id(<its canonical id>, ...)`` (sidecars, state ring buffers and
     ledger rows alike), so a prefix naming a registered sleeve can only resolve inside that sleeve: search it alone
-    instead of every sleeve's sidecars, state and ledger (a miss cost ~100 ms on a public route). Unknown or alias
-    prefixes and IDs without a prefix keep the full scan.
+    instead of every sleeve's sidecars, state and ledger (a miss cost ~100 ms on a public route). An ID with
+    another prefix or none at all was never minted: no sleeve can hold it.
     """
     prefix = req_id.split(":", 1)[0] if ":" in req_id else ""
-    if prefix in _STRATEGY_FOLDERS:
-        return {prefix: _STRATEGY_FOLDERS[prefix]}
-    return dict(_STRATEGY_FOLDERS)
+    return {prefix: _STRATEGY_FOLDERS[prefix]} if prefix in _STRATEGY_FOLDERS else {}
 
 
 def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, Any] | None:

@@ -7,24 +7,29 @@ Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared 
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
 
 from hl_quant.api.analytics_cache import AnalyticsCache
 from hl_quant.api.context import ApiContext
+from hl_quant.api.fanout_limits import FanoutRateLimiter
 from hl_quant.api.responses import prevalidated_json
 from hl_quant.api.schemas import AnalyticsResponse
+from hl_quant.api.subroute_cache import SubrouteCache
 
 # Bounded windows served with stale-while-revalidate like the default ``itd`` snapshot.
-# Requests pinned to an ``epoch_id`` stay on the plain subroute cache to keep memory bounded.
 _SWR_WINDOWS = ("24h", "7d", "since_deploy")
+# Requests pinned to a past ``epoch_id`` cost a full build each (20 releases x 4 windows) and no page of the site
+# makes them: they get a few cache entries of their own, and one client gets six builds a minute.
+_PAST_EPOCH_ENTRIES = 4
+_PAST_EPOCH_BUILD_COST = 5
 
 
 def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
     """Register the ``analytics`` routes on ``router`` (handlers moved verbatim from ``create_app``)."""
     api = ctx.api
-    _cached_subroute = ctx.cached_subroute
     _maybe_not_modified = ctx.maybe_not_modified
     analytics_cache = ctx.analytics_cache
     resolved_built_at = ctx.built_at
@@ -46,6 +51,10 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
             refresher=ctx.refresher,
         )
 
+    past_epochs = SubrouteCache(
+        lock=threading.Lock(), sanitize=lambda raw: api.sanitize_json(raw), max_entries=_PAST_EPOCH_ENTRIES
+    )
+    past_epoch_limit = FanoutRateLimiter(cost=_PAST_EPOCH_BUILD_COST)
     window_caches: dict[str, AnalyticsCache] = {w: _window_cache(w) for w in _SWR_WINDOWS}
 
     @router.get("/api/v1/analytics", response_model=AnalyticsResponse)
@@ -84,15 +93,15 @@ def register_analytics_routes(router: APIRouter, ctx: ApiContext) -> None:
         not_mod = _maybe_not_modified(request, response, version.etag)
         if not_mod is not None:
             return not_mod
-        payload = _cached_subroute(
-            f"analytics:{w_clean}:{e_key or ''}",
-            lambda: api.build_desk_analytics_payload(
+
+        def _build() -> dict[str, Any]:
+            past_epoch_limit.enforce(request)
+            return api.build_desk_analytics_payload(
                 resolved_data_root,
                 window=w_clean,
                 build_sha=resolved_sha,
                 built_at=resolved_built_at,
                 epoch_id=e_key,
-            ),
-            source_version=version,
-        )
-        return prevalidated_json(payload, response)
+            )
+
+        return prevalidated_json(past_epochs.get_or_build(f"{w_clean}:{e_key or ''}", version, _build), response)

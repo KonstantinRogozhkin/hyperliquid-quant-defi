@@ -8,6 +8,7 @@ Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared 
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
@@ -42,7 +43,21 @@ def register_portfolio_routes(router: APIRouter, ctx: ApiContext) -> None:
 
         def _build() -> dict[str, Any]:
             positions = api._read_metamodel_positions(resolved_data_root)
-            return {"count": len(positions), "positions": positions}
+            state = api._read_json(resolved_data_root / "hl_metamodel" / "state.json") or {}
+            worker = api._read_json(resolved_data_root / api.ARTIFACT_FILES["worker_status"])
+            job = next((j for j in api._worker_job_states_signature(worker) if j[0] == "metamodel_paper"), None)
+            tick_ms = api._opt_float(state.get("last_tick_hour_ms"))
+            return {
+                "count": len(positions),
+                "positions": positions,
+                # The book of a job that is off keeps its last positions: say how old they are.
+                "disabled": job is not None and (job[1] == "disabled" or not job[2]),
+                "observed_at_utc": (
+                    datetime.fromtimestamp(tick_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    if tick_ms
+                    else None
+                ),
+            }
 
         return _cached_subroute("metamodel_positions", _build)
 

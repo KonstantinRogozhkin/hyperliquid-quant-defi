@@ -97,16 +97,16 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
         api._no_store(response)
         eff_lim = min(int(limit), 200)
         raw_sid = (strategy_id or "").strip()[:64] or None
-        if raw_sid is not None:
-            resolved_sid = api._resolve_strategy_route_id(raw_sid, STRATEGY_ID_ALIASES)
-            eff_sid = resolved_sid if (resolved_sid in api.STRATEGY_NAMES or resolved_sid in STRATEGY_MANDATES) else "__unknown__"
-        else:
-            eff_sid = None
-        return _cached_subroute(
-            f"updates:{eff_sid or 'all'}:{eff_lim}",
-            lambda: {"updates": build_strategy_updates_feed(resolved_data_root, strategy_id=eff_sid, limit=eff_lim)},
+        eff_sid = None if raw_sid is None else api._resolve_strategy_route_id(raw_sid, STRATEGY_ID_ALIASES)
+        if eff_sid is not None and eff_sid not in api.STRATEGY_NAMES and eff_sid not in STRATEGY_MANDATES:
+            raise HTTPException(status_code=404, detail="Unknown strategy")
+        # One cache entry for every ``limit``, one row longer than the largest: that row says there is more.
+        feed = _cached_subroute(
+            f"updates:{eff_sid or 'all'}",
+            lambda: build_strategy_updates_feed(resolved_data_root, strategy_id=eff_sid, limit=201),
             include_worker_status=False,
         )
+        return {"updates": feed[:eff_lim], "limit": eff_lim, "truncated": len(feed) > eff_lim}
 
     @router.get("/api/v1/activity")
     def activity_log(response: Response, limit: int = Query(default=500, ge=1)) -> dict[str, Any]:
