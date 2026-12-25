@@ -1,4 +1,5 @@
 /** Audit 2026-12-25: one test per confirmed defect of the fund, portfolio, strategy, pipeline and Arena pages. */
+import { sleeveDisplayName } from "../strategyGuides";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
@@ -211,7 +212,7 @@ describe("portfolio page", () => {
     window.localStorage.setItem("hl_desk_lang", "ru");
     const row = (label: string) => ({ label, side: null, notional_usd: 100, pnl_usd: null }) as unknown as PortfolioPosition;
     const { unmount } = page(<PortfolioPositionsTable rows={[row("hyperevm_yield_stack"), row("SOL")]} />);
-    expect(screen.getByText("Доходный стек HyperEVM")).toBeInTheDocument();
+    expect(screen.getByText(sleeveDisplayName("hyperevm_yield_stack", "ru"))).toBeInTheDocument();
     expect(screen.getByText("SOL")).toBeInTheDocument();
     expect(screen.queryByText("hyperevm_yield_stack")).toBeNull();
     unmount();

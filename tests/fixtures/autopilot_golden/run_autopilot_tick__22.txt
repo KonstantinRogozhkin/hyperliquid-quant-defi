@@ -533,7 +533,7 @@
      "as_of_ms": 1700007300000,
      "sleeves": {
       "cross_dex_paper": {
-       "idle_share": 1.9078074,
+       "idle_share": 1.907788,
        "legs": {
         "idle_cash": [
          0,
@@ -545,10 +545,10 @@
          null
         ]
        },
-       "share": 1.9078074
+       "share": 1.907788
       },
       "spot_perp_paper": {
-       "idle_share": 0.9824393,
+       "idle_share": 0.9824293,
        "legs": {
         "idle_cash": [
          0,
@@ -560,7 +560,7 @@
          null
         ]
        },
-       "share": 0.9824393
+       "share": 0.9824293
       }
      }
     },
@@ -2296,7 +2296,7 @@
     "as_of_ms": 1700007300000,
     "sleeves": {
      "cross_dex_paper": {
-      "idle_share": 1.9078074,
+      "idle_share": 1.907788,
       "legs": {
        "idle_cash": [
         0,
@@ -2308,10 +2308,10 @@
         null
        ]
       },
-      "share": 1.9078074
+      "share": 1.907788
      },
      "spot_perp_paper": {
-      "idle_share": 0.9824393,
+      "idle_share": 0.9824293,
       "legs": {
        "idle_cash": [
         0,
@@ -2323,7 +2323,7 @@
         null
        ]
       },
-      "share": 0.9824393
+      "share": 0.9824293
      }
     }
    },

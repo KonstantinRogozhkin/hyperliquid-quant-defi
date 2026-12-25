@@ -402,7 +402,7 @@
      "as_of_ms": 1796814400000,
      "sleeves": {
       "cex_dex_paper": {
-       "idle_share": 0.62279791,
+       "idle_share": 0.62281286,
        "legs": {
         "idle_cash": [
          0,
@@ -414,10 +414,10 @@
          null
         ]
        },
-       "share": 0.62279791
+       "share": 0.62281286
       },
       "xs_clv_pressure_paper": {
-       "idle_share": 0.02038654,
+       "idle_share": 0.02038716,
        "legs": {
         "idle_cash": [
          0,
@@ -429,7 +429,7 @@
          null
         ]
        },
-       "share": 0.02038654
+       "share": 0.02038716
       }
      }
     },
@@ -1690,7 +1690,7 @@
     "as_of_ms": 1796814400000,
     "sleeves": {
      "cex_dex_paper": {
-      "idle_share": 0.62279791,
+      "idle_share": 0.62281286,
       "legs": {
        "idle_cash": [
         0,
@@ -1702,10 +1702,10 @@
         null
        ]
       },
-      "share": 0.62279791
+      "share": 0.62281286
      },
      "xs_clv_pressure_paper": {
-      "idle_share": 0.02038654,
+      "idle_share": 0.02038716,
       "legs": {
        "idle_cash": [
         0,
@@ -1717,7 +1717,7 @@
         null
        ]
       },
-      "share": 0.02038654
+      "share": 0.02038716
      }
     }
    },
