@@ -18,7 +18,7 @@ Security & boundary invariants:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -34,6 +34,9 @@ import pandas as pd
 
 from hl_quant import alpha_families as af
 from hl_quant.portfolio.funding import settle_funding
+from hl_quant.portfolio.pool_models import (
+    daily_model_universe, defer_broken_sandbox, hours_in_market, risk_scale as _risk_scale, unit_weights,
+)
 from hl_quant import strategy_sandbox as ss
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached
@@ -237,7 +240,6 @@ class PromotedAlphaPolicy:
 
 
 from hl_quant.promoted_pool_policy import (  # noqa: E402  re-exported for backward compatibility
-    MODEL_UNIVERSE_FILE,
     PromotedPoolGraduationPolicy as PromotedPoolGraduationPolicy,
     load_promoted_pool_graduation_policy as load_promoted_pool_graduation_policy,
 )
@@ -610,18 +612,6 @@ def build_live_8feat_wide_market(
     )
 
 
-def _risk_scale(r: np.ndarray) -> float:
-    """Newey-West with a sample variance floor so negative autocorrelation never boosts admission."""
-    centered = r - r.mean()
-    variance = float(np.var(r, ddof=1))
-    lags = min(len(r) - 1, max(1, int(4 * (len(r) / 100) ** (2 / 9))))
-    extra = sum(
-        2 * (1 - k / (lags + 1)) * float(centered[k:] @ centered[:-k]) / len(r)
-        for k in range(1, lags + 1)
-    )
-    return math.sqrt(variance + max(0.0, extra))
-
-
 def _rolling_sharpe_and_btc_corr(
     ret_hist: Sequence[float],
     btc_hist: Sequence[float],
@@ -930,8 +920,7 @@ def _update_model_tracker_entry(
     # 168h+ -> core) and automatically demotes back to shadow on live degradation, preventing an
     # offline registry_tier from bypassing live capital gates.
     effective_tier = "shadow"
-    # Hours without a position prove nothing: only the hours with a return count toward admission.
-    active_steps = [min(d, 2.0) for r, d in zip(ret_hist, dt_hist, strict=False) if r != 0.0 and d > 0.0]
+    active_steps = hours_in_market(ret_hist, dt_hist)
     obs_count = len(active_steps)
     min_sandbox_obs = max(24, int(policy.live_promote_sandbox_min_hours * 0.75))
     min_core_obs = max(min_sandbox_obs, int(policy.live_promote_core_min_hours * 0.75))
@@ -1040,29 +1029,6 @@ def _first_day_return_pct(entry: PromotedAlphaEntry) -> float | None:
     return _opt_finite_float(value * 100.0) if value is not None else None
 
 
-def _daily_model_universe(state_dir: Path | None, eligible_coins: Sequence[str], now_ms: int) -> list[str]:
-    """Coins the models see today: every coin that passed the book's filters since the previous UTC midnight.
-
-    Those filters (24h volume near the floor, spread, stop cooldown) change the set on more than half of the
-    hourly ticks, and each change re-ranks every model and opens or closes its fixed pairs. They limit what
-    the book trades, not what the models look at: the caller drops the coins that do not pass now.
-    """
-    if state_dir is None:
-        return list(eligible_coins)
-    path = state_dir / MODEL_UNIVERSE_FILE
-    doc = _read_json_dict(path)
-    day_ms = 24 * MS_PER_HOUR
-    today = now_ms // day_ms
-    passed = {c: int(_f(ts)) for c, ts in dict_or_empty(doc.get("last_passed_ms")).items()}
-    passed.update(dict.fromkeys(eligible_coins, now_ms))
-    passed = {c: ts for c, ts in passed.items() if ts >= (today - 1) * day_ms}
-    coins = doc.get("coins") if doc.get("day") == today else None
-    if not coins:
-        coins = sorted(passed)
-    _atomic_write_json(path, {"day": today, "coins": coins, "last_passed_ms": passed})
-    return [str(c) for c in coins]
-
-
 def _build_model_summary(
     entry: PromotedAlphaEntry,
     rec: Mapping[str, Any],
@@ -1128,7 +1094,7 @@ def evaluate_promoted_alpha_pool_snapshot(
     market = build_live_8feat_wide_market(
         candles_by_coin,
         funding_by_coin,
-        eligible_coins=_daily_model_universe(state_dir, eligible_coins, now_ms),
+        eligible_coins=daily_model_universe(state_dir, eligible_coins, now_ms),
         now_ms=now_ms,
         append_decision_bar=True,
     )
@@ -1250,15 +1216,10 @@ def evaluate_promoted_alpha_pool_snapshot(
     )
     # A replay of yesterday's bars must never earn a new hour of live track record.
     current_market = market if market is not None and market.hours[-1] == now_ms // MS_PER_HOUR * MS_PER_HOUR else None
-    signals = list(evaluate_signals(
+    signals = defer_broken_sandbox(evaluate_signals(
         runnable_active_entries, current_market, eligible_prices, min_assets=min_assets,
         timeout=registry.policy.per_model_timeout_seconds, budget=eff_budget,
     ))
-    failed = sum(1 for signal in signals if signal.error)
-    if failed > max(3, sum(1 for signal in signals if not signal.deferred) // 2):
-        # Most models failing at once is a broken sandbox, not broken models: three such ticks would
-        # quarantine all of them until their code changes. Their records wait for the next tick instead.
-        signals = [replace(s, error=None, deferred="sandbox") if s.error else s for s in signals]
     for entry, signal in zip(runnable_active_entries, signals, strict=True):
         prev_rec = tracker_models.get(entry.public_id)
         if not isinstance(prev_rec, dict) or not _same_proof(prev_rec, entry, registry.policy):
@@ -1305,9 +1266,7 @@ def evaluate_promoted_alpha_pool_snapshot(
         else:
             tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
             if model_weights:
-                # The tracker follows the model at its own size; the ensemble gives each model an equal share.
-                model_gross = sum(abs(w) for w in model_weights.values())
-                unit_weights_by_model[entry.public_id] = {c: w / model_gross for c, w in model_weights.items()}
+                unit_weights_by_model[entry.public_id] = unit_weights(model_weights)
                 effective_tier_by_model[entry.public_id] = eff_tier
                 # Equal weight across eligible live models: in-sample T0 Sharpe and tier did not
                 # predict forward results, and tilting toward leaders lost in replays.

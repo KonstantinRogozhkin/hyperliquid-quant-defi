@@ -21,7 +21,7 @@ from hl_quant.alpha.xsec.config import (
 )
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
-from hl_quant.promoted_pool_policy import MODEL_UNIVERSE_FILE
+from hl_quant.portfolio.pool_models import MODEL_UNIVERSE_FILE
 
 # Every caller of the shared cache trims it to this. It must exceed the longest request (the promoted pool, 864 h):
 # a cache that starts later than the request is never used, and each tick reloads the whole history of each coin.

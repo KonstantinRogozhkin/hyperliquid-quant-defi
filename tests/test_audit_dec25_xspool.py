@@ -20,7 +20,7 @@ from hl_quant import hl_xs_meta_combiner as xmc
 from hl_quant import strategy_sandbox as ss
 from hl_quant.alpha.xsec.config import XSecAlphaConfig
 from hl_quant.alpha.xsec.projection import _project_dollar_and_beta_neutral
-from hl_quant.apps.xsec.book_params import BOOK_PARAMS
+from hl_quant.apps.xsec.book_params import book_params
 from hl_quant.apps.xsec.market import fetch_hypercore_candles_cached, funding_fetch_requirements
 from hl_quant.common import strategy_guard
 from hl_quant.common.config_loader import load_scheduler_param_defaults
@@ -28,8 +28,8 @@ from hl_quant.hl_diagnostics_doctor import compute_config_hash
 from hl_quant.hl_promoted_alpha_pool_paper import default_promoted_alpha_pool_config
 from hl_quant.hl_xsec_alpha_paper import compute_xsec_target_weights, run_xsec_alpha_paper_tick
 from hl_quant.live_stop_watch import book_config
+from hl_quant.portfolio.pool_models import MODEL_UNIVERSE_FILE, daily_model_universe
 from hl_quant.portfolio.xs_netting import ACTIVE_V5_CORE_XS_SLEEVES
-from hl_quant.promoted_pool_policy import MODEL_UNIVERSE_FILE
 from hl_quant.scheduling.specs import build_job_specs
 from tests.synthetic_xs import make_synthetic_market
 from tests.test_promoted_alpha_pool import CLV_8FEAT_STRATEGY, _make_synthetic_live_inputs, _write_model_bundle
@@ -148,7 +148,7 @@ def test_combiner_and_standalone_job_build_the_same_config(
         asdict(_standalone_job_config(sid, tmp_path, monkeypatch))
     )
     # Every parameter reaches the running book from the environment, and both builders read it alike.
-    for step, (field, name) in enumerate(BOOK_PARAMS[sid].items()):
+    for step, (field, name) in enumerate(book_params(sid).items()):
         value = 1.01 + step / 100
         monkeypatch.setenv(name, str(value))
         assert getattr(xmc._build_sleeve_configs(None, specs=ALL_SPECS)[sid], field) == value, name
@@ -156,7 +156,7 @@ def test_combiner_and_standalone_job_build_the_same_config(
 
 
 def test_book_params_come_from_the_versioned_profile() -> None:
-    names = {name for params in BOOK_PARAMS.values() for name in params.values()}
+    names = {name for sid in BOOK_JOBS for name in book_params(sid).values()}
     in_code = {f"HL_XSEC_ALPHA_{gate}" for gate in ("MIN_OI_USD", "MIN_VOL_USD", "MAX_IMPACT_BPS")}
     profile = {n for n in load_scheduler_param_defaults() if n.startswith(("HL_XS", "HL_PROMOTED_POOL"))}
     assert names - in_code == profile
@@ -376,7 +376,7 @@ def test_hourly_liquidity_filter_does_not_change_what_the_models_see(tmp_path: P
 
 def test_model_universe_changes_once_a_day_and_forgets_a_coin_that_stays_out(tmp_path: Path) -> None:
     def seen(hour: int, passed: list[str]) -> list[str]:
-        return pool._daily_model_universe(tmp_path, passed, 20_000 * DAY_MS + hour * HOUR_MS)
+        return daily_model_universe(tmp_path, passed, 20_000 * DAY_MS + hour * HOUR_MS)
 
     assert seen(5, ["BTC", "ETH", "XPL"]) == ["BTC", "ETH", "XPL"]
     assert seen(6, ["BTC", "ETH"]) == ["BTC", "ETH", "XPL"]

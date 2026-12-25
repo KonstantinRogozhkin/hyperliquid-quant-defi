@@ -12,11 +12,10 @@ and persists combined batch netting telemetry to ``data/paper/hl_xs_meta_combine
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
-import json
 import math
 from pathlib import Path
 import time
@@ -25,7 +24,8 @@ from typing import Any
 import httpx
 from hl_quant.common.http import make_client
 
-from hl_quant.apps.xsec.book_params import with_book_params
+from hl_quant.apps.xsec.book_params import with_book_params, xsec_alpha_config
+from hl_quant.apps.xsec.isolation import isolate_book
 from hl_quant.apps.xsec.market import StopFunding, funding_fetch_requirements
 from hl_quant.apps.xsec.netting import execute_netted_batches
 from hl_quant.apps.xsec.rebalance_shadows import rebalance_shadow_configs, rebalance_shadow_dir
@@ -40,23 +40,13 @@ from hl_quant import hl_xsec_alpha_paper as xsec
 from hl_quant.hl_diagnostics_doctor import current_build_sha
 from hl_quant.instrument_registry import FactorStore
 from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
-from hl_quant.portfolio.xs_netting import (
-    ACTIVE_V5_CORE_XS_SLEEVES,
-    build_xs_combiner_target_vectors,
-    compute_v5_core_pre_rounding_netting,
-)
-from hl_quant.common.env import xsec_use_rl_ensemble
-from hl_quant.common.io import write_json_atomic
+from hl_quant.portfolio.xs_netting import build_xs_combiner_target_vectors, compute_v5_core_pre_rounding_netting
+from hl_quant.common.io import read_json_safe, write_json_atomic
 
 STRATEGY_ID = "xs_meta_combiner"
 
-
-def _xsec_alpha_config() -> xsec.XSecAlphaConfig:
-    return xsec.default_rl_alpha_ensemble_config() if xsec_use_rl_ensemble() else xsec.XSecAlphaConfig()
-
-
 XS_SLEEVE_SPECS: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...] = (
-    ("xsec_alpha_paper", "hl_xsec_alpha_paper", _xsec_alpha_config),
+    ("xsec_alpha_paper", "hl_xsec_alpha_paper", xsec_alpha_config),
     ("xs_funding_shock_paper", "hl_xs_funding_shock_paper", xsfs.default_xs_funding_shock_config),
     ("xs_session_vol_paper", "hl_xs_session_vol_paper", xssv.default_xs_session_vol_config),
     ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper", xclv.default_xs_clv_pressure_config),
@@ -126,16 +116,6 @@ def _f(v: object, default: float = 0.0) -> float:
     return x if math.isfinite(x) else default
 
 
-def _load_json(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else {}
-    except Exception:
-        return {}
-
-
 def _resolve_active_sleeve_specs(
     *,
     include_promoted_pool: bool = False,
@@ -163,17 +143,6 @@ def _build_sleeve_configs(
     return out
 
 
-@contextmanager
-def _isolate_book(sid: str, failed: dict[str, str]) -> Iterator[None]:
-    """A broken book the fund does not hold keeps its error to itself; a book of the fund still stops the batch."""
-    try:
-        yield
-    except Exception as exc:
-        if sid in ACTIVE_V5_CORE_XS_SLEEVES:
-            raise
-        failed[sid] = f"{type(exc).__name__}: {exc}"[:200]
-
-
 def _shared_funding_requirements(
     data_root: Path,
     specs: tuple[tuple[str, str, Callable[[], xsec.XSecAlphaConfig]], ...],
@@ -186,14 +155,12 @@ def _shared_funding_requirements(
     retries: dict[str, int] = {}
     for sid, folder, _factory in specs:
         directory = data_root / folder
-        required: list[str] = []
-        pending: dict[str, int] = {}
-        with _isolate_book(sid, failed), paper_ledger_lock(directory, legacy_lock=True):
+        with isolate_book(sid, failed), paper_ledger_lock(directory, legacy_lock=True):
             state = read_paper_state(directory / "state.json", strict=True) or {}
             required, pending = funding_fetch_requirements(state, directory, configs[sid], stop_funding=stop_funding)
-        coins.update(required)
-        for coin, start in pending.items():
-            retries[coin] = min(retries.get(coin, start), start)
+            coins.update(required)
+            for coin, start in pending.items():
+                retries[coin] = min(retries.get(coin, start), start)
     return sorted(coins), retries
 
 
@@ -397,7 +364,7 @@ def run_xs_meta_combiner_tick(
                     now_ms=ts_ms,
                     beta_lookback_hours=lb_s,
                 )
-            with _isolate_book(sid, failed):
+            with isolate_book(sid, failed):
                 plan = xsec.plan_xsec_alpha_tick_intents(
                     client,
                     state_dir=data_root / folder,
@@ -464,7 +431,7 @@ def run_xs_meta_combiner_tick(
         for sid, _folder, _factory in active_specs:
             res_s = None
             if sid in plans:
-                with _isolate_book(sid, failed):
+                with isolate_book(sid, failed):
                     res_s = xsec.apply_xsec_alpha_fills(
                         plans[sid],
                         fee_override_by_coin=fee_overrides.get(sid),
@@ -509,7 +476,7 @@ def run_xs_meta_combiner_tick(
         v5_core_pre_rounding_netting = compute_v5_core_pre_rounding_netting(all_intents)
 
         # 5. Persist combined batch netting telemetry to data_root/hl_xs_meta_combiner/state.json
-        prev_meta = _load_json(meta_state_path)
+        prev_meta = read_json_safe(meta_state_path) or {}
         gross_flow_usd = round(_f(batch_res.get("gross_intent_volume_usd")), 2)
         net_flow_usd = round(_f(batch_res.get("external_net_volume_usd")), 2)
         eff_pct = round(_f(batch_res.get("netting_efficiency_pct")), 2)
