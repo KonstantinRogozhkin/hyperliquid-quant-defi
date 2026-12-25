@@ -66,24 +66,26 @@ def settle_floating(
     """Correction of the floating leg accrued on this tick at the current rate, 0 without a new settlement.
 
     The current rate is only a forecast of the next coupon. Once the venue settles one, everything booked at forecasts
-    since the previous settlement is replaced by it. ``pos`` keeps the time of that settlement and the forecast part.
+    since the previous settlement is replaced by it. ``pos`` keeps the time up to which the leg is final, the forecast
+    booked after it and the tick of that record: a book that skipped a record starts again from its previous tick.
     """
-    start_ms = as_int(pos.get("float_settled_ms"), 0) or prev_ms
-    forecast_usd = as_float(pos.get("float_est_usd"))
+    start_ms, forecast_usd = prev_ms, 0.0
+    if as_int(pos.get("float_booked_ms"), 0) == prev_ms:
+        start_ms, forecast_usd = as_int(pos.get("float_settled_ms"), prev_ms), as_float(pos.get("float_est_usd"))
     floor_ms = ts_ms - int(cap_hours * HOUR_MS)
-    if start_ms < floor_ms:  # a long stop of the worker: both legs accrue over the capped hours only
+    if prev_ms < floor_ms:  # a long stop of the worker: both legs accrue over the capped hours only
         start_ms, forecast_usd = floor_ms, 0.0
     usd_per_hour = signed_notional_usd * (live_apr_pct / 100.0) / HOURS_PER_YEAR
     forecast_usd += usd_per_hour * window.hours
-    settled = _settled_floating(pos, start_ms, window.end_ms + 60_000, now_ms=ts_ms) if from_venues else None
+    # A coupon is stamped a moment after its hour. The readers refuse a window that ends in the future.
+    settled = _settled_floating(pos, start_ms, min(window.end_ms + 60_000, ts_ms), now_ms=ts_ms) if from_venues else None
     correction_usd = 0.0
     if settled is not None:
-        share, settled_ms = settled
-        tail_usd = usd_per_hour * max(0.0, (window.end_ms - settled_ms) / HOUR_MS)
+        share, start_ms = settled
+        tail_usd = usd_per_hour * max(0.0, (window.end_ms - start_ms) / HOUR_MS)
         correction_usd = signed_notional_usd * share + tail_usd - forecast_usd
         forecast_usd = tail_usd
-        pos["float_settled_ms"] = settled_ms
-    pos["float_est_usd"] = round(forecast_usd, 6)
+    pos["float_settled_ms"], pos["float_est_usd"], pos["float_booked_ms"] = start_ms, round(forecast_usd, 6), ts_ms
     return correction_usd
 
 
