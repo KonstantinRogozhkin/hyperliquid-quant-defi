@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +37,13 @@ from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, strategy_ids_by_engine
 from hl_quant.log_safety import safe_exc_summary
-from hl_quant.portfolio.coin_risk import CoinRisk, held_symbols, load_coin_risk, refresh_coin_closes
+from hl_quant.portfolio.coin_risk import CoinRisk, _last_day, held_symbols, load_coin_risk, refresh_coin_closes
 from hl_quant.portfolio.sleeve_trades import without_tail_sweeps
+
+# Time the daily candles of the CTA and of the coin limits may take within one tick (the job has 180 s in all).
+CANDLES_BUDGET_S = 30.0
+# Stored closes older than this do not stand in for a coin whose candles were not read.
+STORED_CLOSES_MAX_AGE_DAYS = 3
 
 # Registry order also defines the stable order of floating-point sums in the rebalance plan.
 _ALPHA_SLEEVES = (
@@ -371,36 +378,7 @@ def _load_tick_market(
             live_funding_map = market_snapshot["funding"]
         elif daily_closes is None:
             assert http_client is not None
-            # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
-            # while CTA TSMOM slices the trailing 60 completed daily closes below.
             cta_coins = _cta_universe_coins(data_root, cfg)
-            dated_bars = fetch_hypercore_daily_closes_with_dates(
-                http_client, tuple(cta_coins), lookback_days=370, now_ms=ts_ms, info_url=info_url
-            )
-            if dated_bars:
-                bench_path = data_root / "hl_benchmarks" / "daily_closes.json"
-                existing_bench_doc = read_json_safe(bench_path) or {}
-                existing_benchmarks = dict_or_empty(existing_bench_doc.get("benchmarks"))
-                merged_benchmarks = {**existing_benchmarks, **dated_bars}
-                write_json_atomic(
-                    bench_path,
-                    {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
-                )
-            closes_map = {c: [float(p["close"]) for p in pts[-75:]] for c, pts in dated_bars.items() if pts}
-            if risk_policy is not None and risk_policy.needs_coin_risk():
-                funded = dict_or_empty(state.get("sleeve_allocations_usd"))
-                # The promoted pool holds dozens of coins; read them only once the fund owns a share of it.
-                books = [k for k in XS if k != "promoted_alpha_pool_paper" or as_float(funded.get(k)) > 0.0]
-                # The coin limit covers every sleeve with a net coin delta, Micro-Alpha included.
-                symbols = held_symbols(data_root, [f"hl_{name}" for name in (*books, "micro_alpha_paper")])
-                refresh_coin_closes(
-                    data_root,
-                    symbols,
-                    lambda coins, days: fetch_hypercore_daily_closes_with_dates(
-                        http_client, coins, lookback_days=days, now_ms=ts_ms, info_url=info_url
-                    ),
-                    now_ms=ts_ms,
-                )
             builder_dexes = builder_venues(cta_coins)
             live_marks = fetch_mid_prices(http_client, info_url, builder_dexes)
             # Fetch live HyperCore + HIP-3 builder perp funding rates so CTA shorts/longs accrue exact signed funding
@@ -444,6 +422,43 @@ def _load_tick_market(
             except Exception as exc:
                 # Intentional broad catch: best-effort paper-tick enrichment; an injected httpx client/transport may raise anything.
                 logger.warning("autopilot_live_funding_fetch_failed: %s", safe_exc_summary(exc))
+            # Fetch >=370 completed UTC days so `hl_benchmarks/daily_closes.json` covers full YTD & 1Y,
+            # while CTA TSMOM slices the trailing 60 completed daily closes below.
+            # NAV, risk cuts and PT stops need prices, not candles, and the job is killed after 180 s: the candles
+            # come last and stop at their own deadline. A coin that was not read keeps its stored days.
+            candles_deadline = time.monotonic() + CANDLES_BUDGET_S
+            dated_bars = fetch_hypercore_daily_closes_with_dates(
+                http_client, tuple(cta_coins), lookback_days=370, now_ms=ts_ms, info_url=info_url,
+                deadline_s=candles_deadline,
+            )
+            bench_path = data_root / "hl_benchmarks" / "daily_closes.json"
+            existing_benchmarks = dict_or_empty((read_json_safe(bench_path) or {}).get("benchmarks"))
+            if dated_bars:
+                merged_benchmarks = {**existing_benchmarks, **dated_bars}
+                write_json_atomic(
+                    bench_path,
+                    {"updated_at_utc": obs_utc, "benchmarks": merged_benchmarks},
+                )
+            oldest = datetime.fromtimestamp(ts_ms / 1000.0 - STORED_CLOSES_MAX_AGE_DAYS * 86_400, tz=timezone.utc)
+            for coin in cta_coins:
+                if coin not in dated_bars and _last_day(existing_benchmarks.get(coin)) >= oldest.strftime("%Y-%m-%d"):
+                    dated_bars[coin] = existing_benchmarks[coin]
+            closes_map = {c: [float(p["close"]) for p in pts[-75:]] for c, pts in dated_bars.items() if pts}
+            if risk_policy is not None and risk_policy.needs_coin_risk():
+                funded = dict_or_empty(state.get("sleeve_allocations_usd"))
+                # The promoted pool holds dozens of coins; read them only once the fund owns a share of it.
+                books = [k for k in XS if k != "promoted_alpha_pool_paper" or as_float(funded.get(k)) > 0.0]
+                # The coin limit covers every sleeve with a net coin delta, Micro-Alpha included.
+                symbols = held_symbols(data_root, [f"hl_{name}" for name in (*books, "micro_alpha_paper")])
+                refresh_coin_closes(
+                    data_root,
+                    symbols,
+                    lambda coins, days: fetch_hypercore_daily_closes_with_dates(
+                        http_client, coins, lookback_days=days, now_ms=ts_ms, info_url=info_url,
+                        deadline_s=candles_deadline,
+                    ),
+                    now_ms=ts_ms,
+                )
         else:
             closes_map = dict(daily_closes)
             live_funding_map = {}
