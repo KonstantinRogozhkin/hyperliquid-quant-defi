@@ -16,7 +16,7 @@ export function JobErrors({ job }: { job: WorkerJobStatus }) {
       )}
       {failedParts.map(([part, run]) => (
         <div key={part} className="section-sub neg mono" style={WRAP}>
-          {t("Extra run failed", "Сбой внеочередного запуска")}: {part}
+          {t("Extra run failed", "Сбой внеочередного запуска")} {run.last_finished_at_utc ?? ""}: {part}
           {run.last_error ? ` · ${run.last_error}` : ""}
         </div>
       ))}

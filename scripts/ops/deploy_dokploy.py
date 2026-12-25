@@ -14,7 +14,7 @@ Optional env:
   DOKPLOY_SHA_VAR        Env var name in Dokploy Compose (default: ``DEPLOY_SHA``)
   DOKPLOY_ALLOW_AUTO_DEPLOY  Set ``true`` to skip the ``autoDeploy == false`` safety check
   DOKPLOY_DEPLOY_TIMEOUT_S   Max seconds to wait for Dokploy deployment completion (default: 600)
-  DOKPLOY_VERIFY_TIMEOUT_S   Max seconds to poll live ``/build-info.json`` endpoints (default: 180)
+  DOKPLOY_VERIFY_TIMEOUT_S   Max seconds to poll live probes, and for a rollback to wait for a timed-out deploy (default: 180)
 """
 
 from __future__ import annotations
