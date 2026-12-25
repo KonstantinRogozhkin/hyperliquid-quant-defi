@@ -78,6 +78,9 @@ def _project_dollar_and_beta_neutral_core(
     coins = sorted(raw_weights.keys())
     if btc_beta_neutralize and allow_btc_hedge and "BTC" not in raw_weights:
         coins = sorted(set(coins) | {"BTC"})
+    if per_coin_caps:
+        # A coin with no room at all takes no part: the final scaling has no ratio for it.
+        coins = [c for c in coins if float(per_coin_caps.get(c, 1.0)) > 1e-12]
     n = len(coins)
     if n < 2:
         return {}
@@ -152,19 +155,38 @@ def _project_dollar_and_beta_neutral_core(
             break
         w = np.clip(w, -short_cap_vec, cap_vec)
 
-    # Final exact subspace projection + uniform scaling (preserves exact neutrality and all per-coin & OI caps)
+    def _scale_into_caps(vec: np.ndarray, scale: float) -> np.ndarray:
+        """Uniform scaling: preserves exact neutrality and all per-coin & OI caps."""
+        v = vec * scale
+        abs_v = np.abs(v)
+        side_cap = np.where(v < 0.0, short_cap_vec, cap_vec)
+        # A coin pinned at zero cap on its side contributes no ratio (handled by the caller's drop loop).
+        ratios = np.where((abs_v > 1e-12) & (side_cap > 1e-12), side_cap / np.maximum(abs_v, 1e-12), np.inf)
+        return v * min(1.0, max(0.0, float(np.min(ratios))))
+
+    # Final exact subspace projection
     w = _subspace_project(w)
     gross = float(np.sum(np.abs(w)))
     if gross <= 1e-12:
         return {}
-    w = w * (eff_target_gross / gross)
-    abs_w = np.abs(w)
-    side_cap = np.where(w < 0.0, short_cap_vec, cap_vec)
-    # A coin pinned at zero cap on its side contributes no ratio (handled by the caller's drop loop).
-    ratios = np.where((abs_w > 1e-12) & (side_cap > 1e-12), side_cap / np.maximum(abs_w, 1e-12), np.inf)
-    min_ratio = float(np.min(ratios))
-    if min_ratio < 1.0:
-        w = w * max(0.0, min_ratio)
+    full = w * (eff_target_gross / gross)
+    w = _scale_into_caps(w, eff_target_gross / gross)
+    fitted_gross = float(np.sum(np.abs(w)))
+    if fitted_gross < eff_target_gross * (1.0 - 1e-6):
+        # One tight leg shrinks the whole book by its own ratio. Prefer the nearest neutral book inside the caps
+        # (Dykstra's projections), where only the legs that must give way do.
+        inside, carry = full, np.zeros(n, dtype=np.float64)
+        for _ in range(1000):
+            neutral = _subspace_project(inside)
+            inside = np.clip(neutral + carry, -short_cap_vec, cap_vec)
+            carry = carry + neutral - inside
+            if float(np.max(np.abs(inside - neutral))) < 1e-9:
+                break
+        nearest = _subspace_project(inside)
+        gross = float(np.sum(np.abs(nearest)))
+        nearest = _scale_into_caps(nearest, min(1.0, eff_target_gross / max(gross, 1e-12)))
+        if float(np.sum(np.abs(nearest))) > fitted_gross:
+            w = nearest
     return {c: float(w[i]) for i, c in enumerate(coins) if abs(float(w[i])) > 1e-6}
 
 
