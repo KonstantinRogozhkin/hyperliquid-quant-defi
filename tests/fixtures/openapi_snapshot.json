@@ -5180,6 +5180,38 @@
             },
             {
               "in": "query",
+              "name": "coin",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "min_spread_apr_pct",
+              "required": false,
+              "schema": {
+                "default": 0.0,
+                "title": "Min Spread Apr Pct",
+                "type": "number"
+              }
+            },
+            {
+              "in": "query",
               "name": "force",
               "required": false,
               "schema": {
@@ -11221,6 +11253,38 @@
                 "default": false,
                 "title": "Include Cross Venue",
                 "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "coin",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Coin",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "venue",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 32,
+                "title": "Venue",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "min_spread_apr_pct",
+              "required": false,
+              "schema": {
+                "default": 0.0,
+                "title": "Min Spread Apr Pct",
+                "type": "number"
               }
             },
             {

@@ -84,10 +84,13 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
         min_oi_usd: float = Query(default=0.0, allow_inf_nan=False),
         limit: int = Query(default=80, ge=1),
         include_cross_venue: bool = False,
+        coin: str = Query(default="", max_length=32),
+        venue: str = Query(default="", max_length=32),
+        min_spread_apr_pct: float = Query(default=0.0, allow_inf_nan=False),
         force: bool = False,
     ) -> dict[str, Any]:
         api._no_store(response)
-        if not (math.isfinite(min_day_vol_usd) and math.isfinite(min_oi_usd)):
+        if not (math.isfinite(min_day_vol_usd) and math.isfinite(min_oi_usd) and math.isfinite(min_spread_apr_pct)):
             raise HTTPException(status_code=422, detail="Numeric filters must be finite")
         _enforce_live_fanout_rate_limit(request)
         claims = _resolve_read_auth_claims(request)
@@ -101,6 +104,9 @@ def register_live_routes(router: APIRouter, ctx: ApiContext) -> None:
                 min_oi_usd=clamped_oi,
                 limit=clamped_limit,
                 include_cross_venue=bool(include_cross_venue),
+                coin=coin,
+                venue=venue,
+                min_spread_apr_pct=float(min_spread_apr_pct),
                 force=eff_force,
             )
         except Exception as exc:
