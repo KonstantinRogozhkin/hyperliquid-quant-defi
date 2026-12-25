@@ -21,6 +21,8 @@
 
 Расписание задаёт `src/hl_quant/scheduling/specs.py`. В таблице значения по умолчанию; задачи с флагом или ключом в скобках без него выключены.
 
+В проде контейнер видит только переменные, перечисленные в `worker.environment` файла `docker-compose.dokploy.yml`: их меняют во вкладке Environment в Dokploy. Остальные переменные из `scheduler_defaults.yaml` и `autopilot.yaml` там не действуют, их меняют только через PR.
+
 | Группа | Задача | Cron (UTC) | Назначение |
 |---|---|---|---|
 | **Фонд и портфели** | `autopilot_allocator` | `40 */4 * * *` | Тик фонда. В проде каждый час (`HL_AUTOPILOT_HOURLY=true`) |

@@ -4,6 +4,8 @@
 # Precedence (unchanged): an explicitly set env var ALWAYS wins, even when it is set to an
 # empty string (``os.environ.get(name, default)`` semantics); the value here is used only
 # when the env var is absent.
+# In production the worker sees only the variables listed in docker-compose.dokploy.yml (worker.environment).
+# Setting any other key in Dokploy has no effect: change its value here, through a PR.
 #
 # Rules enforced by hl_quant.common.config_loader.load_scheduler_param_defaults:
 # - keys are env var names (^HL_[A-Z0-9_]+$), each defined exactly once across all sections;
