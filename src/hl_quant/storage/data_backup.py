@@ -8,6 +8,8 @@ loss of the server or of its disk.
   without that lock are copied while quiet and again if a file changed meanwhile.
 - **Verification.** The new archive is unpacked and read back before it gets its final name.
 - **Disk.** The copy stops before it would leave less than the free-space reserve: a full disk stops the fund.
+- **Lost history.** Once the fund's data is gone or shorter than in a kept copy, every later copy stays ``partial``
+  and that kept copy is never rotated out, until the history is restored or an operator accepts the loss.
 - **Secrets.** Key files and files that contain the value of a secret environment variable stay out.
 """
 
@@ -53,6 +55,9 @@ LOCK_WAIT_S = 180.0
 QUIET_S = 2.0
 _SETTLE_ATTEMPTS = 6
 _SETTLE_PAUSE_S = 0.5
+
+# Written by ``--accept-history-loss``: copies up to the named one no longer say how much history there must be.
+_ACCEPTED_FILE = "history_accepted.json"
 
 _PENDING_TICK = ".pending-tick"
 _LEDGER_LOCK = ".ledger.lock"
@@ -366,6 +371,14 @@ def _check_sqlite(path: Path) -> None:
         conn.close()
 
 
+def _tick_times(directory: Path) -> list[int]:
+    ticks = directory / "ticks.parquet"
+    if not ticks.is_file():
+        return []
+    with pq.ParquetFile(ticks) as frame:
+        return [int(ms) for ms in frame.read(columns=["tick_ms"]).column("tick_ms").to_pylist() if ms is not None]
+
+
 def _read_fund(directory: Path) -> dict[str, Any]:
     """What the copy says about the fund: enough to see that it is the right fund and how old it is."""
     state = read_state(directory / "state.json")
@@ -380,26 +393,48 @@ def _read_fund(directory: Path) -> dict[str, Any]:
     }
 
 
-def verify_archive(archive: Path, *, scratch: Path | None = None, min_free_bytes: int = 0) -> dict[str, Any]:
+def _longest_lost_history(times: list[int], older: dict[str, dict[str, Any]]) -> tuple[str | None, int, int]:
+    """The longest history of the ``older`` copies that is not all in ``times``: its copy, its ticks, how many are left.
+
+    Counted up to the last tick of the older copy: new ticks must not make up for lost ones.
+    """
+    lost: list[tuple[int, str, int]] = []
+    for name, fund in older.items():
+        had, last_ms = int(fund["ticks"]), int(fund.get("last_tick_ms") or 0)
+        left = sum(ms <= last_ms for ms in times) if last_ms else len(times)
+        if left < had:
+            lost.append((had, name, left))
+    if not lost:
+        return None, 0, 0
+    had, name, left = max(lost)
+    return name, had, left
+
+
+def verify_archive(
+    archive: Path, *, scratch: Path | None = None, min_free_bytes: int = 0, older: dict[str, dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """Unpack ``archive`` directory by directory into a temporary place and read every ledger back.
 
     Raises ``BackupError`` when the archive itself is damaged. ``problems`` lists ledgers that were copied
-    faithfully but cannot be read, which means the live file is damaged too.
+    faithfully but cannot be read, which means the live file is damaged too. ``lost_history`` names the longest of the
+    ``older`` copies (see ``_fund_histories``) whose fund history is not in this one any more.
     """
     manifest = read_json_safe(_sidecar(archive)) or {}
     expected = manifest.get("files")
     problems: list[str] = []
     seen: dict[str, dict[str, Any]] = {}
     fund: dict[str, Any] | None = None
+    times: list[int] = []
     with tempfile.TemporaryDirectory(prefix="hl_backup_check_", dir=scratch) as tmp:
         root = Path(tmp)
 
         def _finish(directory: Path) -> None:
-            nonlocal fund
+            nonlocal fund, times
             problems.extend(_check_directory(root / directory, directory.as_posix()))
             if directory.as_posix() == PRIMARY_DIR:
                 try:
                     fund = _read_fund(root / directory)
+                    times = _tick_times(root / directory) if older else []
                 except Exception as exc:  # noqa: BLE001
                     problems.append(f"fund state cannot be read: {type(exc).__name__}: {exc}"[:200])
             shutil.rmtree(root / directory, ignore_errors=True)
@@ -427,7 +462,18 @@ def verify_archive(archive: Path, *, scratch: Path | None = None, min_free_bytes
     if isinstance(expected, dict) and expected != seen:
         changed = sorted(name for name in {*expected, *seen} if expected.get(name) != seen.get(name))
         raise BackupError(f"{archive.name} does not match its checksums: {', '.join(changed[:5])}")
-    return {"files": seen, "fund": fund, "problems": problems, "checksums_known": isinstance(expected, dict)}
+    lost_history, had, left = _longest_lost_history(times, older or {})
+    if lost_history and fund is None:
+        problems.append(f"the fund is gone from the data directory, {lost_history} still has it")
+    elif lost_history:
+        problems.append(f"the fund history shrank from {had} to {left} ticks since {lost_history}")
+    return {
+        "files": seen,
+        "fund": fund,
+        "problems": problems,
+        "lost_history": lost_history,
+        "checksums_known": isinstance(expected, dict),
+    }
 
 
 # --------------------------------------------------------------------------- the backup directory
@@ -447,6 +493,23 @@ def _is_complete(archive: Path) -> bool:
     return (read_json_safe(_sidecar(archive)) or {}).get("status") == "ok"
 
 
+def _fund_histories(backup_dir: Path) -> dict[str, dict[str, Any]]:
+    """The fund by archive name, as every good copy has it: what the next copy must still contain.
+
+    Not only the newest one: a wiped or reset data volume copies cleanly too, and next to that copy the following
+    one would look fine while rotation drops the good ones. Copies made after a loss do not count (a restore drops
+    their ticks), nor do copies whose loss an operator accepted.
+    """
+    accepted = str((read_json_safe(backup_dir / _ACCEPTED_FILE) or {}).get("archive") or "")
+    out: dict[str, dict[str, Any]] = {}
+    for archive in list_archives(backup_dir):
+        info = read_json_safe(_sidecar(archive)) or {}
+        fund = info.get("fund")
+        if archive.name > accepted and not info.get("lost_history") and isinstance(fund, dict) and fund.get("ticks"):
+            out[archive.name] = fund
+    return out
+
+
 def _stamp(archive: Path) -> datetime:
     return datetime.strptime(archive.name, "hl_data_%Y%m%d_%H%M%S.tar.gz").replace(tzinfo=timezone.utc)
 
@@ -454,8 +517,8 @@ def _stamp(archive: Path) -> datetime:
 def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
     """Keep one copy a day for a week and one a week for a month, within ``max_total_bytes``.
 
-    A complete copy beats a partial one of the same day or week. The newest copy and the newest complete
-    copy always stay.
+    A complete copy beats a partial one of the same day or week. The newest copy, the newest complete copy and the
+    one with the fund history that the newest copy lacks always stay.
     """
     archives = list_archives(backup_dir)
     complete = {a for a in archives if _is_complete(a)}
@@ -467,7 +530,12 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
             if key not in best or (archive in complete and best[key] not in complete):
                 best[key] = archive
         keep.update(best[key] for key in sorted(best, reverse=True)[:count])
-    protected = {*archives[:1], *[a for a in archives if a in complete][:1]}
+    lost_history = {(read_json_safe(_sidecar(a)) or {}).get("lost_history") for a in archives[:1]}
+    protected = {
+        *archives[:1],
+        *[a for a in archives if a in complete][:1],
+        *[a for a in archives if a.name in lost_history],
+    }
     keep |= protected
     total = sum(a.stat().st_size for a in keep)
     for archive in sorted(keep - protected):  # oldest first
@@ -532,10 +600,12 @@ def create_data_backup(
     max_total_bytes: int,
     min_free_bytes: int,
     now_utc: datetime | None = None,
+    accept_history_loss: bool = False,
 ) -> dict[str, Any]:
     """Write, verify and publish ``hl_data_<stamp>.tar.gz``, then rotate the older copies.
 
     Status ``partial`` means the archive exists but something is missing or unreadable (see ``problems``).
+    ``accept_history_loss`` is the operator's word that the fund was reset on purpose: the older copies rotate out.
     """
     root, dest = Path(data_root).resolve(), Path(backup_dir).resolve()
     if dest == root or dest.is_relative_to(root) or root.is_relative_to(dest):
@@ -548,17 +618,18 @@ def create_data_backup(
     with _writable(dest):
         for stale in dest.glob(f"{_WORK_PREFIX}*"):  # left by a killed run; we hold the only writer lock
             shutil.rmtree(stale, ignore_errors=True)
-        previous = next(iter(list_archives(dest)), None)
+        if accept_history_loss and (kept := list_archives(dest)):
+            write_json_atomic(dest / _ACCEPTED_FILE, {"archive": kept[0].name, "at_ms": int(now.timestamp() * 1000)})
         with tempfile.TemporaryDirectory(prefix=_WORK_PREFIX, dir=dest) as tmp:
             archive = Path(tmp) / final.name
             copy = _write_archive(root, archive, max_bytes=max_total_bytes, min_free_bytes=min_free_bytes)
             write_json_atomic(_sidecar(archive), {"files": copy.files})
-            check = verify_archive(archive, scratch=Path(tmp), min_free_bytes=min_free_bytes)
+            older = _fund_histories(dest)
+            check = verify_archive(archive, scratch=Path(tmp), min_free_bytes=min_free_bytes, older=older)
             problems = [
                 *(f"not copied: {name}" for name in copy.skipped),
                 *(f"kept out, contains a secret of the worker: {name}" for name in copy.leaking),
                 *check["problems"],
-                *_history_loss(check["fund"], previous),
             ]
             report: dict[str, Any] = {
                 "status": "partial" if problems else "ok",
@@ -571,6 +642,7 @@ def create_data_backup(
                 "largest_directories": _largest_directories(copy.files),
                 "fund": check["fund"],
                 "problems": problems,
+                "lost_history": check["lost_history"],
                 "withheld": copy.withheld,
                 "unsettled": copy.unsettled,
             }
@@ -587,21 +659,6 @@ def create_data_backup(
         report["free_bytes"] = shutil.disk_usage(dest).free
     report["duration_s"] = round(time.monotonic() - started, 1)
     return report
-
-
-def _history_loss(fund: dict[str, Any] | None, previous: Path | None) -> list[str]:
-    """A wiped or reset data volume still copies cleanly, and rotation would then drop the good copies."""
-    if previous is None:
-        return []
-    before = (read_json_safe(_sidecar(previous)) or {}).get("fund")
-    if not isinstance(before, dict):
-        return []
-    if fund is None:
-        return [f"the fund is gone from the data directory, {previous.name} still has it"]
-    ticks, ticks_before = int(fund["ticks"]), int(before.get("ticks") or 0)
-    if ticks < ticks_before:
-        return [f"the fund history shrank from {ticks_before} to {ticks} ticks since {previous.name}"]
-    return []
 
 
 def restore_archive(archive: Path, target: Path) -> dict[str, Any]:

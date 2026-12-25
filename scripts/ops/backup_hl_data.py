@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     action = ap.add_mutually_exclusive_group()
     action.add_argument("--verify", action="store_true", help="unpack a copy into a temporary directory and read it")
     action.add_argument("--restore-to", metavar="DIR", help="unpack a verified copy into a new directory")
+    action.add_argument("--accept-history-loss", action="store_true", help="copy a fund reset on purpose; older copies may go")
     args = ap.parse_args(argv)
     if not args.backup_dir and not args.archive:
         ap.error("set HL_BACKUP_DIR or pass --backup-dir")
@@ -50,10 +51,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             os.nice(10)  # the ticks of the same container go first
             report = create_data_backup(
-                Path(args.data_root),
-                Path(args.backup_dir),
-                max_total_bytes=int(backup_max_total_gb() * 1e9),
-                min_free_bytes=int(backup_min_free_gb() * 1e9),
+                Path(args.data_root), Path(args.backup_dir),
+                max_total_bytes=int(backup_max_total_gb() * 1e9), min_free_bytes=int(backup_min_free_gb() * 1e9),
+                accept_history_loss=args.accept_history_loss,
             )
             write_status(Path(args.data_root), report)
     except BackupError as exc:

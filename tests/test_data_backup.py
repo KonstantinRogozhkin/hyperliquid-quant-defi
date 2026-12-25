@@ -276,6 +276,86 @@ def test_reset_fund_is_reported_before_rotation_drops_the_good_copies(data: Path
     assert db.newest_archive(dest).name == "hl_data_20261224_105800.tar.gz"  # still the complete one
 
 
+def _hour(day: datetime, n: int = 0) -> int:
+    return int((day + timedelta(minutes=n)).timestamp() * 1000)
+
+
+def _lost_history(data: Path, dest: Path) -> list[str]:
+    """Four good daily copies, then the fund starts from zero. Returns the names of the good copies, oldest first."""
+    shutil.rmtree(data / "hl_autopilot")
+    good = []
+    for day in range(4):
+        for n in range(3):
+            _fund_tick(data, _hour(NOW + timedelta(days=day), n))
+        good.append(_backup(data, dest, now=NOW + timedelta(days=day, hours=1))["archive"])
+    shutil.rmtree(data / "hl_autopilot")
+    return good
+
+
+def test_lost_history_is_reported_every_day_and_its_last_copy_is_never_rotated_out(data: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "backups"
+    good = _lost_history(data, dest)
+    # Two months later the new history (one tick a day more than ever before) is longer than the lost one.
+    for day in range(4, 64, 3):
+        _fund_tick(data, _hour(NOW + timedelta(days=day)))
+        report = _backup(data, dest, now=NOW + timedelta(days=day, hours=1))
+        assert report["status"] == "partial"
+        assert report["problems"] == [f"the fund history shrank from 12 to 0 ticks since {good[-1]}"]
+        assert db.newest_archive(dest).name == good[-1]
+    assert report["fund"]["ticks"] == 20
+    assert db.verify_archive(dest / good[-1])["fund"]["ticks"] == 12
+
+    # Restored: the old ticks are back, together with whatever came after them.
+    shutil.rmtree(data)
+    db.restore_archive(db.newest_archive(dest), data)
+    _fund_tick(data, _hour(NOW + timedelta(days=70)))
+    restored = _backup(data, dest, now=NOW + timedelta(days=70, hours=1))
+    assert (restored["status"], restored["fund"]["ticks"]) == ("ok", 13)
+
+
+def test_missing_fund_is_reported_every_day(data: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "backups"
+    good = _lost_history(data, dest)
+    for day in range(4, 7):
+        report = _backup(data, dest, now=NOW + timedelta(days=day))
+        assert (report["status"], report["fund"]) == ("partial", None)
+        assert report["problems"] == [f"the fund is gone from the data directory, {good[-1]} still has it"]
+
+
+def test_longest_history_is_kept_even_when_its_copy_was_incomplete(data: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "backups"
+    complete = _backup(data, dest)["archive"]
+    _fund_tick(data, 4)
+    (data / BOOK / "state.json").write_text("{", encoding="utf-8")
+    longest = _backup(data, dest, now=NOW + timedelta(days=1))["archive"]
+    shutil.rmtree(data / "hl_autopilot")
+    for day in range(2, 62, 3):
+        newest = _backup(data, dest, now=NOW + timedelta(days=day))["archive"]
+    with db._writable(dest):
+        db.prune_archives(dest, max_total_bytes=1)  # the size limit does not touch them either
+    assert [a.name for a in db.list_archives(dest)] == [newest, longest, complete]
+
+
+def test_operator_accepts_a_reset_fund_and_the_old_copies_rotate_out(data: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "backups"
+    env = {"HL_BACKUP_DIR": str(dest), "HL_BACKUP_MIN_FREE_GB": "0.5"}
+    good = _lost_history(data, dest)
+    _fund_tick(data, _hour(NOW + timedelta(days=4)))
+    assert _backup(data, dest, now=NOW + timedelta(days=4, hours=1))["status"] == "partial"
+    refused = _run_cli("--data-root", str(data), env=env)
+    assert refused.returncode == 1 and "the fund history shrank from 12 to 0 ticks" in refused.stderr
+    done = _run_cli("--data-root", str(data), "--accept-history-loss", env=env)
+    assert done.returncode == 0, done.stderr
+    assert json.loads((data / db.STATUS_FILE).read_text())["status"] == "ok"
+
+    start = datetime.now(tz=timezone.utc)
+    for day in range(1, 40):
+        assert _backup(data, dest, now=start + timedelta(days=day))["status"] == "ok"
+    assert not {a.name for a in db.list_archives(dest)} & set(good)
+    shutil.rmtree(data / "hl_autopilot")  # a second loss is noticed again
+    assert _backup(data, dest, now=start + timedelta(days=41))["status"] == "partial"
+
+
 # --------------------------------------------------------------------------- disk
 
 
