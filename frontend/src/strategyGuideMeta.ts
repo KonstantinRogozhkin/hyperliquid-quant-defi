@@ -141,8 +141,8 @@ export const STRATEGY_GUIDE_META = [
     id: "hyperevm_yield_stack",
     hasDetailModal: false,
     title: {
-      en: "HyperEVM Delta-Neutral Yield Stack",
-      ru: "Доходный стек HyperEVM (Yield Stack)",
+      en: "Yield Stack (Pendle PT & stablecoins)",
+      ru: "Yield Stack (Pendle PT и стейблкоины)",
     },
   },
   {

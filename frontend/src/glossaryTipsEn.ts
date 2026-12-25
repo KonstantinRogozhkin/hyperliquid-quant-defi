@@ -50,7 +50,7 @@ export const GLOSSARY_TIPS_EN = {
   secBoros:
     "Boros lets you swap a floating funding rate for a fixed one (like a fixed-rate loan). If the fixed rate is higher than the current floating one, it may be worth locking it in.",
   secYieldStack:
-    "Combined strategies on HyperEVM (staking, lending, hedging stacked together) and their net yield compared with simply depositing into HLP.",
+    "What the Yield Stack scanner sees now: Pendle PTs and yield-bearing stablecoins on Ethereum, Monad, Arbitrum and HyperEVM, plus hedged HYPE staking, and their net yield compared with simply depositing into HLP. The fund holds only some of these rows.",
 
   /* ───────────────────────────── 5-DEX & Paper ───────────────────────────── */
   kpiDualEquity:
@@ -551,6 +551,10 @@ export const GLOSSARY_TIPS_EN = {
     "A protective trend (CTA) leg has only one side, so there is no spread. The chart shows the asset price and the entry level: for a short, the price falling below the line is profit.",
   dmReserve:
     "Idle cash parked in the HLP vault or a stablecoin lending market. It has no legs and no spread: it simply earns interest, with no trading fees, while waiting for a better trade.",
+  dmStackPt:
+    "A bond in the issuer's stablecoin. Held to maturity, it pays par and earns the rate fixed at entry. Until then its price moves with the market rate and with the price of that stablecoin. The main risk is the stablecoin losing its peg.",
+  dmStackFloating:
+    "An issuer's dollar token with a floating rate and no maturity date. The main risks are the token losing its peg and a failure of the issuer.",
 
   /* ───────────────────────────── Market Radar: scanner-row modal & cell tips ───────────────────────────── */
   kpiBorosTop:

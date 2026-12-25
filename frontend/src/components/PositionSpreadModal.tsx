@@ -7,6 +7,7 @@ import { useLang } from "../i18n";
 import type { FundPositionRow, PaybackOpenPositionRow, PositionSpreadPayload, PositionSpreadPoint } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
 import { isCtaDeal, isReserveDeal } from "./dealKinds";
+import { ReserveDealNote, reserveKey } from "./ReserveDealNote";
 import { InfoTip, Tip } from "./Tooltip";
 
 /** Re-exported for existing callers; the predicates themselves live in the light `dealKinds` module. */
@@ -580,7 +581,7 @@ export function PositionSpreadModal({
             <div className="dm-title">
               <h2>{deal.symbol}</h2>
               <span className="badge badge-cyan">{strategyLabel}</span>
-              {reserve && <span className="badge badge-ok">{g("dmReserve").label}</span>}
+              {reserve && <span className="badge badge-ok">{g(reserveKey(deal)).label}</span>}
               {isCtaDeal(deal) && <span className="badge badge-warn">CTA</span>}
             </div>
             <div className="dm-legs-row">
@@ -654,9 +655,7 @@ export function PositionSpreadModal({
         </div>
 
         {reserve ? (
-          <div className="dm-note">
-            <strong>{g("dmReserve").label}.</strong> {g("dmReserve").tip}
-          </div>
+          <ReserveDealNote deal={deal} />
         ) : (
           <>
             <div className="dm-toolbar">

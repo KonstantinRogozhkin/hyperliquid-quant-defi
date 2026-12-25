@@ -7,6 +7,8 @@
  * enough for the entry bundle; this module only adds the long texts and is loaded in its own chunk.
  */
 
+import policy from "./fundPolicy.json";
+import { fmtPct, fmtPriceUsd } from "./helpers";
 import {
   STRATEGY_GUIDE_META,
   type LocalizedText,
@@ -35,6 +37,11 @@ export interface StrategyGuide extends StrategyGuideMeta {
   /** Honest risks and automated protections built into the engine. */
   risksAndGuards: LocalizedText;
 }
+
+const { guards } = policy;
+const NO_BUY = fmtPriceUsd(guards.issuer_no_buy_below);
+const STOP = fmtPriceUsd(guards.issuer_stop_below);
+const STACK_WEIGHT = fmtPct(policy.yield_stack_weight * 100, 0, false);
 
 type StrategyGuideBody = Omit<StrategyGuide, keyof StrategyGuideMeta>;
 
@@ -577,38 +584,38 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
   hyperevm_yield_stack: {
     group: "reserve",
     tagline: {
-      en: "Deploys passive reserve capital into audited delta-neutral DeFi vaults on HyperEVM (such as Liminal, Kinetiq, Valantis) with per-protocol risk caps.",
-      ru: "Размещает пассивную часть капитала в проверенные дельта-нейтральные DeFi-волты внутри экосистемы HyperEVM (Liminal, Kinetiq, Valantis и др.) с лимитом на каждый протокол.",
+      en: "The largest position of the fund: stablecoin yield, mostly fixed-rate Pendle PTs of several issuers on Ethereum, Monad and Arbitrum. The main risk is an issuer's stablecoin losing its peg.",
+      ru: "Самая большая позиция фонда: доходность стейблкоинов, в основном Pendle PT с фиксированной ставкой от нескольких эмитентов в сетях Ethereum, Monad и Arbitrum. Главный риск: обесценивание стейблкоина эмитента.",
     },
     neutrality: {
-      en: "Delta-neutral passive yield — designed to beat plain stablecoin lending without betting on token prices.",
-      ru: "Дельта-нейтральная пассивная доходность — обгоняет обычный стейблкоин-лендинг без ставки на рост или падение токенов.",
+      en: "No bet on BTC or altcoin prices. It is not risk-free: the money is in the dollar tokens of separate issuers, not in USDC.",
+      ru: "Не зависит от цены BTC и альткоинов. Но это не безрисковые деньги: они лежат в долларовых токенах отдельных эмитентов, а не в USDC.",
     },
     howItWorks: {
-      en: "Instead of leaving reserve funds in low-yield idle cash, the Autopilot scans live TVL, utilization, and net yields across HyperEVM protocols. It routes a capped portion of the portfolio into delta-neutral basis vaults and hedged liquid-staking strategies while blacklisting risky or opaque protocols.",
-      ru: "Вместо того чтобы держать резерв в низкодоходном кэше, Автопилот отслеживает живую ликвидность (TVL), загрузку пулов и чистые ставки в протоколах HyperEVM и направляет часть капитала в дельта-нейтральные базис-волты и захеджированный стейкинг, отсеивая сомнительные и перегруженные пулы.",
+      en: `The fund keeps ${STACK_WEIGHT} of its capital here. A Pendle PT works like a zero-coupon bond: the fund buys it below par and receives the issuer's stablecoin at par on the maturity date, so the rate is fixed at entry. Until that date the PT has a market price, which moves with the market rate and with the price of the stablecoin. A smaller part earns a floating rate and has no maturity date (Liminal's LIMUSD on HyperEVM). The mix changes only when the extra yield repays the cost of the switch within 14 days, and money from a matured PT goes into a new one.`,
+      ru: `Фонд держит здесь ${STACK_WEIGHT} капитала. Pendle PT устроен как бескупонная облигация: фонд покупает его дешевле номинала и в дату погашения получает стейблкоин эмитента по номиналу, поэтому ставка известна уже при покупке. До этой даты у PT есть рыночная цена, она меняется вместе со ставками и с ценой стейблкоина. Меньшая часть приносит плавающую ставку без срока погашения (LIMUSD от Liminal в сети HyperEVM). Состав меняется, только если прибавка окупает перекладку за 14 дней, а деньги из погашенного PT идут в новый.`,
     },
     howItEarns: {
       en: [
-        "Automated on-chain basis carry and liquid-staking yield (net of hedging costs).",
-        "Higher baseline passive APR than plain USDC lending while keeping overall desk risk low.",
+        "The discount of a PT to par: a fixed rate if the PT is held to maturity.",
+        "The floating yield of the issuers' dollar tokens, which they earn on hedged basis trades and loans.",
       ],
       ru: [
-        "Автоматизированный ончейн-кэри и доходность ликвидного стейкинга (за вычетом хеджа).",
-        "Более высокая базовая пассивная ставка, чем в обычном USDC-лендинге, без направленного риска.",
+        "Скидка PT к номиналу: фиксированная ставка, если держать PT до погашения.",
+        "Плавающая доходность долларовых токенов: эмитенты зарабатывают её на захеджированном базисе и займах.",
       ],
     },
     example: {
-      en: "Liminal's delta-neutral LIMUSD vault holds $9.5M TVL and pays ~10.5% APR from hedged perp basis. Autopilot allocates a capped share there so passive capital earns double digits.",
-      ru: "Дельта-нейтральный волт Liminal (LIMUSD) с TVL $9,5M приносит около 10,5% годовых за счёт захеджированного базиса. Автопилот держит там ограниченную долю резерва, повышая базовую доходность портфеля.",
+      en: "On 25 December 2026 the stack held four Pendle PTs: sUSDx 44%, strUSD 32%, sUSDai 13% and siUSD 1%, bought at 7–13% a year and maturing between January and March 2027. The remaining 11% was in LIMUSD at about 10% a year. The current lots are listed on the page of this strategy.",
+      ru: "25 декабря 2026 года в стеке было четыре Pendle PT: sUSDx 44%, strUSD 32%, sUSDai 13% и siUSD 1%. Они куплены под 7–13% годовых и погашаются с января по март 2027 года. Ещё 11% лежало в LIMUSD примерно под 10% годовых. Текущие лоты показаны на странице этой стратегии.",
     },
     whenItShines: {
-      en: "Steady day-to-day compounding across both calm and active markets whenever DeFi vault yields beat Tier-0 lending.",
-      ru: "Ежедневное спокойное накопление процента и в тихом, и в активном рынке, пока ставки проверенных волтов выше базового лендинга.",
+      en: "While these dollar tokens hold their peg and pay more than Tier-0 lending.",
+      ru: "Пока эти долларовые токены держат курс и платят больше, чем лендинг Tier-0.",
     },
     risksAndGuards: {
-      en: "Main risks are smart-contract vulnerabilities and protocol concentration. Protected by strict per-protocol caps, minimum TVL floors, pool utilization gates, and hard exclusion of exploited/opaque stablecoins.",
-      ru: "Главные риски — уязвимости смарт-контрактов и концентрация в одном протоколе. Защита: лимит доли на один протокол, минимальный порог TVL, запрет входа при перегрузке пула и чёрный список сомнительных протоколов.",
+      en: `The main risk is a depeg: a PT pays in the issuer's stablecoin, and the Pendle rate does not show that the coin has lost value. The price of the coins behind the PTs is checked every ${guards.issuer_reading_minutes} minutes: below ${NO_BUY} the fund buys no more, below ${STOP} twice in a row it sells the lot. A sudden crash is faster than this stop, and LIMUSD has no independent price to check. What limits the loss then is the cap per issuer: 20% of the fund, 5% for the credit-backed USD.AI. Selling a PT before maturity is not free: on 24 December 2026 it would have cost up to 0.9% of a lot, and in an emptier pool much more. A smart-contract failure of Pendle or an issuer is not covered by any guard.`,
+      ru: `Главный риск: депег. PT погашается стейблкоином эмитента, а по ставке Pendle не видно, что этот стейблкоин подешевел. Цену стейблкоинов под PT проверяем раз в ${guards.issuer_reading_minutes} минут: ниже ${NO_BUY} фонд не докупает, ниже ${STOP} дважды подряд продаёт лот. Мгновенный обвал быстрее этого стопа, а у LIMUSD нет независимой цены для проверки. Тогда потерю ограничивает только лимит на эмитента: 20% фонда, для кредитного USD.AI 5%. Продажа PT до погашения платная: 24 декабря 2026 года она стоила бы до 0,9% лота, а в опустевшем пуле намного дороже. От сбоя смарт-контракта Pendle или эмитента защиты нет.`,
     },
   },
   tier0_lending_reserve: {
