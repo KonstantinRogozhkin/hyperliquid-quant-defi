@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 7074, // 6,613 backend + 461 frontend
+  automatedTests: 7075, // 6,614 backend + 461 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -564,7 +564,7 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
   {
     date: "2026-12-25",
     shortLabel: "25 Dec",
-    prs: 3,
+    prs: 4,
     devWaves: 0,
     era: "ai-arena-v3",
     note: {
@@ -579,7 +579,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     id: "daily-2026-12-25",
     era: "ai-arena-v3",
     date: "2026-12-25",
-    versionTag: "2026-12-25 · 3 PRs",
+    versionTag: "2026-12-25 · 4 PRs",
     categories: ["ui", "safety", "architecture"],
     isFeatured: true,
     title: {
@@ -642,15 +642,16 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
       },
       {
         kind: "breakdown",
-        title: { en: "Three updates by topic", ru: "Три обновления по направлениям" },
+        title: { en: "Four updates by topic", ru: "Четыре обновления по направлениям" },
         segments: [
           { category: "ui", count: 1, detail: { en: "Fund reports and position search", ru: "Отчёты фонда и поиск позиций" } },
           { category: "safety", count: 1, detail: { en: "Risk limits for individual coins", ru: "Лимиты риска по отдельным монетам" } },
-          { category: "architecture", count: 1, detail: { en: "Delivery of completed forecasts", ru: "Отправка готовых прогнозов" } },
+          { category: "architecture", count: 2, detail: { en: "Forecast delivery and chart date checks", ru: "Отправка прогнозов и проверка дат на графике" } },
         ],
       },
     ],
     prs: [
+      { number: 510, title: "Устранить зависимость проверки графиков за сутки и неделю от времени запуска теста", date: "2026-12-25" },
       { number: 508, title: "Объединить 15 веток аудита с исправлениями отчётов фонда, контроля риска, защиты резерва и поиска позиций", date: "2026-12-25" },
       { number: 492, title: "Ограничить ожидание расчётов CrowdCent и отправлять готовые прогнозы при частичном сбое", date: "2026-12-25" },
       { number: 490, title: "Ограничивать риск отдельной монеты внутри корзины до общей проверки фонда", date: "2026-12-25" },
