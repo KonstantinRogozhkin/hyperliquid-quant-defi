@@ -31,6 +31,7 @@ from hl_quant.apps.crowdcent.v3_pipeline import (
     _submitted_slots_for_current_period,
     build_daily_slot_specs,
     raise_if_late,
+    run_daily_multi_slot,
 )
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
@@ -253,6 +254,7 @@ class ColabRuntimeConfig:
     exec_timeout_s: float = 1500.0
     exec_retries: int = 1
     gpu_fallbacks: tuple[str, ...] = ("T4", "CPU")
+    fallback_local: bool = False
 
 
 def _resolve_colab_auth_mode(auth_mode: str | None = "auto") -> str:
@@ -623,7 +625,8 @@ def run_daily_multi_slot_colab(
 
         t0 = time.monotonic()
         vm_runs: list[dict[str, Any]] = []
-        batch_errors: list[dict[str, Any]] = []
+        colab_errors: list[dict[str, Any]] = []
+        submit_errors: list[dict[str, Any]] = []
         slot_results: list[dict[str, Any]] = []
 
         def _send_batch(vr: dict[str, Any]) -> None:
@@ -649,7 +652,7 @@ def run_daily_multi_slot_colab(
                             write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
                     slot_results.append(entry)
                 except Exception as exc:
-                    batch_errors.append(
+                    submit_errors.append(
                         {"batch_idx": vr["session_name"], "slots": [slot_num], "error": f"{type(exc).__name__}: {exc}"}
                     )
 
@@ -676,7 +679,7 @@ def run_daily_multi_slot_colab(
                         # Sent at once: the other machine may still be retrying when the period closes.
                         _send_batch(vr)
                     except Exception as exc:
-                        batch_errors.append(
+                        colab_errors.append(
                             {"batch_idx": b_idx, "slots": b_slots, "error": f"{type(exc).__name__}: {exc}"}
                         )
         finally:
@@ -685,8 +688,29 @@ def run_daily_multi_slot_colab(
             except OSError as exc:
                 note_degraded(__name__, "cleanup_src_archive", exc)
 
+        batch_errors = [*colab_errors, *submit_errors]
         if not vm_runs:
-            msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in batch_errors)
+            msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in colab_errors)
+            if rt.fallback_local and colab_errors:
+                note_degraded(__name__, "colab_fallback_local", RuntimeError(msg))
+                remaining_slots = sorted({int(s) for e in colab_errors for s in e["slots"]})
+                local_res = run_daily_multi_slot(
+                    cfg,
+                    force=force,
+                    include_experimental=include_experimental,
+                    predict_only=predict_only,
+                    only_slots=remaining_slots,
+                    cc_client=client,
+                )
+                return {
+                    **local_res,
+                    "compute_backend": "local_fallback",
+                    "colab_fallback_used": True,
+                    "predict_only": bool(predict_only),
+                    "total_wall_seconds": round(time.monotonic() - t0, 2),
+                    "vm_runs": [],
+                    "failed_batches": colab_errors,
+                }
             raise RuntimeError(f"All Colab batches failed: {msg}")
 
         vm_runs.sort(key=lambda r: str(r["session_name"]))
@@ -698,9 +722,10 @@ def run_daily_multi_slot_colab(
         used_uncr = any(bool(vr.get("used_uncrowded", False)) for vr in vm_runs)
         xgb_devices = [str(vr.get("xgb_device", "none")) for vr in vm_runs if vr.get("used_xgboost")]
         torch_devices = [str(vr.get("torch_device", "none")) for vr in vm_runs if vr.get("used_torch")]
-        result_payload = {
+        result_payload: dict[str, Any] = {
             "skipped": False,
             "compute_backend": "colab",
+            "colab_fallback_used": False,
             "predict_only": bool(predict_only),
             "inference_source": inf_source,
             "inference_date": vm_runs[0]["inference_date"],
@@ -737,13 +762,44 @@ def run_daily_multi_slot_colab(
             "submitted_slots": slot_results,
             "failed_batches": batch_errors,
         }
+        if rt.fallback_local and colab_errors:
+            colab_msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in colab_errors)
+            note_degraded(__name__, "colab_partial_fallback_local", RuntimeError(colab_msg))
+            remaining_slots = sorted({int(s) for e in colab_errors for s in e["slots"]})
+            local_res = run_daily_multi_slot(
+                cfg,
+                force=force,
+                include_experimental=include_experimental,
+                predict_only=predict_only,
+                only_slots=remaining_slots,
+                cc_client=client,
+            )
+            local_slots = list(local_res.get("submitted_slots") or [])
+            merged_slots = sorted([*slot_results, *local_slots], key=lambda s: int(s["slot"]))
+            result_payload["compute_backend"] = "colab+local_fallback"
+            result_payload["colab_fallback_used"] = True
+            result_payload["local_fallback_slots"] = [int(s["slot"]) for s in local_slots]
+            result_payload["local_fallback_skipped_slots"] = list(local_res.get("skipped_slots") or [])
+            result_payload["submitted_slots"] = merged_slots
+            result_payload["used_lightgbm"] = bool(used_lgb or local_res.get("used_lightgbm", False))
+            result_payload["total_wall_seconds"] = round(time.monotonic() - t0, 2)
+            if submit_errors:
+                sub_msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in submit_errors)
+                raise RuntimeError(
+                    f"Submitted completed slots {[int(s['slot']) for s in merged_slots]}, "
+                    f"but failed batch(es): {sub_msg}"
+                )
+            if not predict_only:
+                raise_if_late(merged_slots)
+            return result_payload
         if batch_errors:
             msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in batch_errors)
             raise RuntimeError(
                 f"Submitted completed slots {[int(s['slot']) for s in slot_results]}, "
                 f"but failed batch(es): {msg}"
             )
-        raise_if_late(slot_results)
+        if not predict_only:
+            raise_if_late(slot_results)
         return result_payload
     finally:
         if owns_cc:

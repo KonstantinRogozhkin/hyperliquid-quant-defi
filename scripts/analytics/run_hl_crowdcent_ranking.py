@@ -142,6 +142,13 @@ def submit_daily_colab(
     exec_retries: Annotated[
         int, typer.Option("--exec-retries", help="Number of retries per failed/timed-out Colab batch.")
     ] = 1,
+    fallback_local: Annotated[
+        bool,
+        typer.Option(
+            "--fallback-local/--no-fallback-local",
+            help="Fall back to local CPU compute when Google Colab is unavailable or a batch fails.",
+        ),
+    ] = True,
     cache_dir: _CACHE_DIR_OPT = None,
 ) -> None:
     """Offload daily multi-slot training to parallel Google Colab VMs (zero Mac CPU load)."""
@@ -153,6 +160,7 @@ def submit_daily_colab(
         auth_mode=auth,
         exec_idle_timeout_s=max(0.0, float(exec_idle_timeout)),
         exec_retries=max(0, int(exec_retries)),
+        fallback_local=fallback_local,
     )
     result = run_daily_multi_slot_colab(
         cfg,

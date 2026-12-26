@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 import time
 from typing import Any
@@ -899,6 +899,8 @@ def run_daily_multi_slot(
     *,
     force: bool = False,
     include_experimental: bool = True,
+    predict_only: bool = False,
+    only_slots: Collection[int] | None = None,
     cc_client: CrowdCentClient | None = None,
     hl_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
@@ -906,16 +908,22 @@ def run_daily_multi_slot(
     owns_cc = cc_client is None
     client = cc_client if cc_client is not None else CrowdCentClient(cfg.challenge_slug, base_url=cfg.base_url)
     try:
-        already = _submitted_slots_for_current_period(client, cfg.cache_dir) if not force else set()
+        already = _submitted_slots_for_current_period(client, cfg.cache_dir) if (not force and not predict_only) else set()
         primary_slot = max(1, int(cfg.slot))
         slot_specs = build_daily_slot_specs(cfg, include_experimental=include_experimental)
+        allowed_slots = {int(s) for s in only_slots} if only_slots is not None else None
 
-        pending_specs = [sp for sp in slot_specs if sp["slot"] not in already]
+        pending_specs = [
+            sp
+            for sp in slot_specs
+            if int(sp["slot"]) not in already and (allowed_slots is None or int(sp["slot"]) in allowed_slots)
+        ]
         if not pending_specs:
             return {
                 "skipped": True,
                 "reason": "all_slots_already_submitted_for_current_period",
                 "already_submitted_slots": sorted(already),
+                "predict_only": bool(predict_only),
             }
 
         cfg.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -951,23 +959,26 @@ def run_daily_multi_slot(
         for out in trained["slots"]:
             slot_num = int(out["slot"])
             slot_path = Path(str(out["submission_path"]))
-            receipt = client.submit_predictions(
-                slot_path,
-                slot=slot_num,
-                queue_next=cfg.queue_next,
-                is_experimental=bool(out["is_experimental"]),
-                notes=str(out["notes"]),
-            )
             entry = {k: v for k, v in out.items() if k != "notes"}
-            entry["receipt"] = receipt
-            write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
-            if slot_num == primary_slot:
-                write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
+            if not predict_only:
+                receipt = client.submit_predictions(
+                    slot_path,
+                    slot=slot_num,
+                    queue_next=cfg.queue_next,
+                    is_experimental=bool(out["is_experimental"]),
+                    notes=str(out["notes"]),
+                )
+                entry["receipt"] = receipt
+                write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
+                if slot_num == primary_slot:
+                    write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
             slot_results.append(entry)
-        raise_if_late(slot_results)
+        if not predict_only:
+            raise_if_late(slot_results)
 
         return {
             "skipped": False,
+            "predict_only": bool(predict_only),
             "inference_source": inf_source,
             "inference_date": trained["inference_date"],
             "n_rows": trained["n_rows"],
