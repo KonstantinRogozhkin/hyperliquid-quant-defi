@@ -30,9 +30,10 @@ def generate_weights(view, config):
 '''
 
 
-def _returns(sharpe_ann: float, seed: int = 0, n: int = 365) -> np.ndarray:
-    z = np.random.default_rng(seed).normal(size=n)
-    return 0.01 * ((z - z.mean()) / z.std(ddof=1) + sharpe_ann / math.sqrt(365.0))
+def _returns(sharpe_ann: float, seed: int = 0, start: str = "2025-01-01") -> pd.Series:
+    z = np.random.default_rng(seed).normal(size=365)
+    values = 0.01 * ((z - z.mean()) / z.std(ddof=1) + sharpe_ann / math.sqrt(365.0))
+    return pd.Series(values, index=pd.date_range(start, periods=365, tz="UTC"))
 
 
 def _record(path: Path, **overrides: object) -> tuple[dict, bool]:
@@ -54,6 +55,7 @@ def test_record_is_appended_and_the_same_check_counts_once(tmp_path: Path) -> No
     first, added = _record(path, source=STRATEGY, config={"coin": "ZEC"}, now=now)
     assert added and first["ts_utc"] == "2026-12-26T12:00:00Z"
     assert first["n_days"] == 365 and first["net_sharpe_ann"] == pytest.approx(1.0)
+    assert (first["first_day"], first["last_day"]) == ("2025-01-01", "2025-12-31")
     before = path.read_bytes()
 
     again, added = _record(path, source=STRATEGY, config={"coin": "ZEC"}, session_id="s2", verdict="keep")
@@ -61,11 +63,27 @@ def test_record_is_appended_and_the_same_check_counts_once(tmp_path: Path) -> No
 
     # Another config, another data period and another label are other looks at the data.
     assert _record(path, source=STRATEGY, config={"coin": "SOL"})[1]
-    assert _record(path, source=STRATEGY, config={"coin": "ZEC"}, daily_net_returns=_returns(1.0, n=400))[1]
+    assert _record(path, source=STRATEGY, config={"coin": "ZEC"}, daily_net_returns=_returns(1.0, seed=1))[1]
     assert _record(path, source=STRATEGY, config={"coin": "ZEC"}, variant="ZEC 96h")[1]
     assert path.read_bytes().startswith(before)
     records, unreadable = tl.read_trials(path)
     assert len(records) == 4 and unreadable == 0
+
+
+def test_the_same_returns_over_other_days_are_another_trial(tmp_path: Path) -> None:
+    path = tmp_path / "trials.jsonl"
+    idle = _returns(0.0) * 0.0  # an inactive strategy returns the same zeros in every period
+    assert _record(path, daily_net_returns=idle)[1]
+    assert not _record(path, daily_net_returns=idle)[1]
+    assert _record(path, daily_net_returns=idle.shift(90, freq="D"))[1]
+    assert tl.summarize(tl.read_trials(path)[0])["n_trials"] == 2
+
+
+def test_returns_need_one_value_per_day(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="indexed by day"):
+        _record(tmp_path / "trials.jsonl", daily_net_returns=_returns(1.0).reset_index(drop=True))
+    with pytest.raises(ValueError, match="one value per day"):
+        _record(tmp_path / "trials.jsonl", daily_net_returns=pd.concat([_returns(1.0), _returns(1.0)]))
 
 
 def test_one_template_on_many_coins_is_one_family_and_many_trials(tmp_path: Path) -> None:
@@ -147,7 +165,13 @@ def test_hourly_returns_become_full_utc_days(tmp_path: Path) -> None:
     hours = np.arange(20_000 * day - 5 * 3_600_000, 20_003 * day, 3_600_000)  # five hours, then three full days
     np.savez(tmp_path / "sandbox.npz", hours_ms=hours, returns=np.full(len(hours), 0.001, dtype=np.float32))
     daily = tl.load_daily_returns(tmp_path / "sandbox.npz")
-    assert daily == pytest.approx([1.001**24 - 1.0] * 3, rel=1e-4)
+    assert daily.tolist() == pytest.approx([1.001**24 - 1.0] * 3, rel=1e-4)
+    assert daily.index[0] == pd.Timestamp(20_000 * day, unit="ms", tz="UTC")
+    gap = np.full(len(hours), 0.001)
+    gap[40] = np.nan  # one hour without data must not turn into a finished day
+    np.savez(tmp_path / "gap.npz", hours_ms=hours, returns=gap)
+    with pytest.raises(ValueError, match="non-finite"):
+        tl.load_daily_returns(tmp_path / "gap.npz")
 
     pd.DataFrame({"day": ["2026-01-02", "2026-01-01"], "ret": [0.02, 0.01]}).to_csv(tmp_path / "daily.csv", index=False)
     assert tl.load_daily_returns(tmp_path / "daily.csv").tolist() == [0.01, 0.02]
@@ -187,7 +211,7 @@ def test_cli_records_summarises_and_audits(tmp_path: Path) -> None:
     ledger, strategy, returns = tmp_path / "trials.jsonl", tmp_path / "strategy.py", tmp_path / "r.csv"
     strategy.write_text(STRATEGY, encoding="utf-8")
     days = pd.date_range("2025-01-01", periods=365).strftime("%Y-%m-%d")
-    pd.DataFrame({"day": days, "ret": _returns(3.0)}).to_csv(returns, index=False)
+    pd.DataFrame({"day": days, "ret": _returns(3.0).to_numpy()}).to_csv(returns, index=False)
 
     def run(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([sys.executable, str(CLI), *args], capture_output=True, text=True, check=False)

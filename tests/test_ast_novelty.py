@@ -87,6 +87,28 @@ def test_shared_portfolio_code_does_not_hide_a_new_signal() -> None:
     assert _distance(TEMPLATE, TEMPLATE.replace("weights.clip(-0.2, 0.2)", "weights.rank(axis=1)")) > 0.0
 
 
+@pytest.mark.parametrize("order", [("_signal", "_feature"), ("_feature", "_signal")])
+def test_a_helper_counts_wherever_it_is_defined(order: tuple[str, str]) -> None:
+    helpers = {
+        "_signal": "def _signal(view):\n    return _feature(view).rolling(WINDOW).mean()\n",
+        "_feature": "def _feature(view):\n    return view.hl_close.pct_change()\n",
+    }
+    entry = "def generate_weights(view, config):\n    return _signal(view)\n"
+    source = entry + "".join(helpers[name] for name in order) + "WINDOW = 24\n"
+    assert _distance(source, source.replace("view.hl_close.pct_change()", "-view.hl_rate_h.ewm(span=24).mean()")) > 0.0
+    assert _distance(source, "".join(helpers.values()) + "WINDOW = 72\n" + entry) == pytest.approx(0.0)
+
+
+def test_recursive_helpers_are_measured() -> None:
+    source = (
+        "def _a(x, n):\n    return _b(x, n - 1) if n else x\n"
+        "def _b(x, n):\n    return _a(x.shift(1), n)\n"
+        "def generate_weights(view, config):\n    return _a(view.hl_close, 3)\n"
+    )
+    assert _distance(source, source) == 0.0
+    assert _distance(source, source.replace("x.shift(1)", "x.diff()")) > 0.0
+
+
 def test_reading_another_field_shows_downstream() -> None:
     assert _distance(TEMPLATE, TEMPLATE.replace("view.hl_notional", "view.hl_trades")) > 0.1
 

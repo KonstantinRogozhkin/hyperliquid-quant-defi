@@ -5,8 +5,8 @@ line, the rejected ones included; :func:`summarize` then deflates every trial by
 
 * The journal is local (``.neira/research-cache/trials.jsonl``) and shared by all worktrees of the checkout:
   research runs in throwaway worktrees, a journal inside one would be deleted with it.
-* It is never rotated or rewritten. Repeating the same check (same code, config and returns) adds nothing; another
-  window, coin or data period is another trial.
+* It is never rotated or rewritten. Repeating the same check (same code, config, days and returns) adds nothing;
+  another window, coin or data period is another trial.
 * Statistics are computed from the daily net returns, not typed in. DSR and q-values are not stored: they change with
   every new trial, so :func:`summarize` computes them for the journal as it is now.
 * Families (:mod:`hl_quant.common.ast_novelty`) only group the listing. Thirty pairs of one template stay thirty
@@ -64,6 +64,8 @@ class Trial:
     nearest_ast_ref: str | None
     nearest_ast_distance: float | None
     ast_complexity: int | None
+    first_day: str | None
+    last_day: str | None
     n_days: int
     net_sharpe_ann: float | None
     net_apr: float | None
@@ -85,8 +87,8 @@ def default_ledger_path(repo_root: Path) -> Path:
     return repo_root / _LEDGER
 
 
-def load_daily_returns(path: Path) -> np.ndarray:
-    """Daily net returns from a file, compounded per UTC day.
+def load_daily_returns(path: Path) -> pd.Series:
+    """Daily net returns from a file, compounded per UTC day and indexed by it.
 
     Accepts the ``.npz`` written by ``run_hl_neutral_sandbox.py evaluate --save-series``, or a ``.parquet`` / ``.csv``
     with a ``ret`` column and either ``hour_ms`` (hourly bars) or ``day``. UTC days without all 24 hours are left out.
@@ -103,12 +105,15 @@ def load_daily_returns(path: Path) -> np.ndarray:
     key = "hour_ms" if "hour_ms" in frame else "day"
     if frame[key].duplicated().any():
         raise ValueError(f"{path.name}: repeated {key} values; pass one series per book, not asset x day rows")
-    frame = frame.sort_values(key)
+    if not np.isfinite(frame["ret"].to_numpy(dtype=float)).all():  # a sum over the day would hide the missing hours
+        raise ValueError(f"{path.name}: missing or non-finite returns")
+    stamps = pd.to_datetime(frame["day"], utc=True) if key == "day" else pd.to_datetime(frame[key], unit="ms", utc=True)
+    days = pd.DatetimeIndex(stamps).normalize()
+    returns = pd.Series(frame["ret"].to_numpy(dtype=float), index=days).sort_index()
     if key == "day":
-        daily = pd.Series(frame["ret"].to_numpy(dtype=float), index=pd.to_datetime(frame["day"], utc=True).dt.normalize())
-        return daily.asfreq("D", fill_value=0.0).to_numpy(dtype=float)
-    by_day = (1.0 + frame["ret"].astype(float)).groupby(frame["hour_ms"] // (24 * _HOUR_MS))
-    return (by_day.prod() - 1.0)[by_day.size() == 24].to_numpy(dtype=float)
+        return returns.asfreq("D", fill_value=0.0)
+    by_day = (1.0 + returns).groupby(level=0)
+    return (by_day.prod() - 1.0)[by_day.size() == 24]
 
 
 def read_trials(path: Path) -> tuple[list[dict[str, Any]], int]:
@@ -153,7 +158,7 @@ def record_trial(
     variant: str,
     venue_scope: str,
     verdict: str,
-    daily_net_returns: Sequence[float] | np.ndarray | None = None,
+    daily_net_returns: pd.Series | None = None,
     source: str | None = None,
     config: Mapping[str, Any] | None = None,
     fund_delta_sharpe: float | None = None,
@@ -162,7 +167,8 @@ def record_trial(
 ) -> tuple[dict[str, Any], bool]:
     """Append one trial; returns ``(record, added)``, with ``added=False`` when this exact check is already there.
 
-    ``source`` is the strategy text (kept next to the journal, later trials are compared with it) and
+    ``daily_net_returns`` is indexed by day, as :func:`load_daily_returns` returns it: the same returns over other days
+    are another trial. ``source`` is the strategy text (kept next to the journal, later trials are compared with it) and
     ``known_sources`` adds other sources to compare with, such as the promoted registry. A variant dropped before it
     had a return series is recorded without ``daily_net_returns`` and still counts as a trial.
     """
@@ -176,13 +182,21 @@ def record_trial(
     if not session_id.strip() or not mechanism.strip() or not variant.strip():
         raise ValueError("session_id, mechanism and variant must not be empty")
 
-    returns = None if daily_net_returns is None else np.asarray(daily_net_returns, dtype=np.float64)
-    stats = None if returns is None else daily_return_stats(returns)
+    days: list[str] = []
+    returns = stats = None
+    if daily_net_returns is not None:
+        if not isinstance(daily_net_returns.index, pd.DatetimeIndex):
+            raise ValueError("daily_net_returns must be indexed by day")
+        days = list(daily_net_returns.index.strftime("%Y-%m-%d"))
+        if len(set(days)) != len(days):
+            raise ValueError("daily_net_returns must have one value per day")
+        returns = daily_net_returns.to_numpy(dtype=np.float64)
+        stats = daily_return_stats(returns)
     code_sha = None if source is None else _sha256(source.encode("utf-8"))
     config_sha = (
         None if config is None else _sha256(json.dumps(config, sort_keys=True, separators=(",", ":")).encode("utf-8"))
     )
-    returns_sha = None if returns is None else _sha256(returns.tobytes())
+    returns_sha = None if returns is None else _sha256(",".join(days).encode("utf-8") + returns.tobytes())
     identity = [return_class, mechanism, variant, venue_scope, code_sha, config_sha, returns_sha]
     trial_id = _sha256(json.dumps(identity).encode("utf-8"))[:16]
 
@@ -227,7 +241,9 @@ def record_trial(
             nearest_ast_ref=nearest_ref,
             nearest_ast_distance=None if nearest_distance is None else round(nearest_distance, 4),
             ast_complexity=None if source is None else ast_complexity(source),
-            n_days=0 if returns is None else len(returns),
+            first_day=days[0] if days else None,
+            last_day=days[-1] if days else None,
+            n_days=len(days),
             net_sharpe_ann=stats and stats.sharpe_ann,
             net_apr=stats and stats.apr,
             max_dd=stats and stats.max_dd,

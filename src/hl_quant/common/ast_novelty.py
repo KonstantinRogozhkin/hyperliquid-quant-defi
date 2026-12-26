@@ -66,9 +66,11 @@ def _strategy_body(source: str) -> list[ast.stmt] | None:
 class _Walker:
     """Fingerprints every subtree while following what each local name was computed from."""
 
-    def __init__(self) -> None:
+    def __init__(self, helpers: dict[str, ast.stmt]) -> None:
         self.counts: dict[str, tuple[int, int]] = {}
-        self._origin: dict[str, str] = {}
+        self._helpers = helpers  # module functions nobody has referred to yet
+        self._globals: dict[str, str] = {}
+        self._origin = self._globals  # origins visible in the scope being read
 
     def visit(self, node: ast.AST) -> tuple[str, str, int]:
         """Count ``node`` and its subtrees; return ``(digest, origin, size)``.
@@ -82,7 +84,7 @@ class _Walker:
                 return self._add([type(value).__name__.upper()], [])
             return self._add([repr(value)], [], origin="STR" if isinstance(value, str) else None)
         if isinstance(node, ast.Name):
-            return self._add(["Name", self._origin.get(node.id, node.id)], [])
+            return self._add(["Name", self._origin_of(node.id)], [])
         if isinstance(node, (ast.FunctionDef, ast.Lambda)):
             return self._function(node)
 
@@ -109,8 +111,21 @@ class _Walker:
         commutative = isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mult))
         return self._add(label, children, commutative=commutative)
 
+    def _origin_of(self, name: str) -> str:
+        if name in self._origin:
+            return self._origin[name]
+        if name in self._helpers:
+            # Read the helper at its first use, wherever the file defines it. Its own subtrees are not counted.
+            # It is no longer pending while it is read, so a recursive helper ends up as its plain name.
+            helper = self._helpers.pop(name)
+            counts, scope = self.counts, self._origin
+            self.counts, self._origin = {}, self._globals
+            self._globals[name] = self.visit(helper)[1]
+            self.counts, self._origin = counts, scope
+        return self._globals.get(name, name)
+
     def _function(self, node: ast.FunctionDef | ast.Lambda) -> tuple[str, str, int]:
-        outer = dict(self._origin)
+        outer, self._origin = self._origin, dict(self._origin)
         args = node.args
         for i, arg in enumerate([*args.posonlyargs, *args.args, *args.kwonlyargs]):
             self._origin[arg.arg] = f"arg{i}"
@@ -162,16 +177,16 @@ def _profile(source: str) -> Profile | None:
     body = _strategy_body(source)
     if body is None:
         return None
-    walker = _Walker()
+    definitions: dict[str, ast.stmt] = {stmt.name: stmt for stmt in body if isinstance(stmt, (ast.FunctionDef, ast.ClassDef))}
+    entrypoint = definitions.pop(ENTRYPOINT)
+    walker = _Walker(definitions)
     try:
-        # Helpers first: they only give their names an origin, so a changed helper shows at every call to it.
+        # Module constants and helpers only give their names an origin; a change in one shows wherever it is used.
         for stmt in body:
-            if not _is_entrypoint(stmt):
+            if not isinstance(stmt, (ast.FunctionDef, ast.ClassDef)):
                 walker.visit(stmt)
         walker.counts.clear()
-        for stmt in body:
-            if _is_entrypoint(stmt):
-                walker.visit(stmt)
+        walker.visit(entrypoint)
     except RecursionError:
         return None
     return walker.counts
