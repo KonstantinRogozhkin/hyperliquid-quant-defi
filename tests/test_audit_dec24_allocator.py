@@ -428,7 +428,11 @@ def test_a_small_risk_cut_neither_forgets_a_paid_stack_purchase_nor_freezes_the_
 
 def test_step_limit_cuts_the_purchases_instead_of_draining_the_reserve(tmp_path: Path, healthy_reserve: None) -> None:
     fund = Fund(tmp_path, {"cex_dex_paper": 0.30, "micro_alpha_paper": 0.19, **dict.fromkeys(XS_BOOKS, 0.02), STACK: 0.40, RESERVE: 0.05})
-    sleeves = {RESERVE: _reserve(), "cex_dex_paper": _sleeve(3, 8, 1, apr_pct=3.0), "micro_alpha_paper": _sleeve(35, 8, 2)}
+    sleeves = {
+        RESERVE: _reserve(),
+        "cex_dex_paper": _sleeve(3, 8, 1, apr_pct=3.0),
+        "micro_alpha_paper": _sleeve(35, 8, 2, closed_trades_count=100, sharpe_ex_outliers=1.5),
+    }
     sleeves |= {name: _sleeve(7, 8, 5 + i) for i, name in enumerate(XS_BOOKS)}
     st = fund.tick(0, sleeves)
     w, target = st["actual_weights"], st["target_weights"]
@@ -463,7 +467,11 @@ def test_guard_sees_a_target_shift_that_happened_during_the_cooldown(
     fund = Fund(tmp_path, {"cex_dex_paper": 0.30, "micro_alpha_paper": 0.25, STACK: 0.40, RESERVE: 0.05}, last_rebalance_h=0.0)
 
     def sleeves(cex: float, micro: float) -> dict[str, dict[str, Any]]:
-        return {RESERVE: _reserve(), "cex_dex_paper": _sleeve(cex, 8, 1, apr_pct=cex), "micro_alpha_paper": _sleeve(micro, 8, 2)}
+        return {
+            RESERVE: _reserve(),
+            "cex_dex_paper": _sleeve(cex, 8, 1, apr_pct=cex),
+            "micro_alpha_paper": _sleeve(micro, 8, 2, closed_trades_count=100, sharpe_ex_outliers=1.5),
+        }
 
     for hour in range(3):
         fund.tick(hour, sleeves(40.0, 2.0))

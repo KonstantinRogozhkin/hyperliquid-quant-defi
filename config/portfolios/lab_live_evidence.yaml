@@ -47,6 +47,7 @@ allocator:
     enable_regime_shift_guard: true
     enable_xs_payback_alignment: true
     freeze_allows_carry_swaps: true
+    micro_alpha_unproven_cap_weight: 0.03
     prior_weights:
       xs_funding_shock_paper: 0.16
       xs_funding_vr_paper: 0.14

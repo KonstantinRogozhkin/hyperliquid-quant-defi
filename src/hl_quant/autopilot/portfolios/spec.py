@@ -394,6 +394,7 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "freeze_allows_carry_swaps",
             "limit_holdings_vol",
             "evidence_full_t",
+            "micro_alpha_unproven_cap_weight",
         }
         unknown = set(params) - vts_params
         if unknown:
@@ -413,6 +414,18 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)) or not 0.0 <= float(raw_t) <= 10.0:
                 raise PortfolioConfigError(f"{where}: allocator.params.evidence_full_t must be within [0, 10]")
             vts["evidence_full_t"] = float(raw_t)
+        if "micro_alpha_unproven_cap_weight" in vts and vts["micro_alpha_unproven_cap_weight"] is not None:
+            raw_ma_cap = vts["micro_alpha_unproven_cap_weight"]
+            if (
+                isinstance(raw_ma_cap, bool)
+                or not isinstance(raw_ma_cap, (int, float))
+                or not math.isfinite(raw_ma_cap)
+                or not 0.0 <= float(raw_ma_cap) <= 1.0
+            ):
+                raise PortfolioConfigError(
+                    f"{where}: allocator.params.micro_alpha_unproven_cap_weight must be a finite number within [0, 1]"
+                )
+            vts["micro_alpha_unproven_cap_weight"] = float(raw_ma_cap)
         if "dvol_vrp_threshold_pct" in vts:
             raw_thr = vts["dvol_vrp_threshold_pct"]
             if isinstance(raw_thr, bool) or not isinstance(raw_thr, (int, float)) or not math.isfinite(raw_thr):

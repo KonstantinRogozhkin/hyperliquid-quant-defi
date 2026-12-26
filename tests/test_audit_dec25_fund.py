@@ -313,9 +313,13 @@ def test_idle_sleeve_has_no_excess_over_the_rate_of_its_own_days() -> None:
     weights, _ = policy.allocate(sleeves, {k: 0.1 for k in sleeves}, tier0_apr_pct=5.3)
     assert weights[MICRO] < 0.02 and weights[VR] > 0.15
     live: Any = primary_policy(ROOT / "config")
-    with_history, _ = live.allocate(copy.deepcopy(sleeves), {k: 0.1 for k in sleeves}, tier0_apr_pct=5.3)
-    del sleeves[RESERVE]["apr_by_day"]
-    without, _ = live.allocate(copy.deepcopy(sleeves), {k: 0.1 for k in sleeves}, tier0_apr_pct=5.3)
+    proven_sleeves = {
+        **sleeves,
+        MICRO: {**sleeves[MICRO], "closed_trades_count": 100, "sharpe_ex_outliers": 1.0},
+    }
+    with_history, _ = live.allocate(copy.deepcopy(proven_sleeves), {k: 0.1 for k in proven_sleeves}, tier0_apr_pct=5.3)
+    del proven_sleeves[RESERVE]["apr_by_day"]
+    without, _ = live.allocate(copy.deepcopy(proven_sleeves), {k: 0.1 for k in proven_sleeves}, tier0_apr_pct=5.3)
     assert with_history[MICRO] < without[MICRO]
     assert abs(sleeve_evidence(_idle(rates), tier0_apr_pct=5.3, tier0_by_day=rates)["excess_apr_pct"]) < 0.15
     assert sleeve_evidence(_idle(rates), tier0_apr_pct=5.3)["excess_apr_pct"] > 1.5

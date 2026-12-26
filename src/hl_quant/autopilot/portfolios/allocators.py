@@ -724,6 +724,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
     # Opt-in, 0 = off: the t-statistic of the mean excess over Tier-0 at which a sleeve earns its whole weight.
     # Below it the weight falls in proportion, at t <= 0 it is zero, and what is taken away stays in Tier-0.
     evidence_full_t: float = 0.0
+    # Opt-in cap for unproven micro_alpha_paper (<100 closed trades or ex-outlier Sharpe < 0.50).
+    micro_alpha_unproven_cap_weight: float | None = None
 
     def quarantined_sleeves(self) -> frozenset[str]:
         return QUARANTINE - SHADOW_ORTHOGONAL_SLEEVES if self.allow_shadow_sleeves else QUARANTINE
@@ -747,6 +749,8 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             out.pop("target_weight_ewma_alpha", None)
         if self.evidence_full_t <= 0.0:
             out.pop("evidence_full_t", None)
+        if self.micro_alpha_unproven_cap_weight is None:
+            out.pop("micro_alpha_unproven_cap_weight", None)
         return out
 
     def configure(self, cfg: AutopilotConfig) -> AutopilotConfig:
@@ -797,6 +801,11 @@ class VolTargetSharpePolicy(StatisticalPolicy):
             portable_alpha_target_port_vol_pct=pa_vol_target,
             portable_alpha_max_single_sleeve_weight=pa_single_cap,
             portable_alpha_zero_netting_margin_cap=pa_zero_net_cap,
+            policy_micro_alpha_unproven_cap_weight=(
+                float(self.micro_alpha_unproven_cap_weight)
+                if self.micro_alpha_unproven_cap_weight is not None
+                else base_cfg.policy_micro_alpha_unproven_cap_weight
+            ),
         )
 
     def allocate(
@@ -903,6 +912,14 @@ class VolTargetSharpePolicy(StatisticalPolicy):
 
         if pap_grad_cap is not None and out.get("promoted_alpha_pool_paper", 0.0) > pap_grad_cap:
             out["promoted_alpha_pool_paper"] = pap_grad_cap
+        if self.micro_alpha_unproven_cap_weight is not None and "micro_alpha_paper" in out:
+            from hl_quant.autopilot.caps import _is_micro_alpha_statistically_proven
+
+            ma_cap = max(0.0, float(self.micro_alpha_unproven_cap_weight))
+            if out["micro_alpha_paper"] > ma_cap and not _is_micro_alpha_statistically_proven(
+                sleeves.get("micro_alpha_paper") or {}, cfg=AutopilotConfig()
+            ):
+                out["micro_alpha_paper"] = ma_cap
 
         active = [k for k in out if k not in PASSIVE and k not in dict(self.core)]
         eff_floor = max(0.0, min(float(min_tier0_weight), float(self.reserve_floor))) if self.reserve_floor > 0 else max(0.0, min_tier0_weight)

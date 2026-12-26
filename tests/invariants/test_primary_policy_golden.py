@@ -82,6 +82,7 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
     enable_regime_shift_guard=True,
     enable_xs_payback_alignment=True,
     freeze_allows_carry_swaps=True,
+    micro_alpha_unproven_cap_weight=0.03,
     prior_weights=(
         ("cex_dex_paper", 0.10),
         ("micro_alpha_paper", 0.05),

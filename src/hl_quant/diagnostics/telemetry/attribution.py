@@ -458,55 +458,12 @@ def build_autopilot_attribution_payload(
                 if cur_deltas.get("hlp_savings_reserve", 0.0) > 0.005 and ts_ms > 0:
                     running_hlp_deposit_ms = ts_ms
 
-            reverses_prev_6h = False
-            if cur_deltas and ts_ms > 0:
-                for prev_ts, prev_d in prior_rebal_deltas:
-                    if 0 < (ts_ms - prev_ts) <= 6 * 3_600_000:
-                        for dk, dv in cur_deltas.items():
-                            pdv = prev_d.get(dk, 0.0)
-                            if dv * pdv < 0.0 and abs(dv) >= 0.02 and abs(pdv) >= 0.02:
-                                reverses_prev_6h = True
-                                break
-                    if reverses_prev_6h:
-                        break
-                prior_rebal_deltas.append((ts_ms, cur_deltas))
-
-            cost_u_all = _f(rec.get("cost_usd"), _f(rec.get("rebalance_cost_usd")))
-            cum_rebal_cost_all += cost_u_all
-
-            # Compute 24h target-jump turnover BEFORE applying requested window cutoff so short windows never erase 24h churn telemetry
-            opt_jump = _opt_f(rec.get("optimizer_target_jump_pct"))
-            if ts_ms >= cutoff_24h_ms and opt_jump is not None:
-                target_jump_turn_24h_pct = round((target_jump_turn_24h_pct or 0.0) + max(0.0, opt_jump), 2)
-
-            if cutoff_ms > 0 and ts_ms > 0 and ts_ms < cutoff_ms:
-                continue
             raw_r = _clean_str(rec.get("reason"), default="weight_drift")
             norm_r = normalize_rebalance_reason(raw_r)
-            if rec.get("trigger_reason") != TAIL_SWEEP_TRIGGER:
-                rebalance_reasons[norm_r] = rebalance_reasons.get(norm_r, 0) + 1
-            cost_u = cost_u_all
-            cum_rebal_cost += cost_u
-            turn_u = _opt_f(rec.get("turnover_usd"))
-            gross_eq_r = max(_f(rec.get("gross_equity_usd"), _f((ap or {}).get("gross_equity_usd"))), 1.0)
-            if turn_u is None:
-                turn_u = round((_f(rec.get("turnover_pct")) / 100.0) * gross_eq_r, 2)
-            rebal_turnover_sum += max(0.0, turn_u)
-
+            opt_jump = _opt_f(rec.get("optimizer_target_jump_pct"))
             market_nav_drift = _opt_f(rec.get("market_nav_drift_pct"))
             if market_nav_drift is None:
                 market_nav_drift = _opt_f(rec.get("nav_drift_pct"))
-
-            exp_uplift_7d = _opt_f(rec.get("expected_7d_yield_uplift_usd"))
-            exp_daily_uplift = _opt_f(rec.get("delta_expected_daily_net_carry_usd"))
-            if exp_daily_uplift is None and exp_uplift_7d is not None:
-                exp_daily_uplift = round(exp_uplift_7d / 7.0, 4)
-            payback_days = _opt_f(rec.get("rebalance_payback_days_est"))
-            if payback_days is None:
-                if exp_uplift_7d is not None and exp_uplift_7d > 0.0:
-                    payback_days = round((cost_u / exp_uplift_7d) * 7.0, 2)
-                elif exp_daily_uplift is not None and exp_daily_uplift > 0.0:
-                    payback_days = round(cost_u / exp_daily_uplift, 2)
 
             trig_raw = _clean_str(rec.get("trigger_reason"), default="")
             if norm_r == "risk_budget":
@@ -528,6 +485,51 @@ def build_autopilot_attribution_payload(
                     trigger_reason = "regime_shift"
                 else:
                     trigger_reason = "drift_band_breach"
+
+            is_protective_cut = trigger_reason.strip().lower() in {"paper_risk_budget", "hard_limit_breach"}
+            reverses_prev_6h = False
+            if cur_deltas and ts_ms > 0:
+                if not is_protective_cut:
+                    for prev_ts, prev_d in prior_rebal_deltas:
+                        if 0 < (ts_ms - prev_ts) <= 6 * 3_600_000:
+                            for dk, dv in cur_deltas.items():
+                                pdv = prev_d.get(dk, 0.0)
+                                if dv * pdv < 0.0 and abs(dv) >= 0.02 and abs(pdv) >= 0.02:
+                                    reverses_prev_6h = True
+                                    break
+                        if reverses_prev_6h:
+                            break
+                prior_rebal_deltas.append((ts_ms, cur_deltas))
+
+            cost_u_all = _f(rec.get("cost_usd"), _f(rec.get("rebalance_cost_usd")))
+            cum_rebal_cost_all += cost_u_all
+
+            # Compute 24h target-jump turnover BEFORE applying requested window cutoff so short windows never erase 24h churn telemetry
+            if ts_ms >= cutoff_24h_ms and opt_jump is not None:
+                target_jump_turn_24h_pct = round((target_jump_turn_24h_pct or 0.0) + max(0.0, opt_jump), 2)
+
+            if cutoff_ms > 0 and ts_ms > 0 and ts_ms < cutoff_ms:
+                continue
+            if rec.get("trigger_reason") != TAIL_SWEEP_TRIGGER:
+                rebalance_reasons[norm_r] = rebalance_reasons.get(norm_r, 0) + 1
+            cost_u = cost_u_all
+            cum_rebal_cost += cost_u
+            turn_u = _opt_f(rec.get("turnover_usd"))
+            gross_eq_r = max(_f(rec.get("gross_equity_usd"), _f((ap or {}).get("gross_equity_usd"))), 1.0)
+            if turn_u is None:
+                turn_u = round((_f(rec.get("turnover_pct")) / 100.0) * gross_eq_r, 2)
+            rebal_turnover_sum += max(0.0, turn_u)
+
+            exp_uplift_7d = _opt_f(rec.get("expected_7d_yield_uplift_usd"))
+            exp_daily_uplift = _opt_f(rec.get("delta_expected_daily_net_carry_usd"))
+            if exp_daily_uplift is None and exp_uplift_7d is not None:
+                exp_daily_uplift = round(exp_uplift_7d / 7.0, 4)
+            payback_days = _opt_f(rec.get("rebalance_payback_days_est"))
+            if payback_days is None:
+                if exp_uplift_7d is not None and exp_uplift_7d > 0.0:
+                    payback_days = round((cost_u / exp_uplift_7d) * 7.0, 2)
+                elif exp_daily_uplift is not None and exp_daily_uplift > 0.0:
+                    payback_days = round(cost_u / exp_daily_uplift, 2)
 
             rebalance_log.append(
                 {

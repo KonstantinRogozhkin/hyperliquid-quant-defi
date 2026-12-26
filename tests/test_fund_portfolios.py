@@ -682,7 +682,14 @@ def test_v5_study_arms_differ_from_their_control_only_in_xs(tmp_path: Path) -> N
     # The study compares sizes of XS under one rule. The live fund has since tightened that rule.
     fund = primary_policy(REPO_CONFIG)
     changed = {f.name for f in fields(live) if getattr(live, f.name) != getattr(fund, f.name)}
-    assert changed == {"name", "xs_cap", "coin_risk_cap", "target_ann_vol_pct", "limit_holdings_vol"}
+    assert changed == {
+        "name",
+        "xs_cap",
+        "coin_risk_cap",
+        "target_ann_vol_pct",
+        "limit_holdings_vol",
+        "micro_alpha_unproven_cap_weight",
+    }
     xs = {"xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper"}
 
     def _without(sleeves: set[str], **changes):
