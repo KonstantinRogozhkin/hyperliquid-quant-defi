@@ -32,6 +32,7 @@ import httpx
 import numpy as np
 import pandas as pd
 from hl_quant.common.env import data_dir as env_data_dir, env_str
+from hl_quant.common.multiple_testing import benjamini_hochberg, one_sided_p_value
 from hl_quant.common.num import strict_float
 
 HYPERCORE_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -277,21 +278,6 @@ def build_coin_settlement_events_15m(
     return pd.DataFrame(rows)
 
 
-def one_sided_p_value(t_stat: float, df: float | None = None) -> float:
-    """One-sided p-value for ``H1: mean > 0``: Student-t with ``df`` degrees of freedom when given
-    (small samples / few clusters), normal approximation otherwise. NaN/inf-safe."""
-    if not math.isfinite(t_stat):
-        return 1.0 if t_stat != math.inf else 0.0
-    if df is not None and math.isfinite(df) and df >= 1:
-        try:
-            from scipy.stats import t as student_t  # scipy ships with scikit-learn
-
-            return float(student_t.sf(t_stat, df))
-        except ImportError:  # pragma: no cover - fall back to the normal tail
-            pass
-    return 0.5 * math.erfc(t_stat / math.sqrt(2.0))
-
-
 def _opt_finite_float(v: object) -> float | None:
     if v is None or bool(pd.isna(v)):
         return None
@@ -334,23 +320,6 @@ def conservative_holdout_p_value(row: Any) -> float:
         clusters - 1 if clusters >= 2 else (events - 1 if events >= 2 else None),
     )
     return max(p_naive, p_cl)
-
-
-def benjamini_hochberg(p_values: list[float], q: float = 0.10) -> list[bool]:
-    """Benjamini–Hochberg FDR control: which of ``p_values`` are discoveries at level ``q``."""
-    m = len(p_values)
-    if m == 0:
-        return []
-    order = sorted(range(m), key=lambda i: p_values[i])
-    k_max = 0
-    for rank, i in enumerate(order, start=1):
-        if p_values[i] <= rank / m * q:
-            k_max = rank
-    passed = [False] * m
-    for rank, i in enumerate(order, start=1):
-        if rank <= k_max:
-            passed[i] = True
-    return passed
 
 
 SETTLEMENT_FDR_Q = 0.10
