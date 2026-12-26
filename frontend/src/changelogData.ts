@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 6492, // 6,093 backend + 399 frontend
+  automatedTests: 7074, // 6,613 backend + 461 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–24, 2026", ru: "18–24 дек 2026" },
+    range: { en: "Dec 18–25, 2026", ru: "18–25 дек 2026" },
     label: {
-      en: "V5 Live Fund, 127-Strategy Lab, Yield Reserve Guard & Full-Desk Clarity",
-      ru: "Боевой фонд V5, полигон на 127 стратегий, защита резерва и ясные отчёты",
+      en: "V5 demo fund, strategy trials and risk limits",
+      ru: "Демофонд V5, проверка стратегий и лимиты риска",
     },
     subtitle: {
-      en: "20% directional cap, 127 zero-risk strategies, $0.97 stablecoin protection, 6th-gen ranking, verified backups & universal sorting",
-      ru: "Лимит 20% на корзины, 127 стратегий без риска, защита резерва от $0.97, прогноз 6-го поколения, копии данных и сортировка таблиц",
+      en: "How the fund allocates capital, protects reserves and accounts for open positions",
+      ru: "Как фонд распределяет капитал, защищает резерв и считает результат по открытым позициям",
     },
     accent: "violet",
   },
@@ -561,16 +561,107 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Защита резерва по $0.97, изоляция сбоев Testnet, 127 стратегий, прогноз +11,2%, копии данных и сортировка всех таблиц",
     },
   },
+  {
+    date: "2026-12-25",
+    shortLabel: "25 Dec",
+    prs: 3,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Open positions, risk by coin and forecast delivery",
+      ru: "Открытые позиции, риск по монетам и отправка прогнозов",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-25",
+    era: "ai-arena-v3",
+    date: "2026-12-25",
+    versionTag: "2026-12-25 · 3 PRs",
+    categories: ["ui", "safety", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "How much did the demo fund earn on its open positions?",
+      ru: "Сколько демофонд заработал на открытых позициях?",
+    },
+    summary: {
+      en: "In the portfolio table, “Open P&L” now reflects the fund’s share of each position over time. If a strategy opened a trade before the fund invested, earlier gains and losses stay out of the fund’s result. A dash means there isn’t enough history to calculate the amount.",
+      ru: "В таблице портфелей столбец «PnL открытых» теперь учитывает, как менялась доля фонда в каждой позиции. Если стратегия открыла сделку до того, как фонд в неё вложился, прежняя прибыль или убыток в расчёт фонда не попадут. Прочерк означает, что для расчёта не хватает истории.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "The profit and loss dashboard separates gains and losses already locked in by partial sales from changes in the value of the remaining position. Quick search now lists the fund’s positions separately from individual strategies.",
+        ru: "На доске PnL результат частичной продажи теперь показан отдельно от изменения стоимости оставшейся позиции. В быстром поиске позиции фонда и сделки отдельных стратегий теперь собраны в разные группы.",
+      },
+      {
+        category: "safety",
+        en: "When a coin becomes too volatile, the fund’s basket strategies can limit that coin first. In a 175-day simulation, the fund cut its overall exposure because of a single coin once instead of 30 times. The test did not establish higher returns.",
+        ru: "Если цена монеты резко меняется, стратегия может ограничить её долю в корзине до общей проверки риска. В симуляции за 175 дней фонд из-за одной монеты сократил вложения сразу во все три корзины лишь один раз вместо 30. Рост доходности эта проверка не подтвердила.",
+      },
+      {
+        category: "architecture",
+        en: "If one CrowdCent calculation stalls, completed forecasts from the other batch can still be checked and submitted. A partial submission does not mean all forecasts are ready.",
+        ru: "Если один из расчётов для CrowdCent зависнет, готовые прогнозы из другой группы всё равно можно проверить и отправить. Часть прогнозов при этом может остаться недоступной.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Simulation period", ru: "Период симуляции" }, value: { en: "175 days", ru: "175 дней" }, tone: "info" },
+      { label: { en: "Basket cuts in simulation", ru: "Сокращения корзин в симуляции" }, value: "30 → 1", tone: "violet" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How the fund’s result is calculated", ru: "Как считается результат фонда" },
+        subtitle: {
+          en: "A strategy can hold the same position while the fund changes its stake. Each period counts at the share the fund held then.",
+          ru: "Пока сделка открыта, фонд может менять свою долю в стратегии. Для каждого периода берём ту долю, которая действовала в это время.",
+        },
+        steps: [
+          {
+            label: { en: "Before the fund invests", ru: "До вложения" },
+            value: { en: "Strategy only", ru: "Только стратегия" },
+            detail: { en: "Earlier gains and losses stay with the strategy.", ru: "Доход и убыток за это время остаются у стратегии." },
+            tone: "info",
+          },
+          {
+            label: { en: "While invested", ru: "Пока фонд участвует" },
+            value: { en: "Actual stake", ru: "Фактическая доля" },
+            detail: { en: "Add up the fund’s share of each period’s result.", ru: "Складываем прибыль и убытки с учётом доли фонда." },
+            tone: "violet",
+          },
+          {
+            label: { en: "After a full exit", ru: "После полного выхода" },
+            value: { en: "Fresh start", ru: "Новый отсчёт" },
+            detail: { en: "If the fund returns, the calculation starts over.", ru: "При повторном входе считаем результат заново." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Three updates by topic", ru: "Три обновления по направлениям" },
+        segments: [
+          { category: "ui", count: 1, detail: { en: "Fund reports and position search", ru: "Отчёты фонда и поиск позиций" } },
+          { category: "safety", count: 1, detail: { en: "Risk limits for individual coins", ru: "Лимиты риска по отдельным монетам" } },
+          { category: "architecture", count: 1, detail: { en: "Delivery of completed forecasts", ru: "Отправка готовых прогнозов" } },
+        ],
+      },
+    ],
+    prs: [
+      { number: 508, title: "Объединить 15 веток аудита с исправлениями отчётов фонда, контроля риска, защиты резерва и поиска позиций", date: "2026-12-25" },
+      { number: 492, title: "Ограничить ожидание расчётов CrowdCent и отправлять готовые прогнозы при частичном сбое", date: "2026-12-25" },
+      { number: 490, title: "Ограничивать риск отдельной монеты внутри корзины до общей проверки фонда", date: "2026-12-25" },
+    ],
+  },
   {
     id: "daily-2026-12-24",
     era: "ai-arena-v3",
     date: "2026-12-24",
     versionTag: "2026-12-24 · 42 PRs",
     categories: ["yield", "safety", "ui", "architecture"],
-    isFeatured: true,
     title: {
       en: "Yield Reserve stablecoin guard, Testnet isolation, 127-strategy zero-risk lab & honest full-desk reporting",
       ru: "Защита резерва от просадки стейблкоинов, изоляция Testnet, полигон 127 стратегий и честные отчёты во всех таблицах",
