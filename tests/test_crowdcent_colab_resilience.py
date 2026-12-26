@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -9,8 +10,9 @@ from typing import Any
 
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
-from hl_quant.apps.crowdcent import colab_runner
+from hl_quant.apps.crowdcent import colab_runner, v3_pipeline
 from hl_quant.apps.crowdcent.colab_runner import (
     ColabRuntimeConfig,
     _resolve_colab_auth_mode,
@@ -239,3 +241,311 @@ def test_partial_batch_success_submits_completed_slots_before_raising(
             cc_client=_FakeClient(),  # type: ignore[arg-type]
         )
     assert len(submitted) == 1
+
+
+class _StubCrowdCentClient:
+    def __init__(self, *, fail_submit: bool = False) -> None:
+        self.fail_submit = fail_submit
+        self.submitted: list[int] = []
+
+    def resolve_training_download_url(self, _v: str) -> str:
+        return "https://example.com/train.parquet"
+
+    def resolve_inference_download_url(self, _p: str) -> tuple[str, str]:
+        return "https://example.com/inf.parquet", "current"
+
+    def resolve_meta_model_download_url(self) -> str:
+        return "https://example.com/meta.parquet"
+
+    def list_submissions(self) -> list[dict[str, Any]]:
+        return []
+
+    def get_current_period(self) -> dict[str, Any]:
+        return {"release_date": "2026-12-26T14:00:00Z"}
+
+    def submit_predictions(
+        self,
+        _path: Path,
+        *,
+        slot: int,
+        queue_next: bool,
+        is_experimental: bool,
+        notes: str,
+    ) -> dict[str, Any]:
+        if self.fail_submit:
+            raise RuntimeError("HTTP 500")
+        self.submitted.append(slot)
+        return {"id": 200 + slot, "slot": slot, "http_status": 201}
+
+    def download_inference_data(self, _period: str, dest: Path) -> Path:
+        dest.write_bytes(b"PAR1infPAR1")
+        return dest
+
+    def close(self) -> None:
+        pass
+
+
+def test_colab_total_failure_falls_back_to_local_when_enabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cache")
+    cfg.cache_dir.mkdir(parents=True)
+    client = _StubCrowdCentClient()
+    captured: dict[str, Any] = {}
+
+    monkeypatch.setattr(colab_runner, "_submitted_slots_for_current_period", lambda *_a, **_k: set())
+    monkeypatch.setattr(colab_runner, "_build_src_archive", lambda _r, dest: dest.write_bytes(b"tgz") and dest)
+    monkeypatch.setattr(
+        colab_runner,
+        "_run_single_vm_batch",
+        lambda **_kw: (_ for _ in ()).throw(RuntimeError("Allocation refused")),
+    )
+
+    def fake_local(local_cfg: CrowdCentConfig, **kwargs: Any) -> dict[str, Any]:
+        captured["cfg"] = local_cfg
+        captured.update(kwargs)
+        return {
+            "skipped": False,
+            "inference_source": "current",
+            "inference_date": "2026-12-26",
+            "n_rows": 2,
+            "used_lightgbm": False,
+            "submitted_slots": [{"slot": s} for s in kwargs["only_slots"]],
+            "skipped_slots": [],
+        }
+
+    monkeypatch.setattr(colab_runner, "run_daily_multi_slot", fake_local)
+
+    res = run_daily_multi_slot_colab(
+        cfg,
+        include_experimental=True,
+        predict_only=False,
+        runtime=ColabRuntimeConfig(parallel_vms=2, colab_bin="colab", fallback_local=True),
+        cc_client=client,  # type: ignore[arg-type]
+    )
+    assert captured["only_slots"] == [1, 2, 3, 4, 5]
+    assert captured["predict_only"] is False
+    assert captured["cc_client"] is client
+    assert res["compute_backend"] == "local_fallback"
+    assert res["colab_fallback_used"] is True
+    assert len(res["failed_batches"]) == 2
+    assert res["vm_runs"] == []
+
+
+def test_colab_partial_failure_falls_back_only_for_failed_slots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cache")
+    cfg.cache_dir.mkdir(parents=True)
+    client = _StubCrowdCentClient()
+    captured: dict[str, Any] = {}
+
+    monkeypatch.setattr(colab_runner, "_submitted_slots_for_current_period", lambda *_a, **_k: set())
+    monkeypatch.setattr(colab_runner, "_build_src_archive", lambda _r, dest: dest.write_bytes(b"tgz") and dest)
+
+    def fake_batch(*, batch_idx: int, slots: list[dict[str, Any]], **_kwargs: Any) -> dict[str, Any]:
+        if batch_idx == 1:
+            raise RuntimeError("Allocation refused")
+        out_slots: list[dict[str, Any]] = []
+        for sp in slots:
+            slot_num = int(sp["slot"])
+            pq = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
+            pd.DataFrame({"id": ["BTC", "ETH"], "pred_10d": [0.2, 0.8], "pred_30d": [0.3, 0.7]}).to_parquet(
+                pq, index=False
+            )
+            out_slots.append(
+                {
+                    "slot": slot_num,
+                    "preset": str(sp["preset"]),
+                    "is_experimental": bool(sp["is_experimental"]),
+                    "notes": "ok",
+                    "submission_path": str(pq),
+                }
+            )
+        return {
+            "session_name": f"hlcc-{batch_idx}",
+            "gpu_tier": "CPU",
+            "hardware": {"gpu": None},
+            "remote_wall_seconds": 10.0,
+            "total_wall_seconds": 15.0,
+            "inference_date": "2026-12-26",
+            "n_rows": 2,
+            "expected_ids": ["BTC", "ETH"],
+            "used_lightgbm": True,
+            "slots": out_slots,
+        }
+
+    def fake_local(_local_cfg: CrowdCentConfig, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {
+            "skipped": False,
+            "used_lightgbm": False,
+            "submitted_slots": [{"slot": s, "source": "local"} for s in kwargs["only_slots"]],
+            "skipped_slots": [],
+        }
+
+    monkeypatch.setattr(colab_runner, "_run_single_vm_batch", fake_batch)
+    monkeypatch.setattr(colab_runner, "run_daily_multi_slot", fake_local)
+
+    res = run_daily_multi_slot_colab(
+        cfg,
+        force=True,
+        include_experimental=True,
+        runtime=ColabRuntimeConfig(parallel_vms=2, colab_bin="colab", fallback_local=True),
+        cc_client=client,  # type: ignore[arg-type]
+    )
+    assert sorted(client.submitted) == [2, 3]
+    assert captured["only_slots"] == [1, 4, 5]
+    assert res["compute_backend"] == "colab+local_fallback"
+    assert res["colab_fallback_used"] is True
+    assert res["local_fallback_slots"] == [1, 4, 5]
+    assert [int(s["slot"]) for s in res["submitted_slots"]] == [1, 2, 3, 4, 5]
+
+
+def test_colab_submit_error_not_swallowed_by_local_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cache")
+    cfg.cache_dir.mkdir(parents=True)
+    client = _StubCrowdCentClient(fail_submit=True)
+    local_called = False
+
+    monkeypatch.setattr(colab_runner, "_submitted_slots_for_current_period", lambda *_a, **_k: set())
+    monkeypatch.setattr(colab_runner, "_build_src_archive", lambda _r, dest: dest.write_bytes(b"tgz") and dest)
+
+    def fake_batch(*, batch_idx: int, slots: list[dict[str, Any]], **_kwargs: Any) -> dict[str, Any]:
+        slot_num = int(slots[0]["slot"])
+        pq = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
+        pd.DataFrame({"id": ["BTC", "ETH"], "pred_10d": [0.2, 0.8], "pred_30d": [0.3, 0.7]}).to_parquet(pq, index=False)
+        return {
+            "session_name": f"hlcc-{batch_idx}",
+            "gpu_tier": "T4",
+            "hardware": {"gpu": "T4"},
+            "remote_wall_seconds": 10.0,
+            "total_wall_seconds": 15.0,
+            "inference_date": "2026-12-26",
+            "n_rows": 2,
+            "expected_ids": ["BTC", "ETH"],
+            "used_lightgbm": True,
+            "slots": [
+                {
+                    "slot": slot_num,
+                    "preset": str(slots[0]["preset"]),
+                    "is_experimental": False,
+                    "notes": "ok",
+                    "submission_path": str(pq),
+                }
+            ],
+        }
+
+    def fake_local(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        nonlocal local_called
+        local_called = True
+        return {}
+
+    monkeypatch.setattr(colab_runner, "_run_single_vm_batch", fake_batch)
+    monkeypatch.setattr(colab_runner, "run_daily_multi_slot", fake_local)
+
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        run_daily_multi_slot_colab(
+            cfg,
+            include_experimental=False,
+            runtime=ColabRuntimeConfig(parallel_vms=1, colab_bin="colab", fallback_local=True),
+            cc_client=client,  # type: ignore[arg-type]
+        )
+    assert local_called is False
+
+
+def test_cli_submit_daily_colab_fallback_local_default_true(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_crowdcent_ranking.py"
+    spec = importlib.util.spec_from_file_location("run_hl_crowdcent_ranking_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    captured_runtimes: list[ColabRuntimeConfig] = []
+
+    monkeypatch.setattr(mod, "_bootstrap_env", lambda _c=None: CrowdCentConfig(cache_dir=tmp_path / "cache"))
+
+    def fake_colab(_cfg: CrowdCentConfig, **kwargs: Any) -> dict[str, Any]:
+        captured_runtimes.append(kwargs["runtime"])
+        return {"skipped": False, "compute_backend": "colab"}
+
+    monkeypatch.setattr(mod, "run_daily_multi_slot_colab", fake_colab)
+    runner = CliRunner()
+
+    res_default = runner.invoke(mod.app, ["submit-daily-colab"])
+    assert res_default.exit_code == 0, res_default.output
+    assert captured_runtimes[-1].fallback_local is True
+
+    res_disabled = runner.invoke(mod.app, ["submit-daily-colab", "--no-fallback-local"])
+    assert res_disabled.exit_code == 0, res_disabled.output
+    assert captured_runtimes[-1].fallback_local is False
+
+
+def test_run_daily_multi_slot_filters_only_slots_and_respects_predict_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir(parents=True)
+    train_pq = cache_dir / "training_data_3.0.parquet"
+    inf_pq = cache_dir / "inference_current.parquet"
+    meta_pq = cache_dir / "meta_model.parquet"
+    train_pq.write_bytes(b"PAR1trainPAR1")
+    inf_pq.write_bytes(b"PAR1infPAR1")
+    meta_pq.write_bytes(b"PAR1metaPAR1")
+
+    client = _StubCrowdCentClient()
+    captured_specs: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(v3_pipeline, "_is_cache_fresh", lambda _p: True)
+
+    def fake_download_inf(_period: str, dest: Path) -> Path:
+        dest.write_bytes(b"PAR1infPAR1")
+        return dest
+
+    monkeypatch.setattr(client, "download_inference_data", fake_download_inf)
+
+    def fake_train(_cfg: CrowdCentConfig, pending_specs: list[dict[str, Any]], **_kwargs: Any) -> dict[str, Any]:
+        captured_specs.extend(pending_specs)
+        return {
+            "inference_date": "2026-12-26",
+            "n_rows": 2,
+            "used_lightgbm": False,
+            "macro_refresh_status": {},
+            "funding_cut_off_coins": 0,
+            "skipped_slots": [],
+            "slots": [
+                {
+                    "slot": int(sp["slot"]),
+                    "preset": str(sp["preset"]),
+                    "is_experimental": bool(sp["is_experimental"]),
+                    "notes": "dry run",
+                    "submission_path": str(cache_dir / f"submission_slot{int(sp['slot'])}.parquet"),
+                }
+                for sp in pending_specs
+            ],
+        }
+
+    monkeypatch.setattr(v3_pipeline, "train_and_predict_slot_specs", fake_train)
+
+    cfg = CrowdCentConfig(cache_dir=cache_dir, hypercore_cache_dir=cache_dir / "hc")
+    res = v3_pipeline.run_daily_multi_slot(
+        cfg,
+        include_experimental=True,
+        predict_only=True,
+        only_slots={1},
+        cc_client=client,  # type: ignore[arg-type]
+    )
+    assert [int(sp["slot"]) for sp in captured_specs] == [1]
+    assert client.submitted == []
+    assert res["predict_only"] is True
+    assert [int(s["slot"]) for s in res["submitted_slots"]] == [1]
+    assert "receipt" not in res["submitted_slots"][0]
