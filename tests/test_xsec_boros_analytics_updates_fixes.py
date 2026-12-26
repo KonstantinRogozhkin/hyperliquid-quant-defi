@@ -273,7 +273,8 @@ def test_listing_short_writes_open_row_and_timelines(tmp_path: Path) -> None:
 
 
 def test_analytics_window_slicing_rebasing_and_window_applied(tmp_path: Path) -> None:
-    now_dt = datetime.now(tz=timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    # The payload reads the UTC clock. A tick at noon would be in the future on morning runs.
+    now_dt = datetime.now(tz=timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     sp_dir = tmp_path / "hl_spot_perp_paper"
     sp_dir.mkdir(parents=True)
     (sp_dir / "state.json").write_text(json.dumps({"starting_capital_usd": 100_000.0, "equity_usd": 115_000.0}), encoding="utf-8")
