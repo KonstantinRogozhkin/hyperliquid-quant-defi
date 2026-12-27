@@ -63,7 +63,7 @@ describe("system status", () => {
   const health = (overall_status: string, warn: number, crit = 0) => ({ system_health_flags: { overall_status, summary: { warn, crit } } });
   it.each([
     [overview({ ...worker, ...health("OK", 0) }), false, "System Online", "var(--green)"],
-    [overview({ ...worker, ...health("WARN", 2) }), false, "Online · warnings: 2", "var(--amber)"],
+    [overview({ ...worker, ...health("WARN", 2) }), false, "Warnings: 2", "var(--amber)"],
     [overview({ ...worker, ...health("WARN", 2) }), true, "Service online", "var(--green)"],
     [overview({ ...worker, ...health("CRIT", 1, 1) }), true, "Needs attention", "var(--amber)"],
     [overview(worker), false, "Worker online", "var(--green)"],

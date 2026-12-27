@@ -41,7 +41,7 @@ export function systemStatus(
     const title = t(`Worker online. Doctor warnings: ${count}`, `Воркер в сети. Предупреждений Doctor: ${count}`);
     return simple
       ? line(worker, "var(--green)", t("Service online", "Сервис работает"), title)
-      : line(worker, "var(--amber)", t(`Online · warnings: ${count}`, `В сети · предупреждений: ${count}`), title);
+      : line(worker, "var(--amber)", t(`Warnings: ${count}`, `Предупреждений: ${count}`), title);
   }
   if (!health) return line(worker, "var(--green)", t("Worker online", "Воркер в сети"));
   return line(worker, "var(--green)", simple ? t("System running smoothly", "Система работает стабильно") : t("System Online", "Система в норме"));

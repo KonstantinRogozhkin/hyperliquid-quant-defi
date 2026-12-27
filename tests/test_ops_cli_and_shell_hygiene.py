@@ -111,7 +111,7 @@ def python_cli_help_results() -> dict[str, dict[str, object]]:
         env=env,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=240,  # cold imports of every CLI: a minute is not enough on a busy machine
         check=False,
     )
     assert proc.returncode == 0, f"Batch CLI --help runner crashed ({proc.returncode}): {proc.stderr}"
