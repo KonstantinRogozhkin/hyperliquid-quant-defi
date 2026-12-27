@@ -25,7 +25,7 @@ Run wide, hypothesis-driven research aimed at **real net APR/Sharpe uplift of th
 1. **Stage 0 — Fast Screen (<= 2 min/family)**
    - Verify economic mechanism first (who is on the other side and why the edge persists).
    - Compute net PnL with realistic Hyperliquid fees (**maker ALO 1.5 bps** / **taker 4.5–5 bps**, funding included) and check rough correlation against the **live production pool** (`/api/v1/promoted-alphas`).
-   - Rejected ideas get **1 line in the summary table** — no `comparison.html`, no 10k bootstrap, no `bundle.py`, no `forward.json`.
+   - Rejected ideas get **1 trial-journal record and 1 line in the summary table** — no `comparison.html`, no 10k bootstrap, no `bundle.py`, no `forward.json`.
 2. **Stage 1 — Horizon-Matched Stress (Stage 0 survivors only)**
    - Match holding horizon to signal half-life: **5m–48h** for microstructure/basis/first-exit, **weekly+** for carry/macro/LST.
    - Test on **both** the liquid top-26 universe and expanded alt universe (never exclude top-26 by default).
@@ -38,6 +38,21 @@ Run wide, hypothesis-driven research aimed at **real net APR/Sharpe uplift of th
      - **(c) Leg/engine upgrade:** replace ordinary spot with LST, add cross-sleeve netting, or scale the active sleeves' risk by a regime overlay.
    - Prove a fund-level change as a virtual portfolio (`config/portfolios/<id>.yaml`); the Promotion Gate scores it against the live fund.
    - Freeze `forward.json` only for the top 1–3 locked candidates that pass Stage 1.
+
+### Trial Journal (mandatory)
+
+A Sharpe ratio is evidence only next to the number of variants tried to find it. Record **every** checked variant, the rejected ones first of all, in the same step that computes its daily net returns. Do not leave it for the end of the session: the 2026-12-22 hunt saved daily series only for the top 5 of each track, and 56 of its 96 trials can no longer be measured.
+
+```bash
+.venv/bin/python scripts/analytics/trial_ledger.py record --session <id> --return-class C --mechanism "<same wording for every variant>" \
+  --variant "<coins, windows, horizon>" --venue-scope forward_paper_external --verdict drop --returns daily.csv
+.venv/bin/python scripts/analytics/trial_ledger.py summary
+```
+
+- `--returns` takes net-of-cost returns: a `day,ret` CSV/parquet, or the sandbox `--save-series` `.npz`. For a sandbox strategy also pass `--strategy` and `--config-json`. A variant dropped before it had a series is recorded without `--returns` and still counts.
+- Another window, coin set, horizon or data period is another trial. An exact rerun adds nothing.
+- `--verdict` is the decision at that moment; a record is not updated later. `summary` shows the DSR and FDR of every trial against all sessions together, so read it before a forward lock.
+- The journal (`.neira/research-cache/trials.jsonl` in the main checkout) is append-only and shared by all worktrees: never edit, trim or delete it, also not during disk cleanup.
 
 ## 3. Six Orthogonal Return-Source Classes
 
@@ -62,4 +77,4 @@ Spread session effort across genuinely different economic engines:
 ## 5. Safety & Output Contract
 
 - Research stays strictly isolated from live capital, promoted-alpha registry, secrets, and real order execution (`TESTNET_API_URL` hard-pin unchanged).
-- End every research session with a concise matrix: `Class | Hypothesis | Fee/Horizon | Net PnL | Live-Pool r | Fund Δ | Verdict (Keep / Refine / Drop)` plus disk footprint used.
+- End every research session with a concise matrix: `Class | Hypothesis | Fee/Horizon | Net PnL | Live-Pool r | Fund Δ | Verdict (Keep / Refine / Drop)` plus disk footprint used. Every row of the matrix must have its trial-journal record.
