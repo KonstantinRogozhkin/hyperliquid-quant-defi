@@ -554,6 +554,8 @@ def _mexc_client(rates: dict[str, str]) -> httpx.Client:
             return httpx.Response(200, json={"success": True, "data": {"symbol": symbol, "fundingRate": rates[symbol], "collectCycle": 4, "nextSettleTime": 4e12}})
         return httpx.Response(200, json={"success": True, "data": []})
 
+    # Mock clients are cached by id(transport), and a new one can get the id of a collected one, with its intervals.
+    cpp._MEXC_FUNDING_META_CACHE.clear()
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 

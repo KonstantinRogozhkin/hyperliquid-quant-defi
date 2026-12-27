@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant import alpha_families as af
+from hl_quant.common.forward_provenance import ForwardProvenance
 from hl_quant.common.kernel_jail import warn_missing_layers
 from hl_quant.common.strategy_guard import (
     SAFE_BUILTIN_NAMES,
@@ -101,20 +102,6 @@ class NeutralityLimits:
     max_gross_leverage: float = 1.0
     max_single_coin_weight: float = 0.25
     max_abs_btc_corr: float = 0.15
-
-
-@dataclass(frozen=True, slots=True)
-class ForwardProvenance:
-    """Cryptographic and temporal provenance required for auditable forward-hold verdicts."""
-
-    code_sha256: str
-    data_sha256: str
-    config_sha256: str
-    submitted_at_ms: int
-    build_sha: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)

@@ -21,7 +21,7 @@
  "hl_cross_dex_paper.py": 51,
  "hl_diagnostics_doctor.py": 69,
  "hl_frontier_persistence.py": 356,
- "hl_funding_settlement_study.py": 1312,
+ "hl_funding_settlement_study.py": 1281,
  "hl_funding_survival.py": 647,
  "hl_gate_counterfactual.py": 1137,
  "hl_hip3_builder_arb.py": 722,
@@ -84,7 +84,7 @@
  "promoted_pool_policy.py": 95,
  "publication.py": 257,
  "scheduler.py": 151,
- "strategy_sandbox.py": 1357,
+ "strategy_sandbox.py": 1344,
  "telegram_ai_explainer.py": 1293,
  "universe_selection.py": 479,
  "walk_forward.py": 499
