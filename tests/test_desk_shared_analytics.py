@@ -8,6 +8,7 @@ import io
 import os
 from pathlib import Path
 from threading import Event
+import time
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -172,7 +173,11 @@ def test_background_refresh_cannot_relabel_an_old_response(tmp_path: Path, monke
         assert (stale.content, stale.headers["etag"]) == (first.content, first.headers["etag"])
     finally:
         finish.set()
-    assert client.get("/api/v1/strategies/spot_perp").json()["summary"]["equity_usd"] == 125
+    # The rebuild runs in its own thread: until it is stored, the old copy is still the right answer.
+    deadline = time.monotonic() + 5.0
+    while (equity := client.get("/api/v1/strategies/spot_perp").json()["summary"]["equity_usd"]) != 125 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert equity == 125
     fresh = client.get("/api/v1/analytics", headers={"If-None-Match": first.headers["etag"]})
     assert fresh.status_code == 200 and fresh.headers["etag"] != first.headers["etag"]
     assert fresh.json() == _snapshot(1.25)
