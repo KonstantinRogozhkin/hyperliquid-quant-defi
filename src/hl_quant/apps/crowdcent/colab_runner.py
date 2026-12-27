@@ -253,7 +253,7 @@ class ColabRuntimeConfig:
     exec_idle_timeout_s: float = 300.0
     exec_timeout_s: float = 1500.0
     exec_retries: int = 1
-    gpu_fallbacks: tuple[str, ...] = ("T4", "CPU")
+    gpu_fallbacks: tuple[str, ...] = ("T4", "L4")
     fallback_local: bool = False
 
 

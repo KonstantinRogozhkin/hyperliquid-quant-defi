@@ -549,3 +549,51 @@ def test_run_daily_multi_slot_filters_only_slots_and_respects_predict_only(
     assert res["predict_only"] is True
     assert [int(s["slot"]) for s in res["submitted_slots"]] == [1]
     assert "receipt" not in res["submitted_slots"][0]
+
+
+def test_gpu_batch_never_falls_back_to_colab_cpu(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert ColabRuntimeConfig().gpu_fallbacks == ("T4", "L4")
+
+    archive = tmp_path / "src.tar.gz"
+    archive.write_bytes(b"tgz")
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cache")
+    cfg.cache_dir.mkdir(parents=True)
+    new_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "new" in cmd:
+            new_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 1, "", "Allocation refused")
+
+    monkeypatch.setattr(colab_runner.subprocess, "run", fake_run)
+
+    with pytest.raises(RuntimeError, match="Failed to provision Colab VM"):
+        _run_single_vm_batch(
+            batch_idx=1,
+            slots=[{"slot": 1, "preset": "v6_grandmaster", "is_experimental": False, "notes": "gpu"}],
+            cfg=cfg,
+            runtime=ColabRuntimeConfig(colab_bin="colab", auth_mode="adc", exec_retries=0),
+            colab_bin="colab",
+            archive_path=archive,
+            urls={"training": "u1", "inference": "u2", "meta_model": None},
+        )
+    assert len(new_cmds) == 2
+    assert all("--gpu" in cmd for cmd in new_cmds)
+    assert [cmd[cmd.index("--gpu") + 1] for cmd in new_cmds] == ["T4", "L4"]
+
+    new_cmds.clear()
+    with pytest.raises(RuntimeError, match="Failed to provision Colab VM"):
+        _run_single_vm_batch(
+            batch_idx=2,
+            slots=[{"slot": 2, "preset": "v3_high_unique", "is_experimental": True, "notes": "cpu"}],
+            cfg=cfg,
+            runtime=ColabRuntimeConfig(colab_bin="colab", auth_mode="adc", exec_retries=0),
+            colab_bin="colab",
+            archive_path=archive,
+            urls={"training": "u1", "inference": "u2", "meta_model": None},
+        )
+    assert len(new_cmds) == 1
+    assert "--gpu" not in new_cmds[0]
