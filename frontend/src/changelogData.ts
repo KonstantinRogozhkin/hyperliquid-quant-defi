@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 7075, // 6,614 backend + 461 frontend
+  automatedTests: 7080, // 6,619 backend + 461 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–25, 2026", ru: "18–25 дек 2026" },
+    range: { en: "Dec 18–26, 2026", ru: "18–26 дек 2026" },
     label: {
       en: "V5 demo fund, strategy trials and risk limits",
       ru: "Демофонд V5, проверка стратегий и лимиты риска",
     },
     subtitle: {
-      en: "How the fund allocates capital, protects reserves and accounts for open positions",
-      ru: "Как фонд распределяет капитал, защищает резерв и считает результат по открытым позициям",
+      en: "Reserve protection, open positions and daily forecasts",
+      ru: "Защита резерва, открытые позиции и ежедневные прогнозы",
     },
     accent: "violet",
   },
@@ -572,16 +572,93 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Открытые позиции, риск по монетам и отправка прогнозов",
     },
   },
+  {
+    date: "2026-12-26",
+    shortLabel: "26 Dec",
+    prs: 1,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "CrowdCent can finish forecasts locally if Google Colab fails",
+      ru: "Резервный расчёт прогнозов CrowdCent при сбое Google Colab",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-26",
+    era: "ai-arena-v3",
+    date: "2026-12-26",
+    versionTag: "2026-12-26 · 1 PR",
+    categories: ["architecture"],
+    isFeatured: true,
+    title: {
+      en: "CrowdCent forecasts can continue without Google Colab",
+      ru: "Прогнозы CrowdCent можно рассчитать и при сбое Google Colab",
+    },
+    summary: {
+      en: "If Google Colab is unavailable, the daily forecast run automatically switches to the local computer. If only part of the run fails, the computer picks up just the missing forecasts. Completed forecasts stay intact and are sent only once.",
+      ru: "Если Google Colab недоступен, ежедневный расчёт прогнозов автоматически продолжается на локальном компьютере. При частичном сбое он берёт на себя только недостающие прогнозы. Готовые результаты сохраняются, повторно отправлять их не нужно.",
+    },
+    highlights: [
+      {
+        category: "architecture",
+        en: "Computing a forecast and submitting it are separate steps. If a forecast fails validation or CrowdCent rejects it, the report still shows the error even when the local calculation succeeds.",
+        ru: "Расчёт и отправка прогноза проверяются отдельно. Если прогноз не прошёл проверку или CrowdCent его не принял, ошибка останется в отчёте даже после успешного расчёта на компьютере.",
+      },
+    ],
+    impacts: [
+      { label: { en: "New automated checks", ru: "Новых автопроверок" }, value: "5", tone: "info" },
+      { label: { en: "Duplicate submissions in the test", ru: "Повторных отправок в тесте" }, value: "0", tone: "ok" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "A partial outage in a test run", ru: "Как прошёл тест с частичным сбоем" },
+        subtitle: {
+          en: "We simulated an outage during a run of five forecasts. The test measured recovery. It did not assess forecast accuracy.",
+          ru: "Во время расчёта пяти прогнозов мы смоделировали сбой. Тест проверял восстановление расчёта. Точность прогнозов в нём не оценивали.",
+        },
+        steps: [
+          {
+            label: { en: "Google Colab", ru: "Google Colab" },
+            value: { en: "2 ready", ru: "Готово 2 из 5" },
+            detail: { en: "Both completed forecasts were kept.", ru: "Два результата сохранились." },
+            tone: "info",
+          },
+          {
+            label: { en: "Local computer", ru: "Локальный компьютер" },
+            value: { en: "3 remaining", ru: "Ещё 3" },
+            detail: { en: "Only the unfinished work moved here.", ru: "Досчитали только недостающие прогнозы." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Combined result", ru: "Итог теста" },
+            value: { en: "5 of 5", ru: "5 из 5" },
+            detail: { en: "Each forecast appeared once.", ru: "Каждый прогноз учтён один раз." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "What changed today", ru: "Что изменилось за день" },
+        segments: [
+          { category: "architecture", count: 1, detail: { en: "Daily forecasts can recover from cloud outages", ru: "Резервный расчёт ежедневных прогнозов" } },
+        ],
+      },
+    ],
+    prs: [
+      { number: 511, title: "Продолжать расчёт прогнозов CrowdCent локально, если Google Colab недоступен", date: "2026-12-26" },
+    ],
+  },
   {
     id: "daily-2026-12-25",
     era: "ai-arena-v3",
     date: "2026-12-25",
     versionTag: "2026-12-25 · 4 PRs",
     categories: ["ui", "safety", "architecture"],
-    isFeatured: true,
     title: {
       en: "How much did the demo fund earn on its open positions?",
       ru: "Сколько демофонд заработал на открытых позициях?",
