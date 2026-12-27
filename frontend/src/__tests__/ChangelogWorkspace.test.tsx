@@ -108,6 +108,12 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
 
+    const dec26 = screen.getByTestId("changelog-entry-daily-2026-12-26");
+    const recovery = within(dec26).getByTestId("changelog-vis-flow-daily-2026-12-26");
+    expect(within(recovery).getByText("Как прошёл тест с частичным сбоем")).toBeVisible();
+    expect(within(recovery).getByText("5 из 5")).toBeVisible();
+    expect(within(dec26).getByTestId("changelog-vis-breakdown-daily-2026-12-26")).toBeInTheDocument();
+
     const dec25 = screen.getByTestId("changelog-entry-daily-2026-12-25");
     const attribution = within(dec25).getByTestId("changelog-vis-flow-daily-2026-12-25");
     expect(within(attribution).getByText("Фактическая доля")).toBeVisible();
