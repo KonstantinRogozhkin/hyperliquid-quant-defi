@@ -309,11 +309,10 @@ def mark_pairs(
         tick_basis_mtm_usd += basis_pnl
 
     # 2. Bounded NAV Sanity Guard
-    # The relief of a liquidated leg is booked at the forced close, after this guard: count it in now.
+    # The relief of a liquidated leg is booked at the forced close, after this guard: a jump in either reading counts.
     pending_relief_usd = sum(liquidation_relief_usd(p) for p in positions.values() if p.get("split_margin_leg_liquidated"))
-    raw_tick_pnl = TickPnl(
-        funding=tick_funding_usd, mark=tick_basis_mtm_usd + pending_relief_usd, reserve_yield=tick_idle_yield_usd
-    ).gross
+    marked_pnl = TickPnl(funding=tick_funding_usd, mark=tick_basis_mtm_usd, reserve_yield=tick_idle_yield_usd).gross
+    raw_tick_pnl = max(marked_pnl, marked_pnl + pending_relief_usd, key=abs)
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_raw = as_int(tick.state.get("nav_guard_pending_ms"), 0)
     nav_guard_pending: int | None = pending_raw if pending_raw > 0 else None

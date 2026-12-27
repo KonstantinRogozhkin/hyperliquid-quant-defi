@@ -285,8 +285,9 @@ def apply_nav_guard(tick: CrossDexTick, positions_backup: dict[str, dict[str, An
     tick_basis_mtm_usd = tick.tick_basis_mtm_usd
     tick_idle_yield_usd = tick.tick_idle_yield_usd
     prev_equity = as_float(state.get("equity_usd"), cfg.starting_capital_usd)
-    # The relief of a liquidated pool is booked at the forced close, after this guard: count it in now.
-    raw_tick_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd + sum(tick.venue_relief_by_coin.values())
+    # The relief of a liquidated pool is booked at the forced close, after this guard: a jump in either reading counts.
+    marked_pnl = tick_funding_usd + tick_basis_mtm_usd + tick_idle_yield_usd
+    raw_tick_pnl = max(marked_pnl, marked_pnl + sum(tick.venue_relief_by_coin.values()), key=abs)
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_raw = as_int(state.get("nav_guard_pending_ms"), 0)
     nav_guard_pending: int | None = pending_raw if pending_raw > 0 else None

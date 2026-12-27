@@ -206,7 +206,7 @@
      "est_concave_impact_bps": 0.0,
      "limit_px": 2500.2,
      "mode": "dry_run",
-     "notional_usd": 1000.08,
+     "notional_usd": 999.83,
      "oid": 100002,
      "recommended_pause_sec": 0.0,
      "reduce_only": false,
@@ -226,7 +226,7 @@
      },
      "side": "sell",
      "status": "simulated_alo",
-     "sz": 0.4,
+     "sz": 0.3999,
      "tif": "Alo"
     }
    ],
@@ -270,7 +270,7 @@
    "telegram": null,
    "testnet_url": "https://api.hyperliquid-testnet.xyz",
    "thin_book_blocked_coins": [],
-   "total_notional_usd": 1024.09,
+   "total_notional_usd": 1023.84,
    "toxic_asset_blocked_coins": [
     "THIN"
    ],

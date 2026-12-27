@@ -296,8 +296,10 @@ def apply_nav_guard(tk: Hip3Tick) -> None:
     ts_ms = tk.ts_ms
     # 1b. Bounded NAV Sanity Guard (clamp anomalous single-tick MTM jump until >= 1h confirmation)
     prev_equity = as_float(state.get("equity_usd"), cfg.starting_capital_usd)
-    # Two legs jumping together cancel out here, and the relief of the liquidated one then appears at the close.
-    raw_tick_pnl = tk.tick_funding_usd + tk.tick_basis_mtm_usd + tk.tick_idle_yield_usd + _pending_liquidation_relief_usd(tk)
+    # Both readings count. Two legs jumping together cancel out in the marks, and the relief of the liquidated one
+    # appears at the close; a jump of one leg shows in the marks, and the relief would hide it.
+    marked_pnl = tk.tick_funding_usd + tk.tick_basis_mtm_usd + tk.tick_idle_yield_usd
+    raw_tick_pnl = max(marked_pnl, marked_pnl + _pending_liquidation_relief_usd(tk), key=abs)
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_raw = as_int(state.get("nav_guard_pending_ms"), 0)
     tk.nav_guard_pending = pending_raw if pending_raw > 0 else None

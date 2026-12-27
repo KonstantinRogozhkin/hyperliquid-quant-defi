@@ -12,7 +12,7 @@ Safety contract:
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import fcntl
 import json
 import logging
@@ -25,9 +25,11 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Protocol, S
 
 import httpx
 
-from hl_quant.common.num import opt_finite_float, strict_float
+from hl_quant.common.num import strict_float
 from hl_quant.common.io import dict_or_empty
 from hl_quant.execution.idle_targets import idle_target_reasons
+from hl_quant.execution.alo_submit import _submit_alo_orders as _submit_alo_orders
+from hl_quant.execution.testnet_account import IncompleteAccountError as IncompleteAccountError, _held_size
 from hl_quant.execution.order_replies import (
     _accepted_notional_usd as _accepted_notional_usd,
     _bbo_from_post_only_rejection as _bbo_from_post_only_rejection,
@@ -54,6 +56,7 @@ from hl_quant.risk.precision import (
     _orphan_close_px as _orphan_close_px,
     _round_hl_ioc_price as _round_hl_ioc_price,
     _safe_finite_float as _safe_finite_float,
+    _size_within_cap,
     _step_order_passive_one_tick as _step_order_passive_one_tick,
     compute_kappa_alo_passive_px as compute_kappa_alo_passive_px,
     compute_resilience_child_slice_plan as compute_resilience_child_slice_plan,
@@ -382,20 +385,6 @@ def two_sided_bbo(tops: dict[str, BookTop]) -> dict[str, tuple[float, float, int
 def fetch_testnet_bbo(client: httpx.Client, coins: list[str]) -> dict[str, tuple[float, float, int]]:
     """Return ``{coin: (best_bid, best_ask, observed_ms)}`` from Hyperliquid Testnet ``l2Book``."""
     return two_sided_bbo(fetch_testnet_book_tops(client, coins))
-
-
-class IncompleteAccountError(ValueError):
-    """The exchange answered, but without readable positions or orders: that is not a flat account."""
-
-
-def _held_size(entry: Any) -> tuple[dict[str, Any], str, float]:
-    """``(position, coin, signed size)`` of one ``assetPositions`` row; an unreadable row fails the whole snapshot."""
-    pos = entry.get("position") if isinstance(entry, dict) else None
-    coin = str(pos.get("coin") or "").strip() if isinstance(pos, dict) else ""
-    szi = opt_finite_float(pos.get("szi")) if isinstance(pos, dict) else None
-    if not isinstance(pos, dict) or not coin or szi is None:
-        raise IncompleteAccountError(f"unreadable position in clearinghouseState: {coin or 'no coin'}")
-    return pos, coin, szi
 
 
 def fetch_testnet_account(client: httpx.Client, account_address: str) -> AccountSnapshot:
@@ -1891,13 +1880,6 @@ def load_mm_calibration_kappa(data_root: Path | None) -> dict[str, dict[str, flo
     return out
 
 
-def _size_within_cap(sz: float, px: float, cap_usd: float, sz_decimals: int) -> float:
-    """``sz``, cut to what ``cap_usd`` buys at ``px`` (0 disables the cap)."""
-    if cap_usd <= 0.0 or px <= 0.0 or sz * px <= cap_usd + 1e-9:
-        return sz
-    return round_hl_size(cap_usd / px, sz_decimals)
-
-
 def _emit_sliced_alo_leg(
     coin: str,
     side: str,
@@ -3188,74 +3170,6 @@ def _load_coin_sl_cooldowns(path: Path | None, now_ms: int) -> dict[str, int]:
 
 def _save_coin_sl_cooldowns(path: Path, cooldowns: dict[str, int]) -> None:
     _atomic_write_json(path, {str(k): int(v) for k, v in sorted(cooldowns.items())})
-
-
-def _submit_alo_orders(
-    adapter: Any,
-    orders: list[PlannedOrder],
-    *,
-    meta: dict[str, AssetSpec] | None = None,
-    limits: RiskLimits | None = None,
-    retry_post_only_cross: bool = True,
-) -> list[dict[str, Any]]:
-    """Submit pure ALO batch via ``place_bulk_alo_orders`` when available, with one pure-ALO retry on post-only crosses.
-
-    The retry steps one tick away. When that would still cross the book the exchange named in the rejection (a
-    faster move), it joins the own side of that book instead.
-
-    With ``limits``, a repriced entry stays within ``max_child_usd``, and one whose price left the entry band
-    (``max_entry_oracle_dev_pct``) is not repeated: the quote it was approved on is gone, the next cycle plans anew.
-    """
-    if not orders:
-        return []
-
-    def _submit_once(batch: list[PlannedOrder]) -> list[dict[str, Any]]:
-        if hasattr(adapter, "place_bulk_alo_orders"):
-            try:
-                resps = adapter.place_bulk_alo_orders(batch)
-                if isinstance(resps, list) and len(resps) == len(batch):
-                    return resps
-            except Exception as exc:
-                err_str = f"{type(exc).__name__}: {exc}"
-                return [_unknown_status_record(o, err_str) for o in batch]
-        out_single: list[dict[str, Any]] = []
-        for o in batch:
-            try:
-                out_single.append(adapter.place_alo_order(o))
-            except Exception as exc:
-                out_single.append(_unknown_status_record(o, f"{type(exc).__name__}: {exc}"))
-        return out_single
-
-    resps = _submit_once(orders)
-    if retry_post_only_cross and len(resps) == len(orders):
-        retry_indices: list[int] = []
-        retry_batch: list[PlannedOrder] = []
-        for idx, (ord_i, resp_i) in enumerate(zip(orders, resps, strict=True)):
-            if isinstance(resp_i, dict) and _is_post_only_cross_rejection(resp_i):
-                stepped = _step_order_passive_one_tick(ord_i, (meta or {}).get(ord_i.coin))
-                if stepped is not None:
-                    bid, ask = _bbo_from_post_only_rejection(resp_i) or (0.0, 0.0)
-                    if 0.0 < bid < ask and (stepped.limit_px >= ask if ord_i.side == "buy" else stepped.limit_px <= bid):
-                        touch = bid if ord_i.side == "buy" else ask
-                        stepped = replace(stepped, limit_px=touch, notional_usd=round(ord_i.sz * touch, 2))
-                    if limits is not None and not ord_i.reduce_only:
-                        band_pct = float(limits.max_entry_oracle_dev_pct)
-                        if band_pct > 0.0 and abs(stepped.limit_px / ord_i.limit_px - 1.0) * 100.0 > band_pct:
-                            continue
-                        spec_i = (meta or {}).get(ord_i.coin)
-                        sz_i = _size_within_cap(
-                            stepped.sz, stepped.limit_px, float(limits.max_child_usd), spec_i.sz_decimals if spec_i else 2
-                        )
-                        if sz_i <= 0.0:
-                            continue
-                        stepped = replace(stepped, sz=sz_i, notional_usd=round(sz_i * stepped.limit_px, 2))
-                    retry_indices.append(idx)
-                    retry_batch.append(stepped)
-        if retry_batch:
-            retry_resps = _submit_once(retry_batch)
-            for idx, r_new in zip(retry_indices, retry_resps, strict=False):
-                resps[idx] = r_new
-    return resps
 
 
 def _ioc_filled_sz(resp: Any, sent_sz: float) -> float:
