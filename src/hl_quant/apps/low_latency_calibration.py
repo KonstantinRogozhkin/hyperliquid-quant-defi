@@ -607,6 +607,7 @@ from hl_quant.apps.low_latency_live_guard import (  # noqa: E402, F401
     _load_hwm_and_capital_base,
     _persist_live_hwm_if_higher,
     _resolve_hwm_path,
+    cancel_survivors_while_halted,
     extract_unconfirmed_cancel_orders,
     fetch_testnet_account_positions,
     fetch_testnet_live_account_bundle,

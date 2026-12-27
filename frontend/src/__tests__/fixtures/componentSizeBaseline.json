@@ -1,7 +1,7 @@
 {
  "ActivityWorkspace.tsx": 540,
  "AnalyticsRiskTab.tsx": 1290,
- "ApiWorkspace.tsx": 802,
+ "ApiWorkspace.tsx": 779,
  "AutopilotTrialBoard.tsx": 120,
  "CapitalPaybackTab.tsx": 806,
  "ChangelogWorkspace.tsx": 1116,
@@ -25,7 +25,7 @@
  "PositionSpreadModal.tsx": 772,
  "RebalanceSummary.tsx": 57,
  "ScannerPairModal.tsx": 551,
- "SimpleHome.tsx": 436,
+ "SimpleHome.tsx": 424,
  "StrategiesWorkspace.tsx": 807,
  "StrategyCatalogTable.tsx": 1503,
  "StrategyDetailModal.tsx": 686,

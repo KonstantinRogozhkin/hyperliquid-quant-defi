@@ -15,8 +15,11 @@ interface WalletSessionStore {
   refresh: () => Promise<AuthSessionPayload | null>;
   ensureLoaded: () => void;
   signIn: (profile: SiweProfileId, t: Translate) => Promise<AuthSessionPayload>;
-  /** `POST /api/v1/auth/logout` (network errors ignored), then mark the session signed out; false on an HTTP error. */
-  logout: () => Promise<boolean>;
+  /**
+   * `POST /api/v1/auth/logout`. `refused`: HTTP error, still signed in. `unconfirmed`: no network; the screen is
+   * cleared, the server session is ended as soon as the connection is back.
+   */
+  logout: () => Promise<"done" | "refused" | "unconfirmed">;
   expire: () => void;
   setSession: (next: SessionUpdate) => void;
 }
@@ -35,7 +38,7 @@ export interface WalletSession {
   ensureLoaded: () => void;
   /** Wallet prompt -> nonce -> `personal_sign` of the SIWE text -> verify. Rejects with a localised `Error`. */
   signIn: (profile: SiweProfileId) => Promise<AuthSessionPayload>;
-  /** `POST /api/v1/auth/logout`, then mark the session signed out; rejects when the server refused to end it. */
+  /** `POST /api/v1/auth/logout`, then mark the session signed out; rejects when the server has not confirmed it. */
   logout: () => Promise<void>;
   /** Mark the session signed out after a `401` from a session-gated endpoint (no network call). */
   expire: () => void;
@@ -53,6 +56,31 @@ function signedOut(prev: AuthSessionPayload | null): AuthSessionPayload {
     expires_at_utc: null,
     available_accounts: [],
   };
+}
+
+/**
+ * Set while a sign-out has not reached the server. The cookies are HttpOnly: without this a reload would find the
+ * session alive and sign the wallet back in.
+ */
+const LOGOUT_PENDING_KEY = "hl_logout_pending";
+
+function logoutPending(set?: boolean): boolean {
+  try {
+    if (set === true) window.localStorage.setItem(LOGOUT_PENDING_KEY, "1");
+    if (set === false) window.localStorage.removeItem(LOGOUT_PENDING_KEY);
+    return window.localStorage.getItem(LOGOUT_PENDING_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Ends the server session of an earlier sign-out made without network. False while it is still not confirmed. */
+async function finishLogout(): Promise<boolean> {
+  if (!logoutPending()) return true;
+  const res = await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => null);
+  if (!res?.ok) return false;
+  logoutPending(false);
+  return true;
 }
 
 function useWalletSessionStore({ autoProbe }: { autoProbe: boolean }): WalletSessionStore {
@@ -84,7 +112,8 @@ function useWalletSessionStore({ autoProbe }: { autoProbe: boolean }): WalletSes
 
   const refresh = useCallback(() => {
     const epoch = epochRef.current;
-    const probe = apiJson<AuthSessionPayload>("/api/v1/auth/session")
+    const probe = finishLogout()
+      .then((ended) => (ended ? apiJson<AuthSessionPayload>("/api/v1/auth/session") : signedOut(sessionRef.current)))
       .then((doc) => {
         if (epoch === epochRef.current && mountedRef.current) {
           sessionRef.current = doc;
@@ -106,7 +135,13 @@ function useWalletSessionStore({ autoProbe }: { autoProbe: boolean }): WalletSes
   }, [refresh]);
 
   useEffect(() => {
-    if (autoProbe) void refresh();
+    if (!autoProbe) return;
+    void refresh();
+    const retry = () => {
+      if (logoutPending()) void finishLogout();
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
   }, [autoProbe, refresh]);
 
   const signIn = useCallback(
@@ -152,6 +187,7 @@ function useWalletSessionStore({ autoProbe }: { autoProbe: boolean }): WalletSes
           if (err instanceof ApiError) throw new Error(err.detail || profile.errors.verifyFailed(t, err.status));
           throw err;
         }
+        logoutPending(false); // a new session: the old cookies are replaced
         commit(verified);
         return verified;
       } finally {
@@ -166,13 +202,12 @@ function useWalletSessionStore({ autoProbe }: { autoProbe: boolean }): WalletSes
     try {
       res = await apiFetch("/api/v1/auth/logout", { method: "POST" });
     } catch {
-      // Offline: the local session is cleared either way.
+      // No network: nothing of the wallet may stay on the screen, but only the server's answer removes the cookies.
     }
-    // The cookies are HttpOnly, only the server's answer removes them: after an HTTP error the wallet is still in.
-    if (res && !res.ok) return false;
-    epochRef.current += 1;
+    if (res && !res.ok) return "refused";
+    logoutPending(res === null);
     commit(signedOut);
-    return true;
+    return res ? "done" : "unconfirmed";
   }, [commit]);
 
   const expire = useCallback(() => {
@@ -206,8 +241,16 @@ export function useWalletSession(): WalletSession {
   const { signIn: storeSignIn, logout: storeLogout } = store;
   const signIn = useCallback((profile: SiweProfileId) => storeSignIn(profile, t), [storeSignIn, t]);
   const logout = useCallback(async () => {
-    if (await storeLogout()) return;
-    throw new Error(t("Sign-out failed: the wallet is still signed in. Try again.", "Выйти не удалось: кошелёк ещё в сессии. Повторите попытку."));
+    const outcome = await storeLogout();
+    if (outcome === "done") return;
+    throw new Error(
+      outcome === "refused"
+        ? t("Sign-out failed: the wallet is still signed in. Try again.", "Выйти не удалось: кошелёк ещё в сессии. Повторите попытку.")
+        : t(
+            "No network: the data is hidden, but the server has not confirmed the sign-out. It will be repeated when the connection is back.",
+            "Нет сети: данные скрыты, но сервер выход не подтвердил. Запрос повторится, когда связь восстановится.",
+          ),
+    );
   }, [storeLogout, t]);
   return useMemo(
     () => ({

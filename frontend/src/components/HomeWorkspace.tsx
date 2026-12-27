@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo } from "react";
 import { fundHalted, onlyTestnetHalted } from "../fundBreaker";
 import { fmtPct, fmtUsd, fx, num, nySessionLabel, signCls } from "../helpers";
 import { useLang } from "../i18n";
+import { marketSignal } from "../marketSignal";
 import type { AnalyticsPayload, AuthSessionPayload, OverviewPayload, PaybackOpenPositionRow, WorkspaceId } from "../types";
 import { isReserveDeal } from "./dealKinds";
 import { HomeActiveEngines } from "./HomeActiveEngines";
@@ -100,7 +101,8 @@ export function HomeWorkspace({
     return [...pool].sort((a, b) => (num(b.best_bid_apr_pct) ?? -Infinity) - (num(a.best_bid_apr_pct) ?? -Infinity))[0];
   }, [data]);
 
-  const anyAlert = Boolean(data?.onchain_events?.any_alert);
+  const market = marketSignal(data);
+  const anyAlert = market === "alert";
   const cbTripped = fundHalted(data);
   const activeAlertsCount = (data?.onchain_events?.active_alert_keys ?? []).length;
 
@@ -120,13 +122,11 @@ export function HomeWorkspace({
       {/* PRO: compact 1-line Market & Risk Pulse */}
       {proMode && <section className={`home-pulse-bar${anyAlert || cbTripped ? " is-alert" : ""}`}>
         <div className="home-pulse-items">
-          <span className={`home-pulse-dot ${anyAlert ? "is-warn" : data ? "is-ok" : ""}`} aria-hidden="true" />
-          <span className={anyAlert ? "warn" : data ? "pos" : "muted"} style={{ fontWeight: 600 }}>
+          <span className={`home-pulse-dot ${anyAlert ? "is-warn" : market === "calm" ? "is-ok" : ""}`} aria-hidden="true" />
+          <span className={anyAlert ? "warn" : market === "calm" ? "pos" : "muted"} style={{ fontWeight: 600 }}>
             {anyAlert
               ? t(`On-Chain Alerts (${activeAlertsCount || 1})`, `Активны on-chain алерты (${activeAlertsCount || 1})`)
-              : data
-                ? t("Market Regime: Calm", "Рынок: Спокойный режим")
-                : t("Market: no data", "Рынок: нет данных")}
+              : market === "calm" ? t("Market Regime: Calm", "Рынок: Спокойный режим") : t("Market: no data", "Рынок: нет данных")}
           </span>
           <span className="home-pulse-sep" aria-hidden="true" />
           <span>

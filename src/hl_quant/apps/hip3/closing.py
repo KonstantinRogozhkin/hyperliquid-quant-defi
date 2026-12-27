@@ -13,6 +13,7 @@ from hl_quant.apps.hip3.pricing import (
     _split_raw_l2_book,
 )
 from hl_quant.apps.hip3.state import PROTECTIVE_EXIT_REASONS
+from hl_quant.apps.hip3.valuation import liquidation_relief_usd
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.diagnostics.telemetry.recording import finalize_closed_position_timeline
 from hl_quant.persistence_clock import streak_count
@@ -187,15 +188,7 @@ def close_position(tk: Hip3Tick, close_base: str, reason: str) -> bool:
     exit_cost_bps = exit_fee_bps + exec_slip
     exit_cost_usd = exit_notional * exit_cost_bps * 1e-4
     if reason == "split_margin_leg_liquidation" and cs_mkt and cl_mkt and s_qty > 0 and l_qty > 0:
-        lev_liq = max(float(c_pos.get("per_leg_leverage") or cfg.per_leg_leverage), 1.0)
-        init_m_liq = notional / lev_liq
-        ent_s = float(c_pos.get("entry_short_px") or cs_mkt.mark_px)
-        ent_l = float(c_pos.get("entry_long_px") or cl_mkt.mark_px)
-        s_upnl_liq = -s_qty * (cs_mkt.mark_px - ent_s)
-        l_upnl_liq = l_qty * (cl_mkt.mark_px - ent_l)
-        s_def = max(0.0, -(init_m_liq + float(c_pos.get("cum_short_funding_usd", 0.0)) + s_upnl_liq))
-        l_def = max(0.0, -(init_m_liq + float(c_pos.get("cum_long_funding_usd", 0.0)) + l_upnl_liq))
-        relief = s_def + l_def
+        relief = liquidation_relief_usd(c_pos, short_px=cs_mkt.mark_px, long_px=cl_mkt.mark_px, cfg=cfg)
         if relief > 0.0:
             tk.tick_basis_mtm_usd += relief
             c_pos["cum_basis_mtm_usd"] = round(float(c_pos.get("cum_basis_mtm_usd", 0.0)) + relief, 4)

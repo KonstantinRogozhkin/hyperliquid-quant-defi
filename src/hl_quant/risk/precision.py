@@ -67,6 +67,13 @@ def round_hl_size(sz: float, sz_decimals: int) -> float:
     return math.floor(sz * factor + 1e-12) / factor
 
 
+def _size_within_cap(sz: float, px: float, cap_usd: float, sz_decimals: int) -> float:
+    """``sz``, cut to what ``cap_usd`` buys at ``px`` (0 disables the cap)."""
+    if cap_usd <= 0.0 or px <= 0.0 or sz * px <= cap_usd + 1e-9:
+        return sz
+    return round_hl_size(cap_usd / px, sz_decimals)
+
+
 def _round_hl_ioc_price(px: float, sz_decimals: int, *, side: str = "buy") -> float:
     """Round an IOC crossing price to Hyperliquid precision aggressively (ceil for buy, floor for sell)."""
     # ``round_hl_price`` uses floor for buy and ceil for sell (post-only safe). Inverting the

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiJson } from "../apiClient";
+import { copyText } from "../clipboard";
 import { useLang, type Lang } from "../i18n";
 import { getEthereumProvider } from "../siwe";
 import type {
@@ -147,8 +148,8 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/v2/architecture",
     auth: "public",
-    summaryEn: "Read-only Architecture v2.1/v2.2 telemetry summary: SQLite WAL OrderLedger status, WS MarketDataBus freshness, LowLatency runner, Unified Portfolio Optimizer & Central Treasury, and Shadow Runner promotion reports.",
-    summaryRu: "Read-only сводка архитектуры v2.1/v2.2: статус SQLite WAL OrderLedger, свежесть WS MarketDataBus, LowLatency-раннер, Unified Portfolio Optimizer & Central Treasury и отчёты Shadow Runner.",
+    summaryEn: "Read-only Architecture v2.1/v2.2 telemetry summary: SQLite WAL OrderLedger status, WS MarketDataBus freshness, and LowLatency runner state.",
+    summaryRu: "Read-only сводка архитектуры v2.1/v2.2: статус SQLite WAL OrderLedger, свежесть WS MarketDataBus, состояние LowLatency-раннера.",
   },
   {
     method: "GET",
@@ -306,31 +307,6 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
 ];
 
-async function copyText(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback below
-    }
-  }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "true");
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 function escapeMarkdownTableCell(value: string): string {
   return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
@@ -458,6 +434,7 @@ export function ApiWorkspace({
   const [ttlDays, setTtlDays] = useState<number>(30);
   const [issuedToken, setIssuedToken] = useState<ApiTokenIssueResponse | null>(null);
   const [showToken, setShowToken] = useState<boolean>(false);
+  const [includeToken, setIncludeToken] = useState<boolean>(false);
   const [verifyResult, setVerifyResult] = useState<ApiTokenVerifyResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState<boolean>(false);
@@ -479,6 +456,7 @@ export function ApiWorkspace({
       setIssuedToken(null);
       setVerifyResult(null);
       setShowToken(false);
+      setIncludeToken(false);
       return;
     }
     let active = true;
@@ -501,19 +479,12 @@ export function ApiWorkspace({
     };
   }, [sessionAddress]);
 
-  const docsMarkdown = useMemo(
-    () => buildApiDocsMarkdown(originUrl, lang, issuedToken?.token ?? null),
-    [originUrl, lang, issuedToken?.token],
-  );
-
+  // The docs get pasted into chats and tickets: they carry the placeholder unless the owner asks for the token.
+  const docsToken = includeToken ? issuedToken : null;
+  const docsMarkdown = useMemo(() => buildApiDocsMarkdown(originUrl, lang, docsToken?.token), [originUrl, lang, docsToken]);
   const previewMarkdown = useMemo(
-    () =>
-      buildApiDocsMarkdown(
-        originUrl,
-        lang,
-        issuedToken ? (showToken ? issuedToken.token : issuedToken.token_preview) : null,
-      ),
-    [originUrl, lang, issuedToken, showToken],
+    () => buildApiDocsMarkdown(originUrl, lang, showToken ? docsToken?.token : docsToken?.token_preview),
+    [originUrl, lang, docsToken, showToken],
   );
 
   const handleSignIn = useCallback(async () => {
@@ -765,6 +736,12 @@ export function ApiWorkspace({
             </div>
           </div>
           <div className="controls">
+            {issuedToken && (
+              <label className="muted" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.8rem" }}>
+                <input type="checkbox" checked={includeToken} onChange={(e) => setIncludeToken(e.target.checked)} />
+                {t("Put my token into the file", "Вставить в файл мой токен")}
+              </label>
+            )}
             <button type="button" className="btn" onClick={() => void handleCopyDocs()}>
               {copiedDocs ? t("✓ Docs Copied (.md)", "✓ Доки скопированы (.md)") : t("📋 Copy Docs (.md)", "📋 Скопировать доки (.md)")}
             </button>

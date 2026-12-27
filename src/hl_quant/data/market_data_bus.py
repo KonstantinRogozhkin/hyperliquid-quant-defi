@@ -21,7 +21,7 @@ import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import inspect
 import json
 import math
@@ -34,7 +34,14 @@ from typing import Any, Protocol
 from hl_quant.common.env import data_dir as env_data_dir, data_root as env_data_root
 from hl_quant.domain.books import L2BookSnapshot, L2TopBook
 from hl_quant.domain.factors import FactorStore
-from hl_quant.hl_microstructure import SIDE_MAP
+from hl_quant.data.ws_fields import (
+    _extract_level_px_sz,
+    _normalize_side,
+    _opt_finite_float,
+    _opt_nonneg_float,
+    _opt_pos_float,
+    _safe_int,
+)
 
 __all__ = [
     "HL_PUBLIC_WS_URL",
@@ -61,67 +68,6 @@ class PaperBookSink(Protocol):
 
 
 # --------------------------------------------------------------------------- Helpers
-
-
-def _opt_finite_float(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
-        return None
-    try:
-        f = float(val)
-    except (TypeError, ValueError):
-        return None
-    return f if math.isfinite(f) else None
-
-
-def _opt_pos_float(val: Any) -> float | None:
-    f = _opt_finite_float(val)
-    return f if (f is not None and f > 0.0) else None
-
-
-def _opt_nonneg_float(val: Any) -> float | None:
-    f = _opt_finite_float(val)
-    return f if (f is not None and f >= 0.0) else None
-
-
-def _safe_int(val: Any, default: int = 0) -> int:
-    if val is None or isinstance(val, bool):
-        return default
-    try:
-        f = float(val)
-        if not math.isfinite(f):
-            return default
-        return int(f)
-    except (TypeError, ValueError):
-        return default
-
-
-def _normalize_side(raw: Any) -> str:
-    s = str(raw or "").strip()
-    if not s:
-        return ""
-    u = s.upper()
-    if u in SIDE_MAP:
-        return SIDE_MAP[u]
-    if u in {"BUY", "BID"}:
-        return "buy"
-    if u in {"SELL", "ASK", "S"}:
-        return "sell"
-    return s.lower()
-
-
-def _extract_level_px_sz(level: Any) -> tuple[float, float] | None:
-    if isinstance(level, Mapping):
-        raw_px = level.get("px")
-        raw_sz = level.get("sz")
-    elif isinstance(level, (list, tuple)) and len(level) >= 2:
-        raw_px, raw_sz = level[0], level[1]
-    else:
-        return None
-    px = _opt_pos_float(raw_px)
-    sz = _opt_nonneg_float(raw_sz)
-    if px is None or sz is None:
-        return None
-    return px, sz
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> Path:
@@ -266,6 +212,9 @@ class MarketDataSnapshot:
     ws_connected: bool
     reconnect_count: int
     dropped_messages: int
+    # When the price in ``oracle_by_coin`` last came from the exchange, changed or not. ``ts_ms`` is only the time of
+    # this snapshot: one channel can fall silent while the others keep it fresh.
+    price_ts_by_coin: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -278,6 +227,7 @@ class MarketDataSnapshot:
                 c: [dict(tr) for tr in trades] for c, trades in self.recent_trades_by_coin.items()
             },
             "oracle_by_coin": {c: float(v) for c, v in self.oracle_by_coin.items()},
+            "price_ts_by_coin": dict(self.price_ts_by_coin),
             "funding_by_coin": {c: float(v) for c, v in self.funding_by_coin.items()},
             "stale_coins": list(self.stale_coins),
             "ws_connected": bool(self.ws_connected),
@@ -334,6 +284,7 @@ class MarketDataSnapshot:
                 if f is not None:
                     funding_out[str(coin)] = f
 
+        raw_price_ts = raw.get("price_ts_by_coin")
         raw_stale = raw.get("stale_coins")
         stale_coins = (
             tuple(str(c) for c in raw_stale if c) if isinstance(raw_stale, (list, tuple)) else ()
@@ -346,6 +297,7 @@ class MarketDataSnapshot:
             books_by_coin=books_out,
             recent_trades_by_coin=trades_out,
             oracle_by_coin=oracle_out,
+            price_ts_by_coin={str(c): _safe_int(t) for c, t in raw_price_ts.items()} if isinstance(raw_price_ts, Mapping) else {},
             funding_by_coin=funding_out,
             stale_coins=stale_coins,
             ws_connected=bool(raw.get("ws_connected", False)),
@@ -467,6 +419,8 @@ class MarketDataBus:
         self._trades: dict[str, deque[dict[str, Any]]] = {}
         self._mids: dict[str, float] = {}
         self._oracle: dict[str, float] = {}
+        self._mid_ts: dict[str, int] = {}
+        self._oracle_ts: dict[str, int] = {}
         self._funding: dict[str, float] = {}
         self._subscribers: set[asyncio.Queue[MarketDataSnapshot]] = set()
         self._subscribed_coins: set[str] | None = None
@@ -503,8 +457,10 @@ class MarketDataBus:
         self._trades.pop(coin, None)
         self._funding.pop(coin, None)
         self._mids.pop(coin, None)
+        self._mid_ts.pop(coin, None)
         # No activeAssetCtx follows an unsubscribe: a kept oracle would shadow the live allMids price for good.
         self._oracle.pop(coin, None)
+        self._oracle_ts.pop(coin, None)
         if self._subscribed_coins is not None:
             self._subscribed_coins.discard(coin)
 
@@ -643,7 +599,7 @@ class MarketDataBus:
             updated = True
         return updated
 
-    def _ingest_all_mids(self, data: Mapping[str, Any]) -> bool:
+    def _ingest_all_mids(self, data: Mapping[str, Any], recv_ms: int) -> bool:
         raw_mids = data["mids"] if isinstance(data.get("mids"), Mapping) else data
         if not isinstance(raw_mids, Mapping):
             return False
@@ -653,7 +609,10 @@ class MarketDataBus:
             if not coin or (self.ignore_spot_index_mids and coin.startswith("@")):
                 continue
             px = _opt_pos_float(raw_px)
-            if px is None or self._mids.get(coin) == px:
+            if px is None:
+                continue
+            self._mid_ts[coin] = recv_ms
+            if self._mids.get(coin) == px:
                 continue
             # Keep allMids separate from authoritative activeAssetCtx oraclePx.
             self._mids[coin] = px
@@ -671,6 +630,7 @@ class MarketDataBus:
             oracle_px = _opt_pos_float(ctx.get("markPx"))
         if oracle_px is not None:
             self._oracle[coin] = oracle_px
+            self._oracle_ts[coin] = recv_ms
             updated = True
 
         funding = _opt_finite_float(ctx.get("funding"))
@@ -738,7 +698,7 @@ class MarketDataBus:
         elif channel == "trades" and isinstance(data, list):
             updated = self._ingest_trades(data, recv_ms)
         elif channel == "allMids" and isinstance(data, Mapping):
-            updated = self._ingest_all_mids(data)
+            updated = self._ingest_all_mids(data, recv_ms)
         elif channel == "activeAssetCtx" and isinstance(data, Mapping):
             updated = self._ingest_active_asset_ctx(data, recv_ms)
 
@@ -772,6 +732,7 @@ class MarketDataBus:
             books_by_coin=books_by_coin,
             recent_trades_by_coin=recent_trades,
             oracle_by_coin=oracle_map,
+            price_ts_by_coin={c: self._oracle_ts.get(c, 0) if c in self._oracle else self._mid_ts.get(c, 0) for c in oracle_map},
             funding_by_coin=funding_map,
             stale_coins=stale_coins,
             ws_connected=self.ws_connected,

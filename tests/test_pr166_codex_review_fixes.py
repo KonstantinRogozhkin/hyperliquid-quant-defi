@@ -1077,7 +1077,7 @@ def test_r5_p1_live_runner_reconciles_surviving_exchange_orders_on_restart(tmp_p
 
         def __init__(self, *, fail_cancel: bool) -> None:
             self.fail_cancel = fail_cancel
-            self.open_orders = [{"coin": coin, "oid": 901}, {"coin": coin, "oid": 902}]
+            self.open_orders = [{"coin": coin, "oid": oid, "cloid": f"0x{oid:032x}"} for oid in (901, 902)]
             self.submitted: list[Any] = []
             self.cancel_calls: list[list[dict[str, Any]]] = []
             self._oid = 950
@@ -1116,12 +1116,19 @@ def test_r5_p1_live_runner_reconciles_surviving_exchange_orders_on_restart(tmp_p
         def set_leverage(self, coin_c: str, leverage: int, *, is_cross: bool = False) -> dict[str, Any]:
             return {"status": "ok"}
 
+    ledger = OrderLedger(tmp_path / "order_ledger.sqlite3")  # what the previous process recorded: both orders are its own
+    for oid in (901, 902):
+        ledger.append_event(
+            OrderEventType.ORDER_ACK_RESTING, cloid=f"0x{oid:032x}", venue="testnet_live", strategy_id="mm_restart",
+            coin=coin, side="buy", oid=oid, limit_px=100.0, order_sz=1.0, ts_ms=t0 - 60_000,
+        )
+
     # Case A: Cancel fails on startup -> surviving OIDs [901, 902] adopted as cancel_pending, ZERO replacements placed,
     # and subsequent ws_disconnected halt retries and cancels [901, 902]!
     ad_fail = _SurvivingOrdersAdapter(fail_cancel=True)
     r_fail = LowLatencyExecutionRunner(
         config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True),
-        execution_core=ExecutionCore(adapter=ad_fail, strategy_id="mm_restart"),  # type: ignore[arg-type]
+        execution_core=ExecutionCore(adapter=ad_fail, strategy_id="mm_restart", ledger=ledger),  # type: ignore[arg-type]
         mm_coins=[coin],
         as_params_by_coin={coin: ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0)},
     )
@@ -1142,7 +1149,7 @@ def test_r5_p1_live_runner_reconciles_surviving_exchange_orders_on_restart(tmp_p
     ad_ok = _SurvivingOrdersAdapter(fail_cancel=False)
     r_ok = LowLatencyExecutionRunner(
         config=LowLatencyRunnerConfig(dry_run=False, hip3_growth_only=True),
-        execution_core=ExecutionCore(adapter=ad_ok, strategy_id="mm_restart"),  # type: ignore[arg-type]
+        execution_core=ExecutionCore(adapter=ad_ok, strategy_id="mm_restart", ledger=ledger),  # type: ignore[arg-type]
         mm_coins=[coin],
         as_params_by_coin={coin: ASParams(gamma=0.1, kappa=1.5, max_inventory_usd=1_000.0, base_order_usd=200.0, min_half_spread_bps=2.0)},
     )

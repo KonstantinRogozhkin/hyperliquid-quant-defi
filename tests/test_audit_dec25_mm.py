@@ -642,12 +642,13 @@ def test_lost_order_reply_does_not_leave_orphans_in_the_book() -> None:
         def __init__(self) -> None:
             super().__init__()
             self.book: dict[int, str] = {}
+            self.cloids: dict[int, str | None] = {}
             self.placements = 0
 
         def fetch_account(self, ts_ms: int | None = None) -> ex.AccountSnapshot:
             return ex.AccountSnapshot(
                 equity_usd=1000.0, free_margin_usd=1000.0, positions_sz={},
-                open_orders=[{"coin": c, "oid": oid, "side": "B"} for oid, c in self.book.items()],
+                open_orders=[{"coin": c, "oid": oid, "side": "B", "cloid": self.cloids[oid]} for oid, c in self.book.items()],
                 observed_at_ms=int(ts_ms or 0),
             )
 
@@ -656,7 +657,7 @@ def test_lost_order_reply_does_not_leave_orphans_in_the_book() -> None:
             out = []
             for o in orders:
                 oid = 10 * self.placements + len(out)
-                self.book[oid] = o.coin
+                self.book[oid], self.cloids[oid] = o.coin, o.cloid
                 out.append({"mode": "testnet_live", "response": _statuses({"resting": {"oid": oid}})})
             if self.placements == 2:
                 raise TimeoutError("read timeout")

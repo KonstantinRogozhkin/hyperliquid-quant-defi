@@ -69,7 +69,7 @@ def test_c1_spot_clearinghouse_retries_429_and_raises_on_persistent_5xx(monkeypa
     def persistent_500_handler(req: httpx.Request) -> httpx.Response:
         t = json.loads(req.content)["type"]
         if t == "clearinghouseState":
-            return httpx.Response(200, json={"marginSummary": {"accountValue": "154.0"}, "withdrawable": "0.0"})
+            return httpx.Response(200, json={"marginSummary": {"accountValue": "154.0"}, "withdrawable": "0.0", "assetPositions": []})
         if t == "userAbstraction":
             return httpx.Response(404, json={"error": "unsupported"})
         if t == "spotClearinghouseState":

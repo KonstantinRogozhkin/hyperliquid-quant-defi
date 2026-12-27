@@ -428,6 +428,11 @@ class WorkerScheduler(
                     # Exit code 2: the job has already done its part, a second run in the same slot must not repeat it.
                     if job.name in ("settlement_study", "metamodel_paper", "xs_meta_combiner") and exit_code == 2:
                         break
+                    if not_after_utc is not None and datetime.now(tz=timezone.utc) + timedelta(seconds=self.readonly_retry_delay_s) > not_after_utc:
+                        # The same rule as for the first attempt: a late run would act on a moment that has passed.
+                        last_err = f"{last_err or f'exit_code={exit_code}'}; no retry: past the slot deadline {not_after_utc:%H:%M:%S} UTC"
+                        print(f"[hl-worker] {job.name} failed (rc={exit_code}); {last_err.rsplit('; ', 1)[-1]}", flush=True)
+                        break
                     print(
                         f"[hl-worker] readonly job {job.name} failed (rc={exit_code}); "
                         f"retrying in {self.readonly_retry_delay_s:.0f}s (attempt {attempt + 1}/{max_attempts})",

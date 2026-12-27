@@ -484,6 +484,30 @@ def check_kill_switch(
     return reasons
 
 
+def stale_exit_quotes(
+    account: AccountSnapshot,
+    target_weights: dict[str, float],
+    bbo: dict[str, tuple[float, float, int]],
+    limits: RiskLimits,
+    *,
+    now_ms: int,
+) -> set[str]:
+    """Held coins with no target whose quote is older than ``max_stale_feed_sec``.
+
+    ``check_kill_switch`` looks at the quotes of the targets only, and one old book must not stop the other closes.
+    """
+    if limits.max_stale_feed_sec <= 0.0:
+        return set()
+    return {
+        c
+        for c, sz in account.positions_sz.items()
+        if abs(float(sz or 0.0)) > 1e-12
+        and c in bbo
+        and abs(float(target_weights.get(c, 0.0) or 0.0)) <= 1e-9
+        and (now_ms - bbo[c][2]) / 1000.0 > limits.max_stale_feed_sec
+    }
+
+
 def evaluate_coin_stop_losses(
     account: AccountSnapshot,
     limits: RiskLimits,

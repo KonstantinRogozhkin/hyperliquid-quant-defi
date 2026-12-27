@@ -125,10 +125,8 @@ def build_pendle_pt_loop_row_kwargs(
     borrow_verified = (
         verified_borrow_apr_pct is not None
         and float(verified_borrow_apr_pct) > 0.0
-        and (
-            verified_borrow_available_usd is None
-            or float(verified_borrow_available_usd) >= float(min_verified_borrow_available_usd)
-        )
+        and verified_borrow_available_usd is not None
+        and float(verified_borrow_available_usd) >= float(min_verified_borrow_available_usd)
     )
     if borrow_verified:
         borrow_apr = float(verified_borrow_apr_pct)  # type: ignore[arg-type]

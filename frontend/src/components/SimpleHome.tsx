@@ -8,7 +8,9 @@ import { useLang } from "../i18n";
 import type { AuthSessionPayload, OverviewPayload, PaybackStrategyRow, WorkspaceId } from "../types";
 import { isRiskWatchUsable, lossBudgetLeft, NEAR_LIMIT_SHARE, riskWatchExpiryMs } from "./FundRiskWatch";
 import { FundEquityChart } from "./HomeVisuals";
-import { minLiqBufferPct, ruPlural, shortWallet, useHomeAccount } from "../homeAccount";
+import { ruPlural, shortWallet, useHomeAccount } from "../homeAccount";
+import { marketSignal } from "../marketSignal";
+import { positionsLabel, walletSafety } from "../walletSafety";
 
 type Navigate = (ws: WorkspaceId, sub?: string) => void;
 type Tone = "ok" | "warn" | "idle";
@@ -69,7 +71,8 @@ export function SimpleHome({
     return () => window.clearTimeout(timer);
   }, [live]);
   const cbTripped = fundHalted(data);
-  const anyAlert = Boolean(data?.onchain_events?.any_alert);
+  const market = marketSignal(data);
+  const anyAlert = market === "alert";
 
   const mode = live?.budget.mode;
   const status: { tone: Tone; line: string; badge: string; risk: string } = cbTripped
@@ -197,7 +200,9 @@ export function SimpleHome({
         <button type="button" onClick={() => onNavigate("radar", "signals")}>
           {t("Market:", "Рынок:")}{" "}
           <strong className={anyAlert ? "warn" : ""}>
-            {anyAlert ? t("on-chain alerts", "on-chain алерты") : t("Stable", "Стабилен")}
+            {anyAlert
+              ? t("on-chain alerts", "on-chain алерты")
+              : market === "calm" ? t("Stable", "Стабилен") : t("no data", "нет данных")}
           </strong>
         </button>
       </section>
@@ -339,8 +344,7 @@ function SimpleWalletCard({ session, onNavigate }: { session: AuthSessionPayload
   const [copied, copy] = useCopied();
   const account = state?.status === "ok" ? state.account : null;
   const waiting = state?.status === "loading" ? t("Loading…", "Загрузка…") : t("No data yet", "Нет данных");
-  const positions = account ? num(account.summary.open_positions_count) ?? account.positions?.length ?? 0 : null;
-  const liq = account ? minLiqBufferPct(account) : null;
+  const safety = account ? walletSafety(account, t) : null;
   // Total net worth is null when an equity-critical section is missing; never substitute a partial figure.
   const netWorth = account ? num(account.summary.total_net_worth_usd) : null;
 
@@ -386,27 +390,11 @@ function SimpleWalletCard({ session, onNavigate }: { session: AuthSessionPayload
             </div>
             <div>
               <dt>{t("Open positions", "Открытые позиции")}</dt>
-              <dd>
-                {positions === null
-                  ? waiting
-                  : positions === 0
-                    ? t("None", "Нет")
-                    : t(`Active (${positions})`, `Активны (${positions})`)}
-              </dd>
+              <dd>{account ? positionsLabel(account, t) : waiting}</dd>
             </div>
             <div>
               <dt>{t("Safety status", "Статус безопасности")}</dt>
-              <dd className={liq === null ? "" : liq >= 20 ? "pos" : liq >= 10 ? "warn" : "neg"}>
-                {!account
-                  ? waiting
-                  : liq === null
-                    ? t("Safe", "Безопасно")
-                    : liq >= 20
-                      ? t("Safe", "Безопасно")
-                      : liq >= 10
-                        ? t("Watch", "Под наблюдением")
-                        : t("Close to liquidation", "Близко к ликвидации")}
-              </dd>
+              <dd className={safety?.cls}>{safety?.text ?? waiting}</dd>
             </div>
           </dl>
           <p className="simple-note">

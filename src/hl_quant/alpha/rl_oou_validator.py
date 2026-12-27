@@ -118,8 +118,9 @@ def backtest_weight_matrix(
 
     sr = _annualized_sharpe_from_hourly(net_ret)
     ann_ret_pct = float(net_ret.mean() * 8760.0 * 100.0) if len(net_ret) > 0 else 0.0
-    cum_eq = (1.0 + net_ret.clip(lower=-0.95)).cumprod()
-    max_dd_pct = float(((cum_eq / cum_eq.cummax()) - 1.0).min() * 100.0) if len(cum_eq) > 0 else 0.0
+    # The peak starts at the initial capital, so a loss on the first bar counts; an hour below -100% ends the account.
+    cum_eq = (1.0 + net_ret.clip(lower=-1.0)).cumprod()
+    max_dd_pct = float(((cum_eq / cum_eq.cummax().clip(lower=1.0)) - 1.0).min() * 100.0) if len(cum_eq) > 0 else 0.0
     avg_gross = float(w.abs().sum(axis=1).mean()) if len(w) > 0 else 0.0
     avg_daily_turn = float(turnover.mean() * 24.0) if len(turnover) > 0 else 0.0
     return net_ret, {
@@ -137,19 +138,30 @@ def check_two_prefix_causality(
     rate: pd.DataFrame,
     notional: pd.DataFrame,
     *,
-    prefix_frac: float = 0.70,
+    prefix_fracs: Sequence[float] = (0.50, 0.70, 0.90),
 ) -> float:
-    """Compare full-history weights against prefix-truncated weights at the exact cut timestamp."""
+    """Largest change of a weight up to a cut when the history after the cut is taken away, over several cuts.
+
+    Both matrices are compared on every bar and coin of the prefix. A bar the generator leaves out counts as no
+    position: a signal that needs future prices has no value for the last bars before the cut, and dropping those
+    rows must not hide it.
+    """
     if len(close) < 48:
         return 0.0
-    cut = max(24, min(len(close) - 1, int(len(close) * float(prefix_frac))))
     w_full = weight_fn(close, rate, notional)
-    w_pref = weight_fn(close.iloc[:cut], rate.iloc[:cut], notional.iloc[:cut])
-    w_full_aligned = w_full.iloc[:cut].reindex(index=w_pref.index, columns=w_pref.columns).fillna(0.0)
-    w_pref_clean = w_pref.fillna(0.0)
-    diff = (w_full_aligned - w_pref_clean).abs().to_numpy(dtype=float)
-    max_diff = float(np.nanmax(diff)) if diff.size > 0 else 0.0
-    return max_diff if math.isfinite(max_diff) else float("inf")
+    worst = 0.0
+    for frac in prefix_fracs:
+        cut = max(24, min(len(close) - 1, int(len(close) * float(frac))))
+        grid = close.iloc[:cut]
+        w_pref = weight_fn(grid, rate.iloc[:cut], notional.iloc[:cut])
+        full, pref = (
+            w.reindex(index=grid.index, columns=grid.columns).astype(float).fillna(0.0).to_numpy() for w in (w_full, w_pref)
+        )
+        diff = float(np.abs(full - pref).max()) if full.size > 0 else 0.0
+        if not math.isfinite(diff):
+            return float("inf")
+        worst = max(worst, diff)
+    return worst
 
 
 def _daily_correlation(ret_a: pd.Series, ret_b: pd.Series) -> float | None:

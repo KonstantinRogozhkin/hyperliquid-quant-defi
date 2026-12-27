@@ -1043,7 +1043,8 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.queryByText(/Backend unreachable:/i)).not.toBeInTheDocument();
     });
-    expect(await screen.findByText("Market Regime: Calm")).toBeInTheDocument();
+    // Recovered, but the on-chain collector has nothing to say: that is not a calm market.
+    expect(await screen.findByText("Market: no data")).toBeInTheDocument();
   });
 
   it("sends If-None-Match on subsequent polls and reuses cached overview/analytics on HTTP 304", async () => {

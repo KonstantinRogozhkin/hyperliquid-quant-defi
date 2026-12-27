@@ -633,7 +633,7 @@ def test_live_arb_upgrades_risk_flags_stale_cache_cross_venue_and_depth(tmp_path
     assert risky["leg_a_venue"] == "hyperliquid"
     assert risky["leg_b_venue"] == "binance"
 
-    # Second fresh tick increments streak_ticks, and stale-while-revalidate reuses binance
+    # A failed binance is served from its last read: one fresh leg is no new observation of the pair.
     bin_fail["fail"] = True
     svc._cache.clear()
     r2 = client.get("/api/v1/live/arb-spreads?min_day_vol_usd=250000&force=true")
@@ -642,7 +642,7 @@ def test_live_arb_upgrades_risk_flags_stale_cache_cross_venue_and_depth(tmp_path
     assert "binance" in b2["venues_stale"]
     assert "binance" not in b2["venues_failed"]
     risky2 = next(row for row in b2["rows"] if row["coin"] == "RISKY")
-    assert risky2["streak_ticks"] == 2
+    assert risky2["streak_ticks"] == 1
 
     # include_cross_venue=true returns binance:bybit pair
     r_cross = client.get("/api/v1/live/arb-spreads?min_day_vol_usd=250000&include_cross_venue=true")

@@ -541,7 +541,8 @@ def resolve_held_mix(
     (``portfolio.yield_stack_feed``): with no price for them the mix is not re-optimized. ``pegs`` are the dollar
     prices of the issuers' stablecoins; a weak issuer is not bought, and one due to be sold leaves on its own.
     ``in_cash``: an empty held mix is a stack whose lots all left for Tier-0, so its target is bought, not adopted.
-    ``entries_open`` is False while the circuit breaker halts new positions: cash then stays in Tier-0.
+    ``entries_open`` is False while the circuit breaker halts new positions: cash then stays in Tier-0, nothing is
+    swapped, and a lot that has to go leaves without a replacement. Redemptions, stops and cap trims run as usual.
     """
     marks = list(marks)
     pegs = pegs or IssuerPegs()
@@ -726,7 +727,7 @@ def resolve_held_mix(
             held_f = new_fracs.get(p, 0.0)
             held_lot = new_lots.get(p)
             exit_cost_frac += held_f * (policy.leg_cost_bps(held_lot) if sale_loss is None else sale_loss[p] * 1e4)
-            tgt_lot = target_lots.get(p) if p not in pegs.no_buy else None
+            tgt_lot = target_lots.get(p) if entries_open and p not in pegs.no_buy else None
             if tgt_lot is not None and tgt_lot.get("instrument") != (held_lot or {}).get("instrument"):
                 rep_f = min(held_f, protocol_cap(p) / max(alloc_weight, 1e-9)) if alloc_weight > 0.0 else held_f
                 exit_cost_frac += rep_f * policy.leg_cost_bps(tgt_lot)
@@ -836,7 +837,8 @@ def resolve_held_mix(
         )
     uplift_daily_usd = (target_apr_pct - held_apr) / 100.0 * alloc_usd / 365.0
     weak = sorted(set(drifted) & pegs.no_buy)
-    if not unquoted and not weak and changes and worth_a_trade and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
+    may_switch = entries_open or not target_fractions  # an empty target only sells
+    if may_switch and not unquoted and not weak and changes and worth_a_trade and uplift_daily_usd > 0.0 and uplift_daily_usd * max(0.0, policy.payback_days) >= cost:
         return _switch("switch_payback")
     hold_reason = (
         f"delevered_unverified_pt_loop({','.join(sorted(delevered_unverified))})"

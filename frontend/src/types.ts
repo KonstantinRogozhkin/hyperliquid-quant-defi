@@ -1971,6 +1971,8 @@ export interface MmFeatureHealth {
   calibrated_active_coverage_pct: number;
   uncalibrated_active?: string[];
   calibrated_but_halted?: string[];
+  /** Paused coins whose calibration is too old to count as fresh. */
+  stale_calibrated_halted?: string[];
   fee_tier_breakdown: {
     hip3_growth_0_3bps: MmFeeTierBreakdownRow;
     core_standard_1_5bps: MmFeeTierBreakdownRow;

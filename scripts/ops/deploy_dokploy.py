@@ -299,17 +299,15 @@ def deploy_sha_to_dokploy(
 
     old_env = row.get("env") or ""
     previous_sha = extract_env_var(old_env, sha_var)
-    new_env = upsert_env_var(old_env, sha_var, sha)
-    client.update_compose_env(compose_id, new_env)
-
-    refreshed = client.get_compose(compose_id)
-    if extract_env_var(refreshed.get("env") or "", sha_var) != sha:
-        raise RuntimeError(f"Dokploy did not persist {sha_var}={sha}")
 
     wait = partial(wait_for_latest_deployment, client, compose_id=compose_id, poll_interval_s=poll_interval_s)
     before_ids: set[str] = set()
     deploy_triggered = False
     try:
+        # Inside ``try``: a lost reply may still have stored the new SHA, and the next release would roll back to it.
+        client.update_compose_env(compose_id, upsert_env_var(old_env, sha_var, sha))
+        if extract_env_var(client.get_compose(compose_id).get("env") or "", sha_var) != sha:
+            raise RuntimeError(f"Dokploy did not persist {sha_var}={sha}")
         before_ids = {str(item.get("deploymentId")) for item in client.list_deployments(compose_id)}
         client.trigger_deploy(compose_id, title=f"CI tested release {sha[:12]}")
         deploy_triggered = True
@@ -333,6 +331,8 @@ def deploy_sha_to_dokploy(
                 # Only the SHA goes back: the owner may have edited other variables while the deploy was running.
                 with suppress(RuntimeError):
                     old_env = client.get_compose(compose_id).get("env") or old_env
+                if extract_env_var(old_env, sha_var) not in {sha, previous_sha}:
+                    raise RuntimeError("another release has pinned its own SHA meanwhile, it is not ours to undo")
                 client.update_compose_env(compose_id, upsert_env_var(old_env, sha_var, previous_sha or ""))
                 print(f"[deploy] rolled back {sha_var} to previous={previous_sha!r} after failure", flush=True)
                 if deploy_triggered and previous_sha:

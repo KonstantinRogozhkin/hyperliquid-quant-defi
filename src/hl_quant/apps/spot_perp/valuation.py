@@ -16,7 +16,7 @@ from hl_quant.alpha.carry.spot_perp.sizing import (
     loop_collateral_token,
     portfolio_margin_haircut,
 )
-from hl_quant.apps.spot_perp.boros_lock import quote_boros_lock, rate_mode_row
+from hl_quant.apps.spot_perp.boros_lock import floating_start_ms, quote_boros_lock, rate_mode_row
 from hl_quant.apps.spot_perp.context import SpotMarket, SpotSources, SpotTick
 from hl_quant.apps.spot_perp.funding import fetch_settled_funding_sum
 from hl_quant.apps.spot_perp.market import _resolve_khype_loop_rates, load_local_boros_fixed_rates
@@ -219,11 +219,15 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
     # Per-position accrual clock: a position skipped on an earlier tick (missing quote) keeps its
     # own ``last_accrual_ms``, so its settled-funding window starts where it last accrued.
     pos_start_ms = {base: pc.position_accrual_start_ms(pos, tick.prev_ms) for base, pos in book.positions.items()}
+    float_start_ms = {
+        base: floating_start_ms(book.positions[base], start_ms=start, now_ms=tick.ts_ms, cfg=tick.cfg)
+        for base, start in pos_start_ms.items()
+    }
     settled_rates: dict[Any, float] = {}
     cap_window_ms = int(book.dt_cap_h * 3_600_000)
     if tick.prev_ms > 0 and book.positions and sources.markets is None and sources.http_client is not None:
         by_start: dict[int, list[str]] = {}
-        for base, start in pos_start_ms.items():
+        for base, start in float_start_ms.items():
             eff_s = max(start, tick.ts_ms - cap_window_ms) if book.dt_cap_h > 0 else start
             if eff_s > 0 and (tick.ts_ms // 3_600_000) - (eff_s // 3_600_000) > 0:
                 by_start.setdefault(eff_s, []).append(base)
@@ -284,15 +288,22 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
         else:
             pos["spot_collateral_usd"] = round(spot_notional, 4)
         p_start = pos_start_ms.get(base, tick.prev_ms)
-        eff_p_start = max(p_start, tick.ts_ms - cap_window_ms) if book.dt_cap_h > 0 else p_start
+        f_start = float_start_ms.get(base, p_start)
+        eff_f_start = max(f_start, tick.ts_ms - cap_window_ms) if book.dt_cap_h > 0 else f_start
         # Same cap as the global clock (168h while a NAV-guard confirmation is pending).
         pos_dt_hours = (
             max(0.0, min(book.dt_cap_h, (tick.ts_ms - p_start) / 3_600_000.0)) if p_start > 0 else book.dt_hours
         )
         pos_dt_hours_by_base[base] = pos_dt_hours
-        pos_settlements = (tick.ts_ms // 3_600_000) - (p_start // 3_600_000) if p_start > 0 else 0
+        # A lock that matured inside this window pays its coupon up to the maturity, the floating rate runs after it.
+        locked_hours = (
+            max(0.0, pos_dt_hours - (tick.ts_ms - as_int(pos.get("boros_maturity_ms"), 0)) / 3_600_000.0)
+            if f_start > p_start
+            else 0.0
+        )
+        pos_settlements = (tick.ts_ms // 3_600_000) - (f_start // 3_600_000) if p_start > 0 else 0
         pos["last_accrual_ms"] = tick.ts_ms
-        settled_r = settled_rates.get((eff_p_start, base), settled_rates.get(base))
+        settled_r = settled_rates.get((eff_f_start, base), settled_rates.get(base))
         eff_boros = (
             sources.boros_rates
             if sources.boros_rates is not None
@@ -309,8 +320,8 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
             and as_float(pos.get("boros_locked_apr_pct")) > 0.0
         )
         fund_sign = -1.0 if is_rev else 1.0
+        locked_rate_h = as_float(pos.get("boros_locked_apr_pct")) / 100.0 / HOURS_PER_YEAR
         if pos_is_boros:
-            locked_rate_h = as_float(pos.get("boros_locked_apr_pct")) / 100.0 / HOURS_PER_YEAR
             fund_pnl = perp_notional * locked_rate_h * pos_dt_hours
         elif tick.prev_ms > 0 and sources.markets is None and pos_settlements == 0:
             # Sub-hour re-run with zero `:00` settlements crossed accrues zero settled funding.
@@ -321,11 +332,12 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
             # ``fundingHistory`` failed: live, the coupon of every ``:00`` crossed is due in full, whatever
             # part of the hour this tick covers. Injected markets keep the pro-rata accrual.
             due_hours = (
-                pc.settled_hours_between(p_start, tick.ts_ms, cap_hours=book.dt_cap_h)
+                pc.settled_hours_between(f_start, tick.ts_ms, cap_hours=book.dt_cap_h)
                 if sources.markets is None and p_start > 0
-                else pos_dt_hours
+                else pos_dt_hours - locked_hours
             )
             fund_pnl = fund_sign * perp_notional * as_float(opp.funding_rate_h, 0.0) * due_hours
+        fund_pnl += perp_notional * locked_rate_h * locked_hours
         if not (math.isfinite(spot_pnl) and math.isfinite(perp_pnl) and math.isfinite(fund_pnl)):
             continue
 
@@ -387,7 +399,14 @@ def mark_positions(*, tick: SpotTick, sources: SpotSources, market: SpotMarket, 
             direction=("reverse" if is_rev else "forward"),
         )
         # Evaluate switching floating position to Boros fixed-rate lock (funding collateral from free_cash)
-        if tick.cfg.enable_boros_fixed_lock and not is_rev and not pos_is_boros and base.upper() in eff_boros:
+        # A halt keeps what is there: a lock takes new margin. An exit-only tick may still lock.
+        if (
+            tick.cfg.enable_boros_fixed_lock
+            and not tick.entries_halted
+            and not is_rev
+            and not pos_is_boros
+            and base.upper() in eff_boros
+        ):
             ewma24_rec = book.ewma_24h_map.get(base)
             lock = quote_boros_lock(
                 eff_boros[base.upper()],

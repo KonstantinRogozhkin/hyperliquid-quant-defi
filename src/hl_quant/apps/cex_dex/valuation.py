@@ -24,6 +24,21 @@ from hl_quant.hl_telemetry_diagnostics import update_position_excursion
 from hl_quant.portfolio.accounting import TickPnl
 
 
+def cex_leg_is_liquidated(pos: dict[str, Any]) -> bool:
+    cex_mmr = as_float(pos.get("cex_mmr")) or lc.FALLBACK_LEG_MMR
+    return as_float(pos.get("cex_margin_usd")) <= as_float(pos.get("cex_notional_usd")) * cex_mmr
+
+
+def liquidation_relief_usd(pos: dict[str, Any]) -> float:
+    """What a forced close adds to the book beyond the marks of both legs.
+
+    A negative margin is the venue's loss. What is left above zero is the venue's too: a centralized exchange takes the
+    position over at its bankruptcy price and puts the rest of the margin into its insurance fund.
+    """
+    cex_margin = as_float(pos.get("cex_margin_usd"))
+    return max(0.0, -as_float(pos.get("hl_margin_usd"))) - (cex_margin if cex_leg_is_liquidated(pos) else 0.0)
+
+
 @dataclass(slots=True)
 class PairBook:
     dt_hours: float
@@ -294,7 +309,10 @@ def mark_pairs(
         tick_basis_mtm_usd += basis_pnl
 
     # 2. Bounded NAV Sanity Guard
-    raw_tick_pnl = TickPnl(funding=tick_funding_usd, mark=tick_basis_mtm_usd, reserve_yield=tick_idle_yield_usd).gross
+    # The relief of a liquidated leg is booked at the forced close, after this guard: a jump in either reading counts.
+    pending_relief_usd = sum(liquidation_relief_usd(p) for p in positions.values() if p.get("split_margin_leg_liquidated"))
+    marked_pnl = TickPnl(funding=tick_funding_usd, mark=tick_basis_mtm_usd, reserve_yield=tick_idle_yield_usd).gross
+    raw_tick_pnl = max(marked_pnl, marked_pnl + pending_relief_usd, key=abs)
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_raw = as_int(tick.state.get("nav_guard_pending_ms"), 0)
     nav_guard_pending: int | None = pending_raw if pending_raw > 0 else None

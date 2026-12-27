@@ -44,6 +44,7 @@ from hl_quant.apps.low_latency_calibration import (
     _parse_calibration_entries,
     _trade_dedup_key,
     build_coin_quote_context,
+    cancel_survivors_while_halted,
     extract_unconfirmed_cancel_orders,
     ingest_calibration_to_factor_store,
     load_tkan_engines_from_disk,
@@ -683,10 +684,8 @@ class LowLatencyExecutionRunner:
         if not planned or self.config.dry_run or self.execution_core is None:
             return 0, []
 
-        stamped = self.execution_core.attach_deterministic_cloids(
-            planned,
-            cycle_id=f"ll_mm_{seq}_{ts_ms}",
-        )
+        stamped = self.execution_core.attach_deterministic_cloids(planned, cycle_id=f"ll_mm_{seq}_{ts_ms}")
+        self._live_inventory.note_sent(stamped)
         try:
             envelopes = self.execution_core.adapter.place_bulk_alo_orders(stamped)
         except Exception as exc:
@@ -719,7 +718,7 @@ class LowLatencyExecutionRunner:
             halted=True,
             halt_reason=reason,
             mm_quotes_refreshed=0,
-            stale_quotes_cancelled=stale_cancelled,
+            stale_quotes_cancelled=stale_cancelled + cancel_survivors_while_halted(self, ts_ms),
             pre_settlement_triggered=False,
             orders_submitted=0,
             cycle_latency_us=round((time.perf_counter_ns() - t0_ns) / 1000.0, 2),
@@ -872,7 +871,7 @@ class LowLatencyExecutionRunner:
         # 2. Reconcile surviving live orders on first live tick (adopt unconfirmed cancels before quoting)
         if not self._live_startup_reconciled and not self.config.dry_run and self.execution_core is not None and not isinstance(self.execution_core.adapter, PaperL2QueueAdapter):
             unconf, c_boot, boot_err = reconcile_live_startup_orders(
-                self.execution_core, self._live_inventory.live_open_orders, target_coins=target_coins
+                self.execution_core, self._live_inventory.live_open_orders, target_coins=target_coins, sent_cloids=self._live_inventory.sent_cloids
             )
             if boot_err is not None:
                 return self._make_halt_report(t0_ns=t0_ns, ts_ms=ts_ms, seq=snap.seq, reason=boot_err, stale_cancelled=stale_cancelled_pre)

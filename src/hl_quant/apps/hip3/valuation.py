@@ -266,6 +266,27 @@ def mark_positions(tk: Hip3Tick) -> None:
         tk.tick_basis_mtm_usd += basis_pnl
 
 
+def liquidation_relief_usd(pos: dict[str, Any], *, short_px: float, long_px: float, cfg: Hip3PaperConfig) -> float:
+    """What a forced close gives back to the book: a liquidated leg loses its own margin and no more."""
+    s_qty, l_qty = as_float(pos.get("short_qty")), as_float(pos.get("long_qty"))
+    if s_qty <= 0.0 or l_qty <= 0.0:
+        return 0.0
+    leg_margin = as_float(pos.get("leg_notional_usd")) / max(as_float(pos.get("per_leg_leverage"), cfg.per_leg_leverage), 1.0)
+    short_pnl = -s_qty * (short_px - as_float(pos.get("entry_short_px"), short_px)) + as_float(pos.get("cum_short_funding_usd"))
+    long_pnl = l_qty * (long_px - as_float(pos.get("entry_long_px"), long_px)) + as_float(pos.get("cum_long_funding_usd"))
+    return max(0.0, -(leg_margin + short_pnl)) + max(0.0, -(leg_margin + long_pnl))
+
+
+def _pending_liquidation_relief_usd(tk: Hip3Tick) -> float:
+    """Relief the forced closes of this very tick will book after the guard."""
+    total = 0.0
+    for pos in tk.positions.values():
+        s_mkt, l_mkt = tk.by_symbol.get(str(pos.get("short_symbol"))), tk.by_symbol.get(str(pos.get("long_symbol")))
+        if pos.get("split_margin_leg_liquidated") and s_mkt and l_mkt:
+            total += liquidation_relief_usd(pos, short_px=s_mkt.mark_px, long_px=l_mkt.mark_px, cfg=tk.cfg)
+    return total
+
+
 def apply_nav_guard(tk: Hip3Tick) -> None:
     """1b. Clamp an anomalous single-tick NAV jump until it is confirmed an hour later."""
     cfg = tk.cfg
@@ -275,7 +296,10 @@ def apply_nav_guard(tk: Hip3Tick) -> None:
     ts_ms = tk.ts_ms
     # 1b. Bounded NAV Sanity Guard (clamp anomalous single-tick MTM jump until >= 1h confirmation)
     prev_equity = as_float(state.get("equity_usd"), cfg.starting_capital_usd)
-    raw_tick_pnl = tk.tick_funding_usd + tk.tick_basis_mtm_usd + tk.tick_idle_yield_usd
+    # Both readings count. Two legs jumping together cancel out in the marks, and the relief of the liquidated one
+    # appears at the close; a jump of one leg shows in the marks, and the relief would hide it.
+    marked_pnl = tk.tick_funding_usd + tk.tick_basis_mtm_usd + tk.tick_idle_yield_usd
+    raw_tick_pnl = max(marked_pnl, marked_pnl + _pending_liquidation_relief_usd(tk), key=abs)
     raw_ret_pct = (raw_tick_pnl / prev_equity * 100.0) if prev_equity > 0 else 0.0
     pending_raw = as_int(state.get("nav_guard_pending_ms"), 0)
     tk.nav_guard_pending = pending_raw if pending_raw > 0 else None

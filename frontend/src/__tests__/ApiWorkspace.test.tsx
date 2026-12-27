@@ -131,7 +131,9 @@ describe("ApiWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: /Copy Docs \(\.md\)/i }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const copiedMd = String(writeText.mock.calls.at(-1)?.[0] ?? "");
-    expect(copiedMd).toContain("hlro_testpayload.testsig");
+    // The docs are pasted into chats: without a separate choice they carry the placeholder, not the token.
+    expect(copiedMd).not.toContain("hlro_testpay");
+    expect(copiedMd).toContain("<YOUR_READ_ONLY_TOKEN>");
     expect(copiedMd).toContain("/api/v1/live/account");
     expect(copiedMd).toContain("/api/v1/trades");
     expect(copiedMd).toContain("/api/v1/trades/{trade_id}/timeline");
@@ -142,6 +144,10 @@ describe("ApiWorkspace", () => {
     expect(copiedMd).toContain("/api/v1/strategies/{strategy_id}");
     expect(copiedMd).toContain("/api/v1/strategies/{strategy_id}/export.csv");
     expect(copiedMd).toContain("/api/v1/build-info.json");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /Put my token into the file/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Docs Copied|Copy Docs/i }));
+    await waitFor(() => expect(String(writeText.mock.calls.at(-1)?.[0])).toContain("hlro_testpayload.testsig"));
 
     // Hiding the token also masks it in the Markdown preview
     fireEvent.click(screen.getByRole("button", { name: /^Hide$/i }));
