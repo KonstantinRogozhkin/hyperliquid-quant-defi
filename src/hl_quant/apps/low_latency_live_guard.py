@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 import math
 from pathlib import Path
@@ -10,6 +10,9 @@ from typing import Any
 
 from hl_quant.common.num import opt_finite_float
 from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
+
+# A quote rests for seconds: the last few thousand orders cover every one that can still be in the book.
+MAX_SENT_CLOIDS = 4_096
 
 
 def _is_cancel_status_confirmed(status_val: Any) -> bool:
@@ -155,24 +158,21 @@ def fetch_testnet_live_account_bundle(
                 if not isinstance(payload, Mapping):
                     return None
                 raw_positions = payload.get("assetPositions")
-                if raw_positions is not None and not isinstance(raw_positions, list):
-                    return None
+                if not isinstance(raw_positions, list):
+                    return None  # no list is an unread account, not a flat one
                 dex_pos: dict[str, float] = {}
                 dex_ntl: dict[str, float] = {}
-                for row in raw_positions or ():
+                for row in raw_positions:
                     if not isinstance(row, Mapping):
-                        continue
+                        return None
                     pos = row["position"] if isinstance(row.get("position"), Mapping) else row
                     coin = str(pos.get("coin") or "").strip()
-                    if not coin:
-                        continue
+                    szi = opt_finite_float(pos.get("szi"))
+                    if not coin or szi is None:
+                        return None
                     if ":" not in coin:
                         coin = f"{dex}:{coin}"
-                    try:
-                        szi = float(pos.get("szi", 0.0))
-                    except (TypeError, ValueError):
-                        continue
-                    if math.isfinite(szi) and abs(szi) > 1e-12:
+                    if abs(szi) > 1e-12:
                         merged_pos[coin] = szi
                         dex_pos[coin] = szi
                         try:
@@ -262,21 +262,19 @@ def reconcile_live_startup_orders(
     live_open_orders: Sequence[Mapping[str, Any]] | None,
     *,
     target_coins: Sequence[str],
+    sent_cloids: Collection[str] = (),
 ) -> tuple[dict[str, list[tuple[int, str]]], int, str | None]:
-    """Cancel surviving runner-owned live orders on startup; return ``(unconfirmed_by_coin, cancelled_coins, halt_err)``."""
+    """Cancel surviving runner-owned live orders on startup; return ``(unconfirmed_by_coin, cancelled_coins, halt_err)``.
+
+    The ledger proves ownership, or this process itself (``sent_cloids``): the account is shared with the ALO executor, whose orders may rest on the
+    same coins. An order on a target coin that the ledger does not know is left alone, and quoting waits for the
+    operator (``unowned_live_orders``): it may be ours from a lost ledger.
+    """
     if live_open_orders is None:
         return {}, 0, "live_startup_reconciliation_unavailable"
     target_set = set(target_coins)
-    ledger_cloids: set[str] = set()
-    if getattr(execution_core, "ledger", None) is not None:
-        try:
-            ledger_cloids = {
-                o.cloid
-                for o in execution_core.ledger.get_open_orders(venue=execution_core.adapter.mode)
-                if o.strategy_id == execution_core.strategy_id
-            }
-        except Exception:
-            ledger_cloids = set()
+    owner_by_cloid = _ledger_order_owners(execution_core)
+    unowned: set[str] = set()
     by_coin: dict[str, list[tuple[int, str]]] = {}
     for row in live_open_orders:
         if not isinstance(row, Mapping):
@@ -286,7 +284,10 @@ def reconcile_live_startup_orders(
         cloid = str(row.get("cloid") or "").strip()
         if not coin or raw_oid is None:
             continue
-        if coin not in target_set and (not cloid or cloid not in ledger_cloids):
+        owner = owner_by_cloid.get(cloid) if cloid else None
+        if owner != execution_core.strategy_id and (not cloid or cloid not in sent_cloids):
+            if owner is None and coin in target_set:
+                unowned.add(coin)
             continue
         try:
             oid_i = int(raw_oid)
@@ -307,7 +308,57 @@ def reconcile_live_startup_orders(
             unconfirmed[coin] = rem
         else:
             cancelled_coins += 1
-    return unconfirmed, cancelled_coins, None
+    return unconfirmed, cancelled_coins, f"unowned_live_orders:{','.join(sorted(unowned))}" if unowned else None
+
+
+def _ledger_order_owners(execution_core: Any) -> dict[str, str]:
+    """``{cloid: strategy_id}`` of the open orders the ledger knows on this venue; empty without a readable ledger."""
+    ledger = getattr(execution_core, "ledger", None)
+    if ledger is None:
+        return {}
+    try:
+        return {o.cloid: o.strategy_id for o in ledger.get_open_orders(venue=execution_core.adapter.mode) if o.cloid}
+    except Exception:
+        return {}
+
+
+def cancel_survivors_while_halted(runner: Any, ts_ms: int) -> int:
+    """Cancel own live orders left by the previous process when the runner halts before its first live tick.
+
+    ``cancel_all_active_quotes`` knows only the orders of this process, and a halt returns before the startup
+    reconciliation. Repeats every ``refresh_ttl_ms`` until a sweep leaves nothing of ours; returns cancelled coins.
+    """
+    core, tracker = runner.execution_core, runner._live_inventory
+    if (
+        runner.config.dry_run
+        or core is None
+        or isinstance(core.adapter, PaperL2QueueAdapter)
+        or runner._live_startup_reconciled
+        or not tracker.survivor_sweep_due(ts_ms)
+    ):
+        return 0
+    owned_coins = _ledger_open_coins(core)
+    bundle = tracker._query_adapter_account(core.adapter, ts_ms, coins=sorted({*(runner.mm_coins or ()), *owned_coins}))
+    orders = getattr(bundle[0], "open_orders", None) if bundle is not None else None
+    unconfirmed, cancelled, err = reconcile_live_startup_orders(
+        core, orders if isinstance(orders, list) else None, target_coins=(), sent_cloids=tracker.sent_cloids
+    )
+    tracker.survivors_swept = not unconfirmed and err is None
+    return cancelled
+
+
+def _ledger_open_coins(execution_core: Any) -> set[str]:
+    ledger = getattr(execution_core, "ledger", None)
+    if ledger is None:
+        return set()
+    try:
+        return {
+            o.coin
+            for o in ledger.get_open_orders(venue=execution_core.adapter.mode, strategy_id=execution_core.strategy_id)
+            if o.coin
+        }
+    except Exception:
+        return set()
 
 
 def _resolve_hwm_path(data_root: Path | None) -> Path | None:
@@ -516,6 +567,18 @@ class LiveInventoryTracker:
         self._hwm_file_stat_cache: tuple[int, int, int] | None = None
         self._live_open_oids: frozenset[int] | None = None
         self._live_open_orders: list[dict[str, Any]] | None = None
+        self.sent_cloids: dict[str, None] = {}  # orders of this process, oldest first
+        self.survivors_swept: bool = False
+        self._last_sweep_ms: int | None = None
+
+    def survivor_sweep_due(self, ts_ms: int) -> bool:
+        """Whether a halted runner should look for its orders on the exchange (again); marks the attempt."""
+        if self.survivors_swept or (
+            self._last_sweep_ms is not None and 0 <= ts_ms - self._last_sweep_ms < self.refresh_ttl_ms
+        ):
+            return False
+        self._last_sweep_ms = int(ts_ms)
+        return True
 
     @property
     def live_open_orders(self) -> list[dict[str, Any]] | None:
@@ -524,6 +587,12 @@ class LiveInventoryTracker:
     def forget_account(self) -> None:
         """Read the account anew on the next tick, whatever its age: an order sent since may be in the book."""
         self._last_ok_ms = None
+
+    def note_sent(self, orders: Sequence[Any]) -> None:
+        """Remember the orders of this process before their reply comes: it may get lost."""
+        self.sent_cloids.update({str(o.cloid): None for o in orders if o.cloid})
+        for old in list(self.sent_cloids)[: max(0, len(self.sent_cloids) - MAX_SENT_CLOIDS)]:
+            del self.sent_cloids[old]
 
     def reconcile_live_resting_orders(
         self,

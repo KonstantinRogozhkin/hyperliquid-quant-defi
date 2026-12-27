@@ -52,6 +52,8 @@ SNAPSHOT_FILENAME = "snapshot.json"
 SNAPSHOT_MAX_AGE_MS = 15_000
 # A subscribed coin's order book must have updated this recently for its mid to count as live.
 COIN_MAX_AGE_MS = 20_000
+# The same for its mid or oracle price: the exchange resends them unchanged, allMids every 5-12 s and contexts every second.
+PRICE_MAX_AGE_MS = 60_000
 # Upper bound on extra subscriptions the daemon takes for open positions (3 channels per coin).
 MAX_POSITION_COINS = 80
 
@@ -108,6 +110,7 @@ class LiveMarks:
     source: str | None = None
     book_mid: dict[str, tuple[float, int]] = field(default_factory=dict)
     mids: dict[str, float] = field(default_factory=dict)
+    mid_ts: dict[str, int] | None = None  # when each of ``mids`` was last received; ``None``: all read just now
 
     @property
     def snapshot_age_ms(self) -> int | None:
@@ -127,8 +130,9 @@ class LiveMarks:
         if book is not None and book[0] > 0.0 and (self.now_ms - book[1]) <= COIN_MAX_AGE_MS:
             return book[0], True
         mid = self.mids.get(coin)
-        if mid is not None and mid > 0.0:
-            # allMids carries every main-dex perp in one message; it is live while the socket is.
+        if mid is not None and mid > 0.0 and (
+            self.mid_ts is None or (self.now_ms - self.mid_ts.get(coin, 0)) <= PRICE_MAX_AGE_MS
+        ):
             return mid, True
         return None, False
 
@@ -169,6 +173,9 @@ def _parse_snapshot(raw: dict[str, Any], *, now_ms: int, source: str) -> LiveMar
         px = opt_finite_float(value)
         if px is not None and px > 0.0:
             mids[str(coin)] = float(px)
+    # Absent only in a snapshot of the previous release, which the daemon replaces seconds after a deploy.
+    raw_ts = raw.get("price_ts_by_coin")
+    mid_ts = {str(c): int(opt_finite_float(t) or 0) for c, t in raw_ts.items()} if isinstance(raw_ts, dict) else None
     ts_ms = opt_finite_float(raw.get("ts_ms"))
     return LiveMarks(
         now_ms=now_ms,
@@ -177,6 +184,7 @@ def _parse_snapshot(raw: dict[str, Any], *, now_ms: int, source: str) -> LiveMar
         source=source,
         book_mid=book_mid,
         mids=mids,
+        mid_ts=mid_ts,
     )
 
 

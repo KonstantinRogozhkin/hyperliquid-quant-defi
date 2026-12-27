@@ -930,6 +930,9 @@ def build_desk_analytics_payload(
                         w_ret = round(((_f(s_ns[-1]) / _f(s_ns[0])) - 1.0) * 100.0, 4)
             lrow["window"] = norm_window
             lrow["window_return_pct"] = w_ret
+            if w_entry.get("return_pct") is not None:
+                # That one counted the window back from the book's last tick, not from now: one answer, one start.
+                w_entry["return_pct"] = w_ret
         if isinstance(tier0_benchmark, dict):
             ap_ticks_win = _read_parquet_cached(portfolio_store(data_root).ticks, parquet_cache)
             if ap_ticks_win is not None and not ap_ticks_win.empty:

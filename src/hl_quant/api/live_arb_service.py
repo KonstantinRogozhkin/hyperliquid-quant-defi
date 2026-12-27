@@ -49,7 +49,13 @@ class LiveArbService(LiveDeskServiceBase):
         *,
         basis_bps: float | None = None,
         ts_ms: int | None = None,
+        legs: tuple[object, object] | None = None,
     ) -> tuple[int, float]:
+        """Add one observation of the pair and return ``(streak, average APR)``.
+
+        ``legs`` are the two quotes it is built of. Both tables share one read of the venues, and a failed venue is
+        served from its last one: with either quote seen before, there is nothing new to count.
+        """
         key = (coin, venue_key)
         tick_ts = int(ts_ms if ts_ms is not None else time.time() * 1000)
         with self._history_lock:
@@ -58,9 +64,14 @@ class LiveArbService(LiveDeskServiceBase):
                 if len(self._spread_history) >= MAX_SPREAD_HISTORY_PAIRS:
                     oldest_key = next(iter(self._spread_history))
                     self._spread_history.pop(oldest_key, None)
+                    self._spread_legs.pop(oldest_key, None)
                 dq = deque(maxlen=60)
             self._spread_history[key] = dq  # re-inserted last: eviction drops the least recently seen pair
-            dq.append((short_hl, abs_apr, tick_ts, basis_bps))
+            seen = self._spread_legs.get(key)
+            if not dq or legs is None or seen is None or (legs[0] is not seen[0] and legs[1] is not seen[1]):
+                dq.append((short_hl, abs_apr, tick_ts, basis_bps))
+                if legs is not None:
+                    self._spread_legs[key] = legs
             streak = 0
             for prev_short, prev_apr, _, _ in reversed(dq):
                 if prev_short == short_hl and prev_apr >= 10.0:
@@ -186,6 +197,7 @@ class LiveArbService(LiveDeskServiceBase):
             short_a,
             abs_apr,
             basis_bps=round(favorable_basis_bps, 2),
+            legs=(q_a, q_b),
         )
 
         return {
@@ -830,7 +842,8 @@ class LiveArbService(LiveDeskServiceBase):
                 clip_usd=c_usd,
             )
             credited_bps = round(cds.credited_entry_basis_bps(exec_bps, mark_basis_bps), 2)
-            if hourly_spread_bps > 1e-9:
+            # Beyond the depth of the book the basis is that of the filled part: no payback for the whole clip.
+            if hourly_spread_bps > 1e-9 and full_fill_ok:
                 mk_h = max(0.0, maker_rt_bps - credited_bps) / hourly_spread_bps
                 tk_h = max(0.0, taker_rt_bps - credited_bps) / hourly_spread_bps
                 net_payback_maker_h = round(mk_h, 1) if mk_h < 9999.0 else None

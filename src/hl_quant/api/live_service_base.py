@@ -222,6 +222,7 @@ class LiveDeskServiceBase:
         self._venue_slow_until: dict[str, tuple[float, str]] = {}
         self._arb_bg_refreshing: dict[str, bool] = {}
         self._spread_history: dict[tuple[str, str], deque[tuple[bool, float, int, float | None]]] = {}
+        self._spread_legs: dict[tuple[str, str], tuple[object, object]] = {}  # quotes of the last counted observation
         self._history_lock = threading.Lock()
         self._arb_deadline_s = max(0.2, float(arb_deadline_s))
         self._inflight_lock = threading.RLock()

@@ -67,6 +67,22 @@ def quote_boros_lock(
     return BorosLock(apr_pct=round(coupon, 2), maturity_ms=maturity_ms, margin_usd=margin_usd)
 
 
+def floating_start_ms(pos: Mapping[str, Any], *, start_ms: int, now_ms: int, cfg: SpotPerpPaperConfig) -> int:
+    """When the pair starts to earn the floating rate in ``(start_ms, now_ms]``: at the maturity of a lock inside it.
+
+    Hyperliquid stamps a ``:00`` settlement a moment after the hour, and the one at maturity belongs to the lock.
+    """
+    maturity_ms = as_int(pos.get("boros_maturity_ms"), 0)
+    if (
+        cfg.enable_boros_fixed_lock
+        and pos.get("rate_mode") == "boros_fixed"
+        and as_float(pos.get("boros_locked_apr_pct")) > 0.0
+        and 0 < start_ms < maturity_ms <= now_ms
+    ):
+        return min(now_ms, maturity_ms + 60_000)
+    return start_ms
+
+
 def rate_mode_row(tick: SpotTick, base: str, pos: dict[str, Any], action: str) -> dict[str, Any]:
     """Journal row of a switch between the floating funding and a Boros fixed rate (no perp or spot trade)."""
     maturity = datetime.fromtimestamp(as_int(pos.get("boros_maturity_ms"), 0) / 1000.0, tz=timezone.utc)

@@ -949,6 +949,8 @@ def evaluate_system_invariants(
                         if safe_toxicity_pause
                         else "MM idle: no market passes the quality gates"
                         if mm_idle
+                        else f"No active MM symbols: {len(cal_halted)} paused with fresh calibration (<300m)"
+                        if paused_coins and len(paused_coins) == int(feat_health["selected_coins_count"])
                         else ("All active MM symbols have fresh calibration (<300m)" if has_mm_sums else "MM session not active")
                     )
                 )
@@ -959,6 +961,7 @@ def evaluate_system_invariants(
                 "calibrated_active_coverage_pct": feat_health["calibrated_active_coverage_pct"],
                 "uncalibrated_active": uncal_active,
                 "calibrated_but_halted": cal_halted,
+                "stale_calibrated_halted": feat_health.get("stale_calibrated_halted") or [],
                 "paused_coins": paused_coins,
                 "fresh_toxic_calibrated": fresh_toxic_cal,
                 "safe_toxicity_pause": safe_toxicity_pause,

@@ -173,6 +173,7 @@ def build_mm_feature_health(
     paused_coins: list[str] = []
     uncalibrated_active: list[str] = []
     calibrated_but_halted: list[str] = []
+    stale_calibrated_halted: list[str] = []
 
     tier_acc: dict[str, dict[str, float]] = {
         "hip3_growth_0_3bps": {"fills": 0.0, "net_pnl": 0.0, "mk_num": 0.0, "mk_den": 0.0},
@@ -275,6 +276,8 @@ def build_mm_feature_health(
             is_calibrated = cal_ok and (ent_age is None or ent_age < 300.0)
         else:
             is_calibrated = False
+        if norm_pause_reason == "stale_calibration":
+            is_calibrated = False  # the quoting engine has its own, shorter limit
 
         has_cal_artifact = cal_ok_flag and (
             bool(cal_entry is not None and cal_entry.get("calibration_ok", True))
@@ -282,8 +285,10 @@ def build_mm_feature_health(
         )
         if is_paused:
             paused_coins.append(c_name)
-            if is_calibrated or has_cal_artifact:
+            if is_calibrated:
                 calibrated_but_halted.append(c_name)
+            elif has_cal_artifact:
+                stale_calibrated_halted.append(c_name)
         else:
             active_coins.append(c_name)
             if not is_calibrated:
@@ -301,7 +306,7 @@ def build_mm_feature_health(
 
     if active_coins:
         cal_cov_pct = round(((len(active_coins) - len(uncalibrated_active)) / len(active_coins)) * 100.0, 2)
-    elif calibrated_but_halted or total_summaries > 0:
+    elif total_summaries > 0:
         cal_cov_pct = 0.0
     else:
         cal_cov_pct = 100.0
@@ -344,6 +349,7 @@ def build_mm_feature_health(
         "calibrated_active_coverage_pct": cal_cov_pct,
         "uncalibrated_active": sorted(uncalibrated_active),
         "calibrated_but_halted": sorted(calibrated_but_halted),
+        "stale_calibrated_halted": sorted(stale_calibrated_halted),
         "paused_coins": sorted(paused_coins),
         "selected_coins_count": len(active_coins) + len(paused_coins),
         "fresh_ok_calibrated": sorted(fresh_ok_cal),

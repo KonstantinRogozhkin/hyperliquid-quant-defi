@@ -37,8 +37,9 @@ import {
 import { apiFetch, type ApiRequestInit } from "./apiClient";
 import { consumeEarlyOverviewFetch } from "./earlyOverview";
 import { breakerScope } from "./fundBreaker";
-import { FETCH_TIMEOUT_MS, shortSha, workerLiveness } from "./helpers";
+import { FETCH_TIMEOUT_MS, shortSha } from "./helpers";
 import { LangProvider, LangToggle, useLang } from "./i18n";
+import { marketSignal } from "./marketSignal";
 import { getStrategyGuideMeta } from "./strategyGuideMeta";
 import { getStrategyGuide } from "./strategyGuides";
 import {
@@ -55,6 +56,7 @@ import {
   isFundPortfolioId,
   type StrategiesCatalogSubView,
 } from "./routes";
+import { systemStatus } from "./systemStatus";
 import type { AnalyticsPayload, BuildInfo, OverviewPayload, WorkspaceId } from "./types";
 import { useWalletSession, WalletSessionProvider } from "./walletSession";
 import { startVisiblePolling } from "./visibilityPolling";
@@ -577,26 +579,13 @@ function Desk() {
   const beSha = data?.build_info?.sha ?? "dev";
   const feSha = feBuild?.sha ?? "dev";
   const shaAligned = (feSha === "dev" && beSha === "dev") || (feSha !== "dev" && beSha === feSha);
-  const anyAlert = Boolean(data?.onchain_events?.any_alert);
-  const regimeKnown = data !== null && error === null;
+  const market = error === null ? marketSignal(data) : "unknown";
+  const anyAlert = market === "alert";
+  const regimeKnown = market === "calm";
   const proMode = uiMode === "pro";
   const overview = !proMode && ["home", "portfolio", "strategies", "radar", "analytics", "wallet"].includes(workspace);
 
-  // After a failed refresh `data` is an old snapshot: its heartbeat is only fresh relative to itself.
-  const workerState =
-    data === null || error !== null
-      ? "unknown"
-      : data.worker_status
-        ? workerLiveness(data.worker_status.heartbeat_utc ?? null, data.generated_at_utc)
-        : "external";
-  const systemStatus =
-    workerState === "stale"
-      ? { color: "var(--amber)", text: t("Worker Stale", "Воркер устарел") }
-      : workerState !== "unknown"
-        ? { color: "var(--green)", text: overview ? t("System running smoothly", "Система работает стабильно") : t("System Online", "Система в норме") }
-        : error !== null
-          ? { color: "var(--amber)", text: t("API is not responding", "API не отвечает") }
-          : { color: "var(--muted)", text: t("Loading status", "Загрузка статуса") };
+  const status = systemStatus(data, error !== null, overview, t);
 
   const currentMeta = ROUTE_TITLES[workspace] ?? ROUTE_TITLES.home;
 
@@ -755,11 +744,11 @@ function Desk() {
               type="button"
               className="sidebar-status-btn"
               onClick={() => navigate("system")}
-              style={{ color: systemStatus.color }}
-              data-state={workerState}
-              title={systemStatus.text}
+              style={{ color: status.color }}
+              data-state={status.worker}
+              title={status.title}
             >
-              ● {systemStatus.text}
+              ● {status.text}
             </button>
             <button
               type="button"
@@ -947,7 +936,7 @@ function Desk() {
               analyticsError={analyticsError}
               feBuild={feBuild}
               shaAligned={shaAligned}
-              workerState={workerState}
+              workerState={status.worker}
               overviewError={error}
               onNavigate={(ws) => navigate(ws)}
             />

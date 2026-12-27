@@ -47,6 +47,7 @@ function overview(w: PaperRiskWatch | null, extra: Partial<OverviewPayload> = {}
     },
     autopilot_watch: w,
     frontier_history: { hlp_apr_pct: 3.9 },
+    onchain_events: { observed_at_utc: "2026-12-15 14:30 UTC", any_alert: false },
     ...extra,
   } as unknown as OverviewPayload;
 }

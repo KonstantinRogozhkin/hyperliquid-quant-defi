@@ -30,6 +30,7 @@ from hl_quant.hl_testnet_executor import (
 )
 from hl_quant.domain.factors import FactorStore
 from hl_quant.domain.instruments import InstrumentRegistry
+from hl_quant.apps.low_latency_live_guard import cancel_survivors_while_halted
 from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner, LowLatencyRunnerConfig
 from hl_quant.data.market_data_bus import SharedMarketSnapshotStore, default_market_snapshot_path
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
@@ -169,7 +170,7 @@ def run_low_latency_once(
                 snap = replace(snap, recent_trades_by_coin=filtered_trades)
 
     if snap is None:
-        cancelled = runner.cancel_all_active_quotes() if runner is not None else 0
+        cancelled = (runner.cancel_all_active_quotes() + cancel_survivors_while_halted(runner, ts_ms)) if runner is not None else 0
         if shadow_recorder is not None:
             if cancelled > 0:
                 shadow_recorder.cancel_all_resting()
@@ -316,6 +317,13 @@ def run_low_latency_once(
             temp_recorder.close()
 
 
+def _leave_no_live_quotes(runner: LowLatencyExecutionRunner) -> int:
+    """Cancel every live order of the runner before the process ends: nobody would manage it afterwards."""
+    if runner.config.dry_run or runner.execution_core is None or isinstance(runner.execution_core.adapter, PaperL2QueueAdapter):
+        return 0
+    return runner.cancel_all_active_quotes() + cancel_survivors_while_halted(runner, int(time.time() * 1000))
+
+
 def _build_execution_core_for_cli(
     *,
     data_root: Path,
@@ -385,7 +393,8 @@ def _build_execution_core_for_cli(
             account_address=acct_addr,
             require_agent_wallet=True,
         )
-        ledger = OrderLedger(default_order_ledger_path(data_root), auto_checkpoint=False) if record_shadow_ledger else None
+        # Always: after a restart the ledger is the only proof of which resting orders are ours to cancel.
+        ledger = OrderLedger(default_order_ledger_path(data_root), auto_checkpoint=False)
         venue_adapter = TestnetExecutorVenueAdapter(
             sdk_adapter,
             ledger=ledger,
@@ -501,6 +510,7 @@ def run_low_latency_daemon(
             typer.echo(json.dumps(state, indent=2, sort_keys=True))
             return
         finally:
+            _leave_no_live_quotes(runner)
             if shadow_recorder is not None:
                 shadow_recorder.close()
 
@@ -594,7 +604,7 @@ def run_low_latency_daemon(
             if wait_s > 0.0:
                 stop_event.wait(wait_s)
     finally:
-        cancelled = runner.cancel_all_active_quotes()
+        cancelled = _leave_no_live_quotes(runner) if execute_testnet else runner.cancel_all_active_quotes()
         if shadow_recorder is not None:
             try:
                 shadow_recorder.cancel_all_resting()

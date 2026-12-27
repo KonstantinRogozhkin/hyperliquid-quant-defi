@@ -192,19 +192,35 @@ describe("useWalletSession", () => {
     });
   });
 
-  it("logout still clears the local session when the network call fails", async () => {
-    stubFetch({
+  it("logout without network hides the wallet, says so, and ends the server session when the connection is back", async () => {
+    let online = false;
+    const fetchMock = stubFetch({
       session: () => new Response(JSON.stringify(SIGNED_IN), { status: 200 }),
       logout: () => {
-        throw new TypeError("Failed to fetch");
+        if (!online) throw new TypeError("Failed to fetch");
+        return new Response("{}", { status: 200 });
       },
     });
     const { result } = renderHook(() => useWalletSession(), { wrapper: withProvider });
     await waitFor(() => expect(result.current.session?.authenticated).toBe(true));
     await act(async () => {
-      await result.current.logout();
+      await expect(result.current.logout()).rejects.toThrow(/not confirmed the sign-out/);
     });
     expect(result.current.session?.authenticated).toBe(false);
+
+    // A reload while still offline: the cookie is alive, and the wallet must not come back.
+    const sessionCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes("/auth/session")).length;
+    const before = sessionCalls();
+    const reloaded = renderHook(() => useWalletSession(), { wrapper: withProvider });
+    await waitFor(() => expect(reloaded.result.current.loading).toBe(false));
+    expect(reloaded.result.current.session?.authenticated).toBe(false);
+    expect(sessionCalls()).toBe(before);
+
+    online = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(window.localStorage.getItem("hl_logout_pending")).toBeNull());
   });
 
   it("logout keeps the session and says so when the server refuses: its HttpOnly cookies are still there", async () => {

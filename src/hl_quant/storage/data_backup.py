@@ -416,7 +416,8 @@ def verify_archive(
     """Unpack ``archive`` directory by directory into a temporary place and read every ledger back.
 
     Raises ``BackupError`` when the archive itself is damaged. ``problems`` lists ledgers that were copied
-    faithfully but cannot be read, which means the live file is damaged too. ``lost_history`` names the longest of the
+    faithfully but cannot be read, which means the live file is damaged too, and what the copy was missing from the
+    start (its manifest says so). ``lost_history`` names the longest of the
     ``older`` copies (see ``_fund_histories``) whose fund history is not in this one any more.
     """
     manifest = read_json_safe(_sidecar(archive)) or {}
@@ -467,6 +468,9 @@ def verify_archive(
         problems.append(f"the fund is gone from the data directory, {lost_history} still has it")
     elif lost_history:
         problems.append(f"the fund history shrank from {had} to {left} ticks since {lost_history}")
+    # What was already missing when the copy was made: the files that are there cannot show it.
+    recorded = manifest.get("problems")
+    problems.extend(str(p) for p in (recorded if isinstance(recorded, list) else []) if str(p) not in problems)
     return {
         "files": seen,
         "fund": fund,
@@ -629,6 +633,7 @@ def create_data_backup(
             check = verify_archive(archive, scratch=Path(tmp), min_free_bytes=min_free_bytes, older=older)
             problems = [
                 *(f"not copied: {name}" for name in copy.skipped),
+                *(f"kept changing while it was copied, its files may be of different ticks: {name}" for name in copy.unsettled),
                 *(f"kept out, contains a secret of the worker: {name}" for name in copy.leaking),
                 *check["problems"],
             ]
@@ -662,11 +667,20 @@ def create_data_backup(
     return report
 
 
-def restore_archive(archive: Path, target: Path) -> dict[str, Any]:
-    """Verify ``archive`` and unpack it into ``target``, which must not contain any file."""
+def restore_archive(archive: Path, target: Path, *, allow_partial: bool = False) -> dict[str, Any]:
+    """Verify ``archive`` and unpack it into ``target``, which must not contain any file.
+
+    An incomplete copy is refused unless the operator accepts it with ``allow_partial``: the fund would start with a
+    book missing or torn.
+    """
     if target.exists() and any(p.is_file() or p.is_symlink() for p in target.rglob("*")):
         raise BackupError(f"{target} is not empty: restore into a new directory and swap it in afterwards")
     check = verify_archive(archive)
+    if check["problems"] and not allow_partial:
+        raise BackupError(
+            f"{archive.name} is incomplete ({'; '.join(check['problems'][:5])}): choose another copy with --archive, "
+            "or restore what it has with --allow-partial"
+        )
     target.mkdir(parents=True, exist_ok=True)
     _require_space(target, sum(int(info["bytes"]) for info in check["files"].values()), 0)
     with tarfile.open(archive, "r:gz") as tar:

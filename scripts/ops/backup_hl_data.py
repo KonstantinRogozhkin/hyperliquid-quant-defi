@@ -38,7 +38,10 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--verify", action="store_true", help="unpack a copy into a temporary directory and read it")
     action.add_argument("--restore-to", metavar="DIR", help="unpack a verified copy into a new directory")
     action.add_argument("--accept-history-loss", action="store_true", help="copy a fund reset on purpose; older copies may go")
+    ap.add_argument("--allow-partial", action="store_true", help="with --restore-to: unpack a copy known to be incomplete")
     args = ap.parse_args(argv)
+    if args.allow_partial and not args.restore_to:
+        ap.error("--allow-partial needs --restore-to")
     if not args.backup_dir and not args.archive:
         ap.error("set HL_BACKUP_DIR or pass --backup-dir")
     signal.signal(signal.SIGTERM, _stop)
@@ -46,7 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.verify or args.restore_to:
             archive = Path(args.archive) if args.archive else newest_archive(Path(args.backup_dir))
-            check = restore_archive(archive, Path(args.restore_to)) if args.restore_to else verify_archive(archive)
+            check = (
+                restore_archive(archive, Path(args.restore_to), allow_partial=args.allow_partial)
+                if args.restore_to
+                else verify_archive(archive)
+            )
             report = {"archive": str(archive), **check, "files": len(check["files"])}
         else:
             os.nice(10)  # the ticks of the same container go first
@@ -61,8 +68,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if report["problems"]:
-        print(f"Error: backup is incomplete: {'; '.join(report['problems'])}", file=sys.stderr)
-        return 1
+        accepted = args.allow_partial  # the operator has asked for exactly this copy
+        print(f"{'Warning' if accepted else 'Error'}: backup is incomplete: {'; '.join(report['problems'])}", file=sys.stderr)
+        return 0 if accepted else 1
     return 0
 
 

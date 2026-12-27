@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Protocol, S
 
 import httpx
 
-from hl_quant.common.num import strict_float
+from hl_quant.common.num import opt_finite_float, strict_float
 from hl_quant.common.io import dict_or_empty
 from hl_quant.execution.idle_targets import idle_target_reasons
 from hl_quant.execution.order_replies import (
@@ -102,6 +102,7 @@ from hl_quant.risk.violations import (
     liquidity_whitelist_blocked_coins as liquidity_whitelist_blocked_coins,
     neutralize_target_weights as neutralize_target_weights,
     oracle_band_blocked_coins as oracle_band_blocked_coins,
+    stale_exit_quotes as stale_exit_quotes,
     thin_book_blocked_coins as thin_book_blocked_coins,
     toxic_asset_blocked_coins as toxic_asset_blocked_coins,
 )
@@ -383,11 +384,31 @@ def fetch_testnet_bbo(client: httpx.Client, coins: list[str]) -> dict[str, tuple
     return two_sided_bbo(fetch_testnet_book_tops(client, coins))
 
 
+class IncompleteAccountError(ValueError):
+    """The exchange answered, but without readable positions or orders: that is not a flat account."""
+
+
+def _held_size(entry: Any) -> tuple[dict[str, Any], str, float]:
+    """``(position, coin, signed size)`` of one ``assetPositions`` row; an unreadable row fails the whole snapshot."""
+    pos = entry.get("position") if isinstance(entry, dict) else None
+    coin = str(pos.get("coin") or "").strip() if isinstance(pos, dict) else ""
+    szi = opt_finite_float(pos.get("szi")) if isinstance(pos, dict) else None
+    if not isinstance(pos, dict) or not coin or szi is None:
+        raise IncompleteAccountError(f"unreadable position in clearinghouseState: {coin or 'no coin'}")
+    return pos, coin, szi
+
+
 def fetch_testnet_account(client: httpx.Client, account_address: str) -> AccountSnapshot:
-    """Read live Hyperliquid Testnet clearinghouse state & open orders (read-only)."""
+    """Read live Hyperliquid Testnet clearinghouse state & open orders (read-only).
+
+    Raises :class:`IncompleteAccountError` when a reply lacks the positions or the open orders. Read as an empty
+    account, it would let the planner buy what the account already holds.
+    """
     st_resp = _post_testnet_info(client, {"type": "clearinghouseState", "user": account_address})
-    st = st_resp.json() or {}
-    margin = st.get("marginSummary") or {}
+    st = st_resp.json()
+    if not isinstance(st, dict) or not isinstance(st.get("marginSummary"), dict) or not isinstance(st.get("assetPositions"), list):
+        raise IncompleteAccountError("clearinghouseState has no marginSummary or assetPositions")
+    margin = st["marginSummary"]
     perps_eq = float(margin.get("accountValue", 0.0))
     used_margin = float(margin.get("totalMarginUsed", 0.0))
     withdrawable = float(st.get("withdrawable", 0.0))
@@ -400,11 +421,9 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
     position_notional_usd: dict[str, float] = {}
     position_entry_px: dict[str, float] = {}
     position_unrealized_pnl_usd: dict[str, float] = {}
-    for entry in st.get("assetPositions") or []:
-        pos = entry.get("position") or {}
-        coin = str(pos.get("coin") or "").strip()
-        szi = float(pos.get("szi", 0.0))
-        if coin and abs(szi) > 1e-12:
+    for entry in st["assetPositions"]:
+        pos, coin, szi = _held_size(entry)
+        if abs(szi) > 1e-12:
             positions_sz[coin] = szi
             pos_val = abs(float(pos.get("positionValue", 0.0) or 0.0))
             if pos_val <= 0.0:
@@ -551,8 +570,9 @@ def fetch_testnet_account(client: httpx.Client, account_address: str) -> Account
     if not got_open_orders:
         oo_resp = _post_testnet_info(client, {"type": "openOrders", "user": account_address})
         oo_val = oo_resp.json()
-        if isinstance(oo_val, list):
-            open_orders = [o for o in oo_val if isinstance(o, dict)]
+        if not isinstance(oo_val, list):
+            raise IncompleteAccountError("neither frontendOpenOrders nor openOrders returned a list")
+        open_orders = [o for o in oo_val if isinstance(o, dict)]
     recent_fills: list[dict[str, Any]] | None = None
     try:
         fills_resp = _post_testnet_info(client, {"type": "userFills", "user": account_address})
@@ -1871,6 +1891,13 @@ def load_mm_calibration_kappa(data_root: Path | None) -> dict[str, dict[str, flo
     return out
 
 
+def _size_within_cap(sz: float, px: float, cap_usd: float, sz_decimals: int) -> float:
+    """``sz``, cut to what ``cap_usd`` buys at ``px`` (0 disables the cap)."""
+    if cap_usd <= 0.0 or px <= 0.0 or sz * px <= cap_usd + 1e-9:
+        return sz
+    return round_hl_size(cap_usd / px, sz_decimals)
+
+
 def _emit_sliced_alo_leg(
     coin: str,
     side: str,
@@ -1921,6 +1948,9 @@ def _emit_sliced_alo_leg(
     if base_slice_sz <= 0 or (not is_full_close and base_slice_sz * limit_px < eff_min_usd):
         base_slice_sz = total_sz
         n_slices = 1
+    if not is_full_close:
+        # Slices are counted at the mid, the order is sent at its own price.
+        base_slice_sz = _size_within_cap(base_slice_sz, limit_px, float(max_child_usd), sz_decimals)
     if base_slice_sz <= 0 or (not is_full_close and base_slice_sz * limit_px < eff_min_usd):
         return []
     if n_slices <= 1:
@@ -3165,12 +3195,16 @@ def _submit_alo_orders(
     orders: list[PlannedOrder],
     *,
     meta: dict[str, AssetSpec] | None = None,
+    limits: RiskLimits | None = None,
     retry_post_only_cross: bool = True,
 ) -> list[dict[str, Any]]:
     """Submit pure ALO batch via ``place_bulk_alo_orders`` when available, with one pure-ALO retry on post-only crosses.
 
     The retry steps one tick away. When that would still cross the book the exchange named in the rejection (a
     faster move), it joins the own side of that book instead.
+
+    With ``limits``, a repriced entry stays within ``max_child_usd``, and one whose price left the entry band
+    (``max_entry_oracle_dev_pct``) is not repeated: the quote it was approved on is gone, the next cycle plans anew.
     """
     if not orders:
         return []
@@ -3204,6 +3238,17 @@ def _submit_alo_orders(
                     if 0.0 < bid < ask and (stepped.limit_px >= ask if ord_i.side == "buy" else stepped.limit_px <= bid):
                         touch = bid if ord_i.side == "buy" else ask
                         stepped = replace(stepped, limit_px=touch, notional_usd=round(ord_i.sz * touch, 2))
+                    if limits is not None and not ord_i.reduce_only:
+                        band_pct = float(limits.max_entry_oracle_dev_pct)
+                        if band_pct > 0.0 and abs(stepped.limit_px / ord_i.limit_px - 1.0) * 100.0 > band_pct:
+                            continue
+                        spec_i = (meta or {}).get(ord_i.coin)
+                        sz_i = _size_within_cap(
+                            stepped.sz, stepped.limit_px, float(limits.max_child_usd), spec_i.sz_decimals if spec_i else 2
+                        )
+                        if sz_i <= 0.0:
+                            continue
+                        stepped = replace(stepped, sz=sz_i, notional_usd=round(sz_i * stepped.limit_px, 2))
                     retry_indices.append(idx)
                     retry_batch.append(stepped)
         if retry_batch:
@@ -3280,7 +3325,7 @@ def _execute_two_leg_sequential(
     events: list[dict[str, Any]] = []
 
     if ro_orders:
-        ro_resps = _submit_alo_orders(adapter, ro_orders, meta=meta)
+        ro_resps = _submit_alo_orders(adapter, ro_orders, meta=meta, limits=limits)
         submitted.extend(ro_orders)
         placed.extend(ro_resps)
 
@@ -3469,7 +3514,7 @@ def _execute_two_leg_sequential(
         rem_entries = []
     elif rem_entries:
         # Unpaired single-sided remaining entries (already delta-guarded by EXEC-10): submit directly.
-        rem_resps = _submit_alo_orders(adapter, rem_entries, meta=meta)
+        rem_resps = _submit_alo_orders(adapter, rem_entries, meta=meta, limits=limits)
         submitted.extend(rem_entries)
         placed.extend(rem_resps)
 
@@ -3595,7 +3640,7 @@ def _execute_two_leg_sequential(
         planned_a_ntl = sum(_order_ntl(o) for o in leg_a)
         planned_b_ntl = sum(_order_ntl(o) for o in leg_b)
 
-        resps_a = _submit_alo_orders(adapter, leg_a, meta=meta)
+        resps_a = _submit_alo_orders(adapter, leg_a, meta=meta, limits=limits)
         submitted.extend(leg_a)
         placed.extend(resps_a)
         ok_a = sum(1 for r in resps_a if _order_record_succeeded(r))
@@ -3770,7 +3815,7 @@ def _execute_two_leg_sequential(
                 entry_base_pos_b[c_b] = raw_pos_b
 
         if scaled_b:
-            resps_b = _submit_alo_orders(adapter, scaled_b, meta=meta)
+            resps_b = _submit_alo_orders(adapter, scaled_b, meta=meta, limits=limits)
             submitted.extend(scaled_b)
             placed.extend(resps_b)
             events.append(
@@ -4339,6 +4384,12 @@ def execute_rebalance_cycle(
                     new_w = 0.0
                 eff_target_weights[c_p] = new_w
     coin_sl_cooldown_coins = sorted(active_sl_cooldowns.keys())
+    # A position on its way out is not closed off an old book: without a fresh quote it takes the orphan path,
+    # reduce-only and priced off the oracle.
+    stale_exit_coins = stale_exit_quotes(account, eff_target_weights, bbo, limits, now_ms=ts_now) - foreign
+    if stale_exit_coins:
+        bbo = {c: q for c, q in bbo.items() if c not in stale_exit_coins}
+        book_tops = {c: q for c, q in (book_tops or {}).items() if c not in stale_exit_coins}
     skipped_unquoted = sorted(set(skipped_unquoted_coins or []))
     # Open positions on coins we cannot quote (whether dropped from targets or already target=0)
     # are unmanaged: neither rebalanced nor closable by the ALO planner. Surface all of them.
@@ -4641,7 +4692,7 @@ def execute_rebalance_cycle(
                 sibling_open_orders_by_subaccount,
                 own_subaccount=subaccount_address or sleeve_id,
             )
-        placed = _submit_alo_orders(adapter, derisk_orders, meta=meta)
+        placed = _submit_alo_orders(adapter, derisk_orders, meta=meta, limits=limits)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
         summary = {
@@ -5123,7 +5174,7 @@ def execute_rebalance_cycle(
             )
         else:
             submitted_orders = executable
-            placed = _submit_alo_orders(adapter, submitted_orders, meta=meta)
+            placed = _submit_alo_orders(adapter, submitted_orders, meta=meta, limits=limits)
         ok_count = sum(1 for r in placed if _order_record_succeeded(r))
         rejected_count = len(placed) - ok_count
         cycle_status = "order_rejected" if (submitted_orders and ok_count == 0 and rejected_count > 0) else "ok"
