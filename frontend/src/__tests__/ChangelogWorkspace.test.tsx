@@ -115,9 +115,9 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     const pages = within(dec27).getByTestId("changelog-vis-comparison-daily-2026-12-27");
     expect(within(pages).getByText("Высота «Пула моделей»")).toBeVisible();
     expect(within(pages).getByText("Высота «OOS-трекера»")).toBeVisible();
-    const safeguards = within(dec27).getByTestId("changelog-vis-flow-daily-2026-12-27");
-    expect(within(safeguards).getByText("Журнал попыток")).toBeVisible();
-    expect(within(safeguards).getByText("27 правил аудита")).toBeVisible();
+    const trials = within(dec27).getByTestId("changelog-vis-flow-daily-2026-12-27");
+    expect(within(trials).getByText("Журнал попыток")).toBeVisible();
+    expect(within(trials).getByText("Роль случая")).toBeVisible();
     expect(within(dec27).getByTestId("changelog-vis-breakdown-daily-2026-12-27")).toBeInTheDocument();
 
     const dec26 = screen.getByTestId("changelog-entry-daily-2026-12-26");
