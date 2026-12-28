@@ -196,19 +196,45 @@ def compute_regime_short_scale(
     min_gross: float = 0.50,
     max_gross: float = 1.00,
 ) -> float:
-    """Strictly causal gross-short exposure scaler derived from prior-day market phase/vol regime."""
-    if regime_df is None or regime_df.empty or "day" not in regime_df.columns:
+    """Strictly causal gross-short exposure scaler derived from live or indexed regime data.
+
+    Accepts either:
+    - a DataFrame indexed by UTC ``DatetimeIndex`` (the schema returned by
+      ``build_live_regime_panel``, whose row at day ``t`` already uses ``shift(1)``
+      completed data up to ``t - 1``), or
+    - a DataFrame with an explicit ``day`` column (filtered strictly to ``day < as_of_day``).
+    """
+    if regime_df is None or regime_df.empty:
         return float(base_gross)
-    sub = regime_df.copy()
-    sub["day"] = pd.to_datetime(sub["day"], utc=True).dt.floor("D")
-    sub = sub[sub["day"] < as_of_day.floor("D")].sort_values("day")
+    cutoff = pd.Timestamp(as_of_day)
+    if cutoff.tzinfo is None:
+        cutoff = cutoff.tz_localize("UTC")
+    else:
+        cutoff = cutoff.tz_convert("UTC")
+    cutoff = cutoff.floor("D")
+
+    if "day" in regime_df.columns:
+        sub = regime_df.copy()
+        sub["day"] = pd.to_datetime(sub["day"], utc=True, errors="coerce").dt.floor("D")
+        sub = sub.dropna(subset=["day"])
+        sub = sub[sub["day"] < cutoff].sort_values("day")
+    elif isinstance(regime_df.index, pd.DatetimeIndex):
+        idx = pd.to_datetime(regime_df.index, utc=True, errors="coerce").floor("D")
+        sub = regime_df.copy()
+        sub.index = idx
+        sub = sub.loc[sub.index.notna() & (sub.index <= cutoff)].sort_index()
+    else:
+        return float(base_gross)
+
     if sub.empty:
         return float(base_gross)
     last = sub.iloc[-1]
     phase = str(last.get("phase_hyst3") or last.get("phase") or "").upper()
-    if any(tok in phase for tok in ("STRESS", "RISK_OFF", "CRASH", "BEAR", "PANIC")):
+    if any(tok in phase for tok in ("CRISIS", "STRESS", "RISK_OFF", "CRASH", "BEAR", "PANIC")):
         return float(max_gross)
-    if any(tok in phase for tok in ("CALM", "RISK_ON", "BULL", "GOLDILOCKS")):
+    if "CHOP" in phase:
+        return float(base_gross)
+    if any(tok in phase for tok in ("CALM", "RISK_ON", "BULL", "GOLDILOCKS", "ROTATION")):
         return float(min_gross)
     for z_col in ("dvol_z", "btc_dvol_z60", "skew_z60"):
         val = last.get(z_col)

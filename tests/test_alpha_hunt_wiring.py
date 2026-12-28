@@ -244,3 +244,68 @@ def test_bybit_nmr_short_accrues_price_and_funding_pnl() -> None:
     assert doc["nav_usd"] == pytest.approx(10_100.36, abs=1e-2)
     assert "spot:bybit:NMR" not in doc.get("last_marks", {})
     assert "lst:bybit:NMR" not in doc.get("last_marks", {})
+
+
+def test_short_only_regime_scaling_uses_live_datetime_index_and_nmr_closes_rejected_hl() -> None:
+    from hl_quant.alpha.forward_paper.regime import build_live_regime_panel
+
+    _, specs = load_alpha_hunt_catalog()
+    by_id = {s.candidate_id: s for s in specs}
+    as_of = pd.Timestamp("2026-12-20T12:00:00Z")
+    rng = np.random.default_rng(19)
+
+    coins = ["BTC", "ETH", *[f"ALT{i}" for i in range(18)]]
+    bars = pd.date_range("2026-12-01", "2026-12-21", freq="4h", tz="UTC")
+    rows = []
+    for c in coins:
+        px = 100.0
+        for ts in bars:
+            px *= float(np.exp(rng.normal(0.0, 0.012)))
+            rows.append({"bar_utc": ts, "coin": c, "close": px, "volume": 1e5, "quote_vol": 2e6})
+    b4 = pd.DataFrame(rows)
+
+    yf_days = pd.date_range("2026-12-01", "2026-12-20", freq="D", tz="UTC")
+    yf_crisis = pd.DataFrame(
+        [{"day": d, "ticker": "^VIX", "close": 35.0} for d in yf_days]
+        + [{"day": d, "ticker": "^VIX3M", "close": 28.0} for d in yf_days]
+    )
+    yf_calm = pd.DataFrame(
+        [{"day": d, "ticker": "^VIX", "close": 14.0} for d in yf_days]
+        + [{"day": d, "ticker": "^VIX3M", "close": 17.0} for d in yf_days]
+    )
+    reg_crisis = build_live_regime_panel(yf_crisis, pd.DataFrame(), None, as_of_utc=as_of)
+    reg_calm = build_live_regime_panel(yf_calm, pd.DataFrame(), None, as_of_utc=as_of)
+    assert isinstance(reg_crisis.index, pd.DatetimeIndex)
+    assert "day" not in reg_crisis.columns
+
+    snap = MarketSnapshot(
+        marks={c: 100.0 for c in coins},
+        funding_hourly={c: 0.00001 for c in coins},
+        perp_daily=pd.DataFrame(),
+        venue_daily=pd.DataFrame(),
+        venue_health={},
+        hl_perp_4h=b4,
+        bybit_marks={"bybit:NMR": 7.10},
+        bybit_funding_hourly={"bybit:NMR": 0.0000125},
+    )
+    spec_so = by_id["AH1_SHORT_ONLY_WEAK_ALTS_24H"]
+    w_crisis = compute_alpha_hunt_target_weights(spec_so, snap, reg_crisis, {}, as_of_utc=as_of)
+    w_calm = compute_alpha_hunt_target_weights(spec_so, snap, reg_calm, {}, as_of_utc=as_of)
+    assert w_crisis is not None and w_calm is not None
+    assert abs(sum(w_crisis.values())) == pytest.approx(1.00, abs=1e-4)
+    assert abs(sum(w_calm.values())) == pytest.approx(0.50, abs=1e-4)
+
+    # When anti-squeeze filters reject the entire HL basket, hybrid returns explicit bybit:NMR-only target (not None)
+    snap_all_squeeze = MarketSnapshot(
+        marks=snap.marks,
+        funding_hourly={c: -0.0002 for c in coins},
+        perp_daily=pd.DataFrame(),
+        venue_daily=pd.DataFrame(),
+        venue_health={},
+        hl_perp_4h=b4,
+        bybit_marks={"bybit:NMR": 7.10},
+        bybit_funding_hourly={"bybit:NMR": 0.0000125},
+    )
+    spec_nmr = by_id["AH1_NMR_PORTABLE_ALPHA_HEDGE_24H"]
+    w_nmr_only = compute_alpha_hunt_target_weights(spec_nmr, snap_all_squeeze, reg_calm, {}, as_of_utc=as_of)
+    assert w_nmr_only == {"bybit:NMR": -0.60}

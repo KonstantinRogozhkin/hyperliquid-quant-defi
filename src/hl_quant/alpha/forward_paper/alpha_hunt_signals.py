@@ -292,10 +292,9 @@ def _ah1_nmr_portable_alpha_hedge(
         max_weight=float(p.get("max_weight", 0.06)),
         target_gross_short=hl_w,
     )
-    if w_hl.empty:
-        return None
     out: dict[str, float] = {"bybit:NMR": round(-abs(bybit_w), 6)}
-    out.update(_weights_dict(w_hl))
+    if not w_hl.empty:
+        out.update(_weights_dict(w_hl))
     return out
 
 

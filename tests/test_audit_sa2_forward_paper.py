@@ -416,6 +416,7 @@ def test_cex_funding_cache_keep_days_60(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(venues_mod, "_fetch_hl_perp_daily", lambda *a, **kw: pd.DataFrame(columns=["day", "coin", "close", "volume", "quote_vol"]))
     monkeypatch.setattr(venues_mod, "_fetch_hl_funding_history", lambda *a, **kw: (pd.DataFrame(), {"status": "ok"}))
     monkeypatch.setattr(venues_mod, "_fetch_hl_perp_4h", lambda *a, **kw: (pd.DataFrame(), {"status": "ok"}))
+    monkeypatch.setattr(venues_mod, "_fetch_bybit_perp_snapshot", lambda *a, **kw: ({}, {}, {"status": "ok"}))
     monkeypatch.setattr(venues_mod, "_fetch_hl_hip3_contexts", lambda *a, **kw: ({}, {}, {"status": "ok"}))
     monkeypatch.setattr(venues_mod, "fetch_hl_ext_daily_cached", lambda *a, **kw: (pd.DataFrame(), {"status": "ok"}))
     monkeypatch.setattr(venues_mod, "fetch_hl_ext_4h_cached", lambda *a, **kw: pd.DataFrame())
