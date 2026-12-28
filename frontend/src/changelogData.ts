@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 7080, // 6,619 backend + 461 frontend
+  automatedTests: 7209, // 6,724 backend in CI + 485 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–26, 2026", ru: "18–26 дек 2026" },
+    range: { en: "Dec 18–27, 2026", ru: "18–27 дек 2026" },
     label: {
       en: "V5 demo fund, strategy trials and risk limits",
       ru: "Демофонд V5, проверка стратегий и лимиты риска",
     },
     subtitle: {
-      en: "Reserve protection, open positions and daily forecasts",
-      ru: "Защита резерва, открытые позиции и ежедневные прогнозы",
+      en: "Two-page strategy pipeline, 27 audit safeguards, 3% Micro-Alpha cap & shared trial ledger",
+      ru: "Двухстраничный конвейер стратегий, 27 правил аудита, лимит 3% для Micro-Alpha и журнал испытаний",
     },
     accent: "violet",
   },
@@ -583,16 +583,163 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Резервный расчёт прогнозов CrowdCent при сбое Google Colab",
     },
   },
+  {
+    date: "2026-12-27",
+    shortLabel: "27 Dec",
+    prs: 7,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Two-page pipeline, 27 audit safeguards, 3% Micro-Alpha cap & trial ledger",
+      ru: "Двухстраничный конвейер, 27 правил аудита, лимит 3% и журнал испытаний",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-27",
+    era: "ai-arena-v3",
+    date: "2026-12-27",
+    versionTag: "2026-12-27 · 7 PRs",
+    categories: ["ui", "safety", "yield", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Two-page strategy pipeline, 27 capital-safety fixes & shared trial accounting",
+      ru: "Двухстраничный конвейер стратегий, 27 защитных исправлений аудита и единый учёт испытаний",
+    },
+    summary: {
+      en: "Strategy Pipeline is now split into two compact pages—Model pool (~1\u202F470 px) and OOS tracker (~1\u202F190 px)—sorted by highest paper return with status right beside each name and detail cards in pop-up windows. On the risk and operations side, 27 audit safeguards tightened execution caps, quote freshness, and backup checks; the live V5 fund capped unproven Micro-Alpha at 3%; CrowdCent forecasts now skip slow cloud machines to meet the 18:00 UTC deadline; and every strategy trial is logged across sessions so lucky streaks from many attempts are never mistaken for real edge.",
+      ru: "«Конвейер стратегий» разделён на две компактные страницы — «Пул моделей» (~1\u202F470 px) и «OOS-трекер» (~1\u202F190 px) — с сортировкой по доходности, статусом сразу у названия и карточкой в окне. По линии надёжности исправлены 27 замечаний аудита, в живом фонде V5 ограничен риск непроверенной Micro-Alpha (потолок 3%), расчёт прогнозов CrowdCent избавлен от 50-минутного простоя на медленных облачных машинах, а в исследованиях запущен обязательный журнал всех попыток для честной оценки стратегий.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "Split Strategy Pipeline from one 6\u202F500 px scroll with 3 tables and 13 cards into two focused views: Model pool (~1\u202F470 px) and OOS tracker (~1\u202F190 px). Both rank top paper returns first (showing “—” when results are missing), display status beside the model name so quarantined models never look misleadingly healthy, and open full details in a modal card (Esc returns focus to the row).",
+        ru: "«Конвейер стратегий» разделён со старой ленты в 6\u202F500 px на два компактных экрана: «Пул моделей» (~1\u202F470 px) и «OOS-трекер» (~1\u202F190 px). Обе таблицы открываются лидерами по доходности (без результатов ставится «—»), статус модели стоит сразу у названия, чтобы карантин не терялся за краем экрана, а детали открываются в модальном окне.",
+      },
+      {
+        category: "safety",
+        en: "Capped unproven Micro-Alpha in the live V5 demo fund at 3% of capital (dropping to 1.5% under a drawdown brake) until it completes at least 100 closed trades with verified risk-adjusted performance, while ensuring protective risk cuts are not misflagged as erratic rapid reversals. Closed all 27 audit findings: strict Testnet order size limits, emergency-stop blocks on new fixed-rate locks, 60-second market price freshness checks, orderbook-backed payback depth, and completeness verification on backups.",
+        ru: "В живом демофонде V5 доля непроверенной стратегии Micro-Alpha ограничена 3% капитала (и 1,5% при просадке), пока она не закроет минимум 100 сделок с подтверждённой доходностью, а защитные сокращения риска больше не путаются с частыми разворотами. Также закрыты 27 замечаний аудита: лимиты заявок Testnet, запрет новых сделок при стоп-кране, контроль свежести цен в 60 секунд, оценка окупаемости по реальной глубине стакана и проверка полноты резервных копий.",
+      },
+      {
+        category: "yield",
+        en: "Introduced a shared Trial Journal and unified statistical overfitting checks across all strategy experiments, and made logging every tested variant (including rejected ideas) mandatory. Counting total attempts across sessions filters out strategies that only look strong because dozens of variations were tried.",
+        ru: "Внедрён общий журнал испытаний и единая поправка на множественную проверку гипотез, а запись каждого проверенного варианта (включая отброшенные идеи) стала обязательной. Учёт всех попыток сквозь все сессии защищает фонд от стратегий, чей успех объясняется лишь большим числом переборов.",
+      },
+      {
+        category: "architecture",
+        en: "Dropped slow cloud CPU fallback from CrowdCent GPU forecast batches—which previously hit two 25-minute timeouts (50 minutes total) and missed the 18:00 UTC deadline—so runs switch directly to fast local computing (~5 minutes) when cloud GPUs are busy. Also ensured exported API snippets omit private access tokens by default, incomplete or offline data is visibly flagged, and background analytics card updates pass reliability checks.",
+        ru: "Из расчёта ежедневных прогнозов CrowdCent убран медленный облачный резерв на процессорах, из-за которого ранее терялись 50 минут на таймаутах и срывался дедлайн 18:00 UTC: при занятости облачных ускорителей расчёт сразу уходит на локальную машину (~5 минут). Дополнительно справка копируется без скрытых токенов, неполные данные и потеря связи честно помечаются в интерфейсе, а проверка фонового обновления карточек стала стабильной.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Pipeline page height", ru: "Высота страниц конвейера" }, value: { en: "6\u202F500 → 1\u202F190–1\u202F470 px", ru: "6\u202F500 → 1\u202F190–1\u202F470 px" }, tone: "info" },
+      { label: { en: "Audit safeguards fixed", ru: "Исправлено правил аудита" }, value: "27", tone: "ok" },
+      { label: { en: "Micro-Alpha V5 cap", ru: "Потолок Micro-Alpha в V5" }, value: { en: "≤ 3% (1.5% DD)", ru: "≤ 3% (1,5% в просадке)" }, tone: "violet" },
+      { label: { en: "Forecast fallback wait", ru: "Переключение прогноза" }, value: { en: "50 min → ~5 min", ru: "50 мин → ~5 мин" }, tone: "warn" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: { en: "Shorter Strategy Pipeline pages & faster forecast fallback", ru: "Короче экраны конвейера и быстрее резервный расчёт прогнозов" },
+        subtitle: {
+          en: "Verified page heights at 1\u202F440 × 900 and CrowdCent fallback wait before hitting local computing.",
+          ru: "Фактическая высота страниц при 1\u202F440 × 900 и задержка перед локальным расчётом CrowdCent.",
+        },
+        rows: [
+          {
+            label: { en: "Model pool page height", ru: "Высота «Пула моделей»" },
+            beforeLabel: "6\u202F500 px",
+            afterLabel: "1\u202F470 px",
+            beforePct: 100,
+            afterPct: 23,
+            deltaLabel: { en: "-77% scroll", ru: "на 77% короче" },
+            tone: "info",
+          },
+          {
+            label: { en: "OOS tracker page height", ru: "Высота «OOS-трекера»" },
+            beforeLabel: "6\u202F500 px",
+            afterLabel: "1\u202F190 px",
+            beforePct: 100,
+            afterPct: 18,
+            deltaLabel: { en: "-82% scroll", ru: "на 82% короче" },
+            tone: "violet",
+          },
+          {
+            label: { en: "Cloud GPU-miss fallback wait", ru: "Пауза при нехватке GPU в облаке" },
+            beforeLabel: { en: "50 min", ru: "50 мин" },
+            afterLabel: { en: "~5 min", ru: "~5 мин" },
+            beforePct: 100,
+            afterPct: 10,
+            deltaLabel: { en: "On-time 18:00 UTC", ru: "В срок до 18:00 UTC" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: { en: "Four-stage filter from research idea to live V5 capital", ru: "Четыре барьера от идеи стратегии до капитала фонда V5" },
+        subtitle: {
+          en: "Every tested variant is counted, checked against luck, capped while unproven, and protected by 27 audit rules.",
+          ru: "Каждая попытка учитывается в общем журнале, проверяется на случайность, ограничивается в доле и защищается 27 правилами аудита.",
+        },
+        steps: [
+          {
+            label: { en: "Trial ledger", ru: "Журнал попыток" },
+            value: { en: "All variants", ru: "Все варианты" },
+            detail: { en: "Even discarded ideas are logged permanently.", ru: "Фиксируются даже отклонённые идеи." },
+            tone: "info",
+          },
+          {
+            label: { en: "True-odds check", ru: "Поправка на перебор" },
+            value: { en: "Full history", ru: "Весь архив" },
+            detail: { en: "Filters lucky outliers out of many trials.", ru: "Отсекает случайный успех из серии тестов." },
+            tone: "violet",
+          },
+          {
+            label: { en: "V5 unproven cap", ru: "Лимит в фонде V5" },
+            value: { en: "≤ 3%", ru: "До 3%" },
+            detail: { en: "1.5% in drawdown until 100+ proven trades.", ru: "1,5% при просадке до 100+ сделок и оценки." },
+            tone: "warn",
+          },
+          {
+            label: { en: "27 audit guards", ru: "27 правил аудита" },
+            value: { en: "Verified", ru: "Проверено" },
+            detail: { en: "60s price checks, strict stops & clean backups.", ru: "Свежие цены 60 с, строгие стопы и полные копии." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Seven updates by business pillar", ru: "Семь обновлений по направлениям" },
+        diffSummary: { en: "121 files updated", ru: "121 файл обновлён" },
+        segments: [
+          { category: "ui", count: 1, detail: { en: "Two-page pipeline, modal cards & return sorting", ru: "Две страницы конвейера, карточки и сортировка по доходности" } },
+          { category: "safety", count: 2, detail: { en: "3% Micro-Alpha cap & 27 capital-safety audit fixes", ru: "Лимит 3% для Micro-Alpha и 27 защитных правок аудита" } },
+          { category: "yield", count: 2, detail: { en: "Shared trial ledger & fast CrowdCent forecast fallback", ru: "Общий журнал испытаний и быстрый резерв прогнозов" } },
+          { category: "architecture", count: 2, detail: { en: "Mandatory trial logging & reliable analytics refresh checks", ru: "Обязательная запись попыток и стабильные проверки карточек" } },
+        ],
+      },
+    ],
+    prs: [
+      { number: 519, title: "feat(pipeline): две страницы, окно стратегии и сортировка по доходности", date: "2026-12-27" },
+      { number: 512, title: "fix(autopilot,diagnostics): потолок 3% для непроверенной Micro-Alpha в V5 и фильтр защитных срезов в INV-02", date: "2026-12-27" },
+      { number: 518, title: "fix(crowdcent): drop CPU from gpu_fallbacks so GPU batches fail fast to local", date: "2026-12-27" },
+      { number: 517, title: "test(analytics): дождаться фонового пересчёта перед проверкой карточки", date: "2026-12-27" },
+      { number: 516, title: "docs(research): каждая попытка записывается в журнал", date: "2026-12-27" },
+      { number: 515, title: "fix(аудит 27 декабря): 27 дефектов с регрессионными тестами", date: "2026-12-27" },
+      { number: 513, title: "feat(research): журнал попыток и общий модуль DSR/FDR", date: "2026-12-27" },
+    ],
+  },
   {
     id: "daily-2026-12-26",
     era: "ai-arena-v3",
     date: "2026-12-26",
     versionTag: "2026-12-26 · 1 PR",
     categories: ["architecture"],
-    isFeatured: true,
     title: {
       en: "CrowdCent forecasts can continue without Google Colab",
       ru: "Прогнозы CrowdCent можно рассчитать и при сбое Google Colab",
