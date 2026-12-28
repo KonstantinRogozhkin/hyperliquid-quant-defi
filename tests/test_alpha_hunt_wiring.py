@@ -12,15 +12,19 @@ import pytest
 from hl_quant.alpha.forward_paper.alpha_hunt_catalog import ALPHA_HUNT_GROUP, load_alpha_hunt_catalog
 from hl_quant.alpha.forward_paper.alpha_hunt_signals import compute_alpha_hunt_target_weights
 from hl_quant.alpha.forward_paper.goal100_catalog import all_required_yf_tickers
-from hl_quant.alpha.forward_paper.tracker import _persist_latest_cboe_skew, build_forward_paper_view
+from hl_quant.alpha.forward_paper.tracker import (
+    _persist_latest_cboe_skew,
+    _step_goal100_candidate,
+    build_forward_paper_view,
+)
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot
 from hl_quant.portfolio.cboe_skew_filter import read_latest_cboe_skew
 
 
 def test_alpha_hunt_catalog_purity_and_skew_ticker() -> None:
     universes, specs = load_alpha_hunt_catalog()
-    assert len(specs) == 4
-    assert len({s.candidate_id for s in specs}) == 4
+    assert len(specs) == 6
+    assert len({s.candidate_id for s in specs}) == 6
     assert all(s.group == ALPHA_HUNT_GROUP for s in specs)
     assert len(universes["alts_vs_btc"]) >= 8
     assert "^SKEW" in all_required_yf_tickers()
@@ -118,6 +122,125 @@ def test_persist_latest_cboe_skew_is_strictly_prior_day_and_view_includes_ah1(tm
     assert read_latest_cboe_skew(tmp_path) == pytest.approx(149.2)
 
     view = build_forward_paper_view(tmp_path)
-    assert len(view["candidates"]) == 127
+    assert len(view["candidates"]) == 129
     ah_rows = [r for r in view["candidates"] if r.get("group") == ALPHA_HUNT_GROUP]
-    assert len(ah_rows) == 4
+    assert len(ah_rows) == 6
+
+
+def test_short_only_weak_alts_anti_squeeze_and_causality() -> None:
+    _, specs = load_alpha_hunt_catalog()
+    by_id = {s.candidate_id: s for s in specs}
+    as_of = pd.Timestamp("2026-12-20T12:00:00Z")
+    rng = np.random.default_rng(11)
+
+    coins = ["BTC", "ETH", "SOL", "DOGE", "XRP", "NEAR", "SUI", "AVAX", "LINK", "AAVE", "SQUEEZE_NEG", "PUMP_24H"]
+    bars = pd.date_range("2026-12-01", "2026-12-21", freq="4h", tz="UTC")
+    rows = []
+    for c in coins:
+        px = 100.0
+        for ts in bars:
+            ret = float(rng.normal(0.0, 0.015))
+            if c == "PUMP_24H" and ts >= pd.Timestamp("2026-12-19T12:00:00Z") and ts < as_of:
+                ret = 0.06  # > +20% 24h pump
+            px *= float(np.exp(ret))
+            rows.append({"bar_utc": ts, "coin": c, "close": px, "volume": 1e5, "quote_vol": 2e6})
+    b4 = pd.DataFrame(rows)
+
+    funding = {c: 0.00001 for c in coins}
+    funding["SQUEEZE_NEG"] = -0.0002  # deeply negative funding -> filtered out
+
+    snap = MarketSnapshot(
+        marks={c: 100.0 for c in coins},
+        funding_hourly=funding,
+        perp_daily=pd.DataFrame(),
+        venue_daily=pd.DataFrame(),
+        venue_health={},
+        hl_perp_4h=b4,
+        bybit_marks={},
+        bybit_funding_hourly={},
+    )
+
+    spec_so = by_id["AH1_SHORT_ONLY_WEAK_ALTS_24H"]
+    w = compute_alpha_hunt_target_weights(spec_so, snap, pd.DataFrame(), {}, as_of_utc=as_of)
+    assert w is not None and len(w) >= 5
+    assert all(v < 0.0 for v in w.values())
+    assert "BTC" not in w and "ETH" not in w
+    assert "SQUEEZE_NEG" not in w
+    assert "PUMP_24H" not in w
+    assert all(abs(v) <= float(spec_so.params["max_weight"]) + 1e-6 for v in w.values())
+
+    # Future bar >= cutoff must not change weights
+    b4_pert = b4.copy()
+    b4_pert.loc[b4_pert["bar_utc"] >= as_of.floor("4h"), "close"] *= 5.0
+    snap_pert = MarketSnapshot(
+        marks=snap.marks,
+        funding_hourly=funding,
+        perp_daily=pd.DataFrame(),
+        venue_daily=pd.DataFrame(),
+        venue_health={},
+        hl_perp_4h=b4_pert,
+        bybit_marks={},
+        bybit_funding_hourly={},
+    )
+    assert compute_alpha_hunt_target_weights(spec_so, snap_pert, pd.DataFrame(), {}, as_of_utc=as_of) == w
+
+    # Hybrid Bybit NMR hedge returns None without bybit:NMR
+    spec_nmr = by_id["AH1_NMR_PORTABLE_ALPHA_HEDGE_24H"]
+    assert compute_alpha_hunt_target_weights(spec_nmr, snap, pd.DataFrame(), {}, as_of_utc=as_of) is None
+
+    # With bybit:NMR present, weights include -0.60 bybit:NMR and -0.40 HL weak alts
+    snap_bb = MarketSnapshot(
+        marks=snap.marks,
+        funding_hourly=funding,
+        perp_daily=pd.DataFrame(),
+        venue_daily=pd.DataFrame(),
+        venue_health={},
+        hl_perp_4h=b4,
+        bybit_marks={"bybit:NMR": 7.10},
+        bybit_funding_hourly={"bybit:NMR": 0.0000125},
+    )
+    w_nmr = compute_alpha_hunt_target_weights(spec_nmr, snap_bb, pd.DataFrame(), {}, as_of_utc=as_of)
+    assert w_nmr is not None
+    assert w_nmr["bybit:NMR"] == pytest.approx(-0.60)
+    hl_sum = sum(v for k, v in w_nmr.items() if k != "bybit:NMR")
+    assert hl_sum == pytest.approx(-0.40, abs=1e-4)
+    assert all(v < 0.0 for v in w_nmr.values())
+
+
+def test_bybit_nmr_short_accrues_price_and_funding_pnl() -> None:
+    from datetime import datetime, timezone
+
+    _, specs = load_alpha_hunt_catalog()
+    spec_nmr = next(s for s in specs if s.candidate_id == "AH1_NMR_PORTABLE_ALPHA_HEDGE_24H")
+    t0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 20, 16, 0, tzinfo=timezone.utc)
+    t0_ms = int(t0.timestamp() * 1000)
+    t1_ms = int(t1.timestamp() * 1000)
+
+    # Start with a short position of -100 NMR at $10.00 ($1,000 short notional)
+    prev = {
+        "candidate_id": spec_nmr.candidate_id,
+        "nav_usd": 10_000.0,
+        "maker_nav_usd": 10_000.0,
+        "positions": {"bybit:NMR": -100.0},
+        "last_marks": {"bybit:NMR": 10.0},
+        "last_tick_ms": t0_ms,
+        "last_rebalance_ms": t0_ms,
+        "funding_pnl_usd": 0.0,
+        "fees_paid_usd": 0.0,
+        "maker_fees_paid_usd": 0.0,
+    }
+    snap = MarketSnapshot(
+        marks={},
+        funding_hourly={},
+        perp_daily=pd.DataFrame(),
+        venue_daily=pd.DataFrame(),
+        venue_health={},
+        bybit_marks={"bybit:NMR": 9.0},  # -10% drop -> +$100 profit on short
+        bybit_funding_hourly={"bybit:NMR": 0.0001},  # positive funding -> shorts receive $0.36 over 4h
+    )
+    doc, _row = _step_goal100_candidate(spec_nmr, prev, snap, pd.DataFrame(), {}, now=t1, now_ms=t1_ms)
+    assert doc["funding_pnl_usd"] == pytest.approx(0.36, abs=1e-4)
+    assert doc["nav_usd"] == pytest.approx(10_100.36, abs=1e-2)
+    assert "spot:bybit:NMR" not in doc.get("last_marks", {})
+    assert "lst:bybit:NMR" not in doc.get("last_marks", {})

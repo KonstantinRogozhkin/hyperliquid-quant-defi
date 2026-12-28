@@ -616,21 +616,32 @@ def _step_goal100_candidate(
     last_tick_ms = doc.get("last_tick_ms")
     dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
 
-    base_marks = {**snapshot.hl_all_marks, **snapshot.marks, **snapshot.hip3_marks, **snapshot.yf_marks}
+    base_marks = {
+        **snapshot.hl_all_marks,
+        **snapshot.marks,
+        **snapshot.hip3_marks,
+        **snapshot.bybit_marks,
+        **snapshot.yf_marks,
+    }
     all_marks = {
         **base_marks,
         **{
             f"spot:{k}": v
             for k, v in base_marks.items()
-            if v > 0.0 and not k.startswith(("yf:", "xyz:", "spot:", "lst:"))
+            if v > 0.0 and not k.startswith(("yf:", "xyz:", "bybit:", "spot:", "lst:"))
         },
         **{
             f"lst:{k}": v
             for k, v in base_marks.items()
-            if v > 0.0 and not k.startswith(("yf:", "xyz:", "spot:", "lst:"))
+            if v > 0.0 and not k.startswith(("yf:", "xyz:", "bybit:", "spot:", "lst:"))
         },
     }
-    all_funding = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
+    all_funding = {
+        **snapshot.hl_all_funding_hourly,
+        **snapshot.funding_hourly,
+        **snapshot.hip3_funding_hourly,
+        **snapshot.bybit_funding_hourly,
+    }
 
     if doc.get("yf_refs"):
         _apply_corporate_actions(positions, last_marks, doc["yf_refs"], _held_stock_bars(positions, snapshot.yf_daily))

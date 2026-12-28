@@ -22,6 +22,7 @@ const VENUES: Record<string, { tag: string; name: string }> = {
   hyperliquid: { tag: "HL", name: "Hyperliquid" },
   deribit: { tag: "DRB", name: "Deribit" },
   binance: { tag: "BN", name: "Binance" },
+  bybit: { tag: "BB", name: "Bybit" },
   hip3: { tag: "HIP3", name: "HIP-3" },
   yahoo: { tag: "YF", name: "Yahoo Finance" },
   defillama: { tag: "DL", name: "DefiLlama" },

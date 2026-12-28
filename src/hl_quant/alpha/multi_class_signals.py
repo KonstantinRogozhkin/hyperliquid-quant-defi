@@ -31,6 +31,8 @@ __all__ = [
     "compute_c3_btc_resid_mr_scores",
     "compute_d2_uw_callimb_fade_position",
     "compute_e2_hip3_opt_cp_scores",
+    "compute_regime_short_scale",
+    "compute_short_only_weak_alts_weights",
     "normalize_dollar_neutral_weights",
 ]
 
@@ -184,3 +186,121 @@ def normalize_dollar_neutral_weights(
 
     out.loc[vals.index] = w_arr
     return out
+
+
+def compute_regime_short_scale(
+    regime_df: pd.DataFrame | None,
+    as_of_day: pd.Timestamp,
+    *,
+    base_gross: float = 0.80,
+    min_gross: float = 0.50,
+    max_gross: float = 1.00,
+) -> float:
+    """Strictly causal gross-short exposure scaler derived from prior-day market phase/vol regime."""
+    if regime_df is None or regime_df.empty or "day" not in regime_df.columns:
+        return float(base_gross)
+    sub = regime_df.copy()
+    sub["day"] = pd.to_datetime(sub["day"], utc=True).dt.floor("D")
+    sub = sub[sub["day"] < as_of_day.floor("D")].sort_values("day")
+    if sub.empty:
+        return float(base_gross)
+    last = sub.iloc[-1]
+    phase = str(last.get("phase_hyst3") or last.get("phase") or "").upper()
+    if any(tok in phase for tok in ("STRESS", "RISK_OFF", "CRASH", "BEAR", "PANIC")):
+        return float(max_gross)
+    if any(tok in phase for tok in ("CALM", "RISK_ON", "BULL", "GOLDILOCKS")):
+        return float(min_gross)
+    for z_col in ("dvol_z", "btc_dvol_z60", "skew_z60"):
+        val = last.get(z_col)
+        if val is not None and np.isfinite(float(val)):
+            z = float(np.clip(float(val), -2.0, 2.0))
+            frac = (z + 2.0) / 4.0
+            return float(min_gross + frac * (max_gross - min_gross))
+    return float(base_gross)
+
+
+def compute_short_only_weak_alts_weights(
+    close_4h: pd.DataFrame,
+    qvol_4h: pd.DataFrame,
+    funding_hourly: pd.Series,
+    *,
+    min_daily_vol_usd: float = 1_000_000.0,
+    min_funding_hourly: float = -3e-5,
+    max_24h_pump: float = 0.20,
+    max_vol_quantile: float = 0.90,
+    top_k: int = 15,
+    min_k: int = 5,
+    max_weight: float = 0.08,
+    target_gross_short: float = 0.80,
+    exclude_coins: tuple[str, ...] = ("BTC", "ETH", "USDC", "USDT"),
+) -> pd.Series:
+    """Compute strictly negative inverse-vol weights for an anti-squeeze short-only weak-alts basket.
+
+    Expects ``close_4h`` and ``qvol_4h`` to contain ONLY closed 4h bars prior to the rebalance cutoff.
+    """
+    if close_4h.empty or len(close_4h) < 43 or "BTC" not in close_4h.columns or target_gross_short <= 0.0:
+        return pd.Series(dtype="float64")
+
+    ret_1bar = close_4h.pct_change().replace([np.inf, -np.inf], np.nan)
+    rv_7d = ret_1bar.iloc[-42:].std().replace(0.0, np.nan)
+    ret_7d = close_4h.iloc[-1] / close_4h.iloc[-43] - 1.0
+    ret_24h = close_4h.iloc[-1] / close_4h.iloc[-7] - 1.0
+    btc_24h_raw = ret_24h.get("BTC", 0.0)
+    btc_24h = float(btc_24h_raw) if np.isfinite(btc_24h_raw) else 0.0
+    resid_24h = ret_24h - btc_24h
+    daily_vol = qvol_4h.reindex_like(close_4h).fillna(0.0).iloc[-42:].sum() / 7.0
+    mom7 = ret_7d / rv_7d
+
+    f_aligned = funding_hourly.reindex(close_4h.columns).astype("float64").fillna(0.0)
+    excl = set(exclude_coins)
+    df = pd.DataFrame(
+        {
+            "daily_vol": daily_vol,
+            "rv_7d": rv_7d,
+            "ret_24h": ret_24h,
+            "resid_24h": resid_24h,
+            "mom7": mom7,
+            "f_h": f_aligned,
+        }
+    )
+    keep_cols = [c for c in df.index if str(c) not in excl]
+    if not keep_cols:
+        return pd.Series(dtype="float64")
+    df = df.loc[keep_cols].replace([np.inf, -np.inf], np.nan).dropna(subset=["daily_vol", "rv_7d", "ret_24h", "mom7"])
+    df = df[
+        (df["daily_vol"] >= float(min_daily_vol_usd))
+        & (df["f_h"] >= float(min_funding_hourly))
+        & (df["ret_24h"] <= float(max_24h_pump))
+    ]
+    if len(df) < int(min_k):
+        return pd.Series(dtype="float64")
+    vol_cap = float(df["rv_7d"].quantile(float(max_vol_quantile)))
+    df = df[df["rv_7d"] <= vol_cap]
+    if len(df) < int(min_k):
+        return pd.Series(dtype="float64")
+
+    score = (
+        0.40 * (-df["mom7"]).rank(pct=True)
+        + 0.30 * df["resid_24h"].rank(pct=True)
+        + 0.30 * df["f_h"].rank(pct=True)
+    )
+    chosen = score.nlargest(min(int(top_k), len(df))).index
+    inv_vol = 1.0 / df.loc[chosen, "rv_7d"].clip(lower=1e-4, upper=0.25)
+    gross = min(float(target_gross_short), len(chosen) * float(max_weight))
+    capped = np.zeros(len(chosen), dtype=np.float64)
+    raw = inv_vol.to_numpy(dtype=np.float64)
+    rem = gross
+    free = np.ones(len(chosen), dtype=bool)
+    while free.any() and rem > 1e-12:
+        share = (raw[free] / float(raw[free].sum())) * rem
+        over = share > float(max_weight)
+        if not over.any():
+            capped[free] = share
+            break
+        free_idx = np.flatnonzero(free)
+        hit = free_idx[over]
+        capped[hit] = float(max_weight)
+        rem -= float(len(hit)) * float(max_weight)
+        free[hit] = False
+    w = pd.Series(capped, index=chosen, dtype="float64")
+    return (-w).astype("float64")

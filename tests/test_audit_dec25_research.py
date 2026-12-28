@@ -187,6 +187,7 @@ def _patched_fetch(monkeypatch: pytest.MonkeyPatch, **over: Any) -> None:
         "fetch_hl_ext_daily_cached": lambda *_a, **_k: (empty, ok),
         "fetch_hl_ext_4h_cached": lambda *_a, **_k: empty,
         "_fetch_cex_funding_8h": lambda *_a: (empty, ok),
+        "_fetch_bybit_perp_snapshot": lambda *_a: ({}, {}, ok),
         "_fetch_deribit_dvol": lambda *_a: (empty, ok),
         "fetch_yf_daily_cached": lambda *_a, **_k: (empty, {}, ok),
         "fetch_lst_carry_snapshot": lambda *_a, **_k: {},
