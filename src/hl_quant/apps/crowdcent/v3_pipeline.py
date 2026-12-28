@@ -588,14 +588,11 @@ def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool =
             {
                 "slot": 5,
                 "is_experimental": True,
-                "preset": "v6_max_unique",
-                "neutralization": 0.0,
+                "preset": "v5_champion",
+                "neutralization": 0.25,
                 "cross_horizon": 0.15,
-                "hl_weight": 0.0,
-                "notes": (
-                    "hl_quant v6-exp MAX-UNIQUE: 40% v5 + 20% Uncrowded156 + 15% CryptoRegime "
-                    "+ 13% SetTransformer + 12% TabM-K16, ch=0.15 (OOS 0.11583, +11.2% vs v2)"
-                ),
+                "hl_weight": 0.25,
+                "notes": "hl_quant v5-exp HL-UNIQUE: 75% v5(neut=0.25) + 25% HyperCore(18 HL), ch=0.15",
             },
         ]
         slot_specs.extend(sp for sp in exp_specs if int(sp["slot"]) != primary_slot)

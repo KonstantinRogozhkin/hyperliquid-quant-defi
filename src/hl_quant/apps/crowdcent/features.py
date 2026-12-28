@@ -208,6 +208,7 @@ def fetch_hypercore_candles_1h(
     cache_dir: Path | None = None,
     info_url: str = DEFAULT_HL_INFO_URL,
     fresh_ttl_ms: int = 4 * MS_PER_HOUR,
+    tail_only: bool = False,
 ) -> pd.DataFrame:
     """Fetch HyperCore 1h candles with incremental per-coin parquet caching."""
     cache_path = cache_dir / "candles" / f"{_safe_coin_filename(coin)}.parquet" if cache_dir else None
@@ -217,7 +218,7 @@ def fetch_hypercore_candles_1h(
     if not cached.empty:
         min_ts = int(cached["open_ms"].min())
         max_ts = int(cached["open_ms"].max())
-        covers_start = min_ts <= fetch_start + 24 * MS_PER_HOUR
+        covers_start = True if tail_only else (min_ts <= fetch_start + 24 * MS_PER_HOUR)
         is_fresh = max_ts >= int(end_ms) - fresh_ttl_ms
         if covers_start and is_fresh:
             return cached[(cached["open_ms"] >= start_ms) & (cached["open_ms"] <= end_ms)].reset_index(drop=True)
@@ -254,6 +255,7 @@ def fetch_hypercore_funding_1h(
     info_url: str = DEFAULT_HL_INFO_URL,
     fresh_ttl_ms: int = 4 * MS_PER_HOUR,
     max_pages: int = 16,
+    tail_only: bool = False,
 ) -> pd.DataFrame:
     """Fetch paginated HyperCore hourly fundingHistory with incremental parquet caching.
 
@@ -264,22 +266,31 @@ def fetch_hypercore_funding_1h(
     cached = _normalize_funding_df(pd.read_parquet(cache_path)) if (cache_path and cache_path.is_file()) else _normalize_funding_df([])
 
     cursor = int(start_ms)
+    effective_max_pages = max(1, int(max_pages))
     if not cached.empty:
         min_ts = int(cached["ts_ms"].min())
         max_ts = int(cached["ts_ms"].max())
-        covers_start = min_ts <= cursor + 24 * MS_PER_HOUR
+        covers_start = True if tail_only else (min_ts <= cursor + 24 * MS_PER_HOUR)
         is_fresh = max_ts >= int(end_ms) - fresh_ttl_ms
-        # Caches written before this check hold cut-off histories with a hole behind the last page: fill it.
-        hours = cached.loc[cached["ts_ms"] >= cursor, "ts_ms"].to_numpy(dtype=np.int64)
-        holes = np.flatnonzero(np.diff(hours) > 24 * MS_PER_HOUR)
+        if tail_only:
+            holes = np.empty(0, dtype=np.int64)
+            effective_max_pages = min(effective_max_pages, 2)
+        else:
+            # Caches written before this check hold cut-off histories with a hole behind the last page: fill it.
+            hours = cached.loc[cached["ts_ms"] >= cursor, "ts_ms"].to_numpy(dtype=np.int64)
+            holes = np.flatnonzero(np.diff(hours) > 24 * MS_PER_HOUR)
         if covers_start and is_fresh and not len(holes):
             return cached[(cached["ts_ms"] >= start_ms) & (cached["ts_ms"] <= end_ms)].reset_index(drop=True)
         if covers_start:
-            cursor = max(cursor, (int(hours[holes[0]]) if len(holes) else max_ts) - 6 * MS_PER_HOUR)
+            if not tail_only and len(holes):
+                hours = cached.loc[cached["ts_ms"] >= cursor, "ts_ms"].to_numpy(dtype=np.int64)
+                cursor = max(cursor, int(hours[holes[0]]) - 6 * MS_PER_HOUR)
+            else:
+                cursor = max(cursor, max_ts - 6 * MS_PER_HOUR)
 
     incomplete = False
     new_rows: list[dict[str, Any]] = []
-    for _ in range(max_pages):
+    for _ in range(effective_max_pages):
         if cursor >= int(end_ms):
             break
         chunk = _post_hl_info(
@@ -320,6 +331,7 @@ def fetch_hypercore_universe_panel(
     http_client: httpx.Client | None = None,
     max_workers: int = 4,
     include_funding: bool = True,
+    tail_only: bool = False,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
     """Concurrently fetch BTC plus all target coins' 1h candles and optional funding history."""
     unique_coins = list(dict.fromkeys(["BTC", *(str(c).strip() for c in coins if str(c).strip())]))
@@ -336,6 +348,7 @@ def fetch_hypercore_universe_panel(
             end_ms,
             cache_dir=cfg.hypercore_cache_dir,
             info_url=cfg.hl_info_url,
+            tail_only=tail_only,
         )
         f_df = (
             fetch_hypercore_funding_1h(
@@ -345,6 +358,7 @@ def fetch_hypercore_universe_panel(
                 end_ms,
                 cache_dir=cfg.hypercore_cache_dir,
                 info_url=cfg.hl_info_url,
+                tail_only=tail_only,
             )
             if include_funding
             else _normalize_funding_df([])
