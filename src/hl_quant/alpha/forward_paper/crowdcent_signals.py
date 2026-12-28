@@ -103,7 +103,8 @@ def _extract_meta_release_ts(
     meta_files: list[str],
     *,
     expected_slot: int | None = None,
-) -> tuple[pd.Timestamp | None, bool]:
+) -> tuple[pd.Timestamp | None, bool, pd.Timestamp | None]:
+    """Return ``(inference_ts, inference_is_date_only, action_ts)`` for freshness/causality checks."""
     for name in meta_files:
         meta = read_json_safe(feed_dir / name)
         if not isinstance(meta, dict):
@@ -113,17 +114,22 @@ def _extract_meta_release_ts(
                 continue
         raw_receipt = meta.get("receipt")
         receipt: dict[str, Any] = raw_receipt if isinstance(raw_receipt, dict) else {}
-        for raw_val in (
-            meta.get("submitted_at_utc"),
-            meta.get("inference_date"),
-            meta.get("generated_at_utc"),
-            receipt.get("submitted_at"),
-            receipt.get("inference_data_release_date"),
-        ):
-            ts, is_date_only = _parse_utc_timestamp(raw_val)
+        inf_ts: pd.Timestamp | None = None
+        inf_date_only = False
+        for raw_inf in (meta.get("inference_date"), receipt.get("inference_data_release_date")):
+            ts, is_date_only = _parse_utc_timestamp(raw_inf)
             if ts is not None:
-                return ts, is_date_only
-    return None, False
+                inf_ts, inf_date_only = ts, is_date_only
+                break
+        action_ts: pd.Timestamp | None = None
+        for raw_act in (meta.get("submitted_at_utc"), receipt.get("submitted_at"), meta.get("generated_at_utc")):
+            ts, _ = _parse_utc_timestamp(raw_act)
+            if ts is not None:
+                action_ts = ts
+                break
+        if inf_ts is not None or action_ts is not None:
+            return inf_ts, inf_date_only, action_ts
+    return None, False, None
 
 
 def _extract_scores(df: pd.DataFrame, score_col: str, available: dict[str, str]) -> dict[str, float]:
@@ -188,15 +194,17 @@ def _compute_slot_submission_weights(
             return None
         df = df.loc[days == latest_day]
     else:
-        release_ts, is_date_only = _extract_meta_release_ts(path.parent, meta_files, expected_slot=5)
-        if release_ts is None:
-            release_ts = pd.Timestamp(path.stat().st_mtime, unit="s", tz="UTC")
-            is_date_only = False
-        if is_date_only:
-            if release_ts > as_of_day or (as_of_day - release_ts).days > max_staleness_days:
+        inf_ts, inf_date_only, action_ts = _extract_meta_release_ts(path.parent, meta_files, expected_slot=5)
+        if inf_ts is None and action_ts is None:
+            action_ts = pd.Timestamp(path.stat().st_mtime, unit="s", tz="UTC")
+        if inf_ts is not None:
+            if inf_date_only:
+                if inf_ts > as_of_day or (as_of_day - inf_ts).days > max_staleness_days:
+                    return None
+            elif inf_ts > as_of_ts or (as_of_ts - inf_ts) > pd.Timedelta(days=max_staleness_days):
                 return None
-        else:
-            if release_ts > as_of_ts or (as_of_ts - release_ts) > pd.Timedelta(days=max_staleness_days):
+        if action_ts is not None:
+            if action_ts > as_of_ts or (as_of_ts - action_ts) > pd.Timedelta(days=max_staleness_days):
                 return None
 
     scores = _extract_scores(df, score_col, _available_hl_marks(snapshot))

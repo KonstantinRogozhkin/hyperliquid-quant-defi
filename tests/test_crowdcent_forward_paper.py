@@ -113,6 +113,13 @@ def test_slot5_submission_hermetic_fresh_stale_and_future(tmp_path: Path, monkey
     (feed_dir / "slot5_meta.json").write_text(json.dumps({"submitted_at_utc": "2026-12-29T00:00:00Z"}), encoding="utf-8")
     assert compute_crowdcent_fp_target_weights(spec, snap, pd.DataFrame(), {}, as_of_utc=as_of, data_root=tmp_path) is None
 
+    # Fresh submission time MUST NOT mask stale inference_date (> 5 days)
+    (feed_dir / "slot5_meta.json").write_text(
+        json.dumps({"inference_date": "2026-12-20", "submitted_at_utc": "2026-12-28T15:00:00Z"}),
+        encoding="utf-8",
+    )
+    assert compute_crowdcent_fp_target_weights(spec, snap, pd.DataFrame(), {}, as_of_utc=as_of, data_root=tmp_path) is None
+
 
 def test_slot5_symmetric_capping_when_universe_smaller_than_2k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HL_CROWDCENT_CACHE_DIR", raising=False)
