@@ -1,0 +1,67 @@
+{
+  "strategies": [
+    {
+      "candidate_id": "CC1_HL_V5_UNIQUE_10D",
+      "rank": 1,
+      "tier": "B",
+      "division": "crowdcent_ml",
+      "pipeline_route": "L2_CROWDCENT",
+      "target_phase": "ALL",
+      "family": "cc1_hl_v5_unique",
+      "label_en": "CrowdCent · Slot 5 v5+HyperCore 10d L/S",
+      "label_ru": "CrowdCent · Слот 5 v5+HyperCore 10д L/S",
+      "venues": ["crowdcent", "hyperliquid"],
+      "rebalance_hours": 240,
+      "target_cycles": 6,
+      "research_sharpe": 1.0,
+      "research_apr_pct": 15.0,
+      "research_max_dd_pct": 12.0,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cc1_slot_submission",
+      "params": {
+        "score_col": "pred_10d",
+        "top_k": 15,
+        "min_k": 5,
+        "max_weight": 0.05,
+        "target_gross": 1.0,
+        "max_staleness_days": 5,
+        "preferred_files": ["submission_slot5.parquet"],
+        "meta_files": ["slot5_meta.json", "last_submission_slot5.json"]
+      },
+      "signal_version": 1
+    },
+    {
+      "candidate_id": "CC1_METAMODEL_10D",
+      "rank": 2,
+      "tier": "A",
+      "division": "crowdcent_ml",
+      "pipeline_route": "L2_CROWDCENT",
+      "target_phase": "ALL",
+      "family": "cc1_metamodel",
+      "label_en": "CrowdCent · Live Meta-Model 10d L/S (K=20)",
+      "label_ru": "CrowdCent · Живая метамодель 10д L/S (K=20)",
+      "venues": ["crowdcent", "hyperliquid"],
+      "rebalance_hours": 240,
+      "target_cycles": 6,
+      "research_sharpe": 1.27,
+      "research_apr_pct": 22.8,
+      "research_max_dd_pct": 7.2,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "cc1_live_metamodel",
+      "params": {
+        "score_col": "pred_10d",
+        "top_k": 20,
+        "min_k": 5,
+        "max_weight": 0.04,
+        "target_gross": 1.0,
+        "max_staleness_days": 5,
+        "preferred_files": ["meta_model_live.parquet", "meta_model.parquet"]
+      },
+      "signal_version": 1
+    }
+  ]
+}

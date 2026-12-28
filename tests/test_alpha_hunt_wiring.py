@@ -122,7 +122,7 @@ def test_persist_latest_cboe_skew_is_strictly_prior_day_and_view_includes_ah1(tm
     assert read_latest_cboe_skew(tmp_path) == pytest.approx(149.2)
 
     view = build_forward_paper_view(tmp_path)
-    assert len(view["candidates"]) == 129
+    assert len(view["candidates"]) == 131
     ah_rows = [r for r in view["candidates"] if r.get("group") == ALPHA_HUNT_GROUP]
     assert len(ah_rows) == 6
 
