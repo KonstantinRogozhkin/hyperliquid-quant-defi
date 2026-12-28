@@ -49,6 +49,7 @@ export const LIMIT_LABELS: Record<string, { en: string; ru: string; kind: LimitK
   min_evidence_days: { en: "Min days of results", ru: "Мин. дней результатов", kind: "days" },
   min_t_stat: { en: "Min t-statistic for a full weight", ru: "Мин. t-статистика для полного веса", kind: "num" },
   evidence_full_t: { en: "t-statistic of the excess for a full weight", ru: "t-статистика превышения над резервом для полного веса", kind: "num" },
+  micro_alpha_unproven_cap_weight: { en: "Micro-Alpha cap until it is proven", ru: "Лимит Micro-Alpha, пока она не доказана", kind: "frac" },
   max_loss_t_stat: { en: "t-statistic that closes a sleeve", ru: "t-статистика, при которой рукав закрывается", kind: "num" },
   max_incubation_total: { en: "Total incubation weight", ru: "Суммарная доля на инкубации", kind: "frac" },
   strategy_kind: { en: "AI strategy type", ru: "Тип ИИ-стратегии", kind: "num" },

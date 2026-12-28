@@ -417,6 +417,9 @@ def build_autopilot_attribution_payload(
     cutoff_24h_ms = (ap_last_ts_24h if ap_last_ts_24h > 0 else eff_now_ms) - 86_400_000
     target_jump_turn_24h_pct: float | None = None
     prior_rebal_deltas: list[tuple[int, dict[str, float]]] = []
+    protective_triggers = {"paper_risk_budget", "hard_limit_breach"}
+    # Where the money of a risk cut goes: growth here is not a purchase.
+    cut_proceeds_keys = {"tier0_lending_reserve", "hlp_savings_reserve", "uninvested_cash"}
     running_hlp_deposit_ms = 0
     if ap_ticks_df is not None and not ap_ticks_df.empty:
         t0_col = next((c for c in ("tick_ms", "ts_ms") if c in ap_ticks_df.columns), None)
@@ -486,19 +489,21 @@ def build_autopilot_attribution_payload(
                 else:
                     trigger_reason = "drift_band_breach"
 
-            is_protective_cut = trigger_reason.strip().lower() in {"paper_risk_budget", "hard_limit_breach"}
+            reversal_legs = cur_deltas
+            if trigger_reason.strip().lower() in protective_triggers:
+                # A cut by a risk limit is not churn, but such a rebalance may also buy: a buyback still counts.
+                reversal_legs = {k: d for k, d in cur_deltas.items() if d > 0.0 and k not in cut_proceeds_keys}
             reverses_prev_6h = False
             if cur_deltas and ts_ms > 0:
-                if not is_protective_cut:
-                    for prev_ts, prev_d in prior_rebal_deltas:
-                        if 0 < (ts_ms - prev_ts) <= 6 * 3_600_000:
-                            for dk, dv in cur_deltas.items():
-                                pdv = prev_d.get(dk, 0.0)
-                                if dv * pdv < 0.0 and abs(dv) >= 0.02 and abs(pdv) >= 0.02:
-                                    reverses_prev_6h = True
-                                    break
-                        if reverses_prev_6h:
-                            break
+                for prev_ts, prev_d in prior_rebal_deltas:
+                    if 0 < (ts_ms - prev_ts) <= 6 * 3_600_000:
+                        for dk, dv in reversal_legs.items():
+                            pdv = prev_d.get(dk, 0.0)
+                            if dv * pdv < 0.0 and abs(dv) >= 0.02 and abs(pdv) >= 0.02:
+                                reverses_prev_6h = True
+                                break
+                    if reverses_prev_6h:
+                        break
                 prior_rebal_deltas.append((ts_ms, cur_deltas))
 
             cost_u_all = _f(rec.get("cost_usd"), _f(rec.get("rebalance_cost_usd")))

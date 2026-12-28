@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pandas as pd
+import pytest
 
 from hl_quant.api.app import create_app
 from hl_quant.diagnostics.doctor import compute_job_phase_sla
@@ -1211,3 +1212,55 @@ def test_inv02_ignores_protective_cuts_within_6h_but_flags_ordinary_reversals(tm
     inv02 = next(x for x in doc["invariants"] if x["id"] == "INV-02")
     assert inv02["status"] == "FAIL"
     assert inv02["severity"] == "critical"
+
+
+@pytest.mark.parametrize(
+    ("reason", "trigger", "after", "reverses"),
+    [
+        # A rebalance started by a risk limit buys Funding VR back 2h after selling it.
+        ("paper_risk_budget", "regime_shift", {"xs_funding_vr_paper": 0.08, "cex_dex_paper": 0.17, "tier0_lending_reserve": 0.17}, True),
+        ("hard_limit_breach", "hard_limit_breach", {"xs_funding_vr_paper": 0.08, "cex_dex_paper": 0.17, "tier0_lending_reserve": 0.17}, True),
+        # The same rebalance only cuts what was bought, and the proceeds go to the reserves.
+        ("paper_risk_budget", "regime_shift", {"xs_funding_vr_paper": 0.04, "cex_dex_paper": 0.17, "tier0_lending_reserve": 0.21}, False),
+        ("hard_limit_breach", "hard_limit_breach", {"xs_funding_vr_paper": 0.04, "cex_dex_paper": 0.17, "uninvested_cash": 0.03, "tier0_lending_reserve": 0.18}, False),
+    ],
+)
+def test_inv02_counts_a_buyback_inside_a_protective_rebalance(
+    tmp_path: Path, reason: str, trigger: str, after: dict[str, float], reverses: bool
+) -> None:
+    from hl_quant.diagnostics.reconciliation import build_doctor_diagnostics_payload
+    from hl_quant.diagnostics.telemetry.metrics_bundle import build_metrics_diagnostics_bundle
+
+    now = int(datetime.now(timezone.utc).timestamp() * 1000)
+    folder = tmp_path / "hl_autopilot"
+    folder.mkdir()
+    _write_json(folder / "state.json", {"starting_capital_usd": 250_000.0, "gross_equity_usd": 249_275.0, "net_equity_usd": 249_220.0, "last_tick_ms": now})
+    pd.DataFrame(
+        [{"tick_ms": now - h * 3_600_000, "gross_equity_usd": 249_275.0, "equity_usd": 249_275.0, "net_equity_usd": 249_220.0} for h in (12, 0)]
+    ).to_parquet(folder / "ticks.parquet", index=False)
+    start = {"xs_funding_vr_paper": 0.08, "cex_dex_paper": 0.17, "uninvested_cash": 0.03, "tier0_lending_reserve": 0.14}
+    middle = {"xs_funding_vr_paper": 0.04, "cex_dex_paper": 0.20, "tier0_lending_reserve": 0.18}
+    pd.DataFrame(
+        [
+            {
+                "tick_ms": now - hours_ago * 3_600_000,
+                "reason": why,
+                "trigger_reason": trig,
+                "turnover_usd": 9_000.0,
+                "cost_usd": 2.0,
+                "gross_equity_usd": 249_200.0,
+                "before_weights_json": json.dumps(before),
+                "after_weights_json": json.dumps(then),
+            }
+            for hours_ago, why, trig, before, then in (
+                (2, "deadband_l1_drift(6.11%)", "drift_band_breach", start, middle),
+                (0, reason, trigger, middle, after),
+            )
+        ]
+    ).to_parquet(folder / "rebalances.parquet", index=False)
+
+    rebs = build_metrics_diagnostics_bundle(tmp_path)["autopilot_attribution"]["rebalances"]
+    assert [r["reverses_previous_rebalance_within_6h"] for r in rebs] == [False, reverses]
+    doc = build_doctor_diagnostics_payload(tmp_path, window="24h", include_deploy_epochs=False)
+    inv02 = next(x for x in doc["invariants"] if x["id"] == "INV-02")
+    assert inv02["status"] == ("FAIL" if reverses else "PASS")
