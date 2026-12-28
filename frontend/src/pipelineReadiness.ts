@@ -72,7 +72,8 @@ export function buildReadinessRows(grad: PromotedAlphaPoolGraduation | null, lan
   const beta = num(grad.net_btc_beta);
   const obs = num(grad.obs_count);
   const share = num(grad.max_model_share);
-  const limit = num(grad.max_single_model_share);
+  const baseLimit = num(grad.max_single_model_share);
+  const limit = num(grad.effective_model_share_limit) ?? baseLimit;
 
   add("live_hours", "Live track record", "Время наблюдения", hours == null ? "—" : fx(hours, 0, hr),
     fx(req.min_hours, 0, hr), hours != null && hours >= req.min_hours, /^live_hours/);
@@ -99,11 +100,15 @@ export function buildReadinessRows(grad: PromotedAlphaPoolGraduation | null, lan
   add("btc_beta", "Absolute BTC beta", "Модуль беты к BTC", beta == null ? "—" : (Math.abs(beta) < 0.01 ? "0" : fx(Math.abs(beta), 2)),
     `≤${fx(req.max_abs_btc_beta, 2)}`, beta != null && Math.abs(beta) <= req.max_abs_btc_beta, /^btc_beta/);
   if (results?.concentration != null) {
+    // Two or three models cannot fit under the usual limit, so the gate lets them split the pool equally.
+    const usual = limit != null && baseLimit != null && limit > baseLimit + 1e-6 ? fmtPct(100 * baseLimit, 2, false) : null;
+    const noteEn = usual ? ` (2–3 models split equally, usually ≤${usual})` : "";
+    const noteRu = usual ? ` (2–3 модели делят поровну, обычно ≤${usual})` : "";
     const shadowUnisolated = (grad.blocking_reasons?.includes("shadow_models_unisolated") ?? false) && results.concentration !== true;
     add(
       "concentration",
-      shadowUnisolated ? "Largest model share (Shadow unisolated)" : "Largest model share",
-      shadowUnisolated ? "Макс. доля модели (Shadow не изолирован)" : "Макс. доля модели",
+      shadowUnisolated ? "Largest model share (Shadow unisolated)" : `Largest model share${noteEn}`,
+      shadowUnisolated ? "Макс. доля модели (Shadow не изолирован)" : `Макс. доля модели${noteRu}`,
       share == null ? "—" : fmtPct(100 * share, 2, false),
       limit == null ? "—" : `≤${fmtPct(100 * limit, 2, false)}`,
       false,

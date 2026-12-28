@@ -754,6 +754,8 @@ export interface PromotedAlphaPoolGraduation {
   epoch_start_equity_usd?: number | null;
   max_model_share?: number | null;
   max_single_model_share?: number | null;
+  /** The limit the gate applied: above `max_single_model_share` when an equal split of 2-3 models needs it. */
+  effective_model_share_limit?: number | null;
   sandbox_thresholds?: {
     cap_weight_pct: number;
     min_active_models: number;
@@ -2906,6 +2908,8 @@ export interface ForwardPaperCandidate {
   corr_with_pap?: number | null;
   live_hours: number;
   rebalance_cycles: number;
+  /** Rebalances with a trade or an open book: the only ones the gate counts towards `target_cycles`. */
+  traded_cycles?: number | null;
   target_cycles: number;
   /** Above 1: the signal was corrected and the track restarted; results of the older signal are kept apart. */
   signal_version?: number | null;

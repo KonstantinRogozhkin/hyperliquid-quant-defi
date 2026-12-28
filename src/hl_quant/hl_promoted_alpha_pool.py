@@ -1512,6 +1512,7 @@ def evaluate_promoted_pool_graduation(
     policy_raw = p_doc.get("policy")
     share_limit = _opt_finite_float(policy_raw.get("max_single_model_share")) if isinstance(policy_raw, Mapping) else None
     max_share: float | None = None
+    eff_lim: float | None = None
     allocation_ok = True
     shares_valid_except_shadow = True
     only_shadow_unisolated = False
@@ -1799,6 +1800,8 @@ def evaluate_promoted_pool_graduation(
         "epoch_start_equity_usd": epoch_start_eq,
         "max_model_share": max_share,
         "max_single_model_share": share_limit,
+        # With two or three models an equal split is allowed: the limit the gate really applied.
+        "effective_model_share_limit": round(eff_lim, 6) if eff_lim is not None else None,
         **({"concentration_within_limit": bool(shares_valid_except_shadow)} if share_limit is not None and max_share is not None else {}),
     }
     return {

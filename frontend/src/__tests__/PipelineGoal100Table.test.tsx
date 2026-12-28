@@ -66,3 +66,21 @@ test("lists the most profitable first and the strategies without a first tick la
   expect(screen.getByRole("columnheader", { name: /Net return/ })).toHaveAttribute("aria-sort", "descending");
   expect(screen.getByTestId("forward-paper-PENDING")).not.toHaveTextContent("0%0%");
 });
+
+test("shows the cycles the gate counts and keeps empty rebalances apart", async () => {
+  const user = userEvent.setup();
+  const mixed = { ...candidate("MIXED"), rebalance_cycles: 18, traded_cycles: 6, target_cycles: 10 };
+  const older = { ...candidate("OLDER_API"), rebalance_cycles: 18, target_cycles: 10 };
+  render(
+    <LangProvider>
+      <PipelineGoal100Table candidates={[mixed, older]} currentPhase={null} />
+    </LangProvider>,
+  );
+  expect(screen.getByTestId("forward-paper-MIXED")).toHaveTextContent("6/10");
+  expect(screen.getByTestId("forward-paper-OLDER_API")).toHaveTextContent("—/10");
+  await user.click(screen.getByTestId("forward-paper-MIXED"));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent("6 / 10");
+  expect(dialog).toHaveTextContent("all 18");
+  expect(dialog).not.toHaveTextContent("18 / 10");
+});

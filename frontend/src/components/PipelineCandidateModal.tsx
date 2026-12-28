@@ -96,10 +96,13 @@ export function PipelineCandidateModal({
         />
         <DetailKpi
           label={t("Cycles", "Циклы")}
-          tip={t("Rebalances done against the observation goal.", "Сколько ребалансировок сделано из нужных для вывода.")}
-          value={`${fmtInt(c.rebalance_cycles)} / ${fmtInt(c.target_cycles)}`}
-          sub={fx(c.live_hours, 0, hSuffix)}
-          progressPct={c.target_cycles > 0 ? (100 * c.rebalance_cycles) / c.target_cycles : undefined}
+          tip={t(
+            "Rebalances with a trade or an open position, out of those needed for a conclusion. Empty ones do not count.",
+            "Ребалансировки со сделкой или открытой позицией из нужных для вывода. Пустые не засчитываются.",
+          )}
+          value={`${fmtInt(c.traded_cycles)} / ${fmtInt(c.target_cycles)}`}
+          sub={`${t("all", "всего")} ${fmtInt(c.rebalance_cycles)} · ${fx(c.live_hours, 0, hSuffix)}`}
+          progressPct={c.target_cycles > 0 && c.traded_cycles != null ? (100 * c.traded_cycles) / c.target_cycles : undefined}
         />
         <DetailKpi
           label={t("Exposure", "Экспозиция")}

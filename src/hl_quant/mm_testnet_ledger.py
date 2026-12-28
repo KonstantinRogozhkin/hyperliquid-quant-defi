@@ -31,6 +31,7 @@ import httpx
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.execution.mm_ledger_helpers import (
     account_equity_usd_by_mode as account_equity_usd,
+    checked_spot_state,
     fetch_user_abstraction as _fetch_user_abstraction,
     read_latch_for_update,
     read_ledger_halted as _read_ledger_halted,
@@ -318,8 +319,9 @@ def update_mm_testnet_ledger(
         if owns and http is not None:
             http.close()
 
-    equity = account_equity_usd(perp, spot if isinstance(spot, dict) else None, user_abstraction=abstraction)
     flows = net_flow_usd([u for u in updates if isinstance(u, dict)], address)
+    spot = checked_spot_state(spot, user_abstraction=abstraction, net_flows_usd=flows)
+    equity = account_equity_usd(perp, spot, user_abstraction=abstraction)
     pnl = equity - flows
     open_positions = [
         ap.get("position")

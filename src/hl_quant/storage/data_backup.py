@@ -469,6 +469,8 @@ def verify_archive(
     elif lost_history:
         problems.append(f"the fund history shrank from {had} to {left} ticks since {lost_history}")
     # What was already missing when the copy was made: the files that are there cannot show it.
+    if not isinstance(expected, dict):
+        problems.append(f"no {_sidecar(archive).name} next to the archive: it says what the copy was missing from the start")
     recorded = manifest.get("problems")
     problems.extend(str(p) for p in (recorded if isinstance(recorded, list) else []) if str(p) not in problems)
     return {
@@ -670,8 +672,8 @@ def create_data_backup(
 def restore_archive(archive: Path, target: Path, *, allow_partial: bool = False) -> dict[str, Any]:
     """Verify ``archive`` and unpack it into ``target``, which must not contain any file.
 
-    An incomplete copy is refused unless the operator accepts it with ``allow_partial``: the fund would start with a
-    book missing or torn.
+    An incomplete copy, or one without the ``.json`` that says whether it is complete, is refused unless the operator
+    accepts it with ``allow_partial``: the fund would start with a book missing or torn.
     """
     if target.exists() and any(p.is_file() or p.is_symlink() for p in target.rglob("*")):
         raise BackupError(f"{target} is not empty: restore into a new directory and swap it in afterwards")

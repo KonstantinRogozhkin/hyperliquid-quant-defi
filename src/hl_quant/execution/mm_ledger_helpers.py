@@ -10,6 +10,8 @@ from typing import Any, Callable
 
 import httpx
 
+from hl_quant.common.num import opt_finite_float
+
 
 def _f(v: object, default: float = 0.0) -> float:
     try:
@@ -36,6 +38,22 @@ def account_equity_usd_by_mode(
         return spot_usdc
     margin = perp_state.get("marginSummary") if isinstance(perp_state, dict) else None
     return _f((margin or {}).get("accountValue")) + spot_usdc
+
+
+def checked_spot_state(spot_state: Any, *, user_abstraction: str | None, net_flows_usd: float) -> dict[str, Any]:
+    """``spot_state`` when it can be booked as equity; raises ``RuntimeError`` otherwise.
+
+    The exchange may answer HTTP 200 with ``null`` or an error object. Read as "no balance" it books a 100% loss and
+    latches the drawdown halt. A unified account holds its whole equity in this reply, so a funded one must list USDC.
+    """
+    balances = spot_state.get("balances") if isinstance(spot_state, dict) else None
+    if not isinstance(balances, list):
+        raise RuntimeError("spotClearinghouseState unavailable for MM sub-account")
+    usdc = [b for b in balances if isinstance(b, dict) and str(b.get("coin") or "").upper() == "USDC"]
+    unified = str(user_abstraction or "").strip() in {"unifiedAccount", "portfolioMargin"}
+    if any(opt_finite_float(b.get("total")) is None for b in usdc) or (unified and not usdc and net_flows_usd > 0.0):
+        raise RuntimeError("spotClearinghouseState carries no USDC balance for MM sub-account")
+    return spot_state
 
 
 CORRUPT_LEDGER = "corrupt_mm_ledger_state"

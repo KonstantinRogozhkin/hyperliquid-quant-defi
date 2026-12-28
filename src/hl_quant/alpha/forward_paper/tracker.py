@@ -16,6 +16,7 @@ import pandas as pd
 
 from hl_quant.alpha.forward_paper.alpha_hunt_catalog import load_alpha_hunt_catalog
 from hl_quant.alpha.forward_paper.alpha_hunt_signals import compute_alpha_hunt_target_weights
+from hl_quant.alpha.forward_paper.book_trades import BookTrades, finish_deferred, has_open_book, trade_to_targets
 from hl_quant.alpha.forward_paper.crowdcent_catalog import load_crowdcent_fp_catalog
 from hl_quant.alpha.forward_paper.crowdcent_signals import compute_crowdcent_fp_target_weights
 from hl_quant.alpha.forward_paper.c3_signal import (
@@ -236,6 +237,7 @@ def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
         "corr_with_pap": None,
         "live_hours": 0.0,
         "rebalance_cycles": 0,
+        "traded_cycles": 0,
         "target_cycles": spec.target_cycles,
         "signal_version": 1,
         "active_positions": 0,
@@ -244,6 +246,7 @@ def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
         "next_rebalance_utc": None,
         "positions": {},
         "last_marks": {},
+        "deferred_trades": {},
         "fees_paid_usd": 0.0,
         "maker_fees_paid_usd": 0.0,
         "first_tick_ms": None,
@@ -283,6 +286,7 @@ def _pending_goal100_doc(spec: Goal100Spec) -> dict[str, Any]:
         "corr_with_pap": None,
         "live_hours": 0.0,
         "rebalance_cycles": 0,
+        "traded_cycles": 0,
         "target_cycles": spec.target_cycles,
         "signal_version": spec.signal_version,
         "active_positions": 0,
@@ -291,6 +295,7 @@ def _pending_goal100_doc(spec: Goal100Spec) -> dict[str, Any]:
         "next_rebalance_utc": None,
         "positions": {},
         "last_marks": {},
+        "deferred_trades": {},
         "fees_paid_usd": 0.0,
         "maker_fees_paid_usd": 0.0,
         "first_tick_ms": None,
@@ -352,6 +357,7 @@ def _step_candidate(
     doc = _with_spec_fields(prev, _pending_candidate_doc(spec))
     positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
     last_marks: dict[str, float] = {str(k): float(v) for k, v in (doc.get("last_marks") or {}).items()}
+    deferred: dict[str, dict[str, Any]] = dict(doc.get("deferred_trades") or {})
     nav = float(doc.get("nav_usd") or spec.initial_capital_usd)
     maker_nav = float(doc.get("maker_nav_usd") or spec.initial_capital_usd)
     funding_pnl_cum = float(doc.get("funding_pnl_usd") or 0.0)
@@ -389,7 +395,7 @@ def _step_candidate(
     last_rebal_ms = doc.get("last_rebalance_ms")
     due_rebal = last_rebal_ms is None or ((now_ms - int(last_rebal_ms)) / 3_600_000.0) >= float(spec.rebalance_hours) - 0.05
     rebalanced = False
-    turnover_usd = 0.0
+    trades: BookTrades | None = None
     if due_rebal:
         allow_flat = False
         target_weights: dict[str, float] | None
@@ -478,32 +484,34 @@ def _step_candidate(
         should_apply = target_weights is not None and (allow_flat or bool(target_weights))
         if should_apply:
             assert target_weights is not None
-            all_coins = set(positions) | set(target_weights)
-            new_positions: dict[str, float] = {}
-            for coin in sorted(all_coins):
-                px = updated_marks.get(coin, 0.0)
-                if px <= 0.0:
-                    if coin in positions:
-                        new_positions[coin] = positions[coin]
-                    continue
-                old_qty = positions.get(coin, 0.0)
-                tgt_notional = nav * float(target_weights.get(coin, 0.0))
-                new_qty = tgt_notional / px
-                turnover_usd += abs(new_qty - old_qty) * px
-                if abs(new_qty * px) > 1e-3:
-                    new_positions[coin] = round(new_qty, 8)
-            taker_fee = turnover_usd * (spec.taker_fee_bps / 10_000.0)
-            maker_fee = turnover_usd * (spec.maker_fee_bps / 10_000.0)
-            nav -= taker_fee
-            maker_nav -= maker_fee
-            fees_cum += taker_fee
-            maker_fees_cum += maker_fee
-            positions = new_positions
+            trades = trade_to_targets(
+                positions,
+                target_weights,
+                {*positions, *target_weights},
+                nav_usd=nav,
+                quotes=all_marks,
+                last_marks=last_marks,
+                deferred=deferred,
+                now_ms=now_ms,
+            )
             last_rebal_ms = now_ms
             doc["rebalance_cycles"] = int(doc.get("rebalance_cycles") or 0) + 1
             doc["last_rebalance_utc"] = _iso_utc(now)
             doc["next_rebalance_utc"] = _iso_utc(now + timedelta(hours=spec.rebalance_hours))
             rebalanced = True
+    if trades is None and deferred:
+        trades = finish_deferred(
+            positions, deferred, nav_usd=nav, quotes=all_marks, last_marks=last_marks, now_ms=now_ms
+        )
+    turnover_usd = 0.0
+    if trades is not None:
+        positions, deferred, turnover_usd = trades.positions, trades.deferred, trades.turnover_usd
+        taker_fee = turnover_usd * (spec.taker_fee_bps / 10_000.0)
+        maker_fee = turnover_usd * (spec.maker_fee_bps / 10_000.0)
+        nav -= taker_fee
+        maker_nav -= maker_fee
+        fees_cum += taker_fee
+        maker_fees_cum += maker_fee
 
     gross_usd = sum(abs(q) * updated_marks.get(c, 0.0) for c, q in positions.items())
     cycles = int(doc.get("rebalance_cycles") or 0)
@@ -517,6 +525,7 @@ def _step_candidate(
     doc.update(
         {
             "positions": positions,
+            "deferred_trades": deferred,
             "last_marks": updated_marks,
             "nav_usd": round(nav, 4),
             "maker_nav_usd": round(maker_nav, 4),
@@ -611,6 +620,7 @@ def _step_goal100_candidate(
     doc = _with_spec_fields(prev, _pending_goal100_doc(spec))
     positions: dict[str, float] = {str(k): float(v) for k, v in (doc.get("positions") or {}).items()}
     last_marks: dict[str, float] = {str(k): float(v) for k, v in (doc.get("last_marks") or {}).items()}
+    deferred: dict[str, dict[str, Any]] = dict(doc.get("deferred_trades") or {})
     nav = float(doc.get("nav_usd") or spec.initial_capital_usd)
     maker_nav = float(doc.get("maker_nav_usd") or spec.initial_capital_usd)
     funding_pnl_cum = float(doc.get("funding_pnl_usd") or 0.0)
@@ -681,9 +691,9 @@ def _step_goal100_candidate(
         # Researched with the phase checked every day: the book closes on the day its phase ends and opens on the day it
         # returns; ``rebalance_hours`` is the step inside the phase.
         in_phase = _eval_gates(spec.params, regime_df, pd.Timestamp(now).floor("D"))
-        due_rebal = due_rebal or (in_phase is not None and in_phase != bool(positions))
+        due_rebal = due_rebal or (in_phase is not None and in_phase != has_open_book(positions, deferred))
     rebalanced = False
-    turnover_usd = 0.0
+    trades: BookTrades | None = None
     if due_rebal:
         try:
             target_weights = signal_fn(
@@ -697,32 +707,34 @@ def _step_goal100_candidate(
             logger.warning("Forward-paper signal error for %s: %s", spec.candidate_id, exc)
             target_weights = None
         if target_weights is not None:
-            all_syms = set(positions) | set(target_weights)
-            new_positions: dict[str, float] = {}
-            for sym in sorted(all_syms):
-                px = updated_marks.get(sym, 0.0)
-                if px <= 0.0:
-                    if sym in positions:
-                        new_positions[sym] = positions[sym]
-                    continue
-                old_qty = positions.get(sym, 0.0)
-                tgt_notional = nav * float(target_weights.get(sym, 0.0))
-                new_qty = tgt_notional / px
-                turnover_usd += abs(new_qty - old_qty) * px
-                if abs(new_qty * px) > 1e-3:
-                    new_positions[sym] = round(new_qty, 8)
-            taker_fee = turnover_usd * (spec.taker_fee_bps / 10_000.0)
-            maker_fee = turnover_usd * (spec.maker_fee_bps / 10_000.0)
-            nav -= taker_fee
-            maker_nav -= maker_fee
-            fees_cum += taker_fee
-            maker_fees_cum += maker_fee
-            positions = new_positions
+            trades = trade_to_targets(
+                positions,
+                target_weights,
+                {*positions, *target_weights},
+                nav_usd=nav,
+                quotes=all_marks,
+                last_marks=last_marks,
+                deferred=deferred,
+                now_ms=now_ms,
+            )
             last_rebal_ms = now_ms
             doc["rebalance_cycles"] = int(doc.get("rebalance_cycles") or 0) + 1
             doc["last_rebalance_utc"] = _iso_utc(now)
             doc["next_rebalance_utc"] = _iso_utc(now + timedelta(hours=spec.rebalance_hours))
             rebalanced = True
+    if trades is None and deferred:
+        trades = finish_deferred(
+            positions, deferred, nav_usd=nav, quotes=all_marks, last_marks=last_marks, now_ms=now_ms
+        )
+    turnover_usd = 0.0
+    if trades is not None:
+        positions, deferred, turnover_usd = trades.positions, trades.deferred, trades.turnover_usd
+        taker_fee = turnover_usd * (spec.taker_fee_bps / 10_000.0)
+        maker_fee = turnover_usd * (spec.maker_fee_bps / 10_000.0)
+        nav -= taker_fee
+        maker_nav -= maker_fee
+        fees_cum += taker_fee
+        maker_fees_cum += maker_fee
 
     # Keep only marks for active positions in state.json to keep state compact across 123 candidates.
     compact_marks = {k: updated_marks[k] for k in positions if k in updated_marks}
@@ -738,6 +750,7 @@ def _step_goal100_candidate(
     doc.update(
         {
             "positions": positions,
+            "deferred_trades": deferred,
             "last_marks": compact_marks,
             "yf_refs": _completed_bar_refs(positions, snapshot.yf_daily),
             "nav_usd": round(nav, 4),
@@ -1067,6 +1080,7 @@ def _public_candidate_row(doc: dict[str, Any]) -> dict[str, Any]:
         "corr_with_pap",
         "live_hours",
         "rebalance_cycles",
+        "traded_cycles",
         "target_cycles",
         "signal_version",
         "active_positions",

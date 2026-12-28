@@ -1331,6 +1331,11 @@
               ],
               "title": "Tier"
             },
+            "traded_cycles": {
+              "default": 0,
+              "title": "Traded Cycles",
+              "type": "integer"
+            },
             "venues": {
               "items": {
                 "type": "string"
@@ -7451,6 +7456,11 @@
                 }
               ],
               "title": "Tier"
+            },
+            "traded_cycles": {
+              "default": 0,
+              "title": "Traded Cycles",
+              "type": "integer"
             },
             "venues": {
               "items": {
