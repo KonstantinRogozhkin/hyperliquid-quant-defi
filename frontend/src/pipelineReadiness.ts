@@ -1,5 +1,37 @@
 import { fmtInt, fmtPct, fmtUsd, fx, num } from "./helpers";
-import type { PromotedAlphaPoolGraduation } from "./types";
+import type { PromotedAlphaPoolGraduation, PromotedAlphaPoolSummary } from "./types";
+
+/** Thresholds of the pool (stage caps and hours) and of a single model inside it (hours, t-stat, quarantine). */
+export interface PipelineLimits {
+  sbCap: number;
+  coreCap: number;
+  sbHours: number;
+  coreHours: number;
+  modelSbHours: number;
+  modelCoreHours: number;
+  sandboxMinTstat: number;
+  coreMinTstat: number;
+  quarantineMaxDd: number;
+  quarantineMaxBtcCorr: number;
+}
+
+export function pipelineLimits(pool: PromotedAlphaPoolSummary | null): PipelineLimits {
+  const sandbox = pool?.graduation?.sandbox_thresholds;
+  const core = pool?.graduation?.core_thresholds;
+  const evidence = pool?.evidence_thresholds;
+  return {
+    sbCap: sandbox?.cap_weight_pct ?? 6,
+    coreCap: core?.cap_weight_pct ?? 15,
+    sbHours: sandbox?.min_hours ?? 168,
+    coreHours: core?.min_hours ?? 336,
+    modelSbHours: evidence?.sandbox_min_hours ?? 168,
+    modelCoreHours: evidence?.core_min_hours ?? 336,
+    sandboxMinTstat: evidence?.sandbox_min_tstat ?? 1,
+    coreMinTstat: evidence?.core_min_tstat ?? 2.9,
+    quarantineMaxDd: pool?.policy?.quarantine_max_dd_pct ?? 6,
+    quarantineMaxBtcCorr: pool?.policy?.quarantine_max_abs_btc_corr ?? 0.5,
+  };
+}
 
 interface ReadinessRow {
   id: string;

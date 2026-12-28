@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { StrategyPipelineWorkspace } from "../components/StrategyPipelineWorkspace";
@@ -162,6 +162,8 @@ describe("StrategyPipelineWorkspace", () => {
     expect(pathToRoute("/strategies/pipeline")).toEqual({ workspace: "pipeline" });
     expect(pathToRoute("/pipeline")).toEqual({ workspace: "pipeline" });
     expect(pathToRoute("/lab/pipeline")).toEqual({ workspace: "pipeline" });
+    expect(routeToPath({ workspace: "pipeline", sub: "oos" })).toBe("/strategies/pipeline/oos");
+    expect(pathToRoute("/strategies/pipeline/oos/")).toEqual({ workspace: "pipeline", sub: "oos" });
   });
 
   it("renders calm 3-metric summary by default and reveals stage thresholds on click", async () => {
@@ -188,7 +190,10 @@ describe("StrategyPipelineWorkspace", () => {
     // Details panels are closed by default to avoid clutter
     expect(screen.queryByTestId("pipeline-stage-inspector")).not.toBeInTheDocument();
     expect(screen.queryByTestId("pipeline-readiness-checklist")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("pipeline-model-passport")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-model-modal")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-schematic")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-daily-stats")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("pipeline-toggle-stages"));
 
     // All 7 main stages + safety shield row exist
     for (const id of [
@@ -243,10 +248,13 @@ describe("StrategyPipelineWorkspace", () => {
 
     // Clicking a specific model opens its passport with SHA & quarantine alert
     await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
-    const passport = screen.getByTestId("pipeline-model-passport");
+    const passport = screen.getByTestId("pipeline-model-modal");
     expect(passport).toHaveTextContent("broken_drift_model_v1");
     expect(passport).toHaveTextContent("live_max_dd_breach(-6.4%)");
-    expect(passport).toHaveTextContent("SHA: deadbeef1234");
+    expect(passport).toHaveTextContent("deadbeef1234");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("pipeline-model-modal")).not.toBeInTheDocument();
 
     // Filtering by Quarantine shows only the quarantined strategy
     const roster = screen.getByTestId("pipeline-model-roster");
@@ -316,7 +324,7 @@ it("keeps a passed first-day risk check distinct from positive performance", asy
   render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(summary)} proMode /></LangProvider>);
   expect(screen.getByTestId("pipeline-forward-outcomes")).toHaveTextContent("1 of 1");
   await userEvent.setup().click(screen.getByTestId("pipeline-model-row-hl_3c17009a"));
-  expect(screen.getByTestId("pipeline-model-passport")).toHaveTextContent("First day -1.3%");
+  expect(screen.getByTestId("pipeline-model-modal")).toHaveTextContent("First day -1.3%");
 });
 
 it("shows the fund contribution, research-to-live calibration and evidence thresholds", async () => {
@@ -399,7 +407,7 @@ it("displays Pinned badge, curated direction labels, and 540d OOU stage verifica
   expect(row).toHaveTextContent("Whale Trade Size (ATS)");
 
   await user.click(row);
-  const passport = screen.getByTestId("pipeline-model-passport");
+  const passport = screen.getByTestId("pipeline-model-modal");
   expect(passport).toHaveTextContent("Pinned");
   expect(passport).toHaveTextContent("540d OOU ✓");
 });
@@ -468,7 +476,7 @@ it("displays 833d HL+OOU curated direction labels for range expansion, low kurto
   expect(screen.getByTestId("pipeline-model-row-hl_curated_carry_vol_v1")).toHaveTextContent("Funding Carry / Vol (7d)");
 
   await user.click(rowRange);
-  expect(screen.getByTestId("pipeline-model-passport")).toHaveTextContent("833d HL+OOU ✓");
+  expect(screen.getByTestId("pipeline-model-modal")).toHaveTextContent("833d HL+OOU ✓");
 });
 
 it("renders 50-alpha orthogonal family direction labels cleanly in EN", () => {
@@ -543,6 +551,7 @@ it("renders calm pending-tick notice for registry_pending_tick and red alert for
   const { rerender } = render(
     <LangProvider><StrategyPipelineWorkspace data={makeOverview(pendingPool)} proMode={false} /></LangProvider>,
   );
+  fireEvent.click(screen.getByTestId("pipeline-toggle-stages"));
   expect(screen.getByText(/Active in registry 3 \/ 3 · With signal 2 · In ensemble 1/)).toBeTruthy();
   expect(screen.getByTestId("pipeline-pending-tick-notice")).toHaveTextContent("registry_pending_tick");
   expect(screen.queryByTestId("pipeline-integrity-alert")).toBeNull();
@@ -634,6 +643,7 @@ it("aggregates daily pipeline cohort statistics and filters the roster on day cl
 
   render(<LangProvider><StrategyPipelineWorkspace data={makeOverview(cohortPool)} proMode={false} /></LangProvider>);
 
+  await user.click(screen.getByTestId("pipeline-toggle-daily"));
   const table = screen.getByTestId("pipeline-daily-stats");
   expect(table).toHaveTextContent("Daily Pipeline Statistics");
 
@@ -691,9 +701,9 @@ it("sorts pipeline models by columns, keeps nulls last, and toggles direction", 
       tr.getAttribute("data-testid"),
     );
 
-  // Sort by Return desc -> +1.07%, -5.8%, then 0h model (null live return) at the bottom
+  // Return desc by default -> +1.07%, -5.8%, then 0h model (null live return) at the bottom
   const returnTh = within(roster).getByRole("columnheader", { name: /Return/i });
-  await user.click(within(returnTh).getByRole("button"));
+  expect(screen.queryByTestId("pipeline-reset-filters")).not.toBeInTheDocument();
   expect(returnTh).toHaveAttribute("aria-sort", "descending");
   expect(rowIds()).toEqual([
     "pipeline-model-row-hl_3c17009a",
@@ -805,7 +815,7 @@ it("shows portal tooltips on headers/status and reveals PRO columns when proMode
 });
 
 it("renders isolated forward-paper C3 OOS tracker with 0% capital badge", () => {
-  render(<LangProvider><StrategyPipelineWorkspace data={null} proMode={false} /></LangProvider>);
+  render(<LangProvider><StrategyPipelineWorkspace data={null} proMode={false} page="oos" /></LangProvider>);
   const section = screen.getByRole("region", { name: /Forward Paper OOS Tracker|Бумажный форвард-трекер OOS/i });
   expect(within(section).getByText(/0% capital · outside PAP|0% капитала · вне реестра PAP/i)).toBeInTheDocument();
   expect(within(section).getByTestId("forward-paper-C3_4v_comp_48h")).toBeInTheDocument();
@@ -817,10 +827,15 @@ it("renders isolated forward-paper C3 OOS tracker with 0% capital badge", () => 
   expect(within(section).getByTestId("forward-paper-Cascade_absorb_24h")).toBeInTheDocument();
   expect(within(section).getByTestId("forward-paper-UW_borrow_tilt_48h")).toBeInTheDocument();
   expect(within(section).getByTestId("forward-paper-MV_carry_48h")).toBeInTheDocument();
-  expect(within(section).getAllByText(/Awaiting first worker tick|Ожидает первого тика/i)).toHaveLength(9);
+  // Zeros of a tracker that has not run yet are not results.
+  const rows = within(section).getAllByTestId(/^forward-paper-/).filter((row) => row.tagName === "TR");
+  expect(rows).toHaveLength(9);
+  for (const row of rows) expect(row).toHaveTextContent(/———Pending|———Ждёт тик|Pending|Ждёт тик/);
+  expect(rows[0]).not.toHaveTextContent("0%0%");
 });
 
-it("displays live isolated forward-paper metrics without affecting PAP roster", async () => {
+it("displays live isolated forward-paper metrics on their own page", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
   const ov = makeOverview();
   ov.uw_feed_summary = {
     schema: "hl_uw_feed_v1",
@@ -983,46 +998,49 @@ it("displays live isolated forward-paper metrics without affecting PAP roster", 
       },
     ],
   };
-  render(<LangProvider><StrategyPipelineWorkspace data={ov} proMode={false} /></LangProvider>);
-  const card = screen.getByTestId("forward-paper-C3_4v_comp_48h");
-  const gexCard = screen.getByTestId("forward-paper-UW_gex_beta_tilt_24h");
-  const g100 = screen.getByTestId("pipeline-goal100-table");
-  expect(screen.getByTestId("forward-paper-market-phase")).toHaveTextContent(/P1_CALM_TREND/);
-  expect(within(g100).getByText(/SA2_L1_UNIFIED_CARRY/)).toBeInTheDocument();
-  expect(within(g100).getByText(/Super-Alpha 2\.0 \(1\)/)).toBeInTheDocument();
-  expect(within(g100).getByText(/W1_W1_A08__rates_bil_bkln_carry/)).toBeInTheDocument();
-  // Quick nav focuses Super-Alpha 2.0 immediately and hides PAP roster / schematic
   const user = userEvent.setup();
-  expect(screen.getByTestId("pipeline-quick-nav")).toBeInTheDocument();
+  render(<LangProvider><StrategyPipelineWorkspace data={ov} proMode={false} page="oos" /></LangProvider>);
+  expect(screen.queryByTestId("pipeline-model-roster")).not.toBeInTheDocument();
+  expect(screen.getByTestId("forward-paper-market-phase")).toHaveTextContent(/P1_CALM_TREND/);
   await user.click(screen.getByTestId("forward-paper-venues-toggle"));
   expect(screen.getByTestId("forward-paper-venues-drawer")).toBeInTheDocument();
-  await user.click(screen.getByTestId("pipeline-nav-super_alpha_2"));
-  expect(screen.queryByTestId("pipeline-schematic")).not.toBeInTheDocument();
-  expect(within(screen.getByTestId("pipeline-goal100-table")).getByText(/SA2_L1_UNIFIED_CARRY/)).toBeInTheDocument();
-  expect(within(screen.getByTestId("pipeline-goal100-table")).queryByText(/W1_W1_A08__rates_bil_bkln_carry/)).not.toBeInTheDocument();
-  // Click row to expand inline OOS passport detail
-  await user.click(within(screen.getByTestId("pipeline-goal100-table")).getByText(/SA2_L1_UNIFIED_CARRY/));
-  expect(screen.getByTestId("oos-row-passport")).toHaveTextContent(/L1_CARRY_BASE/);
-  // Return to Overview (All)
-  await user.click(screen.getByTestId("pipeline-nav-all"));
-  expect(screen.getByTestId("pipeline-schematic")).toBeInTheDocument();
-  expect(within(screen.getByTestId("pipeline-goal100-table")).getByText(/1\.87/)).toBeInTheDocument();
-  expect(within(gexCard).getByText(/UW \+ HL/)).toBeInTheDocument();
-  expect(within(gexCard).getByText(/Next 24h|След\. 24ч/)).toBeInTheDocument();
+
+  // One table holds every set, the most profitable first; a set narrows it.
+  const table = screen.getByTestId("pipeline-goal100-table");
+  const ids = () => within(table).getAllByTestId(/^forward-paper-/).map((row) => row.getAttribute("data-testid")?.slice(14));
+  expect(ids()[0]).toBe("C3_4v_comp_48h");
+  expect(ids()).toHaveLength(4);
+  expect(ids()[3]).toBe("W1_W1_A08__rates_bil_bkln_carry");
+  await user.click(within(table).getByRole("button", { name: /Super-Alpha 2\.0\s*1/ }));
+  expect(ids()).toEqual(["SA2_L1_UNIFIED_CARRY"]);
+  await user.click(screen.getByTestId("forward-paper-SA2_L1_UNIFIED_CARRY"));
+  expect(screen.getByRole("dialog", { name: "SA2 L1 Unified-Margin Funding Carry" })).toHaveTextContent(/L1_CARRY_BASE/);
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  await user.click(screen.getByTestId("pipeline-oos-reset"));
+  expect(ids()).toHaveLength(4);
+
+  // A base strategy opens in the same dialog: its former card is a row now.
+  const row = screen.getByTestId("forward-paper-C3_4v_comp_48h");
+  expect(row).toHaveTextContent("2/15");
+  expect(row).toHaveTextContent("1.42");
+  expect(row).toHaveTextContent("0.11");
+  await user.click(row);
+  const dialog = screen.getByTestId("pipeline-candidate-modal");
+  expect(dialog).toHaveTextContent("Coinbase, Kraken, Upbit, Bitfinex");
+  expect(dialog).toHaveTextContent(/\$25\s*450/);
+  expect(dialog).toHaveTextContent("+$450");
+  expect(dialog).toHaveTextContent("every 48h");
+  expect(dialog).toHaveTextContent("12-23 12:50 UTC");
+
   const uwStrip = screen.getByTestId("uw-feed-guards-strip");
   expect(within(uwStrip).getByText(/cp_gex_z 0\.42/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/IBIT GEX -0\.62/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/SPY GEX 0\.18/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/NVDA/)).toBeInTheDocument();
   expect(within(uwStrip).getByText(/MSTR 35%/)).toBeInTheDocument();
-  expect(within(card).getByText("Tracking live")).toBeInTheDocument();
-  expect(within(card).getByText(/2\/15/)).toBeInTheDocument();
-  expect(within(card).getByText("1.42")).toBeInTheDocument();
-  expect(within(card).getByText("0.11")).toBeInTheDocument();
-  expect(within(card).getByText(/\$25\s*450/)).toBeInTheDocument();
 });
 
-it("toggles stage thresholds and model passport technical metrics in PRO mode", async () => {
+it("toggles stage thresholds in PRO mode and shows the technical metrics of a model", async () => {
   window.localStorage.setItem("hl_desk_lang", "en");
   const user = userEvent.setup();
 
@@ -1032,6 +1050,7 @@ it("toggles stage thresholds and model passport technical metrics in PRO mode", 
     </LangProvider>,
   );
 
+  await user.click(screen.getByTestId("pipeline-toggle-stages"));
   // Stage inspector tech toggle starts expanded under PRO mode and actually collapses on click
   await user.click(screen.getByTestId("pipeline-stage-oos_ladder"));
   const inspector = screen.getByTestId("pipeline-stage-inspector");
@@ -1047,20 +1066,66 @@ it("toggles stage thresholds and model passport technical metrics in PRO mode", 
   expect(stageToggle).toHaveAttribute("aria-expanded", "true");
   expect(inspector).toHaveTextContent("Checkpoint 1d (Fail-Closed)");
 
-  // Model passport tech toggle starts expanded under PRO mode and actually collapses on click
   await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
-  const passport = screen.getByTestId("pipeline-model-passport");
-  const passToggle = within(passport).getByTestId("pipeline-passport-tech-toggle");
-  expect(passToggle).toHaveAttribute("aria-expanded", "true");
-  expect(passport).toHaveTextContent("SHA: deadbeef1234");
+  const modal = screen.getByTestId("pipeline-model-modal");
+  expect(modal).toHaveTextContent("deadbeef1234");
+  expect(modal).toHaveTextContent("76h / 168h");
+  expect(screen.getByTestId("pipeline-modal-tstat")).toHaveTextContent("Sandbox needs ≥1");
+});
 
-  await user.click(passToggle);
-  expect(passToggle).toHaveAttribute("aria-expanded", "false");
-  expect(passport).not.toHaveTextContent("SHA: deadbeef1234");
+it("opens a model in a dialog that Escape, the button and the backdrop close, and returns the focus to the row", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+  render(<LangProvider><StrategyPipelineWorkspace data={makeOverview()} proMode /></LangProvider>);
+  const row = screen.getByTestId("pipeline-model-row-hl_3c17009a");
+  const dialog = () => screen.queryByRole("dialog");
 
-  await user.click(passToggle);
-  expect(passToggle).toHaveAttribute("aria-expanded", "true");
-  expect(passport).toHaveTextContent("SHA: deadbeef1234");
+  await user.click(row);
+  expect(dialog()).toHaveAttribute("aria-modal", "true");
+  expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(dialog()).toBeNull();
+  expect(row).toHaveFocus();
+
+  await user.keyboard("{Enter}");
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(dialog()).toBeNull();
+
+  await user.click(row);
+  await user.click(within(dialog()!).getByText("Research before admission")); // inside: stays open
+  expect(dialog()).not.toBeNull();
+  await user.click(dialog()!.parentElement as HTMLElement);
+  expect(dialog()).toBeNull();
+});
+
+it("keeps one table per page, links the pages and opens one side panel at a time", async () => {
+  window.localStorage.setItem("hl_desk_lang", "en");
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
+  const { rerender } = render(
+    <LangProvider><StrategyPipelineWorkspace data={makeOverview()} proMode onNavigate={onNavigate} /></LangProvider>,
+  );
+  expect(screen.getAllByRole("table")).toHaveLength(1);
+  expect(screen.queryByTestId("pipeline-forward-paper-hub")).toBeNull();
+  expect(screen.getByTestId("pipeline-page-pool")).toHaveAttribute("aria-current", "page");
+
+  await user.click(screen.getByTestId("pipeline-toggle-daily"));
+  expect(screen.getByTestId("pipeline-daily-stats")).toBeInTheDocument();
+  await user.click(screen.getByTestId("pipeline-toggle-stages"));
+  expect(screen.queryByTestId("pipeline-daily-stats")).toBeNull();
+  expect(screen.getByTestId("pipeline-schematic")).toBeInTheDocument();
+
+  const oosLink = screen.getByTestId("pipeline-page-oos");
+  expect(oosLink).toHaveAttribute("href", "/strategies/pipeline/oos");
+  await user.click(oosLink);
+  expect(onNavigate).toHaveBeenCalledWith("pipeline", "oos");
+  rerender(
+    <LangProvider><StrategyPipelineWorkspace data={makeOverview()} proMode page="oos" onNavigate={onNavigate} /></LangProvider>,
+  );
+  expect(screen.getAllByRole("table")).toHaveLength(1);
+  expect(screen.queryByTestId("pipeline-model-roster")).toBeNull();
+  await user.click(screen.getByTestId("pipeline-page-pool"));
+  expect(onNavigate).toHaveBeenLastCalledWith("pipeline", undefined);
 });
 
 it("uses actual loaded counts (no 14/123 fallback), unsigned pct values, and null guards", async () => {
@@ -1108,8 +1173,7 @@ it("uses actual loaded counts (no 14/123 fallback), unsigned pct values, and nul
       <StrategyPipelineWorkspace data={emptyOv} proMode={false} />
     </LangProvider>,
   );
-  expect(screen.getByTestId("pipeline-nav-super_alpha_2")).toHaveTextContent("Super-Alpha 2.0 (0)");
-  expect(screen.getByTestId("pipeline-nav-oos_pool")).toHaveTextContent("OOS Pool (0)");
+  expect(screen.getByTestId("pipeline-page-oos")).toHaveTextContent("0 strategies · 0 tracking");
   unmount();
 
   // Null/undefined arrays & unsigned percentages in forward paper card and OOS detail
@@ -1194,7 +1258,7 @@ it("uses actual loaded counts (no 14/123 fallback), unsigned pct values, and nul
   const user = userEvent.setup();
   render(
     <LangProvider>
-      <StrategyPipelineWorkspace data={ov} proMode={false} />
+      <StrategyPipelineWorkspace data={ov} proMode={false} page="oos" />
     </LangProvider>,
   );
   const coreCard = screen.getByTestId("forward-paper-CORE_NULL_VENUES");
@@ -1215,7 +1279,7 @@ it("uses actual loaded counts (no 14/123 fallback), unsigned pct values, and nul
   expect(g100).toHaveTextContent("40%");
   expect(g100).not.toHaveTextContent("+40%");
   await user.click(within(g100).getByText(/G100_NULL_VENUES/));
-  const passport = screen.getByTestId("oos-row-passport");
+  const passport = screen.getByTestId("pipeline-candidate-modal");
   expect(passport).toHaveTextContent("0.18%");
   expect(passport).not.toHaveTextContent("+0.18%");
 });
@@ -1307,18 +1371,18 @@ it("distinguishes phase-wait from in-phase flat signals, normalizes phases, and 
   const user = userEvent.setup();
   render(
     <LangProvider>
-      <StrategyPipelineWorkspace data={ov} proMode={false} />
+      <StrategyPipelineWorkspace data={ov} proMode={false} page="oos" />
     </LangProvider>,
   );
   const g100 = screen.getByTestId("pipeline-goal100-table");
   expect(within(g100).getByText(/Ожид\. фазы · 1\/10/)).toBeInTheDocument();
   expect(within(g100).getByText(/Вне позиции · 1\/10/)).toBeInTheDocument();
   expect(within(g100).getByText("P1+P2")).toBeInTheDocument();
-  expect(within(g100).getByText("Показано 1–25 из 27")).toBeInTheDocument();
+  expect(within(g100).getAllByTestId(/^forward-paper-/)).toHaveLength(27);
 
-  await user.click(within(g100).getByRole("button", { name: /Далее/i }));
-  expect(within(g100).getByText("Показано 26–27 из 27")).toBeInTheDocument();
-  await user.click(within(g100).getByRole("button", { name: /Назад/i }));
+  await user.click(screen.getByTestId("forward-paper-PHASE_WAIT_P1"));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Торгует только в фазе рынка P1. Сейчас P2, поэтому позиций нет.");
+  await user.keyboard("{Escape}");
 
   await user.selectOptions(within(g100).getByLabelText("Фильтр по статусу"), "flat");
   expect(within(g100).getAllByText("FLAT_IN_P2").length).toBeGreaterThan(0);
@@ -1349,7 +1413,7 @@ it("formats quarantine reasons in Simple/PRO modes and shows quarantined count i
   );
   expect(screen.getByText(/В карантине 1/)).toBeInTheDocument();
   await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
-  const simplePassport = screen.getByTestId("pipeline-model-passport");
+  const simplePassport = screen.getByTestId("pipeline-model-modal");
   expect(simplePassport).toHaveTextContent("Превышен лимит просадки (-6.4%)");
   expect(simplePassport).not.toHaveTextContent("live_max_dd_breach(-6.4%)");
   unmount();
@@ -1361,7 +1425,7 @@ it("formats quarantine reasons in Simple/PRO modes and shows quarantined count i
     </LangProvider>,
   );
   await user.click(screen.getByTestId("pipeline-model-row-hl_bad00001"));
-  const proPassport = screen.getByTestId("pipeline-model-passport");
+  const proPassport = screen.getByTestId("pipeline-model-modal");
   expect(proPassport).toHaveTextContent("Live drawdown limit breached (-6.4%)");
   expect(proPassport).toHaveTextContent("live_max_dd_breach(-6.4%)");
 });

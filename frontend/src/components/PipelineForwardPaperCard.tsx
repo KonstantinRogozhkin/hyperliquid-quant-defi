@@ -1,60 +1,22 @@
 import { useState } from "react";
 import { DEFAULT_FORWARD_PAPER_CANDIDATES } from "../forwardPaperDefaults";
-import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, signCls } from "../helpers";
+import { fmtInt, fmtPct, fx } from "../helpers";
 import { useLang } from "../i18n";
+import { venueTag } from "../pipelineCandidateLabels";
 import type { ForwardPaperSummary, UwFeedSummary } from "../types";
 import { PipelineGoal100Table } from "./PipelineGoal100Table";
 
-function venueTag(v: string): string {
-  switch (v) {
-    case "coinbase":
-      return "CB";
-    case "kraken":
-      return "KR";
-    case "upbit":
-      return "UP";
-    case "bitfinex":
-      return "BF";
-    case "unusual_whales":
-      return "UW";
-    case "uw_skew":
-      return "UW skew";
-    case "hyperliquid":
-      return "HL";
-    case "deribit":
-      return "DRB";
-    case "binance":
-      return "BN";
-    case "hip3":
-      return "HIP3";
-    case "yahoo":
-      return "YF";
-    case "defillama":
-      return "DL";
-    case "hl_ext":
-      return "HL150";
-    default:
-      return v.toUpperCase().slice(0, 3);
-  }
-}
-
+/** Page 2 of the pipeline: strategies collecting live out-of-sample history outside the pool, in one table. */
 export function PipelineForwardPaperCard({
   summary,
   uwFeedSummary = null,
-  initialGroupFilter = "ALL",
-  viewKey = "all",
 }: {
   summary: ForwardPaperSummary | null;
   uwFeedSummary?: UwFeedSummary | null;
-  initialGroupFilter?: "ALL" | "super_alpha_2" | "goal_100";
-  viewKey?: string;
 }) {
-  const { lang, t } = useLang();
+  const { t } = useLang();
   const [showVenues, setShowVenues] = useState(false);
-  const [showCore, setShowCore] = useState(true);
   const candidates = summary?.candidates?.length ? summary.candidates : DEFAULT_FORWARD_PAPER_CANDIDATES;
-  const coreCandidates = candidates.filter((c) => c.group !== "goal_100" && c.group !== "super_alpha_2");
-  const goal100Candidates = candidates.filter((c) => c.group === "goal_100" || c.group === "super_alpha_2");
   const venueHealth = summary?.venue_health ?? {};
   const venueEntries = Object.entries(venueHealth);
   const venueOkCount = venueEntries.filter(([, info]) => String(info?.status ?? "") === "ok").length;
@@ -62,22 +24,21 @@ export function PipelineForwardPaperCard({
 
   return (
     <section
-      className="panel"
+      className="card pipe-roster-card"
       aria-labelledby="pipe-forward-paper-title"
       data-testid="pipeline-forward-paper-hub"
-      style={{ marginTop: 0 }}
     >
-      <div className="panel-head" style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+      <div className="pipe-oos-head">
         <div>
-          <h2 id="pipe-forward-paper-title" style={{ margin: 0, fontSize: 16 }}>
-            {t("Forward Paper OOS Tracker (Isolated)", "Бумажный форвард-трекер OOS (изолирован)")}
+          <h2 id="pipe-forward-paper-title" className="section-title">
+            {t("Forward Paper OOS Tracker", "Бумажный форвард-трекер OOS")}
           </h2>
-          <p className="muted" style={{ margin: "4px 0 0", fontSize: 12 }}>
+          <div className="section-sub">
             {t(
-              `${fmtInt(candidates.length)} orthogonal strategies collecting live OOS history outside PAP. Click any table row for full passport.`,
-              `${fmtInt(candidates.length)} стратегий собирают живую OOS-историю вне PAP. Нажмите на любую строку таблицы для паспорта.`,
+              "Strategies prove themselves on new market data without fund money. Click a row to open the strategy.",
+              "Стратегии проверяются на новых данных рынка без денег фонда. Нажмите на строку, чтобы открыть стратегию.",
             )}
-          </p>
+          </div>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <span className="pill" style={{ fontSize: 11 }}>
@@ -123,96 +84,7 @@ export function PipelineForwardPaperCard({
         </div>
       )}
 
-      {goal100Candidates.length > 0 && (
-        <PipelineGoal100Table
-          key={viewKey}
-          candidates={goal100Candidates}
-          currentPhase={summary?.current_market_phase ?? null}
-          initialGroupFilter={initialGroupFilter}
-        />
-      )}
-
-      <div style={{ marginTop: 14 }}>
-        <div className="pipe-core-head">
-          <button
-            type="button"
-            className="btn btn-sm"
-            data-testid="forward-paper-core-toggle"
-            aria-expanded={showCore}
-            onClick={() => setShowCore((v) => !v)}
-          >
-            {t(`Core Colab Champions (${fmtInt(coreCandidates.length)})`, `Базовые чемпионы Colab (${fmtInt(coreCandidates.length)})`)} {showCore ? "▴" : "▾"}
-          </button>
-        </div>
-
-        {showCore && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 8, marginTop: 8 }}>
-            {coreCandidates.map((c) => {
-              const title = lang === "ru" ? (c.label_ru || c.candidate_id) : (c.label_en || c.candidate_id);
-              const statusLabel =
-                c.status === "gate_ready"
-                  ? t("Gate ready", "Готов к воротам")
-                  : c.status === "tracking"
-                    ? t("Tracking live", "Идёт наблюдение")
-                    : t("Awaiting first worker tick", "Ожидает первого тика воркера");
-              const netCls = signCls(c.net_return_pct);
-              return (
-                <div
-                  key={c.candidate_id}
-                  data-testid={`forward-paper-${c.candidate_id}`}
-                  className="pipe-oos-core-card"
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-                    <strong style={{ fontSize: 13 }}>{title}</strong>
-                    <span className="muted" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{statusLabel}</span>
-                  </div>
-                  <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-                    <code>{c.candidate_id}</code> · {(c.venues ?? []).map(venueTag).join(" + ")} · {t("cycle", "цикл")} {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)}
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 6, marginTop: 8, fontSize: 12 }}>
-                    <div>
-                      <div className="muted" style={{ fontSize: 10 }}>{t("Net (5 bps)", "Net (5 б.п.)")}</div>
-                      <div className={netCls} style={{ fontWeight: 600 }}>{fmtPct(c.net_return_pct)}</div>
-                    </div>
-                    <div>
-                      <div className="muted" style={{ fontSize: 10 }}>{t("Maker ref (1.5 bps)", "Maker ref (1.5 б.п.)")}</div>
-                      <div className={signCls(c.maker_return_pct)}>{fmtPct(c.maker_return_pct)}</div>
-                    </div>
-                    <div>
-                      <div className="muted" style={{ fontSize: 10 }}>{t("MaxDD", "Макс. просадка")}</div>
-                      <div>{fmtPct(c.max_dd_pct, 2, false)}</div>
-                    </div>
-                    <div>
-                      <div className="muted" style={{ fontSize: 10 }}>{t("OOS Sharpe", "OOS Sharpe")}</div>
-                      <div>{c.ann_sharpe == null ? "—" : fx(c.ann_sharpe, 2)}</div>
-                    </div>
-                    <div>
-                      <div className="muted" style={{ fontSize: 10 }}>{t("r vs PAP", "r к PAP")}</div>
-                      <div>{c.corr_with_pap == null ? "—" : fx(c.corr_with_pap, 2)}</div>
-                    </div>
-                    <div>
-                      <div className="muted" style={{ fontSize: 10 }}>{t("Gross / Pos", "Экспозиция / поз.")}</div>
-                      <div>{fmtPct(c.gross_exposure_pct, 2, false)} · {fmtInt(c.active_positions)}</div>
-                    </div>
-                  </div>
-
-                  <div className="muted" style={{ fontSize: 11, marginTop: 6, display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <span>
-                      {t("Paper NAV", "Бумажный NAV")}: {fmtUsd(c.nav_usd)} ({t("funding", "фандинг")} {fmtSignedUsd(c.funding_pnl_usd)})
-                    </span>
-                    <span>
-                      {c.next_rebalance_utc
-                        ? `${t("Next", "След.")} ${fmtInt(c.rebalance_hours)}${t("h", "ч")}: ${c.next_rebalance_utc.slice(5, 16).replace("T", " ")} UTC`
-                        : t("0% capital risk", "0% риска капитала")}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <PipelineGoal100Table candidates={candidates} currentPhase={summary?.current_market_phase ?? null} />
 
       {uwFeedSummary && (
         <div
@@ -284,7 +156,6 @@ export function PipelineForwardPaperCard({
           </div>
         </div>
       )}
-
     </section>
   );
 }

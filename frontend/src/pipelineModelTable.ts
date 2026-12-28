@@ -8,7 +8,6 @@ export type PnlFilter = "all" | "positive" | "negative";
 export type SortDir = "asc" | "desc";
 
 export type PipelineSortKey =
-  | "smart"
   | "name"
   | "direction"
   | "live_hours"
@@ -40,7 +39,6 @@ export interface FilterOption {
 }
 
 export const SORT_LABELS: Record<PipelineSortKey, { en: string; ru: string }> = {
-  smart: { en: "Default", ru: "По умолчанию" },
   name: { en: "Model", ru: "Модель" },
   direction: { en: "Family", ru: "Направление" },
   live_hours: { en: "Live Proof", ru: "Проверка" },
@@ -54,6 +52,9 @@ export const SORT_LABELS: Record<PipelineSortKey, { en: string; ru: string }> = 
   date: { en: "Added", ru: "Дата" },
   status: { en: "Status", ru: "Статус" },
 };
+
+/** The most profitable models first. */
+export const DEFAULT_SORT: { key: PipelineSortKey; dir: SortDir } = { key: "live_return", dir: "desc" };
 
 export function defaultSortDir(key: PipelineSortKey): SortDir {
   return key === "name" || key === "direction" ? "asc" : "desc";
@@ -197,16 +198,6 @@ export function sortPipelineModels(
   const mult = sortDir === "asc" ? 1 : -1;
 
   return [...models].sort((a, b) => {
-    if (sortKey === "smart") {
-      const dStatus = modelStatusRank(b) - modelStatusRank(a);
-      if (dStatus !== 0) return dStatus;
-      const dHours = (num(b.live_hours) ?? 0) - (num(a.live_hours) ?? 0);
-      if (dHours !== 0) return dHours;
-      const dRet = (num(b.live_total_return_pct) ?? -Infinity) - (num(a.live_total_return_pct) ?? -Infinity);
-      if (dRet !== 0) return dRet;
-      return a.name.localeCompare(b.name, locale);
-    }
-
     if (sortKey === "name") {
       return mult * humanizeModelName(a.name).localeCompare(humanizeModelName(b.name), locale);
     }
@@ -233,6 +224,9 @@ export function sortPipelineModels(
     const va = getNumericSortValue(a, sortKey);
     const vb = getNumericSortValue(b, sortKey);
     if (va === null && vb === null) {
+      // Nothing measured yet: models still at work stay above the retired ones.
+      const byStatus = modelStatusRank(b) - modelStatusRank(a);
+      if (byStatus !== 0) return byStatus;
       return humanizeModelName(a.name).localeCompare(humanizeModelName(b.name), locale);
     }
     if (va === null) return 1;

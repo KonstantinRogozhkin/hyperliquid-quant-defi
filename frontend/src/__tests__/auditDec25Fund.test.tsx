@@ -257,25 +257,22 @@ describe("one sort order at a time", () => {
     expect(list).toHaveDisplayValue("Sort: Default");
   });
 
-  it("lets a preset of the Goal-100 table replace a clicked column", async () => {
+  it("lets the sort list of the OOS table replace a clicked column", async () => {
     const candidate = (candidate_id: string, rank: number, net_return_pct: number) =>
       ({ candidate_id, label_en: candidate_id, label_ru: candidate_id, group: "goal_100", rank, status: "tracking", net_return_pct, active_positions: 1 }) as unknown as ForwardPaperCandidate;
     const user = userEvent.setup();
     page(<PipelineGoal100Table candidates={[candidate("BRAVO", 1, 1), candidate("ALPHA", 2, -2), candidate("CHARLIE", 3, 9)]} currentPhase={null} />);
     const order = () => [...document.querySelectorAll("tbody tr")].map((r) => /ALPHA|BRAVO|CHARLIE/.exec(r.textContent ?? "")?.[0]);
     const header = within(screen.getAllByRole("columnheader")[1]).getByRole("button");
-    const top = screen.getByRole("button", { name: "Top Net %" });
+    const list = screen.getByRole("combobox", { name: "Sort strategies" });
+    expect(order()).toEqual(["CHARLIE", "BRAVO", "ALPHA"]);
     await user.click(header);
     expect(order()).toEqual(["ALPHA", "BRAVO", "CHARLIE"]);
-    await user.click(top);
-    expect(order()).toEqual(["CHARLIE", "BRAVO", "ALPHA"]);
-    expect(top).toHaveClass("tab-active");
-    await user.click(header);
-    expect(top).not.toHaveClass("tab-active");
-    await user.click(screen.getByRole("button", { name: /^All \(3\)/ }));
+    expect(list).toHaveDisplayValue("Sort: By column");
+    await user.selectOptions(list, "rank");
     expect(order()).toEqual(["BRAVO", "ALPHA", "CHARLIE"]);
     await user.click(header);
-    await user.selectOptions(screen.getByRole("combobox", { name: "Sort strategies" }), "net");
+    await user.selectOptions(list, "net");
     expect(order()).toEqual(["CHARLIE", "BRAVO", "ALPHA"]);
   });
 });

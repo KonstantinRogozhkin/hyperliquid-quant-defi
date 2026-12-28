@@ -4,6 +4,8 @@ export type FundSubView = "summary" | "pnl" | "payback";
 export type MarketSubView = "spreads" | "yield" | "signals";
 export type StrategiesCatalogSubView = "showcase" | "table" | "guide";
 export type LabSubView = "execution" | "lab";
+/** Pages of the strategy pipeline: the model pool and the out-of-sample tracker. */
+export type PipelinePage = "pool" | "oos";
 
 export interface DeskRoute {
   workspace: WorkspaceId;
@@ -62,7 +64,7 @@ export function routeToPath(route: DeskRoute): string {
       if (route.sub === "table") return "/strategies/table";
       return "/strategies";
     case "pipeline":
-      return "/strategies/pipeline";
+      return route.sub === "oos" ? "/strategies/pipeline/oos" : "/strategies/pipeline";
     case "analytics":
       return "/analytics";
     case "lab":
@@ -135,6 +137,9 @@ export function pathToRoute(pathname: string): DeskRoute {
     case "/pipeline":
     case "/lab/pipeline":
       return { workspace: "pipeline" };
+    case "/strategies/pipeline/oos":
+    case "/pipeline/oos":
+      return { workspace: "pipeline", sub: "oos" };
     case "/analytics":
     case "/strategies/analytics":
       return { workspace: "analytics" };

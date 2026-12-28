@@ -3446,6 +3446,17 @@ describe("P0.4 scoped data loading", () => {
     expect(analyticsCalls(fetchSpy)).toHaveLength(0);
   });
 
+  it("opens the OOS tracker of the pipeline by its own address", async () => {
+    window.history.replaceState(null, "", "/strategies/pipeline/oos");
+    mockFetch(makeOverview());
+    render(<App />);
+    expect(await screen.findByTestId("pipeline-forward-paper-hub")).toBeInTheDocument();
+    expect(screen.queryByTestId("pipeline-model-roster")).toBeNull();
+    await userEvent.setup().click(screen.getByTestId("pipeline-page-pool"));
+    expect(await screen.findByTestId("pipeline-model-roster")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/strategies/pipeline");
+  });
+
   it("never renders a non-Home workspace with the Home subset while the full overview is in flight", async () => {
     let resolveFull!: (res: Response) => void;
     const fullDeferred = new Promise<Response>((resolve) => {

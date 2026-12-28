@@ -53,6 +53,7 @@ import {
   type FundSubView,
   type LabSubView,
   type MarketSubView,
+  type PipelinePage,
   isFundPortfolioId,
   type StrategiesCatalogSubView,
 } from "./routes";
@@ -601,7 +602,9 @@ function Desk() {
         : strategyId)
     : null;
   const portfolioId = portfolioPageId(route);
+  const pipelinePage: PipelinePage = route.sub === "oos" ? "oos" : "pool";
   const pageCrumb =
+    (workspace === "pipeline" && pipelinePage === "oos" ? t("OOS tracker", "OOS-трекер") : null) ??
     strategyName ?? (portfolioId === "autopilot" ? (lang === "ru" ? ROUTE_TITLES.portfolio.ru : ROUTE_TITLES.portfolio.en) : portfolioId);
   const catalogSub: StrategiesCatalogSubView =
     route.sub === "guide" || route.sub === "table" ? route.sub : "showcase";
@@ -1138,6 +1141,7 @@ function Desk() {
                   <StrategyPipelineWorkspace
                     data={viewData}
                     proMode={proMode}
+                    page={pipelinePage}
                     onNavigate={navigate}
                   />
                 )}
