@@ -274,7 +274,10 @@ def fetch_hypercore_funding_1h(
         is_fresh = max_ts >= int(end_ms) - fresh_ttl_ms
         if tail_only:
             holes = np.empty(0, dtype=np.int64)
-            effective_max_pages = min(effective_max_pages, 2)
+            tail_cursor = max(cursor, max_ts - 6 * MS_PER_HOUR)
+            gap_hours = max(0, (int(end_ms) - tail_cursor) // MS_PER_HOUR + 1)
+            needed_pages = max(2, math.ceil(gap_hours / 500))
+            effective_max_pages = min(effective_max_pages, needed_pages)
         else:
             # Caches written before this check hold cut-off histories with a hole behind the last page: fill it.
             hours = cached.loc[cached["ts_ms"] >= cursor, "ts_ms"].to_numpy(dtype=np.int64)
@@ -290,7 +293,7 @@ def fetch_hypercore_funding_1h(
 
     incomplete = False
     new_rows: list[dict[str, Any]] = []
-    for _ in range(effective_max_pages):
+    for page_idx in range(effective_max_pages):
         if cursor >= int(end_ms):
             break
         chunk = _post_hl_info(
@@ -309,6 +312,9 @@ def fetch_hypercore_funding_1h(
         if len(chunk) < 500 or last_ts <= cursor:
             break
         cursor = last_ts + 1
+        if page_idx == effective_max_pages - 1 and cursor < int(end_ms) - fresh_ttl_ms:
+            incomplete = True
+            note_degraded(__name__, "funding_history_exhausted", RuntimeError(f"{coin}: page budget exhausted before end_ms"))
 
     if new_rows:
         fetched = _normalize_funding_df(new_rows)

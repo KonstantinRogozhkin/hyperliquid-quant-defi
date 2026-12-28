@@ -704,3 +704,66 @@ def test_slot5_spec_and_hypercore_tail_only_refresh(tmp_path: Path) -> None:
             tail_only=True,
         )
     assert seen_starts == [cached_max - 6 * MS_PER_HOUR]
+
+
+def test_hypercore_tail_only_funding_allows_stale_catchup_and_marks_exhausted(tmp_path: Path) -> None:
+    import httpx
+    from hl_quant.apps.crowdcent.features import MS_PER_HOUR, fetch_hypercore_funding_1h
+
+    cache_dir = tmp_path / "hc"
+    (cache_dir / "funding").mkdir(parents=True)
+    end_ms = 1_798_500_000_000
+    start_ms = end_ms - 180 * 24 * MS_PER_HOUR
+    stale_max = end_ms - 60 * 24 * MS_PER_HOUR  # > 41 days stale (needs >= 3 pages of 500h)
+    pd.DataFrame({"ts_ms": [stale_max], "funding_rate": [0.0001]}).to_parquet(
+        cache_dir / "funding" / "STALE.parquet", index=False
+    )
+
+    pages_seen = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal pages_seen
+        pages_seen += 1
+        body = json.loads(req.content.decode("utf-8"))
+        st = int(body["startTime"])
+        rows = [{"time": st + i * MS_PER_HOUR, "fundingRate": "0.0001"} for i in range(500)]
+        return httpx.Response(200, json=rows)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        out = fetch_hypercore_funding_1h(
+            http,
+            "STALE",
+            start_ms,
+            end_ms,
+            cache_dir=cache_dir,
+            max_pages=2,
+            tail_only=True,
+        )
+    assert pages_seen == 2
+    assert out.attrs.get("incomplete") is True
+
+    pages_seen = 0
+
+    def handler_catchup(req: httpx.Request) -> httpx.Response:
+        nonlocal pages_seen
+        pages_seen += 1
+        body = json.loads(req.content.decode("utf-8"))
+        st = int(body["startTime"])
+        if pages_seen < 3:
+            return httpx.Response(
+                200, json=[{"time": st + i * MS_PER_HOUR, "fundingRate": "0.0001"} for i in range(500)]
+            )
+        return httpx.Response(200, json=[{"time": end_ms - MS_PER_HOUR, "fundingRate": "0.0002"}])
+
+    with httpx.Client(transport=httpx.MockTransport(handler_catchup)) as http:
+        out2 = fetch_hypercore_funding_1h(
+            http,
+            "STALE",
+            start_ms,
+            end_ms,
+            cache_dir=cache_dir,
+            max_pages=16,
+            tail_only=True,
+        )
+    assert pages_seen == 3
+    assert out2.attrs.get("incomplete") is False
