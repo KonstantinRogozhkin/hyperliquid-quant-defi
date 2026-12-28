@@ -277,7 +277,9 @@
     "share_price_gross": 1.008,
     "share_price_net": 1.0076,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "autopilot",
@@ -318,6 +320,21 @@
     "dd_recovery_net_days": null,
     "elapsed_days": 3.0,
     "equity_usd": 25000.0,
+    "evidence": {
+     "axes": {
+      "drawdown": 92.3,
+      "execution": 100.0,
+      "neutrality": 50.0,
+      "payback": 75.0,
+      "sharpe": 0.0,
+      "track_record": 4.4
+     },
+     "days": 4,
+     "min_days": 90,
+     "score_pct": 52.6,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "Internal Autopilot Sleeve",
     "gross_apy": {
      "30d": null,
@@ -478,7 +495,9 @@
     "share_price_gross": 1.0093,
     "share_price_net": 1.0093,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "crisis_cta"

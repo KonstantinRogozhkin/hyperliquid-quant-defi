@@ -5,9 +5,10 @@ import {
   type TableSortState,
 } from "../analyticsTableSort";
 import type { GlossaryKey } from "../glossary";
-import { fmtDuration, fmtPct, fmtPriceUsd, fmtScore, fmtUsd, fx, signCls } from "../helpers";
+import { fmtDuration, fmtPct, fmtPriceUsd, fmtUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { LeaderboardRow } from "../types";
+import { ReadinessBadge } from "./EvidenceParts";
 import { GlossarySortTh } from "./SortTh";
 
 const COLUMNS: Array<{ key: LeaderboardSortKey; k: GlossaryKey; num?: boolean }> = [
@@ -112,30 +113,7 @@ export function AnalyticsLeaderboardTable({
                   <span className={`badge ${r.is_benchmark ? "badge-warn" : "badge-cyan"}`}>{catLabel(r.category)}</span>
                 </td>
                 <td>
-                  {r.is_benchmark || !r.readiness ? (
-                    <span className="muted">—</span>
-                  ) : (
-                    <div
-                      title={`Sharpe ${r.readiness.axes.sharpe} · DD ${r.readiness.axes.drawdown} · Neutral ${r.readiness.axes.neutrality} · Exec ${r.readiness.axes.execution} · Payback ${r.readiness.axes.payback} · Track ${r.readiness.axes.track_record}`}
-                    >
-                      <span
-                        className={`badge ${
-                          r.readiness.tier === "Curated Core"
-                            ? "badge-ok"
-                            : r.readiness.tier === "Sandbox"
-                              ? "badge-warn"
-                              : ""
-                        }`}
-                      >
-                        {r.readiness.tier === "Curated Core"
-                          ? t("Curated Core", "Ядро (Curated)")
-                          : r.readiness.tier === "Sandbox"
-                            ? t("Sandbox", "Песочница")
-                            : t("Observation", "Наблюдение")}
-                      </span>{" "}
-                      <span className="section-sub">{fmtScore(r.readiness.score_pct, 100)}</span>
-                    </div>
-                  )}
+                  {r.is_benchmark ? <span className="muted">—</span> : <ReadinessBadge row={r} />}
                 </td>
                 <td>
                   {r.is_benchmark || !r.capacity ? (

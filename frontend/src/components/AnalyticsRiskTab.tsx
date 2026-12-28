@@ -662,8 +662,8 @@ export function AnalyticsRiskTab({
                 лог-доходностям за последние 90 дней (годовой пересчёт на 365 дней). Net-значения учитывают постоянную
                 годовую комиссию за управление и комиссию за результат по High-Water Mark (HWM) — только выше
                 предыдущего пика net NAV. В режиме APY пересчёт в годовые требует не менее 14 календарных дней
-                истории (<code>apy_min_days = 14</code>) и неотрицательного результата, поэтому прочерк &laquo;—&raquo;
-                означает либо окно короче 14 дней (включая колонку 7Д), либо отрицательную доходность за период
+                истории (<code>apy_min_days = 14</code>) и положительного результата, который уже не похож на случайный
+                (нижняя граница Sharpe с вероятностью 95% выше нуля), иначе в ячейке прочерк &laquo;—&raquo;
                 (переключитесь на «Доходность», чтобы увидеть короткие окна и убытки). Плюсовые дни, серии
                 побед/поражений и восстановление после просадки считаются по дневным закрытиям выбранного режима
                 (Gross или Net).
@@ -673,8 +673,8 @@ export function AnalyticsRiskTab({
                 <strong>Methodology:</strong> Sharpe &amp; Sortino use trailing 90-day daily log
                 returns (365d annualization). Net figures apply continuous annual management fee + High-Water Mark (HWM)
                 performance fee strictly above peak net NAV. Under APY view, annualization requires at least 14 elapsed
-                days (<code>apy_min_days = 14</code>) and a non-negative return, so &ldquo;—&rdquo; indicates either
-                &lt; 14 days of history (including the 7D column) or a negative period return (switch to Returns for
+                days (<code>apy_min_days = 14</code>) and a gain that is more than luck (the 95% lower bound of the Sharpe
+                ratio is above zero); otherwise the cell shows &ldquo;—&rdquo; (switch to Returns for
                 short windows and losses). Positive days, win/loss streaks, and drawdown recovery days use daily NAV
                 closes in the active fee mode (Gross or Net).
               </>

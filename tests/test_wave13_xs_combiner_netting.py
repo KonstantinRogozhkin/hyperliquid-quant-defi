@@ -442,7 +442,7 @@ def test_rebalance_shadows_trade_less_on_live_inputs_without_touching_live_sleev
     shadows = res["state"]["rebalance_shadow"]
     assert set(shadows) == {
         f"{sid}__{variant}" for sid in xsmc.ACTIVE_FUNDING_CORE_SLEEVES for variant in ("baseline", "slow4h", "linear_ema")
-    }
+    } | {"xs_funding_vr_paper__nfrc_linear"}
     for key, row in shadows.items():
         assert "error" not in row, key
         assert row["equity_usd"] > 0
@@ -471,3 +471,20 @@ def test_linear_ema_shadow_differs_from_the_baseline_only_in_the_ema() -> None:
     assert compute_config_hash(asdict(linear)) != compute_config_hash(asdict(cfg))
     with pytest.raises(TypeError):
         with_linear_ema(SelectivePAPConfig())
+
+
+def test_nfrc_shadow_drops_the_variance_ratio_and_changes_nothing_else() -> None:
+    cfg = xsmc._build_sleeve_configs(None, specs=xsmc.XS_SLEEVE_SPECS, realistic_alo_fill=True)["xs_funding_vr_paper"]
+    variants = xsmc.rebalance_shadow_configs(cfg)
+    nfrc, linear = variants["nfrc_linear"], variants["linear_ema"]
+    assert isinstance(nfrc, LinearEmaXSecConfig)
+    assert (nfrc.nfrc_weight, nfrc.var_ratio_weight) == (1.0, 0.0)
+    signal = {"nfrc_weight", "var_ratio_weight"}
+    assert {k: v for k, v in asdict(nfrc).items() if k not in signal} == {
+        k: v for k, v in asdict(linear).items() if k not in signal
+    }
+    # The live book is the ``baseline`` config: its hash, and with it the book, does not change.
+    assert compute_config_hash(asdict(variants["baseline"])) == "6eab5c851504"
+    # A book without both signals gets no such variant.
+    shock = xsmc.XS_SLEEVE_SPECS[1][2]()
+    assert set(xsmc.rebalance_shadow_configs(shock)) == {"baseline", "slow4h", "linear_ema"}

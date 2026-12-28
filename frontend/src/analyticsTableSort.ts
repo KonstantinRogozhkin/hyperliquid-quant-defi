@@ -1,3 +1,4 @@
+import { shownApy, shownReadiness } from "./evidence";
 import type {
   AutopilotSleeveRow,
   HorizonMetrics,
@@ -108,9 +109,9 @@ export function getLeaderboardHorizons(
   showMode: "returns" | "apy",
 ): HorizonMetrics {
   if (feeMode === "gross") {
-    return showMode === "returns" ? r.gross_returns : r.gross_apy;
+    return showMode === "returns" ? r.gross_returns : shownApy(r, r.gross_apy);
   }
-  return showMode === "returns" ? r.net_returns : r.net_apy;
+  return showMode === "returns" ? r.net_returns : shownApy(r, r.net_apy);
 }
 
 function ddRecoveryValue(r: LeaderboardRow, feeMode: "gross" | "net"): number | null {
@@ -158,8 +159,8 @@ export function sortLeaderboardRows(
         return compareText(opts.catLabel(a.category), opts.catLabel(b.category), dir, locale);
       case "readiness":
         return compareNullableNumbers(
-          a.is_benchmark ? null : a.readiness?.score_pct,
-          b.is_benchmark ? null : b.readiness?.score_pct,
+          a.is_benchmark ? null : shownReadiness(a)?.scorePct,
+          b.is_benchmark ? null : shownReadiness(b)?.scorePct,
           dir,
         );
       case "capacity":

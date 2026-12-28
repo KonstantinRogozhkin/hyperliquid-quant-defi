@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { apiJson } from "../apiClient";
+import { shownApy } from "../evidence";
 import type { GlossaryKey } from "../glossary";
-import { fmtPct, fmtPctNum, fmtScore, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
+import { fmtPct, fmtPctNum, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { getStrategyGuide } from "../strategyGuides";
 import type { HorizonMetrics, LeaderboardRow, MonthlyReturnRow, PnlBridge, StrategyDetailPayload } from "../types";
+import { ReadinessBadge, ReadinessScores, ReadinessText } from "./EvidenceParts";
 import { StrategyHistory } from "./PerformanceHistory";
 import { KpiCell } from "./PositionSpreadModal";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
@@ -173,21 +175,6 @@ function MonthlyGrid({ rows }: { rows: MonthlyReturnRow[] }) {
   );
 }
 
-export function ScoreBar({ k, value }: { k: GlossaryKey; value: number }) {
-  const { g } = useLang();
-  const v = Math.min(100, Math.max(0, value));
-  const color = v >= 70 ? C_NET : v >= 45 ? "#f59e0b" : C_BAD;
-  return (
-    <Tip text={g(k).tip} className="sd-score" focusable={false}>
-      <span className="sd-score-label">{g(k).label}</span>
-      <span className="sd-score-track">
-        <span style={{ width: `${v}%`, background: color }} />
-      </span>
-      <span className="mono sd-score-val">{fmtScore(v)}</span>
-    </Tip>
-  );
-}
-
 export function PnlWaterfall({ b }: { b: PnlBridge }) {
   const { t, g } = useLang();
   // Autopilot bundles fund-level mgmt/perf fees into entry_exit_fees_usd; show them as separate rows.
@@ -244,10 +231,6 @@ export function PnlWaterfall({ b }: { b: PnlBridge }) {
 
 import { ModalPositionsTable as PositionsTable } from "./OpsTables";
 export { PositionsTable };
-
-export function tierLabel(tier: string, t: (en: string, ru: string) => string): string {
-  return tier === "Curated Core" ? t("Curated Core", "Ядро") : tier === "Sandbox" ? t("Sandbox", "Песочница") : t("Observation", "Наблюдение");
-}
 
 export function StrategyDetailModal({
   strategyId,
@@ -340,7 +323,8 @@ export function StrategyDetailModal({
   }, [data, net]);
 
   const ret = net ? s.net_returns : s.gross_returns;
-  const apy = net ? s.net_apy : s.gross_apy;
+  const rawApy = net ? s.net_apy : s.gross_apy;
+  const apy = rawApy && shownApy(s, rawApy);
   const sharpe = net ? s.sharpe_net : s.sharpe_gross;
   const sortino = net ? s.sortino_net : s.sortino_gross;
   const maxDd = net ? s.max_dd_net_pct : s.max_dd_gross_pct;
@@ -371,15 +355,7 @@ export function StrategyDetailModal({
               <span className={`badge ${phase === "live" ? "badge-ok" : "badge-cyan"}`}>
                 {phase === "live" ? t("On-Chain Live", "Ончейн Live") : t("Pre-Mainnet Paper", "Paper-контур")}
               </span>
-              {readiness && (
-                <Tip
-                  focusable={false}
-                  className={`badge badge-tip ${readiness.tier === "Curated Core" ? "badge-ok" : readiness.tier === "Sandbox" ? "badge-warn" : ""}`}
-                  text={`${g("sdReadiness").tip}\n${t("Recommended Autopilot weight", "Рекомендуемый вес в Автопилоте")}: ${fx(readiness.recommended_cap_weight_pct, 0, "%")}`}
-                >
-                  {tierLabel(readiness.tier, t)} · {fmtScore(readiness.score_pct, 100)}
-                </Tip>
-              )}
+              {readiness && <ReadinessBadge row={s} />}
               {s.fee_schedule && <span className="badge mono">{s.fee_schedule}</span>}
               {daysTracked !== null && (
                 <span className="muted mono" style={{ fontSize: 12 }}>
@@ -506,18 +482,11 @@ export function StrategyDetailModal({
                         k="sdReadiness"
                         right={
                           <span className="mono muted" style={{ fontSize: 12 }}>
-                            {fmtScore(readiness.score_pct, 100)} · {tierLabel(readiness.tier, t)}
+                            <ReadinessText row={s} />
                           </span>
                         }
                       />
-                      <div className="sd-scores">
-                        <ScoreBar k="sdAxSharpe" value={readiness.axes.sharpe} />
-                        <ScoreBar k="sdAxDrawdown" value={readiness.axes.drawdown} />
-                        <ScoreBar k="sdAxNeutrality" value={readiness.axes.neutrality} />
-                        <ScoreBar k="sdAxExecution" value={readiness.axes.execution} />
-                        <ScoreBar k="sdAxPayback" value={readiness.axes.payback} />
-                        <ScoreBar k="sdAxTrack" value={readiness.axes.track_record} />
-                      </div>
+                      <ReadinessScores row={s} />
                     </>
                   ) : (
                     <div className="dm-note">{t("Readiness score not computed yet.", "Оценка готовности ещё не рассчитана.")}</div>

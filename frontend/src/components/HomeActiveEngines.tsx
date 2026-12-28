@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { fundShareDailyUsd, resolveDisplayApr, type DisplayApr } from "../displayApr";
+import { fundShareDailyUsd, isPeriodReturn, resolveDisplayApr, type DisplayApr } from "../displayApr";
 import { fmtInt, fmtPct, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { RESERVES } from "../portfolioHistory";
@@ -14,7 +14,7 @@ function EngineApr({ apr, days }: { apr: DisplayApr; days: number | null }) {
   const value = fmtPct(apr.displayAprPct, 1);
   return (
     <span className={signCls(apr.displayAprPct, 1)}>
-      {apr.displayAprKind === "loss"
+      {isPeriodReturn(apr.displayAprKind)
         ? days === null
           ? t(`${value} since start`, `${value} с начала`)
           : t(`${value} over ${fmtInt(days)}d`, `${value} за ${fmtInt(days)}д`)

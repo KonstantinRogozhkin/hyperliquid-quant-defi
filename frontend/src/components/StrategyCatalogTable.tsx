@@ -1,6 +1,7 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { Fragment, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { churnVerdictBadge } from "../churnVerdict";
+import { gradeLabel, shownReadiness } from "../evidence";
 import type { GlossaryKey } from "../glossary";
 import { fmtCostUsd, fmtInt, fmtPct, fmtScore, fmtSignedUsd, fmtUsd, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
@@ -51,15 +52,6 @@ export type CatalogSortKey =
   | "leverage";
 
 type SortDir = "asc" | "desc";
-
-function readinessTierLabel(tier: string | null, lang: "en" | "ru"): string {
-  if (!tier) return "";
-  if (lang !== "ru") return tier;
-  if (tier === "Curated Core") return "Ядро";
-  if (tier === "Sandbox") return "Песочница";
-  if (tier === "Observation") return "Наблюд.";
-  return tier;
-}
 
 function MiniSparkline({ values, id }: { values: number[]; id: string }) {
   const { t } = useLang();
@@ -205,7 +197,7 @@ function StrategyInlineDossier({
   const guide = row.guide;
   const meta = GROUP_META[row.group];
   const earns = guide ? (lang === "ru" ? guide.howItEarns.ru : guide.howItEarns.en) : [];
-  const axes = row.leaderboard?.readiness?.axes;
+  const axes = shownReadiness(row.leaderboard)?.axes;
   const cap = row.leaderboard?.capacity;
   const churn = row.churn;
   const closed = row.closed;
@@ -339,7 +331,7 @@ function StrategyInlineDossier({
                 <span className="sg-block-title">{t("Readiness Breakdown", "Оценка готовности (6 осей)")}</span>
                 <span className="mono" style={{ fontSize: 11.5 }}>
                   <strong>{fx(row.readinessScore, 0)}/100</strong>
-                  {row.readinessTier ? ` · ${readinessTierLabel(row.readinessTier, lang)}` : ""}
+                  {row.readinessTier ? ` · ${gradeLabel(row.readinessTier, t)}` : ""}
                 </span>
               </div>
               <div className="sc-axes-grid">
@@ -813,7 +805,7 @@ export function StrategyCatalogTable({
                   <div className="bar-track sc-mini-track" aria-hidden="true">
                     <div className={`bar-fill ${readinessBarCls}`} style={{ width: `${readinessPct}%` }} />
                   </div>
-                  <div className="sc-sub-mono muted">{readinessTierLabel(row.readinessTier, lang)}</div>
+                  <div className="sc-sub-mono muted">{gradeLabel(row.readinessTier, t)}</div>
                 </>
               ) : (
                 <div className="sc-sub-mono muted">

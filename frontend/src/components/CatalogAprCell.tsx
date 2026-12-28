@@ -1,7 +1,8 @@
 import { fmtInt, fmtPct, fmtSignedUsd, fx, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type { CatalogStrategyItem } from "../strategyCatalog";
-import { lossPeriodLabel } from "./StrategyShowcaseParts";
+import { isPeriodReturn } from "../displayApr";
+import { periodReturnLabel, periodReturnTitle } from "./StrategyShowcaseParts";
 
 /** Second line of the APR cell: what the figure above is (live rate, loss, forecast), then today's pace. */
 function AprNote({ row }: { row: CatalogStrategyItem }) {
@@ -13,17 +14,11 @@ function AprNote({ row }: { row: CatalogStrategyItem }) {
       </span>
     );
   if (row.displayAprKind === "rate") return <span className="sc-sub-mono muted">{t("live rate", "ставка")}</span>;
-  if (row.displayAprKind === "loss") {
+  if (isPeriodReturn(row.displayAprKind)) {
     return (
       <>
-        <span
-          className="sc-sub-mono muted"
-          title={t(
-            "Net result since the start, not annualized: a loss has no annual rate",
-            "Чистый результат с начала, не в годовых: убыток в годовые не пересчитывается",
-          )}
-        >
-          {lossPeriodLabel(row.daysTracked, t)}
+        <span className="sc-sub-mono muted" title={periodReturnTitle(row.displayAprKind, t)}>
+          {periodReturnLabel(row.displayAprKind, row.daysTracked, t)}
         </span>
         {forecast && <span className="sc-sub-mono">{forecast}</span>}
       </>
@@ -75,7 +70,7 @@ export function CatalogAprCell({ row }: { row: CatalogStrategyItem }) {
         {row.displayAprPct !== null ? (
           <div>
             <strong className={signCls(row.displayAprPct, 1)}>{fmtPct(row.displayAprPct, 1)}</strong>
-            {row.targetAprPct !== null && row.displayAprKind !== "loss" && (
+            {row.targetAprPct !== null && !isPeriodReturn(row.displayAprKind) && (
               <span className="muted" style={{ fontWeight: 400, fontSize: 11.5 }}>
                 {" "}
                 / {fx(row.targetAprPct, 0, "%")}

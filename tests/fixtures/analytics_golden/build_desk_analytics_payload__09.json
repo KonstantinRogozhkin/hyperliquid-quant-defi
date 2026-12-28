@@ -332,7 +332,9 @@
     "share_price_gross": 1.0004,
     "share_price_net": 1.0003,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "autopilot",
@@ -373,6 +375,21 @@
     "dd_recovery_net_days": 1.0,
     "elapsed_days": 1.0,
     "equity_usd": 100120.0,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 50.0,
+      "payback": 0.0,
+      "sharpe": 0.0,
+      "track_record": 2.2
+     },
+     "days": 2,
+     "min_days": 90,
+     "score_pct": 42.7,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -534,7 +551,9 @@
     "share_price_gross": 1.0012,
     "share_price_net": 1.0009,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "spot_perp_paper"
@@ -559,6 +578,21 @@
     "dd_recovery_net_days": null,
     "elapsed_days": 1.0,
     "equity_usd": 99600.0,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 40.0,
+      "neutrality": 100.0,
+      "payback": 0.0,
+      "sharpe": 0.0,
+      "track_record": 2.2
+     },
+     "days": 2,
+     "min_days": 90,
+     "score_pct": 41.2,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -721,7 +755,9 @@
     "share_price_gross": 0.996,
     "share_price_net": 0.996,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "metamodel"
@@ -746,6 +782,21 @@
     "dd_recovery_net_days": null,
     "elapsed_days": 1.0,
     "equity_usd": 10012.5,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 50.0,
+      "payback": 75.0,
+      "sharpe": 0.0,
+      "track_record": 2.2
+     },
+     "days": 2,
+     "min_days": 90,
+     "score_pct": 54.0,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "0% mgmt / 0% HWM",
     "gross_apy": {
      "30d": null,
@@ -906,7 +957,9 @@
     "share_price_gross": 1.0012,
     "share_price_net": 1.0012,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "mm_as"

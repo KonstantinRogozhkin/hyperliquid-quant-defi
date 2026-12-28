@@ -151,6 +151,21 @@
     "dd_recovery_net_days": 5.0,
     "elapsed_days": 5.0,
     "equity_usd": 50050.0,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 0.0,
+      "track_record": 2.2
+     },
+     "days": 2,
+     "min_days": 90,
+     "score_pct": 61.5,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -322,7 +337,9 @@
     "share_price_gross": 1.001,
     "share_price_net": 1.0007,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "spot_perp_paper"
@@ -347,6 +364,21 @@
     "dd_recovery_net_days": 5.0,
     "elapsed_days": 5.0,
     "equity_usd": 50446.0,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 50.0,
+      "neutrality": 100.0,
+      "payback": 0.0,
+      "sharpe": 0.0,
+      "track_record": 2.2
+     },
+     "days": 2,
+     "min_days": 90,
+     "score_pct": 42.7,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -519,7 +551,9 @@
     "share_price_gross": 1.0089,
     "share_price_net": 1.007,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "stat_arb_paper"
@@ -544,6 +578,21 @@
     "dd_recovery_net_days": null,
     "elapsed_days": 0.0,
     "equity_usd": 1000.0,
+    "evidence": {
+     "axes": {
+      "drawdown": 70.2,
+      "execution": 60.0,
+      "neutrality": 91.6,
+      "payback": 0.0,
+      "sharpe": 0.0,
+      "track_record": 1.1
+     },
+     "days": 1,
+     "min_days": 90,
+     "score_pct": 36.9,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "Live Testnet (Maker ALO)",
     "gross_apy": {
      "30d": null,
@@ -706,7 +755,9 @@
     "share_price_gross": 0.9413,
     "share_price_net": 0.9413,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "testnet_alo"

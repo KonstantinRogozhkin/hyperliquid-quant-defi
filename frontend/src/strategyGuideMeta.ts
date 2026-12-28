@@ -110,7 +110,7 @@ export const STRATEGY_GUIDE_META = [
     hasDetailModal: true,
     title: {
       en: "Cross-Sectional Funding-Vol + Variance-Ratio",
-      ru: "Кросс-секционный Carry-Vol + Variance-Ratio",
+      ru: "Кросс-секционный Funding-Vol + Variance-Ratio",
     },
   },
   {

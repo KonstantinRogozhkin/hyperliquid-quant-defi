@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.common.num import as_float as _f
+from hl_quant.domain.return_evidence import Z_95_ONE_SIDED
 from hl_quant.domain.share_history import (
     TRADING_DAYS_PER_YEAR,
     _inception_anchor_date_str,
@@ -362,6 +363,7 @@ def compute_series_performance(
     # Require >= min_sharpe_days (default 14) elapsed calendar days so short tracks never emit inflated ratios.
     sharpe_g = sortino_g = sharpe_n = sortino_n = None
     psr_g = psr_n = None
+    low95_g = low95_n = None
     pos_days_pct = pos_days_net_pct = None
     win_streak = loss_streak = win_streak_net = loss_streak_net = 0
     utc_ords = [d.astimezone(timezone.utc).toordinal() for d in dates_dt]
@@ -387,9 +389,9 @@ def compute_series_performance(
         series_len: int,
         full_ords: np.ndarray,
         full_vals: np.ndarray,
-    ) -> tuple[float | None, float | None, float | None]:
+    ) -> tuple[float | None, float | None, float | None, float | None]:
         if unique_cal_days < min_sharpe_days or elapsed_days < float(min_sharpe_days) or series_len < 5:
-            return None, None, None
+            return None, None, None, None
         if open_day_ord is not None:
             closed = full_ords < open_day_ord
             full_ords, full_vals = full_ords[closed], full_vals[closed]
@@ -413,11 +415,12 @@ def compute_series_performance(
             day1_lr = math.log(float(sub_vals[0]) / float(inception_share))
             lr = np.concatenate(([day1_lr], lr))
         if len(lr) < 2:
-            return None, None, None
+            return None, None, None, None
         mean_d = float(np.mean(lr))
         std_d = float(np.std(lr, ddof=1))
         sh = round((mean_d / std_d) * math.sqrt(TRADING_DAYS_PER_YEAR), 2) if std_d > 1e-10 else None
         psr: float | None = None
+        low95: float | None = None
         if sh is not None and len(lr) >= 4:
             sr_d = mean_d / std_d
             centered = lr - mean_d
@@ -428,6 +431,9 @@ def compute_series_performance(
                 denom_var = max(1e-12, 1.0 - skew * sr_d + ((excess_kurt + 2.0) / 4.0) * (sr_d**2))
                 z_psr = sr_d * math.sqrt(len(lr) - 1) / math.sqrt(denom_var)
                 psr = round(0.5 * (1.0 + math.erf(z_psr / math.sqrt(2.0))) * 100.0, 2)
+                # One-sided 95% lower bound with the same standard error as the PSR: > 0 exactly when PSR > 95%.
+                low_d = sr_d - Z_95_ONE_SIDED * math.sqrt(denom_var / (len(lr) - 1))
+                low95 = round(low_d * math.sqrt(TRADING_DAYS_PER_YEAR), 2)
         down = lr[lr < 0.0]
         if len(down) >= 1:
             # Target downside semi-deviation over ALL periods: sqrt((1/N) * sum(min(r_i, 0)^2)).
@@ -435,7 +441,7 @@ def compute_series_performance(
             so = round((mean_d / d_std) * math.sqrt(TRADING_DAYS_PER_YEAR), 2) if d_std > 1e-10 else None
         else:
             so = None
-        return sh, so, psr
+        return sh, so, psr, low95
 
     # Positive-days % and win/loss streaks are computed strictly on consecutive real observed UTC
     # calendar-day closes (LIVE-03: never include a synthetic Day-0 pre-inception transition).
@@ -457,8 +463,8 @@ def compute_series_performance(
             daily_ords_g, daily_vals_g = _daily_arrays(gross_shares)
         if daily_ords_n is None or daily_vals_n is None:
             daily_ords_n, daily_vals_n = _daily_arrays(net_s)
-        sharpe_g, sortino_g, psr_g = _ratios(len(gross_shares), daily_ords_g, daily_vals_g)
-        sharpe_n, sortino_n, psr_n = _ratios(len(net_s), daily_ords_n, daily_vals_n)
+        sharpe_g, sortino_g, psr_g, low95_g = _ratios(len(gross_shares), daily_ords_g, daily_vals_g)
+        sharpe_n, sortino_n, psr_n, low95_n = _ratios(len(net_s), daily_ords_n, daily_vals_n)
 
     max_dd_g, dd_rec_days, underwater_days = _compute_drawdown_stats(
         dates_dt, gross_shares, inception_share=inception_share
@@ -512,6 +518,8 @@ def compute_series_performance(
         "sortino_net": sortino_n,
         "psr_gross_pct": psr_g,
         "psr_net_pct": psr_n,
+        "sharpe_gross_low95": low95_g,
+        "sharpe_net_low95": low95_n,
         "max_dd_gross_pct": max_dd_g,
         "max_dd_net_pct": max_dd_n,
         "current_dd_gross_pct": cur_dd_g,
