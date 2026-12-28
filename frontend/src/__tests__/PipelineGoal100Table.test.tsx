@@ -46,6 +46,23 @@ test("a restarted track says why it counts from zero, an untouched one does not"
   expect(row("UNTOUCHED")).not.toHaveTextContent("track v");
   await user.click(row("RESTARTED"));
   expect(screen.getByTestId("oos-track-restarted")).toHaveTextContent("counts from zero");
+  await user.keyboard("{Escape}");
   await user.click(row("UNTOUCHED"));
   expect(screen.queryByTestId("oos-track-restarted")).toBeNull();
+});
+
+test("lists the most profitable first and the strategies without a first tick last", () => {
+  const withNet = (id: string, net: number, status = "tracking") => ({ ...candidate(id), net_return_pct: net, status });
+  render(
+    <LangProvider>
+      <PipelineGoal100Table
+        candidates={[withNet("LOSS", -2), withNet("PENDING", 0, "pending"), withNet("BEST", 9), withNet("GAIN", 1)]}
+        currentPhase={null}
+      />
+    </LangProvider>,
+  );
+  const ids = screen.getAllByTestId(/^forward-paper-/).map((r) => r.getAttribute("data-testid"));
+  expect(ids).toEqual(["forward-paper-BEST", "forward-paper-GAIN", "forward-paper-LOSS", "forward-paper-PENDING"]);
+  expect(screen.getByRole("columnheader", { name: /Net return/ })).toHaveAttribute("aria-sort", "descending");
+  expect(screen.getByTestId("forward-paper-PENDING")).not.toHaveTextContent("0%0%");
 });

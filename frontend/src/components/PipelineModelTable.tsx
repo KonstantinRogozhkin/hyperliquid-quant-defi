@@ -3,7 +3,9 @@ import { fmtBeta, fmtInt, fmtPct, fx, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { extractCohortDateUtc } from "../pipelineDailyStats";
 import { directionLabel, humanizeModelName, modelStatus, oosStageShort } from "../pipelineModelLabels";
+import type { PipelinePoolCounts } from "../pipelineCounts";
 import {
+  DEFAULT_SORT,
   SORT_LABELS,
   buildDirectionOptions,
   buildOosStageOptions,
@@ -16,24 +18,11 @@ import {
   type SortDir,
   type TierFilter,
 } from "../pipelineModelTable";
+import type { PipelineLimits } from "../pipelineReadiness";
 import { formatQuarantineReason } from "../pipelineReasonLabels";
-import type {
-  PromotedAlphaPoolEvidenceThresholds,
-  PromotedAlphaPoolModel,
-  PromotedAlphaPoolSummary,
-} from "../types";
-import { PipelineModelPassport, tierBadgeClass } from "./PipelineModelPassport";
+import type { PromotedAlphaPoolModel } from "../types";
+import { PipelineModelModal, tierBadgeClass } from "./PipelineModelModal";
 import { InfoTip, Tip } from "./Tooltip";
-
-export interface PipelinePoolCounts {
-  total: number;
-  shadow: number;
-  sandbox: number;
-  core: number;
-  quarantined: number;
-  retired: number;
-  waiting: number;
-}
 
 interface ColumnSpec {
   key: PipelineSortKey;
@@ -87,31 +76,18 @@ export function PipelineModelTable({
   proMode,
   selectedDate,
   onClearDate,
-  sbHours,
-  coreHours,
-  modelSbHours,
-  modelCoreHours,
-  evidence,
-  risk,
+  limits,
 }: {
   models: readonly PromotedAlphaPoolModel[];
   counts: PipelinePoolCounts;
   proMode: boolean;
   selectedDate: string | null;
   onClearDate: () => void;
-  sbHours: number;
-  coreHours: number;
-  modelSbHours: number;
-  modelCoreHours: number;
-  evidence: PromotedAlphaPoolEvidenceThresholds | null;
-  risk: PromotedAlphaPoolSummary["policy"];
+  limits: PipelineLimits;
 }) {
   const { lang, t } = useLang();
   const hSuffix = t("h", "ч");
-  const sandboxMinTstat = evidence?.sandbox_min_tstat ?? 1;
-  const coreMinTstat = evidence?.core_min_tstat ?? 2.9;
-  const quarantineMaxDd = risk?.quarantine_max_dd_pct ?? 6;
-  const quarantineMaxBtcCorr = risk?.quarantine_max_abs_btc_corr ?? 0.5;
+  const { modelSbHours, modelCoreHours, sandboxMinTstat, coreMinTstat, quarantineMaxDd, quarantineMaxBtcCorr } = limits;
 
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [directionFilter, setDirectionFilter] = useState<string>("all");
@@ -120,8 +96,8 @@ export function PipelineModelTable({
   const [activeSignalOnly, setActiveSignalOnly] = useState<boolean>(false);
   const [pnlFilter, setPnlFilter] = useState<PnlFilter>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [sortKey, setSortKey] = useState<PipelineSortKey>("smart");
-  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [sortKey, setSortKey] = useState<PipelineSortKey>(DEFAULT_SORT.key);
+  const [sortDir, setSortDir] = useState<SortDir>(DEFAULT_SORT.dir);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
 
   const directionOptions = useMemo(() => buildDirectionOptions(models, lang), [models, lang]);
@@ -172,7 +148,8 @@ export function PipelineModelTable({
     pnlFilter !== "all" ||
     searchQuery.trim() !== "" ||
     selectedDate !== null;
-  const hasResettableState = hasFilters || sortKey !== "smart";
+  const sortChanged = sortKey !== DEFAULT_SORT.key || sortDir !== DEFAULT_SORT.dir;
+  const hasResettableState = hasFilters || sortChanged;
 
   const handleSort = (nextKey: PipelineSortKey) => {
     if (sortKey === nextKey) setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
@@ -190,12 +167,10 @@ export function PipelineModelTable({
     setActiveSignalOnly(false);
     setPnlFilter("all");
     setSearchQuery("");
-    setSortKey("smart");
-    setSortDir("desc");
+    setSortKey(DEFAULT_SORT.key);
+    setSortDir(DEFAULT_SORT.dir);
     if (selectedDate) onClearDate();
   };
-
-  const handleModelClick = (publicId: string) => setSelectedModelId((prev) => (prev === publicId ? null : publicId));
 
   const tierChips = (
     [
@@ -211,12 +186,13 @@ export function PipelineModelTable({
 
   const columns: ColumnSpec[] = [
     { key: "name", label: t("Model", "Модель"), tip: t("Strategy name and signal indicator (green = active, red = quarantined, gray = idle).", "Название стратегии и индикатор сигнала (зелёный — активен, красный — карантин, серый — нет сигнала).") },
-    { key: "direction", label: t("Family", "Направление"), tip: t("Alpha family / market-neutral edge category.", "Семейство альф или рыночно-нейтральная идея модели.") },
-    { key: "live_hours", label: t("Live Proof", "Проверка"), tip: t(`Live hourly bars collected vs stage target (Shadow → ${fx(sbHours, 0, hSuffix)}, Sandbox → ${fx(coreHours, 0, hSuffix)}).`, `Собрано живых часов к порогу этапа (Shadow → ${fx(sbHours, 0, hSuffix)}, Sandbox → ${fx(coreHours, 0, hSuffix)}).`), numCol: true },
+    { key: "status", label: t("Status", "Статус"), tip: t("Lifecycle tier: Core, Sandbox, Shadow, Quarantine, Waiting, or Retired.", "Этап модели: Core, Sandbox, Shadow, Карантин, Ждёт места или Снята.") },
     { key: "live_return", label: t("Return", "Доходность"), tip: t("Cumulative paper-trading return since admission. Hover values for first-day return and Sharpe.", "Накопленная доходность на бумажном счёте после допуска. Наведите на число для деталей."), numCol: true },
     { key: "max_dd", label: t("Max DD", "Просадка"), tip: t(`Worst peak-to-trough drop during live verification. Quarantine limit: -${fx(quarantineMaxDd, 1, "%")}.`, `Максимальная просадка от пика. Лимит карантина: -${fx(quarantineMaxDd, 1, "%")}.`), numCol: true },
     { key: "tstat", label: t("Evidence (t)", "t-стат."), tip: t(`Statistical confidence of live profits. Sandbox ≥${fx(sandboxMinTstat, 1)}, Core ≥${fx(coreMinTstat, 1)}.`, `Статистическая доказанность прибыли. Sandbox ≥${fx(sandboxMinTstat, 1)}, Core ≥${fx(coreMinTstat, 1)}.`), numCol: true },
+    { key: "live_hours", label: t("Live Proof", "Проверка"), tip: t(`Live hourly bars collected vs stage target (Shadow → ${fx(modelSbHours, 0, hSuffix)}, Sandbox → ${fx(modelCoreHours, 0, hSuffix)}).`, `Собрано живых часов к порогу этапа (Shadow → ${fx(modelSbHours, 0, hSuffix)}, Sandbox → ${fx(modelCoreHours, 0, hSuffix)}).`), numCol: true },
     { key: "share", label: t("Share", "Доля"), tip: t("Weight of this model inside the promoted alpha pool ensemble.", "Доля модели внутри ансамбля пула альф."), numCol: true },
+    { key: "direction", label: t("Family", "Направление"), tip: t("Alpha family / market-neutral edge category.", "Семейство альф или рыночно-нейтральная идея модели.") },
     { key: "oos", label: "OOS", tip: t("Highest out-of-sample / multi-era verification milestone passed.", "Максимальная вневыборочная / мульти-эпохальная проверка.") },
     ...(proMode
       ? ([
@@ -225,7 +201,6 @@ export function PipelineModelTable({
           { key: "date", label: t("Added", "Дата"), tip: t("UTC promotion date when the model entered the registry.", "Дата добавления модели в реестр (UTC)."), numCol: true },
         ] satisfies ColumnSpec[])
       : []),
-    { key: "status", label: t("Status", "Статус"), tip: t("Lifecycle tier: Core, Sandbox, Shadow, Quarantine, Waiting, or Retired.", "Этап модели: Core, Sandbox, Shadow, Карантин, Ждёт места или Снята."), numCol: true },
   ];
 
   return (
@@ -242,7 +217,7 @@ export function PipelineModelTable({
             />
           </h3>
           <div className="section-sub">
-            {t("Click a row to inspect full model details", "Нажмите на любую строку, чтобы открыть подробности модели")}
+            {t("The most profitable come first. Click a row to open the model.", "Сверху самые доходные. Нажмите на строку, чтобы открыть модель.")}
           </div>
         </div>
 
@@ -358,7 +333,7 @@ export function PipelineModelTable({
                 <span aria-hidden="true">×</span>
               </button>
             )}
-            {sortKey !== "smart" && (
+            {sortChanged && (
               <span className="pipe-sort-pill mono">
                 {t("Sort:", "Сорт.:")} {lang === "ru" ? SORT_LABELS[sortKey].ru : SORT_LABELS[sortKey].en}{" "}
                 {sortDir === "asc" ? "▲" : "▼"}
@@ -370,19 +345,6 @@ export function PipelineModelTable({
           </div>
         )}
       </div>
-
-      {inspectedModel && (
-        <PipelineModelPassport
-          key={inspectedModel.public_id}
-          model={inspectedModel}
-          proMode={proMode}
-          modelSbHours={modelSbHours}
-          sandboxMinTstat={sandboxMinTstat}
-          coreMinTstat={coreMinTstat}
-          quarantineMaxDd={quarantineMaxDd}
-          onClose={() => setSelectedModelId(null)}
-        />
-      )}
 
       <div className="table-wrap pipe-model-table-wrap">
         <table className="table pipe-model-table" aria-label={t("Pipeline strategies", "Стратегии конвейера")}>
@@ -396,9 +358,8 @@ export function PipelineModelTable({
 
           <tbody>
             {visibleModels.map((m) => {
-              const isSelected = inspectedModel?.public_id === m.public_id;
               const liveH = num(m.live_hours) ?? 0;
-              const targetH = m.effective_tier === "shadow" ? sbHours : coreHours;
+              const targetH = m.effective_tier === "shadow" ? modelSbHours : modelCoreHours;
               const pctProgress = targetH > 0 ? Math.min(100, Math.max(0, (100 * liveH) / targetH)) : 0;
               const dd = num(m.live_max_dd_pct);
               const ddCls =
@@ -445,36 +406,49 @@ export function PipelineModelTable({
                 <tr
                   key={m.public_id}
                   data-testid={`pipeline-model-row-${m.public_id}`}
-                  className={`tr-clickable pipe-model-tr ${isSelected ? "pipe-model-row-selected" : ""}`}
-                  aria-selected={isSelected}
+                  className="tr-clickable pipe-model-tr"
                   tabIndex={0}
-                  onClick={() => handleModelClick(m.public_id)}
+                  onClick={() => setSelectedModelId(m.public_id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      handleModelClick(m.public_id);
+                      setSelectedModelId(m.public_id);
                     }
                   }}
                 >
                   <td className="pipe-model-name-cell">
                     <div className="pipe-model-title-line">
-                      <Tip text={signalTip} focusable={false}>
+                      <Tip text={signalTip} focusable={false} className="pipe-title-fixed">
                         <span className={`pipe-model-signal-dot ${m.quarantined ? "dot-red" : m.active_signal ? "dot-green" : "dot-muted"}`} />
                       </Tip>
                       <Tip text={`${m.name} · ${m.public_id}${promotedDate !== "—" ? ` · ${promotedDate}` : ""}`} focusable={false}>
                         <span className="pipe-clean-row-title">{humanizeModelName(m.name)}</span>
                       </Tip>
                       {m.pinned && (
-                        <Tip text={t("Curated pinned model protected from routine turnover.", "Закреплённая кураторская модель с приоритетом в пуле.")} focusable={false}>
+                        <Tip text={t("Curated pinned model protected from routine turnover.", "Закреплённая кураторская модель с приоритетом в пуле.")} focusable={false} className="pipe-title-fixed">
                           <span className="badge badge-ok mono pipe-pin-badge">{t("Pinned", "Закреплена")}</span>
                         </Tip>
                       )}
                     </div>
                   </td>
 
-                  <td className="pipe-family-cell">
-                    <Tip text={`${t("Raw family", "Ключ семейства")}: ${m.direction}`} focusable={false}>
-                      <span className="muted">{directionLabel(m.direction, lang)}</span>
+                  <td>
+                    <Tip text={statusTip} focusable={false}>
+                      <span className={`badge ${tierBadgeClass(m)} mono`}>{modelStatus(m, lang)}</span>
+                    </Tip>
+                  </td>
+
+                  <td className={`num mono pipe-ret-cell ${liveH > 0 ? signCls(m.live_total_return_pct) : "muted"}`}>
+                    <Tip text={returnTip} focusable={false}>
+                      <span>{liveH > 0 ? fmtPct(m.live_total_return_pct, 2) : "—"}</span>
+                    </Tip>
+                  </td>
+
+                  <td className={`num mono ${ddCls}`}>{liveH > 0 ? fmtPct(m.live_max_dd_pct, 2) : "—"}</td>
+
+                  <td className={`num mono ${tstatCls}`}>
+                    <Tip text={t(`Sandbox ≥${fx(sandboxMinTstat, 1)} · Core ≥${fx(coreMinTstat, 1)}`, `Порог Sandbox ≥${fx(sandboxMinTstat, 1)} · Core ≥${fx(coreMinTstat, 1)}`)} focusable={false}>
+                      <span>{tstat !== null ? fx(tstat, 2) : "—"}</span>
                     </Tip>
                   </td>
 
@@ -501,22 +475,14 @@ export function PipelineModelTable({
                     )}
                   </td>
 
-                  <td className={`num mono pipe-ret-cell ${liveH > 0 ? signCls(m.live_total_return_pct) : "muted"}`}>
-                    <Tip text={returnTip} focusable={false}>
-                      <span>{liveH > 0 ? fmtPct(m.live_total_return_pct, 2) : "—"}</span>
-                    </Tip>
-                  </td>
-
-                  <td className={`num mono ${ddCls}`}>{liveH > 0 ? fmtPct(m.live_max_dd_pct, 2) : "—"}</td>
-
-                  <td className={`num mono ${tstatCls}`}>
-                    <Tip text={t(`Sandbox ≥${fx(sandboxMinTstat, 1)} · Core ≥${fx(coreMinTstat, 1)}`, `Порог Sandbox ≥${fx(sandboxMinTstat, 1)} · Core ≥${fx(coreMinTstat, 1)}`)} focusable={false}>
-                      <span>{tstat !== null ? fx(tstat, 2) : "—"}</span>
-                    </Tip>
-                  </td>
-
                   <td className="num mono muted">
                     {m.ensemble_share > 0 ? fmtPct(m.ensemble_share * 100, 1, false) : "0%"}
+                  </td>
+
+                  <td className="pipe-family-cell">
+                    <Tip text={`${t("Raw family", "Ключ семейства")}: ${m.direction}`} focusable={false}>
+                      <span className="muted">{directionLabel(m.direction, lang)}</span>
+                    </Tip>
                   </td>
 
                   <td className="pipe-oos-cell">
@@ -534,15 +500,6 @@ export function PipelineModelTable({
                   )}
                   {proMode && <td className="num mono muted">{m.live_btc_corr != null ? fmtBeta(m.live_btc_corr) : "—"}</td>}
                   {proMode && <td className="num mono muted">{promotedDate}</td>}
-
-                  <td className="num pipe-status-cell">
-                    <div className="pipe-clean-end">
-                      <Tip text={statusTip} focusable={false}>
-                        <span className={`badge ${tierBadgeClass(m)} mono`}>{modelStatus(m, lang)}</span>
-                      </Tip>
-                      <span className="pipe-row-chevron" aria-hidden="true">{isSelected ? "▴" : "▾"}</span>
-                    </div>
-                  </td>
                 </tr>
               );
             })}
@@ -566,6 +523,10 @@ export function PipelineModelTable({
           </tbody>
         </table>
       </div>
+
+      {inspectedModel && (
+        <PipelineModelModal model={inspectedModel} proMode={proMode} limits={limits} onClose={() => setSelectedModelId(null)} />
+      )}
     </section>
   );
 }
