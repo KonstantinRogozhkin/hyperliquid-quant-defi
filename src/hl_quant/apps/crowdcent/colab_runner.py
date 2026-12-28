@@ -30,6 +30,7 @@ from hl_quant.apps.crowdcent.pipeline import validate_submission_df
 from hl_quant.apps.crowdcent.v3_pipeline import (
     _submitted_slots_for_current_period,
     build_daily_slot_specs,
+    mirror_crowdcent_forward_paper_feed,
     raise_if_late,
     run_daily_multi_slot,
 )
@@ -818,6 +819,7 @@ def run_daily_multi_slot_colab(
                 )
             if not predict_only:
                 raise_if_late(merged_slots)
+            mirror_crowdcent_forward_paper_feed(cfg.cache_dir)
             return result_payload
         if batch_errors:
             msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in batch_errors)
@@ -827,6 +829,7 @@ def run_daily_multi_slot_colab(
             )
         if not predict_only:
             raise_if_late(slot_results)
+        mirror_crowdcent_forward_paper_feed(cfg.cache_dir)
         return result_payload
     finally:
         if owns_cc:

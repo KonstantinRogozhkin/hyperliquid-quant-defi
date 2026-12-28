@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import logging
 import math
 import os
@@ -15,6 +16,8 @@ import pandas as pd
 
 from hl_quant.alpha.forward_paper.alpha_hunt_catalog import load_alpha_hunt_catalog
 from hl_quant.alpha.forward_paper.alpha_hunt_signals import compute_alpha_hunt_target_weights
+from hl_quant.alpha.forward_paper.crowdcent_catalog import load_crowdcent_fp_catalog
+from hl_quant.alpha.forward_paper.crowdcent_signals import compute_crowdcent_fp_target_weights
 from hl_quant.alpha.forward_paper.c3_signal import (
     C3_4V_VENUES,
     CANDIDATE_SPECS,
@@ -797,7 +800,8 @@ def run_forward_paper_tick(
     _ah_universes, ah_specs = load_alpha_hunt_catalog()
     _sa2_universes, sa2_specs = load_super_alpha_catalog()
     _universes, goal100_specs = load_goal100_catalog()
-    _start_new_tracks(state_path, ticks_path, (*ah_specs, *sa2_specs, *goal100_specs))
+    cc_specs = load_crowdcent_fp_catalog()
+    _start_new_tracks(state_path, ticks_path, (*ah_specs, *sa2_specs, *goal100_specs, *cc_specs))
 
     held_funding = (read_json_safe(state_path) or {}).get("held_funding_hourly")
     snapshot = (
@@ -919,6 +923,21 @@ def run_forward_paper_tick(
         new_docs.append(doc)
         new_rows.append(row)
 
+    cc_signal_fn = partial(compute_crowdcent_fp_target_weights, data_root=data_root)
+    for cspec in cc_specs:
+        doc, row = _step_goal100_candidate(
+            cspec,
+            prev_map.get(cspec.candidate_id, {}),
+            snapshot,
+            regime_df,
+            uw_tables,
+            now=now,
+            now_ms=now_ms,
+            signal_fn=cc_signal_fn,
+        )
+        new_docs.append(doc)
+        new_rows.append(row)
+
     all_ticks = pd.concat([prev_ticks, pd.DataFrame(new_rows)], ignore_index=True) if not prev_ticks.empty else pd.DataFrame(new_rows)
     all_ticks = all_ticks.drop_duplicates(subset=["ts_ms", "candidate_id"], keep="last").sort_values(["ts_ms", "candidate_id"]).reset_index(drop=True)
     write_parquet_atomic(all_ticks, ticks_path)
@@ -965,11 +984,13 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
     _ah_universes, ah_specs = load_alpha_hunt_catalog()
     _sa2_universes, sa2_specs = load_super_alpha_catalog()
     _universes, goal100_specs = load_goal100_catalog()
+    cc_specs = load_crowdcent_fp_catalog()
     if not isinstance(raw, dict) or not isinstance(raw.get("candidates"), list):
         default_rows = [_public_candidate_row(_pending_candidate_doc(s)) for s in CANDIDATE_SPECS]
         default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in ah_specs)
         default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in sa2_specs)
         default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in goal100_specs)
+        default_rows.extend(_public_candidate_row(_pending_goal100_doc(s)) for s in cc_specs)
         return {
             "schema": FORWARD_PAPER_SCHEMA,
             "updated_at_utc": None,
@@ -981,7 +1002,7 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
             "candidates": default_rows,
         }
     pending = {s.candidate_id: _pending_candidate_doc(s) for s in CANDIDATE_SPECS}
-    pending.update({s.candidate_id: _pending_goal100_doc(s) for s in (*ah_specs, *sa2_specs, *goal100_specs)})
+    pending.update({s.candidate_id: _pending_goal100_doc(s) for s in (*ah_specs, *sa2_specs, *goal100_specs, *cc_specs)})
     rows = [
         _public_candidate_row(_current_track(c, pending.get(str(c.get("candidate_id")))))
         for c in raw["candidates"]
@@ -998,6 +1019,9 @@ def build_forward_paper_view(data_root: Path) -> dict[str, Any]:
         if s.candidate_id not in seen_ids:
             rows.append(_public_candidate_row(_pending_goal100_doc(s)))
     for s in goal100_specs:
+        if s.candidate_id not in seen_ids:
+            rows.append(_public_candidate_row(_pending_goal100_doc(s)))
+    for s in cc_specs:
         if s.candidate_id not in seen_ids:
             rows.append(_public_candidate_row(_pending_goal100_doc(s)))
     return {

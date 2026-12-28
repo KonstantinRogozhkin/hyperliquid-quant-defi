@@ -68,6 +68,7 @@ from hl_quant.apps.crowdcent.pipeline import (
     validate_submission_df,
 )
 from hl_quant.common.degradation import note_degraded
+from hl_quant.common.env import env_str
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 __all__ = [
@@ -891,6 +892,62 @@ def train_and_predict_slot_specs(
     }
 
 
+def mirror_crowdcent_forward_paper_feed(cache_dir: Path, data_root: Path | None = None) -> dict[str, str]:
+    """Atomically mirror non-secret CrowdCent prediction artifacts into ``<data_root>/hl_crowdcent/``.
+
+    Strips presigned S3 URLs and other receipt fields from ``last_submission*.json``,
+    writing only safe metadata to ``slot5_meta.json``. Never raises on filesystem errors.
+    """
+    import os
+    import shutil
+
+    copied: dict[str, str] = {}
+    root = Path(env_str("HL_DATA_ROOT", "data")) if data_root is None else Path(data_root)
+    target_dir = root / "hl_crowdcent"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for fname in (
+            "submission_slot5.parquet",
+            "submission_latest.parquet",
+            "meta_model_live.parquet",
+            "meta_model.parquet",
+        ):
+            src = cache_dir / fname
+            if not src.is_file():
+                continue
+            dst = target_dir / fname
+            tmp = target_dir / f".{fname}.tmp.{os.getpid()}"
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dst)
+            copied[fname] = str(dst)
+
+        meta_src = cache_dir / "last_submission_slot5.json"
+        if not meta_src.is_file():
+            meta_src = cache_dir / "last_submission.json"
+        raw_meta = read_json_safe(meta_src) if meta_src.is_file() else None
+        if isinstance(raw_meta, dict):
+            raw_receipt = raw_meta.get("receipt")
+            receipt: dict[str, Any] = raw_receipt if isinstance(raw_receipt, dict) else {}
+            inf_raw = str(receipt.get("inference_data_release_date") or "").strip()
+            inf_date = inf_raw[:10] if len(inf_raw) >= 10 else None
+            safe_meta: dict[str, Any] = {
+                "slot": raw_meta.get("slot"),
+                "preset": raw_meta.get("preset"),
+                "neutralization": raw_meta.get("neutralization"),
+                "cross_horizon": raw_meta.get("cross_horizon"),
+                "hl_weight": raw_meta.get("hl_weight"),
+                "n_hl_features": raw_meta.get("n_hl_features"),
+                "inference_date": inf_date,
+                "submitted_at_utc": receipt.get("submitted_at") or None,
+            }
+            dst_meta = target_dir / "slot5_meta.json"
+            write_json_atomic(dst_meta, safe_meta)
+            copied["slot5_meta.json"] = str(dst_meta)
+    except OSError as exc:
+        note_degraded(__name__, "mirror_crowdcent_fp_feed", exc)
+    return copied
+
+
 def run_daily_multi_slot(
     cfg: CrowdCentConfig,
     *,
@@ -972,6 +1029,7 @@ def run_daily_multi_slot(
             slot_results.append(entry)
         if not predict_only:
             raise_if_late(slot_results)
+        mirror_crowdcent_forward_paper_feed(cfg.cache_dir)
 
         return {
             "skipped": False,
