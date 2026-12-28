@@ -27,8 +27,8 @@
         "max_weight": 0.05,
         "target_gross": 1.0,
         "max_staleness_days": 5,
-        "preferred_files": ["submission_slot5.parquet", "submission_latest.parquet"],
-        "meta_files": ["slot5_meta.json", "last_submission_slot5.json", "last_submission.json"]
+        "preferred_files": ["submission_slot5.parquet"],
+        "meta_files": ["slot5_meta.json", "last_submission_slot5.json"]
       },
       "signal_version": 1
     },

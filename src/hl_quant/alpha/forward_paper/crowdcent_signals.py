@@ -40,13 +40,15 @@ def _find_first_file(feed_dirs: list[Path], names: list[str]) -> Path | None:
     return None
 
 
-def _available_hl_marks(snapshot: MarketSnapshot) -> set[str]:
+def _available_hl_marks(snapshot: MarketSnapshot) -> dict[str, str]:
+    """Map upper-cased coin name to canonical snapshot symbol casing (e.g. ``KPEPE -> kPEPE``)."""
     merged = {**snapshot.hl_all_marks, **snapshot.marks}
-    available: set[str] = set()
+    available: dict[str, str] = {}
     for coin, px in merged.items():
         val = float(px)
         if math.isfinite(val) and val > 0.0:
-            available.add(str(coin).upper())
+            sym = str(coin)
+            available[sym.upper()] = sym
     return available
 
 
@@ -96,16 +98,25 @@ def _parse_utc_timestamp(value: Any) -> tuple[pd.Timestamp | None, bool]:
     return pd.Timestamp(ts), False
 
 
-def _extract_meta_release_ts(feed_dir: Path, meta_files: list[str]) -> tuple[pd.Timestamp | None, bool]:
+def _extract_meta_release_ts(
+    feed_dir: Path,
+    meta_files: list[str],
+    *,
+    expected_slot: int | None = None,
+) -> tuple[pd.Timestamp | None, bool]:
     for name in meta_files:
         meta = read_json_safe(feed_dir / name)
         if not isinstance(meta, dict):
             continue
+        if expected_slot is not None and meta.get("slot") is not None:
+            if int(meta["slot"]) != expected_slot:
+                continue
         raw_receipt = meta.get("receipt")
         receipt: dict[str, Any] = raw_receipt if isinstance(raw_receipt, dict) else {}
         for raw_val in (
             meta.get("submitted_at_utc"),
             meta.get("inference_date"),
+            meta.get("generated_at_utc"),
             receipt.get("submitted_at"),
             receipt.get("inference_data_release_date"),
         ):
@@ -115,18 +126,18 @@ def _extract_meta_release_ts(feed_dir: Path, meta_files: list[str]) -> tuple[pd.
     return None, False
 
 
-def _extract_scores(df: pd.DataFrame, score_col: str, available: set[str]) -> dict[str, float]:
+def _extract_scores(df: pd.DataFrame, score_col: str, available: dict[str, str]) -> dict[str, float]:
     numeric = pd.to_numeric(df[score_col], errors="coerce")
     scores: dict[str, float] = {}
     for raw_id, raw_score in zip(df["id"].tolist(), numeric.tolist(), strict=False):
-        coin = str(raw_id).strip().upper()
-        if not coin or coin not in available:
+        canonical = available.get(str(raw_id).strip().upper())
+        if canonical is None:
             continue
         if raw_score is None or pd.isna(raw_score):
             continue
         score = float(raw_score)
         if math.isfinite(score):
-            scores[coin] = score
+            scores[canonical] = score
     return scores
 
 
@@ -148,8 +159,8 @@ def _compute_slot_submission_weights(
 ) -> dict[str, float] | None:
     params = spec.params
     score_col = str(params.get("score_col", "pred_10d"))
-    preferred_files = [str(f) for f in (params.get("preferred_files") or ["submission_slot5.parquet", "submission_latest.parquet"])]
-    meta_files = [str(f) for f in (params.get("meta_files") or ["slot5_meta.json", "last_submission_slot5.json", "last_submission.json"])]
+    preferred_files = [str(f) for f in (params.get("preferred_files") or ["submission_slot5.parquet"])]
+    meta_files = [str(f) for f in (params.get("meta_files") or ["slot5_meta.json", "last_submission_slot5.json"])]
     max_staleness_days = int(params.get("max_staleness_days", 5))
 
     path = _find_first_file(_resolve_feed_dirs(data_root), preferred_files)
@@ -175,7 +186,7 @@ def _compute_slot_submission_weights(
             return None
         df = df.loc[days == latest_day]
     else:
-        release_ts, is_date_only = _extract_meta_release_ts(path.parent, meta_files)
+        release_ts, is_date_only = _extract_meta_release_ts(path.parent, meta_files, expected_slot=5)
         if release_ts is None:
             release_ts = pd.Timestamp(path.stat().st_mtime, unit="s", tz="UTC")
             is_date_only = False

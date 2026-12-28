@@ -892,12 +892,22 @@ def train_and_predict_slot_specs(
     }
 
 
-def mirror_crowdcent_forward_paper_feed(cache_dir: Path, data_root: Path | None = None) -> dict[str, str]:
+def mirror_crowdcent_forward_paper_feed(
+    cache_dir: Path,
+    data_root: Path | None = None,
+    *,
+    slot_entries: list[dict[str, Any]] | None = None,
+    inference_date: str | None = None,
+) -> dict[str, str]:
     """Atomically mirror non-secret CrowdCent prediction artifacts into ``<data_root>/hl_crowdcent/``.
 
-    Strips presigned S3 URLs and other receipt fields from ``last_submission*.json``,
-    writing only safe metadata to ``slot5_meta.json``. Never raises on filesystem errors.
+    Strips presigned S3 URLs and other receipt fields from ``last_submission_slot5.json``,
+    writing only safe metadata to ``slot5_meta.json``. For ``predict_only=True`` runs, pass
+    ``slot_entries`` so ``slot5_meta.json`` reflects the newly generated parquet rather than
+    an older submission receipt. Never falls back to primary Slot 1 (``submission_latest.parquet``
+    or ``last_submission.json``) and never raises on filesystem errors.
     """
+    from datetime import datetime, timezone
     import os
     import shutil
 
@@ -908,7 +918,6 @@ def mirror_crowdcent_forward_paper_feed(cache_dir: Path, data_root: Path | None 
         target_dir.mkdir(parents=True, exist_ok=True)
         for fname in (
             "submission_slot5.parquet",
-            "submission_latest.parquet",
             "meta_model_live.parquet",
             "meta_model.parquet",
         ):
@@ -921,28 +930,60 @@ def mirror_crowdcent_forward_paper_feed(cache_dir: Path, data_root: Path | None 
             os.replace(tmp, dst)
             copied[fname] = str(dst)
 
-        meta_src = cache_dir / "last_submission_slot5.json"
-        if not meta_src.is_file():
-            meta_src = cache_dir / "last_submission.json"
-        raw_meta = read_json_safe(meta_src) if meta_src.is_file() else None
-        if isinstance(raw_meta, dict):
-            raw_receipt = raw_meta.get("receipt")
+        fresh_slot5 = next(
+            (e for e in (slot_entries or []) if isinstance(e, dict) and int(e.get("slot") or 0) == 5),
+            None,
+        )
+        slot5_src = cache_dir / "submission_slot5.parquet"
+        dst_meta = target_dir / "slot5_meta.json"
+        if fresh_slot5 is not None:
+            raw_receipt = fresh_slot5.get("receipt")
             receipt: dict[str, Any] = raw_receipt if isinstance(raw_receipt, dict) else {}
-            inf_raw = str(receipt.get("inference_data_release_date") or "").strip()
+            inf_raw = str(receipt.get("inference_data_release_date") or inference_date or "").strip()
             inf_date = inf_raw[:10] if len(inf_raw) >= 10 else None
+            submitted_at = receipt.get("submitted_at") or None
             safe_meta: dict[str, Any] = {
-                "slot": raw_meta.get("slot"),
-                "preset": raw_meta.get("preset"),
-                "neutralization": raw_meta.get("neutralization"),
-                "cross_horizon": raw_meta.get("cross_horizon"),
-                "hl_weight": raw_meta.get("hl_weight"),
-                "n_hl_features": raw_meta.get("n_hl_features"),
+                "slot": 5,
+                "preset": fresh_slot5.get("preset"),
+                "neutralization": fresh_slot5.get("neutralization"),
+                "cross_horizon": fresh_slot5.get("cross_horizon"),
+                "hl_weight": fresh_slot5.get("hl_weight"),
+                "n_hl_features": fresh_slot5.get("n_hl_features"),
                 "inference_date": inf_date,
-                "submitted_at_utc": receipt.get("submitted_at") or None,
+                "submitted_at_utc": submitted_at,
+                "generated_at_utc": None if submitted_at else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
-            dst_meta = target_dir / "slot5_meta.json"
             write_json_atomic(dst_meta, safe_meta)
             copied["slot5_meta.json"] = str(dst_meta)
+        else:
+            meta_src = cache_dir / "last_submission_slot5.json"
+            receipt_is_current = (
+                meta_src.is_file()
+                and (not slot5_src.is_file() or meta_src.stat().st_mtime >= slot5_src.stat().st_mtime - 60.0)
+            )
+            raw_meta = read_json_safe(meta_src) if receipt_is_current else None
+            if isinstance(raw_meta, dict) and int(raw_meta.get("slot") or 5) == 5:
+                raw_receipt = raw_meta.get("receipt")
+                receipt = raw_receipt if isinstance(raw_receipt, dict) else {}
+                inf_raw = str(receipt.get("inference_data_release_date") or "").strip()
+                inf_date = inf_raw[:10] if len(inf_raw) >= 10 else None
+                safe_meta = {
+                    "slot": 5,
+                    "preset": raw_meta.get("preset"),
+                    "neutralization": raw_meta.get("neutralization"),
+                    "cross_horizon": raw_meta.get("cross_horizon"),
+                    "hl_weight": raw_meta.get("hl_weight"),
+                    "n_hl_features": raw_meta.get("n_hl_features"),
+                    "inference_date": inf_date,
+                    "submitted_at_utc": receipt.get("submitted_at") or None,
+                    "generated_at_utc": None,
+                }
+                write_json_atomic(dst_meta, safe_meta)
+                copied["slot5_meta.json"] = str(dst_meta)
+            elif dst_meta.is_file() and slot5_src.is_file():
+                # Avoid shadowing a newer predict-only parquet with an older mirrored receipt.
+                if dst_meta.stat().st_mtime < slot5_src.stat().st_mtime - 60.0:
+                    dst_meta.unlink(missing_ok=True)
     except OSError as exc:
         note_degraded(__name__, "mirror_crowdcent_fp_feed", exc)
     return copied
@@ -1029,7 +1070,11 @@ def run_daily_multi_slot(
             slot_results.append(entry)
         if not predict_only:
             raise_if_late(slot_results)
-        mirror_crowdcent_forward_paper_feed(cfg.cache_dir)
+        mirror_crowdcent_forward_paper_feed(
+            cfg.cache_dir,
+            slot_entries=slot_results,
+            inference_date=str(trained["inference_date"]),
+        )
 
         return {
             "skipped": False,

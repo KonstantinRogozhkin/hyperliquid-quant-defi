@@ -781,6 +781,14 @@ def run_daily_multi_slot_colab(
             "submitted_slots": slot_results,
             "failed_batches": batch_errors,
         }
+        def _refresh_local_meta_model() -> None:
+            local_meta_path = cfg.cache_dir / "meta_model.parquet"
+            if not local_meta_path.is_file() or (time.time() - local_meta_path.stat().st_mtime) > 86_400.0:
+                try:
+                    client.download_meta_model(local_meta_path)
+                except Exception as exc:
+                    note_degraded(__name__, "refresh_local_meta_model_colab", exc)
+
         if rt.fallback_local and colab_errors:
             colab_msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in colab_errors)
             note_degraded(__name__, "colab_partial_fallback_local", RuntimeError(colab_msg))
@@ -817,9 +825,14 @@ def run_daily_multi_slot_colab(
                     f"Submitted completed slots {[int(s['slot']) for s in merged_slots]}, "
                     f"but failed batch(es): {sub_msg}"
                 )
+            _refresh_local_meta_model()
             if not predict_only:
                 raise_if_late(merged_slots)
-            mirror_crowdcent_forward_paper_feed(cfg.cache_dir)
+            mirror_crowdcent_forward_paper_feed(
+                cfg.cache_dir,
+                slot_entries=merged_slots,
+                inference_date=str(vm_runs[0]["inference_date"]),
+            )
             return result_payload
         if batch_errors:
             msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in batch_errors)
@@ -827,9 +840,14 @@ def run_daily_multi_slot_colab(
                 f"Submitted completed slots {[int(s['slot']) for s in slot_results]}, "
                 f"but failed batch(es): {msg}"
             )
+        _refresh_local_meta_model()
         if not predict_only:
             raise_if_late(slot_results)
-        mirror_crowdcent_forward_paper_feed(cfg.cache_dir)
+        mirror_crowdcent_forward_paper_feed(
+            cfg.cache_dir,
+            slot_entries=slot_results,
+            inference_date=str(vm_runs[0]["inference_date"]),
+        )
         return result_payload
     finally:
         if owns_cc:

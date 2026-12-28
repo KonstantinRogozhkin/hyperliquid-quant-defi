@@ -198,6 +198,94 @@ def test_mirror_crowdcent_feed_strips_presigned_urls(tmp_path: Path) -> None:
     assert parsed["slot"] == 5
 
 
+def test_preserves_canonical_mixed_case_hl_symbols(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HL_CROWDCENT_CACHE_DIR", raising=False)
+    spec = {s.candidate_id: s for s in load_crowdcent_fp_catalog()}["CC1_HL_V5_UNIQUE_10D"]
+    coins = ["kPEPE", "kBONK", "kSHIB"] + [f"COIN{i:02d}" for i in range(9)]
+    marks = {c: 1.0 + idx for idx, c in enumerate(coins)}
+    snap = MarketSnapshot(
+        marks=marks,
+        funding_hourly={c: 0.0 for c in coins},
+        perp_daily=pd.DataFrame(columns=["day", "coin", "close"]),
+        venue_daily=pd.DataFrame(columns=["day", "coin", "venue", "close"]),
+        hl_all_marks=marks,
+        hl_all_funding_hourly={c: 0.0 for c in coins},
+        venue_health={},
+    )
+    feed_dir = tmp_path / CROWDCENT_FEED_DIR_NAME
+    feed_dir.mkdir(parents=True, exist_ok=True)
+    # Predictions use upper-cased IDs while snapshot preserves HL mixed-case symbols.
+    rows = [{"id": c.upper(), "pred_10d": float(i), "pred_30d": 0.5} for i, c in enumerate(coins)]
+    pd.DataFrame(rows).to_parquet(feed_dir / "submission_slot5.parquet", index=False)
+    (feed_dir / "slot5_meta.json").write_text(json.dumps({"slot": 5, "inference_date": "2026-12-28"}), encoding="utf-8")
+
+    weights = compute_crowdcent_fp_target_weights(
+        spec, snap, pd.DataFrame(), {}, as_of_utc=pd.Timestamp("2026-12-28T18:00:00Z"), data_root=tmp_path
+    )
+    assert weights is not None
+    assert "kPEPE" in weights and "KPEPE" not in weights
+    assert "kBONK" in weights and "KBONK" not in weights
+    assert "kSHIB" in weights and "KSHIB" not in weights
+    assert sum(weights.values()) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_slot5_ignores_primary_slot1_latest_and_mismatched_meta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HL_CROWDCENT_CACHE_DIR", raising=False)
+    spec = {s.candidate_id: s for s in load_crowdcent_fp_catalog()}["CC1_HL_V5_UNIQUE_10D"]
+    snap = _make_snapshot(60)
+    as_of = pd.Timestamp("2026-12-28T18:00:00Z")
+    feed_dir = tmp_path / CROWDCENT_FEED_DIR_NAME
+
+    # Only primary Slot 1 submission_latest.parquet + last_submission.json exist -> must stay None.
+    _write_submission(feed_dir, n_coins=60, filename="submission_latest.parquet")
+    (feed_dir / "last_submission.json").write_text(
+        json.dumps({"slot": 1, "inference_date": "2026-12-28"}), encoding="utf-8"
+    )
+    assert compute_crowdcent_fp_target_weights(spec, snap, pd.DataFrame(), {}, as_of_utc=as_of, data_root=tmp_path) is None
+
+    # Mirror must not substitute Slot 1 metadata or parquet for Slot 5.
+    cache_dir = tmp_path / "cache"
+    data_root = tmp_path / "data"
+    _write_submission(cache_dir, n_coins=40, filename="submission_latest.parquet")
+    (cache_dir / "last_submission.json").write_text(
+        json.dumps({"slot": 1, "receipt": {"inference_data_release_date": "2026-12-28T14:00:00Z"}}),
+        encoding="utf-8",
+    )
+    copied = mirror_crowdcent_forward_paper_feed(cache_dir, data_root=data_root)
+    assert "submission_latest.parquet" not in copied
+    assert "slot5_meta.json" not in copied
+
+
+def test_mirror_predict_only_slot5_uses_fresh_generation_metadata(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    data_root = tmp_path / "data"
+    _write_submission(cache_dir, n_coins=40)
+    # Old submission receipt (> 5 days ago) must NOT make a fresh predict-only artifact look stale.
+    (cache_dir / "last_submission_slot5.json").write_text(
+        json.dumps(
+            {
+                "slot": 5,
+                "receipt": {
+                    "inference_data_release_date": "2026-12-10T14:00:00Z",
+                    "submitted_at": "2026-12-10T15:00:00Z",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    mirror_crowdcent_forward_paper_feed(
+        cache_dir,
+        data_root=data_root,
+        slot_entries=[{"slot": 5, "preset": "v5_champion", "neutralization": 0.25, "hl_weight": 0.25}],
+        inference_date="2026-12-28",
+    )
+    parsed = json.loads((data_root / CROWDCENT_FEED_DIR_NAME / "slot5_meta.json").read_text(encoding="utf-8"))
+    assert parsed["slot"] == 5
+    assert parsed["inference_date"] == "2026-12-28"
+    assert parsed["submitted_at_utc"] is None
+    assert parsed["generated_at_utc"] is not None
+
+
 def test_tracker_and_view_integrate_crowdcent_v1_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HL_CROWDCENT_CACHE_DIR", raising=False)
     feed_dir = tmp_path / CROWDCENT_FEED_DIR_NAME
