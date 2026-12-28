@@ -142,7 +142,9 @@ def _extract_scores(df: pd.DataFrame, score_col: str, available: dict[str, str])
 
 
 def _as_of_timestamps(as_of_utc: pd.Timestamp | None) -> tuple[pd.Timestamp, pd.Timestamp]:
-    as_of_ts = pd.Timestamp.now(tz="UTC") if as_of_utc is None else pd.Timestamp(as_of_utc)
+    if as_of_utc is None:
+        raise ValueError("as_of_utc is required for deterministic forward-paper CrowdCent signals")
+    as_of_ts = pd.Timestamp(as_of_utc)
     if as_of_ts.tzinfo is None:
         as_of_ts = as_of_ts.tz_localize("UTC")
     else:
