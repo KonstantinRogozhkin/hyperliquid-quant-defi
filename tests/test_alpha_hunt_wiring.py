@@ -309,3 +309,18 @@ def test_short_only_regime_scaling_uses_live_datetime_index_and_nmr_closes_rejec
     spec_nmr = by_id["AH1_NMR_PORTABLE_ALPHA_HEDGE_24H"]
     w_nmr_only = compute_alpha_hunt_target_weights(spec_nmr, snap_all_squeeze, reg_calm, {}, as_of_utc=as_of)
     assert w_nmr_only == {"bybit:NMR": -0.60}
+
+    # Stale candle history (missing latest expected closed 4h bar) must skip rebalance (return None)
+    b4_stale = b4[b4["bar_utc"] < as_of.floor("4h") - pd.Timedelta(hours=4)].copy()
+    snap_stale = MarketSnapshot(
+        marks=snap.marks,
+        funding_hourly=snap.funding_hourly,
+        perp_daily=pd.DataFrame(),
+        venue_daily=pd.DataFrame(),
+        venue_health={},
+        hl_perp_4h=b4_stale,
+        bybit_marks={"bybit:NMR": 7.10},
+        bybit_funding_hourly={"bybit:NMR": 0.0000125},
+    )
+    assert compute_alpha_hunt_target_weights(spec_so, snap_stale, reg_calm, {}, as_of_utc=as_of) is None
+    assert compute_alpha_hunt_target_weights(spec_nmr, snap_stale, reg_calm, {}, as_of_utc=as_of) is None

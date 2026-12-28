@@ -216,6 +216,9 @@ def _build_hl_4h_and_funding(
     close = sub.pivot_table(index="bar_utc", columns="coin", values="close", aggfunc="last").sort_index()
     if "BTC" not in close.columns or len(close) < 43 or close.shape[1] < 4:
         return None
+    expected_last_bar = cutoff_ts.floor("4h") - pd.Timedelta(hours=4)
+    if pd.Timestamp(close.index[-1]) < expected_last_bar:
+        return None
     if "quote_vol" in sub.columns:
         qvol = sub.pivot_table(index="bar_utc", columns="coin", values="quote_vol", aggfunc="sum").reindex_like(close).fillna(0.0)
     elif "volume" in sub.columns:
