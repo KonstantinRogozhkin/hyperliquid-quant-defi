@@ -286,6 +286,15 @@ def test_mirror_predict_only_slot5_uses_fresh_generation_metadata(tmp_path: Path
     assert parsed["generated_at_utc"] is not None
 
 
+def test_mirror_default_root_resolves_to_paper_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_dir = tmp_path / "cache"
+    _write_submission(cache_dir, n_coins=20)
+    monkeypatch.delenv("HL_DATA_ROOT", raising=False)
+    monkeypatch.setenv("HL_DATA_DIR", str(tmp_path / "hl_data"))
+    copied = mirror_crowdcent_forward_paper_feed(cache_dir)
+    assert Path(copied["submission_slot5.parquet"]) == tmp_path / "hl_data" / "paper" / CROWDCENT_FEED_DIR_NAME / "submission_slot5.parquet"
+
+
 def test_tracker_and_view_integrate_crowdcent_v1_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HL_CROWDCENT_CACHE_DIR", raising=False)
     feed_dir = tmp_path / CROWDCENT_FEED_DIR_NAME

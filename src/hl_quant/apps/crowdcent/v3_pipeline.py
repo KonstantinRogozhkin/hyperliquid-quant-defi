@@ -912,7 +912,14 @@ def mirror_crowdcent_forward_paper_feed(
     import shutil
 
     copied: dict[str, str] = {}
-    root = Path(env_str("HL_DATA_ROOT", "data")) if data_root is None else Path(data_root)
+    if data_root is not None:
+        root = Path(data_root)
+    else:
+        data_root_env = env_str("HL_DATA_ROOT", "").strip()
+        if data_root_env:
+            root = Path(data_root_env)
+        else:
+            root = Path(env_str("HL_DATA_DIR", "data").strip() or "data") / "paper"
     target_dir = root / "hl_crowdcent"
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -1027,7 +1034,7 @@ def run_daily_multi_slot(
             client.download_training_dataset(cfg.training_version, train_path)
 
         meta_path = cfg.cache_dir / "meta_model.parquet"
-        if not meta_path.is_file() or (time.time() - meta_path.stat().st_mtime) > 7 * 86_400.0:
+        if not meta_path.is_file() or (time.time() - meta_path.stat().st_mtime) > 86_400.0:
             try:
                 client.download_meta_model(meta_path)
             except Exception as exc:
