@@ -81,6 +81,9 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-22" && d.prs === 13)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-23" && d.prs === 13)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-24" && d.prs === 42)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-25" && d.prs === 4)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-26" && d.prs === 1)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-27" && d.prs === 7)).toBe(true);
   });
 
   it("maps /whats-new and /changelog routes bidirectionally", () => {
@@ -107,6 +110,15 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ Д(?:ЕНЬ|НЯ|НЕЙ)/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
+
+    const dec27 = screen.getByTestId("changelog-entry-daily-2026-12-27");
+    const pages = within(dec27).getByTestId("changelog-vis-comparison-daily-2026-12-27");
+    expect(within(pages).getByText("Высота «Пула моделей»")).toBeVisible();
+    expect(within(pages).getByText("Высота «OOS-трекера»")).toBeVisible();
+    const safeguards = within(dec27).getByTestId("changelog-vis-flow-daily-2026-12-27");
+    expect(within(safeguards).getByText("Журнал попыток")).toBeVisible();
+    expect(within(safeguards).getByText("27 правил аудита")).toBeVisible();
+    expect(within(dec27).getByTestId("changelog-vis-breakdown-daily-2026-12-27")).toBeInTheDocument();
 
     const dec26 = screen.getByTestId("changelog-entry-daily-2026-12-26");
     const recovery = within(dec26).getByTestId("changelog-vis-flow-daily-2026-12-26");
