@@ -453,6 +453,8 @@ class AutopilotConfig:
     # listed here is capped at exactly this weight: readiness, young-sleeve, below-reserve, go-live,
     # unproven Micro-Alpha and CUSUM caps no longer apply to it. The sleeve drawdown brake still does.
     fixed_sleeve_caps: tuple[tuple[str, float], ...] = ()
+    # Opt-in policy-level unproven Micro-Alpha cap (used by V5 live profile while keeping fixed_sleeve_caps intact).
+    policy_micro_alpha_unproven_cap_weight: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -468,6 +470,8 @@ class AutopilotConfig:
             out.pop("payback_mean_shrink_days", None)
         if self.payback_xs_lookback_days <= 0:
             out.pop("payback_xs_lookback_days", None)
+        if self.policy_micro_alpha_unproven_cap_weight is None:
+            out.pop("policy_micro_alpha_unproven_cap_weight", None)
         return out
 
     @classmethod

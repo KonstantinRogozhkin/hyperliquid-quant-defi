@@ -1404,3 +1404,96 @@ def test_frozen_fund_may_swap_directional_weight_into_hedged_carry():
     off = replace(live, freeze_allows_carry_swaps=False)
     assert AllocationBudget(off, {}, "freeze", 1).limit(want, held)["cex_dex_paper"] == pytest.approx(0.10)
     assert "freeze_allows_carry_swaps" not in off.epoch_fields() and "freeze_allows_carry_swaps" in live.epoch_fields()
+
+
+def test_v5_micro_alpha_unproven_cap_keeps_other_sleeve_caps_v1_and_arena_unchanged():
+    from pathlib import Path
+    from hl_quant.autopilot.caps import _compute_sleeve_hard_cap, _enforce_post_ewma_hard_caps
+    from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
+
+    repo_cfg = Path(__file__).resolve().parents[1] / "config"
+    live = primary_policy(repo_cfg)
+    cfg = live.configure(
+        AutopilotConfig(
+            enforce_readiness_caps=True,
+            max_xs_clv_pressure_weight=0.0,
+            enable_cusum_alpha_brake=True,
+            micro_alpha_unproven_cap_weight=0.03,
+        )
+    )
+
+    def cap(name: str, **info) -> float:
+        return _compute_sleeve_hard_cap(
+            name, {name: info}, cfg=cfg, internal_hlp_share=0.0, sa_confirmed=False, ma_confirmed=False
+        )
+
+    # Unproven Micro-Alpha (<100 closed trades or ex-outlier Sharpe < 0.50) is capped at 3% in V5.
+    assert cap("micro_alpha_paper", closed_trades_count=13, sharpe_ex_outliers=3.68) == pytest.approx(0.03)
+    assert cap("micro_alpha_paper", closed_trades_count=120, sharpe_ex_outliers=0.49) == pytest.approx(0.03)
+    assert cap("micro_alpha_paper", closed_trades_count=13, trailing_dd_pct=cfg.sleeve_dd_warn_pct) == pytest.approx(0.015)
+    assert cap("micro_alpha_paper", closed_trades_count=100, sharpe_ex_outliers=0.50) == pytest.approx(0.30)
+
+    # V5 allocate() also enforces the 3% unproven cap without touching other sleeves' caps.
+    sleeves = {
+        "cex_dex_paper": {"active": True, "full_returns": [0.0004, 0.0002] * 10, "full_returns_dt_hours": [24.0] * 20},
+        "micro_alpha_paper": {
+            "active": True,
+            "closed_trades_count": 13,
+            "sharpe_ex_outliers": 3.68,
+            "full_returns": [0.0003, 0.0003] * 10,
+            "full_returns_dt_hours": [24.0] * 20,
+        },
+        "xs_clv_pressure_paper": {"active": True, "readiness_tier": "observation", "full_returns": [0.005, -0.003] * 10, "full_returns_dt_hours": [24.0] * 20},
+        "xs_funding_shock_paper": {"active": True, "full_returns": [0.005, -0.003] * 10, "full_returns_dt_hours": [24.0] * 20},
+        "xs_funding_vr_paper": {"active": True, "full_returns": [0.005, -0.003] * 10, "full_returns_dt_hours": [24.0] * 20},
+        RESERVE: {"active": True, "apr_pct": 5.37},
+    }
+    base = {**dict.fromkeys(sleeves, 0.0), "hyperevm_yield_stack": 0.40}
+    alloc_unproven, _ = live.allocate(sleeves, base, tier0_apr_pct=5.37, min_tier0_weight=0.05)
+    assert alloc_unproven["micro_alpha_paper"] == pytest.approx(0.03)
+    sleeves_proven = {
+        **sleeves,
+        "micro_alpha_paper": {**sleeves["micro_alpha_paper"], "closed_trades_count": 100, "sharpe_ex_outliers": 0.50},
+    }
+    alloc_proven, _ = live.allocate(sleeves_proven, base, tier0_apr_pct=5.37, min_tier0_weight=0.05)
+    assert alloc_proven["micro_alpha_paper"] > 0.05
+
+    # CLV, Funding VR, Funding Shock and CEX x DEX keep fixed_sleeve_caps = 0.30 and CUSUM exemption.
+    for other in ("xs_clv_pressure_paper", "xs_funding_vr_paper", "xs_funding_shock_paper", "cex_dex_paper"):
+        assert cap(other, readiness_tier="observation") == pytest.approx(0.30)
+    post = _enforce_post_ewma_hard_caps(
+        {
+            "micro_alpha_paper": 0.0942,
+            "xs_clv_pressure_paper": 0.0584,
+            "xs_funding_vr_paper": 0.0938,
+            "xs_funding_shock_paper": 0.0378,
+            "cex_dex_paper": 0.2010,
+            RESERVE: 0.5148,
+        },
+        sleeves,
+        cfg=cfg,
+        internal_hlp_share=0.0,
+        cusum_budget_scales={"xs_funding_shock_paper": 0.1},
+    )
+    assert post["micro_alpha_paper"] == pytest.approx(0.03)
+    assert post["xs_clv_pressure_paper"] == pytest.approx(0.0584)
+    assert post["xs_funding_vr_paper"] == pytest.approx(0.0938)
+    assert post["xs_funding_shock_paper"] == pytest.approx(0.0378)
+    assert post["cex_dex_paper"] == pytest.approx(0.2010)
+    assert post[RESERVE] == pytest.approx(0.5148 + (0.0942 - 0.03))
+
+    # V1 and all AI Arena portfolios remain completely unchanged.
+    v1_cfg = V1.configure(AutopilotConfig(enforce_readiness_caps=True, micro_alpha_unproven_cap_weight=0.03))
+    assert v1_cfg.policy_micro_alpha_unproven_cap_weight is None
+    assert _compute_sleeve_hard_cap(
+        "micro_alpha_paper",
+        {"micro_alpha_paper": {"closed_trades_count": 13}},
+        cfg=v1_cfg,
+        internal_hlp_share=0.0,
+        sa_confirmed=False,
+        ma_confirmed=False,
+    ) == pytest.approx(0.05)
+    for spec in load_portfolio_specs(repo_cfg):
+        if spec.cohort == "ai_arena" and spec.policy is not None:
+            arena_cfg = spec.policy.configure(AutopilotConfig())
+            assert arena_cfg.policy_micro_alpha_unproven_cap_weight is None
