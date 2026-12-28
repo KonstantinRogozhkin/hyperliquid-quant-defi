@@ -26,6 +26,8 @@ from hl_quant.alpha.forward_paper.market_feeds import (
     fetch_yf_daily_cached,
     write_parquet_atomic,
 )
+from hl_quant.cex_perp_public import fetch_bybit_live_quotes
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.http import make_client
 from hl_quant.data.uw_feed import NON_US_EQUITY_COLLISIONS
 
@@ -70,6 +72,8 @@ class MarketSnapshot:
     )
     hl_all_marks: dict[str, float] = field(default_factory=dict)
     hl_all_funding_hourly: dict[str, float] = field(default_factory=dict)
+    bybit_marks: dict[str, float] = field(default_factory=dict)
+    bybit_funding_hourly: dict[str, float] = field(default_factory=dict)
     lst_apy: dict[str, float] = field(default_factory=dict)
     # Funding settlements of held coins outside the core list. Only the accrual reads them: signals built on
     # ``hl_funding_hourly`` must not depend on what the book happens to hold.
@@ -101,6 +105,18 @@ def _fetch_hl_all_contexts(client: Any) -> tuple[dict[str, float], dict[str, flo
         funding[name] = float(ctx.get("funding") or 0.0)
         day_vols[name] = float(ctx.get("dayNtlVlm") or 0.0)
     return marks, funding, day_vols
+
+
+def _fetch_bybit_perp_snapshot(client: Any) -> tuple[dict[str, float], dict[str, float], dict[str, Any]]:
+    """Fetch zero-key Bybit v5 linear perp marks and 1h-normalized funding keyed by ``bybit:<COIN>``."""
+    try:
+        quotes = fetch_bybit_live_quotes(client)
+        marks = {f"bybit:{coin}": float(q.mark_px) for coin, q in quotes.items() if q.mark_px > 0.0}
+        funding = {f"bybit:{coin}": float(q.funding_rate_h) for coin, q in quotes.items()}
+        return marks, funding, {"status": "ok" if marks else "degraded", "coins": len(marks)}
+    except Exception as exc:
+        note_degraded(__name__, "fetch_bybit_perp_snapshot", exc)
+        return {}, {}, {"status": "error", "error": type(exc).__name__}
 
 
 def _fetch_hl_contexts(client: Any, coins: Sequence[str]) -> tuple[dict[str, float], dict[str, float]]:
@@ -600,9 +616,10 @@ def fetch_market_snapshot(
             hot = _fetch_hl_funding_history(client, hot_coins[:MAX_HOT_FUNDING_COINS], cex_start_ms, end_ms)[0]
             return p_d, hf, h4, h3, h1e, h4e, hot
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=9) as pool:
             f_hl = pool.submit(_run_hl_lane)
             f_cex = pool.submit(_fetch_cex_funding_8h, client, coins, cex_start_ms, end_ms)
+            f_bybit = pool.submit(_fetch_bybit_perp_snapshot, client)
             f_dvol = pool.submit(_fetch_deribit_dvol, client, dvol_start_ms, end_ms)
             f_spots = [pool.submit(_run_spot_venue, v) for v in C3_4V_VENUES]
             f_yf = pool.submit(fetch_yf_daily_cached, cache_dir, all_required_yf_tickers(), now_utc=now)
@@ -613,6 +630,7 @@ def fetch_market_snapshot(
             venue_health["hip3"] = hip3_health
             venue_health["hl_ext"] = hlext_health
             cex_fund_new, venue_health["binance"] = f_cex.result()
+            bybit_marks, bybit_funding, venue_health["bybit"] = f_bybit.result()
             dvol_new, venue_health["deribit"] = f_dvol.result()
             for fs in f_spots:
                 v_name, v_rows, v_health = fs.result()
@@ -699,6 +717,8 @@ def fetch_market_snapshot(
         hl_ext_daily=hl_ext_daily,
         hl_all_marks=hl_all_marks,
         hl_all_funding_hourly=hl_all_funding,
+        bybit_marks=bybit_marks,
+        bybit_funding_hourly=bybit_funding,
         lst_apy=lst_apy,
         held_funding_hourly=hot_funding,
     )

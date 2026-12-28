@@ -123,6 +123,73 @@
         "max_weight": 0.12
       },
       "signal_version": 1
+    },
+    {
+      "candidate_id": "AH1_SHORT_ONLY_WEAK_ALTS_24H",
+      "rank": 5,
+      "tier": "A",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "L2_ALPHA_HUNT",
+      "target_phase": "ALL",
+      "family": "ah1_short_only_weak_alts",
+      "label_en": "Alpha Hunt · Short-Only Weak Alts Hedge 24h (HL)",
+      "label_ru": "Alpha Hunt · Шорт-онли слабые альты 24ч (хедж HL)",
+      "venues": ["hyperliquid"],
+      "rebalance_hours": 24,
+      "target_cycles": 30,
+      "research_sharpe": -0.30,
+      "research_apr_pct": -15.40,
+      "research_max_dd_pct": 45.41,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "ah1_short_only_weak_alts",
+      "params": {
+        "min_daily_vol_usd": 1000000.0,
+        "min_funding_hourly": -0.00003,
+        "max_24h_pump": 0.20,
+        "max_vol_quantile": 0.90,
+        "top_k": 15,
+        "min_k": 5,
+        "max_weight": 0.08,
+        "base_gross": 0.80,
+        "min_gross": 0.50,
+        "max_gross": 1.00
+      },
+      "signal_version": 1
+    },
+    {
+      "candidate_id": "AH1_NMR_PORTABLE_ALPHA_HEDGE_24H",
+      "rank": 6,
+      "tier": "A",
+      "division": "crypto_perp_onchain",
+      "pipeline_route": "L2_ALPHA_HUNT",
+      "target_phase": "ALL",
+      "family": "ah1_nmr_portable_alpha_hedge",
+      "label_en": "Alpha Hunt · NMR Portable-Alpha Hedge (60% Bybit + 40% HL Short)",
+      "label_ru": "Alpha Hunt · Хедж Numerai NMR (60% Bybit + 40% HL шорт)",
+      "venues": ["bybit", "hyperliquid"],
+      "rebalance_hours": 24,
+      "target_cycles": 30,
+      "research_sharpe": -0.80,
+      "research_apr_pct": -59.68,
+      "research_max_dd_pct": 60.46,
+      "taker_fee_bps": 5.0,
+      "maker_fee_bps": 1.5,
+      "initial_capital_usd": 25000.0,
+      "kernel": "ah1_nmr_portable_alpha_hedge",
+      "params": {
+        "bybit_nmr_weight": 0.60,
+        "hl_short_weight": 0.40,
+        "min_daily_vol_usd": 1000000.0,
+        "min_funding_hourly": -0.00003,
+        "max_24h_pump": 0.20,
+        "max_vol_quantile": 0.90,
+        "top_k": 15,
+        "min_k": 3,
+        "max_weight": 0.06
+      },
+      "signal_version": 1
     }
   ]
 }

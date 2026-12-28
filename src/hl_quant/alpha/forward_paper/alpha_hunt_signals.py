@@ -27,6 +27,8 @@ from hl_quant.alpha.multi_class_signals import (
     compute_c3_btc_resid_mr_scores,
     compute_d2_uw_callimb_fade_position,
     compute_e2_hip3_opt_cp_scores,
+    compute_regime_short_scale,
+    compute_short_only_weak_alts_weights,
     normalize_dollar_neutral_weights,
 )
 
@@ -199,10 +201,110 @@ def _ah1_hip3_opt_cp(
     return _weights_dict(w, prefix="xyz:")
 
 
+def _build_hl_4h_and_funding(
+    snapshot: MarketSnapshot,
+    cutoff_ts: pd.Timestamp,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series] | None:
+    df = snapshot.hl_perp_4h
+    if df is None or df.empty or not {"bar_utc", "coin", "close"}.issubset(df.columns):
+        return None
+    sub = df.copy()
+    sub["bar_utc"] = pd.to_datetime(sub["bar_utc"], utc=True)
+    sub = sub[sub["bar_utc"] < cutoff_ts.floor("4h")]
+    if sub.empty:
+        return None
+    close = sub.pivot_table(index="bar_utc", columns="coin", values="close", aggfunc="last").sort_index()
+    if "BTC" not in close.columns or len(close) < 43 or close.shape[1] < 4:
+        return None
+    expected_last_bar = cutoff_ts.floor("4h") - pd.Timedelta(hours=4)
+    if pd.Timestamp(close.index[-1]) < expected_last_bar:
+        return None
+    if "quote_vol" in sub.columns:
+        qvol = sub.pivot_table(index="bar_utc", columns="coin", values="quote_vol", aggfunc="sum").reindex_like(close).fillna(0.0)
+    elif "volume" in sub.columns:
+        qvol = sub.pivot_table(index="bar_utc", columns="coin", values="volume", aggfunc="sum").reindex_like(close).fillna(0.0) * close
+    else:
+        return None
+    f_map = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly}
+    fund_s = pd.Series(f_map, dtype="float64")
+    return close, qvol, fund_s
+
+
+def _ah1_short_only_weak_alts(
+    spec: Goal100Spec,
+    snapshot: MarketSnapshot,
+    regime_df: pd.DataFrame,
+    cutoff_ts: pd.Timestamp,
+    cutoff_day: pd.Timestamp,
+) -> dict[str, float] | None:
+    loaded = _build_hl_4h_and_funding(snapshot, cutoff_ts)
+    if loaded is None:
+        return None
+    close, qvol, fund_s = loaded
+    p = spec.params
+    gross = compute_regime_short_scale(
+        regime_df,
+        cutoff_day,
+        base_gross=float(p.get("base_gross", 0.80)),
+        min_gross=float(p.get("min_gross", 0.50)),
+        max_gross=float(p.get("max_gross", 1.00)),
+    )
+    w = compute_short_only_weak_alts_weights(
+        close,
+        qvol,
+        fund_s,
+        min_daily_vol_usd=float(p.get("min_daily_vol_usd", 1_000_000.0)),
+        min_funding_hourly=float(p.get("min_funding_hourly", -3e-5)),
+        max_24h_pump=float(p.get("max_24h_pump", 0.20)),
+        max_vol_quantile=float(p.get("max_vol_quantile", 0.90)),
+        top_k=int(p.get("top_k", 15)),
+        min_k=int(p.get("min_k", 5)),
+        max_weight=float(p.get("max_weight", 0.08)),
+        target_gross_short=gross,
+    )
+    if w.empty:
+        return {}
+    return _weights_dict(w)
+
+
+def _ah1_nmr_portable_alpha_hedge(
+    spec: Goal100Spec,
+    snapshot: MarketSnapshot,
+    cutoff_ts: pd.Timestamp,
+) -> dict[str, float] | None:
+    nmr_px = float(snapshot.bybit_marks.get("bybit:NMR", 0.0) or 0.0)
+    if nmr_px <= 0.0:
+        return None
+    loaded = _build_hl_4h_and_funding(snapshot, cutoff_ts)
+    if loaded is None:
+        return None
+    close, qvol, fund_s = loaded
+    p = spec.params
+    bybit_w = float(p.get("bybit_nmr_weight", 0.60))
+    hl_w = float(p.get("hl_short_weight", 0.40))
+    w_hl = compute_short_only_weak_alts_weights(
+        close,
+        qvol,
+        fund_s,
+        min_daily_vol_usd=float(p.get("min_daily_vol_usd", 1_000_000.0)),
+        min_funding_hourly=float(p.get("min_funding_hourly", -3e-5)),
+        max_24h_pump=float(p.get("max_24h_pump", 0.20)),
+        max_vol_quantile=float(p.get("max_vol_quantile", 0.90)),
+        top_k=int(p.get("top_k", 15)),
+        min_k=int(p.get("min_k", 3)),
+        max_weight=float(p.get("max_weight", 0.06)),
+        target_gross_short=hl_w,
+    )
+    out: dict[str, float] = {"bybit:NMR": round(-abs(bybit_w), 6)}
+    if not w_hl.empty:
+        out.update(_weights_dict(w_hl))
+    return out
+
+
 def compute_alpha_hunt_target_weights(
     spec: Goal100Spec,
     snapshot: MarketSnapshot,
-    _regime_df: pd.DataFrame,
+    regime_df: pd.DataFrame,
     uw_tables: Mapping[str, pd.DataFrame],
     *,
     as_of_utc: pd.Timestamp | Any,
@@ -219,4 +321,8 @@ def compute_alpha_hunt_target_weights(
         return _ah1_uw_callimb_fade(spec, snapshot, uw_tables, cutoff_day)
     if k == "ah1_hip3_opt_cp":
         return _ah1_hip3_opt_cp(spec, snapshot, uw_tables, cutoff_day)
+    if k == "ah1_short_only_weak_alts":
+        return _ah1_short_only_weak_alts(spec, snapshot, regime_df, cutoff_ts, cutoff_day)
+    if k == "ah1_nmr_portable_alpha_hedge":
+        return _ah1_nmr_portable_alpha_hedge(spec, snapshot, cutoff_ts)
     return None
