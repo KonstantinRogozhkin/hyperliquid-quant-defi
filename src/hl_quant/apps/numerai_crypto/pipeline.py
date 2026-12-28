@@ -283,7 +283,7 @@ def train_and_predict_numerai_crypto(
             lv_hl = lv[["symbol", "date"]].merge(
                 hp[["symbol", "date", *hl_cols]], on=["symbol", "date"], how="left"
             )
-            hl_mask = lv_hl[hl_cols[0]].notna().to_numpy()
+            hl_mask = lv_hl[hl_cols].notna().any(axis=1).to_numpy()
             hl_live_overlap = int(hl_mask.sum())
             if len(tr_hl) >= _MIN_HL_TRAIN_ROWS and hl_live_overlap >= _MIN_OVERLAY_COINS:
                 X_tr_hl = tr_hl[hl_cols].fillna(0.5).to_numpy(dtype=np.float32)
@@ -346,13 +346,13 @@ def _load_or_refresh_hl_panel(
     )
     candle_dir = cc_cfg.hypercore_cache_dir / "candles"
     funding_dir = cc_cfg.hypercore_cache_dir / "funding"
-    if not candle_dir.is_dir():
-        return None
-
-    cached_coins = {p.stem.upper() for p in candle_dir.glob("*.parquet")}
-    overlap_coins = sorted(cached_coins & {s.upper() for s in symbols})
+    cached_coins = {p.stem.upper() for p in candle_dir.glob("*.parquet")} if candle_dir.is_dir() else set()
+    universe_symbols = sorted({s.upper() for s in symbols if str(s).strip()})
+    overlap_coins = sorted(cached_coins & set(universe_symbols))
     if not overlap_coins:
-        return None
+        if not refresh_hypercore or not universe_symbols:
+            return None
+        overlap_coins = universe_symbols
 
     candles_by_coin: dict[str, pd.DataFrame] = {}
     funding_by_coin: dict[str, pd.DataFrame] = {}

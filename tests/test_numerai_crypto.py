@@ -216,3 +216,59 @@ def test_run_daily_numerai_crypto_predict_only_and_idempotent_submit(
     assert skip_res["skipped"] is True
     assert skip_res["round_number"] == 1429
     assert len(submitted) == 2
+
+
+def test_hypercore_overlay_includes_coins_missing_first_feature_and_bootstraps_empty_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hl_quant.apps.crowdcent.features import HYPERCORE_FEATURE_COLS
+    from hl_quant.apps.numerai_crypto import pipeline
+
+    train_df, live_df, hl_panel = _make_synthetic_frames()
+    # Simulate BTC: first HyperCore column (hl_nfrc_30d) is NaN while other features are populated.
+    first_col = HYPERCORE_FEATURE_COLS[0]
+    hl_panel = hl_panel.copy()
+    hl_panel.loc[hl_panel["symbol"] == "COIN0", first_col] = np.nan
+
+    res = pipeline.train_and_predict_numerai_crypto(
+        NumeraiCryptoConfig(cache_dir=tmp_path / "nc", hgb_max_iter=10, hgb_min_samples_leaf=10),
+        train_df=train_df,
+        live_df=live_df,
+        hl_panel=hl_panel,
+    )
+    assert res["used_hypercore"] is True
+    assert res["hl_live_overlap"] == 12
+
+    fetched_coins: list[str] = []
+
+    def fake_fetch(coins: list[str], **_kw: Any) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
+        fetched_coins.extend(coins)
+        return {}, {}
+
+    monkeypatch.setattr(pipeline, "fetch_hypercore_universe_panel", fake_fetch)
+    cfg_empty = NumeraiCryptoConfig(cache_dir=tmp_path / "nc2", crowdcent_cache_dir=tmp_path / "missing_cc")
+    assert (
+        pipeline._load_or_refresh_hl_panel(
+            cfg_empty,
+            ["BTC", "ETH"],
+            [pd.Timestamp("2026-12-20")],
+            pd.Timestamp("2026-12-25"),
+            refresh_hypercore=True,
+        )
+        is None
+    )
+    assert fetched_coins == ["BTC", "ETH"]
+
+    fetched_coins.clear()
+    assert (
+        pipeline._load_or_refresh_hl_panel(
+            cfg_empty,
+            ["BTC", "ETH"],
+            [pd.Timestamp("2026-12-20")],
+            pd.Timestamp("2026-12-25"),
+            refresh_hypercore=False,
+        )
+        is None
+    )
+    assert fetched_coins == []
