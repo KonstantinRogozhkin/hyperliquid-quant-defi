@@ -82,6 +82,21 @@
     "dd_recovery_net_days": null,
     "elapsed_days": 0.0,
     "equity_usd": 999764.86,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 50.0,
+      "neutrality": 100.0,
+      "payback": 0.0,
+      "sharpe": 0.0,
+      "track_record": 1.1
+     },
+     "days": 1,
+     "min_days": 90,
+     "score_pct": 42.6,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -255,7 +270,9 @@
     "share_price_gross": 0.9998,
     "share_price_net": 0.9998,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "xsec_alpha_paper"

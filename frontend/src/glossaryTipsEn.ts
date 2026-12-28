@@ -392,7 +392,7 @@ export const GLOSSARY_TIPS_EN = {
   colCategory:
     "Type of strategy (e.g. market-neutral, yield, benchmark).",
   col7d:
-    "Return over the last 7 days. In APY mode, annualization requires ≥ 14 elapsed days (apy_min_days = 14) and a non-negative return, so 7D and negative periods show \"—\".",
+    "Return over the last 7 days. In APY mode, annualization requires ≥ 14 elapsed days (apy_min_days = 14) and a gain that can be told from luck, so 7D, losses and unproven strategies show \"—\".",
   col30d:
     "Return over the last 30 days (or annualized yield in APY mode).",
   colYtd:
@@ -414,7 +414,7 @@ export const GLOSSARY_TIPS_EN = {
   colSharePx:
     "Value of one share of the strategy (started at $1). For benchmarks — the asset's spot price.",
   colReadiness:
-    "6-axis Strategy Readiness Score (0-100%): Sharpe (25%), Max DD (20%), BTC Neutrality (15%), Execution Hygiene (15%), Payback (15%), Track Record (10%). Curated Core requires >=70% and >=14 days.",
+    "6-axis Strategy Readiness Score (0-100): Sharpe (25%), Max DD (20%), BTC Neutrality (15%), Execution Hygiene (15%), Payback (15%), Track Record (10%). Sharpe counts at its 95% lower bound and the track record is full from 90 days. Until that bound is above zero the strategy is marked Not proven.",
   colCapacity:
     "Estimated maximum capital ($) the strategy can deploy on live order books within <=5-6 bps slippage, alongside current allocation utilization.",
   colCorrStrategy:
@@ -622,9 +622,9 @@ export const GLOSSARY_TIPS_EN = {
   sdMonthly:
     "Each cell is one calendar month's return. A * marks a partial first month.",
   sdReadiness:
-    "A 0–100 score of how ready the strategy is for real capital, built from six axes below. It decides the tier (Core / Sandbox / Observation) and the recommended weight in the Autopilot.",
+    "A 0–100 score of how ready the strategy is for real capital, built from six axes below. It is marked Not proven while the result cannot be told from luck, and Early data under 90 days of history. The weight cap in the Autopilot is computed separately and does not depend on this score.",
   sdAxSharpe:
-    "Scores the Sharpe ratio: how much return the strategy earns per unit of volatility.",
+    "Scores the lower bound of the Sharpe ratio: the return per unit of volatility the strategy has with 95% confidence. Full marks from 2, zero if the bound is not above zero.",
   sdAxDrawdown:
     "Scores how shallow and short its drawdowns are.",
   sdAxNeutrality:
@@ -634,7 +634,7 @@ export const GLOSSARY_TIPS_EN = {
   sdAxPayback:
     "Scores how quickly positions earn back their entry and exit fees.",
   sdAxTrack:
-    "Scores how long and consistent the live/paper history is.",
+    "Scores how long the history is. Full marks from 90 days.",
   sdNeutrality:
     "Checks that the strategy really is hedged: the largest net long/short exposure in the last 24h and the measured beta to BTC.",
   sdBeta:

@@ -1,4 +1,5 @@
 import { fmtInt, fmtPct } from "../helpers";
+import { isPeriodReturn, type DisplayAprKind } from "../displayApr";
 import { useLang } from "../i18n";
 import { trailing30d, type CatalogStrategyItem, type RiskLevel } from "../strategyCatalog";
 import { MiniSpark } from "./HomeVisuals";
@@ -67,17 +68,31 @@ export function Trend30({ item }: { item: CatalogStrategyItem }) {
   );
 }
 
-/** A loss is the result of the whole period, so it never gets the "a year" suffix. */
+/** A loss or an unproven gain is the result of the whole period, so it never gets the "a year" suffix. */
 export function aprLabel(item: CatalogStrategyItem, suffix: string): string {
   if (item.displayAprPct === null) return "—";
-  return `${fmtPct(item.displayAprPct, 2, false)}${item.displayAprKind === "loss" ? "" : suffix}`;
+  return `${fmtPct(item.displayAprPct, 2, false)}${isPeriodReturn(item.displayAprKind) ? "" : suffix}`;
 }
 
-/** "loss over 40d" / "убыток за 40д": what the figure of a losing strategy means. */
-export function lossPeriodLabel(daysTracked: number | null, t: (en: string, ru: string) => string): string {
-  if (daysTracked === null) return t("loss since start", "убыток с начала");
-  const days = fmtInt(daysTracked);
-  return t(`loss over ${days}d`, `убыток за ${days}д`);
+/** "loss over 40d" / "over 24d, not proven": what a figure that is not a yearly rate means. */
+export function periodReturnLabel(kind: DisplayAprKind, daysTracked: number | null, t: (en: string, ru: string) => string): string {
+  const days = daysTracked === null ? null : fmtInt(daysTracked);
+  if (kind === "unproven") {
+    return days === null ? t("since start, not proven", "с начала, не доказано") : t(`over ${days}d, not proven`, `за ${days}д, не доказано`);
+  }
+  return days === null ? t("loss since start", "убыток с начала") : t(`loss over ${days}d`, `убыток за ${days}д`);
+}
+
+export function periodReturnTitle(kind: DisplayAprKind, t: (en: string, ru: string) => string): string {
+  return kind === "unproven"
+    ? t(
+        "Net result since the start, not annualized: it cannot be told from luck yet",
+        "Чистый результат с начала, не в годовых: пока его не отличить от случайного",
+      )
+    : t(
+        "Net result since the start, not annualized: a loss has no annual rate",
+        "Чистый результат с начала, не в годовых: убыток в годовые не пересчитывается",
+      );
 }
 
 export function MasterAprMeta({ item }: { item: CatalogStrategyItem }) {
@@ -96,16 +111,10 @@ export function AprMeta({ item, proMode = false }: { item: CatalogStrategyItem; 
   if (item.displayAprKind === "rate") {
     return <small className="sc2-apr-meta">{t("Live rate", "Текущая ставка")}</small>;
   }
-  if (item.displayAprKind === "loss") {
+  if (isPeriodReturn(item.displayAprKind)) {
     return (
-      <small
-        className="sc2-apr-meta"
-        title={t(
-          "Net result since the start, not annualized: a loss has no annual rate",
-          "Чистый результат с начала, не в годовых: убыток в годовые не пересчитывается",
-        )}
-      >
-        {lossPeriodLabel(item.daysTracked, t)}
+      <small className="sc2-apr-meta" title={periodReturnTitle(item.displayAprKind, t)}>
+        {periodReturnLabel(item.displayAprKind, item.daysTracked, t)}
         {item.forecastAprPct !== null && ` · ${t("est. pace", "прогноз")} ${fmtPct(item.forecastAprPct, 1)}`}
       </small>
     );

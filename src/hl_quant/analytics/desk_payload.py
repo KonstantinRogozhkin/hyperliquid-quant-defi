@@ -14,6 +14,7 @@ import pandas as pd
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
+from hl_quant.domain.return_evidence import return_evidence
 from hl_quant.domain.share_history import (
     last_tick_upto,
     FUND_MGMT_FEE_PCT,
@@ -748,6 +749,7 @@ def build_desk_analytics_payload(
             parquet_cache=parquet_cache,
         )
         row["readiness"] = rd
+        row["evidence"] = return_evidence(row, rd)
         row["capacity"] = cap
         row["strategy_id"] = canonical_strategy_id(rid)
         row["mode"] = strategy_mode(rid)

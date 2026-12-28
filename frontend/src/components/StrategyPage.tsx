@@ -11,8 +11,9 @@ import type { AnalyticsPayload, OverviewPayload, StrategyDetailPayload } from ".
 import { buildCatalogRows } from "../strategyCatalog";
 import { strategyChartPoints, type ChartMode, type FeeMode, type Range } from "../strategyChart";
 import { EntryHaltNotice } from "./EntryHaltNotice";
+import { ReadinessScores, ReadinessText, ReturnHeadline, SharpeNote } from "./EvidenceParts";
 import { ExecutionDryRunCard } from "./ExecutionDryRunCard";
-import { PnlWaterfall, PositionsTable, ScoreBar, tierLabel } from "./StrategyDetailModal";
+import { PnlWaterfall, PositionsTable } from "./StrategyDetailModal";
 import { StrategyGuideBody } from "./StrategyGuidePanel";
 import { MonthlyTable, ReserveStrategyPage, StrategyNotFoundPage } from "./StrategyPageFallback";
 
@@ -150,9 +151,7 @@ export function StrategyPage({
   const s = detail?.summary;
   const net = fee === "net";
   const ret = net ? s?.net_returns : s?.gross_returns;
-  const apy = net ? s?.net_apy : s?.gross_apy;
   const sharpe = net ? s?.sharpe_net : s?.sharpe_gross;
-  const sortino = net ? s?.sortino_net : s?.sortino_gross;
   const maxDd = net ? s?.max_dd_net_pct : s?.max_dd_gross_pct;
   const monthly = (net ? s?.monthly_net : s?.monthly_gross) ?? [];
   const cap = s?.capacity;
@@ -213,16 +212,13 @@ export function StrategyPage({
                 {groupMeta && <span className="sp-chip is-accent">{lang === "ru" ? groupMeta.ru : groupMeta.en}</span>}
                 <span className="sp-chip">{phase === "live" ? t("On-chain live", "Ончейн Live") : t("Paper, demo capital", "Paper, демо-капитал")}</span>
                 {readiness && (
-                  <span className="sp-chip">{tierLabel(readiness.tier, t)} · {fx(readiness.score_pct, 0)}/100</span>
+                  <span className="sp-chip"><ReadinessText row={s} /></span>
                 )}
                 {days !== null && <span className="sp-chip">{fx(days, 0)} {t("days of history", "дн. истории")}</span>}
               </div>
             </div>
             <div className="sp-hero-apy">
-              <div>
-                <b className={signCls(apy?.all_time, 1)}>{apy?.all_time == null ? "—" : `${fmtPct(apy.all_time, 2, false)} APY`}</b>
-                <span>{net ? t("Net return, annualized", "Чистая доходность, годовых") : t("Gross return, annualized", "Валовая доходность, годовых")}</span>
-              </div>
+              <ReturnHeadline row={s} net={net} />
               {leverage !== null && leverage > 0.05 && (
                 <span className="sp-lev" title={t("Current leverage", "Текущее плечо")}>{fx(leverage, 1)}x</span>
               )}
@@ -254,7 +250,7 @@ export function StrategyPage({
             <div className="sp-kpi">
               <span>{t("Sharpe ratio", "Коэф. Шарпа")}</span>
               <b>{fx(sharpe ?? null, 2)}</b>
-              <small>Sortino {fx(sortino ?? null, 2)}</small>
+              <SharpeNote row={s} net={net} />
             </div>
             <div className="sp-kpi">
               <span>{t("Max drawdown", "Макс. просадка")}</span>
@@ -330,16 +326,7 @@ export function StrategyPage({
           <section className="sp-card sp-grid-2">
             <div>
               <h3 className="sp-card-title">{t("Readiness score", "Оценка готовности")}</h3>
-              {readiness ? (
-                <div className="sd-scores">
-                  <ScoreBar k="sdAxSharpe" value={readiness.axes.sharpe} />
-                  <ScoreBar k="sdAxDrawdown" value={readiness.axes.drawdown} />
-                  <ScoreBar k="sdAxNeutrality" value={readiness.axes.neutrality} />
-                  <ScoreBar k="sdAxExecution" value={readiness.axes.execution} />
-                  <ScoreBar k="sdAxPayback" value={readiness.axes.payback} />
-                  <ScoreBar k="sdAxTrack" value={readiness.axes.track_record} />
-                </div>
-              ) : <div className="sp-empty">{t("Not computed yet.", "Ещё не рассчитана.")}</div>}
+              {readiness ? <ReadinessScores row={s} /> : <div className="sp-empty">{t("Not computed yet.", "Ещё не рассчитана.")}</div>}
             </div>
             <div>
               <h3 className="sp-card-title">{t("Risks and protections", "Риски и защита")}</h3>

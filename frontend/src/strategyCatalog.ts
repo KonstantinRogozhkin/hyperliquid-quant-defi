@@ -4,6 +4,7 @@
  * so those components stay well within their size ratchet baselines.
  */
 
+import { shownReadiness } from "./evidence";
 import { fundShareDailyUsd, resolveDisplayApr, sinceStartReturnPct, type DisplayAprKind } from "./displayApr";
 import { fmtDuration, num } from "./helpers";
 import { getStrategyGuide, type StrategyGuide, type StrategyGuideGroup } from "./strategyGuides";
@@ -343,8 +344,9 @@ export function buildCatalogRows(
 
     const maxDdPct = num(lb?.max_dd_net_pct);
     const currentDdPct = num(lb?.current_dd_net_pct);
-    const readinessScore = num(lb?.readiness?.score_pct);
-    const readinessTier = lb?.readiness?.tier ?? null;
+    const readiness = shownReadiness(lb);
+    const readinessScore = num(readiness?.scorePct);
+    const readinessTier = readiness?.grade ?? null;
 
     const overviewPosCount = countOverviewPositions(data, id);
     const openPositionsCount =

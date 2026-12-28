@@ -1433,6 +1433,21 @@
     "dd_recovery_net_days": 14.0,
     "elapsed_days": 25.0,
     "equity_usd": 50999.99,
+    "evidence": {
+     "axes": {
+      "drawdown": 99.5,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 0.0,
+      "track_record": 28.9
+     },
+     "days": 26,
+     "min_days": 90,
+     "score_pct": 64.0,
+     "sharpe_low95": -3.56,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -1603,7 +1618,9 @@
     "share_price_gross": 1.02,
     "share_price_net": 1.0154,
     "sharpe_gross": 3.37,
+    "sharpe_gross_low95": -3.06,
     "sharpe_net": 2.85,
+    "sharpe_net_low95": -3.56,
     "sortino_gross": 5.84,
     "sortino_net": 4.67,
     "strategy_id": "spot_perp_paper"
@@ -1628,6 +1645,21 @@
     "dd_recovery_net_days": 14.0,
     "elapsed_days": 25.0,
     "equity_usd": 50999.93,
+    "evidence": {
+     "axes": {
+      "drawdown": 99.8,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 0.0,
+      "track_record": 28.9
+     },
+     "days": 26,
+     "min_days": 90,
+     "score_pct": 64.1,
+     "sharpe_low95": -3.42,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -1798,7 +1830,9 @@
     "share_price_gross": 1.02,
     "share_price_net": 1.0154,
     "sharpe_gross": 3.7,
+    "sharpe_gross_low95": -3.04,
     "sharpe_net": 3.27,
+    "sharpe_net_low95": -3.42,
     "sortino_gross": 5.95,
     "sortino_net": 5.03,
     "strategy_id": "cross_dex_paper"
@@ -1823,6 +1857,21 @@
     "dd_recovery_net_days": 1.0,
     "elapsed_days": 4.0,
     "equity_usd": 50120.11,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 0.0,
+      "track_record": 5.6
+     },
+     "days": 5,
+     "min_days": 90,
+     "score_pct": 61.8,
+     "sharpe_low95": null,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -1994,7 +2043,9 @@
     "share_price_gross": 1.0024,
     "share_price_net": 1.0018,
     "sharpe_gross": null,
+    "sharpe_gross_low95": null,
     "sharpe_net": null,
+    "sharpe_net_low95": null,
     "sortino_gross": null,
     "sortino_net": null,
     "strategy_id": "stat_arb_paper"
@@ -2019,6 +2070,21 @@
     "dd_recovery_net_days": 11.0,
     "elapsed_days": 25.0,
     "equity_usd": 50999.83,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 0.0,
+      "track_record": 28.9
+     },
+     "days": 26,
+     "min_days": 90,
+     "score_pct": 64.1,
+     "sharpe_low95": -2.12,
+     "status": "unproven"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": null,
@@ -2189,7 +2255,9 @@
     "share_price_gross": 1.02,
     "share_price_net": 1.0154,
     "sharpe_gross": 4.79,
+    "sharpe_gross_low95": -2.06,
     "sharpe_net": 4.56,
+    "sharpe_net_low95": -2.12,
     "sortino_gross": 7.91,
     "sortino_net": 7.48,
     "strategy_id": "hip3_paper"
@@ -2273,7 +2341,9 @@
     "share_price_gross": 1.0809,
     "share_price_net": 1.0809,
     "sharpe_gross": 1.94,
+    "sharpe_gross_low95": -2.06,
     "sharpe_net": 1.94,
+    "sharpe_net_low95": -2.06,
     "sortino_gross": 2.9,
     "sortino_net": 2.9,
     "spot_price_usd": 86914.0988,
@@ -2358,7 +2428,9 @@
     "share_price_gross": 0.8785,
     "share_price_net": 0.8785,
     "sharpe_gross": -3.26,
+    "sharpe_gross_low95": -7.27,
     "sharpe_net": -3.26,
+    "sharpe_net_low95": -7.27,
     "sortino_gross": -4.09,
     "sortino_net": -4.09,
     "spot_price_usd": 2223.7636,
@@ -2443,7 +2515,9 @@
     "share_price_gross": 1.0596,
     "share_price_net": 1.0596,
     "sharpe_gross": 1.09,
+    "sharpe_gross_low95": -2.83,
     "sharpe_net": 1.09,
+    "sharpe_net_low95": -2.83,
     "sortino_gross": 1.75,
     "sortino_net": 1.75,
     "spot_price_usd": 158.0953,
@@ -2528,7 +2602,9 @@
     "share_price_gross": 0.9409,
     "share_price_net": 0.9409,
     "sharpe_gross": -1.13,
+    "sharpe_gross_low95": -5.16,
     "sharpe_net": -1.13,
+    "sharpe_net_low95": -5.16,
     "sortino_gross": -1.69,
     "sortino_net": -1.69,
     "spot_price_usd": 18.5762,
@@ -2613,7 +2689,9 @@
     "share_price_gross": 1.2181,
     "share_price_net": 1.2181,
     "sharpe_gross": 4.17,
+    "sharpe_gross_low95": 0.02,
     "sharpe_net": 4.17,
+    "sharpe_net_low95": 0.02,
     "sortino_gross": 6.73,
     "sortino_net": 6.73,
     "spot_price_usd": 3157.4075,

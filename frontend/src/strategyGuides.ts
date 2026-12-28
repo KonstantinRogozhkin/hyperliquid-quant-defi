@@ -441,34 +441,34 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Объединяет два признака: насколько фандинг монеты расходится с её собственной ценой (30 дней) и насколько устойчиво её движение (14 дней, Variance Ratio) — фактор мало связан с суточным откатом.",
     },
     neutrality: {
-      en: "Dollar- and BTC-beta neutral basket across top-30 liquid Hyperliquid coins (LIQ30), with post-deadband neutrality projection (|net_delta| <= 2.5%).",
-      ru: "Долларово- и BTC-нейтральная корзина по топ-30 ликвидным монетам Hyperliquid (LIQ30) с контролем нейтральности после deadband (|net_delta| <= 2,5%).",
+      en: "Dollar- and BTC-beta neutral basket across liquid Hyperliquid coins (open interest from $6M, daily volume from $5M, usually about 20 coins), with post-deadband neutrality projection (|net_delta| <= 2.5%).",
+      ru: "Долларово- и BTC-нейтральная корзина по ликвидным монетам Hyperliquid (открытый интерес от $6M, оборот от $5M в день, обычно около 20 монет) с контролем нейтральности после deadband (|net_delta| <= 2,5%).",
     },
     howItWorks: {
-      en: "Blends 50/50: (1) the 30-day link between a coin's 8-hour move without BTC and its funding: we buy coins that rise without their funding rising, and short coins whose funding jumps together with the price; and (2) a 14-day Lo-MacKinlay Variance Ratio over 4h and 8h horizons (separating mean-reverting noise from persistent trending coins). Slow EMA(0.025) rebalancing keeps fees near zero.",
-      ru: "Смешивает 50/50: (1) связь 8-часового движения монеты без учёта BTC с её фандингом за 30 дней: покупаем монеты, которые растут без роста фандинга, и шортим те, где фандинг прыгает вместе с ценой; (2) 14-дневный Variance Ratio (горизонты 4ч и 8ч), отделяющий шумный откат от устойчивого движения. Медленный EMA(0,025) удерживает издержки почти на нуле.",
+      en: "Blends 50/50: (1) the 30-day link between a coin's 8-hour move without BTC and its funding: we buy coins that rise without their funding rising, and short coins whose funding jumps together with the price; and (2) a 14-day Lo-MacKinlay Variance Ratio over 4h and 8h horizons (separating mean-reverting noise from persistent trending coins). Known weakness: the EMA(0.025) smoothing holds on to old positions when most coins sit at their limit, so the book can differ a lot from today's signal. A shadow book without this flaw runs next to it.",
+      ru: "Смешивает 50/50: (1) связь 8-часового движения монеты без учёта BTC с её фандингом за 30 дней: покупаем монеты, которые растут без роста фандинга, и шортим те, где фандинг прыгает вместе с ценой; (2) 14-дневный Variance Ratio (горизонты 4ч и 8ч), отделяющий шумный откат от устойчивого движения. Известная слабость: сглаживание EMA(0,025) держится за старые позиции, когда большинство монет стоит на лимите, поэтому корзина может сильно отличаться от сегодняшнего сигнала. Рядом работает теневая книга без этого дефекта.",
     },
     howItEarns: {
       en: [
-        "Earns when moves backed by spot demand last longer than moves driven by leveraged perp chasers.",
+        "Meant to earn when moves backed by spot demand last longer than moves driven by leveraged perp chasers. The result comes from price moves, not from funding payments.",
         "Near-zero correlation to both 24h reversal and intraday session momentum, lowering total portfolio volatility.",
       ],
       ru: [
-        "Зарабатывает на том, что рост на спросе живёт дольше, чем рост на плечах трейдеров перпов.",
+        "Рассчитана на то, что рост на спросе живёт дольше, чем рост на плечах трейдеров перпов. Результат даёт движение цен, а не выплаты фандинга.",
         "Почти нулевая корреляция с 24-часовым откатом и дневным импульсом — снижает общую волатильность портфеля.",
       ],
     },
     example: {
-      en: "Every rally of Coin X this month came with a jump in its funding, and the price kept falling back. Coin Y climbs steadily while its funding stays flat. We short X and buy Y smoothly over weeks, with minimal trading.",
-      ru: "Каждый рост Монеты X за месяц шёл вместе со скачком фандинга, и цена откатывалась. Монета Y растёт ровно, а её фандинг не меняется. Алгоритм плавно держит шорт X и лонг Y неделями почти без торговых комиссий.",
+      en: "Every rally of Coin X this month came with a jump in its funding, and the price kept falling back. Coin Y climbs steadily while its funding stays flat. We short X and buy Y. Half of the closed positions last less than a day, a few last for weeks.",
+      ru: "Каждый рост Монеты X за месяц шёл вместе со скачком фандинга, и цена откатывалась. Монета Y растёт ровно, а её фандинг не меняется. Алгоритм держит шорт X и лонг Y. Половина закрытых позиций живёт меньше суток, некоторые — неделями.",
     },
     whenItShines: {
-      en: "All-weather perp regimes, especially slow drift weeks and high-dispersion funding cycles where ultra-low turnover shines.",
-      ru: "Всепогодный режим перпов, особенно недели спокойного дрейфа и устойчивых перекосов фандинга, где решает минимальный оборот.",
+      en: "Weeks when funding diverges widely between coins and prices drift slowly. In the replay most of the profit came from the second half of 2026, so it is not an all-weather strategy.",
+      ru: "Недели, когда фандинг сильно расходится между монетами, а цены движутся спокойно. В проверке на истории большая часть прибыли пришлась на вторую половину 2026 года, так что всепогодной её не назвать.",
     },
     risksAndGuards: {
-      en: "Main risk is multi-week crowded squeezes on negative-funding laggards. Protected by volatility-scaled weights, slow EMA(0.025) rebalancing, LIQ30 liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
-      ru: "Главный риск — затяжной шорт-сквиз в отстающих монетах. Защита: веса с поправкой на волатильность, медленный EMA(0,025), фильтр LIQ30, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
+      en: "The edge is not proven yet: the result depends on the launch date. Trading costs about 14% of capital a year (December 2026). The main market risk is a multi-week crowded squeeze on negative-funding laggards. Protected by volatility-scaled weights, slow EMA(0.025) rebalancing, liquidity caps, BTC-beta neutralization, post-deadband neutrality guard, and drawdown brakes (8% half / 12% halt).",
+      ru: "Преимущество пока не доказано: результат зависит от даты запуска. Торговые издержки — около 14% капитала в год (декабрь 2026). Главный рыночный риск — затяжной шорт-сквиз в отстающих монетах. Защита: веса с поправкой на волатильность, медленный EMA(0,025), фильтр ликвидности, обнуление BTC-беты, контроль дельты после deadband и авто-тормоз при просадке 8% (стоп на 12%).",
     },
   },
   boros_paper: {

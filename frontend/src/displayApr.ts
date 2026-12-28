@@ -7,8 +7,15 @@
 import { num } from "./helpers";
 import type { AnalyticsPayload, LeaderboardRow, OverviewPayload, PaybackStrategyRow } from "./types";
 
-/** `loss` is the raw net return since the start (the backend never annualizes a loss), not an APR. */
-export type DisplayAprKind = "realized" | "loss" | "rate" | "forecast" | null;
+/**
+ * `loss` and `unproven` are the raw net return since the start, not an APR: the backend never annualizes a loss,
+ * and a gain that cannot be told from luck yet has no yearly rate worth showing.
+ */
+export type DisplayAprKind = "realized" | "loss" | "unproven" | "rate" | "forecast" | null;
+
+export function isPeriodReturn(kind: DisplayAprKind): boolean {
+  return kind === "loss" || kind === "unproven";
+}
 
 export interface DisplayApr {
   realizedAprPct: number | null;
@@ -76,7 +83,10 @@ export function fundShareDailyUsd(
   return bookDailyUsd * (allocationUsd / bookEquityUsd);
 }
 
-/** Prefer the realized APY, then the realized loss; the live reserve rate and the forecast pace are the fallback. */
+/**
+ * Prefer the realized APY (the plain return while it is unproven), then the realized loss; the live reserve rate and
+ * the forecast pace are the fallback.
+ */
 export function resolveDisplayApr({
   id,
   isMaster,
@@ -103,11 +113,14 @@ export function resolveDisplayApr({
   const realizedAprPct =
     num(leaderboard?.net_apy?.all_time) ?? (isMaster ? num(payback?.observed_net_apr_pct) : null);
   const forecastAprPct = num(payback?.current_net_apr_pct);
-  if (realizedAprPct !== null) {
-    return { realizedAprPct, forecastAprPct, displayAprPct: realizedAprPct, displayAprKind: "realized" };
-  }
   // `net_apy` is null for any loss, so "no APY" on its own does not mean "no result yet".
   const netReturnPct = sinceStartReturnPct(id, payback, leaderboard);
+  if (realizedAprPct !== null) {
+    if (leaderboard?.evidence?.status === "unproven" && netReturnPct !== null) {
+      return { realizedAprPct, forecastAprPct, displayAprPct: netReturnPct, displayAprKind: "unproven" };
+    }
+    return { realizedAprPct, forecastAprPct, displayAprPct: realizedAprPct, displayAprKind: "realized" };
+  }
   if (netReturnPct !== null && netReturnPct <= -LOSS_FLOOR_PCT) {
     return { realizedAprPct, forecastAprPct, displayAprPct: netReturnPct, displayAprKind: "loss" };
   }

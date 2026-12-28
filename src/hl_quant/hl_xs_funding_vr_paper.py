@@ -1,16 +1,16 @@
 """Cross-Sectional Funding Decoupling + Variance-Ratio Paper Sleeve (HyperCore LIQ30, 1h EMA).
 
-Empirically validated on 575.4 days across 4 independent sub-eras & 2 exchanges
-(365d prior-year Binance USD-M + 224d OOS + 180d pure native HyperCore HL195, ``W4_NFRC30_VR14_Z``):
-- Signal composite (50/50 winsorized z-scores):
+The live numbers are not evidence of an edge: the target EMA is fed back through the projection, so the book
+depends on its launch date. In an 18-month replay on Hyperliquid funding NFRC alone made money and the variance
+ratio did not; the ``nfrc_linear`` shadow book tests that forward (``docs/reports/xs-funding-vr-deep-test.md``).
+
+Signal composite (50/50 winsorized z-scores):
   1. **Spot-vs-Perp Funding Decoupling (``NFRC_30d``, 50%):** ``-corr_30d(resid_8h, fund_8h)`` —
      longs spot-led rallies with muted/falling funding and shorts fragile leveraged perp-FOMO chases.
+     Needs Hyperliquid's own funding: on Binance funding it ranks coins differently.
   2. **Multi-Horizon Variance Ratio (``VR_14d``, 50%):** ``0.5 * (log(Var_4h/(4*Var_1h)) + log(Var_8h/(8*Var_1h)))``
      on 14d BTC-residual hourly returns — longs informed persistent order flow and shorts choppy
      mean-reverting stop-hunt regimes.
-- Strictly orthogonal to all live sleeves & CLV (``max |corr| <= 0.15``), OOS Sharpe ``3.31``
-  (``p = 0.0006``, ``+104.9%`` APY, MaxDD ``6.61%``, ``100%`` positive 90d windows, native HL195
-  Sharpe ``2.10`` / MaxDD ``5.82%``).
 
 Reuses the battle-tested accounting, realized ``fundingHistory`` settlement, two-stage NAV sanity
 guard, post-deadband neutrality projection, and Tier-0 reserve sweep engine from

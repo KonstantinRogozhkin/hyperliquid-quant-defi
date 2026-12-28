@@ -835,7 +835,9 @@
     "share_price_gross": 1.0223,
     "share_price_net": 1.019,
     "sharpe_gross": 22.53,
+    "sharpe_gross_low95": 17.52,
     "sharpe_net": 20.75,
+    "sharpe_net_low95": 16.02,
     "sortino_gross": 159.78,
     "sortino_net": 135.52,
     "strategy_id": "autopilot",
@@ -876,6 +878,21 @@
     "dd_recovery_net_days": 2.0,
     "elapsed_days": 44.0,
     "equity_usd": 101766.04,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 100.0,
+      "track_record": 50.0
+     },
+     "days": 45,
+     "min_days": 90,
+     "score_pct": 91.2,
+     "sharpe_low95": 22.84,
+     "status": "early"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": 14.44,
@@ -1046,7 +1063,9 @@
     "share_price_gross": 1.0172,
     "share_price_net": 1.0128,
     "sharpe_gross": 33.57,
+    "sharpe_gross_low95": 25.82,
     "sharpe_net": 29.88,
+    "sharpe_net_low95": 22.84,
     "sortino_gross": 430.77,
     "sortino_net": 299.74,
     "strategy_id": "spot_perp_paper"
@@ -1071,6 +1090,21 @@
     "dd_recovery_net_days": 8.0,
     "elapsed_days": 44.0,
     "equity_usd": 101644.06,
+    "evidence": {
+     "axes": {
+      "drawdown": 100.0,
+      "execution": 100.0,
+      "neutrality": 100.0,
+      "payback": 75.0,
+      "sharpe": 100.0,
+      "track_record": 50.0
+     },
+     "days": 45,
+     "min_days": 90,
+     "score_pct": 91.2,
+     "sharpe_low95": 7.46,
+     "status": "early"
+    },
     "fee_schedule": "1% mgmt / 20% HWM",
     "gross_apy": {
      "30d": 15.9,
@@ -1241,7 +1275,9 @@
     "share_price_gross": 1.0155,
     "share_price_net": 1.0114,
     "sharpe_gross": 13.47,
+    "sharpe_gross_low95": 8.62,
     "sharpe_net": 12.17,
+    "sharpe_net_low95": 7.46,
     "sortino_gross": 43.93,
     "sortino_net": 36.64,
     "strategy_id": "cross_dex_paper"
@@ -1323,7 +1359,9 @@
     "share_price_gross": 0.8203,
     "share_price_net": 0.8203,
     "sharpe_gross": -3.57,
+    "sharpe_gross_low95": -8.39,
     "sharpe_net": -3.57,
+    "sharpe_net_low95": -8.39,
     "sortino_gross": -4.36,
     "sortino_net": -4.36,
     "spot_price_usd": 65827.4559,

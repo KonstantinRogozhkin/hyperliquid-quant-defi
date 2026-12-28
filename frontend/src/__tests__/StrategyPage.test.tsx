@@ -149,3 +149,62 @@ it("renders a clean not-found card on unknown strategy 404 instead of raw HTTP 4
   await userEvent.setup().click(within(notFound).getByRole("button", { name: "Back to strategy catalog" }));
   expect(onBack).toHaveBeenCalled();
 });
+
+const readiness = {
+  score_pct: 98.1,
+  tier: "Curated Core",
+  recommended_cap_weight_pct: 35,
+  axes: { sharpe: 100, drawdown: 90.4, neutrality: 100, execution: 100, payback: 100, track_record: 100 },
+};
+/** xs_funding_vr_paper on 2026-12-28: 24 lucky days. */
+const lucky = {
+  ...detail,
+  summary: {
+    ...detail.summary,
+    net_returns: { all_time: 7.68, "30d": null },
+    net_apy: { all_time: 223.69, "30d": null },
+    sharpe_net: 5.18,
+    sharpe_net_low95: -1.73,
+    days_tracked: 24,
+    readiness,
+    evidence: {
+      status: "unproven", sharpe_low95: -1.73, days: 24, min_days: 90, score_pct: 65.8,
+      axes: { ...readiness.axes, sharpe: 0, track_record: 26.7 },
+    },
+  },
+} as unknown as StrategyDetailPayload;
+
+async function openPage(payload: StrategyDetailPayload) {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 })));
+  render(
+    <LangProvider>
+      <StrategyPage strategyId="xs_funding_vr_paper" data={null} analytics={null} onBack={() => undefined} />
+    </LangProvider>,
+  );
+  const page = screen.getByTestId("strategy-page");
+  await waitFor(() => expect(page).toHaveTextContent("/100"));
+  return page;
+}
+
+it("does not annualize a result that cannot be told from luck", async () => {
+  const page = await openPage(lucky);
+  expect(page).not.toHaveTextContent("223");
+  expect(page).not.toHaveTextContent("APY");
+  expect(page).toHaveTextContent("Net return over 24 days");
+  expect(page).toHaveTextContent("Not annualized: not proven yet");
+  expect(page).toHaveTextContent("Not proven · 66/100");
+  expect(page).not.toHaveTextContent("Curated Core");
+  expect(page).toHaveTextContent("Lower bound (95%): -1.7");
+  await userEvent.setup().click(screen.getByRole("tab", { name: "Risks" }));
+  expect(page).toHaveTextContent("Sharpe is above -1.7");
+});
+
+it("shows the tier and the yearly rate of a proven strategy", async () => {
+  const proven = {
+    ...lucky,
+    summary: { ...lucky.summary, evidence: { status: "proven", sharpe_low95: 2.4, days: 200, min_days: 90, score_pct: 98.1, axes: readiness.axes } },
+  } as unknown as StrategyDetailPayload;
+  const page = await openPage(proven);
+  expect(page).toHaveTextContent("224% APY");
+  expect(page).toHaveTextContent("Curated Core · 98/100");
+});

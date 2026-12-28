@@ -1404,6 +1404,17 @@ export interface StrategyReadinessSummary {
   };
 }
 
+/** How much of the readiness score the history supports. Absent for the fund itself and for benchmarks. */
+export interface ReturnEvidence {
+  /** unproven: the 95% lower bound of the net Sharpe is not above zero; early: above zero, under `min_days`. */
+  status: "unproven" | "early" | "proven";
+  sharpe_low95: number | null;
+  days: number;
+  min_days: number;
+  score_pct: number;
+  axes: StrategyReadinessSummary["axes"];
+}
+
 export interface StrategyCapacitySummary {
   capacity_cap_usd: number;
   allocated_usd: number;
@@ -1478,6 +1489,9 @@ export interface LeaderboardRow {
   sortino_net: number | null;
   psr_gross_pct?: number | null;
   psr_net_pct?: number | null;
+  /** One-sided 95% lower bound of the Sharpe ratio. */
+  sharpe_gross_low95?: number | null;
+  sharpe_net_low95?: number | null;
   metrics_by_window?: Record<string, { return_pct: number | null; [key: string]: unknown }>;
   max_dd_gross_pct: number;
   max_dd_net_pct: number;
@@ -1498,6 +1512,7 @@ export interface LeaderboardRow {
   monthly_gross: MonthlyReturnRow[];
   monthly_net: MonthlyReturnRow[];
   readiness?: StrategyReadinessSummary;
+  evidence?: ReturnEvidence;
   capacity?: StrategyCapacitySummary;
   tier0_benchmark?: Tier0BenchmarkSummary | null;
   idle_cash_drag?: IdleCashDragSummary | null;

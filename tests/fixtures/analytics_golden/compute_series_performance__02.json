@@ -73,7 +73,9 @@
   "share_price_gross": 0.9447,
   "share_price_net": 0.9447,
   "sharpe_gross": null,
+  "sharpe_gross_low95": null,
   "sharpe_net": null,
+  "sharpe_net_low95": null,
   "sortino_gross": null,
   "sortino_net": null
  }
