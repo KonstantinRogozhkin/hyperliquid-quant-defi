@@ -43,6 +43,7 @@ __all__ = [
 
 _TRAIN_DATASET = "crypto/v2.0/train.parquet"
 _LIVE_DATASET = "crypto/v2.0/live.parquet"
+_META_HIST_DATASET = "crypto/v2.0/historical_meta_models.parquet"
 _TARGETS: tuple[tuple[str, float], ...] = (
     ("target_binned_return_20", 0.70),
     ("target_binned_return_60", 0.30),
@@ -54,6 +55,7 @@ _MACRO_INTERACTION_COLS = (
     "feature_volume_avg_20d",
 )
 _MIN_HL_TRAIN_ROWS = 500
+_MIN_META_TRAIN_ROWS = 500
 _MIN_OVERLAY_COINS = 5
 _CACHE_TTL_S = 86_400.0
 
@@ -72,10 +74,12 @@ class NumeraiCryptoConfig:
     hgb_min_samples_leaf: int = 80
     ridge_weight: float = 0.45
     hl_overlay_weight: float = 0.30
+    meta_resid_weight: float = 0.35
     random_seed: int = 42
     models: tuple[tuple[str, str], ...] = (
         ("exploit3_hl_macro", "hl_macro"),
         ("exploit3_hl_macro_hc", "hl_macro_hc"),
+        ("exploit3_hl_mresid", "hl_metaresid"),
     )
 
 
@@ -228,8 +232,9 @@ def train_and_predict_numerai_crypto(
     live_df: pd.DataFrame,
     macro_panel: pd.DataFrame | None = None,
     hl_panel: pd.DataFrame | None = None,
+    meta_hist_df: pd.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Train base+macro and optional HyperCore overlay models and write validated CSVs."""
+    """Train base+macro, HyperCore overlay, and meta-residual models and write validated CSVs."""
     cfg.cache_dir.mkdir(parents=True, exist_ok=True)
     tr = _normalize_symbol_date(train_df)
     lv = _normalize_symbol_date(live_df)
@@ -269,6 +274,8 @@ def train_and_predict_numerai_crypto(
 
     used_hypercore = False
     hl_live_overlap = 0
+    hl_scores = np.full(len(lv), 0.5, dtype=np.float64)
+    hl_mask = np.zeros(len(lv), dtype=bool)
     hl_pred_live = base_live.copy()
     if hl_panel is not None and not hl_panel.empty:
         hp = _normalize_symbol_date(hl_panel)
@@ -290,7 +297,6 @@ def train_and_predict_numerai_crypto(
                 y_tr_hl = tr_hl["target_binned_return_20"].to_numpy(dtype=np.float64)
                 X_lv_hl = lv_hl.loc[hl_mask, hl_cols].fillna(0.5).to_numpy(dtype=np.float32)
                 hl_sub_pred = _fit_predict_blend(X_tr_hl, y_tr_hl, X_lv_hl, cfg)
-                hl_scores = np.full(len(lv), 0.5, dtype=np.float64)
                 hl_scores[hl_mask] = hl_sub_pred
                 hl_pred_live = np.clip(
                     apply_hl_overlay(base_live, hl_scores, hl_mask, weight=cfg.hl_overlay_weight),
@@ -299,11 +305,51 @@ def train_and_predict_numerai_crypto(
                 )
                 used_hypercore = True
 
+    used_meta_residual = False
+    meta_resid_live = hl_pred_live.copy()
+    if meta_hist_df is not None and not meta_hist_df.empty and "target_binned_return_20" in tr.columns:
+        mh = _normalize_symbol_date(meta_hist_df)
+        pred_col = "meta_pred" if "meta_pred" in mh.columns else ("prediction" if "prediction" in mh.columns else "")
+        if pred_col:
+            mh = mh.rename(columns={pred_col: "meta_pred"})[["symbol", "date", "meta_pred"]]
+            tr_m = tr[["symbol", "date", "target_binned_return_20", *feat_cols]].merge(
+                mh, on=["symbol", "date"], how="inner"
+            )
+            tr_m = tr_m.dropna(subset=["target_binned_return_20", "meta_pred"])
+            if len(tr_m) >= _MIN_META_TRAIN_ROWS:
+                y_raw_m = tr_m["target_binned_return_20"].to_numpy(dtype=np.float64)
+                m_vals = tr_m["meta_pred"].to_numpy(dtype=np.float64)
+                yc = y_raw_m - float(np.mean(y_raw_m))
+                mc = m_vals - float(np.mean(m_vals))
+                beta = float(np.dot(yc, mc) / max(float(np.dot(mc, mc)), 1e-12))
+                y_resid = yc - beta * mc
+                X_tr_m = tr_m[feat_cols].fillna(0.5).to_numpy(dtype=np.float32)
+                p_resid_live = _fit_predict_blend(X_tr_m, y_resid, X_lv, cfg)
+                w_r = float(np.clip(cfg.meta_resid_weight, 0.0, 1.0))
+                blended_mr = np.clip(
+                    _rank_01((1.0 - w_r) * base_live + w_r * _rank_01(p_resid_live)),
+                    0.001,
+                    0.999,
+                )
+                if used_hypercore:
+                    blended_mr = np.clip(
+                        apply_hl_overlay(blended_mr, hl_scores, hl_mask, weight=cfg.hl_overlay_weight),
+                        0.001,
+                        0.999,
+                    )
+                meta_resid_live = blended_mr
+                used_meta_residual = True
+
     expected_symbols = lv["symbol"].tolist()
     live_date = str(pd.Timestamp(lv["date"].max()).date())
     outputs: list[dict[str, Any]] = []
     for model_name, variant in cfg.models:
-        preds = hl_pred_live if variant == "hl_macro_hc" else base_live
+        if variant == "hl_metaresid":
+            preds = meta_resid_live
+        elif variant == "hl_macro_hc":
+            preds = hl_pred_live
+        else:
+            preds = base_live
         sub_df = pd.DataFrame({"symbol": expected_symbols, "prediction": preds})
         validate_numerai_crypto_df(sub_df, expected_symbols)
         csv_path = cfg.cache_dir / f"submission_{model_name}.csv"
@@ -317,7 +363,8 @@ def train_and_predict_numerai_crypto(
                 "submission_path": str(csv_path),
                 "n_rows": len(sub_df),
                 "pred_std": round(float(sub_df["prediction"].std()), 4),
-                "used_hypercore": used_hypercore if variant == "hl_macro_hc" else False,
+                "used_hypercore": used_hypercore if variant in ("hl_macro_hc", "hl_metaresid") else False,
+                "used_meta_residual": used_meta_residual if variant == "hl_metaresid" else False,
             }
         )
 
@@ -327,6 +374,7 @@ def train_and_predict_numerai_crypto(
         "n_features": len(feat_cols),
         "n_macro_interactions": len(macro_inter_cols),
         "used_hypercore": used_hypercore,
+        "used_meta_residual": used_meta_residual,
         "hl_live_overlap": hl_live_overlap,
         "models": outputs,
     }
@@ -365,8 +413,9 @@ def _load_or_refresh_hl_panel(
                 start_ms=start_ms,
                 end_ms=end_ms,
                 cfg=cc_cfg,
-                max_workers=4,
+                max_workers=6,
                 include_funding=True,
+                tail_only=bool(cached_coins),
             )
         except Exception as exc:
             note_degraded(__name__, "refresh_hypercore_for_numerai_crypto", exc)
@@ -449,6 +498,16 @@ def run_daily_numerai_crypto(
         train_df = pd.read_parquet(train_path)
         live_df = pd.read_parquet(live_path)
 
+        meta_hist_df: pd.DataFrame | None = None
+        if any(variant == "hl_metaresid" for _name, variant in cfg.models):
+            meta_hist_path = cfg.cache_dir / "historical_meta_models.parquet"
+            try:
+                if not meta_hist_path.is_file() or (time.time() - meta_hist_path.stat().st_mtime) > _CACHE_TTL_S:
+                    cli.download_dataset(_META_HIST_DATASET, meta_hist_path)
+                meta_hist_df = pd.read_parquet(meta_hist_path)
+            except Exception as exc:
+                note_degraded(__name__, "refresh_meta_hist_for_numerai_crypto", exc)
+
         macro_panel: pd.DataFrame | None = None
         try:
             refresh_macro_caches()
@@ -477,6 +536,7 @@ def run_daily_numerai_crypto(
             live_df=live_df,
             macro_panel=macro_panel,
             hl_panel=hl_panel,
+            meta_hist_df=meta_hist_df,
         )
 
         submitted: list[dict[str, Any]] = []

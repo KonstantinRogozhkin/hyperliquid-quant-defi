@@ -597,3 +597,173 @@ def test_gpu_batch_never_falls_back_to_colab_cpu(
         )
     assert len(new_cmds) == 1
     assert "--gpu" not in new_cmds[0]
+
+
+def test_colab_defers_experimental_batch_until_primary_submitted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cache")
+    cfg.cache_dir.mkdir(parents=True)
+    client = _StubCrowdCentClient()
+
+    monkeypatch.setattr(colab_runner, "_submitted_slots_for_current_period", lambda *_a, **_k: set())
+    monkeypatch.setattr(colab_runner, "_build_src_archive", lambda _r, dest: dest.write_bytes(b"tgz") and dest)
+
+    def fake_batch(*, batch_idx: int, slots: list[dict[str, Any]], **_kwargs: Any) -> dict[str, Any]:
+        # Make experimental batch 2 finish BEFORE primary batch 1.
+        if batch_idx == 1:
+            time.sleep(0.15)
+        out_slots: list[dict[str, Any]] = []
+        for sp in slots:
+            slot_num = int(sp["slot"])
+            pq = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
+            pd.DataFrame({"id": ["BTC", "ETH"], "pred_10d": [0.2, 0.8], "pred_30d": [0.3, 0.7]}).to_parquet(
+                pq, index=False
+            )
+            out_slots.append(
+                {
+                    "slot": slot_num,
+                    "preset": str(sp["preset"]),
+                    "is_experimental": bool(sp["is_experimental"]),
+                    "notes": "ok",
+                    "submission_path": str(pq),
+                }
+            )
+        return {
+            "session_name": f"hlcc-{batch_idx}",
+            "gpu_tier": "T4" if batch_idx == 1 else "CPU",
+            "hardware": {"gpu": "T4" if batch_idx == 1 else None},
+            "remote_wall_seconds": 10.0,
+            "total_wall_seconds": 15.0,
+            "inference_date": "2026-12-28",
+            "n_rows": 2,
+            "expected_ids": ["BTC", "ETH"],
+            "used_lightgbm": True,
+            "slots": out_slots,
+        }
+
+    monkeypatch.setattr(colab_runner, "_run_single_vm_batch", fake_batch)
+
+    res = run_daily_multi_slot_colab(
+        cfg,
+        include_experimental=True,
+        runtime=ColabRuntimeConfig(parallel_vms=2, colab_bin="colab", fallback_local=False),
+        cc_client=client,  # type: ignore[arg-type]
+    )
+    assert res["skipped"] is False
+    # Slot 1 MUST be submitted strictly before experimental Slots 2 and 3.
+    assert client.submitted[0] == 1
+    assert set(client.submitted) == {1, 2, 3, 4, 5}
+
+
+def test_slot5_spec_and_hypercore_tail_only_refresh(tmp_path: Path) -> None:
+    import httpx
+    from hl_quant.apps.crowdcent.features import MS_PER_HOUR, fetch_hypercore_candles_1h
+
+    specs = {int(s["slot"]): s for s in colab_runner.build_daily_slot_specs(CrowdCentConfig(), include_experimental=True)}
+    assert specs[5]["preset"] == "v5_champion"
+    assert specs[5]["neutralization"] == 0.25
+    assert specs[5]["hl_weight"] == 0.25
+
+    cache_dir = tmp_path / "hc"
+    (cache_dir / "candles").mkdir(parents=True)
+    # Seed a cached coin whose min_ts is much newer than start_ms (simulates newly listed coin).
+    end_ms = 1_798_500_000_000
+    start_ms = end_ms - 180 * 24 * MS_PER_HOUR
+    cached_min = end_ms - 30 * 24 * MS_PER_HOUR
+    cached_max = end_ms - 10 * MS_PER_HOUR
+    pd.DataFrame(
+        {
+            "open_ms": [cached_min, cached_max],
+            "close_ms": [cached_min + MS_PER_HOUR - 1, cached_max + MS_PER_HOUR - 1],
+            "open": [10.0, 11.0],
+            "high": [10.5, 11.5],
+            "low": [9.5, 10.5],
+            "close": [10.2, 11.2],
+            "volume": [100.0, 200.0],
+        }
+    ).to_parquet(cache_dir / "candles" / "NEWCOIN.parquet", index=False)
+
+    seen_starts: list[int] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        seen_starts.append(int(body["req"]["startTime"]))
+        return httpx.Response(200, json=[])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        fetch_hypercore_candles_1h(
+            http,
+            "NEWCOIN",
+            start_ms,
+            end_ms,
+            cache_dir=cache_dir,
+            tail_only=True,
+        )
+    assert seen_starts == [cached_max - 6 * MS_PER_HOUR]
+
+
+def test_hypercore_tail_only_funding_allows_stale_catchup_and_marks_exhausted(tmp_path: Path) -> None:
+    import httpx
+    from hl_quant.apps.crowdcent.features import MS_PER_HOUR, fetch_hypercore_funding_1h
+
+    cache_dir = tmp_path / "hc"
+    (cache_dir / "funding").mkdir(parents=True)
+    end_ms = 1_798_500_000_000
+    start_ms = end_ms - 180 * 24 * MS_PER_HOUR
+    stale_max = end_ms - 60 * 24 * MS_PER_HOUR  # > 41 days stale (needs >= 3 pages of 500h)
+    pd.DataFrame({"ts_ms": [stale_max], "funding_rate": [0.0001]}).to_parquet(
+        cache_dir / "funding" / "STALE.parquet", index=False
+    )
+
+    pages_seen = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal pages_seen
+        pages_seen += 1
+        body = json.loads(req.content.decode("utf-8"))
+        st = int(body["startTime"])
+        rows = [{"time": st + i * MS_PER_HOUR, "fundingRate": "0.0001"} for i in range(500)]
+        return httpx.Response(200, json=rows)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        out = fetch_hypercore_funding_1h(
+            http,
+            "STALE",
+            start_ms,
+            end_ms,
+            cache_dir=cache_dir,
+            max_pages=2,
+            tail_only=True,
+        )
+    assert pages_seen == 2
+    assert out.attrs.get("incomplete") is True
+
+    pages_seen = 0
+
+    def handler_catchup(req: httpx.Request) -> httpx.Response:
+        nonlocal pages_seen
+        pages_seen += 1
+        body = json.loads(req.content.decode("utf-8"))
+        st = int(body["startTime"])
+        if pages_seen < 3:
+            return httpx.Response(
+                200, json=[{"time": st + i * MS_PER_HOUR, "fundingRate": "0.0001"} for i in range(500)]
+            )
+        return httpx.Response(200, json=[{"time": end_ms - MS_PER_HOUR, "fundingRate": "0.0002"}])
+
+    with httpx.Client(transport=httpx.MockTransport(handler_catchup)) as http:
+        out2 = fetch_hypercore_funding_1h(
+            http,
+            "STALE",
+            start_ms,
+            end_ms,
+            cache_dir=cache_dir,
+            max_pages=16,
+            tail_only=True,
+        )
+    assert pages_seen == 3
+    assert out2.attrs.get("incomplete") is False

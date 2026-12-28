@@ -185,6 +185,7 @@ def test_run_daily_numerai_crypto_predict_only_and_idempotent_submit(
             return [
                 {"id": "id-macro", "name": "exploit3_hl_macro", "tournament": 12},
                 {"id": "id-macro-hc", "name": "exploit3_hl_macro_hc", "tournament": 12},
+                {"id": "id-metaresid", "name": "exploit3_hl_mresid", "tournament": 12},
             ]
 
         def submit_predictions(self, csv_path: Path, *, model_id: str) -> dict[str, Any]:
@@ -194,6 +195,11 @@ def test_run_daily_numerai_crypto_predict_only_and_idempotent_submit(
         def close(self) -> None:
             pass
 
+    meta_hist_rows = train_df.reset_index()[["symbol", "date"]].copy()
+    rng_m = np.random.default_rng(19)
+    meta_hist_rows["prediction"] = rng_m.uniform(0.05, 0.95, size=len(meta_hist_rows))
+    meta_hist_rows.to_parquet(cache_dir / "historical_meta_models.parquet", index=False)
+
     monkeypatch.setattr(pipeline, "refresh_macro_caches", lambda: {})
     monkeypatch.setattr(pipeline, "build_macro_regime_panel", lambda **_kw: pd.DataFrame())
     monkeypatch.setattr(pipeline, "_load_or_refresh_hl_panel", lambda *_a, **_kw: hl_panel)
@@ -202,6 +208,7 @@ def test_run_daily_numerai_crypto_predict_only_and_idempotent_submit(
     pred_res = run_daily_numerai_crypto(cfg, submit=False, client=_FakeClient())  # type: ignore[arg-type]
     assert pred_res["skipped"] is False
     assert pred_res["used_hypercore"] is True
+    assert pred_res["used_meta_residual"] is True
     assert pred_res["hl_live_overlap"] == 12
     assert submitted == []
 
@@ -210,12 +217,13 @@ def test_run_daily_numerai_crypto_predict_only_and_idempotent_submit(
     assert sorted(submitted) == [
         ("id-macro", "submission_exploit3_hl_macro.csv"),
         ("id-macro-hc", "submission_exploit3_hl_macro_hc.csv"),
+        ("id-metaresid", "submission_exploit3_hl_mresid.csv"),
     ]
 
     skip_res = run_daily_numerai_crypto(cfg, submit=True, client=_FakeClient())  # type: ignore[arg-type]
     assert skip_res["skipped"] is True
     assert skip_res["round_number"] == 1429
-    assert len(submitted) == 2
+    assert len(submitted) == 3
 
 
 def test_hypercore_overlay_includes_coins_missing_first_feature_and_bootstraps_empty_cache(
@@ -241,9 +249,11 @@ def test_hypercore_overlay_includes_coins_missing_first_feature_and_bootstraps_e
     assert res["hl_live_overlap"] == 12
 
     fetched_coins: list[str] = []
+    tail_flags: list[bool] = []
 
-    def fake_fetch(coins: list[str], **_kw: Any) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
+    def fake_fetch(coins: list[str], **kw: Any) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
         fetched_coins.extend(coins)
+        tail_flags.append(bool(kw.get("tail_only", False)))
         return {}, {}
 
     monkeypatch.setattr(pipeline, "fetch_hypercore_universe_panel", fake_fetch)
@@ -259,6 +269,28 @@ def test_hypercore_overlay_includes_coins_missing_first_feature_and_bootstraps_e
         is None
     )
     assert fetched_coins == ["BTC", "ETH"]
+    assert tail_flags == [False]
+
+    fetched_coins.clear()
+    tail_flags.clear()
+    seeded_cc = tmp_path / "seeded_cc"
+    (seeded_cc / "hypercore" / "candles").mkdir(parents=True)
+    pd.DataFrame(columns=["open_ms", "close_ms", "open", "high", "low", "close", "volume"]).to_parquet(
+        seeded_cc / "hypercore" / "candles" / "BTC.parquet", index=False
+    )
+    cfg_seeded = NumeraiCryptoConfig(cache_dir=tmp_path / "nc3", crowdcent_cache_dir=seeded_cc)
+    assert (
+        pipeline._load_or_refresh_hl_panel(
+            cfg_seeded,
+            ["BTC", "ETH"],
+            [pd.Timestamp("2026-12-20")],
+            pd.Timestamp("2026-12-25"),
+            refresh_hypercore=True,
+        )
+        is None
+    )
+    assert fetched_coins == ["BTC"]
+    assert tail_flags == [True]
 
     fetched_coins.clear()
     assert (

@@ -628,10 +628,18 @@ def run_daily_multi_slot_colab(
         colab_errors: list[dict[str, Any]] = []
         submit_errors: list[dict[str, Any]] = []
         slot_results: list[dict[str, Any]] = []
+        primary_ready = (primary_slot in already) or predict_only
+        deferred_exp_batches: list[dict[str, Any]] = []
 
         def _send_batch(vr: dict[str, Any]) -> None:
-            for out in vr["slots"]:
+            nonlocal primary_ready
+            ordered_slots = sorted(
+                vr["slots"],
+                key=lambda s: (bool(s.get("is_experimental", False)), int(s["slot"])),
+            )
+            for out in ordered_slots:
                 slot_num = int(out["slot"])
+                is_exp = bool(out["is_experimental"])
                 try:
                     slot_path = Path(str(out["submission_path"]))
                     sub_df = pd.read_parquet(slot_path)
@@ -644,12 +652,14 @@ def run_daily_multi_slot_colab(
                             slot_path,
                             slot=slot_num,
                             queue_next=cfg.queue_next,
-                            is_experimental=bool(out["is_experimental"]),
+                            is_experimental=is_exp,
                             notes=str(out["notes"]),
                         )
                         write_json_atomic(cfg.cache_dir / f"last_submission_slot{slot_num}.json", entry)
                         if slot_num == primary_slot:
                             write_json_atomic(cfg.cache_dir / "last_submission.json", entry)
+                    if not is_exp or slot_num == primary_slot:
+                        primary_ready = True
                     slot_results.append(entry)
                 except Exception as exc:
                     submit_errors.append(
@@ -676,8 +686,16 @@ def run_daily_multi_slot_colab(
                     try:
                         vr = fut.result()
                         vm_runs.append(vr)
-                        # Sent at once: the other machine may still be retrying when the period closes.
-                        _send_batch(vr)
+                        has_non_exp = any(not bool(out.get("is_experimental", False)) for out in vr["slots"])
+                        if primary_ready or has_non_exp:
+                            # Send non-experimental slot first so CrowdCent accepts experimental slots right after.
+                            _send_batch(vr)
+                            if primary_ready and deferred_exp_batches:
+                                for dvr in deferred_exp_batches:
+                                    _send_batch(dvr)
+                                deferred_exp_batches.clear()
+                        else:
+                            deferred_exp_batches.append(vr)
                     except Exception as exc:
                         colab_errors.append(
                             {"batch_idx": b_idx, "slots": b_slots, "error": f"{type(exc).__name__}: {exc}"}
@@ -775,6 +793,15 @@ def run_daily_multi_slot_colab(
                 cc_client=client,
             )
             local_slots = list(local_res.get("submitted_slots") or [])
+            if any(
+                int(s["slot"]) == primary_slot or not bool(s.get("is_experimental", False))
+                for s in local_slots
+            ):
+                primary_ready = True
+                if deferred_exp_batches:
+                    for dvr in deferred_exp_batches:
+                        _send_batch(dvr)
+                    deferred_exp_batches.clear()
             merged_slots = sorted([*slot_results, *local_slots], key=lambda s: int(s["slot"]))
             result_payload["compute_backend"] = "colab+local_fallback"
             result_payload["colab_fallback_used"] = True
