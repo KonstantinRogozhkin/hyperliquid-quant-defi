@@ -1,6 +1,6 @@
 """Independent, read-only comparisons of same-start virtual allocations. No policy writes.
 
-The first arm of a study is its control, the last one its reserve reference.
+The first arm of a study is its control, the last one its reserve reference except for V6.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import pandas as pd
 
 from hl_quant.autopilot.portfolios.excess import MIN_DAYS, common_ticks, daily_excess, paired_delta_usd
 from hl_quant.autopilot.portfolios.v3_lab import compare_lab
+from hl_quant.common.v6_books import BASIS, PRIVATE, TARGET_APR, V6_ARMS
 from hl_quant.autopilot.risk_budget import DAY_MS, V1_TARGETS, XS
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_int, opt_finite_float
@@ -25,7 +26,7 @@ V5_ARMS = ("v5_study_control", "v5_study_half_xs", "v5_study_no_shock", "v5_stud
 # What the DVOL-VRP and Cboe SKEW filters add to the same V5 control. The arm without XS shows whether a filter beats
 # simply not holding what it scales down.
 V5_FILTER_ARMS = ("v5_study_control", "lab_v5_dvol_vrp", "lab_v5_cboe_skew", "v5_study_no_xs")
-STUDIES = {"funding_study": FUNDING_ARMS, "v5_study": V5_ARMS, "v5_filter_study": V5_FILTER_ARMS}
+STUDIES = {"funding_study": FUNDING_ARMS, "v5_study": V5_ARMS, "v5_filter_study": V5_FILTER_ARMS, "v6_study": V6_ARMS}
 SLEEVES = tuple(dict.fromkeys([*(k for k, _ in V1_TARGETS), *XS]))
 
 
@@ -43,9 +44,10 @@ def _snapshot(root: Path, pid: str, now_ms: int) -> dict[str, Any]:
     # Snapshot already includes the overlay. Never apply the leverage a second time.
     coins = dict_or_empty(netting.get("net_delta_vector")) if netting.get("observed_at_ms") == tick_ms else {}
     return {
+        **({"depeg_5pct_usd": -0.05 * float(alloc.get("hyperevm_yield_stack", 0))} if pid in V6_ARMS else {}),
         "net_equity_usd": nav,
         "cum_turnover_usd": opt_finite_float(state.get("cum_turnover_usd")),
-        "effective_pct": {s: 100 * (float(alloc.get(s, 0)) + float(overlay.get(s, 0))) / nav for s in SLEEVES},
+        "effective_pct": {s: 100 * (float(alloc.get(s, 0)) + float(overlay.get(s, 0))) / nav for s in (SLEEVES + (BASIS,) if pid in V6_ARMS else SLEEVES)},
         "coin_net_pct": {c: 100 * float(v) / nav for c, v in coins.items()} if coins else None,
     }
 
@@ -57,6 +59,8 @@ def funding_report(root: Path, now_ms: int, arms: tuple[str, ...] = FUNDING_ARMS
     report = compare_lab(ledgers, now_ms, arms=arms)
     # Completed days stay valid when an arm missed this run; only the current books are then left out.
     report["complete"] = all(df.tick_ms.max() >= now_ms for df in ledgers.values())
+    if arms == V6_ARMS:
+        report["target_net_apr_pct"] = TARGET_APR
     if report["complete"]:
         report["current"] = {pid: _snapshot(root, pid, now_ms) for pid in arms}
     if not report["days"]:
@@ -82,6 +86,11 @@ def funding_report(root: Path, now_ms: int, arms: tuple[str, ...] = FUNDING_ARMS
                 delta_after_double_costs_usd=None if costs is None else float(sum(delta) - costs),
                 delta_vs_reserve_usd=float(sum(paired_delta_usd(own, daily[arms[-1]], days))),
             )
+            if arms == V6_ARMS:
+                del row["delta_vs_reserve_usd"]
+                annual = 36500 * row["net_pnl_usd"] / own[days[0]]["open_usd"] / len(days)
+                row["net_apr_pct"] = annual if len(days) >= MIN_DAYS else None
+                row["target_gap_pp"] = TARGET_APR - annual if len(days) >= MIN_DAYS else None
     return report
 
 
@@ -123,6 +132,16 @@ def public_study(root: Path, study: str = "funding_study") -> dict[str, Any] | N
         *STUDIES[study],
         *SLEEVES,
     }
+
+    if study == "v6_study":
+        keys.update({BASIS, "target_net_apr_pct", "net_apr_pct", "target_gap_pp", "depeg_5pct_usd"})
+        status = dict_or_empty(read_json_safe(root / PRIVATE / "status.json"))
+        if status:
+            doc["research"] = status
+            keys.update({"research", "ts_ms", "ward", "wick", "basis", "nfrc", "breakout", "hysteresis",
+                         "cycles", "required", "targets", "admitted", "without_funding_usd", "without_best_coin_usd",
+                         "ok", "closed", "pairs", "after_double_costs_usd", "eligible", "gate_ready",
+                         "sharpe_lower", "gain_vs_blend_pp"})
 
     def project(value: Any, parent: str = "") -> Any:
         if isinstance(value, dict):

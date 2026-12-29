@@ -58,7 +58,7 @@ from hl_quant.autopilot.portfolios.allocators import (
 
 RUNNERS = ("primary", "virtual")
 # Cohorts a portfolio can join (``cohort.id``); an arm is one capital letter, unique in its cohort.
-COHORTS = ("forward_trial", "ai_arena")
+COHORTS = ("forward_trial", "ai_arena", "v6")
 # ``risk_profile`` of a virtual portfolio without limits (forward-trial profile A, ``model`` allocator only).
 NO_LIMITS = "none"
 _ARM = re.compile(r"^[A-Z]$")
@@ -552,6 +552,20 @@ def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     cohort, arm = _cohort(doc.get("cohort"), where)
     if cohort is not None and runner == "primary":
         raise PortfolioConfigError(f"{where}: the live fund is no cohort arm")
+    if cohort == "v6" or pid.startswith("v6_"):
+        from hl_quant.autopilot.portfolios.v6 import V6Policy
+        from hl_quant.common.v6_books import BASIS, V6_ARMS
+
+        if cohort != "v6" or arm is None or dict(zip(V6_ARMS, "ABCDE", strict=True)).get(pid) != arm or not isinstance(policy, VolTargetSharpePolicy):
+            raise PortfolioConfigError(f"{where}: invalid V6 portfolio or arm")
+        allowed = {BASIS} if arm in ("D", "E") else set()
+        chosen = set(policy.selection.allowed or ()) | set(dict(policy.prior_weights)) | set(dict(policy.core))
+        if (chosen & SHADOW_ORTHOGONAL_SLEEVES) - allowed or set(dict(policy.core)) & SHADOW_ORTHOGONAL_SLEEVES:
+            raise PortfolioConfigError(f"{where}: invalid V6 research sleeve")
+        # Accept Basis in the selection parser only. Maintain V5 PAP graduation and all other quarantines.
+        policy = replace(policy, allow_shadow_sleeves=False)
+        if arm != "A":
+            policy = V6Policy(**vars(policy), arm=arm)
     return PortfolioSpec(
         id=pid,
         name=str(doc.get("name") or pid),

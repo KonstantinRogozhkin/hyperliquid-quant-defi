@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from hl_quant.autopilot.portfolios import load_portfolio_specs, run_portfolio_ticks  # noqa: E402
 from hl_quant.autopilot.portfolios.runner import read_tick_snapshot, run_portfolio_tick_live  # noqa: E402
+from hl_quant.apps.v6_job import update_research_books  # noqa: E402
 
 app = typer.Typer(add_completion=False)
 
@@ -43,22 +44,21 @@ def main(
         typer.echo(json.dumps({"status": "no_portfolios"}))
         return
     snapshot = read_tick_snapshot(data_root, now_ms=now_ms)
-    if live:
-        if not only:
-            raise typer.BadParameter("--live ticks named portfolios only; pass --only")
-        if snapshot is None:
-            typer.echo(json.dumps({"status": "no_snapshot"}))
-            return
-        _ts, _market, cfg = snapshot
-        results = {s.id: run_portfolio_tick_live(data_root, cfg, s, now_ms=now_ms) for s in specs}
-        typer.echo(json.dumps({"status": "ok", "mode": "live", "portfolios": results}, sort_keys=True))
-        return
+    if live and not only:
+        raise typer.BadParameter("--live ticks named portfolios only; pass --only")
+    # The worker cannot price a portfolio without the latest fund snapshot.
     if snapshot is None:
-        # The fund has not ticked recently: nothing fresh to tick the portfolios on.
         typer.echo(json.dumps({"status": "no_snapshot"}))
         return
     ts_ms, market, cfg = snapshot
+    if live:
+        results = {s.id: run_portfolio_tick_live(data_root, cfg, s, now_ms=now_ms) for s in specs}
+        typer.echo(json.dumps({"status": "ok", "mode": "live", "portfolios": results}, sort_keys=True))
+        return
+    # Advance private V6 inputs only after the shared snapshot has been consumed.
     results = run_portfolio_ticks(data_root, cfg, market, specs, now_ms=ts_ms)
+    if not only and any(s.cohort == "v6" for s in specs):
+        update_research_books(data_root, market, ts_ms)
     failed = sorted(pid for pid, r in results.items() if r.get("status") == "failed")
     typer.echo(json.dumps({"status": "partial_error" if failed else "ok", "ts_ms": ts_ms, "failed": failed}, sort_keys=True))
     if failed and len(failed) == len(results):

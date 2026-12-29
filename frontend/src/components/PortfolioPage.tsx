@@ -555,7 +555,7 @@ export function PortfolioPage({
 
       <div className="pf-page-grid">
         <div className="stack">
-          <PortfolioWeightsCard weights={weights} state={state} onOpenStrategy={onOpenStrategy} />
+          <PortfolioWeightsCard portfolioId={payload.portfolio_id} weights={weights} state={state} onOpenStrategy={onOpenStrategy} />
           <PortfolioDailyAndCorrelation curve={curve} returnPct={rowReturnPct(row)} capitalUsd={row.starting_capital_usd} weights={holdings} />
         </div>
 

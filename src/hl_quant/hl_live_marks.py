@@ -41,7 +41,7 @@ from hl_quant.telemetry.live_fund_nav import (
     BookNow,
     book_now,
     fund_books,
-    fund_delta,
+    fund_delta, portfolio_books,
     fund_state_paths,
     is_perp_coin,
     perp_coins,
@@ -220,7 +220,7 @@ def build_live_overlay(
     books = fund_books(Path(data_root), live_books, marks, live_engines=LIVE_PNL_ENGINES) if funds and marks.available else {}
     for pid, state_path in funds.items():
         fund_state = read_json_safe(state_path)
-        delta, used = fund_delta(fund_state, books, marks)
+        delta, used = fund_delta(fund_state, portfolio_books(Path(data_root), pid, books, marks), marks)
         row = row_at_state(rows_by_id[pid], fund_state)
         overlays[pid] = _apply_delta(row, delta, basis="estimate" if used else "tick", live_n=used, stale_n=0, positions=[])
     return {

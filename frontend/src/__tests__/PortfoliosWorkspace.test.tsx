@@ -263,6 +263,16 @@ describe("PortfoliosWorkspace", () => {
     expect(within(fund).getByTestId("portfolio-row-autopilot")).toBeTruthy();
   });
 
+  it("isolates the five V6 links and labels the APR as a target", async () => {
+    const arms = ["control", "defensive", "nfrc", "arbitrage", "multi_alpha"].map((name) => row({ id: "pf_v6_" + name, name, group: "fund" }));
+    mockPortfolios({ ...PAYLOAD, portfolios: [...PAYLOAD.portfolios, ...arms] });
+    renderWs();
+    const group = await screen.findByTestId("portfolios-v6-table");
+    expect(group.textContent).toContain("Target net APR 27%");
+    expect(within(group).getAllByTestId(/^portfolio-link-pf_v6_/)).toHaveLength(5);
+    expect(within(screen.getByTestId("portfolios-fund-table")).queryByTestId("portfolio-row-pf_v6_control")).toBeNull();
+  });
+
   it("links fund portfolio rows to their own page", async () => {
     const onOpenPortfolio = vi.fn();
     const payload: PortfolioComparePayload = {

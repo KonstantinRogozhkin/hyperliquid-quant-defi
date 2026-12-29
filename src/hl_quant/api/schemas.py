@@ -759,6 +759,7 @@ class PortfolioCompareResponse(_FlexibleModel):
     benchmarks: list[PortfolioBenchmarkModel]
     trial: dict[str, Any] | None
     ai_arena: dict[str, Any] | None = None
+    v6_study: dict[str, Any] | None = None
     gaps: list[str]
 
 
