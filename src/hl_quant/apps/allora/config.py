@@ -84,6 +84,10 @@ def default_allora_cache_dir() -> Path:
     return Path(data_dir() or "data") / "paper" / "hl_allora"
 
 
+def default_allora_wallet_dir() -> Path:
+    return Path.home() / ".local" / "share" / "hl_quant" / "allora"
+
+
 def _validate_network(raw: str) -> str:
     net = raw.strip().lower()
     if net not in VALID_NETWORKS:
@@ -97,6 +101,7 @@ class AlloraVolConfig:
 
     network: str = "testnet"
     cache_dir: Path = Path("data/paper/hl_allora")
+    wallet_dir: Path | None = None
     lookback_days: int = 45
     micro_lookback_days: int = 30
     inference_lookback_days: int = 2
@@ -116,6 +121,11 @@ class AlloraVolConfig:
             raise ValueError(f"lookback_days must be >= 3, got {self.lookback_days}")
         if self.stride_minutes < 1:
             raise ValueError(f"stride_minutes must be >= 1, got {self.stride_minutes}")
+
+    @property
+    def wallet_path(self) -> Path:
+        base = default_allora_wallet_dir() if self.wallet_dir is None else self.wallet_dir
+        return base / f"wallet_{self.network}.mnemonic"
 
     @classmethod
     def from_env(

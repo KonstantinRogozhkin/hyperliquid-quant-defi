@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 import sys
 from typing import Annotated
@@ -110,6 +111,12 @@ def run_worker(
     ] = False,
 ) -> None:
     """Run dry-run predictions or live 24/7 Allora inference workers."""
+    if live:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%SZ",
+        )
     cfg, specs = _bootstrap(assets=assets, network=network, cache_dir=cache_dir)
     result = run_allora_vol_workers(specs, cfg, dry_run=not live)
     typer.echo(json.dumps(result, indent=2))

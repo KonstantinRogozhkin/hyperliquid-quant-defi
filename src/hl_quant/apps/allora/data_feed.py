@@ -205,8 +205,9 @@ def fetch_binance_futures_5m_bundle(
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Incrementally fetch completed Binance Futures 5m perp klines, Open Interest, and Taker Imbalance."""
     end_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    return_min_ms = end_ms - min(lookback_days, 30) * MS_PER_DAY
-    cache_min_ms = end_ms - min(max(lookback_days, retain_days or lookback_days), 30) * MS_PER_DAY
+    # Binance /futures/data/* rejects startTime older than 30 days (HTTP 400 -1130); cap at 29d.
+    return_min_ms = end_ms - min(lookback_days, 29) * MS_PER_DAY
+    cache_min_ms = end_ms - min(max(lookback_days, retain_days or lookback_days), 29) * MS_PER_DAY
     cache_dir.mkdir(parents=True, exist_ok=True)
     perp_path = cache_dir / f"{symbol}_perp_5m.parquet"
     oi_path = cache_dir / f"{symbol}_oi_5m.parquet"
