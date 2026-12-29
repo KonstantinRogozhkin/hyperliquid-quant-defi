@@ -30,8 +30,7 @@ import httpx
 
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.execution.mm_ledger_helpers import (
-    account_equity_usd_by_mode as account_equity_usd,
-    checked_spot_state,
+    checked_account_equity_usd,
     fetch_user_abstraction as _fetch_user_abstraction,
     read_latch_for_update,
     read_ledger_halted as _read_ledger_halted,
@@ -320,16 +319,14 @@ def update_mm_testnet_ledger(
             http.close()
 
     flows = net_flow_usd([u for u in updates if isinstance(u, dict)], address)
-    spot = checked_spot_state(spot, user_abstraction=abstraction, net_flows_usd=flows)
-    equity = account_equity_usd(perp, spot, user_abstraction=abstraction)
+    equity = checked_account_equity_usd(perp, spot, user_abstraction=abstraction, net_flows_usd=flows)
     pnl = equity - flows
     open_positions = [
         ap.get("position")
         for ap in perp.get("assetPositions") or []
         if isinstance(ap, dict) and isinstance(ap.get("position"), dict) and _f(ap["position"].get("szi")) != 0.0
     ]
-    # Pages overlap at their boundary millisecond: de-duplicate on the trade id, and skip fills
-    # already counted at the previous watermark.
+    # Pages overlap at their boundary millisecond: de-duplicate on the trade id and skip fills already counted.
     new_fills: dict[str, dict[str, Any]] = {}
     for fl in fills:
         tid = str(fl.get("tid") if fl.get("tid") is not None else f"{fl.get('time')}:{fl.get('oid')}:{fl.get('sz')}")

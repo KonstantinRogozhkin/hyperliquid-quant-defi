@@ -247,6 +247,7 @@ def _pending_candidate_doc(spec: CandidateSpec) -> dict[str, Any]:
         "positions": {},
         "last_marks": {},
         "deferred_trades": {},
+        "funding_unpaid_since_ms": {},
         "fees_paid_usd": 0.0,
         "maker_fees_paid_usd": 0.0,
         "first_tick_ms": None,
@@ -296,6 +297,7 @@ def _pending_goal100_doc(spec: Goal100Spec) -> dict[str, Any]:
         "positions": {},
         "last_marks": {},
         "deferred_trades": {},
+        "funding_unpaid_since_ms": {},
         "fees_paid_usd": 0.0,
         "maker_fees_paid_usd": 0.0,
         "first_tick_ms": None,
@@ -344,6 +346,37 @@ def _settled_funding(snapshot: MarketSnapshot, last_tick_ms: Any, now_ms: int) -
     return {str(c): float(v) for c, v in per_coin.loc[per_coin["count"] == hours, "sum"].items()}
 
 
+def _funding_due(
+    snapshot: MarketSnapshot,
+    positions: dict[str, float],
+    quotes: dict[str, float],
+    unpaid_since_ms: dict[str, int],
+    last_tick_ms: Any,
+    now_ms: int,
+) -> tuple[dict[str, tuple[float | None, float]], dict[str, int]]:
+    """Funding to book now, ``{symbol: (settled rates or None, hours)}``, and since when the rest stays unpaid.
+
+    Without a quote and without its settlements a position cannot be charged: its hours wait for the tick that knows
+    them, or a position held through an outage would carry for free.
+    """
+    due: dict[str, tuple[float | None, float]] = {}
+    unpaid: dict[str, int] = {}
+    settled: dict[int, dict[str, float]] = {}
+    for sym in positions:
+        since = unpaid_since_ms.get(sym, last_tick_ms)
+        if since is None or sym.startswith(("yf:", "spot:")):
+            continue
+        since = int(since)
+        if since not in settled:
+            settled[since] = _settled_funding(snapshot, since, now_ms)
+        rates = settled[since].get(sym)
+        if rates is None and float(quotes.get(sym) or 0.0) <= 0.0:
+            unpaid[sym] = since
+        elif now_ms > since:
+            due[sym] = (rates, (now_ms - since) / 3_600_000.0)
+    return due, unpaid
+
+
 def _step_candidate(
     spec: CandidateSpec,
     prev: dict[str, Any],
@@ -364,25 +397,25 @@ def _step_candidate(
     fees_cum = float(doc.get("fees_paid_usd") or 0.0)
     maker_fees_cum = float(doc.get("maker_fees_paid_usd") or 0.0)
     last_tick_ms = doc.get("last_tick_ms")
-    dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
 
     all_marks = {**snapshot.hl_all_marks, **snapshot.marks, **snapshot.hip3_marks, **snapshot.yf_marks}
     all_funding = {**snapshot.hl_all_funding_hourly, **snapshot.funding_hourly, **snapshot.hip3_funding_hourly}
 
     # Mark-to-market existing positions and accrue hourly funding over elapsed interval.
-    settled = _settled_funding(snapshot, last_tick_ms, now_ms) if positions else {}
+    due, unpaid = _funding_due(snapshot, positions, all_marks, doc.get("funding_unpaid_since_ms") or {}, last_tick_ms, now_ms)
     price_pnl = 0.0
     funding_pnl = 0.0
     for coin, qty in positions.items():
-        px_now = all_marks.get(coin)
-        px_prev = last_marks.get(coin)
-        if px_now is None or px_now <= 0.0:
-            continue
-        if px_prev is not None and px_prev > 0.0:
+        px_now = float(all_marks.get(coin) or 0.0)
+        px_prev = float(last_marks.get(coin) or 0.0)
+        if px_now > 0.0 and px_prev > 0.0:
             price_pnl += qty * (px_now - px_prev)
-        if dt_hours > 0.0:
+        if coin in due:
+            rates, hours = due[coin]
             # Positive funding: longs pay, shorts receive.
-            funding_pnl += -qty * px_now * settled.get(coin, all_funding.get(coin, 0.0) * dt_hours)
+            funding_pnl += -qty * (px_now if px_now > 0.0 else px_prev) * (
+                all_funding.get(coin, 0.0) * hours if rates is None else rates
+            )
 
     nav += price_pnl + funding_pnl
     maker_nav += price_pnl + funding_pnl
@@ -526,6 +559,7 @@ def _step_candidate(
         {
             "positions": positions,
             "deferred_trades": deferred,
+            "funding_unpaid_since_ms": {s: ms for s, ms in unpaid.items() if s in positions},
             "last_marks": updated_marks,
             "nav_usd": round(nav, 4),
             "maker_nav_usd": round(maker_nav, 4),
@@ -627,7 +661,6 @@ def _step_goal100_candidate(
     fees_cum = float(doc.get("fees_paid_usd") or 0.0)
     maker_fees_cum = float(doc.get("maker_fees_paid_usd") or 0.0)
     last_tick_ms = doc.get("last_tick_ms")
-    dt_hours = max(0.0, (now_ms - int(last_tick_ms)) / 3_600_000.0) if last_tick_ms is not None else 0.0
 
     base_marks = {
         **snapshot.hl_all_marks,
@@ -659,25 +692,26 @@ def _step_goal100_candidate(
     if doc.get("yf_refs"):
         _apply_corporate_actions(positions, last_marks, doc["yf_refs"], _held_stock_bars(positions, snapshot.yf_daily))
 
-    settled = _settled_funding(snapshot, last_tick_ms, now_ms) if positions else {}
+    due, unpaid = _funding_due(snapshot, positions, all_marks, doc.get("funding_unpaid_since_ms") or {}, last_tick_ms, now_ms)
     price_pnl = 0.0
     funding_pnl = 0.0
     staking_pnl = 0.0
     for sym, qty in positions.items():
-        px_now = all_marks.get(sym)
-        px_prev = last_marks.get(sym)
-        if px_now is None or px_now <= 0.0:
-            continue
-        if px_prev is not None and px_prev > 0.0:
+        px_now = float(all_marks.get(sym) or 0.0)
+        px_prev = float(last_marks.get(sym) or 0.0)
+        if px_now > 0.0 and px_prev > 0.0:
             price_pnl += qty * (px_now - px_prev)
-        if dt_hours > 0.0:
+        if sym in due:
+            rates, hours = due[sym]
             if sym.startswith("lst:"):
                 base_coin = sym[4:]
                 apy = float(snapshot.lst_apy.get(base_coin, 0.0) or 0.0)
                 if qty > 0.0 and apy > 0.0:
-                    staking_pnl += qty * px_now * apy * (dt_hours / (365.0 * 24.0))
-            elif not sym.startswith(("yf:", "spot:")):
-                funding_pnl += -qty * px_now * settled.get(sym, all_funding.get(sym, 0.0) * dt_hours)
+                    staking_pnl += qty * px_now * apy * (hours / (365.0 * 24.0))
+            else:
+                funding_pnl += -qty * (px_now if px_now > 0.0 else px_prev) * (
+                    all_funding.get(sym, 0.0) * hours if rates is None else rates
+                )
 
     carry_pnl = funding_pnl + staking_pnl
     nav += price_pnl + carry_pnl
@@ -751,6 +785,7 @@ def _step_goal100_candidate(
         {
             "positions": positions,
             "deferred_trades": deferred,
+            "funding_unpaid_since_ms": {s: ms for s, ms in unpaid.items() if s in positions},
             "last_marks": compact_marks,
             "yf_refs": _completed_bar_refs(positions, snapshot.yf_daily),
             "nav_usd": round(nav, 4),

@@ -85,6 +85,31 @@ def test_a_second_failure_over_the_same_gap_does_not_hide_it(tmp_path: Path) -> 
     assert _is_whole(load(864), 864, END)
 
 
+def test_short_window_after_a_broken_long_one_does_not_claim_the_hours_between(tmp_path: Path) -> None:
+    client: Any = _Funding(2)  # a new coin: the long window gets its first page only
+
+    def load(window_h: int) -> list[dict[str, Any]]:
+        return _fetch_paginated_funding_history(client, "ETH", END - window_h * HOUR, END, cache_dir=tmp_path)
+
+    load(864)
+    assert _is_whole(load(192), 192, END)
+    assert _is_whole(load(864), 864, END)
+
+
+def test_short_window_after_a_long_pause_does_not_claim_the_pause(tmp_path: Path) -> None:
+    client: Any = _Candles()
+
+    def hours(window_h: int, end: int) -> list[int]:
+        client.now = end
+        rows = fetch_hypercore_candles_cached(client, "ETH", end - window_h * HOUR, end, cache_dir=tmp_path)
+        return [int(r["t"]) // HOUR for r in rows]
+
+    hours(192, END - 400 * HOUR)
+    hours(192, END)
+    wide = hours(864, END)
+    assert wide == list(range(wide[0], END // HOUR + 1)) and len(wide) >= 864
+
+
 class _Candles:
     def __init__(self) -> None:
         self.status = 200
@@ -218,6 +243,30 @@ def test_position_without_a_quote_is_closed_at_the_price_that_comes_back() -> No
     assert done["fees_paid_usd"] > waiting["fees_paid_usd"]
 
 
+@pytest.mark.parametrize("history", ["whole", "missing"])
+def test_funding_of_an_outage_is_booked_when_the_quote_comes_back(history: str) -> None:
+    spec = _spec()
+    book, _ = _step(spec, {}, 0, {"AAA": 100.0}, {"AAA": 0.05})
+    qty = book["positions"]["AAA"]
+    for hours in (4, 8):
+        book, row = _step(spec, book, hours, {}, None)
+        assert row["funding_pnl_usd"] == 0.0
+    hourly = pd.date_range(pd.Timestamp(T0).floor("h"), periods=13, freq="h")
+    settled = pd.DataFrame({"hour_utc": hourly, "coin": "AAA", "funding_rate": [0.5, *[0.001] * 12]})
+    now = T0 + timedelta(hours=12)
+    snapshot = MarketSnapshot(
+        marks={"AAA": 100.0}, funding_hourly={"AAA": 0.002}, perp_daily=pd.DataFrame(), venue_daily=pd.DataFrame(),
+        venue_health={}, held_funding_hourly=settled if history == "whole" else settled.tail(4),
+    )  # fmt: skip
+    now_ms = int(now.timestamp() * 1000)
+    done, row = tracker._step_goal100_candidate(
+        spec, book, snapshot, pd.DataFrame(), {}, now=now, now_ms=now_ms, signal_fn=lambda *_a, **_k: None
+    )
+    rate = 0.001 if history == "whole" else 0.002  # without the whole history the rate of the tick stands in
+    assert row["funding_pnl_usd"] == pytest.approx(-qty * 100.0 * rate * 12, rel=1e-3)
+    assert done["funding_unpaid_since_ms"] == {}
+
+
 def test_waiting_trade_goes_to_its_target_and_a_new_rebalance_replaces_it() -> None:
     spec = _spec()
     book, _ = _step(spec, {}, 0, {"AAA": 100.0}, {"AAA": 0.05})
@@ -298,5 +347,6 @@ def test_graduation_reports_the_model_share_limit_it_applied(n_models: int, limi
     )
     assert grad["gate_results"]["concentration"] is True
     assert grad["max_single_model_share"] == 0.25
-    assert grad["effective_model_share_limit"] == pytest.approx(limit, abs=1e-6)
-    assert grad["max_model_share"] <= grad["effective_model_share_limit"] + 1e-6
+    applied = grad.get("effective_model_share_limit", grad["max_single_model_share"])  # sent only when it differs
+    assert applied == pytest.approx(limit, abs=1e-6)
+    assert grad["max_model_share"] <= applied + 1e-6

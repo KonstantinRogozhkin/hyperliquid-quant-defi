@@ -150,6 +150,7 @@ def _fetch_paginated_funding_history(
         if retry_from_ms is not None:
             fetch_cursor = max(start_i, min(fetch_cursor, retry_from_ms))
 
+    first_cursor = fetch_cursor
     fetched_ok = False
     complete = False
     for _ in range(3):
@@ -188,11 +189,10 @@ def _fetch_paginated_funding_history(
 
     merged = [by_ts[t] for t in sorted(by_ts.keys())]
     if cache_path is not None and merged and fetched_ok:
-        new_start_ms = (
-            min(prev_start_ms, start_i)
-            if (prev_start_ms > 0 and (covers_start or fetch_cursor <= prev_start_ms))
-            else start_i
-        )
+        # The cache may claim the older rows only when this load touched them: a short window after a long pause, or
+        # after a longer window that broke off early, leaves hours between that nobody loaded.
+        joined = prev_start_ms > 0 and covers_start and first_cursor <= max(max_cached, prev_end_ms) + MS_PER_HOUR
+        new_start_ms = min(prev_start_ms, start_i) if joined else start_i
         if not complete and not covers_start and known_start_ms > fetch_cursor + MS_PER_HOUR:
             # The load broke off before the rows cached earlier: the hours between are missing, the next call asks again.
             new_start_ms = known_start_ms
@@ -236,9 +236,8 @@ def fetch_hypercore_candles_cached(
     covers_start = False
     max_cached = 0
     if by_ts:
-        min_cached = min(by_ts.keys())
         max_cached = max(by_ts.keys())
-        covers_start = min_cached <= start_i + 6 * MS_PER_HOUR or (prev_start_ms > 0 and prev_start_ms <= start_i)
+        covers_start = (prev_start_ms or min(by_ts.keys())) <= start_i + 6 * MS_PER_HOUR  # as for funding
         fresh_ref = max(max_cached, prev_end_ms)
         # A cache of the previous hour ends with a bar that was still open: its close is not the hour's close.
         same_hour = fresh_ref // MS_PER_HOUR >= end_i // MS_PER_HOUR
@@ -249,6 +248,7 @@ def fetch_hypercore_candles_cached(
     if by_ts and covers_start and max_cached >= end_i - 48 * MS_PER_HOUR:
         fetch_cursor = max(start_i, max_cached - 2 * MS_PER_HOUR)
 
+    first_cursor = fetch_cursor
     fetched_ok = False
     fetched_ts: set[int] = set()
     for _ in range(2):
@@ -294,11 +294,10 @@ def fetch_hypercore_candles_cached(
 
     merged = [by_ts[t] for t in sorted(by_ts.keys())]
     if cache_path is not None and merged and fetched_ok:
-        new_start_ms = (
-            min(prev_start_ms, start_i)
-            if (prev_start_ms > 0 and (covers_start or fetch_cursor <= prev_start_ms))
-            else start_i
-        )
+        # The cache may claim the older rows only when this load touched them: a short window after a long pause, or
+        # after a longer window that broke off early, leaves hours between that nobody loaded.
+        joined = prev_start_ms > 0 and covers_start and first_cursor <= max(max_cached, prev_end_ms) + MS_PER_HOUR
+        new_start_ms = min(prev_start_ms, start_i) if joined else start_i
         _write_ts_cache_atomic(
             cache_path,
             rows=merged,

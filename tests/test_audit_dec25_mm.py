@@ -343,6 +343,7 @@ class _Exchange:
         levels = [[{"px": "89990", "sz": "5"}], [{"px": "90010", "sz": "5"}]]
         answers: dict[str, Any] = {
             "clearinghouseState": {"assetPositions": self.positions, "marginSummary": {"accountValue": "330"}},
+            "spotClearinghouseState": {"balances": []},
             "openOrders": [{"oid": oid, **row} for oid, row in self.open.items()],
             "userFills": self.fills,
             "meta": {"universe": [{"name": c, "szDecimals": 5, "maxLeverage": 40} for c in ("BTC", "ETH")]},
@@ -620,6 +621,7 @@ def test_reset_during_a_ledger_update_is_not_overwritten(tmp_path: Path, monkeyp
             operator.join(timeout=0.3)
         return {
             "clearinghouseState": {"marginSummary": {"accountValue": "330"}, "assetPositions": []},
+            "spotClearinghouseState": {"balances": []},
             "userNonFundingLedgerUpdates": [{"delta": {"type": "deposit", "usdc": "350"}}],
         }.get(body["type"], [])
 
