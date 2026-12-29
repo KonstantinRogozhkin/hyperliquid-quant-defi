@@ -68,7 +68,7 @@ from hl_quant.apps.crowdcent.pipeline import (
     validate_submission_df,
 )
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.env import env_str
+from hl_quant.common.env import data_dir, data_root as env_data_root
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 __all__ = [
@@ -920,11 +920,11 @@ def mirror_crowdcent_forward_paper_feed(
     if data_root is not None:
         root = Path(data_root)
     else:
-        data_root_env = env_str("HL_DATA_ROOT", "").strip()
-        if data_root_env:
-            root = Path(data_root_env)
+        resolved_root = env_data_root()
+        if resolved_root:
+            root = Path(resolved_root)
         else:
-            root = Path(env_str("HL_DATA_DIR", "data").strip() or "data") / "paper"
+            root = Path(data_dir() or "data") / "paper"
     target_dir = root / "hl_crowdcent"
     try:
         target_dir.mkdir(parents=True, exist_ok=True)

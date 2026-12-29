@@ -1,0 +1,204 @@
+"""Offline regression tests for the isolated Allora Forge 15m Volatility worker package."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from hl_quant.apps.allora import (
+    DEFAULT_VOL_TOPICS,
+    MICRO_COLUMNS,
+    AlloraVolConfig,
+    HybridVolModel,
+    build_microstructure_features,
+    build_spot_vol_features,
+    compute_vol_metrics,
+    compute_volatility_target,
+    load_allora_status,
+    predict_topic_once,
+    resolve_topic_specs,
+    run_allora_vol_workers,
+    train_topic_model,
+)
+from hl_quant.apps.allora import worker as worker_mod
+
+
+def _make_synthetic_spot_1m(n: int = 2400, seed: int = 7) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    start_ms = 1_795_000_020_000  # aligned to minute
+    open_ms = start_ms + np.arange(n, dtype=np.int64) * 60_000
+    # Heteroskedastic log-returns so volatility forecasting has real signal.
+    vol = np.full(n, 0.001, dtype=np.float64)
+    for i in range(1, n):
+        vol[i] = np.clip(0.92 * vol[i - 1] + 0.00015 + abs(rng.normal(0, 0.00018)), 0.0003, 0.01)
+    rets = rng.normal(0.0, vol)
+    close = 50_000.0 * np.exp(np.cumsum(rets))
+    open_px = np.concatenate([[50_000.0], close[:-1]])
+    spread = np.abs(rng.normal(0.0, vol * 0.5)) * close
+    high = np.maximum(open_px, close) + spread
+    low = np.clip(np.minimum(open_px, close) - spread, 1.0, None)
+    volume = rng.lognormal(mean=2.0, sigma=0.5, size=n)
+    return pd.DataFrame(
+        {"open_ms": open_ms, "open": open_px, "high": high, "low": low, "close": close, "volume": volume}
+    )
+
+
+def _make_synthetic_5m(spot_df: pd.DataFrame, seed: int = 11) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    rng = np.random.default_rng(seed)
+    idx_5m = np.arange(0, len(spot_df), 5)
+    open_ms = spot_df["open_ms"].to_numpy(dtype=np.int64)[idx_5m]
+    close_s = spot_df["close"].to_numpy(dtype=np.float64)[idx_5m]
+    perp_5m = pd.DataFrame(
+        {
+            "open_ms": open_ms,
+            "open": close_s,
+            "high": close_s * 1.001,
+            "low": close_s * 0.999,
+            "close": close_s * (1.0 + rng.normal(0.0, 0.0004, len(open_ms))),
+            "volume": rng.lognormal(mean=3.5, sigma=0.4, size=len(open_ms)),
+        }
+    )
+    oi_5m = pd.DataFrame(
+        {
+            "open_ms": open_ms,
+            "open_interest": 100_000.0 * np.exp(np.cumsum(rng.normal(0.0, 0.003, len(open_ms)))),
+        }
+    )
+    taker_5m = pd.DataFrame(
+        {
+            "open_ms": open_ms,
+            "taker_imbalance": np.clip(rng.normal(0.0, 0.25, len(open_ms)), -1.0, 1.0),
+        }
+    )
+    return perp_5m, oi_5m, taker_5m
+
+
+def test_topic_catalog_and_config_env_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    by_asset = {s.asset: s for s in DEFAULT_VOL_TOPICS}
+    assert {a: s.testnet_topic_id for a, s in by_asset.items()} == {"BTC": 79, "ETH": 80, "XRP": 81, "SOL": 82}
+    assert {a: s.mainnet_topic_id for a, s in by_asset.items()} == {"BTC": 20, "ETH": 21, "XRP": 22, "SOL": 23}
+
+    monkeypatch.setenv("HL_ALLORA_NETWORK", "testnet")
+    monkeypatch.setenv("HL_ALLORA_CACHE_DIR", str(tmp_path / "allora_cache"))
+    cfg = AlloraVolConfig.from_env()
+    assert cfg.network == "testnet"
+    assert cfg.cache_dir == tmp_path / "allora_cache"
+    assert len(resolve_topic_specs(["btc", "SOL"])) == 2
+
+    with pytest.raises(ValueError, match="Unsupported Allora network"):
+        AlloraVolConfig(network="devnet")
+    with pytest.raises(ValueError, match="No matching Allora"):
+        resolve_topic_specs(["DOGE"])
+
+
+def test_volatility_target_exact_sqrt15_formula() -> None:
+    spot = _make_synthetic_spot_1m(n=80, seed=3)
+    target = compute_volatility_target(spot["close"], horizon_bars=15)
+    assert target.iloc[-15:].isna().all()
+    t = 20
+    log_rets = np.log(spot["close"].to_numpy(dtype=np.float64)[t : t + 16])
+    expected = float(np.std(np.diff(log_rets), ddof=1) * math.sqrt(15.0))
+    assert target.iloc[t] == pytest.approx(expected, rel=1e-12, abs=1e-12)
+
+
+def test_spot_and_micro_features_strict_causality() -> None:
+    spot = _make_synthetic_spot_1m(n=1800, seed=5)
+    perp_5m, oi_5m, taker_5m = _make_synthetic_5m(spot, seed=9)
+    t = 1600
+    t_ms = int(spot["open_ms"].iloc[t])
+
+    base_s = build_spot_vol_features(spot)
+    base_m = build_microstructure_features(spot, perp_5m=perp_5m, oi_5m=oi_5m, taker_5m=taker_5m)
+
+    spot_p = spot.copy()
+    spot_p.loc[spot_p.index > t, ["open", "high", "low", "close"]] *= 3.0
+    spot_p.loc[spot_p.index > t, "volume"] *= 10.0
+
+    # Perturb every 5m bar that is NOT yet completed at t (avail_ms = open_ms + 300_000 > t_ms).
+    perp_p = perp_5m.copy()
+    perp_p.loc[perp_p["open_ms"] + 300_000 > t_ms, ["close", "volume"]] *= 5.0
+    oi_p = oi_5m.copy()
+    oi_p.loc[oi_p["open_ms"] + 300_000 > t_ms, "open_interest"] *= 4.0
+    taker_p = taker_5m.copy()
+    taker_p.loc[taker_p["open_ms"] + 300_000 > t_ms, "taker_imbalance"] = 0.99
+
+    pert_s = build_spot_vol_features(spot_p)
+    pert_m = build_microstructure_features(spot_p, perp_5m=perp_p, oi_5m=oi_p, taker_5m=taker_p)
+
+    pd.testing.assert_series_equal(base_s.iloc[t], pert_s.iloc[t], check_exact=True)
+    pd.testing.assert_series_equal(base_m.iloc[t], pert_m.iloc[t], check_exact=True)
+
+
+def test_microstructure_graceful_degradation_when_missing() -> None:
+    spot = _make_synthetic_spot_1m(n=300, seed=13)
+    micro = build_microstructure_features(spot, perp_5m=None, oi_5m=None, taker_5m=None)
+    assert list(micro.columns) == list(MICRO_COLUMNS)
+    assert len(micro) == len(spot)
+    assert not micro.isna().any().any()
+    assert (micro.to_numpy(dtype=np.float64) == 0.0).all()
+
+
+def test_hybrid_vol_model_fit_predict_bounds_and_persistence(tmp_path: Path) -> None:
+    spot = _make_synthetic_spot_1m(n=2600, seed=17)
+    perp_5m, oi_5m, taker_5m = _make_synthetic_5m(spot, seed=19)
+    sf = build_spot_vol_features(spot)
+    mf = build_microstructure_features(spot, perp_5m=perp_5m, oi_5m=oi_5m, taker_5m=taker_5m)
+    y = compute_volatility_target(spot["close"], horizon_bars=15)
+
+    idx = np.arange(0, len(spot), 5)
+    Xs = sf.iloc[idx].to_numpy(dtype=np.float64)
+    Xm = mf.iloc[idx].to_numpy(dtype=np.float64)
+    yv = y.iloc[idx].to_numpy(dtype=np.float64)
+    valid = np.isfinite(yv) & (yv > 0.0) & np.all(np.isfinite(Xs), axis=1) & np.all(np.isfinite(Xm), axis=1)
+    Xs, Xm, yv = Xs[valid], Xm[valid], yv[valid]
+
+    model = HybridVolModel(spot_cols=list(sf.columns), micro_cols=list(mf.columns)).fit(Xs, Xm, yv)
+    preds = model.predict(Xs, Xm)
+    assert np.all(np.isfinite(preds))
+    assert np.all(preds >= model.floor_)
+    assert np.all(preds <= model.cap_)
+
+    metrics = compute_vol_metrics(yv, preds)
+    assert metrics["qlike"] >= 0.0
+    assert math.isfinite(metrics["r2"])
+    assert math.isfinite(metrics["composite_score"])
+
+    pkl_path = tmp_path / "BTC_15M_VOL.pkl"
+    model.save(pkl_path)
+    loaded = HybridVolModel.load(pkl_path)
+    np.testing.assert_allclose(preds, loaded.predict(Xs, Xm), rtol=0.0, atol=0.0)
+
+
+def test_train_and_predict_once_end_to_end_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spot = _make_synthetic_spot_1m(n=3000, seed=23)
+    perp_5m, oi_5m, taker_5m = _make_synthetic_5m(spot, seed=29)
+    monkeypatch.setattr(worker_mod, "fetch_binance_spot_1m", lambda *a, **kw: spot)
+    monkeypatch.setattr(worker_mod, "fetch_binance_futures_5m_bundle", lambda *a, **kw: (perp_5m, oi_5m, taker_5m))
+    monkeypatch.delenv("ALLORA_API_KEY", raising=False)
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    spec = resolve_topic_specs(["BTC"])[0]
+
+    meta = train_topic_model(spec, cfg, refresh_data=True)
+    assert meta["topic_id"] == 79
+    assert meta["has_perp_5m"] is True and meta["has_oi_5m"] is True and meta["has_taker_5m"] is True
+    assert (cfg.cache_dir / "models" / "BTC_15M_VOL.pkl").is_file()
+    assert (cfg.cache_dir / "models" / "BTC_15M_VOL.json").is_file()
+
+    pred = predict_topic_once(spec, cfg, refresh_data=True, auto_train=False)
+    assert pred["topic_id"] == 79
+    assert pred["pred_15m_vol"] > 0.0
+    assert (cfg.cache_dir / "state.json").is_file()
+
+    dry = run_allora_vol_workers((spec,), cfg, dry_run=True)
+    assert dry["mode"] == "dry_run"
+    assert len(dry["predictions"]) == 1
+
+    st = load_allora_status(cfg, (spec,))
+    assert st["has_api_key"] is False
+    assert st["topics"][0]["model_ready"] is True
+    assert st["topics"][0]["latest_prediction"]["pred_15m_vol"] > 0.0

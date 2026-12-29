@@ -1,0 +1,296 @@
+"""Training, live inference, and optional 24/7 ``allora-sdk`` worker runner."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import logging
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+import httpx
+import numpy as np
+import pandas as pd
+
+from hl_quant.apps.allora.config import ALLORA_API_KEY_ENV_VAR, AlloraTopicSpec, AlloraVolConfig
+from hl_quant.apps.allora.data_feed import fetch_binance_futures_5m_bundle, fetch_binance_spot_1m
+from hl_quant.apps.allora.features import (
+    build_microstructure_features,
+    build_spot_vol_features,
+    compute_volatility_target,
+)
+from hl_quant.apps.allora.model import HybridVolModel, compute_vol_metrics
+from hl_quant.common.degradation import note_degraded
+from hl_quant.common.env import env_str
+from hl_quant.common.io import read_json_safe, write_json_atomic
+
+logger = logging.getLogger("hl_quant.apps.allora.worker")
+
+
+def _model_paths(cfg: AlloraVolConfig, spec: AlloraTopicSpec) -> tuple[Path, Path]:
+    models_dir = cfg.cache_dir / "models"
+    return models_dir / f"{spec.name}.pkl", models_dir / f"{spec.name}.json"
+
+
+def _data_paths(cfg: AlloraVolConfig, spec: AlloraTopicSpec) -> tuple[Path, Path]:
+    data_dir = cfg.cache_dir / "data"
+    return data_dir / f"{spec.binance_symbol}_spot_1m.parquet", data_dir
+
+
+def _load_cached_data(
+    spec: AlloraTopicSpec,
+    cfg: AlloraVolConfig,
+    *,
+    refresh_data: bool,
+    spot_days: int,
+    micro_days: int,
+    client: httpx.Client | None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    spot_path, data_dir = _data_paths(cfg, spec)
+    if refresh_data or not spot_path.is_file():
+        spot_df = fetch_binance_spot_1m(spec.binance_symbol, cache_path=spot_path, lookback_days=spot_days, client=client)
+        perp_5m, oi_5m, taker_5m = fetch_binance_futures_5m_bundle(
+            spec.binance_symbol, cache_dir=data_dir, lookback_days=micro_days, client=client
+        )
+        return spot_df, perp_5m, oi_5m, taker_5m
+
+    spot_df = pd.read_parquet(spot_path)
+
+    def _opt(name: str) -> pd.DataFrame:
+        p = data_dir / f"{spec.binance_symbol}_{name}.parquet"
+        if not p.is_file():
+            return pd.DataFrame()
+        try:
+            return pd.read_parquet(p)
+        except (OSError, ValueError) as exc:
+            note_degraded(__name__, f"read_cached_{p.name}", exc)
+            return pd.DataFrame()
+
+    return spot_df, _opt("perp_5m"), _opt("oi_5m"), _opt("taker_5m")
+
+
+def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, Any]) -> None:
+    state_path = cfg.cache_dir / "state.json"
+    existing = read_json_safe(state_path)
+    state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
+    topics = state.get("topics")
+    topics_map: dict[str, Any] = topics if isinstance(topics, dict) else {}
+    topics_map[spec.name] = entry
+    state["network"] = cfg.network
+    state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    state["topics"] = topics_map
+    write_json_atomic(state_path, state)
+
+
+def train_topic_model(
+    spec: AlloraTopicSpec,
+    cfg: AlloraVolConfig,
+    *,
+    refresh_data: bool = True,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Train and save a purged-validated ``HybridVolModel`` for one 15m volatility topic."""
+    spot_df, perp_5m, oi_5m, taker_5m = _load_cached_data(
+        spec,
+        cfg,
+        refresh_data=refresh_data,
+        spot_days=cfg.lookback_days,
+        micro_days=cfg.micro_lookback_days,
+        client=client,
+    )
+    if spot_df.empty:
+        raise ValueError(f"No 1m spot data available for {spec.name}")
+
+    spot_feats = build_spot_vol_features(spot_df)
+    micro_feats = build_microstructure_features(spot_df, perp_5m=perp_5m, oi_5m=oi_5m, taker_5m=taker_5m)
+    target = compute_volatility_target(spot_df["close"], horizon_bars=spec.horizon_minutes)
+
+    stride = max(1, cfg.stride_minutes)
+    idx = np.arange(0, len(spot_df), stride)
+    Xs_all = spot_feats.iloc[idx].to_numpy(dtype=np.float64)
+    Xm_all = micro_feats.iloc[idx].to_numpy(dtype=np.float64)
+    y_all = target.iloc[idx].to_numpy(dtype=np.float64)
+    valid = np.isfinite(y_all) & (y_all > 0.0) & np.all(np.isfinite(Xs_all), axis=1) & np.all(np.isfinite(Xm_all), axis=1)
+    Xs_v, Xm_v, y_v = Xs_all[valid], Xm_all[valid], y_all[valid]
+    if len(y_v) < 200:
+        raise ValueError(f"Insufficient valid samples for {spec.name}: {len(y_v)}")
+
+    # Strict purged holdout split for honest OOS metrics before full-data refit.
+    purge_steps = max(1, math.ceil(cfg.purge_minutes / stride))
+    split = int(len(y_v) * (1.0 - cfg.val_fraction))
+    tr_end = max(100, split - purge_steps)
+    val_model = HybridVolModel(
+        spot_cols=list(spot_feats.columns),
+        micro_cols=list(micro_feats.columns),
+        ridge_weight=cfg.ridge_weight,
+        ridge_alpha=cfg.ridge_alpha,
+        min_vol_floor=cfg.min_vol_floor,
+    ).fit(Xs_v[:tr_end], Xm_v[:tr_end], y_v[:tr_end])
+    val_pred = val_model.predict(Xs_v[split:], Xm_v[split:])
+    oos_metrics = compute_vol_metrics(y_v[split:], val_pred)
+
+    prod_model = HybridVolModel(
+        spot_cols=list(spot_feats.columns),
+        micro_cols=list(micro_feats.columns),
+        ridge_weight=cfg.ridge_weight,
+        ridge_alpha=cfg.ridge_alpha,
+        min_vol_floor=cfg.min_vol_floor,
+    ).fit(Xs_v, Xm_v, y_v)
+    pkl_path, meta_path = _model_paths(cfg, spec)
+    prod_model.save(pkl_path)
+
+    meta: dict[str, Any] = {
+        "topic_name": spec.name,
+        "asset": spec.asset,
+        "topic_id": spec.topic_id_for(cfg.network),
+        "network": cfg.network,
+        "trained_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "trained_at_epoch": time.time(),
+        "n_train_samples": int(len(y_v)),
+        "n_spot_features": int(len(spot_feats.columns)),
+        "n_micro_features": int(len(micro_feats.columns)),
+        "ridge_weight": cfg.ridge_weight,
+        "has_perp_5m": not perp_5m.empty,
+        "has_oi_5m": not oi_5m.empty,
+        "has_taker_5m": not taker_5m.empty,
+        "oos_metrics": oos_metrics,
+        "model_path": str(pkl_path),
+    }
+    write_json_atomic(meta_path, meta)
+    return meta
+
+
+def predict_topic_once(
+    spec: AlloraTopicSpec,
+    cfg: AlloraVolConfig,
+    *,
+    refresh_data: bool = True,
+    auto_train: bool = True,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Produce one live 15m volatility prediction and update ``<cache_dir>/state.json``."""
+    pkl_path, meta_path = _model_paths(cfg, spec)
+    meta = read_json_safe(meta_path) if meta_path.is_file() else None
+    stale_model = (
+        not pkl_path.is_file()
+        or not isinstance(meta, dict)
+        or (time.time() - float(meta.get("trained_at_epoch") or 0.0)) > cfg.retrain_hours * 3600.0
+    )
+    if stale_model:
+        if not auto_train:
+            raise FileNotFoundError(f"Model missing or stale for {spec.name}: {pkl_path}")
+        meta = train_topic_model(spec, cfg, refresh_data=refresh_data, client=client)
+
+    model = HybridVolModel.load(pkl_path)
+    spot_df, perp_5m, oi_5m, taker_5m = _load_cached_data(
+        spec,
+        cfg,
+        refresh_data=refresh_data,
+        spot_days=cfg.inference_lookback_days,
+        micro_days=cfg.inference_lookback_days,
+        client=client,
+    )
+    if spot_df.empty:
+        raise ValueError(f"No 1m spot bars available for inference on {spec.name}")
+
+    spot_feats = build_spot_vol_features(spot_df)
+    micro_feats = build_microstructure_features(spot_df, perp_5m=perp_5m, oi_5m=oi_5m, taker_5m=taker_5m)
+    xs_last = spot_feats.reindex(columns=model.spot_cols, fill_value=0.0).iloc[[-1]].to_numpy(dtype=np.float64)
+    xm_last = micro_feats.reindex(columns=model.micro_cols, fill_value=0.0).iloc[[-1]].to_numpy(dtype=np.float64)
+    pred = float(model.predict(xs_last, xm_last)[0])
+    if not (math.isfinite(pred) and pred > 0.0):
+        raise ValueError(f"Invalid volatility prediction for {spec.name}: {pred!r}")
+
+    as_of_ms = int(spot_df["open_ms"].iloc[-1])
+    oos = (meta or {}).get("oos_metrics") if isinstance(meta, dict) else {}
+    entry: dict[str, Any] = {
+        "topic_name": spec.name,
+        "asset": spec.asset,
+        "topic_id": spec.topic_id_for(cfg.network),
+        "network": cfg.network,
+        "pred_15m_vol": round(pred, 8),
+        "as_of_ms": as_of_ms,
+        "predicted_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "model_r2_oos": (oos or {}).get("r2"),
+        "model_qlike_oos": (oos or {}).get("qlike"),
+        "model_composite_oos": (oos or {}).get("composite_score"),
+    }
+    _update_state(cfg, spec, entry)
+    return entry
+
+
+def load_allora_status(cfg: AlloraVolConfig, specs: tuple[AlloraTopicSpec, ...]) -> dict[str, Any]:
+    """Read local status snapshot without making network calls or touching secrets."""
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    raw_topics = state.get("topics") if isinstance(state, dict) else None
+    topics_state: dict[str, Any] = raw_topics if isinstance(raw_topics, dict) else {}
+    rows: list[dict[str, Any]] = []
+    for spec in specs:
+        pkl_path, meta_path = _model_paths(cfg, spec)
+        meta = read_json_safe(meta_path) if meta_path.is_file() else None
+        rows.append(
+            {
+                "name": spec.name,
+                "asset": spec.asset,
+                "topic_id": spec.topic_id_for(cfg.network),
+                "network": cfg.network,
+                "model_ready": pkl_path.is_file(),
+                "oos_metrics": (meta or {}).get("oos_metrics") if isinstance(meta, dict) else None,
+                "latest_prediction": topics_state.get(spec.name),
+            }
+        )
+    return {
+        "network": cfg.network,
+        "cache_dir": str(cfg.cache_dir),
+        "has_api_key": bool(env_str(ALLORA_API_KEY_ENV_VAR, "").strip()),
+        "topics": rows,
+    }
+
+
+async def _run_sdk_topic_worker(spec: AlloraTopicSpec, cfg: AlloraVolConfig) -> None:
+    try:
+        from allora_sdk import AlloraNetworkConfig, AlloraWorker  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Optional dependency 'allora-sdk' is not installed. Install with: uv pip install '.[allora]'"
+        ) from exc
+
+    network_cfg = AlloraNetworkConfig.testnet() if cfg.network == "testnet" else AlloraNetworkConfig.mainnet()
+    topic_id = spec.topic_id_for(cfg.network)
+
+    async def _run_model(_context: Any) -> float:
+        res = await asyncio.to_thread(predict_topic_once, spec, cfg, refresh_data=True, auto_train=True)
+        return float(res["pred_15m_vol"])
+
+    worker = AlloraWorker.inferer(topic_id=topic_id, network=network_cfg, run=_run_model)
+    logger.info("Starting Allora worker %s (network=%s topic_id=%d)", spec.name, cfg.network, topic_id)
+    async for result in worker.run():
+        if isinstance(result, Exception):
+            note_degraded(__name__, f"sdk_worker_{spec.name}", result)
+        else:
+            tx_hash = getattr(result, "tx_hash", None)
+            logger.info("Submitted %s topic_id=%d tx_hash=%s", spec.name, topic_id, tx_hash)
+
+
+def run_allora_vol_workers(
+    specs: tuple[AlloraTopicSpec, ...],
+    cfg: AlloraVolConfig,
+    *,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Run dry-run predictions or live 24/7 ``allora-sdk`` inference workers."""
+    if dry_run:
+        preds = [predict_topic_once(spec, cfg, refresh_data=True, auto_train=True) for spec in specs]
+        return {"mode": "dry_run", "network": cfg.network, "predictions": preds}
+
+    api_key = env_str(ALLORA_API_KEY_ENV_VAR, "").strip()
+    if not api_key:
+        raise RuntimeError(f"Missing {ALLORA_API_KEY_ENV_VAR} in environment for live Allora worker mode.")
+
+    async def _runner() -> None:
+        await asyncio.gather(*(_run_sdk_topic_worker(spec, cfg) for spec in specs))
+
+    asyncio.run(_runner())
+    return {"mode": "live", "network": cfg.network, "topics": [s.name for s in specs]}

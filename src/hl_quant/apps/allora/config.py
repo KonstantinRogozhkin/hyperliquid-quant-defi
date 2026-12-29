@@ -1,0 +1,148 @@
+"""Configuration and topic catalog for Allora Forge 15m Volatility workers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from hl_quant.common.env import data_dir, data_root, env_str
+
+ALLORA_API_KEY_ENV_VAR = "ALLORA_API_KEY"
+ALLORA_NETWORK_ENV_VAR = "HL_ALLORA_NETWORK"
+ALLORA_CACHE_DIR_ENV_VAR = "HL_ALLORA_CACHE_DIR"
+VALID_NETWORKS: tuple[str, ...] = ("testnet", "mainnet")
+
+
+@dataclass(frozen=True)
+class AlloraTopicSpec:
+    """Static definition of a mirrored Testnet/Mainnet Allora 15m volatility topic."""
+
+    name: str
+    asset: str
+    testnet_topic_id: int
+    mainnet_topic_id: int
+    horizon_minutes: int
+    interval_minutes: int
+    binance_symbol: str
+    loss_method: str = "mse"
+
+    def topic_id_for(self, network: str) -> int:
+        if network == "testnet":
+            return self.testnet_topic_id
+        if network == "mainnet":
+            return self.mainnet_topic_id
+        raise ValueError(f"Unsupported Allora network: {network!r}; expected one of {VALID_NETWORKS}")
+
+
+DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
+    AlloraTopicSpec(
+        name="BTC_15M_VOL",
+        asset="BTC",
+        testnet_topic_id=79,
+        mainnet_topic_id=20,
+        horizon_minutes=15,
+        interval_minutes=1,
+        binance_symbol="BTCUSDT",
+    ),
+    AlloraTopicSpec(
+        name="ETH_15M_VOL",
+        asset="ETH",
+        testnet_topic_id=80,
+        mainnet_topic_id=21,
+        horizon_minutes=15,
+        interval_minutes=1,
+        binance_symbol="ETHUSDT",
+    ),
+    AlloraTopicSpec(
+        name="XRP_15M_VOL",
+        asset="XRP",
+        testnet_topic_id=81,
+        mainnet_topic_id=22,
+        horizon_minutes=15,
+        interval_minutes=1,
+        binance_symbol="XRPUSDT",
+    ),
+    AlloraTopicSpec(
+        name="SOL_15M_VOL",
+        asset="SOL",
+        testnet_topic_id=82,
+        mainnet_topic_id=23,
+        horizon_minutes=15,
+        interval_minutes=1,
+        binance_symbol="SOLUSDT",
+    ),
+)
+
+
+def default_allora_cache_dir() -> Path:
+    explicit = env_str(ALLORA_CACHE_DIR_ENV_VAR, "").strip()
+    if explicit:
+        return Path(explicit)
+    resolved_root = data_root()
+    if resolved_root:
+        return Path(resolved_root) / "hl_allora"
+    return Path(data_dir() or "data") / "paper" / "hl_allora"
+
+
+def _validate_network(raw: str) -> str:
+    net = raw.strip().lower()
+    if net not in VALID_NETWORKS:
+        raise ValueError(f"Unsupported Allora network: {raw!r}; expected one of {VALID_NETWORKS}")
+    return net
+
+
+@dataclass(frozen=True)
+class AlloraVolConfig:
+    """Runtime configuration for Allora 15m Volatility training and worker inference."""
+
+    network: str = "testnet"
+    cache_dir: Path = Path("data/paper/hl_allora")
+    lookback_days: int = 45
+    micro_lookback_days: int = 30
+    inference_lookback_days: int = 2
+    retrain_hours: float = 24.0
+    ridge_weight: float = 0.70
+    ridge_alpha: float = 50.0
+    min_vol_floor: float = 1e-4
+    stride_minutes: int = 5
+    val_fraction: float = 0.20
+    purge_minutes: int = 16
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "network", _validate_network(self.network))
+        if not (0.0 <= self.ridge_weight <= 1.0):
+            raise ValueError(f"ridge_weight must be in [0, 1], got {self.ridge_weight}")
+        if self.lookback_days < 3:
+            raise ValueError(f"lookback_days must be >= 3, got {self.lookback_days}")
+        if self.stride_minutes < 1:
+            raise ValueError(f"stride_minutes must be >= 1, got {self.stride_minutes}")
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        network: str | None = None,
+        cache_dir: Path | None = None,
+        lookback_days: int = 45,
+        retrain_hours: float = 24.0,
+    ) -> AlloraVolConfig:
+        resolved_net = _validate_network(network or env_str(ALLORA_NETWORK_ENV_VAR, "testnet"))
+        resolved_cache = default_allora_cache_dir() if cache_dir is None else Path(cache_dir)
+        return cls(
+            network=resolved_net,
+            cache_dir=resolved_cache,
+            lookback_days=lookback_days,
+            retrain_hours=retrain_hours,
+        )
+
+
+def resolve_topic_specs(assets: list[str] | tuple[str, ...] | None = None) -> tuple[AlloraTopicSpec, ...]:
+    """Filter ``DEFAULT_VOL_TOPICS`` by asset tickers (all 4 when omitted)."""
+    if not assets:
+        return DEFAULT_VOL_TOPICS
+    wanted = {str(a).strip().upper() for a in assets if str(a).strip()}
+    selected = tuple(spec for spec in DEFAULT_VOL_TOPICS if spec.asset in wanted)
+    if not selected:
+        valid = ", ".join(s.asset for s in DEFAULT_VOL_TOPICS)
+        raise ValueError(f"No matching Allora volatility topics for {sorted(wanted)}; valid assets: {valid}")
+    return selected
