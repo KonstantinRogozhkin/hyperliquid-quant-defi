@@ -889,6 +889,7 @@ it("displays live isolated forward-paper metrics on their own page", async () =>
         corr_with_pap: 0.11,
         live_hours: 96,
         rebalance_cycles: 2,
+        traded_cycles: 2,
         target_cycles: 15,
         active_positions: 12,
         gross_exposure_pct: 79.5,
@@ -1152,6 +1153,18 @@ it("uses actual loaded counts (no 14/123 fallback), unsigned pct values, and nul
   expect(concRow.currentText).toBe("33%");
   expect(concRow.targetText).toBe("≤25%");
 
+  // Two models split the pool equally: the row names the limit the gate applied, not the usual one.
+  const equalSplit = {
+    ...makePoolSummary().graduation!,
+    max_model_share: 0.500001, max_single_model_share: 0.25, effective_model_share_limit: 0.5,
+    gate_results: { concentration: true },
+  };
+  const row = (grad = equalSplit) => buildReadinessRows(grad, "en").find((r) => r.id === "concentration")!;
+  expect(row().targetText).toBe("≤50%");
+  expect(row().labelEn).toBe("Largest model share (2–3 models split equally, usually ≤25%)");
+  expect(row().labelRu).toBe("Макс. доля модели (2–3 модели делят поровну, обычно ≤25%)");
+  expect(row({ ...equalSplit, effective_model_share_limit: 0.25 })).toMatchObject({ targetText: "≤25%", labelEn: "Largest model share" });
+
   const smallBetaRows = buildReadinessRows(
     { ...makePoolSummary().graduation!, net_btc_beta: 0.004 },
     "en",
@@ -1344,6 +1357,7 @@ it("distinguishes phase-wait from in-phase flat signals, normalizes phases, and 
     corr_with_pap: null,
     live_hours: 12,
     rebalance_cycles: 1,
+    traded_cycles: 1,
     target_cycles: 10,
     active_positions,
     gross_exposure_pct: active_positions > 0 ? 50 : 0,

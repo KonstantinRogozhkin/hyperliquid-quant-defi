@@ -99,13 +99,13 @@ export function PipelineGoal100Table({
       strategy: { value: (c) => candidateTitle(c, lang), defaultDir: "asc" },
       division: { value: (c) => c.division ?? null, defaultDir: "asc" },
       phase: { value: (c) => c.target_phase ?? null, defaultDir: "asc" },
-      status: { value: (c) => goal100DisplayState(c, currentPhase), tie: (c) => c.rebalance_cycles ?? 0, defaultDir: "asc" },
+      status: { value: (c) => goal100DisplayState(c, currentPhase), tie: (c) => c.traded_cycles ?? 0, defaultDir: "asc" },
       net: (c) => (hasResult(c) ? c.net_return_pct ?? null : null),
       maker: (c) => (hasResult(c) ? c.maker_return_pct ?? null : null),
       dd: (c) => (hasResult(c) ? c.max_dd_pct ?? null : null),
       sharpe: { value: (c) => c.ann_sharpe ?? null, tie: (c) => c.research_sharpe ?? null },
       research: (c) => c.research_sharpe ?? null,
-      cycles: (c) => c.rebalance_cycles ?? null,
+      cycles: (c) => c.traded_cycles ?? null,
       hours: (c) => c.live_hours ?? null,
       rpap: (c) => c.corr_with_pap ?? null,
       gross: { value: (c) => c.gross_exposure_pct ?? null, tie: (c) => c.active_positions ?? 0 },
@@ -249,7 +249,7 @@ export function PipelineGoal100Table({
               <GlossarySortTh label={t("Maker", "Maker")} tip={t("The same trades with a 1.5 bps maker fee.", "Те же сделки с комиссией мейкера 1,5 б.п.")} {...colSort.thProps("maker", true)} />
               <GlossarySortTh label="MaxDD" {...colSort.thProps("dd", true)} />
               <GlossarySortTh label="OOS / Res Sh" tip={t("Sharpe on new data / in research.", "Sharpe на новых данных / в исследовании.")} {...colSort.thProps("sharpe", true)} />
-              <GlossarySortTh label={t("Status / Cycles", "Статус / циклы")} {...colSort.thProps("status")} />
+              <GlossarySortTh label={t("Status / Cycles", "Статус / циклы")} tip={t("Rebalances with a trade or an open position, out of those needed.", "Ребалансировки со сделкой или открытой позицией из нужных для вывода.")} {...colSort.thProps("status")} />
               <GlossarySortTh label={t("Division", "Дивизион")} {...colSort.thProps("division")} />
               <GlossarySortTh label={t("Phase", "Фаза")} {...colSort.thProps("phase")} />
               <GlossarySortTh label="r PAP" tip={t("Correlation with the model pool.", "Корреляция с пулом моделей.")} {...colSort.thProps("rpap", true)} />
@@ -293,7 +293,7 @@ export function PipelineGoal100Table({
                   </td>
                   <td className="muted">
                     <span className={`pipe-status-dot ${state.dot}`} aria-hidden="true" />
-                    {state[lang]} · {fmtInt(c.rebalance_cycles)}/{fmtInt(c.target_cycles)} · {fx(c.live_hours, 0, t("h", "ч"))}
+                    {state[lang]} · {fmtInt(c.traded_cycles)}/{fmtInt(c.target_cycles)} · {fx(c.live_hours, 0, t("h", "ч"))}
                   </td>
                   <td className="muted">{divisionLabel(c.division, lang)}</td>
                   <td className="mono">{normalizeTargetPhase(c.target_phase)}</td>

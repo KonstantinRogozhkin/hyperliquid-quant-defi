@@ -498,6 +498,7 @@ class ForwardPaperCandidateModel(_FlexibleModel):
     corr_with_pap: float | None = None
     live_hours: float = 0.0
     rebalance_cycles: int = 0
+    traded_cycles: int = 0
     target_cycles: int = 15
     signal_version: int = 1
     active_positions: int = 0

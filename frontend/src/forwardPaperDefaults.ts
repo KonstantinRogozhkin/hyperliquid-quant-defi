@@ -29,6 +29,7 @@ function pendingCandidate(
     corr_with_pap: null,
     live_hours: 0,
     rebalance_cycles: 0,
+    traded_cycles: 0,
     target_cycles,
     active_positions: 0,
     gross_exposure_pct: 0,
