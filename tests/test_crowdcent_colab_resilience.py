@@ -664,9 +664,14 @@ def test_slot5_spec_and_hypercore_tail_only_refresh(tmp_path: Path) -> None:
     from hl_quant.apps.crowdcent.features import MS_PER_HOUR, fetch_hypercore_candles_1h
 
     specs = {int(s["slot"]): s for s in colab_runner.build_daily_slot_specs(CrowdCentConfig(), include_experimental=True)}
+    assert specs[1]["preset"] == "v6_grandmaster"
+    assert specs[1]["is_experimental"] is False
+    assert specs[1]["neutralization"] == 0.30
+    assert specs[1]["hl_weight"] == 0.30
     assert specs[5]["preset"] == "v5_champion"
     assert specs[5]["neutralization"] == 0.25
     assert specs[5]["hl_weight"] == 0.25
+    assert (specs[1]["neutralization"], specs[1]["hl_weight"]) != (specs[5]["neutralization"], specs[5]["hl_weight"])
 
     cache_dir = tmp_path / "hc"
     (cache_dir / "candles").mkdir(parents=True)
