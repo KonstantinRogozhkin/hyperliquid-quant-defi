@@ -18,25 +18,34 @@ export function PortfolioAbout({ description, isPrimary }: { description?: strin
   return text ? <div className="section-sub">{text}</div> : null;
 }
 
+const v6Books: Record<string, Record<string, string>> = {
+  v6_nfrc: { xs_funding_vr_paper: "NFRC · Linear EMA" },
+  v6_arbitrage: { cex_dex_basis_paper: "Basis · L2" },
+  v6_multi_alpha: { xs_funding_shock_paper: "Ward Cluster", xs_clv_pressure_paper: "Liquidation Wick · BTC hedge", cex_dex_basis_paper: "Basis · L2" },
+};
+
 export function PortfolioWeightsCard({
+  portfolioId,
   weights,
   state,
   onOpenStrategy,
 }: {
+  portfolioId?: string;
   weights: SleeveWeightRow[];
   state?: PortfolioDetailState | null;
   onOpenStrategy?: (id: string) => void;
 }) {
   const { t, lang } = useLang();
+  const overrides = v6Books[portfolioId ?? ""];
   const spec = useMemo<Record<string, ColumnAccessor<SleeveWeightRow>>>(
     () => ({
-      name: { value: (w) => sleeveDisplayName(w.name, lang), defaultDir: "asc" },
+      name: { value: (w) => overrides?.[w.name] ?? sleeveDisplayName(w.name, lang), defaultDir: "asc" },
       target: (w) => w.target_pct,
       actual: (w) => w.actual_pct,
       drift: (w) => w.drift_pct,
       allocation: (w) => w.allocation_usd,
     }),
-    [lang],
+    [lang, overrides],
   );
   const sort = useColumnSort(weights, spec, { lang });
 
@@ -64,13 +73,13 @@ export function PortfolioWeightsCard({
               {sort.sorted.map((w) => (
                 <tr key={w.name} data-testid={`portfolio-weight-${w.name}`}>
                   <td>
-                    {onOpenStrategy ? (
+                    {overrides?.[w.name] ?? (onOpenStrategy ? (
                       <button type="button" className="pf-link" onClick={() => onOpenStrategy(w.name)}>
                         {sleeveDisplayName(w.name, lang)}
                       </button>
                     ) : (
                       sleeveDisplayName(w.name, lang)
-                    )}
+                    ))}
                   </td>
                   <td className="num">{fmtPct(w.target_pct, 2, false)}</td>
                   <td className="num">{fmtPct(w.actual_pct, 2, false)}</td>

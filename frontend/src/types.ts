@@ -2876,6 +2876,13 @@ export interface PortfolioComparePayload {
   benchmarks: PortfolioBenchmark[];
   trial: AutopilotTrial | null;
   ai_arena?: AiArenaPayload | null;
+  v6_study?: {
+    complete: boolean;
+    days: number;
+    min_days: number;
+    target_net_apr_pct: number;
+    windows: Record<string, Record<string, { net_apr_pct: number | null; delta_vs_control_usd: number }>>;
+  };
   gaps: string[];
 }
 

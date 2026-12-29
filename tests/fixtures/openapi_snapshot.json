@@ -2254,6 +2254,18 @@
                 }
               ],
               "title": "Trial"
+            },
+            "v6_study": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "V6 Study"
             }
           },
           "required": [
@@ -8380,6 +8392,18 @@
                 }
               ],
               "title": "Trial"
+            },
+            "v6_study": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "V6 Study"
             }
           },
           "required": [

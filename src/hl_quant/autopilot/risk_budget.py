@@ -16,6 +16,7 @@ from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
+from hl_quant.common.v6_books import book_path
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, coin_cap, load_coin_risk
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE, IssuerPegs, held_issuers
@@ -586,13 +587,14 @@ def marked_xs_book(
     monitoring: bool = False,
     allocations: dict[str, float] | None = None,
     stop_only: bool = False,
+    portfolio_id: str = "autopilot",
 ) -> tuple[dict[str, float], dict[str, dict[str, float]], dict[str, Any]]:
     """One set of marks for both NAV and delta. Never overwrite child positions."""
     marked = {}
     exposures = {}
     checkpoints: dict[str, Any] = {}
     for name in XS:
-        path = root / f"hl_{name}" / "state.json"
+        path = root / book_path(portfolio_id, f"hl_{name}/state.json")
         funded = as_float((allocations or {}).get(name)) > 0
         child = (read_state(path) if funded else read_json_safe(path)) or {}
         equity = as_float(child.get("equity_usd"))
@@ -684,7 +686,7 @@ def check_paper_book(
     # a new allocator tick. For XS the child timestamp, quantity and cost basis must also match.
     previous_marks = watch.get("price_checkpoints") or {}
     marked, xs_exposures, checkpoints = marked_xs_book(
-        root, mids, state.get("xs_valuation_marks"), watch_marks=previous_marks, now_ms=now_ms, monitoring=True,
+        root, mids, state.get("xs_valuation_marks"), watch_marks=previous_marks, now_ms=now_ms, monitoring=True, portfolio_id=portfolio_id,
     )
     marked_alloc = {key: as_float(v) for key, v in alloc.items()}
     raw_overlay = state.get("portable_alpha_overlay_usd")
@@ -710,7 +712,7 @@ def check_paper_book(
             equity = marked[name]
             required.update(checkpoints[name])
         else:
-            child = read_json_safe(root / folder / "state.json") or {}
+            child = read_json_safe(root / book_path(portfolio_id, f"{folder}/state.json")) or {}
             equity = as_float(child.get("equity_usd"), -1.0)
             if equity < 0:
                 missing_books.append(name)
