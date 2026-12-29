@@ -6,6 +6,7 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 import math
+import os
 from pathlib import Path
 import threading
 import time
@@ -95,6 +96,76 @@ def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, 
         state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         state["topics"] = topics_map
         write_json_atomic(state_path, state)
+
+
+def _record_submission(
+    cfg: AlloraVolConfig,
+    spec: AlloraTopicSpec,
+    *,
+    tx_hash: str | None,
+    nonce: int | None,
+) -> None:
+    state_path = cfg.cache_dir / "state.json"
+    with _STATE_LOCK:
+        existing = read_json_safe(state_path)
+        state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
+        topics = state.get("topics")
+        topics_map: dict[str, Any] = topics if isinstance(topics, dict) else {}
+        raw_entry = topics_map.get(spec.name)
+        entry: dict[str, Any] = dict(raw_entry) if isinstance(raw_entry, dict) else {}
+        if tx_hash is not None:
+            entry["last_tx_hash"] = str(tx_hash)
+        if nonce is not None:
+            entry["last_nonce"] = int(nonce)
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        entry["last_submitted_at_utc"] = now_utc
+        entry["submissions_count"] = int(entry.get("submissions_count") or 0) + 1
+        topics_map[spec.name] = entry
+        state["network"] = cfg.network
+        state["updated_at_utc"] = now_utc
+        state["topics"] = topics_map
+        write_json_atomic(state_path, state)
+
+
+def _ensure_worker_wallet(cfg: AlloraVolConfig) -> tuple[Path, str]:
+    try:
+        from cosmpy.aerial.wallet import LocalWallet  # type: ignore[import-not-found]
+        from cosmpy.mnemonic import generate_mnemonic  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Optional dependency 'allora-sdk' is not installed. Install with: uv sync --extra allora"
+        ) from exc
+
+    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+    wallet_path = cfg.wallet_path
+    if wallet_path.is_file():
+        os.chmod(wallet_path, 0o600)
+        mnemonic = wallet_path.read_text(encoding="utf-8").strip()
+        if not mnemonic:
+            raise ValueError(f"Allora wallet mnemonic file is empty: {wallet_path}")
+    else:
+        mnemonic = generate_mnemonic().strip()
+        try:
+            fd = os.open(wallet_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            os.chmod(wallet_path, 0o600)
+            mnemonic = wallet_path.read_text(encoding="utf-8").strip()
+            if not mnemonic:
+                raise ValueError(f"Allora wallet mnemonic file is empty: {wallet_path}") from None
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(mnemonic + "\n")
+
+    address = str(LocalWallet.from_mnemonic(mnemonic, "allo").address())
+    state_path = cfg.cache_dir / "state.json"
+    with _STATE_LOCK:
+        existing = read_json_safe(state_path)
+        state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
+        state["network"] = cfg.network
+        state["worker_address"] = address
+        state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_json_atomic(state_path, state)
+    return wallet_path, address
 
 
 def train_topic_model(
@@ -258,6 +329,8 @@ def load_allora_status(cfg: AlloraVolConfig, specs: tuple[AlloraTopicSpec, ...])
         "network": cfg.network,
         "cache_dir": str(cfg.cache_dir),
         "has_api_key": bool(env_str(ALLORA_API_KEY_ENV_VAR, "").strip()),
+        "wallet_ready": cfg.wallet_path.is_file(),
+        "worker_address": state.get("worker_address") if isinstance(state, dict) else None,
         "topics": rows,
     }
 
@@ -266,16 +339,28 @@ async def _run_sdk_topic_worker(
     spec: AlloraTopicSpec,
     cfg: AlloraVolConfig,
     *,
+    wallet_path: Path,
+    api_key: str,
     submission_lock: asyncio.Lock,
+    show_banner: bool = False,
+    start_delay_s: float = 0.0,
 ) -> None:
     try:
-        from allora_sdk import AlloraNetworkConfig, AlloraWorker  # type: ignore[import-not-found]
+        from allora_sdk import (  # type: ignore[import-not-found]
+            AlloraNetworkConfig,
+            AlloraWalletConfig,
+            AlloraWorker,
+        )
     except ImportError as exc:
         raise RuntimeError(
-            "Optional dependency 'allora-sdk' is not installed. Install with: uv pip install '.[allora]'"
+            "Optional dependency 'allora-sdk' is not installed. Install with: uv sync --extra allora"
         ) from exc
 
+    if start_delay_s > 0.0:
+        await asyncio.sleep(start_delay_s)
+
     network_cfg = AlloraNetworkConfig.testnet() if cfg.network == "testnet" else AlloraNetworkConfig.mainnet()
+    wallet_cfg = AlloraWalletConfig(mnemonic_file=str(wallet_path))
     topic_id = spec.topic_id_for(cfg.network)
 
     async def _run_model(_context: Any) -> float:
@@ -283,14 +368,25 @@ async def _run_sdk_topic_worker(
         return float(res["pred_15m_vol"])
 
     # Share one asyncio.Lock across topic workers using the same wallet to avoid sequence collisions.
-    worker = AlloraWorker.inferer(topic_id=topic_id, network=network_cfg, run=_run_model, lock=submission_lock)
+    worker = AlloraWorker.inferer(
+        topic_id=topic_id,
+        network=network_cfg,
+        wallet=wallet_cfg,
+        api_key=api_key,
+        run=_run_model,
+        lock=submission_lock,
+        show_banner=show_banner,
+    )
     logger.info("Starting Allora worker %s (network=%s topic_id=%d)", spec.name, cfg.network, topic_id)
     async for result in worker.run():
         if isinstance(result, Exception):
             note_degraded(__name__, f"sdk_worker_{spec.name}", result)
+            logger.warning("Allora worker error %s topic_id=%d: %s", spec.name, topic_id, result)
         else:
             tx_hash = getattr(result, "tx_hash", None)
-            logger.info("Submitted %s topic_id=%d tx_hash=%s", spec.name, topic_id, tx_hash)
+            nonce = getattr(result, "nonce", None)
+            _record_submission(cfg, spec, tx_hash=tx_hash, nonce=nonce)
+            logger.info("Submitted %s topic_id=%d nonce=%s tx_hash=%s", spec.name, topic_id, nonce, tx_hash)
 
 
 def run_allora_vol_workers(
@@ -308,9 +404,35 @@ def run_allora_vol_workers(
     if not api_key:
         raise RuntimeError(f"Missing {ALLORA_API_KEY_ENV_VAR} in environment for live Allora worker mode.")
 
+    wallet_path, worker_address = _ensure_worker_wallet(cfg)
+    logger.info(
+        "Allora worker wallet ready: address=%s network=%s topics=%s",
+        worker_address,
+        cfg.network,
+        [s.name for s in specs],
+    )
+
     async def _runner() -> None:
         submission_lock = asyncio.Lock()
-        await asyncio.gather(*(_run_sdk_topic_worker(spec, cfg, submission_lock=submission_lock) for spec in specs))
+        await asyncio.gather(
+            *(
+                _run_sdk_topic_worker(
+                    spec,
+                    cfg,
+                    wallet_path=wallet_path,
+                    api_key=api_key,
+                    submission_lock=submission_lock,
+                    show_banner=(idx == 0),
+                    start_delay_s=idx * 3.0,
+                )
+                for idx, spec in enumerate(specs)
+            )
+        )
 
     asyncio.run(_runner())
-    return {"mode": "live", "network": cfg.network, "topics": [s.name for s in specs]}
+    return {
+        "mode": "live",
+        "network": cfg.network,
+        "worker_address": worker_address,
+        "topics": [s.name for s in specs],
+    }

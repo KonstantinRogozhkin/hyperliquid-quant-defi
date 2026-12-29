@@ -259,3 +259,75 @@ def test_concurrent_update_state_preserves_all_topics(tmp_path: Path) -> None:
         list(pool.map(_write, specs))
     st = load_allora_status(cfg, specs)
     assert all(row["latest_prediction"] is not None for row in st["topics"])
+
+
+def test_wallet_path_headless_creation_and_submission_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    import sys
+    import types
+
+    cfg_test = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    cfg_main = AlloraVolConfig(network="mainnet", cache_dir=tmp_path / "hl_allora")
+    assert cfg_test.wallet_path == tmp_path / "hl_allora" / "wallet_testnet.mnemonic"
+    assert cfg_main.wallet_path == tmp_path / "hl_allora" / "wallet_mainnet.mnemonic"
+
+    calls = {"generated": 0}
+
+    class _FakeWallet:
+        def __init__(self, address: str) -> None:
+            self._address = address
+
+        def address(self) -> str:
+            return self._address
+
+    class _FakeLocalWallet:
+        @staticmethod
+        def from_mnemonic(mnemonic: str, prefix: str) -> _FakeWallet:
+            assert prefix == "allo"
+            return _FakeWallet(f"allo1stub{len(mnemonic.split())}")
+
+    def _fake_generate_mnemonic() -> str:
+        calls["generated"] += 1
+        return f"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda word{calls['generated']}"
+
+    cosmpy_mod = types.ModuleType("cosmpy")
+    aerial_mod = types.ModuleType("cosmpy.aerial")
+    wallet_mod = types.ModuleType("cosmpy.aerial.wallet")
+    mnemonic_mod = types.ModuleType("cosmpy.mnemonic")
+    wallet_mod.LocalWallet = _FakeLocalWallet  # type: ignore[attr-defined]
+    mnemonic_mod.generate_mnemonic = _fake_generate_mnemonic  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cosmpy", cosmpy_mod)
+    monkeypatch.setitem(sys.modules, "cosmpy.aerial", aerial_mod)
+    monkeypatch.setitem(sys.modules, "cosmpy.aerial.wallet", wallet_mod)
+    monkeypatch.setitem(sys.modules, "cosmpy.mnemonic", mnemonic_mod)
+
+    wallet_path, addr1 = worker_mod._ensure_worker_wallet(cfg_test)
+    assert wallet_path == cfg_test.wallet_path
+    assert wallet_path.is_file()
+    assert stat.S_IMODE(wallet_path.stat().st_mode) == 0o600
+    assert calls["generated"] == 1
+    assert addr1 == "allo1stub12"
+    first_mnemonic = wallet_path.read_text(encoding="utf-8")
+
+    # Second call reuses existing mnemonic idempotently.
+    wallet_path2, addr2 = worker_mod._ensure_worker_wallet(cfg_test)
+    assert wallet_path2 == wallet_path
+    assert addr2 == addr1
+    assert calls["generated"] == 1
+    assert wallet_path2.read_text(encoding="utf-8") == first_mnemonic
+
+    spec = resolve_topic_specs(["BTC"])[0]
+    worker_mod._update_state(cfg_test, spec, {"topic_id": 79, "pred_15m_vol": 0.0025})
+    worker_mod._record_submission(cfg_test, spec, tx_hash="0xabc123", nonce=42)
+    worker_mod._record_submission(cfg_test, spec, tx_hash="0xdef456", nonce=43)
+
+    st = load_allora_status(cfg_test, (spec,))
+    assert st["wallet_ready"] is True
+    assert st["worker_address"] == addr1
+    pred_state = st["topics"][0]["latest_prediction"]
+    assert pred_state["pred_15m_vol"] == 0.0025
+    assert pred_state["last_tx_hash"] == "0xdef456"
+    assert pred_state["last_nonce"] == 43
+    assert pred_state["submissions_count"] == 2

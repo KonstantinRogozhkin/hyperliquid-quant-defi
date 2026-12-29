@@ -117,6 +117,10 @@ class AlloraVolConfig:
         if self.stride_minutes < 1:
             raise ValueError(f"stride_minutes must be >= 1, got {self.stride_minutes}")
 
+    @property
+    def wallet_path(self) -> Path:
+        return self.cache_dir / f"wallet_{self.network}.mnemonic"
+
     @classmethod
     def from_env(
         cls,
