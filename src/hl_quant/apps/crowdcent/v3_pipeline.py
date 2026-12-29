@@ -548,12 +548,11 @@ def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool =
             "slot": primary_slot,
             "is_experimental": False,
             "preset": "v6_grandmaster",
-            "neutralization": 0.0,
+            "neutralization": 0.30,
             "cross_horizon": 0.15,
-            "hl_weight": 0.0,
+            "hl_weight": 0.30,
             "notes": (
-                "hl_quant v6 GRANDMASTER: 70% v5 + 15% CryptoRegime(DeFiLlama+F&G) "
-                "+ 8% SetTransformer + 7% TabM-K16, ch=0.15 (OOS 0.11395, 4/4 folds > v5)"
+                "hl_quant v6+HL PRIMARY: 70% v6(neut=0.30) + 30% HyperCore(18 HL), ch=0.15"
             ),
         }
     ]
@@ -753,7 +752,10 @@ def train_and_predict_slot_specs(
                 )
             else:
                 p10, p30 = v5_10, v5_30
-                notes = f"hl_quant v5 instead of {preset} (torch or LightGBM is missing): 85% TrackA + 15% Macro, ch=0.15"
+                notes = (
+                    f"hl_quant v5+HL fallback ({preset}, neut={neut:.2f}, w_hl={w_hl:.2f}): "
+                    f"85% TrackA + 15% Macro, ch={ch_w:.2f}"
+                )
                 preset = "v5_champion"
         elif preset == "v6_max_unique":
             v5_10, v5_30 = compute_v5_champion_blend(
@@ -770,7 +772,10 @@ def train_and_predict_slot_specs(
                 )
             else:
                 p10, p30 = v5_10, v5_30
-                notes = f"hl_quant v5 instead of {preset} (torch or LightGBM is missing): 85% TrackA + 15% Macro, ch=0.15"
+                notes = (
+                    f"hl_quant v5+HL fallback ({preset}, neut={neut:.2f}, w_hl={w_hl:.2f}): "
+                    f"85% TrackA + 15% Macro, ch={ch_w:.2f}"
+                )
                 preset = "v5_champion"
         elif preset == "v5_champion":
             p10, p30 = compute_v5_champion_blend(
