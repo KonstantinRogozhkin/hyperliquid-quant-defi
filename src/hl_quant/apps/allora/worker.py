@@ -131,7 +131,7 @@ def _record_submission(
         write_json_atomic(state_path, state)
 
 
-def _ensure_worker_wallet(cfg: AlloraVolConfig) -> tuple[Path, str]:
+def _ensure_wallet_file(wallet_path: Path) -> str:
     try:
         from cosmpy.aerial.wallet import LocalWallet  # type: ignore[import-not-found]
         from cosmpy.mnemonic import generate_mnemonic  # type: ignore[import-not-found]
@@ -140,7 +140,6 @@ def _ensure_worker_wallet(cfg: AlloraVolConfig) -> tuple[Path, str]:
             "Optional dependency 'allora-sdk' is not installed. Install with: uv sync --extra allora"
         ) from exc
 
-    wallet_path = cfg.wallet_path
     wallet_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(wallet_path.parent, 0o700)
     if wallet_path.is_file():
@@ -161,7 +160,12 @@ def _ensure_worker_wallet(cfg: AlloraVolConfig) -> tuple[Path, str]:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(mnemonic + "\n")
 
-    address = str(LocalWallet.from_mnemonic(mnemonic, "allo").address())
+    return str(LocalWallet.from_mnemonic(mnemonic, "allo").address())
+
+
+def _ensure_worker_wallet(cfg: AlloraVolConfig) -> tuple[Path, str]:
+    wallet_path = cfg.wallet_path
+    address = _ensure_wallet_file(wallet_path)
     state_path = cfg.cache_dir / "state.json"
     with _STATE_LOCK:
         existing = read_json_safe(state_path)
@@ -171,6 +175,113 @@ def _ensure_worker_wallet(cfg: AlloraVolConfig) -> tuple[Path, str]:
         state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         write_json_atomic(state_path, state)
     return wallet_path, address
+
+
+def _ensure_topic_wallets(
+    cfg: AlloraVolConfig,
+    specs: tuple[AlloraTopicSpec, ...],
+) -> dict[str, tuple[Path, str]]:
+    """Create or load one isolated wallet per topic so accounts never collide on sequence."""
+    wallets: dict[str, tuple[Path, str]] = {}
+    for spec in specs:
+        path = cfg.topic_wallet_path(spec)
+        wallets[spec.name] = (path, _ensure_wallet_file(path))
+
+    primary_spec = next((s for s in specs if s.asset == "BTC"), specs[0])
+    primary_address = wallets[primary_spec.name][1]
+    state_path = cfg.cache_dir / "state.json"
+    with _STATE_LOCK:
+        existing = read_json_safe(state_path)
+        state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
+        raw_topics = state.get("topics")
+        topics_map: dict[str, Any] = dict(raw_topics) if isinstance(raw_topics, dict) else {}
+        for spec in specs:
+            raw_entry = topics_map.get(spec.name)
+            entry: dict[str, Any] = dict(raw_entry) if isinstance(raw_entry, dict) else {}
+            entry["worker_address"] = wallets[spec.name][1]
+            topics_map[spec.name] = entry
+        state["network"] = cfg.network
+        state["worker_address"] = primary_address
+        state["worker_addresses"] = {name: addr for name, (_p, addr) in wallets.items()}
+        state["topics"] = topics_map
+        state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_json_atomic(state_path, state)
+    return wallets
+
+
+_MIN_TOPIC_BALANCE_UALLO = 10_000_000_000_000_000  # 0.01 ALLO
+_TOPIC_TOPUP_UALLO = 150_000_000_000_000_000  # 0.15 ALLO
+_PRIMARY_RESERVE_UALLO = 100_000_000_000_000_000  # 0.10 ALLO
+
+
+async def _fund_topic_wallets_if_needed(
+    cfg: AlloraVolConfig,
+    primary_path: Path,
+    topic_wallets: dict[str, tuple[Path, str]],
+) -> None:
+    """Distribute testnet ALLO from the primary wallet to unfunded secondary topic wallets."""
+    if cfg.network != "testnet":
+        return
+    secondary = [(name, addr) for name, (path, addr) in topic_wallets.items() if path != primary_path]
+    if not secondary:
+        return
+    try:
+        from allora_sdk import AlloraNetworkConfig, AlloraWalletConfig  # type: ignore[import-not-found]
+        from allora_sdk.rpc_client.client import AlloraRPCClient  # type: ignore[import-not-found]
+        from allora_sdk.rpc_client.client_bank import SendOutput  # type: ignore[import-not-found]
+        from allora_sdk.rpc_client.protos.cosmos.bank.v1beta1 import (  # type: ignore[import-not-found]
+            QueryBalanceRequest,
+        )
+        from allora_sdk.rpc_client.tx_manager import FeeTier  # type: ignore[import-not-found]
+    except ImportError as exc:
+        note_degraded(__name__, "import_allora_funding", exc)
+        return
+
+    client = AlloraRPCClient(
+        wallet=AlloraWalletConfig(mnemonic_file=str(primary_path)),
+        network=AlloraNetworkConfig.testnet(),
+    )
+    try:
+        primary_addr = str(client.tx_manager.wallet.address()) if client.tx_manager else ""
+        if not primary_addr:
+            return
+        outputs: list[Any] = []
+        funded_names: list[str] = []
+        for name, addr in secondary:
+            resp = await client.bank.query.balance(QueryBalanceRequest(address=addr, denom="uallo"))
+            bal = int(resp.balance.amount) if getattr(resp, "balance", None) and resp.balance.amount else 0
+            if bal < _MIN_TOPIC_BALANCE_UALLO:
+                outputs.append(SendOutput(to_addr=addr, amount_uallo=str(_TOPIC_TOPUP_UALLO)))
+                funded_names.append(f"{name}:{addr}")
+        if not outputs:
+            return
+        p_resp = await client.bank.query.balance(QueryBalanceRequest(address=primary_addr, denom="uallo"))
+        p_bal = int(p_resp.balance.amount) if getattr(p_resp, "balance", None) and p_resp.balance.amount else 0
+        needed = len(outputs) * _TOPIC_TOPUP_UALLO + _PRIMARY_RESERVE_UALLO
+        if p_bal < needed:
+            logger.warning(
+                "Primary wallet balance too low to fund secondary topic wallets: balance=%d needed=%d",
+                p_bal,
+                needed,
+            )
+            return
+        pending = await client.bank.tx.send(outputs, fee_tier=FeeTier.PRIORITY)
+        tx_resp = await pending.wait()
+        logger.info(
+            "Funded %d secondary Allora topic wallet(s) (%s) txhash=%s",
+            len(funded_names),
+            ", ".join(funded_names),
+            getattr(tx_resp, "txhash", None),
+        )
+    except Exception as exc:  # noqa: BLE001
+        note_degraded(__name__, "fund_secondary_wallets", exc)
+        logger.warning("Failed to auto-fund secondary Allora topic wallets: %s", exc)
+    finally:
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            res = close_fn()
+            if asyncio.iscoroutine(res):
+                await res
 
 
 def train_topic_model(
@@ -336,6 +447,7 @@ def load_allora_status(cfg: AlloraVolConfig, specs: tuple[AlloraTopicSpec, ...])
         "has_api_key": bool(env_str(ALLORA_API_KEY_ENV_VAR, "").strip()),
         "wallet_ready": cfg.wallet_path.is_file(),
         "worker_address": state.get("worker_address") if isinstance(state, dict) else None,
+        "worker_addresses": state.get("worker_addresses") if isinstance(state, dict) else None,
         "topics": rows,
     }
 
@@ -394,6 +506,7 @@ async def _run_sdk_topic_worker(
                 wallet=wallet_cfg,
                 api_key=api_key,
                 fee_tier=FeeTier.PRIORITY,
+                polling_interval=cfg.polling_interval_secs,
                 run=_run_model,
                 lock=submission_lock,
                 show_banner=(show_banner and attempts == 0),
@@ -404,8 +517,9 @@ async def _run_sdk_topic_worker(
                     note_degraded(__name__, f"sdk_worker_{spec.name}", result)
                     logger.warning("Allora worker error %s topic_id=%d: %s", spec.name, topic_id, result)
                 else:
-                    tx_hash = getattr(result, "tx_hash", None)
-                    nonce = getattr(result, "nonce", None)
+                    tx_result = getattr(result, "tx_result", None)
+                    tx_hash = getattr(result, "tx_hash", None) or getattr(tx_result, "txhash", None)
+                    nonce = getattr(result, "nonce", None) or getattr(tx_result, "height", None)
                     _record_submission(cfg, spec, tx_hash=tx_hash, nonce=nonce)
                     logger.info("Submitted %s topic_id=%d nonce=%s tx_hash=%s", spec.name, topic_id, nonce, tx_hash)
             return
@@ -440,24 +554,26 @@ def run_allora_vol_workers(
     if not api_key:
         raise RuntimeError(f"Missing {ALLORA_API_KEY_ENV_VAR} in environment for live Allora worker mode.")
 
-    wallet_path, worker_address = _ensure_worker_wallet(cfg)
+    topic_wallets = _ensure_topic_wallets(cfg, specs)
+    primary_spec = next((s for s in specs if s.asset == "BTC"), specs[0])
+    primary_path, worker_address = topic_wallets[primary_spec.name]
     logger.info(
-        "Allora worker wallet ready: address=%s network=%s topics=%s",
+        "Allora worker wallets ready: primary=%s network=%s wallets=%s",
         worker_address,
         cfg.network,
-        [s.name for s in specs],
+        {name: addr for name, (_p, addr) in topic_wallets.items()},
     )
 
     async def _runner() -> None:
-        submission_lock = asyncio.Lock()
+        await _fund_topic_wallets_if_needed(cfg, primary_path, topic_wallets)
         await asyncio.gather(
             *(
                 _run_sdk_topic_worker(
                     spec,
                     cfg,
-                    wallet_path=wallet_path,
+                    wallet_path=topic_wallets[spec.name][0],
                     api_key=api_key,
-                    submission_lock=submission_lock,
+                    submission_lock=asyncio.Lock(),
                     show_banner=(idx == 0),
                     start_delay_s=idx * 3.0,
                 )
@@ -470,5 +586,6 @@ def run_allora_vol_workers(
         "mode": "live",
         "network": cfg.network,
         "worker_address": worker_address,
+        "worker_addresses": {name: addr for name, (_p, addr) in topic_wallets.items()},
         "topics": [s.name for s in specs],
     }
