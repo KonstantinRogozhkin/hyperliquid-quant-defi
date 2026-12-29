@@ -541,3 +541,70 @@ def test_btc_spillover_strict_causality_and_backend_fallback(monkeypatch: pytest
     assert hgb_model.nonlinear_backend_ == "hgb_gamma"
     preds = hgb_model.predict(Xs[valid][:10], Xm[valid][:10])
     assert np.all(np.isfinite(preds)) and np.all(preds > 0.0)
+
+
+def test_btc_cache_refresh_is_serialized_and_atomic_tmp_paths_unique(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    import threading
+    import time
+    from hl_quant.apps.allora import data_feed as data_feed_mod
+
+    spot = _make_synthetic_spot_1m(n=40, seed=41)
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    btc_spec = resolve_topic_specs(["BTC"])[0]
+
+    counter_lock = threading.Lock()
+    active = 0
+    max_active = 0
+    calls = 0
+
+    def _fake_fetch(*_args: object, **_kwargs: object) -> pd.DataFrame:
+        nonlocal active, max_active, calls
+        with counter_lock:
+            active += 1
+            max_active = max(max_active, active)
+            calls += 1
+        time.sleep(0.03)
+        with counter_lock:
+            active -= 1
+        return spot
+
+    monkeypatch.setattr(worker_mod, "fetch_binance_spot_1m", _fake_fetch)
+    monkeypatch.setattr(
+        worker_mod,
+        "fetch_binance_futures_5m_bundle",
+        lambda *_a, **_kw: (pd.DataFrame(), pd.DataFrame(), pd.DataFrame()),
+    )
+
+    def _invoke(i: int) -> None:
+        if i == 0:
+            worker_mod._load_cached_data(btc_spec, cfg, refresh_data=True, spot_days=2, micro_days=2, client=None)
+        else:
+            worker_mod._load_btc_spot_1m(cfg, refresh_data=True, spot_days=2, client=None)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(_invoke, [0, 1, 2]))
+
+    assert calls == 3
+    assert max_active == 1
+
+    # Verify concurrent _write_parquet_atomic calls use distinct temporary filenames.
+    tmp_names: list[str] = []
+    tmp_lock = threading.Lock()
+    orig_replace = os.replace
+
+    def _spy_replace(src: object, dst: object) -> None:
+        with tmp_lock:
+            tmp_names.append(Path(str(src)).name)
+        orig_replace(str(src), str(dst))
+
+    monkeypatch.setattr(os, "replace", _spy_replace)
+    target_path = tmp_path / "shared.parquet"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _i: data_feed_mod._write_parquet_atomic(spot, target_path), range(4)))
+
+    assert len(tmp_names) == 4
+    assert len(set(tmp_names)) == 4
