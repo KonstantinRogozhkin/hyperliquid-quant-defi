@@ -8,7 +8,9 @@ from hl_quant.apps.allora.config import (
     resolve_topic_specs,
 )
 from hl_quant.apps.allora.features import (
+    BTC_SPILLOVER_COLUMNS,
     MICRO_COLUMNS,
+    build_btc_spillover_features,
     build_microstructure_features,
     build_spot_vol_features,
     compute_volatility_target,
@@ -23,11 +25,13 @@ from hl_quant.apps.allora.worker import (
 
 __all__ = [
     "ALLORA_API_KEY_ENV_VAR",
+    "BTC_SPILLOVER_COLUMNS",
     "DEFAULT_VOL_TOPICS",
     "MICRO_COLUMNS",
     "AlloraTopicSpec",
     "AlloraVolConfig",
     "HybridVolModel",
+    "build_btc_spillover_features",
     "build_microstructure_features",
     "build_spot_vol_features",
     "compute_vol_metrics",

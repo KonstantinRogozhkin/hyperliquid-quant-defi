@@ -496,3 +496,115 @@ def test_per_topic_wallets_isolation_and_idempotency(
     assert st["worker_address"] == first["BTC_15M_VOL"][1]
     assert len(st["worker_addresses"]) == 4
     assert st["worker_addresses"]["ETH_15M_VOL"] == first["ETH_15M_VOL"][1]
+
+
+def test_btc_spillover_strict_causality_and_backend_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    from hl_quant.apps.allora import BTC_SPILLOVER_COLUMNS, build_btc_spillover_features
+
+    by_asset = {s.asset: s for s in DEFAULT_VOL_TOPICS}
+    assert by_asset["BTC"].use_btc_spillover is False
+    assert by_asset["SOL"].use_btc_spillover is False
+    assert by_asset["ETH"].use_btc_spillover is True
+    assert by_asset["XRP"].use_btc_spillover is True
+
+    spot = _make_synthetic_spot_1m(n=1800, seed=31)
+    btc = _make_synthetic_spot_1m(n=1800, seed=37)
+    empty_sp = build_btc_spillover_features(spot, None)
+    assert list(empty_sp.columns) == list(BTC_SPILLOVER_COLUMNS)
+    assert (empty_sp.to_numpy(dtype=np.float64) == 0.0).all()
+
+    t = 1600
+    t_ms = int(spot["open_ms"].iloc[t])
+    base_sp = build_btc_spillover_features(spot, btc)
+    btc_p = btc.copy()
+    btc_p.loc[btc_p["open_ms"] > t_ms, ["open", "high", "low", "close"]] *= 4.0
+    btc_p.loc[btc_p["open_ms"] > t_ms, "volume"] *= 12.0
+    pert_sp = build_btc_spillover_features(spot, btc_p)
+    pd.testing.assert_series_equal(base_sp.iloc[t], pert_sp.iloc[t], check_exact=True)
+
+    # Verify HybridVolModel works cleanly with HGB fallback when LightGBM is unavailable.
+    sf = build_spot_vol_features(spot)
+    mf = build_microstructure_features(spot)
+    y = compute_volatility_target(spot["close"], horizon_bars=15)
+    idx = np.arange(0, len(spot), 5)
+    Xs = sf.iloc[idx].to_numpy(dtype=np.float64)
+    Xm = mf.iloc[idx].to_numpy(dtype=np.float64)
+    yv = y.iloc[idx].to_numpy(dtype=np.float64)
+    valid = np.isfinite(yv) & (yv > 0.0) & np.all(np.isfinite(Xs), axis=1) & np.all(np.isfinite(Xm), axis=1)
+
+    orig_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "lightgbm" else orig_find_spec(name))
+    hgb_model = HybridVolModel(spot_cols=list(sf.columns), micro_cols=list(mf.columns)).fit(
+        Xs[valid], Xm[valid], yv[valid]
+    )
+    assert hgb_model.nonlinear_backend_ == "hgb_gamma"
+    preds = hgb_model.predict(Xs[valid][:10], Xm[valid][:10])
+    assert np.all(np.isfinite(preds)) and np.all(preds > 0.0)
+
+
+def test_btc_cache_refresh_is_serialized_and_atomic_tmp_paths_unique(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    import threading
+    import time
+    from hl_quant.apps.allora import data_feed as data_feed_mod
+
+    spot = _make_synthetic_spot_1m(n=40, seed=41)
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    btc_spec = resolve_topic_specs(["BTC"])[0]
+
+    counter_lock = threading.Lock()
+    active = 0
+    max_active = 0
+    calls = 0
+
+    def _fake_fetch(*_args: object, **_kwargs: object) -> pd.DataFrame:
+        nonlocal active, max_active, calls
+        with counter_lock:
+            active += 1
+            max_active = max(max_active, active)
+            calls += 1
+        time.sleep(0.03)
+        with counter_lock:
+            active -= 1
+        return spot
+
+    monkeypatch.setattr(worker_mod, "fetch_binance_spot_1m", _fake_fetch)
+    monkeypatch.setattr(
+        worker_mod,
+        "fetch_binance_futures_5m_bundle",
+        lambda *_a, **_kw: (pd.DataFrame(), pd.DataFrame(), pd.DataFrame()),
+    )
+
+    def _invoke(i: int) -> None:
+        if i == 0:
+            worker_mod._load_cached_data(btc_spec, cfg, refresh_data=True, spot_days=2, micro_days=2, client=None)
+        else:
+            worker_mod._load_btc_spot_1m(cfg, refresh_data=True, spot_days=2, client=None)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(_invoke, [0, 1, 2]))
+
+    assert calls == 3
+    assert max_active == 1
+
+    # Verify concurrent _write_parquet_atomic calls use distinct temporary filenames.
+    tmp_names: list[str] = []
+    tmp_lock = threading.Lock()
+    orig_replace = os.replace
+
+    def _spy_replace(src: object, dst: object) -> None:
+        with tmp_lock:
+            tmp_names.append(Path(str(src)).name)
+        orig_replace(str(src), str(dst))
+
+    monkeypatch.setattr(os, "replace", _spy_replace)
+    target_path = tmp_path / "shared.parquet"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _i: data_feed_mod._write_parquet_atomic(spot, target_path), range(4)))
+
+    assert len(tmp_names) == 4
+    assert len(set(tmp_names)) == 4

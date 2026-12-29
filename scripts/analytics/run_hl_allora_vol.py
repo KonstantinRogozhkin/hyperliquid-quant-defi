@@ -47,7 +47,7 @@ def _bootstrap(
     assets: str | None = None,
     network: str | None = None,
     cache_dir: Path | None = None,
-    lookback_days: int = 45,
+    lookback_days: int = 365,
 ) -> tuple[AlloraVolConfig, tuple]:
     load_dotenv(ROOT / ".env")
     cfg = AlloraVolConfig.from_env(network=network, cache_dir=cache_dir, lookback_days=lookback_days)
@@ -72,7 +72,7 @@ def train(
     assets: _ASSETS_OPT = None,
     network: _NETWORK_OPT = None,
     cache_dir: _CACHE_DIR_OPT = None,
-    lookback_days: Annotated[int, typer.Option("--lookback-days", help="Days of 1m spot history.")] = 45,
+    lookback_days: Annotated[int, typer.Option("--lookback-days", help="Days of 1m spot history.")] = 365,
     refresh: Annotated[
         bool,
         typer.Option("--refresh/--no-refresh", help="Refresh Binance Spot/Futures caches before training."),

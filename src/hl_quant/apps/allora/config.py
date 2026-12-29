@@ -25,6 +25,7 @@ class AlloraTopicSpec:
     interval_minutes: int
     binance_symbol: str
     loss_method: str = "mse"
+    use_btc_spillover: bool = False
 
     def topic_id_for(self, network: str) -> int:
         if network == "testnet":
@@ -52,6 +53,7 @@ DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
         horizon_minutes=15,
         interval_minutes=1,
         binance_symbol="ETHUSDT",
+        use_btc_spillover=True,
     ),
     AlloraTopicSpec(
         name="XRP_15M_VOL",
@@ -61,6 +63,7 @@ DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
         horizon_minutes=15,
         interval_minutes=1,
         binance_symbol="XRPUSDT",
+        use_btc_spillover=True,
     ),
     AlloraTopicSpec(
         name="SOL_15M_VOL",
@@ -102,11 +105,11 @@ class AlloraVolConfig:
     network: str = "testnet"
     cache_dir: Path = Path("data/paper/hl_allora")
     wallet_dir: Path | None = None
-    lookback_days: int = 45
+    lookback_days: int = 365
     micro_lookback_days: int = 30
     inference_lookback_days: int = 2
-    retrain_hours: float = 24.0
-    ridge_weight: float = 0.70
+    retrain_hours: float = 168.0
+    ridge_weight: float = 0.55
     ridge_alpha: float = 50.0
     min_vol_floor: float = 1e-4
     stride_minutes: int = 5
@@ -143,8 +146,8 @@ class AlloraVolConfig:
         *,
         network: str | None = None,
         cache_dir: Path | None = None,
-        lookback_days: int = 45,
-        retrain_hours: float = 24.0,
+        lookback_days: int = 365,
+        retrain_hours: float = 168.0,
     ) -> AlloraVolConfig:
         resolved_net = _validate_network(network or env_str(ALLORA_NETWORK_ENV_VAR, "testnet"))
         resolved_cache = default_allora_cache_dir() if cache_dir is None else Path(cache_dir)
