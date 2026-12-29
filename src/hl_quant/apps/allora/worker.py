@@ -349,6 +349,8 @@ async def _run_sdk_topic_worker(
     submission_lock: asyncio.Lock,
     show_banner: bool = False,
     start_delay_s: float = 0.0,
+    retry_delay_s: float = 15.0,
+    max_retries: int | None = None,
 ) -> None:
     try:
         from allora_sdk import (  # type: ignore[import-not-found]
@@ -356,10 +358,20 @@ async def _run_sdk_topic_worker(
             AlloraWalletConfig,
             AlloraWorker,
         )
+        from allora_sdk.rpc_client.tx_manager import FeeTier, TxError  # type: ignore[import-not-found]
     except ImportError as exc:
         raise RuntimeError(
             "Optional dependency 'allora-sdk' is not installed. Install with: uv sync --extra allora"
         ) from exc
+
+    retryable_list: list[type[BaseException]] = [RuntimeError, OSError, TimeoutError, TxError]
+    try:
+        from grpclib.exceptions import GRPCError  # type: ignore[import-not-found]
+
+        retryable_list.append(GRPCError)
+    except ImportError as exc:
+        note_degraded(__name__, "import_grpc_error", exc)
+    retryable = tuple(retryable_list)
 
     if start_delay_s > 0.0:
         await asyncio.sleep(start_delay_s)
@@ -372,26 +384,45 @@ async def _run_sdk_topic_worker(
         res = await asyncio.to_thread(predict_topic_once, spec, cfg, refresh_data=True, auto_train=True)
         return float(res["pred_15m_vol"])
 
-    # Share one asyncio.Lock across topic workers using the same wallet to avoid sequence collisions.
-    worker = AlloraWorker.inferer(
-        topic_id=topic_id,
-        network=network_cfg,
-        wallet=wallet_cfg,
-        api_key=api_key,
-        run=_run_model,
-        lock=submission_lock,
-        show_banner=show_banner,
-    )
-    logger.info("Starting Allora worker %s (network=%s topic_id=%d)", spec.name, cfg.network, topic_id)
-    async for result in worker.run():
-        if isinstance(result, Exception):
-            note_degraded(__name__, f"sdk_worker_{spec.name}", result)
-            logger.warning("Allora worker error %s topic_id=%d: %s", spec.name, topic_id, result)
-        else:
-            tx_hash = getattr(result, "tx_hash", None)
-            nonce = getattr(result, "nonce", None)
-            _record_submission(cfg, spec, tx_hash=tx_hash, nonce=nonce)
-            logger.info("Submitted %s topic_id=%d nonce=%s tx_hash=%s", spec.name, topic_id, nonce, tx_hash)
+    attempts = 0
+    while True:
+        try:
+            # Share one asyncio.Lock across topic workers using the same wallet to avoid sequence collisions.
+            worker = AlloraWorker.inferer(
+                topic_id=topic_id,
+                network=network_cfg,
+                wallet=wallet_cfg,
+                api_key=api_key,
+                fee_tier=FeeTier.PRIORITY,
+                run=_run_model,
+                lock=submission_lock,
+                show_banner=(show_banner and attempts == 0),
+            )
+            logger.info("Starting Allora worker %s (network=%s topic_id=%d)", spec.name, cfg.network, topic_id)
+            async for result in worker.run():
+                if isinstance(result, Exception):
+                    note_degraded(__name__, f"sdk_worker_{spec.name}", result)
+                    logger.warning("Allora worker error %s topic_id=%d: %s", spec.name, topic_id, result)
+                else:
+                    tx_hash = getattr(result, "tx_hash", None)
+                    nonce = getattr(result, "nonce", None)
+                    _record_submission(cfg, spec, tx_hash=tx_hash, nonce=nonce)
+                    logger.info("Submitted %s topic_id=%d nonce=%s tx_hash=%s", spec.name, topic_id, nonce, tx_hash)
+            return
+        except retryable as exc:
+            attempts += 1
+            note_degraded(__name__, f"sdk_worker_restart_{spec.name}", exc)
+            logger.warning(
+                "Allora worker %s topic_id=%d failed (attempt=%d): %s; retrying in %.1fs",
+                spec.name,
+                topic_id,
+                attempts,
+                exc,
+                retry_delay_s,
+            )
+            if max_retries is not None and attempts >= max_retries:
+                raise
+            await asyncio.sleep(retry_delay_s)
 
 
 def run_allora_vol_workers(

@@ -335,3 +335,94 @@ def test_wallet_path_headless_creation_and_submission_telemetry(
     assert pred_state["last_tx_hash"] == "0xdef456"
     assert pred_state["last_nonce"] == 43
     assert pred_state["submissions_count"] == 2
+
+
+def test_sdk_topic_worker_isolates_transient_tx_error_and_uses_priority_fee(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import sys
+    import types
+
+    class _FakeFeeTier:
+        STANDARD = "standard"
+        PRIORITY = "priority"
+
+    class _FakeTxError(Exception):
+        pass
+
+    captured_kwargs: list[dict[str, object]] = []
+    run_calls = {"count": 0}
+
+    class _FakeWorkerInstance:
+        async def run(self):  # type: ignore[no-untyped-def]
+            run_calls["count"] += 1
+            if run_calls["count"] == 1:
+                raise _FakeTxError("mempool full")
+            yield types.SimpleNamespace(tx_hash="0x777", nonce=99)
+
+    class _FakeAlloraWorker:
+        @staticmethod
+        def inferer(**kwargs: object) -> _FakeWorkerInstance:
+            captured_kwargs.append(dict(kwargs))
+            return _FakeWorkerInstance()
+
+    class _FakeNetworkConfig:
+        @staticmethod
+        def testnet() -> str:
+            return "testnet-cfg"
+
+        @staticmethod
+        def mainnet() -> str:
+            return "mainnet-cfg"
+
+    class _FakeWalletConfig:
+        def __init__(self, mnemonic_file: str) -> None:
+            self.mnemonic_file = mnemonic_file
+
+    sdk_mod = types.ModuleType("allora_sdk")
+    sdk_rpc_mod = types.ModuleType("allora_sdk.rpc_client")
+    sdk_tx_mod = types.ModuleType("allora_sdk.rpc_client.tx_manager")
+    sdk_mod.AlloraNetworkConfig = _FakeNetworkConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWalletConfig = _FakeWalletConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWorker = _FakeAlloraWorker  # type: ignore[attr-defined]
+    sdk_tx_mod.FeeTier = _FakeFeeTier  # type: ignore[attr-defined]
+    sdk_tx_mod.TxError = _FakeTxError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "allora_sdk", sdk_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client", sdk_rpc_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client.tx_manager", sdk_tx_mod)
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", wallet_dir=tmp_path / "secrets")
+    spec = resolve_topic_specs(["BTC"])[0]
+    wallet_path = tmp_path / "secrets" / "wallet_testnet.mnemonic"
+    lock = asyncio.Lock()
+
+    asyncio.run(
+        worker_mod._run_sdk_topic_worker(
+            spec,
+            cfg,
+            wallet_path=wallet_path,
+            api_key="forge_test_key",
+            submission_lock=lock,
+            show_banner=True,
+            start_delay_s=0.0,
+            retry_delay_s=0.0,
+            max_retries=2,
+        )
+    )
+
+    assert run_calls["count"] == 2
+    assert len(captured_kwargs) == 2
+    assert captured_kwargs[0]["fee_tier"] == _FakeFeeTier.PRIORITY
+    assert captured_kwargs[0]["api_key"] == "forge_test_key"
+    assert captured_kwargs[0]["lock"] is lock
+    assert isinstance(captured_kwargs[0]["wallet"], _FakeWalletConfig)
+    assert captured_kwargs[0]["wallet"].mnemonic_file == str(wallet_path)
+    assert captured_kwargs[0]["show_banner"] is True
+    assert captured_kwargs[1]["show_banner"] is False
+
+    st = load_allora_status(cfg, (spec,))
+    pred_state = st["topics"][0]["latest_prediction"]
+    assert pred_state["last_tx_hash"] == "0x777"
+    assert pred_state["last_nonce"] == 99
+    assert pred_state["submissions_count"] == 1
