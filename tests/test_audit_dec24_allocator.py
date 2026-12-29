@@ -24,6 +24,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import sleeve_evidence
 from hl_quant.autopilot.expected_returns import realized_track_apr_pct
 from hl_quant.autopilot.portfolios.runner import read_tick_snapshot, write_tick_snapshot
+from hl_quant.autopilot.portfolios.allocators import SleeveSelection
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs, primary_policy
 from hl_quant.autopilot.portfolios.worker import watch_paper_risk_once
 from hl_quant.autopilot.reserve_guard import QUOTE_FILE, ReserveGuard, reserve_guard
@@ -56,6 +57,10 @@ T0 = 20_500 * DAY_MS + 8 * HOUR_MS
 RESERVE, STACK = "tier0_lending_reserve", "hyperevm_yield_stack"
 XS_BOOKS = ("xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper")
 NAV = 250_000.0
+# These tests are about the other rules of the live policy: every sleeve holds its whole weight, whatever its track proves,
+# and all three baskets are allowed. Weight by evidence is tested in test_evidence_weight.py.
+_LIVE: Any = primary_policy(ROOT / "config")
+POLICY = replace(_LIVE, evidence_full_t=0.0, selection=SleeveSelection(allowed=(*_LIVE.selection.allowed, XS_BOOKS[0])))
 # The live fund's flags that matter here (config/strategies/autopilot.yaml).
 CFG = AutopilotConfig(
     min_rebalance_interval_hours=12, rebalance_deadband_pct=5, rebalance_l1_deadband_pct=10,
@@ -94,7 +99,7 @@ class Fund:
 
     def __init__(self, root: Path, weights: dict[str, float], *, last_rebalance_h: float = 20.0) -> None:
         self.root = root
-        self.policy = primary_policy(ROOT / "config")
+        self.policy = POLICY
         self.write_books()
         write_json_atomic(root / "hl_autopilot/state.json", {
             "starting_capital_usd": NAV, "gross_equity_usd": NAV, "net_equity_usd": NAV, "pre_perf_net_equity_usd": NAV,
