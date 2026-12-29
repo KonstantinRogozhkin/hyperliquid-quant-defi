@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 7209, // 6,724 backend in CI + 485 frontend
+  automatedTests: 7283, // 6,791 backend in CI + 492 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–27, 2026", ru: "18–27 дек 2026" },
+    range: { en: "Dec 18–28, 2026", ru: "18–28 дек 2026" },
     label: {
       en: "V5 demo fund, strategy trials and risk limits",
       ru: "Демофонд V5, проверка стратегий и лимиты риска",
     },
     subtitle: {
-      en: "Strategy comparisons, reserve protection and a shared trial journal",
-      ru: "Сравнение стратегий, защита резерва и общий журнал испытаний",
+      en: "Strategy comparisons, return reliability and reserve protection",
+      ru: "Сравнение стратегий, достоверность результатов и защита резерва",
     },
     accent: "violet",
   },
@@ -594,16 +594,118 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Отдельные страницы для пула моделей и проверки стратегий",
     },
   },
+  {
+    date: "2026-12-28",
+    shortLabel: "28 Dec",
+    prs: 6,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Strategy returns over the actual test period and corrected cycle counts",
+      ru: "Доходность за срок проверки и точный счётчик циклов",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-28",
+    era: "ai-arena-v3",
+    date: "2026-12-28",
+    versionTag: "2026-12-28 · 6 PRs",
+    categories: ["ui", "safety", "yield", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Why some strategies show a return for the test period",
+      ru: "Почему у некоторых стратегий доходность указана за период",
+    },
+    summary: {
+      en: "When a result could still be down to chance, the strategy page shows “Not proven” and the return over the days observed. This keeps a short winning streak from looking like a full year of gains.",
+      ru: "Если результат пока нельзя отличить от случайного, на странице стратегии появится пометка «Не доказано». Рядом указана доходность за дни наблюдения без пересчёта на год.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "“Early data” means the result has passed the statistical check but the strategy has less than 90 days of history. These labels leave Autopilot’s allocation limits unchanged.",
+        ru: "Пометка «Ранние данные» означает, что результат прошёл статистическую проверку, но у стратегии пока меньше 90 дней истории. От этих оценок лимиты Автопилота не меняются.",
+      },
+      {
+        category: "safety",
+        en: "The OOS tracker now shows how many cycles counted towards the target. Each must include a trade or an open position. If a quote goes missing, the demo account no longer closes the position at an outdated price.",
+        ru: "Счётчик в OOS-трекере теперь показывает только зачтённые циклы. В каждом была сделка или открытая позиция. Если котировка пропала, демосчёт больше не закрывает позицию по устаревшей цене.",
+      },
+      {
+        category: "yield",
+        en: "The tracker has four new trials with no fund capital. One tests selling weak altcoins short. Another tests a hedge against a drop in NMR. Two use CrowdCent forecasts, including one that waits for fresh data from the combined model.",
+        ru: "В трекер добавили четыре стратегии для демосчёта. Одна рассчитана на падение слабых альткоинов, другая проверяет способ снизить потери при падении NMR. Ещё две используют прогнозы CrowdCent. Одна из них ждёт свежих данных сводной модели.",
+      },
+      {
+        category: "architecture",
+        en: "Three models can now submit daily forecasts to Numerai Crypto without staking NMR. CrowdCent now prioritizes the main forecast when several forecasts are ready to submit.",
+        ru: "Для Numerai Crypto теперь можно ежедневно отправлять прогнозы трёх моделей без ставки в NMR. Если одновременно готовы несколько прогнозов CrowdCent, при отправке приоритет у основного.",
+      },
+    ],
+    impacts: [
+      { label: { en: "New demo strategies", ru: "Новых стратегий на демосчёте" }, value: "4", tone: "info" },
+      { label: { en: "Fund capital in these trials", ru: "Доля фонда в этих стратегиях" }, value: "0%", tone: "ok" },
+      { label: { en: "Numerai Crypto models", ru: "Моделей Numerai Crypto" }, value: "3", tone: "violet" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "Why the counter fell from 35 to 6", ru: "Почему из 35 циклов зачли 6" },
+        subtitle: {
+          en: "An example from the December 28 audit. The table and strategy details now show the same progress that the evaluation uses.",
+          ru: "Пример из проверки 28 декабря. Теперь таблица и карточка стратегии показывают ровно столько циклов, сколько засчитывается при оценке.",
+        },
+        steps: [
+          {
+            label: { en: "All cycles", ru: "Всего циклов" },
+            value: "35",
+            detail: { en: "The old counter included every portfolio review.", ru: "Раньше считали каждый пересмотр портфеля." },
+            tone: "info",
+          },
+          {
+            label: { en: "Excluded", ru: "Не засчитаны" },
+            value: "29",
+            detail: { en: "No trades or open positions in these cycles.", ru: "В этих циклах не было ни сделок, ни открытых позиций." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Progress", ru: "Прогресс" },
+            value: { en: "6 of 90", ru: "6 из 90" },
+            detail: { en: "This strategy needs 84 more qualifying cycles.", ru: "Этой стратегии нужно ещё 84 цикла со сделкой или позицией." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Six updates by topic", ru: "Шесть обновлений по направлениям" },
+        diffSummary: { en: "103 files updated", ru: "Изменено 103 файла" },
+        segments: [
+          { category: "ui", count: 1, detail: { en: "Return labels and a separate test of funding income", ru: "Оценка доходности и отдельный тест выплат за открытые позиции" } },
+          { category: "safety", count: 1, detail: { en: "Cycle counts, quote checks and backup safeguards", ru: "Учёт циклов, проверка цен и восстановление из копий" } },
+          { category: "yield", count: 3, detail: { en: "Four demo trials and daily Numerai Crypto forecasts", ru: "Четыре испытания на демосчёте и прогнозы для Numerai Crypto" } },
+          { category: "architecture", count: 1, detail: { en: "Faster market data updates and forecast submission order", ru: "Ускоренная загрузка данных рынка и порядок отправки прогнозов" } },
+        ],
+      },
+    ],
+    prs: [
+      { number: 527, title: "fix(audit): счётчик циклов, порог доли, копии, баланс MM, кэши XS и цена закрытия", date: "2026-12-28" },
+      { number: 526, title: "feat(forward-paper,crowdcent): добавить два 0%-капитал трека crowdcent_v1 для Slot 5 и живой метамодели", date: "2026-12-28" },
+      { number: 524, title: "feat(xs,analytics): теневая книга NFRC и честная оценка стратегий", date: "2026-12-28" },
+      { number: 525, title: "feat(crowdcent,numerai): tail-only HyperCore, 3rd Numerai model, Slot 5 upgrade, primary-first submit", date: "2026-12-28" },
+      { number: 522, title: "feat(forward-paper,bybit): add short-only weak-alts and hybrid Bybit+HL Numerai NMR hedge", date: "2026-12-28" },
+      { number: 523, title: "feat(numerai-crypto): 0-NMR daily pipeline for tournament=12", date: "2026-12-28" },
+    ],
+  },
   {
     id: "daily-2026-12-27",
     era: "ai-arena-v3",
     date: "2026-12-27",
     versionTag: "2026-12-27 · 7 PRs",
     categories: ["ui", "safety", "yield", "architecture"],
-    isFeatured: true,
     title: {
       en: "The model pool and strategy trials now have separate pages",
       ru: "Пул моделей и проверка стратегий теперь на разных страницах",
