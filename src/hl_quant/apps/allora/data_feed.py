@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+import threading
 import time
 
 import httpx
@@ -27,7 +28,7 @@ MS_PER_DAY = 86_400_000
 
 def _write_parquet_atomic(df: pd.DataFrame, path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}")
     df.to_parquet(tmp, index=False)
     os.replace(tmp, path)
     return path
