@@ -753,8 +753,8 @@ def train_and_predict_slot_specs(
             else:
                 p10, p30 = v5_10, v5_30
                 notes = (
-                    f"hl_quant v5+HL fallback ({preset}, neut={neut:.2f}, w_hl={w_hl:.2f}): "
-                    f"85% TrackA + 15% Macro, ch={ch_w:.2f}"
+                    f"hl_quant v5 instead of {preset} (torch or LightGBM is missing, "
+                    f"neut={neut:.2f}, w_hl={w_hl:.2f}): 85% TrackA + 15% Macro, ch={ch_w:.2f}"
                 )
                 preset = "v5_champion"
         elif preset == "v6_max_unique":
@@ -773,8 +773,8 @@ def train_and_predict_slot_specs(
             else:
                 p10, p30 = v5_10, v5_30
                 notes = (
-                    f"hl_quant v5+HL fallback ({preset}, neut={neut:.2f}, w_hl={w_hl:.2f}): "
-                    f"85% TrackA + 15% Macro, ch={ch_w:.2f}"
+                    f"hl_quant v5 instead of {preset} (torch or LightGBM is missing, "
+                    f"neut={neut:.2f}, w_hl={w_hl:.2f}): 85% TrackA + 15% Macro, ch={ch_w:.2f}"
                 )
                 preset = "v5_champion"
         elif preset == "v5_champion":
