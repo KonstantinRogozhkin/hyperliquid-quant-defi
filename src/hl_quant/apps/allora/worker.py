@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import logging
 import math
 from pathlib import Path
+import threading
 import time
 from typing import Any
 
@@ -27,6 +28,7 @@ from hl_quant.common.env import env_str
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 logger = logging.getLogger("hl_quant.apps.allora.worker")
+_STATE_LOCK = threading.Lock()
 
 
 def _model_paths(cfg: AlloraVolConfig, spec: AlloraTopicSpec) -> tuple[Path, Path]:
@@ -50,9 +52,19 @@ def _load_cached_data(
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     spot_path, data_dir = _data_paths(cfg, spec)
     if refresh_data or not spot_path.is_file():
-        spot_df = fetch_binance_spot_1m(spec.binance_symbol, cache_path=spot_path, lookback_days=spot_days, client=client)
+        spot_df = fetch_binance_spot_1m(
+            spec.binance_symbol,
+            cache_path=spot_path,
+            lookback_days=spot_days,
+            retain_days=cfg.lookback_days,
+            client=client,
+        )
         perp_5m, oi_5m, taker_5m = fetch_binance_futures_5m_bundle(
-            spec.binance_symbol, cache_dir=data_dir, lookback_days=micro_days, client=client
+            spec.binance_symbol,
+            cache_dir=data_dir,
+            lookback_days=micro_days,
+            retain_days=cfg.micro_lookback_days,
+            client=client,
         )
         return spot_df, perp_5m, oi_5m, taker_5m
 
@@ -73,15 +85,16 @@ def _load_cached_data(
 
 def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, Any]) -> None:
     state_path = cfg.cache_dir / "state.json"
-    existing = read_json_safe(state_path)
-    state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
-    topics = state.get("topics")
-    topics_map: dict[str, Any] = topics if isinstance(topics, dict) else {}
-    topics_map[spec.name] = entry
-    state["network"] = cfg.network
-    state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    state["topics"] = topics_map
-    write_json_atomic(state_path, state)
+    with _STATE_LOCK:
+        existing = read_json_safe(state_path)
+        state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
+        topics = state.get("topics")
+        topics_map: dict[str, Any] = topics if isinstance(topics, dict) else {}
+        topics_map[spec.name] = entry
+        state["network"] = cfg.network
+        state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        state["topics"] = topics_map
+        write_json_atomic(state_path, state)
 
 
 def train_topic_model(

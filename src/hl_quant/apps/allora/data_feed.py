@@ -98,12 +98,14 @@ def fetch_binance_spot_1m(
     *,
     cache_path: Path,
     lookback_days: int = 45,
+    retain_days: int | None = None,
     client: httpx.Client | None = None,
     now_ms: int | None = None,
 ) -> pd.DataFrame:
-    """Incrementally fetch and cache Binance Spot 1m OHLCV bars."""
+    """Incrementally fetch and cache completed Binance Spot 1m OHLCV bars."""
     end_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    min_ms = end_ms - lookback_days * MS_PER_DAY
+    return_min_ms = end_ms - lookback_days * MS_PER_DAY
+    cache_min_ms = end_ms - max(lookback_days, retain_days or lookback_days) * MS_PER_DAY
     cached: pd.DataFrame | None = None
     if cache_path.is_file():
         try:
@@ -111,12 +113,12 @@ def fetch_binance_spot_1m(
         except (OSError, ValueError) as exc:
             note_degraded(__name__, f"read_spot_cache_{symbol}", exc)
             cached = None
-    start_ms = min_ms
+    start_ms = return_min_ms
     if cached is not None and not cached.empty and "open_ms" in cached.columns:
         cached_max = int(cached["open_ms"].max())
         cached_min = int(cached["open_ms"].min())
-        if cached_min <= min_ms + 60 * MS_PER_MINUTE:
-            start_ms = max(min_ms, cached_max - 5 * MS_PER_MINUTE)
+        if cached_min <= return_min_ms + 60 * MS_PER_MINUTE:
+            start_ms = max(return_min_ms, cached_max - 5 * MS_PER_MINUTE)
 
     owns_client = client is None
     http = make_client(timeout=20.0) if owns_client else client
@@ -135,10 +137,14 @@ def fetch_binance_spot_1m(
         if owns_client:
             http.close()
 
-    merged = _merge_and_trim(cached, fresh, min_ms)
+    # Drop the currently forming 1m candle to prevent train/serve mismatch.
+    if not fresh.empty:
+        fresh = fresh[fresh["open_ms"] + MS_PER_MINUTE <= end_ms].reset_index(drop=True)
+    merged = _merge_and_trim(cached, fresh, cache_min_ms)
     if not merged.empty:
+        merged = merged[merged["open_ms"] + MS_PER_MINUTE <= end_ms].reset_index(drop=True)
         _write_parquet_atomic(merged, cache_path)
-    return merged
+    return merged[merged["open_ms"] >= return_min_ms].reset_index(drop=True) if not merged.empty else merged
 
 
 def _fetch_futures_series(
@@ -191,12 +197,14 @@ def fetch_binance_futures_5m_bundle(
     *,
     cache_dir: Path,
     lookback_days: int = 30,
+    retain_days: int | None = None,
     client: httpx.Client | None = None,
     now_ms: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Incrementally fetch Binance Futures 5m perp klines, Open Interest, and Taker Imbalance."""
+    """Incrementally fetch completed Binance Futures 5m perp klines, Open Interest, and Taker Imbalance."""
     end_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    min_ms = end_ms - min(lookback_days, 30) * MS_PER_DAY
+    return_min_ms = end_ms - min(lookback_days, 30) * MS_PER_DAY
+    cache_min_ms = end_ms - min(max(lookback_days, retain_days or lookback_days), 30) * MS_PER_DAY
     cache_dir.mkdir(parents=True, exist_ok=True)
     perp_path = cache_dir / f"{symbol}_perp_5m.parquet"
     oi_path = cache_dir / f"{symbol}_oi_5m.parquet"
@@ -216,27 +224,30 @@ def fetch_binance_futures_5m_bundle(
     http = make_client(timeout=20.0) if owns_client else client
     try:
         try:
-            s_perp = min_ms
-            if c_perp is not None and not c_perp.empty and int(c_perp["open_ms"].min()) <= min_ms + 3600_000:
-                s_perp = max(min_ms, int(c_perp["open_ms"].max()) - 2 * MS_PER_5M)
+            s_perp = return_min_ms
+            if c_perp is not None and not c_perp.empty and int(c_perp["open_ms"].min()) <= return_min_ms + 3600_000:
+                s_perp = max(return_min_ms, int(c_perp["open_ms"].max()) - 2 * MS_PER_5M)
             f_perp = _fetch_klines_paginated(
                 http, f"{BINANCE_FUTURES_BASE}/fapi/v1/klines", symbol, "5m", s_perp, end_ms, limit=1000, max_pages=20
             )
-            c_perp = _merge_and_trim(c_perp, f_perp, min_ms)
+            if not f_perp.empty:
+                f_perp = f_perp[f_perp["open_ms"] + MS_PER_5M <= end_ms].reset_index(drop=True)
+            c_perp = _merge_and_trim(c_perp, f_perp, cache_min_ms)
             if not c_perp.empty:
+                c_perp = c_perp[c_perp["open_ms"] + MS_PER_5M <= end_ms].reset_index(drop=True)
                 _write_parquet_atomic(c_perp, perp_path)
         except (httpx.HTTPError, ValueError, OSError) as exc:
             note_degraded(__name__, f"fetch_perp_5m_{symbol}", exc)
             c_perp = c_perp if c_perp is not None else pd.DataFrame()
 
         try:
-            s_oi = min_ms
-            if c_oi is not None and not c_oi.empty and int(c_oi["open_ms"].min()) <= min_ms + 3600_000:
-                s_oi = max(min_ms, int(c_oi["open_ms"].max()) - 2 * MS_PER_5M)
+            s_oi = return_min_ms
+            if c_oi is not None and not c_oi.empty and int(c_oi["open_ms"].min()) <= return_min_ms + 3600_000:
+                s_oi = max(return_min_ms, int(c_oi["open_ms"].max()) - 2 * MS_PER_5M)
             f_oi = _fetch_futures_series(
                 http, f"{BINANCE_FUTURES_BASE}/futures/data/openInterestHist", symbol, s_oi, end_ms, value_parser="oi"
             )
-            c_oi = _merge_and_trim(c_oi, f_oi, min_ms)
+            c_oi = _merge_and_trim(c_oi, f_oi, cache_min_ms)
             if not c_oi.empty:
                 _write_parquet_atomic(c_oi, oi_path)
         except (httpx.HTTPError, ValueError, OSError) as exc:
@@ -244,9 +255,9 @@ def fetch_binance_futures_5m_bundle(
             c_oi = c_oi if c_oi is not None else pd.DataFrame()
 
         try:
-            s_tk = min_ms
-            if c_taker is not None and not c_taker.empty and int(c_taker["open_ms"].min()) <= min_ms + 3600_000:
-                s_tk = max(min_ms, int(c_taker["open_ms"].max()) - 2 * MS_PER_5M)
+            s_tk = return_min_ms
+            if c_taker is not None and not c_taker.empty and int(c_taker["open_ms"].min()) <= return_min_ms + 3600_000:
+                s_tk = max(return_min_ms, int(c_taker["open_ms"].max()) - 2 * MS_PER_5M)
             f_tk = _fetch_futures_series(
                 http,
                 f"{BINANCE_FUTURES_BASE}/futures/data/takerlongshortRatio",
@@ -255,7 +266,7 @@ def fetch_binance_futures_5m_bundle(
                 end_ms,
                 value_parser="taker",
             )
-            c_taker = _merge_and_trim(c_taker, f_tk, min_ms)
+            c_taker = _merge_and_trim(c_taker, f_tk, cache_min_ms)
             if not c_taker.empty:
                 _write_parquet_atomic(c_taker, taker_path)
         except (httpx.HTTPError, ValueError, OSError) as exc:
@@ -265,8 +276,9 @@ def fetch_binance_futures_5m_bundle(
         if owns_client:
             http.close()
 
-    return (
-        c_perp if c_perp is not None else pd.DataFrame(),
-        c_oi if c_oi is not None else pd.DataFrame(),
-        c_taker if c_taker is not None else pd.DataFrame(),
-    )
+    def _slice(df: pd.DataFrame | None) -> pd.DataFrame:
+        if df is None or df.empty:
+            return pd.DataFrame()
+        return df[df["open_ms"] >= return_min_ms].reset_index(drop=True)
+
+    return _slice(c_perp), _slice(c_oi), _slice(c_taker)

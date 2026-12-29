@@ -202,3 +202,60 @@ def test_train_and_predict_once_end_to_end_offline(tmp_path: Path, monkeypatch: 
     assert st["has_api_key"] is False
     assert st["topics"][0]["model_ready"] is True
     assert st["topics"][0]["latest_prediction"]["pred_15m_vol"] > 0.0
+
+
+def test_fetch_spot_drops_forming_bar_and_preserves_training_cache(tmp_path: Path) -> None:
+    import httpx
+    from hl_quant.apps.allora.data_feed import MS_PER_DAY, MS_PER_MINUTE, fetch_binance_spot_1m
+
+    now_ms = 1_798_569_150_000  # 30s into a minute
+    old_ms = now_ms - 5 * MS_PER_DAY
+    old_df = pd.DataFrame(
+        [{"open_ms": old_ms, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 10.0}]
+    )
+    cache_path = tmp_path / "BTCUSDT_spot_1m.parquet"
+    old_df.to_parquet(cache_path, index=False)
+
+    completed_ms = (now_ms // MS_PER_MINUTE) * MS_PER_MINUTE - MS_PER_MINUTE
+    forming_ms = (now_ms // MS_PER_MINUTE) * MS_PER_MINUTE
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=[
+                [completed_ms, "100", "102", "99", "101", "5", completed_ms + 59_999],
+                [forming_ms, "101", "110", "101", "109", "99", forming_ms + 59_999],
+            ],
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
+        ret = fetch_binance_spot_1m(
+            "BTCUSDT",
+            cache_path=cache_path,
+            lookback_days=2,
+            retain_days=45,
+            client=client,
+            now_ms=now_ms,
+        )
+    assert list(ret["open_ms"]) == [completed_ms]
+    saved = pd.read_parquet(cache_path)
+    assert set(saved["open_ms"]) == {old_ms, completed_ms}
+    assert forming_ms not in set(saved["open_ms"])
+
+
+def test_concurrent_update_state_preserves_all_topics(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    specs = resolve_topic_specs(["BTC", "ETH", "XRP", "SOL"])
+
+    def _write(spec: object) -> None:
+        from hl_quant.apps.allora.config import AlloraTopicSpec
+
+        assert isinstance(spec, AlloraTopicSpec)
+        worker_mod._update_state(cfg, spec, {"topic_id": spec.testnet_topic_id, "pred_15m_vol": 0.002})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_write, specs))
+    st = load_allora_status(cfg, specs)
+    assert all(row["latest_prediction"] is not None for row in st["topics"])
