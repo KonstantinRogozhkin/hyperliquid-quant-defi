@@ -262,7 +262,12 @@ def load_allora_status(cfg: AlloraVolConfig, specs: tuple[AlloraTopicSpec, ...])
     }
 
 
-async def _run_sdk_topic_worker(spec: AlloraTopicSpec, cfg: AlloraVolConfig) -> None:
+async def _run_sdk_topic_worker(
+    spec: AlloraTopicSpec,
+    cfg: AlloraVolConfig,
+    *,
+    submission_lock: asyncio.Lock,
+) -> None:
     try:
         from allora_sdk import AlloraNetworkConfig, AlloraWorker  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -277,7 +282,8 @@ async def _run_sdk_topic_worker(spec: AlloraTopicSpec, cfg: AlloraVolConfig) -> 
         res = await asyncio.to_thread(predict_topic_once, spec, cfg, refresh_data=True, auto_train=True)
         return float(res["pred_15m_vol"])
 
-    worker = AlloraWorker.inferer(topic_id=topic_id, network=network_cfg, run=_run_model)
+    # Share one asyncio.Lock across topic workers using the same wallet to avoid sequence collisions.
+    worker = AlloraWorker.inferer(topic_id=topic_id, network=network_cfg, run=_run_model, lock=submission_lock)
     logger.info("Starting Allora worker %s (network=%s topic_id=%d)", spec.name, cfg.network, topic_id)
     async for result in worker.run():
         if isinstance(result, Exception):
@@ -303,7 +309,8 @@ def run_allora_vol_workers(
         raise RuntimeError(f"Missing {ALLORA_API_KEY_ENV_VAR} in environment for live Allora worker mode.")
 
     async def _runner() -> None:
-        await asyncio.gather(*(_run_sdk_topic_worker(spec, cfg) for spec in specs))
+        submission_lock = asyncio.Lock()
+        await asyncio.gather(*(_run_sdk_topic_worker(spec, cfg, submission_lock=submission_lock) for spec in specs))
 
     asyncio.run(_runner())
     return {"mode": "live", "network": cfg.network, "topics": [s.name for s in specs]}

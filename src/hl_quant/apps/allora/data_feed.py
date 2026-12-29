@@ -7,6 +7,7 @@ All writes are atomic; recoverable futures-microstructure failures degrade via
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 import time
@@ -122,6 +123,7 @@ def fetch_binance_spot_1m(
 
     owns_client = client is None
     http = make_client(timeout=20.0) if owns_client else client
+    needed_pages = max(1, math.ceil(max(0, end_ms - start_ms) / (1000 * MS_PER_MINUTE)) + 2)
     try:
         fresh = _fetch_klines_paginated(
             http,
@@ -131,7 +133,7 @@ def fetch_binance_spot_1m(
             start_ms,
             end_ms,
             limit=1000,
-            max_pages=80,
+            max_pages=needed_pages,
         )
     finally:
         if owns_client:
@@ -227,8 +229,16 @@ def fetch_binance_futures_5m_bundle(
             s_perp = return_min_ms
             if c_perp is not None and not c_perp.empty and int(c_perp["open_ms"].min()) <= return_min_ms + 3600_000:
                 s_perp = max(return_min_ms, int(c_perp["open_ms"].max()) - 2 * MS_PER_5M)
+            perp_pages = max(1, math.ceil(max(0, end_ms - s_perp) / (1000 * MS_PER_5M)) + 2)
             f_perp = _fetch_klines_paginated(
-                http, f"{BINANCE_FUTURES_BASE}/fapi/v1/klines", symbol, "5m", s_perp, end_ms, limit=1000, max_pages=20
+                http,
+                f"{BINANCE_FUTURES_BASE}/fapi/v1/klines",
+                symbol,
+                "5m",
+                s_perp,
+                end_ms,
+                limit=1000,
+                max_pages=perp_pages,
             )
             if not f_perp.empty:
                 f_perp = f_perp[f_perp["open_ms"] + MS_PER_5M <= end_ms].reset_index(drop=True)
