@@ -91,7 +91,9 @@ def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, 
         state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
         topics = state.get("topics")
         topics_map: dict[str, Any] = topics if isinstance(topics, dict) else {}
-        topics_map[spec.name] = entry
+        raw_prev = topics_map.get(spec.name)
+        prev_entry: dict[str, Any] = dict(raw_prev) if isinstance(raw_prev, dict) else {}
+        topics_map[spec.name] = {**prev_entry, **entry}
         state["network"] = cfg.network
         state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         state["topics"] = topics_map
@@ -120,7 +122,9 @@ def _record_submission(
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         entry["last_submitted_at_utc"] = now_utc
         entry["submissions_count"] = int(entry.get("submissions_count") or 0) + 1
-        topics_map[spec.name] = entry
+        raw_prev = topics_map.get(spec.name)
+        prev_entry: dict[str, Any] = dict(raw_prev) if isinstance(raw_prev, dict) else {}
+        topics_map[spec.name] = {**prev_entry, **entry}
         state["network"] = cfg.network
         state["updated_at_utc"] = now_utc
         state["topics"] = topics_map
@@ -136,8 +140,9 @@ def _ensure_worker_wallet(cfg: AlloraVolConfig) -> tuple[Path, str]:
             "Optional dependency 'allora-sdk' is not installed. Install with: uv sync --extra allora"
         ) from exc
 
-    cfg.cache_dir.mkdir(parents=True, exist_ok=True)
     wallet_path = cfg.wallet_path
+    wallet_path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(wallet_path.parent, 0o700)
     if wallet_path.is_file():
         os.chmod(wallet_path, 0o600)
         mnemonic = wallet_path.read_text(encoding="utf-8").strip()

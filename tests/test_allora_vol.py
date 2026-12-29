@@ -268,10 +268,12 @@ def test_wallet_path_headless_creation_and_submission_telemetry(
     import sys
     import types
 
-    cfg_test = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
-    cfg_main = AlloraVolConfig(network="mainnet", cache_dir=tmp_path / "hl_allora")
-    assert cfg_test.wallet_path == tmp_path / "hl_allora" / "wallet_testnet.mnemonic"
-    assert cfg_main.wallet_path == tmp_path / "hl_allora" / "wallet_mainnet.mnemonic"
+    wallet_dir = tmp_path / "worker_secrets"
+    cfg_test = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", wallet_dir=wallet_dir)
+    cfg_main = AlloraVolConfig(network="mainnet", cache_dir=tmp_path / "hl_allora", wallet_dir=wallet_dir)
+    assert cfg_test.wallet_path == wallet_dir / "wallet_testnet.mnemonic"
+    assert cfg_main.wallet_path == wallet_dir / "wallet_mainnet.mnemonic"
+    assert cfg_test.wallet_path.parent != cfg_test.cache_dir
 
     calls = {"generated": 0}
 
@@ -321,13 +323,15 @@ def test_wallet_path_headless_creation_and_submission_telemetry(
     spec = resolve_topic_specs(["BTC"])[0]
     worker_mod._update_state(cfg_test, spec, {"topic_id": 79, "pred_15m_vol": 0.0025})
     worker_mod._record_submission(cfg_test, spec, tx_hash="0xabc123", nonce=42)
+    # Intervening prediction update must preserve submission telemetry fields.
+    worker_mod._update_state(cfg_test, spec, {"topic_id": 79, "pred_15m_vol": 0.0031})
     worker_mod._record_submission(cfg_test, spec, tx_hash="0xdef456", nonce=43)
 
     st = load_allora_status(cfg_test, (spec,))
     assert st["wallet_ready"] is True
     assert st["worker_address"] == addr1
     pred_state = st["topics"][0]["latest_prediction"]
-    assert pred_state["pred_15m_vol"] == 0.0025
+    assert pred_state["pred_15m_vol"] == 0.0031
     assert pred_state["last_tx_hash"] == "0xdef456"
     assert pred_state["last_nonce"] == 43
     assert pred_state["submissions_count"] == 2
