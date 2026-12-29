@@ -496,3 +496,48 @@ def test_per_topic_wallets_isolation_and_idempotency(
     assert st["worker_address"] == first["BTC_15M_VOL"][1]
     assert len(st["worker_addresses"]) == 4
     assert st["worker_addresses"]["ETH_15M_VOL"] == first["ETH_15M_VOL"][1]
+
+
+def test_btc_spillover_strict_causality_and_backend_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    from hl_quant.apps.allora import BTC_SPILLOVER_COLUMNS, build_btc_spillover_features
+
+    by_asset = {s.asset: s for s in DEFAULT_VOL_TOPICS}
+    assert by_asset["BTC"].use_btc_spillover is False
+    assert by_asset["SOL"].use_btc_spillover is False
+    assert by_asset["ETH"].use_btc_spillover is True
+    assert by_asset["XRP"].use_btc_spillover is True
+
+    spot = _make_synthetic_spot_1m(n=1800, seed=31)
+    btc = _make_synthetic_spot_1m(n=1800, seed=37)
+    empty_sp = build_btc_spillover_features(spot, None)
+    assert list(empty_sp.columns) == list(BTC_SPILLOVER_COLUMNS)
+    assert (empty_sp.to_numpy(dtype=np.float64) == 0.0).all()
+
+    t = 1600
+    t_ms = int(spot["open_ms"].iloc[t])
+    base_sp = build_btc_spillover_features(spot, btc)
+    btc_p = btc.copy()
+    btc_p.loc[btc_p["open_ms"] > t_ms, ["open", "high", "low", "close"]] *= 4.0
+    btc_p.loc[btc_p["open_ms"] > t_ms, "volume"] *= 12.0
+    pert_sp = build_btc_spillover_features(spot, btc_p)
+    pd.testing.assert_series_equal(base_sp.iloc[t], pert_sp.iloc[t], check_exact=True)
+
+    # Verify HybridVolModel works cleanly with HGB fallback when LightGBM is unavailable.
+    sf = build_spot_vol_features(spot)
+    mf = build_microstructure_features(spot)
+    y = compute_volatility_target(spot["close"], horizon_bars=15)
+    idx = np.arange(0, len(spot), 5)
+    Xs = sf.iloc[idx].to_numpy(dtype=np.float64)
+    Xm = mf.iloc[idx].to_numpy(dtype=np.float64)
+    yv = y.iloc[idx].to_numpy(dtype=np.float64)
+    valid = np.isfinite(yv) & (yv > 0.0) & np.all(np.isfinite(Xs), axis=1) & np.all(np.isfinite(Xm), axis=1)
+
+    orig_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "lightgbm" else orig_find_spec(name))
+    hgb_model = HybridVolModel(spot_cols=list(sf.columns), micro_cols=list(mf.columns)).fit(
+        Xs[valid], Xm[valid], yv[valid]
+    )
+    assert hgb_model.nonlinear_backend_ == "hgb_gamma"
+    preds = hgb_model.predict(Xs[valid][:10], Xm[valid][:10])
+    assert np.all(np.isfinite(preds)) and np.all(preds > 0.0)

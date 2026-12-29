@@ -43,6 +43,21 @@ MICRO_COLUMNS: tuple[str, ...] = (
     "perp_vs_spot_vol_ratio",
 )
 
+BTC_SPILLOVER_COLUMNS: tuple[str, ...] = (
+    "btc_rv_5m",
+    "btc_rv_15m",
+    "btc_rv_60m",
+    "btc_rs_neg_15m",
+    "btc_vol_z_24h",
+)
+_BTC_SPILLOVER_SRC_MAP: dict[str, str] = {
+    "rv_5m": "btc_rv_5m",
+    "rv_15m": "btc_rv_15m",
+    "rv_60m": "btc_rv_60m",
+    "rs_neg_15m": "btc_rs_neg_15m",
+    "vol_z_24h": "btc_vol_z_24h",
+}
+
 
 def compute_volatility_target(close: pd.Series, horizon_bars: int = 15) -> pd.Series:
     """Exact Allora Forge target: ``std(r_{t+1}..r_{t+H}, ddof=1) * sqrt(H)``."""
@@ -291,4 +306,32 @@ def build_microstructure_features(
         out["abs_taker_imbalance"] = np.abs(imb)
         out["taker_imb_15m"] = tk_m["taker_imb_15m"].to_numpy(dtype=np.float64)
 
+    return out.replace([np.inf, -np.inf], 0.0).fillna(0.0)
+
+
+def build_btc_spillover_features(
+    df_1m: pd.DataFrame,
+    btc_df_1m: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """Build strictly causal BTC volatility spillover features aligned to ``df_1m`` bars."""
+    if btc_df_1m is None or btc_df_1m.empty:
+        return pd.DataFrame(0.0, index=df_1m.index, columns=list(BTC_SPILLOVER_COLUMNS), dtype=np.float64)
+
+    df = _prepare_spot_frame(df_1m)
+    btc = _prepare_spot_frame(btc_df_1m)
+    btc_spot = build_spot_vol_features(btc)
+    src_cols = list(_BTC_SPILLOVER_SRC_MAP.keys())
+    rhs = btc_spot[src_cols].copy()
+    rhs["open_ms"] = btc["open_ms"].to_numpy(dtype=np.int64)
+    rhs = rhs.rename(columns=_BTC_SPILLOVER_SRC_MAP).sort_values("open_ms").drop_duplicates("open_ms", keep="last")
+
+    lhs = pd.DataFrame({"open_ms": df["open_ms"].to_numpy(dtype=np.int64)}).sort_values("open_ms")
+    merged = pd.merge_asof(lhs, rhs, on="open_ms", direction="backward")
+    out = pd.DataFrame(index=df.index)
+    for col in BTC_SPILLOVER_COLUMNS:
+        out[col] = (
+            pd.to_numeric(merged[col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+            if col in merged.columns
+            else 0.0
+        )
     return out.replace([np.inf, -np.inf], 0.0).fillna(0.0)

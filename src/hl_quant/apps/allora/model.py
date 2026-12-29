@@ -1,11 +1,13 @@
-"""Hybrid 15m Volatility model (70% HAR-SHAR-Clock Ridge + 30% HGB Gamma).
+"""Hybrid 15m Volatility model (55% HAR-SHAR-Clock Ridge + 45% LightGBM/HGB Gamma).
 
-Pure NumPy/SciPy/scikit-learn module: zero wall-clock reads and zero network I/O.
+Pure NumPy/SciPy/scikit-learn module (with optional LightGBM): zero wall-clock reads and zero network I/O.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import importlib
+import importlib.util
 import os
 from pathlib import Path
 import pickle
@@ -15,9 +17,9 @@ import numpy as np
 from scipy.stats import pearsonr, spearmanr
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Ridge
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import RobustScaler
 
-MODEL_SCHEMA_VERSION = 1
+MODEL_SCHEMA_VERSION = 2
 
 
 def compute_vol_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
@@ -66,17 +68,18 @@ def compute_vol_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, flo
 
 @dataclass
 class HybridVolModel:
-    """Two-leg volatility predictor: linear Ridge on spot features + Gamma HGB on spot+micro."""
+    """Two-leg volatility predictor: linear Ridge on spot features + Gamma LightGBM/HGB on spot+micro."""
 
     spot_cols: list[str]
     micro_cols: list[str]
-    ridge_weight: float = 0.70
+    ridge_weight: float = 0.55
     ridge_alpha: float = 50.0
     min_vol_floor: float = 1e-4
     schema_version: int = MODEL_SCHEMA_VERSION
-    scaler: StandardScaler | None = None
+    scaler: RobustScaler | None = None
     ridge: Ridge | None = None
-    hgb_gamma: HistGradientBoostingRegressor | None = None
+    hgb_gamma: Any | None = None
+    nonlinear_backend_: str = "hgb_gamma"
     floor_: float = 1e-4
     cap_: float = 0.25
 
@@ -91,27 +94,47 @@ class HybridVolModel:
         Xv_m = Xm[valid]
         yv = np.clip(yt[valid], 1e-6, None)
 
-        scaler = StandardScaler()
+        scaler = RobustScaler()
         Xs_scaled = scaler.fit_transform(Xv_s)
         ridge = Ridge(alpha=self.ridge_alpha)
         ridge.fit(Xs_scaled, yv)
 
         X_full = np.hstack([Xv_s, Xv_m])
-        hgb = HistGradientBoostingRegressor(
-            loss="gamma",
-            max_depth=5,
-            learning_rate=0.04,
-            max_iter=200,
-            min_samples_leaf=min(80, max(10, len(yv) // 10)),
-            l2_regularization=2.0,
-            random_state=42,
-        )
-        hgb.fit(X_full, yv)
+        min_leaf = min(50, max(10, len(yv) // 10))
+        if len(yv) >= 200 and importlib.util.find_spec("lightgbm") is not None:
+            lgb = importlib.import_module("lightgbm")
+            model_g: Any = lgb.LGBMRegressor(
+                objective="gamma",
+                n_estimators=500,
+                learning_rate=0.03,
+                num_leaves=31,
+                subsample=0.8,
+                subsample_freq=1,
+                colsample_bytree=0.8,
+                min_child_samples=min_leaf,
+                random_state=42,
+                n_jobs=4,
+                verbose=-1,
+            )
+            backend = "lightgbm_gamma"
+        else:
+            model_g = HistGradientBoostingRegressor(
+                loss="gamma",
+                max_depth=5,
+                learning_rate=0.04,
+                max_iter=200,
+                min_samples_leaf=min_leaf,
+                l2_regularization=2.0,
+                random_state=42,
+            )
+            backend = "hgb_gamma"
+        model_g.fit(X_full, yv)
 
         self.scaler = scaler
         self.ridge = ridge
-        self.hgb_gamma = hgb
-        self.floor_ = max(self.min_vol_floor, float(np.quantile(yv, 0.01)))
+        self.hgb_gamma = model_g
+        self.nonlinear_backend_ = backend
+        self.floor_ = max(self.min_vol_floor, float(np.quantile(yv, 0.005)))
         self.cap_ = max(self.floor_ * 10.0, float(np.quantile(yv, 0.999) * 2.5))
         return self
 
@@ -141,7 +164,7 @@ class HybridVolModel:
     def load(cls, path: Path) -> HybridVolModel:
         with path.open("rb") as fh:
             payload = pickle.load(fh)
-        if not isinstance(payload, dict) or payload.get("schema_version") != MODEL_SCHEMA_VERSION:
+        if not isinstance(payload, dict) or payload.get("schema_version") not in (1, MODEL_SCHEMA_VERSION):
             raise ValueError(f"Unsupported HybridVolModel artifact schema in {path}")
         model = payload.get("model")
         if not isinstance(model, cls):

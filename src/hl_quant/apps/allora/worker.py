@@ -19,6 +19,7 @@ import pandas as pd
 from hl_quant.apps.allora.config import ALLORA_API_KEY_ENV_VAR, AlloraTopicSpec, AlloraVolConfig
 from hl_quant.apps.allora.data_feed import fetch_binance_futures_5m_bundle, fetch_binance_spot_1m
 from hl_quant.apps.allora.features import (
+    build_btc_spillover_features,
     build_microstructure_features,
     build_spot_vol_features,
     compute_volatility_target,
@@ -82,6 +83,29 @@ def _load_cached_data(
             return pd.DataFrame()
 
     return spot_df, _opt("perp_5m"), _opt("oi_5m"), _opt("taker_5m")
+
+
+def _load_btc_spot_1m(
+    cfg: AlloraVolConfig,
+    *,
+    refresh_data: bool,
+    spot_days: int,
+    client: httpx.Client | None,
+) -> pd.DataFrame | None:
+    btc_path = cfg.cache_dir / "data" / "BTCUSDT_spot_1m.parquet"
+    try:
+        if refresh_data or not btc_path.is_file():
+            return fetch_binance_spot_1m(
+                "BTCUSDT",
+                cache_path=btc_path,
+                lookback_days=spot_days,
+                retain_days=cfg.lookback_days,
+                client=client,
+            )
+        return pd.read_parquet(btc_path)
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        note_degraded(__name__, "load_btc_spillover_spot_1m", exc)
+        return None
 
 
 def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, Any]) -> None:
@@ -303,6 +327,9 @@ def train_topic_model(
         raise ValueError(f"No 1m spot data available for {spec.name}")
 
     spot_feats = build_spot_vol_features(spot_df)
+    if spec.use_btc_spillover:
+        btc_df = _load_btc_spot_1m(cfg, refresh_data=refresh_data, spot_days=cfg.lookback_days, client=client)
+        spot_feats = pd.concat([spot_feats, build_btc_spillover_features(spot_df, btc_df)], axis=1)
     micro_feats = build_microstructure_features(spot_df, perp_5m=perp_5m, oi_5m=oi_5m, taker_5m=taker_5m)
     target = compute_volatility_target(spot_df["close"], horizon_bars=spec.horizon_minutes)
 
@@ -354,6 +381,8 @@ def train_topic_model(
         "has_perp_5m": not perp_5m.empty,
         "has_oi_5m": not oi_5m.empty,
         "has_taker_5m": not taker_5m.empty,
+        "nonlinear_backend": prod_model.nonlinear_backend_,
+        "use_btc_spillover": spec.use_btc_spillover,
         "oos_metrics": oos_metrics,
         "model_path": str(pkl_path),
     }
@@ -395,6 +424,14 @@ def predict_topic_once(
         raise ValueError(f"No 1m spot bars available for inference on {spec.name}")
 
     spot_feats = build_spot_vol_features(spot_df)
+    if spec.use_btc_spillover:
+        btc_df = _load_btc_spot_1m(
+            cfg,
+            refresh_data=refresh_data,
+            spot_days=cfg.inference_lookback_days,
+            client=client,
+        )
+        spot_feats = pd.concat([spot_feats, build_btc_spillover_features(spot_df, btc_df)], axis=1)
     micro_feats = build_microstructure_features(spot_df, perp_5m=perp_5m, oi_5m=oi_5m, taker_5m=taker_5m)
     xs_last = spot_feats.reindex(columns=model.spot_cols, fill_value=0.0).iloc[[-1]].to_numpy(dtype=np.float64)
     xm_last = micro_feats.reindex(columns=model.micro_cols, fill_value=0.0).iloc[[-1]].to_numpy(dtype=np.float64)
@@ -436,6 +473,7 @@ def load_allora_status(cfg: AlloraVolConfig, specs: tuple[AlloraTopicSpec, ...])
                 "topic_id": spec.topic_id_for(cfg.network),
                 "network": cfg.network,
                 "model_ready": pkl_path.is_file(),
+                "nonlinear_backend": (meta or {}).get("nonlinear_backend") if isinstance(meta, dict) else None,
                 "oos_metrics": (meta or {}).get("oos_metrics") if isinstance(meta, dict) else None,
                 "latest_prediction": topics_state.get(spec.name),
             }
