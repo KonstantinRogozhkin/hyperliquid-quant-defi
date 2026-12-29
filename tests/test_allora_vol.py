@@ -359,7 +359,10 @@ def test_sdk_topic_worker_isolates_transient_tx_error_and_uses_priority_fee(
             run_calls["count"] += 1
             if run_calls["count"] == 1:
                 raise _FakeTxError("mempool full")
-            yield types.SimpleNamespace(tx_hash="0x777", nonce=99)
+            yield types.SimpleNamespace(
+                submission=0.002,
+                tx_result=types.SimpleNamespace(txhash="AABBCC777", height=12345),
+            )
 
     class _FakeAlloraWorker:
         @staticmethod
@@ -414,6 +417,7 @@ def test_sdk_topic_worker_isolates_transient_tx_error_and_uses_priority_fee(
     assert run_calls["count"] == 2
     assert len(captured_kwargs) == 2
     assert captured_kwargs[0]["fee_tier"] == _FakeFeeTier.PRIORITY
+    assert captured_kwargs[0]["polling_interval"] == cfg.polling_interval_secs == 15
     assert captured_kwargs[0]["api_key"] == "forge_test_key"
     assert captured_kwargs[0]["lock"] is lock
     assert isinstance(captured_kwargs[0]["wallet"], _FakeWalletConfig)
@@ -423,6 +427,72 @@ def test_sdk_topic_worker_isolates_transient_tx_error_and_uses_priority_fee(
 
     st = load_allora_status(cfg, (spec,))
     pred_state = st["topics"][0]["latest_prediction"]
-    assert pred_state["last_tx_hash"] == "0x777"
-    assert pred_state["last_nonce"] == 99
+    assert pred_state["last_tx_hash"] == "AABBCC777"
+    assert pred_state["last_nonce"] == 12345
     assert pred_state["submissions_count"] == 1
+
+
+def test_per_topic_wallets_isolation_and_idempotency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+    import sys
+    import types
+
+    wallet_dir = tmp_path / "secrets"
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", wallet_dir=wallet_dir)
+    specs = resolve_topic_specs(["BTC", "ETH", "XRP", "SOL"])
+    by_asset = {s.asset: s for s in specs}
+
+    assert cfg.topic_wallet_path(by_asset["BTC"]) == wallet_dir / "wallet_testnet.mnemonic"
+    assert cfg.topic_wallet_path(by_asset["ETH"]) == wallet_dir / "wallet_testnet_eth.mnemonic"
+    assert cfg.topic_wallet_path(by_asset["XRP"]) == wallet_dir / "wallet_testnet_xrp.mnemonic"
+    assert cfg.topic_wallet_path(by_asset["SOL"]) == wallet_dir / "wallet_testnet_sol.mnemonic"
+
+    seq = {"n": 0}
+
+    class _FakeWallet:
+        def __init__(self, addr: str) -> None:
+            self._addr = addr
+
+        def address(self) -> str:
+            return self._addr
+
+    class _FakeLocalWallet:
+        @staticmethod
+        def from_mnemonic(mnemonic: str, prefix: str) -> _FakeWallet:
+            assert prefix == "allo"
+            tag = mnemonic.split()[-1]
+            return _FakeWallet(f"allo1topic{tag}")
+
+    def _fake_generate_mnemonic() -> str:
+        seq["n"] += 1
+        return f"a b c d e f g h i j k w{seq['n']}"
+
+    cosmpy_mod = types.ModuleType("cosmpy")
+    aerial_mod = types.ModuleType("cosmpy.aerial")
+    wallet_mod = types.ModuleType("cosmpy.aerial.wallet")
+    mnemonic_mod = types.ModuleType("cosmpy.mnemonic")
+    wallet_mod.LocalWallet = _FakeLocalWallet  # type: ignore[attr-defined]
+    mnemonic_mod.generate_mnemonic = _fake_generate_mnemonic  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cosmpy", cosmpy_mod)
+    monkeypatch.setitem(sys.modules, "cosmpy.aerial", aerial_mod)
+    monkeypatch.setitem(sys.modules, "cosmpy.aerial.wallet", wallet_mod)
+    monkeypatch.setitem(sys.modules, "cosmpy.mnemonic", mnemonic_mod)
+
+    first = worker_mod._ensure_topic_wallets(cfg, specs)
+    assert seq["n"] == 4
+    addrs = {addr for _p, addr in first.values()}
+    assert len(addrs) == 4
+    for path, _addr in first.values():
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    # Idempotent on second call.
+    second = worker_mod._ensure_topic_wallets(cfg, specs)
+    assert seq["n"] == 4
+    assert second == first
+
+    st = load_allora_status(cfg, specs)
+    assert st["worker_address"] == first["BTC_15M_VOL"][1]
+    assert len(st["worker_addresses"]) == 4
+    assert st["worker_addresses"]["ETH_15M_VOL"] == first["ETH_15M_VOL"][1]

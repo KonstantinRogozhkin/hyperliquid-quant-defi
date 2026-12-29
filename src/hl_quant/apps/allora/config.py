@@ -112,6 +112,7 @@ class AlloraVolConfig:
     stride_minutes: int = 5
     val_fraction: float = 0.20
     purge_minutes: int = 16
+    polling_interval_secs: int = 15
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "network", _validate_network(self.network))
@@ -121,11 +122,20 @@ class AlloraVolConfig:
             raise ValueError(f"lookback_days must be >= 3, got {self.lookback_days}")
         if self.stride_minutes < 1:
             raise ValueError(f"stride_minutes must be >= 1, got {self.stride_minutes}")
+        if self.polling_interval_secs < 5:
+            raise ValueError(f"polling_interval_secs must be >= 5, got {self.polling_interval_secs}")
 
     @property
     def wallet_path(self) -> Path:
         base = default_allora_wallet_dir() if self.wallet_dir is None else self.wallet_dir
         return base / f"wallet_{self.network}.mnemonic"
+
+    def topic_wallet_path(self, spec: AlloraTopicSpec) -> Path:
+        """Return isolated wallet path per topic; BTC reuses the primary funded wallet."""
+        if spec.asset == "BTC":
+            return self.wallet_path
+        base = default_allora_wallet_dir() if self.wallet_dir is None else self.wallet_dir
+        return base / f"wallet_{self.network}_{spec.asset.lower()}.mnemonic"
 
     @classmethod
     def from_env(
