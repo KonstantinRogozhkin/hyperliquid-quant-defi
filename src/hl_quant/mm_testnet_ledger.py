@@ -30,6 +30,7 @@ import httpx
 
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.execution.mm_ledger_helpers import (
+    account_equity_usd_by_mode as account_equity_usd,  # noqa: F401 - re-exported
     checked_account_equity_usd,
     fetch_user_abstraction as _fetch_user_abstraction,
     read_latch_for_update,
