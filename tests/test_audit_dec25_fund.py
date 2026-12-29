@@ -50,6 +50,10 @@ CFG = AutopilotConfig(
     reserve_to_alpha_deadband_pct=3, enable_scoped_cap_remediation=True, dust_unwind_full_threshold_weight=0.08,
     target_hlp_reserve_weight=0.0, enable_yield_stack_priority_sweep=True,
 )
+# These tests are about the other rules of the live policy: every sleeve holds its whole weight, whatever its track proves,
+# and all three baskets are allowed. Weight by evidence is tested in test_evidence_weight.py.
+_LIVE: Any = primary_policy(ROOT / "config")
+POLICY = replace(_LIVE, evidence_full_t=0.0, selection=SleeveSelection(allowed=(*_LIVE.selection.allowed, SHOCK)))
 WEIGHTS = {CEX: 0.29, MICRO: 0.10, SHOCK: 0.045, VR: 0.045, CLV: 0.045, STACK: 0.40, RESERVE: 0.075}
 
 
@@ -89,7 +93,7 @@ class Fund:
         self, root: Path, weights: dict[str, float], *, last_rebalance_h: float = 20.0, policy: Any = None, **state: Any
     ) -> None:
         self.root = root
-        self.policy = policy or primary_policy(ROOT / "config")
+        self.policy = policy or POLICY
         self.write_books()
         write_json_atomic(root / "hl_autopilot/state.json", {
             "starting_capital_usd": NAV, "gross_equity_usd": NAV, "net_equity_usd": NAV, "pre_perf_net_equity_usd": NAV,
@@ -475,7 +479,7 @@ def test_idle_reserve_put_to_work_has_its_own_reason(tmp_path: Path) -> None:
 
 def test_risk_cuts_count_as_protective_costs() -> None:
     # The state counts these cuts as cap breaches; the diagnostics page must not count them again under another name.
-    assert {normalize_rebalance_reason(r) for r in ("drawdown_brake", "volatility_target")} == {"cap_breach"}
+    assert {normalize_rebalance_reason(r) for r in ("drawdown_brake", "volatility_target", "evidence_weight", "sleeve_removed")} == {"cap_breach"}
     ticks = pd.DataFrame({"tick_ms": [T0, T0 + HOUR_MS], "config_hash": "a", "rebalance_cost_usd": [1.0, 2.0], "overlay_rebal_cost_usd": 0.0})
     rows = pd.DataFrame({"tick_ms": [T0, T0 + HOUR_MS], "reason": ["drawdown_brake", "deadband_drift(6.00%)"], "trigger_reason": ["paper_risk_budget", "drift_band_breach"]})
     spent = transfer_costs(ticks, rows, T0 + HOUR_MS)["1"]["physical_by_reason_usd"]

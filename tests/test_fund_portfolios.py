@@ -583,7 +583,7 @@ def test_primary_v5_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -
         "tier0_lending_reserve": {"active": True},
         "cex_dex_paper": {"active": True, "equity_usd": 100_850.0, "starting_capital_usd": 100_000.0, "closed_pairs_count": 30},
         "micro_alpha_paper": {"active": True, "equity_usd": 25_200.0, "starting_capital_usd": 25_000.0, "closed_trades_count": 20},
-        "xs_funding_shock_paper": {"active": True, "equity_usd": 55_000.0, "starting_capital_usd": 50_000.0},
+        "xs_funding_shock_paper": {"active": True, "equity_usd": 55_000.0, "starting_capital_usd": 50_000.0},  # not in the fund
         "xs_funding_vr_paper": {"active": True, "equity_usd": 54_000.0, "starting_capital_usd": 50_000.0},
         "xs_clv_pressure_paper": {"active": True, "equity_usd": 52_500.0, "starting_capital_usd": 50_000.0},
         "promoted_alpha_pool_paper": {
@@ -599,8 +599,8 @@ def test_primary_v5_live_graduated_blocks_shadow_pap_in_physical_and_overlay() -
     assert weights.get("promoted_alpha_pool_paper", 0.0) == 0.0
     assert weights.get("spot_perp_paper", 0.0) == 0.0
     assert rec["dropped_by_selection"].get("promoted_alpha_pool_paper") == "graduation_shadow"
-    assert weights["xs_funding_shock_paper"] > 0.0
-    assert weights["cex_dex_paper"] > 0.0
+    assert weights["xs_funding_shock_paper"] == 0.0
+    assert weights["xs_funding_vr_paper"] > 0.0 and weights["cex_dex_paper"] > 0.0
 
     # Even if someone passes a nonzero PAP weight into Portable Alpha Overlay, shadow PAP is blocked.
     alloc_usd = {k: v * 250_000.0 for k, v in {**weights, "promoted_alpha_pool_paper": 0.25}.items()}
@@ -689,6 +689,9 @@ def test_v5_study_arms_differ_from_their_control_only_in_xs(tmp_path: Path) -> N
         "target_ann_vol_pct",
         "limit_holdings_vol",
         "micro_alpha_unproven_cap_weight",
+        "evidence_full_t",
+        "selection",  # the live fund no longer holds Funding Shock
+        "prior_weights",
     }
     xs = {"xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper"}
 

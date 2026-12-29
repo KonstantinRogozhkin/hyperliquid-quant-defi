@@ -210,8 +210,8 @@ export const BLUEPRINT_NODES: BlueprintNode[] = [
     title: { en: "Target weights", ru: "Целевые веса" },
     subtitle: { en: "Return against volatility", ru: "Доходность против колебаний" },
     summary: {
-      en: `Strategies are compared by their return above the Tier-0 rate and by how much they swing, over the last ${policy.lookback_days} days. Calmer and more profitable ones get more. XS baskets are also checked by the coins they hold right now: if they are all in the same trade, they shrink together. With less than ${policy.min_history_days} days of history a strategy gets its starting weight.`,
-      ru: `Стратегии сравниваются по доходности сверх ставки Tier-0 и по размаху колебаний за последние ${policy.lookback_days} дней. Больше получают спокойные и прибыльные. XS-корзины проверяются ещё и по монетам, которые держат сейчас: если все они в одной сделке, их уменьшают вместе. Если истории меньше ${policy.min_history_days} дней, стратегия получает стартовый вес.`,
+      en: `Strategies are compared by their return above the Tier-0 rate and by how much they swing, over the last ${policy.lookback_days} days. Calmer and more profitable ones get more. A strategy gets its whole weight only when its lead over Tier-0 is clearly not luck; the weaker the proof, the smaller the weight, and the rest stays in Tier-0. XS baskets are also checked by the coins they hold right now: if they are all in the same trade, they shrink together. With less than ${policy.min_history_days} days of history a strategy gets its starting weight.`,
+      ru: `Стратегии сравниваются по доходности сверх ставки Tier-0 и по размаху колебаний за последние ${policy.lookback_days} дней. Больше получают спокойные и прибыльные. Полный вес стратегия получает, только когда её отрыв от Tier-0 явно не случаен: чем слабее доказательство, тем меньше вес, а остаток лежит в Tier-0. XS-корзины проверяются ещё и по монетам, которые держат сейчас: если все они в одной сделке, их уменьшают вместе. Если истории меньше ${policy.min_history_days} дней, стратегия получает стартовый вес.`,
     },
     rules: [
       {

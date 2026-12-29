@@ -1458,29 +1458,27 @@ def test_v5_micro_alpha_unproven_cap_keeps_other_sleeve_caps_v1_and_arena_unchan
     alloc_proven, _ = live.allocate(sleeves_proven, base, tier0_apr_pct=5.37, min_tier0_weight=0.05)
     assert alloc_proven["micro_alpha_paper"] > 0.05
 
-    # CLV, Funding VR, Funding Shock and CEX x DEX keep fixed_sleeve_caps = 0.30 and CUSUM exemption.
-    for other in ("xs_clv_pressure_paper", "xs_funding_vr_paper", "xs_funding_shock_paper", "cex_dex_paper"):
+    # CLV, Funding VR and CEX x DEX keep fixed_sleeve_caps = 0.30 and CUSUM exemption.
+    for other in ("xs_clv_pressure_paper", "xs_funding_vr_paper", "cex_dex_paper"):
         assert cap(other, readiness_tier="observation") == pytest.approx(0.30)
     post = _enforce_post_ewma_hard_caps(
         {
             "micro_alpha_paper": 0.0942,
             "xs_clv_pressure_paper": 0.0584,
             "xs_funding_vr_paper": 0.0938,
-            "xs_funding_shock_paper": 0.0378,
             "cex_dex_paper": 0.2010,
-            RESERVE: 0.5148,
+            RESERVE: 0.5526,
         },
         sleeves,
         cfg=cfg,
         internal_hlp_share=0.0,
-        cusum_budget_scales={"xs_funding_shock_paper": 0.1},
+        cusum_budget_scales={"xs_funding_vr_paper": 0.1},
     )
     assert post["micro_alpha_paper"] == pytest.approx(0.03)
     assert post["xs_clv_pressure_paper"] == pytest.approx(0.0584)
     assert post["xs_funding_vr_paper"] == pytest.approx(0.0938)
-    assert post["xs_funding_shock_paper"] == pytest.approx(0.0378)
     assert post["cex_dex_paper"] == pytest.approx(0.2010)
-    assert post[RESERVE] == pytest.approx(0.5148 + (0.0942 - 0.03))
+    assert post[RESERVE] == pytest.approx(0.5526 + (0.0942 - 0.03))
 
     # V1 and all AI Arena portfolios remain completely unchanged.
     v1_cfg = V1.configure(AutopilotConfig(enforce_readiness_caps=True, micro_alpha_unproven_cap_weight=0.03))

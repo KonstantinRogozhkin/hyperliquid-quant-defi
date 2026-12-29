@@ -1,4 +1,5 @@
-# Shadow copy of the live fund (autopilot.yaml) with one change: evidence_full_t. Keep the rest equal to the live file;
+# Shadow copy of the live fund (autopilot.yaml) that still holds Funding Shock. It tested evidence_full_t before the live
+# fund took it over; now it shows what leaving Funding Shock out gives. Keep the rest equal to the live file;
 # tests/test_evidence_weight.py fails when they drift apart.
 id: lab_live_evidence
 name: "Lab · Live fund, weight by evidence"
@@ -6,9 +7,9 @@ runner: virtual
 enabled: true
 capital_usd: 250000
 description: >
-  The live fund's allocator and limits, but a sleeve gets its whole weight only when its mean excess over Tier-0
-  is two standard errors above zero (evidence_full_t: 2). Weaker sleeves get a proportional part, the rest stays
-  in Tier-0. Compare with the live fund over the same days before changing the live policy.
+  The live fund's allocator and limits, with Funding Shock still among the strategies. A sleeve gets its whole weight
+  only when its mean excess over Tier-0 is two standard errors above zero (evidence_full_t: 2); weaker sleeves get a
+  proportional part, the rest stays in Tier-0. The difference from the live fund is what Funding Shock adds or costs.
 risk_profile: neutral
 limits:
   xs_cap: 0.20

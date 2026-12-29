@@ -8,19 +8,18 @@
   "target_ann_vol_pct": 4.0,
   "min_history_days": 7,
   "lookback_days": 45,
+  "evidence_full_t": 2.0,
   "prior_weights": {
     "cex_dex_paper": 0.1,
     "micro_alpha_paper": 0.05,
     "promoted_alpha_pool_paper": 0.0,
     "xs_clv_pressure_paper": 0.1,
-    "xs_funding_shock_paper": 0.16,
     "xs_funding_vr_paper": 0.14
   },
   "risk_on_sleeves": [
     "micro_alpha_paper",
     "promoted_alpha_pool_paper",
     "xs_clv_pressure_paper",
-    "xs_funding_shock_paper",
     "xs_funding_vr_paper"
   ],
   "limits": {

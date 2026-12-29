@@ -74,7 +74,7 @@
     },
     "bootstrap_cost_usd": 0.0,
     "build_sha": "dev",
-    "config_hash": "08f79fdd3300",
+    "config_hash": "94f95fbdf2e5",
     "cta_marks_ts_ms": 1700003700000,
     "cta_state": {
      "assets": {
@@ -423,10 +423,14 @@
        "micro_alpha_paper": "inactive",
        "promoted_alpha_pool_paper": "inactive",
        "xs_clv_pressure_paper": "inactive",
-       "xs_funding_shock_paper": "inactive",
        "xs_funding_vr_paper": "inactive"
       },
       "est_port_vol_pct": 0.0,
+      "evidence": {
+       "excess_t": {},
+       "full_t": 2.0,
+       "share": {}
+      },
       "holdings_vol": {
        "scale": 1.0,
        "unpriced_coins": [],
@@ -1001,7 +1005,7 @@
      0.0,
      false,
      "dev",
-     "08f79fdd3300"
+     "94f95fbdf2e5"
     ]
    ]
   },
@@ -1776,7 +1780,7 @@
    },
    "bootstrap_cost_usd": 0.0,
    "build_sha": "dev",
-   "config_hash": "08f79fdd3300",
+   "config_hash": "94f95fbdf2e5",
    "cta_marks_ts_ms": 1700003700000,
    "cta_state": {
     "assets": {
@@ -2125,10 +2129,14 @@
       "micro_alpha_paper": "inactive",
       "promoted_alpha_pool_paper": "inactive",
       "xs_clv_pressure_paper": "inactive",
-      "xs_funding_shock_paper": "inactive",
       "xs_funding_vr_paper": "inactive"
      },
      "est_port_vol_pct": 0.0,
+     "evidence": {
+      "excess_t": {},
+      "full_t": 2.0,
+      "share": {}
+     },
      "holdings_vol": {
       "scale": 1.0,
       "unpriced_coins": [],

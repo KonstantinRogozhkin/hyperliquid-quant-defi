@@ -60,6 +60,7 @@ def _live_policy() -> dict[str, Any]:
         "target_ann_vol_pct": policy.target_ann_vol_pct,
         "min_history_days": policy.min_history_days,
         "lookback_days": policy.lookback_days,
+        "evidence_full_t": policy.evidence_full_t,
         "prior_weights": dict(policy.prior_weights),
         "risk_on_sleeves": sorted(allowed & set(RISK_ON)),
         "limits": {
@@ -133,6 +134,7 @@ def _policy_table(p: dict[str, Any]) -> str:
         ("Аллокатор", f"`{p['policy_id']}`, цель по волатильности {p['target_ann_vol_pct']:g}% годовых"),
         ("Ядро Yield Stack", _pct(p["yield_stack_weight"])),
         ("Активные стратегии", f"до {_pct(p['active_budget'])}, каждая до {_pct(p['max_sleeve_weight'])}"),
+        ("Полный вес стратегии", f"при t-статистике {p['evidence_full_t']:g} над Tier-0, ниже — пропорционально"),
         ("Резерв Tier-0", f"не меньше {_pct(p['reserve_floor'])}"),
         ("Portable Alpha overlay", f"до {_pct(overlay)}" if overlay else "выключен"),
         ("Пул альф: тень → Sandbox → Core", f"0% → до {_pct(pool['sandbox_cap'])} → до {_pct(pool['core_cap'])}"),
