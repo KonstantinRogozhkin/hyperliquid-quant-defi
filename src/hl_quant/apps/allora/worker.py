@@ -187,8 +187,7 @@ def _ensure_topic_wallets(
         path = cfg.topic_wallet_path(spec)
         wallets[spec.name] = (path, _ensure_wallet_file(path))
 
-    primary_spec = next((s for s in specs if s.asset == "BTC"), specs[0])
-    primary_address = wallets[primary_spec.name][1]
+    primary_address = _ensure_wallet_file(cfg.wallet_path)
     state_path = cfg.cache_dir / "state.json"
     with _STATE_LOCK:
         existing = read_json_safe(state_path)
@@ -555,8 +554,8 @@ def run_allora_vol_workers(
         raise RuntimeError(f"Missing {ALLORA_API_KEY_ENV_VAR} in environment for live Allora worker mode.")
 
     topic_wallets = _ensure_topic_wallets(cfg, specs)
-    primary_spec = next((s for s in specs if s.asset == "BTC"), specs[0])
-    primary_path, worker_address = topic_wallets[primary_spec.name]
+    primary_path = cfg.wallet_path
+    worker_address = _ensure_wallet_file(primary_path)
     logger.info(
         "Allora worker wallets ready: primary=%s network=%s wallets=%s",
         worker_address,
