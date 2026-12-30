@@ -165,6 +165,33 @@ def _lookup_tx_confirmed_by_hash(
         return False
 
 
+def _lookup_topic_epoch_length(
+    http: httpx.Client,
+    rest_urls: tuple[str, ...],
+    topic_id: int,
+    spec_name: str,
+) -> int | None:
+    """Return the topic's on-chain ``epoch_length`` in blocks, or ``None`` if unavailable."""
+    for base_url in rest_urls:
+        url = f"{base_url}/emissions/v9/topic/{int(topic_id)}"
+        try:
+            resp = http.get(url)
+            resp.raise_for_status()
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            note_degraded(__name__, f"onchain_epoch_length_{spec_name}", exc)
+            continue
+        topic_obj = payload.get("topic") if isinstance(payload, dict) else None
+        raw_len = topic_obj.get("epoch_length") if isinstance(topic_obj, dict) else None
+        try:
+            epoch_len = int(raw_len)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if epoch_len > 0:
+            return epoch_len
+    return None
+
+
 def query_onchain_submissions(
     cfg: AlloraVolConfig,
     specs: tuple[AlloraTopicSpec, ...],
@@ -327,9 +354,13 @@ def query_onchain_submissions(
             span_delivery_pct: float | None = None
             if len(unique_nonces) >= 2:
                 sorted_nonces = sorted(unique_nonces)
-                deltas = [b - a for a, b in zip(sorted_nonces, sorted_nonces[1:], strict=False) if b > a]
-                epoch_blocks = min(deltas) if deltas else 0
-                if epoch_blocks > 0:
+                epoch_blocks = _lookup_topic_epoch_length(
+                    http,
+                    (active_rest_url,) + tuple(u for u in rest_urls if u != active_rest_url),
+                    topic_id,
+                    spec.name,
+                )
+                if epoch_blocks is not None and epoch_blocks > 0:
                     expected_in_span = (sorted_nonces[-1] - sorted_nonces[0]) // epoch_blocks + 1
                     span_delivery_pct = round(min(100.0, 100.0 * len(sorted_nonces) / expected_in_span), 1)
 

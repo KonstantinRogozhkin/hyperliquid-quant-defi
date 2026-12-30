@@ -2281,20 +2281,25 @@ def test_onchain_rest_failover_duplicate_and_span_delivery_pct(tmp_path: Path) -
             },
         )
 
-    # Nonces 1000, 1060, 1180 -> missing 1120 -> 3/4 = 75.0%
+    # Non-consecutive nonces 1000, 1120, 1300 on 60-block epoch -> 3/6 = 50.0%
     entries = [
-        _make_tx(1180, 78, "DUP_HASH", "cannot update EMA more than once per window"),
-        _make_tx(1180, 0, "HASH_1180"),
-        _make_tx(1060, 0, "HASH_1060"),
+        _make_tx(1300, 78, "DUP_HASH", "cannot update EMA more than once per window"),
+        _make_tx(1300, 0, "HASH_1300"),
+        _make_tx(1120, 0, "HASH_1120"),
         _make_tx(1000, 0, "HASH_1000"),
     ]
     txs_payload = [t for t, _ in entries]
     resps_payload = [r for _, r in entries]
+    topic_available = True
 
     def _handler(req: httpx.Request) -> httpx.Response:
-        seen_hosts.append(req.url.host)
+        seen_hosts.append(f"{req.url.host}{req.url.path}")
         if req.url.host == "allora-testnet-api.polkachu.com":
             return httpx.Response(503, text="unavailable")
+        if req.url.path == "/emissions/v9/topic/79":
+            if not topic_available:
+                return httpx.Response(503, text="topic unavailable")
+            return httpx.Response(200, json={"topic": {"epoch_length": "60"}})
         return httpx.Response(200, json={"txs": txs_payload, "tx_responses": resps_payload, "total": str(len(entries))})
 
     spec = resolve_topic_specs(["BTC"])[0]
@@ -2308,10 +2313,27 @@ def test_onchain_rest_failover_duplicate_and_span_delivery_pct(tmp_path: Path) -
             now_utc=now,
         )
 
-    assert seen_hosts == ["allora-testnet-api.polkachu.com", "allora-api.testnet.allora.network"]
+    assert seen_hosts == [
+        "allora-testnet-api.polkachu.com/cosmos/tx/v1beta1/txs",
+        "allora-api.testnet.allora.network/cosmos/tx/v1beta1/txs",
+        "allora-api.testnet.allora.network/emissions/v9/topic/79",
+    ]
     assert res["rest_url"] == "https://allora-api.testnet.allora.network"
     row = res["topics"][0]
     assert row["confirmed_unique_nonces"] == 3
     assert row["failed_txs"] == 1
     assert row["duplicate_txs"] == 1
-    assert row["span_delivery_pct"] == 75.0
+    assert row["span_delivery_pct"] == 50.0
+
+    # When epoch_length cannot be queried, span_delivery_pct stays None instead of guessing.
+    topic_available = False
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as http:
+        res_unknown = query_onchain_submissions(
+            default_cfg,
+            (spec,),
+            hours=2.0,
+            worker_addresses={"BTC_15M_VOL": "allo1btcworker"},
+            client=http,
+            now_utc=now,
+        )
+    assert res_unknown["topics"][0]["span_delivery_pct"] is None
