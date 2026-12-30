@@ -75,7 +75,7 @@
   "surveillance_meta": {"algo_id": "hl_testnet_alo_executor", "code_version": "golden", "decision_reason": "ok", "risk_snapshot_sha256": "62f8011fd052626c", "pre_trade_bbo": {"BTC": {"bid": 99995.0, "ask": 100005.0, "spread_bps": 1.0}, "HYPE": {"bid": 40.512, "ask": 40.528, "spread_bps": 3.95}, "SOL": {"bid": 151.942, "ask": 151.958, "spread_bps": 1.05}}, "stp_prevented_coins": []}
  },
  "reconcile": {
-  "raised": "LegReconcileAborted: ConnectionError after 1 actions",
+  "raised": "LegReconcileError: ConnectionError: connection reset (after 1 actions)",
   "outcome": {"status": "aborted", "error": "ConnectionError", "imbalance_usd": -254.35, "actions": [{"action": "chase_ioc", "order": {"coin": "HYPE", "side": "buy", "limit_px": 40.537, "sz": 6.27, "notional_usd": 254.17, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"order": {"coin": "HYPE", "side": "buy", "limit_px": 40.537, "sz": 6.27, "notional_usd": 254.17, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "status": "err", "status_unknown": true, "response": {"status": "err", "response": "ConnectionError: connection reset"}}}]}
  },
  "left_on_exchange": {

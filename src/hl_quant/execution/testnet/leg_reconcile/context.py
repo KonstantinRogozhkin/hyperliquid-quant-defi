@@ -12,11 +12,15 @@ from hl_quant.log_safety import safe_exc_summary
 from hl_quant.risk.violations import AccountSnapshot, AssetSpec, BookDepthUSD, PlannedOrder, RiskLimits
 
 
-class LegReconcileAborted(RuntimeError):
-    """The exchange failed in the middle of the reconciliation; ``outcome`` holds what had been sent by then."""
+class LegReconcileError(RuntimeError):
+    """The exchange failed in the middle of the reconciliation; ``outcome`` holds what had been sent by then.
 
-    def __init__(self, outcome: dict[str, Any]) -> None:
-        super().__init__(f"{outcome['error']} after {len(outcome['actions'])} actions")
+    The worker shows the last ``...Error:`` line of a failed job, so the name ends in ``Error`` and the message names
+    the cause (redacted by ``safe_exc_summary``).
+    """
+
+    def __init__(self, outcome: dict[str, Any], cause: BaseException) -> None:
+        super().__init__(f"{safe_exc_summary(cause)} (after {len(outcome['actions'])} actions)")
         self.outcome = outcome
 
 

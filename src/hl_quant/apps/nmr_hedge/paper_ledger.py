@@ -118,15 +118,24 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
 
 def _read_checkpoint(cache_dir: Path) -> dict[str, Any] | None:
     """The saved book, ``None`` before the first tick. A broken or lost one raises instead of restarting the gate."""
-    state = read_state(cache_dir / "state.json")
-    if state is None and not (cache_dir / "ledger.jsonl").is_file():
-        return None
-    if state is None or not state.get("last_bar_ms") or not all(isinstance(state.get(v), dict) for v in ("bybit", "hyperliquid")):
-        raise ValueError(
-            f"Missing or invalid checkpoint of an existing forward-paper ledger in {cache_dir}: restore state.json, "
-            "or move the whole directory away to restart the validation gate."
-        )
-    return state
+    cause: ValueError | None = None
+    try:
+        state = read_state(cache_dir / "state.json")
+        if state is None and not (cache_dir / "ledger.jsonl").is_file():
+            return None
+    except ValueError as exc:  # truncated or empty file
+        state, cause = None, exc
+    if state is not None and state.get("last_bar_ms") and all(_has_equity(state.get(v)) for v in ("bybit", "hyperliquid")):
+        return state
+    raise ValueError(
+        f"Missing or invalid checkpoint of an existing forward-paper ledger in {cache_dir}: restore state.json, "
+        "or move the whole directory away to restart the validation gate."
+    ) from cause
+
+
+def _has_equity(account: Any) -> bool:
+    """An account without its equity would silently start over with the default capital."""
+    return isinstance(account, dict) and isinstance(account.get("equity_usd"), (int, float))
 
 
 def _serialized(

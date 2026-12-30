@@ -7,6 +7,7 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import traceback
 import shutil
 from typing import Any
 
@@ -18,7 +19,8 @@ from hl_quant import hl_testnet_executor as ex
 from hl_quant.analytics.exposure import _leverage_history_stats
 from hl_quant.apps.nmr_hedge import NmrHedgeConfig, load_paper_status, paper_ledger, run_paper_tick
 from hl_quant.diagnostics.activity_sources import leg_reconciliation_text
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileError
+from hl_quant.scheduling.common import _extract_meaningful_stderr
 from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
 from hl_quant.hl_micro_alpha_paper import MicroAlphaPaperConfig, run_micro_alpha_paper_tick
 from hl_quant.storage.data_backup import _check_directory
@@ -94,7 +96,7 @@ def test_orders_of_an_interrupted_leg_reconciliation_reach_the_audit_log(
     fake = _FlakyTestnet({"BTC": 0.00234}, resting=() if watchdog else ("ETH",))
     failing_order = 1 if watchdog else 2
     setattr(fake, failure, failing_order)
-    with pytest.raises(LegReconcileAborted):  # the runner stops with an error, as before
+    with pytest.raises(LegReconcileError):  # the runner stops with an error, as before
         _run_live_cli(tmp_path, monkeypatch, fake, extra=("--watchdog-only",) if watchdog else ())
     assert len(fake.sent) == failing_order, "an order was sent after the failure"
     legs = [r for r in _audit(tmp_path) if r.get("event") == "leg_reconciliation"]
@@ -105,14 +107,32 @@ def test_orders_of_an_interrupted_leg_reconciliation_reach_the_audit_log(
     # A lost reply is not a rejection: the order may have filled.
     assert bool(sent[0].get("status_unknown")) is (failure == "lose_reply_at")
     assert (tmp_path / "hl_testnet_watchdog.jsonl").is_file() is watchdog
-    assert leg_reconciliation_text(legs[0])[:2] == ("error", "Executor: the leg check was cut short")
+    lost = failure == "lose_reply_at"
+    assert (legs[0]["placed_count"], legs[0]["rejected_count"], legs[0]["unanswered_count"]) == ((0, 0, 1) if lost else (1, 0, 0))
+    more = ", orders without an answer: 1" if lost else ""
+    assert leg_reconciliation_text(legs[0])[:2] == ("error", f"Executor: the leg check was cut short{more}")
+
+
+def test_the_worker_status_names_the_cause_of_an_interrupted_leg_reconciliation() -> None:
+    """``raise ... from`` prints two tracebacks; the worker keeps the last line of stderr that looks like an error."""
+    key = "0x" + "ab" * 32
+    try:
+        try:
+            raise ConnectionError(f"Max retries exceeded with url: /exchange key={key}")
+        except ConnectionError as exc:
+            raise LegReconcileError({"actions": [{}]}, exc) from exc
+    except LegReconcileError as exc:
+        boxed = "".join(traceback.format_exception(exc)).replace("Traceback", "╭──── Traceback") + "╰────╯\n"
+    shown = _extract_meaningful_stderr(boxed)
+    assert "ConnectionError: Max retries exceeded with url: /exchange" in shown and "(after 1 actions)" in shown
+    assert key not in shown
 
 
 def test_interrupted_leg_reconciliation_keeps_its_cause_and_the_orders_it_sent() -> None:
     fake = _FlakyTestnet({"ETH": -0.0586})
     fake.lose_reply_at = 2
     limits = ex.RiskLimits(max_entry_oracle_dev_pct=1, min_entry_top5_depth_usd=0, min_entry_depth_order_mult=0, max_child_usd=50.0)
-    with pytest.raises(LegReconcileAborted) as aborted:
+    with pytest.raises(LegReconcileError) as aborted:
         ex.reconcile_unhedged_leg_imbalance(
             fake, META, {"BTC": 0.2, "ETH": -0.2}, fetch_account_fn=fake.account, fetch_bbo_fn=lambda _c: _bbo(),  # type: ignore[arg-type]
             limits=limits, leg_chase_timeout_s=0.0, max_unhedged_leg_usd=25.0, initial_bbo=_bbo(),
@@ -220,10 +240,14 @@ def _drop_account(text: str) -> str:
     return json.dumps(state)
 
 
+def _empty_account(text: str) -> str:
+    return json.dumps({**json.loads(text), "bybit": {}})
+
+
 @pytest.mark.parametrize(
     "damage",
-    [lambda text: text[: len(text) // 2], lambda _text: "", lambda _text: "[]", lambda _text: "{}", _drop_account, lambda _text: None],
-    ids=["truncated", "empty", "list", "no_fields", "no_account", "deleted"],
+    [lambda text: text[: len(text) // 2], lambda _text: "", lambda _text: "[]", lambda _text: "{}", _drop_account, _empty_account, lambda _text: None],
+    ids=["truncated", "empty", "list", "no_fields", "no_account", "empty_account", "deleted"],
 )
 def test_paper_tick_stops_on_a_damaged_checkpoint(tmp_path: Path, damage: Callable[[str], str | None]) -> None:
     """A checkpoint that cannot be read used to restart the book from its starting capital and the gate from day 0."""
@@ -237,7 +261,7 @@ def test_paper_tick_stops_on_a_damaged_checkpoint(tmp_path: Path, damage: Callab
     else:
         state_path.write_text(damaged, encoding="utf-8")
     before = journal.read_bytes()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="restore state.json"):  # says which directory and what to do
         run_paper_tick(cfg, panel=_make_panel(200, nmr_prices=nmr))
     assert journal.read_bytes() == before
     assert (state_path.read_text(encoding="utf-8") if state_path.is_file() else None) == damaged

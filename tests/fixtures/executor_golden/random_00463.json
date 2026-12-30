@@ -72,7 +72,7 @@
   "surveillance_meta": {"algo_id": "hl_testnet_alo_executor", "code_version": "golden", "decision_reason": "ok", "risk_snapshot_sha256": "381a8d549f886769", "pre_trade_bbo": {"BTC": {"bid": 99960.0, "ask": 100040.0, "spread_bps": 8.0}, "DOGE": {"bid": 0.1999, "ask": 0.2001, "spread_bps": 10.0}, "HYPE": {"bid": 40.024, "ask": 40.056, "spread_bps": 7.99}}, "stp_prevented_coins": []}
  },
  "reconcile": {
-  "raised": "LegReconcileAborted: TimeoutError after 2 actions",
+  "raised": "LegReconcileError: TimeoutError: reply lost (after 2 actions)",
   "outcome": {"status": "aborted", "error": "TimeoutError", "imbalance_usd": -111.0, "actions": [{"action": "retry_cancel_unconfirmed_first_leg", "count": 2}, {"action": "chase_ioc", "order": {"coin": "DOGE", "side": "buy", "limit_px": 0.20021, "sz": 554.0, "notional_usd": 110.92, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"order": {"coin": "DOGE", "side": "buy", "limit_px": 0.20021, "sz": 554.0, "notional_usd": 110.92, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "status": "err", "status_unknown": true, "response": {"status": "err", "response": "TimeoutError: reply lost"}}}]}
  },
  "left_on_exchange": {

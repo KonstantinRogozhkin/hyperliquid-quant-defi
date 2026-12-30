@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from hl_quant.api.app import create_app
@@ -134,10 +135,14 @@ def test_nmr_hedge_valid_state_and_malformed_ledger_line(tmp_path: Path) -> None
     assert body["last_decision"]["bear_regime"] == "CRISIS_SHORT"
 
 
-def test_nmr_hedge_malformed_state_returns_degraded_payload(tmp_path: Path) -> None:
+@pytest.mark.parametrize("state", ["{broken", "[]", "{}", None], ids=["broken", "list", "no_fields", "lost"])
+def test_nmr_hedge_malformed_state_returns_degraded_payload(tmp_path: Path, state: str | None) -> None:
+    """The next tick refuses to start such a book over, so the card must not promise that it will."""
     folder = tmp_path / "hl_nmr_hedge"
     folder.mkdir(parents=True)
-    (folder / "state.json").write_text("{broken", encoding="utf-8")
+    (folder / "ledger.jsonl").write_text("{}\n", encoding="utf-8")
+    if state is not None:
+        (folder / "state.json").write_text(state, encoding="utf-8")
 
     client = TestClient(create_app(data_root=tmp_path))
     resp = client.get("/api/v1/nmr-hedge")

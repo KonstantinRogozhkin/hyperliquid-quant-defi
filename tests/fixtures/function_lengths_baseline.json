@@ -100,7 +100,7 @@
  "src/hl_quant/diagnostics/health_sla.py::build_mm_feature_health": 228,
  "src/hl_quant/diagnostics/health_sla.py::build_testnet_alo_diagnostics": 237,
  "src/hl_quant/diagnostics/mm.py::build_mm_diagnostics_payload": 361,
- "src/hl_quant/diagnostics/reconciliation.py::build_doctor_diagnostics_payload": 581,
+ "src/hl_quant/diagnostics/reconciliation.py::build_doctor_diagnostics_payload": 568,
  "src/hl_quant/diagnostics/reconciliation.py::build_live_reconciliation_bridge_payload": 340,
  "src/hl_quant/diagnostics/telemetry/deploy_epochs.py::_compute_sleeve_deploy_epochs": 400,
  "src/hl_quant/diagnostics/telemetry/lookthrough.py::_compute_lookthrough_metrics": 373,

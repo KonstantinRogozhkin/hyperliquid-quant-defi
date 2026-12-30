@@ -12,7 +12,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import signed_shown
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.data_backup import data_backup_checks
-from hl_quant.diagnostics.data_gaps import describe_data_gaps, find_data_gaps
+from hl_quant.diagnostics.data_gaps import find_data_gaps, unverified_checks
 from hl_quant.diagnostics.issuer_peg import issuer_peg_checks
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import (
@@ -850,20 +850,7 @@ def build_doctor_diagnostics_payload(
     )
 
     # The checks above read an absent or old artifact as "nothing wrong": say so instead of staying green.
-    if data_gaps:
-        checks.append(
-            _make_check(
-                "DATA_FRESHNESS",
-                category="data_quality",
-                status="WARN",
-                summary=describe_data_gaps(data_gaps),
-                metric_value=len(data_gaps),
-                threshold=0,
-                affected_strategies=sorted(data_gaps),
-                hint="Check the worker jobs that write these artifacts before trusting the other checks.",
-                evidence={"data_gaps": data_gaps},
-            )
-        )
+    checks.extend(unverified_checks(data_gaps, invariants))
 
     # Conditional Unusual Whales immutable vintage integrity check (omitted when feed is absent
     # so legacy golden snapshots with 10 baseline checks stay byte-identical).
