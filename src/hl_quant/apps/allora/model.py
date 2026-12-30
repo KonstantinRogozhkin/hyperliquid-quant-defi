@@ -19,7 +19,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import RobustScaler
 
-MODEL_SCHEMA_VERSION = 2
+MODEL_SCHEMA_VERSION = 3
 
 
 def compute_vol_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
@@ -75,6 +75,9 @@ class HybridVolModel:
     ridge_weight: float = 0.55
     ridge_alpha: float = 50.0
     min_vol_floor: float = 1e-4
+    calibrate_variance: bool = True
+    cal_min_samples: int = 1000
+    cal_purge_steps: int = 4
     schema_version: int = MODEL_SCHEMA_VERSION
     scaler: RobustScaler | None = None
     ridge: Ridge | None = None
@@ -82,6 +85,9 @@ class HybridVolModel:
     nonlinear_backend_: str = "hgb_gamma"
     floor_: float = 1e-4
     cap_: float = 0.25
+    cal_log_center_: float = 0.0
+    cal_power_: float = 1.0
+    cal_scale_: float = 1.0
 
     def fit(self, X_spot: np.ndarray, X_micro: np.ndarray, y: np.ndarray) -> HybridVolModel:
         Xs = np.asarray(X_spot, dtype=np.float64)
@@ -136,6 +142,44 @@ class HybridVolModel:
         self.nonlinear_backend_ = backend
         self.floor_ = max(self.min_vol_floor, float(np.quantile(yv, 0.005)))
         self.cap_ = max(self.floor_ * 10.0, float(np.quantile(yv, 0.999) * 2.5))
+        self.cal_log_center_ = 0.0
+        self.cal_power_ = 1.0
+        self.cal_scale_ = 1.0
+
+        # Strictly causal inner purged temporal OOF calibration on the training split ONLY.
+        if self.calibrate_variance and len(yv) >= self.cal_min_samples:
+            in_split = int(len(yv) * 0.80)
+            in_tr_end = max(100, in_split - self.cal_purge_steps)
+            if in_tr_end < in_split and (len(yv) - in_split) >= 50:
+                inner = HybridVolModel(
+                    spot_cols=self.spot_cols,
+                    micro_cols=self.micro_cols,
+                    ridge_weight=self.ridge_weight,
+                    ridge_alpha=self.ridge_alpha,
+                    min_vol_floor=self.min_vol_floor,
+                    calibrate_variance=False,
+                ).fit(Xv_s[:in_tr_end], Xv_m[:in_tr_end], yv[:in_tr_end])
+                p_in = inner.predict(Xv_s[in_split:], Xv_m[in_split:])
+                y_in = yv[in_split:]
+                lp_in = np.log(np.maximum(p_in, 1e-12))
+                mu_lp = float(np.mean(lp_in))
+                best_k = 1.0
+                best_scale = 1.0
+                best_score = compute_vol_metrics(y_in, p_in)["composite_score"]
+                y_in_mean = float(np.mean(y_in))
+                for k_val in np.linspace(1.0, 1.40, 21):
+                    k_f = float(k_val)
+                    raw = np.exp(mu_lp + k_f * (lp_in - mu_lp))
+                    scale = y_in_mean / max(float(np.mean(raw)), 1e-12)
+                    cand = np.clip(raw * scale, self.floor_, self.cap_)
+                    score = compute_vol_metrics(y_in, cand)["composite_score"]
+                    if score > best_score:
+                        best_score = score
+                        best_k = k_f
+                        best_scale = scale
+                self.cal_log_center_ = mu_lp
+                self.cal_power_ = best_k
+                self.cal_scale_ = best_scale
         return self
 
     def predict(self, X_spot: np.ndarray, X_micro: np.ndarray) -> np.ndarray:
@@ -146,6 +190,12 @@ class HybridVolModel:
         pred_r = np.asarray(self.ridge.predict(self.scaler.transform(Xs)), dtype=np.float64)
         pred_g = np.asarray(self.hgb_gamma.predict(np.hstack([Xs, Xm])), dtype=np.float64)
         blended = self.ridge_weight * pred_r + (1.0 - self.ridge_weight) * pred_g
+        cal_power = float(getattr(self, "cal_power_", 1.0))
+        cal_scale = float(getattr(self, "cal_scale_", 1.0))
+        cal_center = float(getattr(self, "cal_log_center_", 0.0))
+        if abs(cal_power - 1.0) > 1e-9 or abs(cal_scale - 1.0) > 1e-9:
+            pos = np.maximum(blended, self.min_vol_floor)
+            blended = np.exp(cal_center + cal_power * (np.log(pos) - cal_center)) * cal_scale
         return np.clip(blended, self.floor_, self.cap_)
 
     def save(self, path: Path) -> Path:
@@ -164,7 +214,7 @@ class HybridVolModel:
     def load(cls, path: Path) -> HybridVolModel:
         with path.open("rb") as fh:
             payload = pickle.load(fh)
-        if not isinstance(payload, dict) or payload.get("schema_version") not in (1, MODEL_SCHEMA_VERSION):
+        if not isinstance(payload, dict) or payload.get("schema_version") not in (1, 2, MODEL_SCHEMA_VERSION):
             raise ValueError(f"Unsupported HybridVolModel artifact schema in {path}")
         model = payload.get("model")
         if not isinstance(model, cls):

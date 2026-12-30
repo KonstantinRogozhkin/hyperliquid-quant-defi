@@ -745,6 +745,8 @@ def train_topic_model(
         "has_oi_5m": not oi_5m.empty,
         "has_taker_5m": not taker_5m.empty,
         "nonlinear_backend": prod_model.nonlinear_backend_,
+        "cal_power": round(prod_model.cal_power_, 4),
+        "cal_scale": round(prod_model.cal_scale_, 4),
         "use_btc_spillover": spec.use_btc_spillover,
         "oos_metrics": oos_metrics,
         "model_path": str(pkl_path),
