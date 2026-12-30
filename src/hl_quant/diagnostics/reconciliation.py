@@ -27,6 +27,7 @@ from hl_quant.diagnostics.standards import (
     resolve_tier0_benchmark_apr,
     resolve_window_cutoff_ms,
 )
+from hl_quant.diagnostics.execution_shadow import public_shadow
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.common.degradation import note_degraded
 
@@ -333,6 +334,7 @@ def build_live_reconciliation_bridge_payload(
     return {
         "window": eff_window,
         "requested_window": norm_window,
+        "matched_execution": public_shadow(dict_or_empty(attr.get("execution_shadow")).get(norm_window)),
         "effective_window": eff_window,
         "window_applied": window_applied,
         "window_note": None if window_applied else "Cumulative ITD attribution returned; period-bounded bridge requires windowed snapshots.",
