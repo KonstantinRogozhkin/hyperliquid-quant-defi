@@ -171,35 +171,40 @@ def mark_venue_bar_4h(
             bar_mmr_util_pct = util * 100.0
             account.max_mmr_util_pct = max(account.max_mmr_util_pct, bar_mmr_util_pct)
             if min_equity_floor_usd > 0.0 and intraday_eq <= min_equity_floor_usd:
-                # Hard equity-floor stop-loss triggers before the liquidation barrier during parabolic spikes.
-                deleveraged = True
-                account.deleverage_events += 1
+                # Only treat as a floor stop if the floor sits ABOVE maintenance margin at the stop price.
                 loss_limit = max(0.0, account.equity_usd - min_equity_floor_usd)
                 stop_frac = max(0.0, min(1.0, loss_limit / max(1e-12, -adverse_upnl))) if adverse_upnl < 0.0 else 0.0
+                stop_mmr = 0.0
                 stop_fee = 0.0
+                stop_turnover = 0.0
                 for c in held_coins:
                     q = account.positions_qty[c]
                     p_prev = float(prev_close.get(c, 0.0))
                     p_adv = float(bar_high.get(c, p_prev)) if q < 0.0 else float(bar_low.get(c, p_prev))
                     p_stop = p_prev + stop_frac * (p_adv - p_prev)
+                    stop_mmr += abs(q) * p_stop * risk_specs[c].mmr
                     stop_fee += abs(q) * p_stop * one_way_fee
-                    account.total_turnover_usd += abs(q) * p_stop
-                realized_delev_pnl = -loss_limit
-                fee_usd += stop_fee
-                account.total_price_pnl_usd += realized_delev_pnl
-                account.total_fees_usd += stop_fee
-                account.equity_usd = max(0.0, account.equity_usd + realized_delev_pnl - stop_fee)
-                account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
-                account.positions_qty = {c: 0.0 for c in account.positions_qty}
-                return BarStepResult(
-                    price_pnl_usd=realized_delev_pnl,
-                    funding_pnl_usd=fn_pnl,
-                    fee_usd=fee_usd,
-                    earn_usd=0.0,
-                    bar_mmr_util_pct=bar_mmr_util_pct,
-                    liquidated=False,
-                    deleveraged=True,
-                )
+                    stop_turnover += abs(q) * p_stop
+                if min_equity_floor_usd > stop_mmr:
+                    deleveraged = True
+                    account.deleverage_events += 1
+                    account.total_turnover_usd += stop_turnover
+                    realized_delev_pnl = -loss_limit
+                    fee_usd += stop_fee
+                    account.total_price_pnl_usd += realized_delev_pnl
+                    account.total_fees_usd += stop_fee
+                    account.equity_usd = max(0.0, account.equity_usd + realized_delev_pnl - stop_fee)
+                    account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
+                    account.positions_qty = {c: 0.0 for c in account.positions_qty}
+                    return BarStepResult(
+                        price_pnl_usd=realized_delev_pnl,
+                        funding_pnl_usd=fn_pnl,
+                        fee_usd=fee_usd,
+                        earn_usd=0.0,
+                        bar_mmr_util_pct=bar_mmr_util_pct,
+                        liquidated=False,
+                        deleveraged=True,
+                    )
             if intraday_eq <= adverse_mmr:
                 # Venue liquidates all positions at the adverse barrier.
                 liquidated = True

@@ -170,6 +170,11 @@ def run_paper_tick(
                 f"Forward-paper ledger gap: saved last_bar_ms={last_ms} precedes panel start {int(idx_ms[0])}; "
                 "cannot guarantee continuous PnL/liquidation accounting — fetch wider history or restart validation."
             )
+        if latest_ms < last_ms:
+            raise ValueError(
+                f"Forward-paper ledger stale panel: saved last_bar_ms={last_ms} exceeds panel end {latest_ms}; "
+                "refusing to rewind checkpoint."
+            )
         new_mask = idx_ms > last_ms
         new_positions = [i for i, flag in enumerate(new_mask) if flag]
         prev_expected = last_ms

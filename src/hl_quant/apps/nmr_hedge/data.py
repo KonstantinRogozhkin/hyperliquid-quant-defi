@@ -120,6 +120,19 @@ def _date_to_ms(date_str: str) -> int:
     return int(dt.timestamp() * 1000)
 
 
+def _bybit_result_list(payload: Any, *, endpoint: str) -> list[Any]:
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"Bybit {endpoint} returned non-object JSON")
+    ret_code = payload.get("retCode")
+    if ret_code != 0:
+        raise RuntimeError(f"Bybit {endpoint} API error retCode={ret_code}: {payload.get('retMsg')}")
+    result = payload.get("result")
+    items = result.get("list") if isinstance(result, dict) else None
+    if not isinstance(items, list):
+        raise RuntimeError(f"Bybit {endpoint} missing result.list")
+    return items
+
+
 def _fetch_bybit_klines_4h(client: httpx.Client, symbol: str, start_ms: int, end_ms: int) -> pd.DataFrame:
     rows: list[tuple[int, float, float, float, float]] = []
     cursor_end = end_ms
@@ -129,7 +142,7 @@ def _fetch_bybit_klines_4h(client: httpx.Client, symbol: str, start_ms: int, end
             params={"category": "linear", "symbol": symbol, "interval": "240", "start": str(start_ms), "end": str(cursor_end), "limit": "1000"},
         )
         resp.raise_for_status()
-        items = (resp.json().get("result") or {}).get("list") or []
+        items = _bybit_result_list(resp.json(), endpoint="bybit_v5")
         if not items:
             break
         min_ts = cursor_end
@@ -157,7 +170,7 @@ def _fetch_bybit_funding_4h(client: httpx.Client, symbol: str, start_ms: int, en
             params={"category": "linear", "symbol": symbol, "startTime": str(start_ms), "endTime": str(cursor_end), "limit": "200"},
         )
         resp.raise_for_status()
-        items = (resp.json().get("result") or {}).get("list") or []
+        items = _bybit_result_list(resp.json(), endpoint="bybit_v5")
         if not items:
             break
         min_ts = cursor_end
