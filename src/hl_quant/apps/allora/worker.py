@@ -187,7 +187,6 @@ def _record_submit_telemetry(
                 entry["last_transient_reason"] = reason
             if error is not None:
                 entry["last_error"] = error
-            entry["error_count"] = int(entry.get("error_count") or 0) + 1
         elif event == "error":
             if error is not None:
                 entry["last_error"] = error

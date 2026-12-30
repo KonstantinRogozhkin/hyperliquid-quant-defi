@@ -811,7 +811,7 @@ def test_transient_submit_retry_caps_at_max_retries(tmp_path: Path) -> None:
     entry = state["topics"][spec.name]
     assert entry["transient_retry_count"] == 2
     assert entry["transient_exhausted_count"] == 1
-    assert entry["error_count"] == 1
+    assert int(entry.get("error_count") or 0) == 0
 
 
 def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path) -> None:
