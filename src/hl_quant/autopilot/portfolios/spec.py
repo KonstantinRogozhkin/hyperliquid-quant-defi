@@ -270,6 +270,53 @@ def build_policy(doc: dict[str, Any], where: str, *, primary: bool = False) -> t
     return kind, policy
 
 
+_FINZDATA_MACRO_PARAMS: frozenset[str] = frozenset(
+    {
+        "enable_finzdata_macro_filter",
+        "finzdata_stress_prob_threshold",
+        "finzdata_risk_off_threshold",
+        "finzdata_macro_stressed_scale",
+    }
+)
+
+
+def _validate_finzdata_macro_params(vts: dict[str, Any], where: str) -> None:
+    """Validate FinzData macro-stress filter parameters for ``vol_target_sharpe`` policies."""
+    if "enable_finzdata_macro_filter" in vts and not isinstance(vts["enable_finzdata_macro_filter"], bool):
+        raise PortfolioConfigError(f"{where}: allocator.params.enable_finzdata_macro_filter must be true or false")
+    if "finzdata_stress_prob_threshold" in vts:
+        raw_fp = vts["finzdata_stress_prob_threshold"]
+        if (
+            isinstance(raw_fp, bool)
+            or not isinstance(raw_fp, (int, float))
+            or not math.isfinite(raw_fp)
+            or not (0.0 < float(raw_fp) <= 1.0)
+        ):
+            raise PortfolioConfigError(
+                f"{where}: allocator.params.finzdata_stress_prob_threshold must be a finite number in (0, 1]"
+            )
+        vts["finzdata_stress_prob_threshold"] = float(raw_fp)
+    if "finzdata_risk_off_threshold" in vts:
+        raw_ro = vts["finzdata_risk_off_threshold"]
+        if isinstance(raw_ro, bool) or not isinstance(raw_ro, int) or not (1 <= raw_ro <= 7):
+            raise PortfolioConfigError(
+                f"{where}: allocator.params.finzdata_risk_off_threshold must be an integer in [1, 7]"
+            )
+        vts["finzdata_risk_off_threshold"] = int(raw_ro)
+    if "finzdata_macro_stressed_scale" in vts:
+        raw_fs = vts["finzdata_macro_stressed_scale"]
+        if (
+            isinstance(raw_fs, bool)
+            or not isinstance(raw_fs, (int, float))
+            or not math.isfinite(raw_fs)
+            or not (0.0 <= float(raw_fs) <= 1.0)
+        ):
+            raise PortfolioConfigError(
+                f"{where}: allocator.params.finzdata_macro_stressed_scale must be a finite number in [0, 1]"
+            )
+        vts["finzdata_macro_stressed_scale"] = float(raw_fs)
+
+
 def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[str, PaperRiskPolicy | None]:
     alloc = doc.get("allocator") or {}
     if not isinstance(alloc, dict):
@@ -396,17 +443,11 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
             "evidence_full_t",
             "micro_alpha_unproven_cap_weight",
         }
-        unknown = set(params) - vts_params
+        unknown = set(params) - vts_params - _FINZDATA_MACRO_PARAMS
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
-        for flag in (
-            "enable_dvol_vrp_filter",
-            "enable_cboe_skew_filter",
-            "enable_xs_payback_alignment",
-            "freeze_allows_carry_swaps",
-            "limit_holdings_vol",
-        ):
+        for flag in ("enable_dvol_vrp_filter", "enable_cboe_skew_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
             if flag in vts and not isinstance(vts[flag], bool):
                 raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
         if "evidence_full_t" in vts:
@@ -462,6 +503,7 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
                     f"{where}: allocator.params.cboe_skew_high_scale must be a finite number in [0, 1]"
                 )
             vts["cboe_skew_high_scale"] = float(raw_sk_sc)
+        _validate_finzdata_macro_params(vts, where)
         _validate_stat_params(vts, where, allow_shadow=allow_shadow)
         vts["prior_weights"] = _sleeve_weights(
             vts.get("prior_weights"), f"{where}: allocator.params.prior_weights", allow_shadow=allow_shadow

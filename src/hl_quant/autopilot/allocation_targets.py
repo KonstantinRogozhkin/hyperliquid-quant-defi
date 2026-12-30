@@ -150,6 +150,11 @@ def _model_targets(
                 from hl_quant.portfolio.cboe_skew_filter import read_latest_cboe_skew
 
                 cboe_skew_val = read_latest_cboe_skew(ctx.data_root, now_ms=ctx.ts_ms)
+            finzdata_macro_val: dict[str, Any] | None = None
+            if ctx.risk_policy.enable_finzdata_macro_filter:
+                from hl_quant.portfolio.finzdata_macro_filter import read_latest_finzdata_macro
+
+                finzdata_macro_val = read_latest_finzdata_macro(ctx.data_root, now_ms=ctx.ts_ms)
             target_weights, evidence_allocation = allocate(
                 ctx.sleeves,
                 target_weights,
@@ -157,6 +162,7 @@ def _model_targets(
                 min_tier0_weight=eff_cfg.min_tier0_reserve_weight,
                 btc_dvol=cta.eff_btc_dvol,
                 cboe_skew=cboe_skew_val,
+                finzdata_macro=finzdata_macro_val,
                 daily_closes=market.closes_map,
                 xs_exposures=market.xs_exposures,
                 coin_risk=market.coin_risk,

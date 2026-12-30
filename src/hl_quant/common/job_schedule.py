@@ -103,6 +103,7 @@ OPT_IN_JOB_SCHEDULES: tuple[JobSchedule, ...] = (
     JobSchedule("xs_meta_combiner", "5 * * * *"),
     JobSchedule("crowdcent_ranking_daily", "15 14 * * *"),
     JobSchedule("daily_portfolio_digest", "17 11 * * *"),
+    JobSchedule("finzdata_feed_daily", "50 21 * * *"),
 )
 
 JOB_SCHEDULE_BY_NAME: dict[str, JobSchedule] = {

@@ -24,6 +24,7 @@ GateName: TypeAlias = Literal[
     "data_backup",
     "crowdcent",
     "daily_digest",
+    "finzdata",
 ]
 
 

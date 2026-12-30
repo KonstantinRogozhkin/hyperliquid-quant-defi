@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hl_quant.common.env import crowdcent_slot, uw_max_tickers
+from hl_quant.common.env import crowdcent_slot, finzdata_max_tickers, uw_max_tickers
 from hl_quant.scheduling.argv import data, flag_if, paper, paper_root, param_flags, telegram
 from hl_quant.scheduling.jobs.definition import HourlyVariant, JobDef
 
@@ -218,5 +218,22 @@ DAILY_PORTFOLIO_DIGEST = JobDef(
         "--data-root",
         paper_root,
         lambda ctx: ["--notify"] if ctx.telegram else [],
+    ),
+)
+
+
+FINZDATA_FEED_DAILY = JobDef(
+    name="finzdata_feed_daily",
+    description="Daily FinzData REST feed (Macro Model, crypto flows, GEX, COT, short interest + vintage, 21:50 UTC)",
+    timeout_s=300.0,
+    readonly=True,
+    bootstrap=False,
+    gate="finzdata",
+    script="scripts/analytics/run_hl_finzdata_feed.py",
+    args=(
+        "--data-root",
+        paper_root,
+        "--max-tickers",
+        lambda _ctx: [str(finzdata_max_tickers())],
     ),
 )
