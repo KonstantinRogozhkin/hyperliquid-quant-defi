@@ -18,7 +18,8 @@ from hl_quant.common.state_io import read_state
 _MANIFEST = "commit.json"
 _SCRATCH_PREFIX = ".tmp-tick-"
 _OWNER = ".hl-tick-writer"
-_JSON_TEMP = re.compile(r"^\.(.+\.json)\.\d+\.\d+\.\d+\.tmp$")
+# Unfinished files of ``write_json_atomic``, ``write_parquet_atomic`` and the fund's one-time history repair.
+_TEMP = re.compile(r"^\.(.+\.(?:json|parquet))\.\d+\.\d+(?:\.[0-9a-f]+)?\.tmp(?:\.parquet)?$")
 
 
 def append_frame(path: Path, new_df: pd.DataFrame, *, dedup_subset: list[str] | None = None) -> None:
@@ -94,7 +95,7 @@ def _discard_unpublished(directory: Path, files: tuple[str, ...]) -> None:
         if stage.is_dir():
             artifacts = list(stage.iterdir())
             for path in artifacts:
-                temp = _JSON_TEMP.fullmatch(path.name)
+                temp = _TEMP.fullmatch(path.name)
                 if (
                     path.is_symlink()
                     or not path.is_file()

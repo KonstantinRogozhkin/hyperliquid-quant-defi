@@ -34,7 +34,7 @@
   ```bash
   make docker-up
   ```
-- **Мгновенный откат в Dokploy:** поменять `DEPLOY_SHA` на нужный 40-символьный SHA предыдущего релиза в Environment и нажать **Deploy** — пересборка не требуется.
+- **Мгновенный откат в Dokploy:** поменять `DEPLOY_SHA` на нужный 40-символьный SHA предыдущего релиза в Environment и нажать **Deploy** — пересборка не требуется. Перед откатом проверьте версию `state.json`: раздел 2c страницы [Операции](Operations-Crons-and-Runbook).
 - **Безопасный cutover локальных macOS-кронов на Dokploy `worker`:**
   ```bash
   # Dry-run с проверкой живого heartbeat /api/v1/scheduler/status

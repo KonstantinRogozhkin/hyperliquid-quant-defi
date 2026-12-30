@@ -42,6 +42,7 @@ import pandas as pd
 import pytest
 
 from hl_quant import hl_autopilot as ap
+from tests.invariants.carry_golden import without_state_format
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "autopilot_golden"
 INPUTS_DIR = GOLDEN_DIR / "inputs"
@@ -171,7 +172,8 @@ def snapshot_files(root: Path) -> dict[str, Any]:
                 "rows": json.loads(df.to_json(orient="values", date_format="iso", double_precision=15, default_handler=str)),
             }
         elif path.suffix == ".json":
-            out[rel] = {"json": json.loads(path.read_text(encoding="utf-8"))}
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            out[rel] = {"json": without_state_format(doc) if path.name == "state.json" else doc}
         elif path.suffix == ".jsonl":
             out[rel] = {"jsonl": [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]}
         else:

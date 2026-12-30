@@ -49,7 +49,7 @@ from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
 from hl_quant.portfolio.pt_series import with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
 from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
-from hl_quant.storage.fund_ledger import fund_tick
+from hl_quant.storage.fund_ledger import FUND_FORMAT, fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
 
 
@@ -282,5 +282,5 @@ def _run_autopilot_tick_locked(
             **guard.public(), "cash_usd": round(gross.alloc_usd.get("uninvested_cash", 0.0), 2)
         }
     _append_tick_row(ctx, allocation, rotation, closing, weighted_lev, reserve_paused=reserve_paused)
-    write_json_atomic(state_path, state)
+    write_json_atomic(state_path, FUND_FORMAT.dump(state))
     return {"state": state}
