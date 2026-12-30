@@ -515,8 +515,8 @@ export function OpenDealsSection({
             {inFundDollars && (
               <div className="section-sub" style={{ marginTop: 8 }}>
                 {t(
-                  "Net PnL is what the fund itself earned on a position since it last entered the sleeve. Closed positions are not in it, so it is not the whole result of the sleeve. A Yield Stack lot is counted from the day the fund bought it. A dash means the figure is not known.",
-                  "Чистый PnL показывает, сколько на позиции заработал сам фонд с последнего входа в рукав. Закрытых позиций в нём нет, поэтому это не весь результат рукава. Лот Yield Stack считается со дня, когда фонд его купил. Прочерк значит, что цифра неизвестна.",
+                  "Net PnL is what the fund itself earned on a position since it last entered the sleeve. Closed positions are not in it, so it is not the whole result of the sleeve. A Yield Stack lot is counted from the day the fund bought it; a PT that lost its leverage, from the day it did. A dash means the figure is not known.",
+                  "Чистый PnL показывает, сколько на позиции заработал сам фонд с последнего входа в рукав. Закрытых позиций в нём нет, поэтому это не весь результат рукава. Лот Yield Stack считается со дня, когда фонд его купил, а PT, с которого сняли плечо, со дня снятия плеча. Прочерк значит, что цифра неизвестна.",
                 )}
               </div>
             )}
