@@ -196,11 +196,15 @@ def build_spot_vol_features(
     d_hour = np.minimum(min_mod_hour, 60.0 - min_mod_hour)
     feats["clk_hl_hourly"] = _gauss_kernel(d_hour, 8.0)
 
-    # Optional strictly prior-day DVOL and lagged 1h funding (UTC-safe alignment).
+    # Optional strictly prior-day DVOL and lagged 1h funding (UTC-safe timestamp lag).
     if dvol_daily is not None and not dvol_daily.empty:
-        feats["dvol_lag1d"] = _align_utc_lagged_series(dvol_daily, ts, floor_freq="D")
+        feats["dvol_lag1d"] = _align_utc_lagged_series(
+            dvol_daily, ts, floor_freq="D", lag=pd.Timedelta(days=1)
+        )
     if funding_1h is not None and not funding_1h.empty:
-        fr_clean = _align_utc_lagged_series(funding_1h, ts, floor_freq="h")
+        fr_clean = _align_utc_lagged_series(
+            funding_1h, ts, floor_freq="h", lag=pd.Timedelta(hours=1)
+        )
         feats["fund_1h_lag"] = fr_clean
         feats["abs_fund_1h_lag"] = np.abs(fr_clean)
 
@@ -213,11 +217,14 @@ def _align_utc_lagged_series(
     target_index: pd.DatetimeIndex,
     *,
     floor_freq: str,
+    lag: pd.Timedelta,
 ) -> np.ndarray:
-    idx = pd.to_datetime(series.index)
+    idx = pd.DatetimeIndex(pd.to_datetime(series.index))
     idx = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
     s = pd.Series(pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64), index=idx.floor(floor_freq))
-    aligned = s.sort_index().groupby(level=0).last().shift(1).reindex(target_index.floor(floor_freq)).ffill()
+    avail = s.dropna().sort_index().groupby(level=0).last()
+    avail.index = pd.DatetimeIndex(avail.index) + lag
+    aligned = avail.reindex(target_index.floor(floor_freq), method="ffill")
     return np.nan_to_num(aligned.to_numpy(dtype=np.float64), nan=0.0)
 
 

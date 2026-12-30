@@ -2006,3 +2006,154 @@ def test_sdk_worker_rotates_grpc_url_on_consecutive_transport_failures_and_handl
     assert entry["error_count"] == 2  # only the two TimeoutErrors, NOT the TxExpiredError
     assert entry["submissions_count"] == 1
     assert entry["last_tx_hash"] == "FAILOVER_OK"
+
+
+def test_lookup_tx_confirmed_by_hash_handles_numeric_zero_missing_and_nonzero(tmp_path: Path) -> None:
+    import httpx
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+
+    def _check(payload: dict[str, object]) -> bool:
+        with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=payload))) as client:
+            return worker_mod._lookup_tx_confirmed_by_hash(cfg, "TXHASH1", client=client)
+
+    assert _check({"tx_response": {"code": 0}}) is True
+    assert _check({"tx_response": {"code": "0"}}) is True
+    assert _check({"tx_response": {}}) is False
+    assert _check({"tx_response": {"code": None}}) is False
+    assert _check({"tx_response": {"code": 2}}) is False
+
+
+def test_sparse_8h_funding_uses_1h_timestamp_lag_not_8h_positional_shift() -> None:
+    spot = _make_synthetic_spot_1m(n=1200, seed=71)
+    # Force timestamps aligned cleanly starting at 2026-12-30T00:00:00Z.
+    start_ms = int(pd.Timestamp("2026-12-30T00:00:00Z").value // 1_000_000)
+    spot = spot.copy()
+    spot["open_ms"] = start_ms + np.arange(len(spot), dtype=np.int64) * 60_000
+    ts_utc = pd.DatetimeIndex(pd.to_datetime(spot["open_ms"], unit="ms", utc=True))
+
+    # Sparse 8h Binance funding settlements at 00:00, 08:00, and 16:00 UTC.
+    funding_8h = pd.Series(
+        [0.0001, 0.0005, -0.0003],
+        index=pd.DatetimeIndex(
+            [
+                "2026-12-30T00:00:00Z",
+                "2026-12-30T08:00:00Z",
+                "2026-12-30T16:00:00Z",
+            ]
+        ),
+    )
+    feats = build_spot_vol_features(spot, funding_1h=funding_8h)
+
+    at_0830 = ts_utc == pd.Timestamp("2026-12-30T08:30:00Z")
+    at_0900 = ts_utc == pd.Timestamp("2026-12-30T09:00:00Z")
+    at_1630 = ts_utc == pd.Timestamp("2026-12-30T16:30:00Z")
+    at_1700 = ts_utc == pd.Timestamp("2026-12-30T17:00:00Z")
+
+    # 08:00 rate (0.0005) must NOT leak at 08:30 (still 00:00 rate = 0.0001),
+    # and MUST be active by 09:00 (1h lag, NOT delayed until 16:00).
+    assert np.allclose(feats.loc[at_0830, "fund_1h_lag"].to_numpy(dtype=np.float64), 0.0001)
+    assert np.allclose(feats.loc[at_0900, "fund_1h_lag"].to_numpy(dtype=np.float64), 0.0005)
+    assert np.allclose(feats.loc[at_1630, "fund_1h_lag"].to_numpy(dtype=np.float64), 0.0005)
+    assert np.allclose(feats.loc[at_1700, "fund_1h_lag"].to_numpy(dtype=np.float64), -0.0003)
+
+
+def test_connection_refused_and_reset_trigger_grpc_failover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import sys
+    import types
+
+    from hl_quant.apps.allora.submit_guard import _is_transport_failure
+
+    assert _is_transport_failure(ConnectionRefusedError("refused")) is True
+    assert _is_transport_failure(ConnectionResetError("reset")) is True
+    assert _is_transport_failure(ValueError("bad value")) is False
+
+    _install_allora_sdk_error_stubs(monkeypatch)
+
+    class _FakeFeeTier:
+        PRIORITY = "priority"
+
+    class _FakeTxError(Exception):
+        pass
+
+    seen_urls: list[str] = []
+    runs = {"count": 0}
+
+    class _FakeNetObj:
+        def __init__(self, url: str) -> None:
+            self.url = url
+            self.query_timeout_secs = 0
+
+    class _FakeNetworkConfig:
+        @staticmethod
+        def testnet(**kwargs: object) -> _FakeNetObj:
+            obj = _FakeNetObj(str(kwargs.get("url") or ""))
+            seen_urls.append(obj.url)
+            return obj
+
+        @staticmethod
+        def mainnet(**kwargs: object) -> _FakeNetObj:
+            obj = _FakeNetObj(str(kwargs.get("url") or ""))
+            seen_urls.append(obj.url)
+            return obj
+
+    class _FakeWalletConfig:
+        def __init__(self, mnemonic_file: str) -> None:
+            self.mnemonic_file = mnemonic_file
+
+    class _FakeWorkerInstance:
+        async def run(self):  # type: ignore[no-untyped-def]
+            runs["count"] += 1
+            if runs["count"] == 1:
+                yield ConnectionRefusedError("connect refused")
+                yield ConnectionResetError("connection reset by peer")
+            else:
+                yield types.SimpleNamespace(
+                    submission=0.002,
+                    tx_result=types.SimpleNamespace(txhash="TCP_FAILOVER_OK", height=801),
+                )
+
+    class _FakeAlloraWorker:
+        @staticmethod
+        def inferer(**_kwargs: object) -> _FakeWorkerInstance:
+            return _FakeWorkerInstance()
+
+    sdk_mod = types.ModuleType("allora_sdk")
+    sdk_rpc_mod = types.ModuleType("allora_sdk.rpc_client")
+    sdk_tx_mod = types.ModuleType("allora_sdk.rpc_client.tx_manager")
+    sdk_mod.AlloraNetworkConfig = _FakeNetworkConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWalletConfig = _FakeWalletConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWorker = _FakeAlloraWorker  # type: ignore[attr-defined]
+    sdk_tx_mod.FeeTier = _FakeFeeTier  # type: ignore[attr-defined]
+    sdk_tx_mod.TxError = _FakeTxError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "allora_sdk", sdk_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client", sdk_rpc_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client.tx_manager", sdk_tx_mod)
+
+    cfg = AlloraVolConfig(
+        network="testnet",
+        cache_dir=tmp_path / "hl_allora",
+        wallet_dir=tmp_path / "secrets",
+        grpc_urls=("grpc+http://dead-node:26790", "grpc+https://live-node:443"),
+    )
+    spec = resolve_topic_specs(["BTC"])[0]
+    asyncio.run(
+        worker_mod._run_sdk_topic_worker(
+            spec,
+            cfg,
+            wallet_path=tmp_path / "secrets" / "wallet_testnet.mnemonic",
+            api_key="forge_test_key",
+            submission_lock=asyncio.Lock(),
+            show_banner=False,
+            start_delay_s=0.0,
+            retry_delay_s=0.0,
+            max_retries=3,
+        )
+    )
+    assert seen_urls == ["grpc+http://dead-node:26790", "grpc+https://live-node:443"]
+    st = load_allora_status(cfg, (spec,))
+    entry = st["topics"][0]["latest_prediction"]
+    assert entry["last_tx_hash"] == "TCP_FAILOVER_OK"

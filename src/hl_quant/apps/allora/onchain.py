@@ -142,8 +142,11 @@ def _lookup_tx_confirmed_by_hash(
     tx_resp = payload.get("tx_response") if isinstance(payload, dict) else None
     if not isinstance(tx_resp, dict):
         return False
+    raw_code = tx_resp.get("code")
+    if raw_code is None:
+        return False
     try:
-        return int(tx_resp.get("code") or -1) == 0
+        return int(raw_code) == 0
     except (TypeError, ValueError) as exc:
         note_degraded(__name__, "onchain_confirm_tx_hash_code", exc)
         return False

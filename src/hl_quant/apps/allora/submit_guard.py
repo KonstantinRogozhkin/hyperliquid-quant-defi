@@ -123,10 +123,10 @@ def _is_window_closed_error(result: Any) -> bool:
 
 
 def _is_transport_failure(result: Any) -> bool:
-    """Return True for gRPC/network timeout errors that warrant failover counting."""
+    """Return True for gRPC/network/connection errors that warrant failover counting."""
     if not isinstance(result, Exception):
         return False
-    if _is_tx_timeout_error(result) or isinstance(result, TimeoutError):
+    if _is_tx_timeout_error(result) or isinstance(result, (TimeoutError, OSError)):
         return True
     return type(result).__name__ == "GRPCError"
 
