@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from hl_quant import scheduler as sched
+from hl_quant.common.job_schedule import DEFAULT_JOB_SCHEDULES, OPT_IN_JOB_SCHEDULES
 from hl_quant.common.cron import parse_cron_field, parse_cron_minutes_hours
 from hl_quant.diagnostics.health_sla import _parse_cron_expr_minutes_hours
 from hl_quant.scheduling.commands import JOB_MODULES
@@ -57,15 +58,20 @@ def test_a_schedule_the_worker_cannot_keep_is_rejected(cron: str) -> None:
 
 @pytest.mark.parametrize("job", ALL_JOBS, ids=lambda job: job.name)
 def test_per_minute_settings_name_minutes_of_the_schedule(job: JobDef) -> None:
-    for cron in (job.cron, *([job.hourly.cron] if job.hourly else [])):
+    slots = job.schedule
+    assert (job.hourly is None) == (slots.hourly_cron is None)
+    for cron in (slots.cron_expr, *([slots.hourly_cron] if slots.hourly_cron else [])):
         minutes, _hours = schedule_from_cron(cron)
-        assert {minute for minute, _ in (*job.minute_seconds, *job.minute_max_catchup_lag_s)} <= set(minutes)
+        assert {minute for minute, _ in (*slots.minute_seconds, *job.minute_max_catchup_lag_s)} <= set(minutes)
 
 
 def test_every_defined_job_is_in_the_table() -> None:
     defined = {id(v): v.name for module in JOB_MODULES for v in vars(module).values() if isinstance(v, JobDef)}
     assert sorted(defined.values()) == sorted(job.name for job in ALL_JOBS)
     assert len({job.name for job in ALL_JOBS}) == len(ALL_JOBS)
+    # The schedule table has the same jobs in the same order, and no slots without a job.
+    assert [job.name for job in SCHEDULED_JOBS] == [slots.name for slots in DEFAULT_JOB_SCHEDULES]
+    assert [job.name for job in OPT_IN_JOBS] == [slots.name for slots in OPT_IN_JOB_SCHEDULES]
 
 
 @pytest.mark.parametrize("job", ALL_JOBS, ids=lambda job: job.name)
@@ -88,7 +94,9 @@ def test_only_gated_execution_jobs_may_send_orders(job: JobDef, tmp_path: Path) 
 def test_safety_fields_have_no_default() -> None:
     with pytest.raises(TypeError, match="gate"):
         JobDef(  # pyright: ignore[reportCallIssue]
-            name="x", description="", cron="5 * * * *", timeout_s=1, readonly=True, bootstrap=False, script="s.py"
+            name="boros_paper", description="", timeout_s=1, readonly=True, bootstrap=False, script="s.py"
         )
     with pytest.raises(ValueError, match="either a script or a command"):
-        JobDef(name="x", description="", cron="5 * * * *", timeout_s=1, readonly=True, bootstrap=False, gate="always")
+        JobDef(name="boros_paper", description="", timeout_s=1, readonly=True, bootstrap=False, gate="always")
+    with pytest.raises(ValueError, match="has no slots"):
+        JobDef(name="x", description="", timeout_s=1, readonly=True, bootstrap=False, gate="always", script="s.py")

@@ -86,7 +86,7 @@ jobs:
             echo "run_docker=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/(grafana|wiki)/|docs/(DEPLOYMENT_DOKPLOY|threat-model)\.md$|(README|AGENTS)\.md$|\.agents/skills/|\.env\.example$|frontend/src/(types\.ts|fundPolicy\.json|components/ApiWorkspace\.tsx)$|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|docker-compose\.v2-dev\.yml$|\.github/workflows/(ci|release|prod-drift)\.yml$|\.github/actions/)'; then
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/(grafana|wiki)/|docs/(DEPLOYMENT_DOKPLOY|threat-model)\.md$|(README|AGENTS)\.md$|\.agents/skills/|\.env\.example$|frontend/src/(types(\.generated)?\.ts|types/[^/]+\.ts|fundPolicy\.json|components/ApiWorkspace\.tsx)$|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|docker-compose\.v2-dev\.yml$|\.github/workflows/(ci|release|prod-drift)\.yml$|\.github/actions/)'; then
             echo "run_py=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_py=false" >> "$GITHUB_OUTPUT"

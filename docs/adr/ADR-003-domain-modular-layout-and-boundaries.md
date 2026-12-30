@@ -74,7 +74,7 @@ Two ratchets next to it hold what the package rules cannot see:
 - `tests/invariants/test_import_cycles.py`: module-level imports form no cycle, and with function-local imports counted the largest group of modules that import each other in a circle has at most `MAX_COMPONENT_MODULES` members (7; it was 125 before 2026-12-30). The limit may only go down.
 - `tests/invariants/test_function_length_ratchet.py`: no new function in `src/hl_quant/**` is longer than 200 lines, and the older long ones, frozen in `tests/fixtures/function_lengths_baseline.json`, may only shrink.
 
-The cron slots of the worker jobs exist twice on purpose: in the job table `scheduling/specs.py` and, as plain data for the read-only health view, in `common/job_schedule.py`. `tests/invariants/test_job_schedule_mirror.py` fails when they differ.
+The cron slots of the worker jobs are plain data in `common/job_schedule.py`, the only place with run times. The job table `scheduling/jobs/` and the read-only health view both read it, so the view does not load the worker; `tests/invariants/test_job_schedule_mirror.py` checks that both resolve the `*_HOURLY` flags alike.
 
 ### 2.4 Strangler-Fig Migration Rules for Legacy Flat Modules
 Large legacy flat modules (`hl_mm_avellaneda_stoikov.py`, `hl_autopilot.py`, `hl_testnet_executor.py`) are migrated incrementally without big-bang rewrites:

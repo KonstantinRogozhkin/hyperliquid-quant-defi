@@ -128,6 +128,8 @@ def test_ci_python_job_runs_contract_check_on_frontend_contract_file_changes() -
     run_py_re = re.compile(pattern.group(1))
     for changed in (
         "frontend/src/types.ts",
+        "frontend/src/types.generated.ts",
+        "frontend/src/types/overview.ts",
         "frontend/src/components/ApiWorkspace.tsx",
         "src/hl_quant/api/app.py",
         "scripts/ops/check_openapi_ts_contract.py",

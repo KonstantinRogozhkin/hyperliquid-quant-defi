@@ -264,13 +264,16 @@ def _gate_checks(gate: GateName) -> tuple[GateCheck, GateCheck]:
 
 def _job_spec(job: JobDef, py: str, param_defaults: Mapping[str, str]) -> JobSpec:
     """Runtime ``JobSpec`` of one table entry; minutes and hours come from its cron expression."""
-    variant = job.hourly if job.hourly is not None and _env_flag(job.hourly.flag, False) else job
-    minutes, hours = schedule_from_cron(variant.cron)
+    slots = job.schedule
+    variant, cron = job, slots.cron_expr
+    if job.hourly is not None and slots.hourly_cron is not None and _env_flag(job.hourly.flag, False):
+        variant, cron = job.hourly, slots.hourly_cron
+    minutes, hours = schedule_from_cron(cron)
     is_enabled, has_required_credentials = _gate_checks(job.gate)
     return JobSpec(
         name=job.name,
         description=variant.description,
-        cron_expr=variant.cron,
+        cron_expr=cron,
         minutes=minutes,
         hours=hours,
         timeout_s=job.timeout_s(param_defaults) if callable(job.timeout_s) else job.timeout_s,
@@ -280,7 +283,7 @@ def _job_spec(job: JobDef, py: str, param_defaults: Mapping[str, str]) -> JobSpe
         is_enabled=is_enabled,
         has_required_credentials=has_required_credentials,
         retries=job.retries,
-        minute_seconds=job.minute_seconds,
+        minute_seconds=slots.minute_seconds,
         minute_max_catchup_lag_s=job.minute_max_catchup_lag_s,
         ledger_lock_name=job.ledger_lock_name,
         plane=job.plane,

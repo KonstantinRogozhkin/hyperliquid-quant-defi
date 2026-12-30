@@ -1,8 +1,8 @@
-"""``common.job_schedule`` holds the same cron slots as the scheduler's job table.
+"""The health/SLA view and the worker keep the same schedule.
 
-The health/SLA view (``diagnostics.health_sla``) runs in the read-only API and the metrics collector, which never load
-the scheduler. It reads the slots from the plain table in ``hl_quant.common.job_schedule``; the worker reads them from
-``scheduling.specs.build_job_specs``. When a job is added, moved or removed, change both in the same commit.
+Both read the cron slots from ``hl_quant.common.job_schedule``, but each resolves the ``*_HOURLY`` flags itself: the
+view in ``diagnostics.health_sla``, the worker in ``scheduling.specs``. The view runs in the read-only API and the
+metrics collector, which never load the scheduler.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def test_slots_match_the_worker_job_table(
 
     worker = {spec.name: slots(spec) for spec in build_job_specs()}
     mirror = {name: slots(job) for name, job in health_sla._get_job_specs_by_name().items()}
-    hint = "edit hl_quant/common/job_schedule.py together with hl_quant/scheduling/specs.py"
+    hint = "hl_quant/common/job_schedule.py and hl_quant/scheduling/specs.py resolve a flag differently"
     assert list(mirror) == list(worker), f"job names or their order differ; {hint}"
     assert mirror == worker, hint
 
