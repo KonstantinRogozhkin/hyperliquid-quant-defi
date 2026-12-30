@@ -139,3 +139,28 @@ def test_funding_comparison_uses_matched_control_and_reserve(tmp_path):
     assert row["delta_after_double_costs_usd"] == pytest.approx(row["delta_vs_control_usd"] - 72)
     assert row["delta_without_best_day_usd"] > 0
     assert funding_report(tmp_path, now + 1)["complete"] is False
+
+
+def test_dec30_three_comparisons_no_false_reserve(tmp_path):
+    from hl_quant.autopilot.portfolios.funding_study import V5_DEC30_ARMS, funding_report
+    from hl_quant.common.portfolio_store import portfolio_store
+    from hl_quant.common.io import write_json_atomic
+
+    for i, pid in enumerate(V5_DEC30_ARMS):
+        frame = _ticks(50 if i else -5)
+        if not i:
+            frame.loc[63, "net_equity_usd"] -= 100.0
+        if i == 2:
+            frame.loc[23, "fund_fee_coverage_complete"] = False
+        path = portfolio_store(tmp_path, pid).ticks
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(path)
+        write_json_atomic(portfolio_store(tmp_path, pid).state, {
+            "last_tick_ms": 31 * DAY_MS, "net_equity_usd": float(frame.net_equity_usd.iloc[-1]),
+        })
+    report = funding_report(tmp_path, 31 * DAY_MS, V5_DEC30_ARMS)
+    assert report["days"] == 30
+    assert set(report["comparisons"]) == set(V5_DEC30_ARMS[1:])
+    assert report["comparisons"][V5_DEC30_ARMS[1]]["evidence_sufficient"]
+    assert not report["comparisons"][V5_DEC30_ARMS[2]]["evidence_sufficient"]
+    assert all("delta_vs_reserve_usd" not in r for r in report["windows"]["30"].values())

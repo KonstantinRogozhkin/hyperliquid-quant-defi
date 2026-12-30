@@ -1,6 +1,6 @@
 """Independent, read-only comparisons of same-start virtual allocations. No policy writes.
 
-The first arm of a study is its control, the last one its reserve reference except for V6.
+The first arm of a study is its control, the last one its reserve reference except for V6 and the Dec 30 V5 study.
 """
 
 from __future__ import annotations
@@ -26,7 +26,11 @@ V5_ARMS = ("v5_study_control", "v5_study_half_xs", "v5_study_no_shock", "v5_stud
 # What the DVOL-VRP and Cboe SKEW filters add to the same V5 control. The arm without XS shows whether a filter beats
 # simply not holding what it scales down.
 V5_FILTER_ARMS = ("v5_study_control", "lab_v5_dvol_vrp", "lab_v5_cboe_skew", "v5_study_no_xs")
-STUDIES = {"funding_study": FUNDING_ARMS, "v5_study": V5_ARMS, "v5_filter_study": V5_FILTER_ARMS, "v6_study": V6_ARMS}
+V5_DEC30_ARMS = ("v5_dec30_control", "v5_dec30_no_shock", "v5_dec30_xs10", "v5_dec30_no_clv")
+STUDIES = {
+    "v5_dec30_study": V5_DEC30_ARMS,
+    "funding_study": FUNDING_ARMS, "v5_study": V5_ARMS, "v5_filter_study": V5_FILTER_ARMS, "v6_study": V6_ARMS,
+}
 SLEEVES = tuple(dict.fromkeys([*(k for k, _ in V1_TARGETS), *XS]))
 
 
@@ -84,10 +88,10 @@ def funding_report(root: Path, now_ms: int, arms: tuple[str, ...] = FUNDING_ARMS
                 delta_vs_control_usd=float(sum(delta)),
                 delta_without_best_day_usd=float(sum(delta) - max(delta)) if len(days) > 1 else None,
                 delta_after_double_costs_usd=None if costs is None else float(sum(delta) - costs),
-                delta_vs_reserve_usd=float(sum(paired_delta_usd(own, daily[arms[-1]], days))),
             )
+            if arms not in (V6_ARMS, V5_DEC30_ARMS):
+                row["delta_vs_reserve_usd"] = float(sum(paired_delta_usd(own, daily[arms[-1]], days)))
             if arms == V6_ARMS:
-                del row["delta_vs_reserve_usd"]
                 annual = 36500 * row["net_pnl_usd"] / own[days[0]]["open_usd"] / len(days)
                 row["net_apr_pct"] = annual if len(days) >= MIN_DAYS else None
                 row["target_gap_pp"] = TARGET_APR - annual if len(days) >= MIN_DAYS else None
