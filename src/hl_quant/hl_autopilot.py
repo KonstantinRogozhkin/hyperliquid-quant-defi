@@ -263,15 +263,15 @@ from hl_quant.autopilot.report import (
     format_autopilot_telegram_rich_html as format_autopilot_telegram_rich_html,
 )
 from hl_quant.autopilot.reserve_guard import (
-    CASH as CASH,
-    PEG_LIMIT_BPS as PEG_LIMIT_BPS,
-    PEG_TTL_MS as PEG_TTL_MS,
-    QUOTE_FILE as QUOTE_FILE,
-    SNAPSHOT_TTL_MS as SNAPSHOT_TTL_MS,
-    ReserveGuard as ReserveGuard,
-    _peg_history as _peg_history,
-    reserve_guard as reserve_guard,
-    sample_peg as sample_peg,
+    CASH as CASH, PEG_LIMIT_BPS as PEG_LIMIT_BPS, PEG_TTL_MS as PEG_TTL_MS, QUOTE_FILE as QUOTE_FILE,
+    SNAPSHOT_TTL_MS as SNAPSHOT_TTL_MS, ReserveGuard as ReserveGuard, _peg_history as _peg_history,
+    reserve_guard as reserve_guard, sample_peg as sample_peg,
+)
+from hl_quant.autopilot.reserve_yield import (
+    _CROSS_CHAIN_TIER0_POOL_KEYS as _CROSS_CHAIN_TIER0_POOL_KEYS, _HYPEREVM_TIER0_POOL_KEYS as _HYPEREVM_TIER0_POOL_KEYS,
+    accrue_idle_cash_reserve_yield as accrue_idle_cash_reserve_yield, reserve_yield_blocked as reserve_yield_blocked,
+    compute_tier0_lending_apr_from_snapshots as compute_tier0_lending_apr_from_snapshots,
+    resolve_live_reserve_benchmark_apr as resolve_live_reserve_benchmark_apr,
 )
 from hl_quant.autopilot.risk_budget import (
     AllocationBudget as AllocationBudget,
