@@ -2,23 +2,30 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
+import shutil
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.analytics.exposure import _leverage_history_stats
+from hl_quant.apps.nmr_hedge import NmrHedgeConfig, load_paper_status, paper_ledger, run_paper_tick
 from hl_quant.diagnostics.activity_sources import leg_reconciliation_text
 from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
 from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
 from hl_quant.hl_micro_alpha_paper import MicroAlphaPaperConfig, run_micro_alpha_paper_tick
+from hl_quant.storage.data_backup import _check_directory
 from tests.invariants.executor_replay import run_spec
 from tests.test_audit_dec24_execution import META, FakeTestnet, _bbo, _run_live_cli
 from tests.test_hl_micro_alpha_paper import _make_micro_row
+from tests.test_nmr_hedge import _make_panel
 
 # --------------------------------------------------------------------------- cycle: stranded leg, sibling orders
 
@@ -195,3 +202,96 @@ def test_cex_dex_leverage_history_skips_ticks_clamped_by_the_nav_guard(tmp_path:
     risk = _quiet_cex_dex_tick(tmp_path, now)["state"]["risk_telemetry"]
     assert risk["gross_leverage"] == 0.0
     assert (risk["leverage_30d_avg"], risk["leverage_30d_max"]) == (0.6, 1.4)  # this tick counts too: 2.4 / 4
+
+
+# --------------------------------------------------------------------------- nmr_hedge: checkpoint and journal of the paper book
+
+
+def _static_ledger_cfg(cache_dir: Path) -> NmrHedgeConfig:
+    return NmrHedgeConfig(
+        nmr_total_tokens=112.16, bybit_usdt_capital=1_500.0, hl_usdt_capital=709.0,
+        nmr_hedge_mode="static", nmr_base_hedge_ratio=0.75, cache_dir=cache_dir,
+    )
+
+
+def _drop_account(text: str) -> str:
+    state = json.loads(text)
+    del state["bybit"]
+    return json.dumps(state)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [lambda text: text[: len(text) // 2], lambda _text: "", lambda _text: "[]", lambda _text: "{}", _drop_account, lambda _text: None],
+    ids=["truncated", "empty", "list", "no_fields", "no_account", "deleted"],
+)
+def test_paper_tick_stops_on_a_damaged_checkpoint(tmp_path: Path, damage: Callable[[str], str | None]) -> None:
+    """A checkpoint that cannot be read used to restart the book from its starting capital and the gate from day 0."""
+    cfg = _static_ledger_cfg(tmp_path / "hl_nmr_hedge")
+    state_path, journal = cfg.cache_dir / "state.json", cfg.cache_dir / "ledger.jsonl"
+    nmr = np.linspace(10.0, 9.0, 200)
+    run_paper_tick(cfg, panel=_make_panel(194, nmr_prices=nmr[:-6]))
+    damaged = damage(state_path.read_text(encoding="utf-8"))
+    if damaged is None:
+        state_path.unlink()
+    else:
+        state_path.write_text(damaged, encoding="utf-8")
+    before = journal.read_bytes()
+    with pytest.raises(ValueError):
+        run_paper_tick(cfg, panel=_make_panel(200, nmr_prices=nmr))
+    assert journal.read_bytes() == before
+    assert (state_path.read_text(encoding="utf-8") if state_path.is_file() else None) == damaged
+    with pytest.raises(ValueError):
+        load_paper_status(cfg)
+
+
+@pytest.mark.parametrize("failing", ["_append_jsonl", "write_json_atomic"])
+def test_paper_tick_publishes_state_and_journal_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """A tick that dies while writing leaves both files as they were, and the next one repeats it once."""
+    cfg = _static_ledger_cfg(tmp_path / "hl_nmr_hedge")
+    state_path, journal = cfg.cache_dir / "state.json", cfg.cache_dir / "ledger.jsonl"
+    nmr = np.linspace(10.0, 9.0, 200)
+    run_paper_tick(cfg, panel=_make_panel(194, nmr_prices=nmr[:-6]))
+    before = (state_path.read_bytes(), journal.read_bytes())
+
+    def _disk_full(*_a: object, **_k: object) -> None:
+        raise OSError("no space left on device")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(paper_ledger, failing, _disk_full)
+        with pytest.raises(OSError, match="no space left"):
+            run_paper_tick(cfg, panel=_make_panel(200, nmr_prices=nmr))
+    assert (state_path.read_bytes(), journal.read_bytes()) == before
+
+    out = run_paper_tick(cfg, panel=_make_panel(200, nmr_prices=nmr))
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert out["bars_processed"] == 6 and [r["bars_processed"] for r in rows] == [1, 6]
+    assert rows[-1]["bar_utc"] == json.loads(state_path.read_text(encoding="utf-8"))["last_bar_utc"]
+    assert sorted(p.name for p in cfg.cache_dir.iterdir()) == ["ledger.jsonl", "state.json"]
+
+
+def test_a_paper_tick_killed_between_its_two_files_is_finished_by_the_next_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _static_ledger_cfg(tmp_path / "hl_nmr_hedge")
+    state_path, journal = cfg.cache_dir / "state.json", cfg.cache_dir / "ledger.jsonl"
+    nmr = np.linspace(10.0, 9.0, 200)
+    run_paper_tick(cfg, panel=_make_panel(188, nmr_prices=nmr[:-12]))
+    real_replace = os.replace
+
+    def _die_before_state(src: Any, dst: Any) -> None:
+        if Path(dst) == state_path:
+            raise KeyboardInterrupt
+        real_replace(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", _die_before_state)
+        with pytest.raises(KeyboardInterrupt):
+            run_paper_tick(cfg, panel=_make_panel(194, nmr_prices=nmr[:-6]))
+    # A backup taken now is complete: the decided tick is part of the copy and can be installed.
+    copy = tmp_path / "copy"
+    shutil.copytree(cfg.cache_dir, copy)
+    assert _check_directory(copy, "hl_nmr_hedge") == []
+    assert (copy / "state.json").read_bytes() != state_path.read_bytes()
+
+    out = run_paper_tick(cfg, panel=_make_panel(200, nmr_prices=nmr))
+    assert out["bars_processed"] == 6
+    assert [json.loads(line)["bars_processed"] for line in journal.read_text(encoding="utf-8").splitlines()] == [1, 6, 6]

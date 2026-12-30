@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import wraps
 import hashlib
 import html
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Concatenate, ParamSpec
 
 import pandas as pd
 
@@ -27,7 +28,12 @@ from hl_quant.apps.nmr_hedge.margin import (
     step_venue_bar_4h,
 )
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import write_json_atomic
+from hl_quant.common.state_io import exclusive_directory, read_state
+from hl_quant.storage.tick_commit import recover_tick, stage_tick
+
+_LEDGER_FILES = ("ledger.jsonl", "state.json")
+_P = ParamSpec("_P")
 
 
 def _account_from_dict(venue: str, default_eq: float, raw: Any) -> VenueAccountState:
@@ -104,9 +110,37 @@ def _config_fingerprint(cfg: NmrHedgeConfig) -> str:
 
 
 def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    """Write a new file: in a staged tick the old one is a hard link to the published journal."""
+    published = path.read_text(encoding="utf-8") if path.is_file() else ""
+    path.unlink(missing_ok=True)
+    path.write_text(published + json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _read_checkpoint(cache_dir: Path) -> dict[str, Any] | None:
+    """The saved book, ``None`` before the first tick. A broken or lost one raises instead of restarting the gate."""
+    state = read_state(cache_dir / "state.json")
+    if state is None and not (cache_dir / "ledger.jsonl").is_file():
+        return None
+    if state is None or not state.get("last_bar_ms") or not all(isinstance(state.get(v), dict) for v in ("bybit", "hyperliquid")):
+        raise ValueError(
+            f"Missing or invalid checkpoint of an existing forward-paper ledger in {cache_dir}: restore state.json, "
+            "or move the whole directory away to restart the validation gate."
+        )
+    return state
+
+
+def _serialized(
+    run: Callable[Concatenate[NmrHedgeConfig, _P], dict[str, Any]],
+) -> Callable[Concatenate[NmrHedgeConfig, _P], dict[str, Any]]:
+    """One tick at a time. A tick decided before a crash is published before the next one reads the book."""
+
+    @wraps(run)
+    def locked(cfg: NmrHedgeConfig, *args: _P.args, **kwargs: _P.kwargs) -> dict[str, Any]:
+        with exclusive_directory(cfg.cache_dir):
+            recover_tick(cfg.cache_dir, _LEDGER_FILES)
+            return run(cfg, *args, **kwargs)
+
+    return locked
 
 
 def detect_paper_alerts(
@@ -199,6 +233,7 @@ def format_nmr_hedge_alert_html(new_state: dict[str, Any], reasons: list[str]) -
     )
 
 
+@_serialized
 def run_paper_tick(
     cfg: NmrHedgeConfig,
     *,
@@ -213,10 +248,7 @@ def run_paper_tick(
     if len(idx) < 2:
         raise ValueError("Live panel must have at least 2 closed 4h bars")
 
-    state_path = cfg.cache_dir / "state.json"
-    ledger_path = cfg.cache_dir / "ledger.jsonl"
-    raw_state = read_json_safe(state_path)
-    prev_state: dict[str, Any] | None = dict(raw_state) if isinstance(raw_state, dict) else None
+    prev_state = _read_checkpoint(cfg.cache_dir)
     state: dict[str, Any] = dict(prev_state) if prev_state is not None else {}
     cfg_fp = _config_fingerprint(cfg)
     existing_fp = state.get("config_fingerprint")
@@ -414,24 +446,26 @@ def run_paper_tick(
         "hyperliquid": _account_to_dict(hl),
         "last_decision": decision.to_dict(),
     }
-    write_json_atomic(state_path, new_state)
+    with stage_tick(cfg.cache_dir, _LEDGER_FILES) as stage:
+        if bars_processed > 0:
+            _append_jsonl(
+                stage / "ledger.jsonl",
+                {
+                    "tick_utc": now_utc,
+                    "bar_utc": new_state["last_bar_utc"],
+                    "bars_processed": bars_processed,
+                    "nmr_eq_usd": round(nmr_eq_usd, 2),
+                    "bybit_eq_usd": round(bybit.equity_usd, 2),
+                    "hl_eq_usd": round(hl.equity_usd, 2),
+                    "nmr_short_qty": abs(bybit.positions_qty.get("NMR", 0.0)),
+                    "bybit_max_mmr_util_pct": round(bybit.max_mmr_util_pct, 2),
+                    "liquidated_bars_total": bybit.liquidated_bars + hl.liquidated_bars,
+                },
+            )
+        write_json_atomic(stage / "state.json", new_state)
     alerts_triggered: list[str] = []
     alert_sent = False
     if bars_processed > 0:
-        _append_jsonl(
-            ledger_path,
-            {
-                "tick_utc": now_utc,
-                "bar_utc": new_state["last_bar_utc"],
-                "bars_processed": bars_processed,
-                "nmr_eq_usd": round(nmr_eq_usd, 2),
-                "bybit_eq_usd": round(bybit.equity_usd, 2),
-                "hl_eq_usd": round(hl.equity_usd, 2),
-                "nmr_short_qty": abs(bybit.positions_qty.get("NMR", 0.0)),
-                "bybit_max_mmr_util_pct": round(bybit.max_mmr_util_pct, 2),
-                "liquidated_bars_total": bybit.liquidated_bars + hl.liquidated_bars,
-            },
-        )
         alerts_triggered = (
             list(collected_alerts)
             if collected_alerts
@@ -466,8 +500,8 @@ def run_paper_tick(
 
 def load_paper_status(cfg: NmrHedgeConfig) -> dict[str, Any]:
     """Read-only status of the isolated Counter-NMR forward-paper ledger."""
-    state = read_json_safe(cfg.cache_dir / "state.json")
-    if not isinstance(state, dict):
+    state = _read_checkpoint(cfg.cache_dir)
+    if state is None:
         return {
             "initialized": False,
             "cache_dir": str(cfg.cache_dir),
