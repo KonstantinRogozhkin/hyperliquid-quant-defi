@@ -743,6 +743,31 @@ def test_transient_submit_retry_stops_on_terminal_errors(tmp_path: Path) -> None
         assert calls == 1
         assert sleeps == 0
 
+    # A transient rejection followed by a terminal error must NOT increment transient_recovered_count.
+    seq_outcomes = [_PermError("mempool is full"), TxExpiredError("expired")]
+    seq_idx = 0
+
+    async def _mempool_then_expired(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal seq_idx
+        out = seq_outcomes[seq_idx]
+        seq_idx += 1
+        return out
+
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
+    from hl_quant.common.io import read_json_safe
+
+    seq_worker = SimpleNamespace(use_case=SimpleNamespace(submit=_mempool_then_expired), _ctx=None)
+    worker_mod._wrap_use_case_transient_retry(seq_worker, spec, cfg, sleep_fn=_noop_sleep)
+    res_seq = asyncio.run(seq_worker.use_case.submit(203, None))
+    assert isinstance(res_seq, TxExpiredError)
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    assert isinstance(state, dict)
+    entry = state["topics"][spec.name]
+    assert entry["transient_retry_count"] == 1
+    assert int(entry.get("transient_recovered_count") or 0) == 0
+
 
 def test_transient_submit_retry_caps_at_max_retries(tmp_path: Path) -> None:
     import asyncio
@@ -814,7 +839,8 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
     def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal seen_pages
         seen_pages += 1
-        if "pagination.key=page2" not in str(request.url):
+        url_str = str(request.url)
+        if "page=1" in url_str:
             body = {
                 "tx_responses": [
                     {"txhash": "H1", "code": 0, "timestamp": "2026-12-30T11:30:00Z"},
@@ -827,9 +853,12 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
                         "body": {
                             "messages": [
                                 {
-                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
-                                    "topic_id": "79",
-                                    "nonce": {"block_height": "500"},
+                                    "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                    "sender": "allo1btc",
+                                    "worker_data_bundle": {
+                                        "topic_id": "79",
+                                        "nonce": {"block_height": "500"},
+                                    },
                                 }
                             ]
                         }
@@ -838,9 +867,12 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
                         "body": {
                             "messages": [
                                 {
-                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
-                                    "topic_id": "79",
-                                    "nonce": {"block_height": "500"},
+                                    "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                    "sender": "allo1btc",
+                                    "worker_data_bundle": {
+                                        "topic_id": "79",
+                                        "nonce": {"block_height": "500"},
+                                    },
                                 }
                             ]
                         }
@@ -849,9 +881,12 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
                         "body": {
                             "messages": [
                                 {
-                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
-                                    "topic_id": "79",
-                                    "nonce": {"block_height": "499"},
+                                    "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                    "sender": "allo1btc",
+                                    "worker_data_bundle": {
+                                        "topic_id": "79",
+                                        "nonce": {"block_height": "499"},
+                                    },
                                 }
                             ]
                         }
@@ -860,15 +895,19 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
                         "body": {
                             "messages": [
                                 {
-                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
-                                    "topic_id": "80",
-                                    "nonce": {"block_height": "501"},
+                                    "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                    "sender": "allo1btc",
+                                    "worker_data_bundle": {
+                                        "topic_id": "80",
+                                        "nonce": {"block_height": "501"},
+                                    },
                                 }
                             ]
                         }
                     },
                 ],
-                "pagination": {"next_key": "page2"},
+                "pagination": None,
+                "total": "150",
             }
             return httpx.Response(200, json=body)
 
@@ -882,9 +921,12 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
                     "body": {
                         "messages": [
                             {
-                                "@type": "/emissions.v9.InsertWorkerPayloadRequest",
-                                "topic_id": "79",
-                                "nonce": {"block_height": "490"},
+                                "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                "sender": "allo1btc",
+                                "worker_data_bundle": {
+                                    "topic_id": "79",
+                                    "nonce": {"block_height": "490"},
+                                },
                             }
                         ]
                     }
@@ -893,15 +935,19 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
                     "body": {
                         "messages": [
                             {
-                                "@type": "/emissions.v9.InsertWorkerPayloadRequest",
-                                "topic_id": "79",
-                                "nonce": {"block_height": "100"},
+                                "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                "sender": "allo1btc",
+                                "worker_data_bundle": {
+                                    "topic_id": "79",
+                                    "nonce": {"block_height": "100"},
+                                },
                             }
                         ]
                     }
                 },
             ],
-            "pagination": {"next_key": None},
+            "pagination": None,
+            "total": "150",
         }
         return httpx.Response(200, json=body)
 
@@ -924,4 +970,37 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
     assert row["latest_confirmed_tx_hash"] == "H1"
     assert row["latest_confirmed_at_utc"] == "2026-12-30T11:30:00Z"
     assert row["confirmed_per_hour"] == round(2 / 12.0, 2)
+    assert row["truncated"] is False
     assert json.loads(json.dumps(res)) == res
+
+    # Verify truncated flag when total exceeds safety page cap without hitting cutoff.
+    def _huge_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "tx_responses": [{"txhash": "H_BIG", "code": 0, "timestamp": "2026-12-30T11:55:00Z"}],
+                "txs": [
+                    {
+                        "body": {
+                            "messages": [
+                                {
+                                    "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                    "worker_data_bundle": {"topic_id": "79", "nonce": {"block_height": "900"}},
+                                }
+                            ]
+                        }
+                    }
+                ],
+                "total": "999",
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_huge_handler)) as client:
+        res_trunc = worker_mod.query_onchain_submissions(
+            cfg,
+            (spec,),
+            hours=12.0,
+            client=client,
+            now_utc=datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc),
+        )
+    assert res_trunc["topics"][0]["truncated"] is True

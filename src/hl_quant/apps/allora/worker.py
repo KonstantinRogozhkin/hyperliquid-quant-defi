@@ -11,7 +11,7 @@ from pathlib import Path
 import random
 import threading
 import time
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, cast
 from urllib.parse import urlencode
 
 import httpx
@@ -237,11 +237,14 @@ def _wrap_use_case_transient_retry(
 ) -> None:
     """Wrap ``worker.use_case.submit`` with bounded retry for transient node/mempool errors."""
     use_case = getattr(worker, "use_case", None)
-    orig_submit = getattr(use_case, "submit", None)
-    if not callable(orig_submit):
+    if use_case is None:
         return
-    if getattr(orig_submit, "_hl_transient_retry_wrapped", False):
+    orig_submit_raw = getattr(use_case, "submit", None)
+    if not callable(orig_submit_raw):
         return
+    if getattr(orig_submit_raw, "_hl_transient_retry_wrapped", False):
+        return
+    orig_submit = cast(Callable[..., Awaitable[Any]], orig_submit_raw)
 
     topic_id = spec.topic_id_for(cfg.network)
     use_jitter = sleep_fn is asyncio.sleep
@@ -253,7 +256,8 @@ def _wrap_use_case_transient_retry(
             result = await orig_submit(nonce, account_seq)
             reason = _classify_transient_submit_error(result)
             if reason is None:
-                if attempts > 0:
+                is_success = not isinstance(result, Exception) or type(result).__name__ == "AlreadySubmittedError"
+                if attempts > 0 and is_success:
                     _record_submit_telemetry(cfg, spec, event="transient_recovered", nonce=nonce, reason=last_reason)
                     logger.info(
                         "Recovered transient submit error %s topic_id=%d nonce=%s after %d retry(ies) (reason=%s)",
@@ -382,17 +386,18 @@ def query_onchain_submissions(
             latest_nonce: int | None = None
             latest_hash: str | None = None
             latest_ts: datetime | None = None
-            next_key: str | None = None
             query_error: str | None = None
+            truncated = False
+            page_limit = 100
+            max_pages = 5
 
-            for _page in range(3):
+            for page in range(1, max_pages + 1):
                 params: dict[str, str] = {
                     "query": f"message.sender='{addr}'",
-                    "pagination.limit": "100",
+                    "limit": str(page_limit),
+                    "page": str(page),
                     "order_by": "ORDER_BY_DESC",
                 }
-                if next_key:
-                    params["pagination.key"] = next_key
                 url = f"{rest_url}/cosmos/tx/v1beta1/txs?{urlencode(params)}"
                 try:
                     resp = http.get(url)
@@ -407,6 +412,11 @@ def query_onchain_submissions(
                 txs = payload.get("txs") if isinstance(payload, dict) else None
                 if not isinstance(tx_responses, list) or not tx_responses:
                     break
+
+                try:
+                    total = int(payload.get("total") or 0) if isinstance(payload, dict) else 0
+                except (TypeError, ValueError):
+                    total = 0
 
                 hit_cutoff = False
                 for idx, tx_resp in enumerate(tx_responses):
@@ -426,14 +436,16 @@ def query_onchain_submissions(
                             msg_type = str(msg.get("@type") or "")
                             if "InsertWorkerPayloadRequest" not in msg_type:
                                 continue
+                            raw_bundle = msg.get("worker_data_bundle")
+                            bundle: dict[str, Any] = raw_bundle if isinstance(raw_bundle, dict) else msg
                             try:
-                                msg_topic = int(msg.get("topic_id"))  # type: ignore[arg-type]
+                                msg_topic = int(bundle.get("topic_id"))  # type: ignore[arg-type]
                             except (TypeError, ValueError) as exc:
                                 note_degraded(__name__, f"onchain_topic_parse_{spec.name}", exc)
                                 continue
                             if msg_topic != topic_id:
                                 continue
-                            nonce_obj = msg.get("nonce")
+                            nonce_obj = bundle.get("nonce")
                             if isinstance(nonce_obj, dict):
                                 try:
                                     matched_nonces.append(int(nonce_obj.get("block_height")))  # type: ignore[arg-type]
@@ -458,11 +470,12 @@ def query_onchain_submissions(
 
                 if hit_cutoff:
                     break
-                pagination = payload.get("pagination") if isinstance(payload, dict) else None
-                raw_next = pagination.get("next_key") if isinstance(pagination, dict) else None
-                if not isinstance(raw_next, str) or not raw_next.strip():
+                if total > 0 and page * page_limit >= total:
                     break
-                next_key = raw_next.strip()
+                if total == 0 and len(tx_responses) < page_limit:
+                    break
+                if page == max_pages:
+                    truncated = (total > max_pages * page_limit) or (len(tx_responses) == page_limit)
 
             row: dict[str, Any] = {
                 "name": spec.name,
@@ -476,6 +489,7 @@ def query_onchain_submissions(
                 "latest_confirmed_tx_hash": latest_hash,
                 "latest_confirmed_at_utc": latest_ts.strftime("%Y-%m-%dT%H:%M:%SZ") if latest_ts else None,
                 "confirmed_per_hour": round(len(unique_nonces) / hours, 2),
+                "truncated": truncated,
             }
             if query_error is not None:
                 row["query_error"] = query_error
@@ -610,14 +624,18 @@ async def _fund_topic_wallets_if_needed(
         funded_names: list[str] = []
         for name, addr in secondary:
             resp = await client.bank.query.balance(QueryBalanceRequest(address=addr, denom="uallo"))
-            bal = int(resp.balance.amount) if getattr(resp, "balance", None) and resp.balance.amount else 0
+            bal_obj = getattr(resp, "balance", None)
+            bal_amount = getattr(bal_obj, "amount", None) if bal_obj is not None else None
+            bal = int(bal_amount) if bal_amount else 0
             if bal < _MIN_TOPIC_BALANCE_UALLO:
                 outputs.append(SendOutput(to_addr=addr, amount_uallo=str(_TOPIC_TOPUP_UALLO)))
                 funded_names.append(f"{name}:{addr}")
         if not outputs:
             return
         p_resp = await client.bank.query.balance(QueryBalanceRequest(address=primary_addr, denom="uallo"))
-        p_bal = int(p_resp.balance.amount) if getattr(p_resp, "balance", None) and p_resp.balance.amount else 0
+        p_bal_obj = getattr(p_resp, "balance", None)
+        p_bal_amount = getattr(p_bal_obj, "amount", None) if p_bal_obj is not None else None
+        p_bal = int(p_bal_amount) if p_bal_amount else 0
         needed = len(outputs) * _TOPIC_TOPUP_UALLO + _PRIMARY_RESERVE_UALLO
         if p_bal < needed:
             logger.warning(
