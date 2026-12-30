@@ -165,7 +165,7 @@ def advise(
         bear_cta_mode=b_mode,
         bybit_min_squeeze_headroom_mult=headroom_mult,
     )
-    panel = fetch_live_bybit_panel(lookback_days=130)
+    panel = fetch_live_bybit_panel(lookback_days=450)
     decision = compute_live_target_positions(
         panel,
         cfg,

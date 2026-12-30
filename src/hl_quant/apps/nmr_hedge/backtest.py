@@ -16,7 +16,12 @@ from hl_quant.apps.nmr_hedge.config import (
     NmrHedgeConfig,
 )
 from hl_quant.apps.nmr_hedge.data import MarketPanel
-from hl_quant.apps.nmr_hedge.margin import VenueAccountState, step_venue_bar_4h
+from hl_quant.apps.nmr_hedge.margin import (
+    VenueAccountState,
+    mark_venue_bar_4h,
+    rebalance_venue_bar_4h,
+    step_venue_bar_4h,
+)
 from hl_quant.apps.nmr_hedge.signals import (
     SignalDecision,
     compute_target_positions_from_row,
@@ -63,14 +68,18 @@ def compute_live_target_positions(
     )
 
 
-def _daily_sharpe(eq_d: pd.Series) -> float:
-    ret = eq_d.pct_change().dropna()
-    if len(ret) < 5:
+def _sharpe_from_returns(ret: pd.Series) -> float:
+    clean = ret.dropna()
+    if len(clean) < 5:
         return 0.0
-    sd = float(ret.std(ddof=1))
+    sd = float(clean.std(ddof=1))
     if sd <= 1e-12:
         return 0.0
-    return float(ret.mean() / sd * math.sqrt(365.0))
+    return float(clean.mean() / sd * math.sqrt(365.0))
+
+
+def _daily_sharpe(eq_d: pd.Series) -> float:
+    return _sharpe_from_returns(eq_d.pct_change())
 
 
 def _max_dd(eq: pd.Series) -> tuple[float, float]:
@@ -230,8 +239,12 @@ def run_backtest(
     fund_np = {c: panel.funding_4h[c].to_numpy(dtype=np.float64) for c in panel.funding_4h.columns}
     ind_records = ind.to_dict(orient="records")
 
-    # Bar 0: initial position entry at close (executes across bar 1) — zero lookahead.
+    # Bar 0: capture pre-entry capital baseline BEFORE bar-0 entry fees so all PnL/return metrics include them.
     px0 = {c: float(close_np[c][0]) for c in close_np}
+    start_nmr_usd = cfg.nmr_total_tokens * px0["NMR"]
+    start_hedge_usd = cfg.bybit_usdt_capital + cfg.hl_usdt_capital
+    start_tot = start_nmr_usd + start_hedge_usd
+
     decision = compute_target_positions_from_row(
         {str(k): float(v) for k, v in ind_records[0].items()},
         px0,
@@ -259,7 +272,7 @@ def run_backtest(
         max_mmr_util=cfg.hl_max_mmr_utilization,
         free_cash_earn_apr=0.0,
     )
-    nmr_eq_arr[0] = cfg.nmr_total_tokens * px0["NMR"]
+    nmr_eq_arr[0] = start_nmr_usd
     bybit_eq_arr[0] = bybit.equity_usd
     hl_eq_arr[0] = hl.equity_usd
     nmr_short_arr[0] = abs(bybit.positions_qty.get("NMR", 0.0))
@@ -272,7 +285,23 @@ def run_backtest(
         b_cl = {c: float(close_np[c][t]) for c in close_np}
         b_fn = {c: float(fund_np[c][t]) for c in close_np}
 
-        # Compute target positions from bar t close (applied to t+1 ONLY; bar t uses positions from t-1).
+        # 1. Apply boundary funding, intrabar risk checks, and close MTM BEFORE sizing new targets.
+        mark_bb = mark_venue_bar_4h(
+            bybit, prev_c, b_hi, b_lo, b_cl, b_fn,
+            BYBIT_RISK_SPECS,
+            fee_rt_bps=cfg.fee_rt_bps,
+            max_mmr_util=cfg.bybit_max_mmr_utilization,
+            free_cash_earn_apr=cfg.free_cash_earn_apr,
+            min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
+        )
+        mark_hl = mark_venue_bar_4h(
+            hl, prev_c, b_hi, b_lo, b_cl, b_fn,
+            HL_RISK_SPECS,
+            fee_rt_bps=cfg.fee_rt_bps,
+            max_mmr_util=cfg.hl_max_mmr_utilization,
+            free_cash_earn_apr=cfg.free_cash_earn_apr,
+        )
+        # 2. Size close-of-bar targets using UPDATED post-mark equities and held quantities.
         cur_nmr_short = abs(bybit.positions_qty.get("NMR", 0.0))
         cur_decision = compute_target_positions_from_row(
             {str(k): float(v) for k, v in ind_records[t].items()},
@@ -284,24 +313,21 @@ def run_backtest(
             as_of_ms=int(idx[t].timestamp() * 1000),
             as_of_utc=idx[t].strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
-        # Rebalance targets execute at close of bar t (after MTM & intraday checks on q_{t-1}).
-        step_venue_bar_4h(
-            bybit, prev_c, b_hi, b_lo, b_cl, b_fn,
+        # 3. Execute rebalance unless an intrabar stop/liquidation/deleverage already fired on this bar.
+        rebalance_venue_bar_4h(
+            bybit, b_cl,
             cur_decision.bybit_target_signed_qty(cfg.bear_cta_venue),
             BYBIT_RISK_SPECS,
             fee_rt_bps=cfg.fee_rt_bps,
-            max_mmr_util=cfg.bybit_max_mmr_utilization,
-            free_cash_earn_apr=cfg.free_cash_earn_apr,
             rebalance_band_qty=bybit_bands,
-            min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
+            skip_rebalance=(mark_bb.liquidated or mark_bb.deleveraged),
         )
-        step_venue_bar_4h(
-            hl, prev_c, b_hi, b_lo, b_cl, b_fn,
+        rebalance_venue_bar_4h(
+            hl, b_cl,
             cur_decision.hl_target_signed_qty(cfg.bear_cta_venue),
             HL_RISK_SPECS,
             fee_rt_bps=cfg.fee_rt_bps,
-            max_mmr_util=cfg.hl_max_mmr_utilization,
-            free_cash_earn_apr=cfg.free_cash_earn_apr,
+            skip_rebalance=(mark_hl.liquidated or mark_hl.deleveraged),
         )
         nmr_eq_arr[t] = cfg.nmr_total_tokens * b_cl["NMR"]
         bybit_eq_arr[t] = bybit.equity_usd
@@ -335,11 +361,15 @@ def run_backtest(
     nmr_eq_d = nmr_eq.resample("1D").last().dropna()
     hedge_eq_d = hedge_eq.resample("1D").last().dropna()
     tot_eq_d = tot_eq.resample("1D").last().dropna()
-    tot_ret_d = tot_eq_d.pct_change().fillna(0.0)
-    hedge_ret_d = hedge_eq_d.pct_change().fillna(0.0)
+    tot_ret_d = tot_eq_d.pct_change().fillna(0.0).copy()
+    hedge_ret_d = hedge_eq_d.pct_change().fillna(0.0).copy()
+    if start_tot > 0.0:
+        tot_ret_d.iloc[0] = (float(tot_eq_d.iloc[0]) / start_tot) - 1.0
+    if start_hedge_usd > 0.0:
+        hedge_ret_d.iloc[0] = (float(hedge_eq_d.iloc[0]) / start_hedge_usd) - 1.0
 
-    start_tot = float(tot_eq.iloc[0])
     end_tot = float(tot_eq.iloc[-1])
+    end_hedge = float(hedge_eq.iloc[-1])
     dd_usd, dd_pct = _max_dd(tot_eq_d)
     hedge_dd_usd, hedge_dd_pct = _max_dd(hedge_eq_d)
     max_nmr_ratio = float(panel.high_4h["NMR"].max() / panel.close_4h["NMR"].iloc[0])
@@ -377,10 +407,10 @@ def run_backtest(
         "start_total_usd": round(start_tot, 2),
         "end_total_usd": round(end_tot, 2),
         "total_pnl_usd": round(end_tot - start_tot, 2),
-        "nmr_pnl_usd": round(float(nmr_eq.iloc[-1] - nmr_eq.iloc[0]), 2),
-        "hedge_pnl_usd": round(float(hedge_eq.iloc[-1] - hedge_eq.iloc[0]), 2),
-        "total_sharpe": round(_daily_sharpe(tot_eq_d), 3),
-        "hedge_sharpe": round(_daily_sharpe(hedge_eq_d), 3),
+        "nmr_pnl_usd": round(float(nmr_eq.iloc[-1] - start_nmr_usd), 2),
+        "hedge_pnl_usd": round(end_hedge - start_hedge_usd, 2),
+        "total_sharpe": round(_sharpe_from_returns(tot_ret_d), 3),
+        "hedge_sharpe": round(_sharpe_from_returns(hedge_ret_d), 3),
         "total_max_dd_usd": round(dd_usd, 2),
         "total_max_dd_pct": round(dd_pct, 2),
         "hedge_max_dd_usd": round(hedge_dd_usd, 2),

@@ -355,3 +355,65 @@ def test_paper_ledger_config_fingerprint_mismatch_and_hold_qty(tmp_path: Path) -
     later_panel = _make_panel(60, nmr_prices=np.full(60, 12.0), start="2026-06-01")
     with pytest.raises(ValueError, match="ledger gap"):
         run_paper_tick(cfg1, panel=later_panel)
+
+    # Internal 4h gap guard: reject missing intermediate candles inside the panel.
+    gap_idx = list(panel.close_4h.index) + [panel.close_4h.index[-1] + pd.Timedelta(hours=12)]
+    gap_panel = MarketPanel(
+        dataset_name="gap",
+        open_4h=panel.open_4h.reindex(gap_idx).ffill(),
+        high_4h=panel.high_4h.reindex(gap_idx).ffill(),
+        low_4h=panel.low_4h.reindex(gap_idx).ffill(),
+        close_4h=panel.close_4h.reindex(gap_idx).ffill(),
+        funding_4h=panel.funding_4h.reindex(gap_idx).fillna(0.0),
+    )
+    with pytest.raises(ValueError, match="internal gap"):
+        run_paper_tick(cfg1, panel=gap_panel)
+
+    # Accounting/risk setting change must also invalidate the fingerprint.
+    cfg_fee = NmrHedgeConfig(
+        nmr_total_tokens=112.16,
+        bybit_usdt_capital=1_500.0,
+        hl_usdt_capital=709.0,
+        nmr_hedge_mode="static",
+        nmr_base_hedge_ratio=0.75,
+        fee_rt_bps=20.0,
+        cache_dir=tmp_path / "hl_nmr_hedge",
+    )
+    with pytest.raises(ValueError, match="config mismatch"):
+        run_paper_tick(cfg_fee, panel=panel)
+
+
+def test_boundary_funding_settles_before_intrabar_liquidation_and_entry_fee_included() -> None:
+    """Codex P2: funding is credited before stop/liq, and pre-entry capital includes Day-0 entry fee."""
+    acc = VenueAccountState(venue="bybit", equity_usd=500.0, positions_qty={"NMR": -100.0})
+    step = step_venue_bar_4h(
+        acc,
+        prev_close={"NMR": 10.0},
+        bar_high={"NMR": 35.0},
+        bar_low={"NMR": 9.8},
+        bar_close={"NMR": 10.0},
+        bar_funding={"NMR": 0.01},  # +1% boundary settlement pays short +$10 before spike!
+        target_qty={"NMR": -100.0},
+        risk_specs=BYBIT_RISK_SPECS,
+        fee_rt_bps=10.0,
+        max_mmr_util=0.50,
+    )
+    assert step.liquidated is True
+    assert math.isclose(step.funding_pnl_usd, 10.0, abs_tol=1e-9)
+    assert math.isclose(acc.total_funding_usd, 10.0, abs_tol=1e-9)
+
+    # Flat prices across 24 bars -> total_pnl_usd & day-0 return MUST reflect the entry fee (~-$0.42).
+    flat = _make_panel(24, nmr_prices=np.full(24, 10.0))
+    cfg = NmrHedgeConfig(
+        nmr_total_tokens=112.16,
+        bybit_usdt_capital=1_500.0,
+        hl_usdt_capital=0.0,
+        nmr_hedge_mode="static",
+        nmr_base_hedge_ratio=0.75,
+        bear_cta_mode="none",
+        fee_rt_bps=10.0,
+    )
+    res = run_backtest(flat, cfg, name="entry_fee")
+    assert res.summary["total_pnl_usd"] < -0.35
+    assert res.summary["hedge_pnl_usd"] < -0.35
+    assert float(res.daily_returns["ret"].iloc[0]) < 0.0

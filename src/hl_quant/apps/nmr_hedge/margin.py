@@ -113,31 +113,22 @@ class BarStepResult:
     deleveraged: bool
 
 
-def step_venue_bar_4h(
+def mark_venue_bar_4h(
     account: VenueAccountState,
     prev_close: Mapping[str, float],
     bar_high: Mapping[str, float],
     bar_low: Mapping[str, float],
     bar_close: Mapping[str, float],
     bar_funding: Mapping[str, float],
-    target_qty: Mapping[str, float],
     risk_specs: Mapping[str, VenueRiskSpec],
     *,
     fee_rt_bps: float,
     max_mmr_util: float,
     free_cash_earn_apr: float = 0.0,
     dt_years: float = 4.0 / (365.0 * 24.0),
-    rebalance_band_qty: Mapping[str, float] | None = None,
     min_equity_floor_usd: float = 0.0,
 ) -> BarStepResult:
-    """Advance one venue margin account across a 4h OHLC bar with intraday liquidation checks.
-
-    Order of operations:
-      A. Worst-case intraday adverse check on held ``q_{t-1}`` using ``high`` for shorts and ``low``
-         for longs against venue Tier-1 MMR.
-      B. Bar-close MTM price PnL (exact token qty), settled funding, and unencumbered free-cash yield.
-      C. End-of-bar target rebalance (deadband + lot step + one-way taker fee).
-    """
+    """Apply funding settlement, intrabar risk checks, and close MTM before rebalancing."""
     one_way_fee = max(0.0, fee_rt_bps) * 0.5 * 1e-4
     liquidated = False
     deleveraged = False
@@ -145,8 +136,21 @@ def step_venue_bar_4h(
     realized_delev_pnl = 0.0
     fee_usd = 0.0
 
-    # --- Step A: Intraday worst-case adverse liquidation / deleverage check ---
+    # --- Step 0: Settle boundary funding on held q_{t-1} at prev_close BEFORE intrabar risk checks ---
+    fn_pnl = 0.0
     held_coins = [c for c, q in account.positions_qty.items() if abs(q) > 0.0 and c in risk_specs]
+    for c in held_coins:
+        q = account.positions_qty[c]
+        p_prev = float(prev_close.get(c, 0.0))
+        if p_prev > 0.0:
+            # Positive funding rate pays shorts (q < 0) and charges longs (q > 0).
+            fn_pnl += (-q) * p_prev * float(bar_funding.get(c, 0.0))
+    if fn_pnl != 0.0:
+        account.equity_usd = max(0.0, account.equity_usd + fn_pnl)
+        account.total_funding_usd += fn_pnl
+        account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
+
+    # --- Step A: Intraday worst-case adverse liquidation / equity-floor / MMR deleverage check ---
     if held_coins:
         adverse_upnl = 0.0
         adverse_mmr = 0.0
@@ -189,7 +193,7 @@ def step_venue_bar_4h(
                 account.positions_qty = {c: 0.0 for c in account.positions_qty}
                 return BarStepResult(
                     price_pnl_usd=realized_delev_pnl,
-                    funding_pnl_usd=0.0,
+                    funding_pnl_usd=fn_pnl,
                     fee_usd=fee_usd,
                     earn_usd=0.0,
                     bar_mmr_util_pct=bar_mmr_util_pct,
@@ -215,7 +219,7 @@ def step_venue_bar_4h(
                 account.positions_qty = {c: 0.0 for c in account.positions_qty}
                 return BarStepResult(
                     price_pnl_usd=realized_delev_pnl,
-                    funding_pnl_usd=0.0,
+                    funding_pnl_usd=fn_pnl,
                     fee_usd=fee_usd,
                     earn_usd=0.0,
                     bar_mmr_util_pct=bar_mmr_util_pct,
@@ -241,9 +245,8 @@ def step_venue_bar_4h(
                     account.positions_qty[c] = q * keep_ratio
                 account.equity_usd = max(0.0, account.equity_usd + realized_delev_pnl - fee_usd)
 
-    # --- Step B: Bar-close MTM (exact token qty), funding, and strictly unencumbered cash yield ---
+    # --- Step B: Bar-close MTM (exact token qty) and strictly unencumbered cash yield ---
     px_pnl = 0.0
-    fn_pnl = 0.0
     active_notional = 0.0
     for c, q in list(account.positions_qty.items()):
         if abs(q) == 0.0:
@@ -253,34 +256,43 @@ def step_venue_bar_4h(
         if p_prev <= 0.0 or p_cur <= 0.0:
             continue
         px_pnl += q * (p_cur - p_prev)
-        # Positive funding rate pays shorts (q < 0) and charges longs (q > 0).
-        fn_pnl += (-q) * p_cur * float(bar_funding.get(c, 0.0))
         active_notional += abs(q) * p_cur
 
     # Strictly unencumbered cash only: NEVER double-count yield on margin backing active shorts.
     free_cash = max(0.0, account.equity_usd - active_notional)
     earn_usd = free_cash * free_cash_earn_apr * dt_years if free_cash_earn_apr > 0.0 else 0.0
 
-    account.equity_usd = max(0.0, account.equity_usd + px_pnl + fn_pnl + earn_usd)
+    account.equity_usd = max(0.0, account.equity_usd + px_pnl + earn_usd)
     account.total_price_pnl_usd += realized_delev_pnl + px_pnl
-    account.total_funding_usd += fn_pnl
     account.total_earn_usd += earn_usd
     account.total_fees_usd += fee_usd
     account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
 
-    # Never immediately reopen/increase positions on the same bar that triggered intraday deleveraging.
-    if deleveraged:
-        return BarStepResult(
-            price_pnl_usd=realized_delev_pnl + px_pnl,
-            funding_pnl_usd=fn_pnl,
-            fee_usd=fee_usd,
-            earn_usd=earn_usd,
-            bar_mmr_util_pct=bar_mmr_util_pct,
-            liquidated=liquidated,
-            deleveraged=True,
-        )
+    return BarStepResult(
+        price_pnl_usd=realized_delev_pnl + px_pnl,
+        funding_pnl_usd=fn_pnl,
+        fee_usd=fee_usd,
+        earn_usd=earn_usd,
+        bar_mmr_util_pct=bar_mmr_util_pct,
+        liquidated=liquidated,
+        deleveraged=deleveraged,
+    )
 
-    # --- Step C: End-of-bar target rebalance (deadband + lot step + taker fee) ---
+
+def rebalance_venue_bar_4h(
+    account: VenueAccountState,
+    bar_close: Mapping[str, float],
+    target_qty: Mapping[str, float],
+    risk_specs: Mapping[str, VenueRiskSpec],
+    *,
+    fee_rt_bps: float,
+    rebalance_band_qty: Mapping[str, float] | None = None,
+    skip_rebalance: bool = False,
+) -> float:
+    """Execute end-of-bar target rebalance (deadband + lot step + one-way taker fee)."""
+    if skip_rebalance:
+        return 0.0
+    one_way_fee = max(0.0, fee_rt_bps) * 0.5 * 1e-4
     bands = rebalance_band_qty or {}
     rebal_fee = 0.0
     for c, spec in risk_specs.items():
@@ -311,14 +323,58 @@ def step_venue_bar_4h(
         account.equity_usd = max(0.0, account.equity_usd - rebal_fee)
         account.total_fees_usd += rebal_fee
         account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
-        fee_usd += rebal_fee
+    return rebal_fee
 
+
+def step_venue_bar_4h(
+    account: VenueAccountState,
+    prev_close: Mapping[str, float],
+    bar_high: Mapping[str, float],
+    bar_low: Mapping[str, float],
+    bar_close: Mapping[str, float],
+    bar_funding: Mapping[str, float],
+    target_qty: Mapping[str, float],
+    risk_specs: Mapping[str, VenueRiskSpec],
+    *,
+    fee_rt_bps: float,
+    max_mmr_util: float,
+    free_cash_earn_apr: float = 0.0,
+    dt_years: float = 4.0 / (365.0 * 24.0),
+    rebalance_band_qty: Mapping[str, float] | None = None,
+    min_equity_floor_usd: float = 0.0,
+) -> BarStepResult:
+    """Advance one venue margin account across a 4h OHLC bar (mark -> optional rebalance)."""
+    mark = mark_venue_bar_4h(
+        account,
+        prev_close,
+        bar_high,
+        bar_low,
+        bar_close,
+        bar_funding,
+        risk_specs,
+        fee_rt_bps=fee_rt_bps,
+        max_mmr_util=max_mmr_util,
+        free_cash_earn_apr=free_cash_earn_apr,
+        dt_years=dt_years,
+        min_equity_floor_usd=min_equity_floor_usd,
+    )
+    rebal_fee = rebalance_venue_bar_4h(
+        account,
+        bar_close,
+        target_qty,
+        risk_specs,
+        fee_rt_bps=fee_rt_bps,
+        rebalance_band_qty=rebalance_band_qty,
+        skip_rebalance=(mark.liquidated or mark.deleveraged),
+    )
+    if rebal_fee <= 0.0:
+        return mark
     return BarStepResult(
-        price_pnl_usd=realized_delev_pnl + px_pnl,
-        funding_pnl_usd=fn_pnl,
-        fee_usd=fee_usd,
-        earn_usd=earn_usd,
-        bar_mmr_util_pct=bar_mmr_util_pct,
-        liquidated=liquidated,
-        deleveraged=deleveraged,
+        price_pnl_usd=mark.price_pnl_usd,
+        funding_pnl_usd=mark.funding_pnl_usd,
+        fee_usd=mark.fee_usd + rebal_fee,
+        earn_usd=mark.earn_usd,
+        bar_mmr_util_pct=mark.bar_mmr_util_pct,
+        liquidated=mark.liquidated,
+        deleveraged=mark.deleveraged,
     )

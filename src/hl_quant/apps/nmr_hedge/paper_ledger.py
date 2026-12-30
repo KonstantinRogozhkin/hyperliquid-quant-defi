@@ -17,8 +17,13 @@ from hl_quant.apps.nmr_hedge.config import (
     MAJOR_ASSETS,
     NmrHedgeConfig,
 )
-from hl_quant.apps.nmr_hedge.data import MarketPanel, fetch_live_bybit_panel
-from hl_quant.apps.nmr_hedge.margin import VenueAccountState, step_venue_bar_4h
+from hl_quant.apps.nmr_hedge.data import FOUR_HOURS_MS, MarketPanel, fetch_live_bybit_panel
+from hl_quant.apps.nmr_hedge.margin import (
+    VenueAccountState,
+    mark_venue_bar_4h,
+    rebalance_venue_bar_4h,
+    step_venue_bar_4h,
+)
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 
@@ -66,13 +71,18 @@ def _config_fingerprint(cfg: NmrHedgeConfig) -> str:
         "nmr_total_tokens": cfg.nmr_total_tokens,
         "bybit_usdt_capital": cfg.bybit_usdt_capital,
         "hl_usdt_capital": cfg.hl_usdt_capital,
+        "free_cash_earn_apr": cfg.free_cash_earn_apr,
+        "fee_rt_bps": cfg.fee_rt_bps,
         "nmr_hedge_mode": cfg.nmr_hedge_mode,
         "nmr_base_hedge_ratio": cfg.nmr_base_hedge_ratio,
         "nmr_squeeze_min_ratio": cfg.nmr_squeeze_min_ratio,
         "nmr_squeeze_funding_apr_trigger": cfg.nmr_squeeze_funding_apr_trigger,
         "nmr_squeeze_ema_days": cfg.nmr_squeeze_ema_days,
+        "nmr_rebalance_band_tokens": cfg.nmr_rebalance_band_tokens,
         "bybit_min_squeeze_headroom_mult": cfg.bybit_min_squeeze_headroom_mult,
         "bybit_min_equity_floor_usd": cfg.bybit_min_equity_floor_usd,
+        "bybit_max_mmr_utilization": cfg.bybit_max_mmr_utilization,
+        "hl_max_mmr_utilization": cfg.hl_max_mmr_utilization,
         "bear_cta_mode": cfg.bear_cta_mode,
         "bear_cta_venue": cfg.bear_cta_venue,
         "bear_cta_max_notional_usd": cfg.bear_cta_max_notional_usd,
@@ -96,7 +106,8 @@ def run_paper_tick(
     panel: MarketPanel | None = None,
 ) -> dict[str, Any]:
     """Advance the isolated forward-paper ledger by any newly closed 4h Bybit bars."""
-    live_panel = panel or fetch_live_bybit_panel(lookback_days=130)
+    # 450d warmup (2700 4h bars = 4.5x EMA100 span) keeps initial-seed weight < 0.012%.
+    live_panel = panel or fetch_live_bybit_panel(lookback_days=450)
     idx = live_panel.close_4h.index
     if len(idx) < 2:
         raise ValueError("Live panel must have at least 2 closed 4h bars")
@@ -161,6 +172,15 @@ def run_paper_tick(
             )
         new_mask = idx_ms > last_ms
         new_positions = [i for i, flag in enumerate(new_mask) if flag]
+        prev_expected = last_ms
+        for pos in new_positions:
+            cur_ms = int(idx_ms[pos])
+            if cur_ms - prev_expected != FOUR_HOURS_MS:
+                raise ValueError(
+                    f"Forward-paper ledger internal gap: expected {prev_expected + FOUR_HOURS_MS}, got {cur_ms}; "
+                    "cannot advance validation gate across missing 4h bars."
+                )
+            prev_expected = cur_ms
         decision = compute_live_target_positions(
             live_panel,
             cfg,
@@ -184,6 +204,22 @@ def run_paper_tick(
                 funding_4h=live_panel.funding_4h.iloc[: pos + 1],
                 notes=live_panel.notes,
             )
+            # Mark bar FIRST so target sizing uses post-mark equity.
+            mark_bb = mark_venue_bar_4h(
+                bybit, prev_c, b_hi, b_lo, b_cl, b_fn,
+                BYBIT_RISK_SPECS,
+                fee_rt_bps=cfg.fee_rt_bps,
+                max_mmr_util=cfg.bybit_max_mmr_utilization,
+                free_cash_earn_apr=cfg.free_cash_earn_apr,
+                min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
+            )
+            mark_hl = mark_venue_bar_4h(
+                hl, prev_c, b_hi, b_lo, b_cl, b_fn,
+                HL_RISK_SPECS,
+                fee_rt_bps=cfg.fee_rt_bps,
+                max_mmr_util=cfg.hl_max_mmr_utilization,
+                free_cash_earn_apr=cfg.free_cash_earn_apr,
+            )
             decision = compute_live_target_positions(
                 sub_panel,
                 cfg,
@@ -191,23 +227,20 @@ def run_paper_tick(
                 hl_equity_usd=hl.equity_usd,
                 current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
             )
-            step_venue_bar_4h(
-                bybit, prev_c, b_hi, b_lo, b_cl, b_fn,
+            rebalance_venue_bar_4h(
+                bybit, b_cl,
                 decision.bybit_target_signed_qty(cfg.bear_cta_venue),
                 BYBIT_RISK_SPECS,
                 fee_rt_bps=cfg.fee_rt_bps,
-                max_mmr_util=cfg.bybit_max_mmr_utilization,
-                free_cash_earn_apr=cfg.free_cash_earn_apr,
                 rebalance_band_qty={"NMR": cfg.nmr_rebalance_band_tokens},
-                min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
+                skip_rebalance=(mark_bb.liquidated or mark_bb.deleveraged),
             )
-            step_venue_bar_4h(
-                hl, prev_c, b_hi, b_lo, b_cl, b_fn,
+            rebalance_venue_bar_4h(
+                hl, b_cl,
                 decision.hl_target_signed_qty(cfg.bear_cta_venue),
                 HL_RISK_SPECS,
                 fee_rt_bps=cfg.fee_rt_bps,
-                max_mmr_util=cfg.hl_max_mmr_utilization,
-                free_cash_earn_apr=cfg.free_cash_earn_apr,
+                skip_rebalance=(mark_hl.liquidated or mark_hl.deleveraged),
             )
             bars_processed += 1
 

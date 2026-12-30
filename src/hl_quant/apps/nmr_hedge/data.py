@@ -335,7 +335,7 @@ def fetch_binance_multiyear_panel(
 
 def fetch_live_bybit_panel(
     *,
-    lookback_days: int = 130,
+    lookback_days: int = 450,
     client: httpx.Client | None = None,
 ) -> MarketPanel:
     """Fast read-only fetch of recent closed Bybit 4h bars + funding for live advisor/paper ticks."""
