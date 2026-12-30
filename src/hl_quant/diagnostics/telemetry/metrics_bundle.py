@@ -35,7 +35,8 @@ from hl_quant.diagnostics.telemetry._shared import (
     normalize_gate_reason,
 )
 from hl_quant.diagnostics.telemetry.trade_extraction import _TradeHistory, _diagnostic_trade_rows, _load_trade_history
-from hl_quant.diagnostics.telemetry.gates import _extract_boros_gate_state, build_gates_diagnostics_payload
+from hl_quant.diagnostics.telemetry.gate_rules import _extract_boros_gate_state
+from hl_quant.diagnostics.telemetry.gates import build_gates_diagnostics_payload
 from hl_quant.diagnostics.telemetry.lookthrough import CARRY_EXCESS_ROE_SLEEVES
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 from hl_quant.diagnostics.telemetry.risk_stress import _compute_venue_margin_headroom

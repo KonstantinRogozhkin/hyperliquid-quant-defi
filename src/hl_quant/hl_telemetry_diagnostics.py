@@ -13,7 +13,7 @@ implementation lives in ``hl_quant.diagnostics.telemetry``:
   closed-trade finalisation, ``stamp_strategy_tick_artifacts``, MAE/MFE excursions);
 - ``trade_extraction``: per-strategy trade extraction (``_extract_strategy_trades``);
 - ``trades``: ``build_trades_payload`` and ``build_trade_timeline_payload``;
-- ``gates``: ``build_gates_diagnostics_payload``;
+- ``gates``: ``build_gates_diagnostics_payload`` (parts in ``gate_report``, reason classes in ``gate_rules``);
 - ``lookthrough``: look-through exposure, venue and sleeve helpers;
 - ``attribution``: ``build_autopilot_attribution_payload``;
 - ``risk_stress``: ``build_risk_stress_payload``;
