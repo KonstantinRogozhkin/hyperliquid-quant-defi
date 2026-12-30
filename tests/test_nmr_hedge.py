@@ -417,3 +417,186 @@ def test_boundary_funding_settles_before_intrabar_liquidation_and_entry_fee_incl
     assert res.summary["total_pnl_usd"] < -0.35
     assert res.summary["hedge_pnl_usd"] < -0.35
     assert float(res.daily_returns["ret"].iloc[0]) < 0.0
+
+
+def test_funding_gated_proxy_rotates_on_negative_funding_and_keeps_margin_safe() -> None:
+    """Layer 1 shorts NMR when f24 >= 0% and rotates to positive-funding majors when NMR f24 < 0%."""
+    n = 120
+    # First 60 bars: NMR funding positive (+10.95% APR). Next 60 bars: NMR funding deeply negative (-36.5% APR).
+    # ETH funding stays negative in the second half so proxy must ONLY select BTC & SOL.
+    nmr_f = np.concatenate([np.full(60, 0.00005), np.full(60, -0.00020)])
+    btc_f = np.full(n, 0.00005)
+    eth_f = np.concatenate([np.full(60, 0.00005), np.full(60, -0.00010)])
+    sol_f = np.full(n, 0.00005)
+    panel = _make_panel(
+        n,
+        nmr_prices=np.full(n, 10.0),
+        funding={"NMR": nmr_f, "BTC": btc_f, "ETH": eth_f, "SOL": sol_f},
+    )
+    cfg = NmrHedgeConfig(
+        nmr_total_tokens=112.16,
+        bybit_usdt_capital=1_500.0,
+        hl_usdt_capital=709.0,
+        nmr_hedge_mode="funding_gated_proxy",
+        nmr_base_hedge_ratio=0.75,
+        bear_cta_mode="none",
+        nmr_proxy_rebalance_band_usd=15.0,
+    )
+    res = run_backtest(panel, cfg, name="fg_proxy")
+    assert res.last_decision.nmr_proxy_active is True
+    assert res.last_decision.nmr_target_short_qty == 0.0
+    assert res.last_decision.nmr_proxy_targets_short_qty["BTC"] > 0.0
+    assert res.last_decision.nmr_proxy_targets_short_qty["ETH"] == 0.0  # skipped negative funding
+    assert res.last_decision.nmr_proxy_targets_short_qty["SOL"] > 0.0
+    assert res.summary["bybit"]["liquidated_bars"] == 0
+
+    # Bit-for-bit parity with live advisor.
+    live = compute_live_target_positions(
+        panel,
+        cfg,
+        bybit_equity_usd=float(res.summary["bybit"]["final_equity_usd"]),
+        hl_equity_usd=float(res.summary["hyperliquid"]["final_equity_usd"]),
+    )
+    assert live.nmr_proxy_active == res.last_decision.nmr_proxy_active
+    assert live.nmr_proxy_targets_short_qty == res.last_decision.nmr_proxy_targets_short_qty
+
+
+def test_structural_bear_cta_breadth_and_atr_trailing_exit() -> None:
+    """Breadth>=2 blocks single-coin crisis; 3.0 ATR rebound cleanly exits trailed coins."""
+    n = 780  # 130 days of 4h bars
+    # BTC & ETH crash steadily, SOL stays flat/bull => breadth == 2 enters CRISIS_SHORT.
+    btc_down = np.concatenate([np.full(600, 60_000.0), np.linspace(60_000.0, 42_000.0, 180)])
+    eth_down = np.concatenate([np.full(600, 3_000.0), np.linspace(3_000.0, 2_100.0, 180)])
+    sol_flat = np.full(n, 150.0)
+
+    # Single-coin crash (only BTC down) stays FLAT when bear_cta_min_breadth=2.
+    p_one = _make_panel(n, maj_prices={"BTC": btc_down, "ETH": np.full(n, 3_000.0), "SOL": sol_flat})
+    cfg = NmrHedgeConfig(
+        nmr_hedge_mode="none",
+        bear_cta_mode="structural_crisis",
+        bear_cta_min_breadth=2,
+        bear_cta_atr_trail_mult=3.0,
+    )
+    d_one = compute_live_target_positions(p_one, cfg, bybit_equity_usd=1_500.0, hl_equity_usd=709.0)
+    assert d_one.bear_breadth_count == 1
+    assert d_one.bear_regime == "FLAT"
+
+    # Two-coin crash (BTC & ETH down) enters CRISIS_SHORT.
+    p_two = _make_panel(n, maj_prices={"BTC": btc_down, "ETH": eth_down, "SOL": sol_flat})
+    d_two = compute_live_target_positions(p_two, cfg, bybit_equity_usd=1_500.0, hl_equity_usd=709.0)
+    assert d_two.bear_breadth_count == 2
+    assert d_two.bear_regime == "CRISIS_SHORT"
+    assert d_two.bear_targets_short_qty["BTC"] > 0.0
+    assert d_two.bear_targets_short_qty["ETH"] > 0.0
+    assert d_two.bear_targets_short_qty["SOL"] == 0.0
+
+    # Sharp V-rebound (> 3.0 ATR) on BTC/ETH exits trailed crisis on the stop-out bar even while EMA50 < EMA100.
+    btc_reb = btc_down.copy()
+    eth_reb = eth_down.copy()
+    btc_reb[-12:] = np.linspace(42_000.0, 50_000.0, 12)
+    eth_reb[-12:] = np.linspace(2_100.0, 2_550.0, 12)
+    p_reb_full = _make_panel(n, maj_prices={"BTC": btc_reb, "ETH": eth_reb, "SOL": sol_flat})
+    saw_exit = False
+    for cut in range(n - 11, n + 1):
+        sub_reb = MarketPanel(
+            dataset_name="synthetic",
+            open_4h=p_reb_full.open_4h.iloc[:cut],
+            high_4h=p_reb_full.high_4h.iloc[:cut],
+            low_4h=p_reb_full.low_4h.iloc[:cut],
+            close_4h=p_reb_full.close_4h.iloc[:cut],
+            funding_4h=p_reb_full.funding_4h.iloc[:cut],
+        )
+        d_cut = compute_live_target_positions(sub_reb, cfg, bybit_equity_usd=1_500.0, hl_equity_usd=709.0)
+        if d_cut.bear_regime == "FLAT" and all(q == 0.0 for q in d_cut.bear_targets_short_qty.values()):
+            saw_exit = True
+            break
+    assert saw_exit is True
+
+
+def test_hyperliquid_actual_funding_pagination_and_settlement() -> None:
+    """Paginated HL fundingHistory buckets into 4h sums and settles inside HyperliquidAccount."""
+    import httpx
+    from hl_quant.apps.nmr_hedge.data import FOUR_HOURS_MS, _fetch_hyperliquid_funding_4h, _pivot_hl_funding_4h
+
+    base_ms = 1_700_000_000_000 - (1_700_000_000_000 % FOUR_HOURS_MS)
+    # Page 1: 500 hourly entries of 0.0001 each; Page 2: 2 hourly entries of 0.0002 each.
+    page1 = [{"coin": "BTC", "fundingRate": "0.0001", "time": base_ms + i * 3_600_000} for i in range(500)]
+    page2 = [{"coin": "BTC", "fundingRate": "0.0002", "time": base_ms + (500 + i) * 3_600_000} for i in range(2)]
+    calls = {"n": 0}
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(200, json=page1 if calls["n"] == 1 else page2)
+
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
+        df = _fetch_hyperliquid_funding_4h(client, "BTC", base_ms, base_ms + 600 * 3_600_000)
+
+    assert calls["n"] == 2
+    assert len(df) > 100
+    assert math.isclose(float(df.iloc[0]["funding_rate"]), 0.0004, abs_tol=1e-12)
+    assert math.isclose(float(df.iloc[-1]["funding_rate"]), 0.0004, abs_tol=1e-12)
+
+    # Verify backtest labels funding_source correctly with full vs partial HL funding.
+    n = 780
+    btc_down = np.concatenate([np.full(600, 60_000.0), np.linspace(60_000.0, 42_000.0, 180)])
+    eth_down = np.concatenate([np.full(600, 3_000.0), np.linspace(3_000.0, 2_100.0, 180)])
+    base_panel = _make_panel(n, maj_prices={"BTC": btc_down, "ETH": eth_down, "SOL": np.full(n, 150.0)})
+    idx = base_panel.close_4h.index
+    hl_full = pd.DataFrame(0.0005, index=idx, columns=["BTC", "ETH", "SOL"])
+    panel_full = MarketPanel(
+        dataset_name="bybit_3y",
+        open_4h=base_panel.open_4h,
+        high_4h=base_panel.high_4h,
+        low_4h=base_panel.low_4h,
+        close_4h=base_panel.close_4h,
+        funding_4h=base_panel.funding_4h,
+        hl_funding_4h=hl_full,
+    )
+    cfg = NmrHedgeConfig(nmr_hedge_mode="none", bear_cta_mode="structural_crisis", bear_cta_venue="hyperliquid")
+    res_full = run_backtest(panel_full, cfg, name="hl_actual")
+    assert res_full.summary["hyperliquid"]["funding_source"] == "hyperliquid_actual"
+    assert res_full.summary["hyperliquid"]["total_funding_usd"] > 0.0
+
+    # Partial pre-listing coverage leaves NaN before first observed HL timestamp.
+    hl_part_df = pd.DataFrame(
+        [{"open_ms": int(idx[400].timestamp() * 1000), "asset": "BTC", "funding_rate": 0.0002}]
+    )
+    piv_part = _pivot_hl_funding_4h(hl_part_df, pd.DatetimeIndex(idx))
+    assert pd.isna(piv_part["BTC"].iloc[100])
+    assert piv_part["BTC"].iloc[400] == pytest.approx(0.0002)
+    assert piv_part["BTC"].iloc[401] == pytest.approx(0.0)
+
+
+def test_paper_tick_telegram_alert_triggers_and_cooldown(tmp_path: Path) -> None:
+    """Telegram alerts fire ONLY on transitions (proxy switch / f<-20% / near floor) without spamming."""
+    # Bars 0..107: positive NMR funding. Bars 108..119: NMR funding drops to -36.5% APR (triggers switch + f<-20%).
+    nmr_f = np.concatenate([np.full(108, 0.00005), np.full(12, -0.00020)])
+    panel_1 = _make_panel(108, nmr_prices=np.full(108, 10.0), funding={"NMR": nmr_f[:108]})
+    panel_2 = _make_panel(114, nmr_prices=np.full(114, 10.0), funding={"NMR": nmr_f[:114]})
+    panel_3 = _make_panel(120, nmr_prices=np.full(120, 10.0), funding={"NMR": nmr_f})
+
+    sent: list[str] = []
+    cfg = NmrHedgeConfig(
+        nmr_total_tokens=112.16,
+        bybit_usdt_capital=1_500.0,
+        hl_usdt_capital=709.0,
+        nmr_hedge_mode="funding_gated_proxy",
+        bear_cta_mode="none",
+        cache_dir=tmp_path / "alerts_ledger",
+    )
+    # Day 1 init with positive funding -> no transition alert.
+    r1 = run_paper_tick(cfg, panel=panel_1, notify=True, alert_sender=sent.append)
+    assert r1["alert_sent"] is False
+    assert sent == []
+
+    # Transition to negative funding -> triggers proxy switch + f24 < -20% alert.
+    r2 = run_paper_tick(cfg, panel=panel_2, notify=True, alert_sender=sent.append)
+    assert r2["alert_sent"] is True
+    assert len(sent) == 1
+    assert any("прокси" in s for s in r2["alerts_triggered"])
+    assert any("-20%" in s for s in r2["alerts_triggered"])
+
+    # Still negative funding on next bars -> NO duplicate alert spam.
+    r3 = run_paper_tick(cfg, panel=panel_3, notify=True, alert_sender=sent.append)
+    assert r3["alert_sent"] is False
+    assert len(sent) == 1

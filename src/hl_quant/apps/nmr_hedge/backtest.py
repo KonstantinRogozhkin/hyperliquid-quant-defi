@@ -52,7 +52,14 @@ def compute_live_target_positions(
     current_nmr_short_qty: float = 0.0,
 ) -> SignalDecision:
     """Compute live target positions using the exact same indicator & sizing functions as backtest."""
-    ind = prepare_indicators_4h(panel.close_4h, panel.funding_4h, cfg)
+    ind = prepare_indicators_4h(
+        panel.close_4h,
+        panel.funding_4h,
+        cfg,
+        high_4h=panel.high_4h,
+        low_4h=panel.low_4h,
+        hl_funding_4h=panel.hl_funding_4h,
+    )
     last_ts = ind.index[-1]
     last_ind = {str(k): float(v) for k, v in ind.iloc[-1].to_dict().items()}
     mark_px = {str(c): float(panel.close_4h[c].iloc[-1]) for c in panel.close_4h.columns}
@@ -233,7 +240,14 @@ def run_backtest(
     name: str = "nmr_hedge",
 ) -> BacktestResult:
     """Run strictly causal 4h bar-by-bar simulation with 3 isolated accounts."""
-    ind = prepare_indicators_4h(panel.close_4h, panel.funding_4h, cfg)
+    ind = prepare_indicators_4h(
+        panel.close_4h,
+        panel.funding_4h,
+        cfg,
+        high_4h=panel.high_4h,
+        low_4h=panel.low_4h,
+        hl_funding_4h=panel.hl_funding_4h,
+    )
     idx = panel.close_4h.index
     n = len(idx)
     if n < 10:
@@ -242,6 +256,11 @@ def run_backtest(
     bybit = VenueAccountState(venue="bybit", equity_usd=cfg.bybit_usdt_capital)
     hl = VenueAccountState(venue="hyperliquid", equity_usd=cfg.hl_usdt_capital)
     bybit_bands = {"NMR": cfg.nmr_rebalance_band_tokens}
+    bybit_usd_bands = (
+        {c: cfg.nmr_proxy_rebalance_band_usd for c in MAJOR_ASSETS}
+        if cfg.nmr_hedge_mode == "funding_gated_proxy"
+        else None
+    )
 
     nmr_eq_arr = np.zeros(n, dtype=np.float64)
     bybit_eq_arr = np.zeros(n, dtype=np.float64)
@@ -252,6 +271,16 @@ def run_backtest(
     high_np = {c: panel.high_4h[c].to_numpy(dtype=np.float64) for c in panel.high_4h.columns}
     low_np = {c: panel.low_4h[c].to_numpy(dtype=np.float64) for c in panel.low_4h.columns}
     fund_np = {c: panel.funding_4h[c].to_numpy(dtype=np.float64) for c in panel.funding_4h.columns}
+    hl_actual_coverage_pct = 0.0
+    if panel.hl_funding_4h is not None:
+        hl_aligned = panel.hl_funding_4h.reindex(idx).reindex(columns=list(MAJOR_ASSETS)).astype(float)
+        hl_actual_coverage_pct = float(hl_aligned.notna().mean().mean()) * 100.0
+        hl_fund_np = {
+            c: hl_aligned[c].combine_first(panel.funding_4h[c].reindex(idx)).fillna(0.0).to_numpy(dtype=np.float64)
+            for c in MAJOR_ASSETS
+        }
+    else:
+        hl_fund_np = {c: fund_np[c] for c in MAJOR_ASSETS}
     ind_records = ind.to_dict(orient="records")
 
     # Bar 0: capture pre-entry capital baseline BEFORE bar-0 entry fees so all PnL/return metrics include them.
@@ -277,6 +306,7 @@ def run_backtest(
         max_mmr_util=cfg.bybit_max_mmr_utilization,
         free_cash_earn_apr=0.0,
         rebalance_band_qty=bybit_bands,
+        rebalance_band_notional_usd=bybit_usd_bands,
         min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
     )
     step_venue_bar_4h(
@@ -299,6 +329,7 @@ def run_backtest(
         b_lo = {c: float(low_np[c][t]) for c in close_np}
         b_cl = {c: float(close_np[c][t]) for c in close_np}
         b_fn = {c: float(fund_np[c][t]) for c in close_np}
+        b_hl_fn = {c: float(hl_fund_np[c][t]) for c in MAJOR_ASSETS}
 
         # 1. Apply boundary funding, intrabar risk checks, and close MTM BEFORE sizing new targets.
         mark_bb = mark_venue_bar_4h(
@@ -310,7 +341,7 @@ def run_backtest(
             min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
         )
         mark_hl = mark_venue_bar_4h(
-            hl, prev_c, b_hi, b_lo, b_cl, b_fn,
+            hl, prev_c, b_hi, b_lo, b_cl, b_hl_fn,
             HL_RISK_SPECS,
             fee_rt_bps=cfg.fee_rt_bps,
             max_mmr_util=cfg.hl_max_mmr_utilization,
@@ -335,6 +366,7 @@ def run_backtest(
             BYBIT_RISK_SPECS,
             fee_rt_bps=cfg.fee_rt_bps,
             rebalance_band_qty=bybit_bands,
+            rebalance_band_notional_usd=bybit_usd_bands,
             skip_rebalance=(mark_bb.liquidated or mark_bb.deleveraged),
         )
         rebalance_venue_bar_4h(
@@ -402,10 +434,21 @@ def run_backtest(
     )
 
     hl_summary = hl.to_summary()
-    if cfg.bear_cta_venue == "hyperliquid":
-        hl_summary["funding_source"] = f"{panel.dataset_name}_perp_funding_proxy"
-    else:
+    extra_notes: list[str] = []
+    if cfg.bear_cta_venue != "hyperliquid":
         hl_summary["funding_source"] = "unused"
+    elif panel.hl_funding_4h is None or hl_actual_coverage_pct <= 0.0:
+        hl_summary["funding_source"] = f"{panel.dataset_name}_perp_funding_proxy"
+        extra_notes.append(f"Hyperliquid sleeve uses {panel.dataset_name} perp funding as a cross-venue proxy.")
+    elif hl_actual_coverage_pct >= 99.9:
+        hl_summary["funding_source"] = "hyperliquid_actual"
+        hl_summary["hl_funding_coverage_pct"] = round(hl_actual_coverage_pct, 1)
+    else:
+        hl_summary["funding_source"] = "hyperliquid_actual_plus_proxy"
+        hl_summary["hl_funding_coverage_pct"] = round(hl_actual_coverage_pct, 1)
+        extra_notes.append(
+            f"Hyperliquid sleeve uses actual funding ({hl_actual_coverage_pct:.1f}% covered) with {panel.dataset_name} proxy pre-listing."
+        )
 
     summary: dict[str, Any] = {
         "name": name,
@@ -414,12 +457,7 @@ def run_backtest(
         "end_utc": panel.end_utc,
         "days": int(len(tot_eq_d)),
         "bars_4h": int(n),
-        "notes": list(panel.notes)
-        + (
-            [f"Hyperliquid sleeve uses {panel.dataset_name} perp funding as a cross-venue proxy."]
-            if cfg.bear_cta_venue == "hyperliquid"
-            else []
-        ),
+        "notes": list(panel.notes) + extra_notes,
         "start_total_usd": round(start_tot, 2),
         "end_total_usd": round(end_tot, 2),
         "total_pnl_usd": round(end_tot - start_tot, 2),

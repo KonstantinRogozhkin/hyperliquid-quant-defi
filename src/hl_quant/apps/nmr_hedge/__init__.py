@@ -33,7 +33,12 @@ from hl_quant.apps.nmr_hedge.margin import (
     round_qty_step,
     step_venue_bar_4h,
 )
-from hl_quant.apps.nmr_hedge.paper_ledger import load_paper_status, run_paper_tick
+from hl_quant.apps.nmr_hedge.paper_ledger import (
+    detect_paper_alerts,
+    format_nmr_hedge_alert_html,
+    load_paper_status,
+    run_paper_tick,
+)
 from hl_quant.apps.nmr_hedge.signals import (
     SignalDecision,
     compute_target_positions_from_row,
@@ -56,11 +61,13 @@ __all__ = [
     "compute_target_positions_from_row",
     "compute_window_pnl",
     "default_nmr_hedge_cache_dir",
+    "detect_paper_alerts",
     "estimate_short_liquidation_price",
     "fetch_binance_multiyear_panel",
     "fetch_bybit_multiyear_panel",
     "fetch_live_bybit_panel",
     "fetch_live_bybit_tickers",
+    "format_nmr_hedge_alert_html",
     "load_paper_status",
     "mark_venue_bar_4h",
     "max_safe_short_qty",

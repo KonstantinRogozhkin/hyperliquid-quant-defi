@@ -27,6 +27,7 @@ from hl_quant.apps.nmr_hedge import (  # noqa: E402
     run_backtest,
     run_paper_tick,
 )
+from hl_quant.apps.nmr_hedge.config import BEAR_CTA_MODES, HEDGE_MODES  # noqa: E402
 from hl_quant.common import trial_ledger as tl  # noqa: E402
 
 app = typer.Typer(add_completion=False, help="Counter-NMR Hedge System CLI (read-only advice & paper ledger).")
@@ -34,18 +35,33 @@ app = typer.Typer(add_completion=False, help="Counter-NMR Hedge System CLI (read
 _DEFAULT_RESEARCH_CACHE = ROOT / ".neira" / "research-cache" / "nmr_hedge_v2"
 
 
+def _validate_modes(
+    hedge_mode: str,
+    bear_mode: str,
+) -> tuple[
+    Literal["none", "static", "squeeze_graduated", "funding_gated_proxy"],
+    Literal["none", "structural_crisis", "legacy_v4_audit"],
+]:
+    if hedge_mode not in HEDGE_MODES:
+        raise typer.BadParameter(f"Unsupported hedge_mode: {hedge_mode!r}; expected one of {HEDGE_MODES}")
+    if bear_mode not in BEAR_CTA_MODES:
+        raise typer.BadParameter(f"Unsupported bear_mode: {bear_mode!r}; expected one of {BEAR_CTA_MODES}")
+    return hedge_mode, bear_mode  # type: ignore[return-value]
+
+
 def _build_variant_matrix(base: NmrHedgeConfig) -> list[tuple[str, str, NmrHedgeConfig]]:
-    """Pre-committed 8-variant matrix (no data-mining sweep)."""
+    """Pre-committed variant matrix including funding-gated proxy & upgraded Bear CTA."""
     from dataclasses import replace
 
     return [
         ("H0_unhedged", "unhedged NMR baseline", replace(base, nmr_hedge_mode="none", bear_cta_mode="none")),
         ("H1_static_100pct_nmr", "exact token-matched NMR short 100%", replace(base, nmr_hedge_mode="static", nmr_base_hedge_ratio=1.0, bear_cta_mode="none")),
         ("H2a_static_75pct_nmr", "exact token-matched NMR short 75%", replace(base, nmr_hedge_mode="static", nmr_base_hedge_ratio=0.75, bear_cta_mode="none")),
-        ("H2b_static_50pct_nmr", "exact token-matched NMR short 50%", replace(base, nmr_hedge_mode="static", nmr_base_hedge_ratio=0.50, bear_cta_mode="none")),
+        ("H2c_funding_gated_75pct_proxy", "75% NMR short when f24>=0 else positive-funding BTC/ETH/SOL proxy", replace(base, nmr_hedge_mode="funding_gated_proxy", nmr_base_hedge_ratio=0.75, bear_cta_mode="none")),
         ("H3_squeeze_graduated_100_to_50", "token-matched NMR short 100% -> 50% on rising squeeze only", replace(base, nmr_hedge_mode="squeeze_graduated", nmr_base_hedge_ratio=1.0, nmr_squeeze_min_ratio=0.50, bear_cta_mode="none")),
-        ("H4_static_75pct_plus_structural_bear", "75% NMR short + structural crisis BTC/ETH/SOL Bear CTA", replace(base, nmr_hedge_mode="static", nmr_base_hedge_ratio=0.75, bear_cta_mode="structural_crisis")),
-        ("H5_static_100pct_plus_structural_bear", "100% NMR short + structural crisis BTC/ETH/SOL Bear CTA", replace(base, nmr_hedge_mode="static", nmr_base_hedge_ratio=1.0, bear_cta_mode="structural_crisis")),
+        ("H4_static_75pct_plus_structural_bear", "75% NMR short + structural crisis Bear CTA (breadth>=2, 3 ATR)", replace(base, nmr_hedge_mode="static", nmr_base_hedge_ratio=0.75, bear_cta_mode="structural_crisis")),
+        ("H5_funding_gated_75pct_plus_structural_bear", "funding-gated 75% NMR/proxy + structural crisis Bear CTA", replace(base, nmr_hedge_mode="funding_gated_proxy", nmr_base_hedge_ratio=0.75, bear_cta_mode="structural_crisis")),
+        ("H6_structural_bear_only", "structural crisis Bear CTA only (breadth>=2, 3 ATR)", replace(base, nmr_hedge_mode="none", bear_cta_mode="structural_crisis")),
         ("Audit_Legacy_V4_only", "reproduction of legacy B1_V4 vol-targeted Bear CTA (no NMR short)", replace(base, nmr_hedge_mode="none", bear_cta_mode="legacy_v4_audit")),
     ]
 
@@ -102,6 +118,9 @@ def backtest(
                 close_4h=panel.close_4h.loc[perp_mask],
                 funding_4h=panel.funding_4h.loc[perp_mask],
                 notes=("Restricted to NMRUSDT perpetual listing period (>= 2023-06-22) with real funding.",),
+                hl_funding_4h=(
+                    panel.hl_funding_4h.loc[perp_mask] if panel.hl_funding_4h is not None else None
+                ),
             )
         res = run_backtest(run_panel, v_cfg, name=name)
         csv_path = returns_dir / f"{name}_fee{int(fee_rt_bps)}.csv"
@@ -142,19 +161,14 @@ def advise(
     nmr_staked: Annotated[float, typer.Option("--nmr-staked")] = 31.20,
     bybit_usdt: Annotated[float, typer.Option("--bybit-usdt")] = 1_500.0,
     hl_usdt: Annotated[float, typer.Option("--hl-usdt")] = 709.0,
-    hedge_mode: Annotated[str, typer.Option("--hedge-mode")] = "static",
+    hedge_mode: Annotated[str, typer.Option("--hedge-mode")] = "funding_gated_proxy",
     hedge_ratio: Annotated[float, typer.Option("--hedge-ratio")] = 0.75,
-    bear_mode: Annotated[str, typer.Option("--bear-mode")] = "none",
+    bear_mode: Annotated[str, typer.Option("--bear-mode")] = "structural_crisis",
     headroom_mult: Annotated[float, typer.Option("--headroom-mult")] = 3.0,
     current_nmr_short_qty: Annotated[float, typer.Option("--current-nmr-short-qty")] = 0.0,
 ) -> None:
     """Compute live exact token target ticket using the exact backtest signal engine."""
-    h_mode: Literal["none", "static", "squeeze_graduated"] = (
-        hedge_mode if hedge_mode in ("none", "static", "squeeze_graduated") else "static"
-    )  # type: ignore[assignment]
-    b_mode: Literal["none", "structural_crisis", "legacy_v4_audit"] = (
-        bear_mode if bear_mode in ("none", "structural_crisis", "legacy_v4_audit") else "none"
-    )  # type: ignore[assignment]
+    h_mode, b_mode = _validate_modes(hedge_mode, bear_mode)
     cfg = NmrHedgeConfig(
         nmr_total_tokens=nmr_tokens,
         nmr_staked_tokens=nmr_staked,
@@ -185,17 +199,13 @@ def paper_tick(
     nmr_staked: Annotated[float | None, typer.Option("--nmr-staked")] = None,
     bybit_usdt: Annotated[float, typer.Option("--bybit-usdt")] = 1_500.0,
     hl_usdt: Annotated[float, typer.Option("--hl-usdt")] = 709.0,
-    hedge_mode: Annotated[str, typer.Option("--hedge-mode")] = "static",
+    hedge_mode: Annotated[str, typer.Option("--hedge-mode")] = "funding_gated_proxy",
     hedge_ratio: Annotated[float, typer.Option("--hedge-ratio")] = 0.75,
-    bear_mode: Annotated[str, typer.Option("--bear-mode")] = "none",
+    bear_mode: Annotated[str, typer.Option("--bear-mode")] = "structural_crisis",
+    notify: Annotated[bool, typer.Option("--notify/--no-notify")] = False,
 ) -> None:
     """Advance the isolated 30-day forward-paper ledger by any newly closed 4h bars."""
-    h_mode: Literal["none", "static", "squeeze_graduated"] = (
-        hedge_mode if hedge_mode in ("none", "static", "squeeze_graduated") else "static"
-    )  # type: ignore[assignment]
-    b_mode: Literal["none", "structural_crisis", "legacy_v4_audit"] = (
-        bear_mode if bear_mode in ("none", "structural_crisis", "legacy_v4_audit") else "none"
-    )  # type: ignore[assignment]
+    h_mode, b_mode = _validate_modes(hedge_mode, bear_mode)
     resolved_staked = min(31.20, nmr_tokens) if nmr_staked is None else nmr_staked
     cfg = NmrHedgeConfig(
         nmr_total_tokens=nmr_tokens,
@@ -208,7 +218,7 @@ def paper_tick(
         bear_cta_mode=b_mode,
         cache_dir=cache_dir or default_nmr_hedge_cache_dir(),
     )
-    typer.echo(json.dumps(run_paper_tick(cfg), indent=2))
+    typer.echo(json.dumps(run_paper_tick(cfg, notify=notify), indent=2))
 
 
 @app.command()
