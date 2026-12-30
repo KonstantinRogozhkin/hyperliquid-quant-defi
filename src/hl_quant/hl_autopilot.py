@@ -323,12 +323,12 @@ from hl_quant.autopilot.trial_view import (
     trial_scoreboard as trial_scoreboard,
 )
 from hl_quant.autopilot.trial_inputs import (
-    _FOLDERS as _FOLDERS,
-    _FILES as _FILES,
+    _FOLDERS as _FOLDERS, _ECONOMIC_PACKAGES as _ECONOMIC_PACKAGES,
+    _FILES as _FILES, _ECONOMIC_FILES as _ECONOMIC_FILES,
     digest as digest,
     _inventory as _inventory,
     freeze_inputs as freeze_inputs,
-    economic_revision as economic_revision,
+    economic_revision as economic_revision, economic_files as economic_files,
 )
 
 from hl_quant.autopilot.allocation_limits import (

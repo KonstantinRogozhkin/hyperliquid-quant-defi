@@ -53,32 +53,65 @@ def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+# Code that decides a weight, a fill, a price, a rate or a cost of the fund and of the books it holds: whole packages,
+# then single files outside them. ``test_economic_revision`` fails when one of these files starts to import a module
+# that is neither here nor on its list of modules that move no money.
+_ECONOMIC_PACKAGES = ("alpha", "analytics", "apps", "autopilot", "data", "domain", "execution", "portfolio", "risk")
+_ECONOMIC_FILES = (
+    "hl_*paper*.py",
+    "alpha_families.py",  # the market panel the promoted models read
+    "cex_perp_public.py",  # quotes and funding of the CEX legs
+    "common/config_loader.py",  # how the YAML parameters of the books are merged
+    "common/deadband.py",
+    "common/num.py",  # parses every rate and weight, e.g. ``lenient_float`` of the reserve yield
+    "common/v6_books.py",  # which private book fills a V6 slot
+    "cross_dex_scanner.py",  # quotes, book VWAP and entry basis of the carry books
+    "execution_stress.py",  # child slices, depth and the settlement overlay of the carry books
+    "funding_arb.py",
+    "hl_analytics_risk.py",
+    "hl_boros_fixed_funding.py",
+    "hl_capital_efficiency.py",  # yield on locked margin, stressed margin of the overlay
+    "hl_circuit_breaker.py",
+    "hl_funding_survival.py",
+    "hl_gate_counterfactual.py",
+    "hl_hip3_builder_arb.py",
+    "hl_hyperevm_defi.py",  # the peg behind the reserve guard
+    "hl_hyperevm_yield_stack.py",  # Tier-0 pools and the rates of the Yield Stack
+    "hl_liquidation_and_funding_alpha.py",
+    "hl_lob_tkan.py",
+    "hl_mm_avellaneda_stoikov.py",
+    "hl_mm_ev_model.py",
+    "hl_onchain_event_alpha.py",
+    "hl_payback.py",
+    "hl_portfolio_netting.py",
+    "hl_promoted_alpha_pool.py",
+    "hl_rl_alpha_ensemble.py",
+    "hl_spot_perp_arb.py",
+    "hl_testnet_executor.py",
+    "hl_xs_meta_combiner.py",
+    "mm_paper_corrections.py",
+    "paper_tracker.py",
+    "persistence_clock.py",
+    "promoted_evaluation.py",
+    "promoted_pool_policy.py",  # the pool's cap at each stage
+    "scheduling/jobs/*.py",  # the books' parameters that stay in code: clips, margin buffers, blackouts
+    "strategy_sandbox.py",
+)
+
+
+def economic_files() -> dict[str, Path]:
+    """Every file ``economic_revision`` hashes, by its path inside the package."""
+    source = Path(__file__).resolve().parents[1]
+    files = {p for package in _ECONOMIC_PACKAGES for p in (source / package).rglob("*.py")}
+    for pattern in _ECONOMIC_FILES:
+        files.update(source.glob(pattern))
+    return {str(p.relative_to(source)): p for p in files}
+
+
 @lru_cache(maxsize=1)
 def economic_revision() -> str:
     """Do not restart an experiment for frontend releases or daily changes in market rates."""
-    source = Path(__file__).resolve().parents[1]
-    files = {
-        p
-        for sub in ("autopilot", "alpha", "analytics", "apps", "portfolio", "domain", "execution", "risk")
-        for p in (source / sub).rglob("*.py")
-    }
-    for pattern in (
-        "hl_*paper*.py",
-        "common/num.py",  # parses every rate and weight, e.g. ``lenient_float`` of the reserve yield
-        "hl_payback.py",
-        "hl_promoted_alpha_pool.py",
-        "hl_testnet_executor.py",
-        "hl_gate_counterfactual.py",
-        "persistence_clock.py",
-        "hl_circuit_breaker.py",
-        "hl_analytics_risk.py",
-        "hl_portfolio_netting.py",
-        "hl_boros_fixed_funding.py",
-        "strategy_sandbox.py",
-        "hl_funding_survival.py",
-    ):
-        files.update(source.glob(pattern))
-    return digest({str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
+    return digest({name: hashlib.sha256(p.read_bytes()).hexdigest() for name, p in economic_files().items()})
 
 
 def _inventory(root: Path) -> dict[Path, tuple[int, int, int]]:
