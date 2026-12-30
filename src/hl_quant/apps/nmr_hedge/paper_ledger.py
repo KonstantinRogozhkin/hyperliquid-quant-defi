@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,30 @@ def _account_to_dict(acc: VenueAccountState) -> dict[str, Any]:
     }
 
 
+def _config_fingerprint(cfg: NmrHedgeConfig) -> str:
+    """Stable hash of strategy-defining settings bound to the forward-validation gate."""
+    payload = {
+        "nmr_total_tokens": cfg.nmr_total_tokens,
+        "bybit_usdt_capital": cfg.bybit_usdt_capital,
+        "hl_usdt_capital": cfg.hl_usdt_capital,
+        "nmr_hedge_mode": cfg.nmr_hedge_mode,
+        "nmr_base_hedge_ratio": cfg.nmr_base_hedge_ratio,
+        "nmr_squeeze_min_ratio": cfg.nmr_squeeze_min_ratio,
+        "nmr_squeeze_funding_apr_trigger": cfg.nmr_squeeze_funding_apr_trigger,
+        "nmr_squeeze_ema_days": cfg.nmr_squeeze_ema_days,
+        "bybit_min_squeeze_headroom_mult": cfg.bybit_min_squeeze_headroom_mult,
+        "bybit_min_equity_floor_usd": cfg.bybit_min_equity_floor_usd,
+        "bear_cta_mode": cfg.bear_cta_mode,
+        "bear_cta_venue": cfg.bear_cta_venue,
+        "bear_cta_max_notional_usd": cfg.bear_cta_max_notional_usd,
+        "bear_cta_target_vol_usd": cfg.bear_cta_target_vol_usd,
+        "bear_cta_ema_fast": cfg.bear_cta_ema_fast,
+        "bear_cta_ema_slow": cfg.bear_cta_ema_slow,
+        "bear_cta_ret30_thresh": cfg.bear_cta_ret30_thresh,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
 def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
@@ -80,6 +105,13 @@ def run_paper_tick(
     ledger_path = cfg.cache_dir / "ledger.jsonl"
     raw_state = read_json_safe(state_path)
     state: dict[str, Any] = dict(raw_state) if isinstance(raw_state, dict) else {}
+    cfg_fp = _config_fingerprint(cfg)
+    existing_fp = state.get("config_fingerprint")
+    if isinstance(existing_fp, str) and existing_fp and existing_fp != cfg_fp:
+        raise ValueError(
+            f"Forward-paper ledger config mismatch (stored={existing_fp}, current={cfg_fp}); "
+            "use a separate cache_dir or reset the ledger to restart the 30-day gate."
+        )
 
     bybit = _account_from_dict("bybit", cfg.bybit_usdt_capital, state.get("bybit"))
     hl = _account_from_dict("hyperliquid", cfg.hl_usdt_capital, state.get("hyperliquid"))
@@ -99,6 +131,7 @@ def run_paper_tick(
             cfg,
             bybit_equity_usd=bybit.equity_usd,
             hl_equity_usd=hl.equity_usd,
+            current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
         )
         step_venue_bar_4h(
             bybit, px, px, px, px, {c: 0.0 for c in px},
@@ -128,6 +161,7 @@ def run_paper_tick(
             cfg,
             bybit_equity_usd=bybit.equity_usd,
             hl_equity_usd=hl.equity_usd,
+            current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
         )
         for pos in new_positions:
             prev_i = max(0, pos - 1)
@@ -177,6 +211,7 @@ def run_paper_tick(
     nmr_eq_usd = cfg.nmr_total_tokens * float(live_panel.close_4h["NMR"].iloc[-1])
     new_state: dict[str, Any] = {
         "updated_at_utc": now_utc,
+        "config_fingerprint": cfg_fp,
         "started_at_ms": started_at_ms,
         "last_bar_ms": latest_ms,
         "last_bar_utc": latest_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),

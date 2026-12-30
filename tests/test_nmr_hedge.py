@@ -299,3 +299,54 @@ def test_hard_equity_floor_stop_prevents_liquidation_on_parabolic_spike() -> Non
     assert step_liq.liquidated is True
     assert acc_no_floor.liquidated_bars == 1
     assert spec.mmr == 0.015
+
+
+def test_close_rebalance_does_not_undo_intraday_deleveraging() -> None:
+    """Codex P1: when intraday MMR deleverage fires, Step C must not restore the full target on the same bar."""
+    acc = VenueAccountState(venue="bybit", equity_usd=500.0, positions_qty={"NMR": -100.0})
+    step = step_venue_bar_4h(
+        acc,
+        prev_close={"NMR": 10.0},
+        bar_high={"NMR": 14.70},
+        bar_low={"NMR": 9.9},
+        bar_close={"NMR": 14.70},
+        bar_funding={"NMR": 0.0},
+        target_qty={"NMR": -100.0},
+        risk_specs=BYBIT_RISK_SPECS,
+        fee_rt_bps=0.0,
+        max_mmr_util=0.50,
+    )
+    assert step.deleveraged is True
+    assert acc.deleverage_events == 1
+    assert abs(acc.positions_qty["NMR"]) < 100.0
+
+
+def test_paper_ledger_config_fingerprint_mismatch_and_hold_qty(tmp_path: Path) -> None:
+    """Codex P2: changed config must reject stale gate; unchanged-bar tick preserves held short qty."""
+    n = 120
+    nmr = np.full(n, 12.0)
+    panel = _make_panel(n, nmr_prices=nmr)
+    cfg1 = NmrHedgeConfig(
+        nmr_total_tokens=112.16,
+        bybit_usdt_capital=1_500.0,
+        hl_usdt_capital=709.0,
+        nmr_hedge_mode="static",
+        nmr_base_hedge_ratio=0.75,
+        cache_dir=tmp_path / "hl_nmr_hedge",
+    )
+    first = run_paper_tick(cfg1, panel=panel)
+    held_qty = abs(first["bybit"]["positions_qty"]["NMR"])
+    # Repeat tick on the exact same bar -> preserves held quantity in last_decision
+    again = run_paper_tick(cfg1, panel=panel)
+    assert again["bars_processed"] == 0
+    assert again["last_decision"]["nmr_target_short_qty"] == pytest.approx(held_qty, abs=0.1)
+
+    cfg2 = NmrHedgeConfig(
+        nmr_total_tokens=112.16,
+        bybit_usdt_capital=1_500.0,
+        hl_usdt_capital=709.0,
+        nmr_hedge_mode="none",
+        cache_dir=tmp_path / "hl_nmr_hedge",
+    )
+    with pytest.raises(ValueError, match="config mismatch"):
+        run_paper_tick(cfg2, panel=panel)

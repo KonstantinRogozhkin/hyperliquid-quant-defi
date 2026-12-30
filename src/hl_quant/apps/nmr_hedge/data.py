@@ -183,9 +183,10 @@ def _fetch_binance_klines_4h(
     rows: list[tuple[int, float, float, float, float]] = []
     cursor = start_ms
     for _ in range(30):
+        # Binance Spot /api/v3/klines caps limit at 1000 (Futures allows 1500); 1000 is valid for both.
         resp = client.get(
             f"{base_url}{path}",
-            params={"symbol": symbol, "interval": "4h", "startTime": str(cursor), "endTime": str(end_ms), "limit": "1500"},
+            params={"symbol": symbol, "interval": "4h", "startTime": str(cursor), "endTime": str(end_ms), "limit": "1000"},
         )
         resp.raise_for_status()
         items = resp.json()

@@ -120,9 +120,9 @@ def prepare_indicators_4h(
 
     # Equal-weighted major 24h return series for rv30.
     maj_r1d = maj_c.pct_change(BARS_PER_DAY_4H).fillna(0.0).mean(axis=1)
-    # 30-day rolling std of daily returns sampled on the 4h grid = 180 bars.
+    # 30-day rolling std of daily returns sampled on the 4h grid = 180 bars (strictly causal warmup: ffill, never bfill).
     rv30_raw = maj_r1d.rolling(30 * BARS_PER_DAY_4H, min_periods=10 * BARS_PER_DAY_4H).std() * math.sqrt(365.0)
-    out["bear_rv30"] = rv30_raw.bfill().fillna(0.50).clip(lower=0.20, upper=2.00)
+    out["bear_rv30"] = rv30_raw.ffill().fillna(0.50).clip(lower=0.20, upper=2.00)
 
     tsmom_cols: list[pd.Series] = []
     for c in MAJOR_ASSETS:

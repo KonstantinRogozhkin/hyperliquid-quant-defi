@@ -268,6 +268,18 @@ def step_venue_bar_4h(
     account.total_fees_usd += fee_usd
     account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
 
+    # Never immediately reopen/increase positions on the same bar that triggered intraday deleveraging.
+    if deleveraged:
+        return BarStepResult(
+            price_pnl_usd=realized_delev_pnl + px_pnl,
+            funding_pnl_usd=fn_pnl,
+            fee_usd=fee_usd,
+            earn_usd=earn_usd,
+            bar_mmr_util_pct=bar_mmr_util_pct,
+            liquidated=liquidated,
+            deleveraged=True,
+        )
+
     # --- Step C: End-of-bar target rebalance (deadband + lot step + taker fee) ---
     bands = rebalance_band_qty or {}
     rebal_fee = 0.0

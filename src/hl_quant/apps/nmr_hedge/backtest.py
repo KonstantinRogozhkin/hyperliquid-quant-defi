@@ -355,6 +355,12 @@ def run_backtest(
         }
     )
 
+    hl_summary = hl.to_summary()
+    if cfg.bear_cta_venue == "hyperliquid":
+        hl_summary["funding_source"] = f"{panel.dataset_name}_perp_funding_proxy"
+    else:
+        hl_summary["funding_source"] = "unused"
+
     summary: dict[str, Any] = {
         "name": name,
         "dataset": panel.dataset_name,
@@ -362,7 +368,12 @@ def run_backtest(
         "end_utc": panel.end_utc,
         "days": int(len(tot_eq_d)),
         "bars_4h": int(n),
-        "notes": list(panel.notes),
+        "notes": list(panel.notes)
+        + (
+            [f"Hyperliquid sleeve uses {panel.dataset_name} perp funding as a cross-venue proxy."]
+            if cfg.bear_cta_venue == "hyperliquid"
+            else []
+        ),
         "start_total_usd": round(start_tot, 2),
         "end_total_usd": round(end_tot, 2),
         "total_pnl_usd": round(end_tot - start_tot, 2),
@@ -377,7 +388,7 @@ def run_backtest(
         "avg_nmr_short_tokens": round(float(nmr_short_arr.mean()), 2),
         "max_nmr_high_to_start_ratio": round(max_nmr_ratio, 2),
         "bybit": bybit.to_summary(),
-        "hyperliquid": hl.to_summary(),
+        "hyperliquid": hl_summary,
         "worst_30d_nmr_crash": _worst_window_report(nmr_d, nmr_eq_d, hedge_eq_d, tot_eq_d, 30),
         "worst_60d_nmr_crash": _worst_window_report(nmr_d, nmr_eq_d, hedge_eq_d, tot_eq_d, 60),
         "nmr_7d_crash_analysis": _crash_episode_stats(nmr_d, maj_eq_d, nmr_eq_d, tot_eq_d),
