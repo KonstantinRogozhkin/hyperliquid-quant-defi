@@ -19,7 +19,7 @@ from hl_quant.common.config_loader import (
     load_strategy_config,
 )
 
-_PARAM_HELPERS = {"_param", "_param_nonblank", "_param_flags"}
+_PARAM_HELPERS = {"param_flags", "param_nonblank"}
 _ENV_RE = re.compile(r"^HL_[A-Z0-9_]+$")
 
 
@@ -42,9 +42,9 @@ def _clear_hl_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _scheduler_param_names_in_code() -> set[str]:
     """Static set of env names the scheduler resolves through the YAML-backed helpers."""
-    # The facade re-exports; the helpers are called in the ``hl_quant.scheduling`` package.
+    # The facade re-exports; the helpers are called in ``hl_quant.scheduling.jobs``.
     pkg_dir = Path(sched.__file__).with_name("scheduling")
-    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in sorted(pkg_dir.glob("*.py"))]
+    trees = [ast.parse(p.read_text(encoding="utf-8")) for p in sorted(pkg_dir.rglob("*.py"))]
     names: set[str] = set()
     for node in (n for tree in trees for n in ast.walk(tree)):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _PARAM_HELPERS:

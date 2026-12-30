@@ -15,9 +15,8 @@ backward-compatible re-export facade. The implementation lives in ``hl_quant.sch
 
 Monkeypatching: ``monkeypatch.setattr(scheduler, name, value)`` on this module also rebinds
 ``name`` in every ``hl_quant.scheduling`` module that holds the same object, so a patch reaches
-the code that uses the name (e.g. ``load_scheduler_param_defaults`` in ``specs.build_job_specs``),
-and ``monkeypatch`` undo restores it there too. Patch ``WorkerScheduler`` methods on the class
-or instance as before.
+the code that uses the name (e.g. ``load_scheduler_param_defaults`` in ``specs.build_job_specs``), and
+``monkeypatch`` undo restores it there too. Patch ``WorkerScheduler`` methods on the class or instance.
 """
 
 from __future__ import annotations
@@ -113,6 +112,7 @@ pt = _alerts.pt  # historical ``scheduler.pt`` (Telegram transport) alias
 _IMPLEMENTATION_MODULES: tuple[ModuleType, ...] = (
     _common,
     _commands,
+    *_commands.JOB_MODULES,
     _specs,
     _base,
     _status,

@@ -13,6 +13,7 @@ Parsing (stdlib only, never logs or returns a value it was not asked for):
 * :func:`env_int` / :func:`env_float` — an unparsable (or non-finite) value returns ``default``;
   ``min`` / ``max`` clamp a parsed value.
 * :func:`env_str` — the stripped value, or ``default`` when unset or blank.
+* :func:`env_raw` — the value exactly as set, or ``default`` only when unset (never for a flag or a number).
 
 Registry: every variable read in two or more modules has one typed accessor below (see
 :data:`REGISTRY`); call sites use the accessor instead of ``os.environ``.
@@ -67,6 +68,11 @@ def env_bool_strict(name: str, default: bool = False) -> bool:
     if raw is None or not raw.strip():
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def env_raw(name: str, default: str) -> str:
+    """The value exactly as set (blank stays blank), or ``default`` only when unset: for argv passed on verbatim."""
+    return os.environ.get(name, default)
 
 
 def env_str(name: str, default: str = "") -> str:

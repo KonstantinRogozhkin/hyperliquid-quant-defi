@@ -1,0 +1,107 @@
+"""The fund: capital allocator, virtual portfolios, the AI Arena worker and the allocation research archive."""
+
+from __future__ import annotations
+
+import os
+
+from hl_quant.common.config_loader import build_autopilot_cli_args_from_config
+from hl_quant.scheduling.argv import CommandContext, paper_root, telegram
+from hl_quant.scheduling.jobs.definition import HourlyVariant, JobDef
+
+
+def _autopilot_config_args(ctx: CommandContext) -> list[str]:
+    """Allocator flags from ``config/strategies/autopilot.yaml`` and the environment."""
+    config_root = ctx.root / "config"
+    has_profile = (config_root / "strategies" / "autopilot.yaml").is_file()
+    return build_autopilot_cli_args_from_config(environ=os.environ, config_root=config_root if has_profile else None)
+
+
+def _fund_portfolios_command(ctx: CommandContext) -> list[str]:
+    from hl_quant.autopilot.portfolios.worker import fund_portfolios_command
+
+    return fund_portfolios_command(ctx.python, ctx.root, ctx.data_dir)
+
+
+AUTOPILOT_ALLOCATOR = JobDef(
+    name="autopilot_allocator",
+    description="Capital Autopilot Multi-Strategy Allocator (4h :40)",
+    cron="40 */4 * * *",
+    hourly=HourlyVariant(
+        flag="HL_AUTOPILOT_HOURLY",
+        cron="40 * * * *",
+        description="Capital Autopilot Multi-Strategy Allocator (1h :40)",
+    ),
+    timeout_s=180,
+    readonly=True,
+    bootstrap=True,
+    gate="always",
+    script="scripts/analytics/run_hl_autopilot_tick.py",
+    args=(
+        "--data-root",
+        paper_root,
+        _autopilot_config_args,
+        telegram(),
+    ),
+)
+
+
+# Chained right after each successful fund tick; the :55 slot only catches up a missed hour.
+FUND_PORTFOLIOS = JobDef(
+    name="fund_portfolios",
+    description="Fund virtual portfolios + forward-trial arms on the fund tick's snapshot (after the allocator; :55 catch-up)",
+    cron="55 * * * *",
+    timeout_s=900,
+    readonly=True,
+    bootstrap=False,
+    gate="always",
+    command=_fund_portfolios_command,
+)
+
+
+AI_COUNCIL_TICK = JobDef(
+    name="ai_council_tick",
+    description="Decoupled AI Arena LLM decision worker + episode recorder (3h :48, opt-in via HL_AI_COUNCIL_ENABLED)",
+    cron="48 */3 * * *",
+    timeout_s=600,
+    readonly=True,
+    bootstrap=False,
+    gate="ai_council",
+    script="scripts/analytics/run_hl_ai_council_tick.py",
+    args=(
+        "--data-root",
+        paper_root,
+    ),
+)
+
+
+# Research evidence for allocation experiments: state the paper ledgers overwrite each tick.
+ALLOCATION_ARCHIVE = JobDef(
+    name="allocation_archive",
+    description="Hourly allocation-experiment archive of weights, positions and market context (:46)",
+    cron="46 * * * *",
+    timeout_s=600,
+    readonly=True,
+    bootstrap=False,
+    gate="always",
+    script="scripts/analytics/run_hl_allocation_archive.py",
+    args=(
+        "--data-root",
+        paper_root,
+    ),
+)
+
+
+FORWARD_PAPER_TRACKER = JobDef(
+    name="forward_paper_tracker",
+    description="4h isolated forward-paper OOS tracker for C3 multi-venue 48h candidates (0% capital)",
+    cron="50 */4 * * *",
+    timeout_s=180,
+    readonly=True,
+    bootstrap=False,
+    gate="always",
+    script="scripts/analytics/run_hl_forward_paper_tick.py",
+    args=(
+        "--data-root",
+        paper_root,
+    ),
+)
