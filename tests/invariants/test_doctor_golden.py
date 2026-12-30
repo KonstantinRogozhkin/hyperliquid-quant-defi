@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.invariants.carry_golden import first_mismatch
+from tests.invariants.carry_golden import first_mismatch, without_negative_zero
 from tests.invariants.doctor_golden import GOLDEN_DIR, INPUTS_DIR, load_scenario, render_scenario, scenario_names
 
 UPDATE = os.environ.get("DOCTOR_GOLDEN_UPDATE", "").strip() == "1"
@@ -52,7 +52,7 @@ def test_doctor_golden(name: str, tmp_path: Path) -> None:
         return
     expected = golden_path.read_text(encoding="utf-8")
     if actual != expected:
-        mismatch = first_mismatch(json.loads(expected), json.loads(actual))
+        mismatch = first_mismatch(json.loads(without_negative_zero(expected)), json.loads(without_negative_zero(actual)))
         assert mismatch is None, f"{name}: Doctor drifted from its golden snapshot at {mismatch}"
 
 

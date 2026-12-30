@@ -8,11 +8,14 @@ metrics collector, which never load the scheduler.
 from __future__ import annotations
 
 from collections.abc import Iterator
+import os
+from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
+import hl_quant
 from hl_quant.common.degradation import degradation_counts, reset_degradations
 from hl_quant.common.job_schedule import JobSchedule
 from hl_quant.diagnostics import health_sla
@@ -70,5 +73,8 @@ def test_health_view_does_not_load_the_scheduler() -> None:
         "assert row['expected_cron_window'] == 'HH:56:00..HH:58:30 UTC', row\n"
         "print(sorted(m for m in sys.modules if m.startswith(('hl_quant.scheduler', 'hl_quant.scheduling'))))\n"
     )
-    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout
-    assert out.strip() == "[]"
+    # The package is not installed in CI: a fresh interpreter finds it only through PYTHONPATH.
+    env = {**os.environ, "PYTHONPATH": str(Path(hl_quant.__file__).resolve().parents[1])}
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "[]"

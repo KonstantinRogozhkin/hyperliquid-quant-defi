@@ -36,6 +36,7 @@ import pandas as pd
 import pytest
 
 from hl_quant import hl_telemetry_diagnostics as td
+from tests.invariants.carry_golden import without_negative_zero
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "telemetry_diagnostics_golden"
 INPUTS_DIR = GOLDEN_DIR / "inputs"
@@ -146,7 +147,9 @@ def test_telemetry_diagnostics_golden(name: str, tmp_path: Path) -> None:
         golden_path.write_text(actual, encoding="utf-8")
         return
     expected = golden_path.read_text(encoding="utf-8")
-    assert actual == expected, f"{name}: telemetry diagnostics payload drifted from golden snapshot"
+    assert without_negative_zero(actual) == without_negative_zero(expected), (
+        f"{name}: telemetry diagnostics payload drifted from golden snapshot"
+    )
 
 
 @pytest.mark.parametrize("name", _scenario_names()[:3])

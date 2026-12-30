@@ -374,6 +374,17 @@ REL_TOL = 1e-9
 ABS_TOL = 1e-9
 
 
+_NEGATIVE_ZERO = re.compile(r"(?<![\d.])-(?=0\.0+(?![\d.eE]))")
+
+
+def without_negative_zero(text: str) -> str:
+    """``-0.0`` as ``0.0`` in a rendered snapshot (also inside messages, as in ``$-0.00``).
+
+    Python 3.12 sums floats with compensation and 3.11 does not, so a sum that cancels out rounds to either zero.
+    """
+    return _NEGATIVE_ZERO.sub("", text).replace("$+0.00", "$0.00")
+
+
 def first_mismatch(expected: Any, actual: Any, path: str = "$") -> str | None:
     """Structural comparison: keys, strings, bools and nulls exact; numbers within ``REL_TOL``.
 
