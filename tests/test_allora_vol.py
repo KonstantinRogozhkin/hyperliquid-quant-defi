@@ -2157,3 +2157,180 @@ def test_connection_refused_and_reset_trigger_grpc_failover(
     st = load_allora_status(cfg, (spec,))
     entry = st["topics"][0]["latest_prediction"]
     assert entry["last_tx_hash"] == "TCP_FAILOVER_OK"
+
+
+def test_wrap_tx_manager_wait_timeout_clamps_and_is_idempotent(tmp_path: Path) -> None:
+    import asyncio
+    from datetime import timedelta
+    import types
+    from hl_quant.apps.allora.submit_guard import _wrap_tx_manager_wait_timeout
+
+    seen_timeouts: list[object] = []
+
+    class _FakeTxManager:
+        async def wait_for_tx(
+            self,
+            tx_hash: str,
+            timeout: object = None,
+            poll_period: object = None,
+        ) -> str:
+            seen_timeouts.append((tx_hash, timeout, poll_period))
+            return "OK"
+
+    worker = types.SimpleNamespace(client=types.SimpleNamespace(tx_manager=_FakeTxManager()))
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", tx_wait_min_timeout_secs=65.0)
+    _wrap_tx_manager_wait_timeout(worker, cfg)
+    wrapped_once = worker.client.tx_manager.wait_for_tx
+    _wrap_tx_manager_wait_timeout(worker, cfg)
+    assert worker.client.tx_manager.wait_for_tx is wrapped_once
+
+    asyncio.run(worker.client.tx_manager.wait_for_tx("H1", timeout=timedelta(seconds=30), poll_period=timedelta(seconds=2)))
+    asyncio.run(worker.client.tx_manager.wait_for_tx("H2", timeout=None))
+    asyncio.run(worker.client.tx_manager.wait_for_tx("H3", timeout=timedelta(seconds=90)))
+    asyncio.run(worker.client.tx_manager.wait_for_tx("H4", timeout=15))
+
+    assert seen_timeouts == [
+        ("H1", timedelta(seconds=65), timedelta(seconds=2)),
+        ("H2", timedelta(seconds=65), None),
+        ("H3", timedelta(seconds=90), None),
+        ("H4", timedelta(seconds=65), None),
+    ]
+
+    with pytest.raises(ValueError, match="tx_wait_min_timeout_secs"):
+        AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", tx_wait_min_timeout_secs=5.0)
+
+
+def test_retrying_submit_already_submitted_confirms_hash_and_marks_nonce(tmp_path: Path) -> None:
+    import asyncio
+    import types
+    from hl_quant.apps.allora.submit_guard import _wrap_use_case_transient_retry
+
+    class _AlreadySub(Exception):
+        code = 78
+        codespace = "emissions"
+
+        def __str__(self) -> str:
+            return "cannot update EMA more than once per window"
+
+    class _FakeUseCase:
+        async def submit(self, _nonce: int, _seq: object = None) -> Exception:
+            return _AlreadySub()
+
+    worker = types.SimpleNamespace(
+        address="allo1testworker000000000000000000000",
+        submitted_nonces=set(),
+        use_case=_FakeUseCase(),
+        _ctx=types.SimpleNamespace(is_cancelled=lambda: False),
+    )
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    spec = resolve_topic_specs(["BTC"])[0]
+    looked_up: list[tuple[str, int]] = []
+
+    async def _confirm_onchain(addr: str, nonce: int) -> str | None:
+        looked_up.append((addr, nonce))
+        return "CONFIRMED_HASH_78"
+
+    async def _confirm_tx_hash(_tx_hash: str) -> bool:
+        return False
+
+    _wrap_use_case_transient_retry(
+        worker,
+        spec,
+        cfg,
+        confirm_onchain_fn=_confirm_onchain,
+        confirm_tx_hash_fn=_confirm_tx_hash,
+    )
+    res = asyncio.run(worker.use_case.submit(12277998, None))
+    assert 12277998 in worker.submitted_nonces
+    assert looked_up == [("allo1testworker000000000000000000000", 12277998)]
+    assert getattr(res, "_hl_confirmed_tx_hash", None) == "CONFIRMED_HASH_78"
+    assert getattr(res, "_hl_nonce", None) == 12277998
+
+
+def test_onchain_rest_failover_duplicate_and_span_delivery_pct(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    import httpx
+    from hl_quant.apps.allora.config import DEFAULT_TESTNET_REST_URLS
+    from hl_quant.apps.allora.onchain import query_onchain_submissions
+
+    default_cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    assert default_cfg.effective_rest_urls == DEFAULT_TESTNET_REST_URLS
+    custom_cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", rest_url="https://custom-rest.node/")
+    assert custom_cfg.effective_rest_urls == ("https://custom-rest.node",)
+
+    seen_hosts: list[str] = []
+    now = datetime(2026, 12, 30, 20, 0, 0, tzinfo=timezone.utc)
+
+    def _make_tx(nonce: int, code: int, txhash: str, raw_log: str = "") -> tuple[dict[str, object], dict[str, object]]:
+        return (
+            {
+                "body": {
+                    "messages": [
+                        {
+                            "@type": "/emissions.v9.InsertWorkerPayloadRequest",
+                            "worker_data_bundle": {"topic_id": "79", "nonce": {"block_height": str(nonce)}},
+                        }
+                    ]
+                }
+            },
+            {
+                "code": code,
+                "txhash": txhash,
+                "timestamp": "2026-12-30T19:30:00Z",
+                "raw_log": raw_log,
+            },
+        )
+
+    # Non-consecutive nonces 1000, 1120, 1300 on 60-block epoch -> 3/6 = 50.0%
+    entries = [
+        _make_tx(1300, 78, "DUP_HASH", "cannot update EMA more than once per window"),
+        _make_tx(1300, 0, "HASH_1300"),
+        _make_tx(1120, 0, "HASH_1120"),
+        _make_tx(1000, 0, "HASH_1000"),
+    ]
+    txs_payload = [t for t, _ in entries]
+    resps_payload = [r for _, r in entries]
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        seen_hosts.append(f"{req.url.host}{req.url.path}")
+        if req.url.host == "allora-testnet-api.polkachu.com":
+            return httpx.Response(503, text="unavailable")
+        return httpx.Response(200, json={"txs": txs_payload, "tx_responses": resps_payload, "total": str(len(entries))})
+
+    spec = resolve_topic_specs(["BTC"])[0]
+    assert spec.epoch_length_blocks == 60
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as http:
+        res = query_onchain_submissions(
+            default_cfg,
+            (spec,),
+            hours=2.0,
+            worker_addresses={"BTC_15M_VOL": "allo1btcworker"},
+            client=http,
+            now_utc=now,
+        )
+
+    assert seen_hosts == [
+        "allora-testnet-api.polkachu.com/cosmos/tx/v1beta1/txs",
+        "allora-api.testnet.allora.network/cosmos/tx/v1beta1/txs",
+    ]
+    assert res["rest_url"] == "https://allora-api.testnet.allora.network"
+    row = res["topics"][0]
+    assert row["confirmed_unique_nonces"] == 3
+    assert row["failed_txs"] == 1
+    assert row["duplicate_txs"] == 1
+    assert row["span_delivery_pct"] == 50.0
+
+    # When epoch_length_blocks is unknown on a custom topic spec, span_delivery_pct stays None.
+    from dataclasses import replace
+
+    spec_no_epoch = replace(spec, epoch_length_blocks=None)
+    with httpx.Client(transport=httpx.MockTransport(_handler)) as http:
+        res_unknown = query_onchain_submissions(
+            default_cfg,
+            (spec_no_epoch,),
+            hours=2.0,
+            worker_addresses={"BTC_15M_VOL": "allo1btcworker"},
+            client=http,
+            now_utc=now,
+        )
+    assert res_unknown["topics"][0]["span_delivery_pct"] is None

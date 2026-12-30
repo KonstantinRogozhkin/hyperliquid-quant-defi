@@ -78,16 +78,23 @@ def _lookup_confirmed_nonce_onchain(
         "limit": "10",
         "order_by": "ORDER_BY_DESC",
     }
-    url = f"{cfg.effective_rest_url}/cosmos/tx/v1beta1/txs?{urlencode(params)}"
+    query_str = urlencode(params)
     owns_client = client is None
     http = client or make_client(timeout=10.0, retries=1)
+    payload: Any = None
     try:
-        resp = http.get(url)
-        resp.raise_for_status()
-        payload = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        note_degraded(__name__, f"onchain_confirm_{spec.name}", exc)
-        return None
+        for base_url in cfg.effective_rest_urls:
+            url = f"{base_url}/cosmos/tx/v1beta1/txs?{query_str}"
+            try:
+                resp = http.get(url)
+                resp.raise_for_status()
+                payload = resp.json()
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                note_degraded(__name__, f"onchain_confirm_{spec.name}", exc)
+                continue
+        if payload is None:
+            return None
     finally:
         if owns_client:
             http.close()
@@ -125,16 +132,22 @@ def _lookup_tx_confirmed_by_hash(
     cleaned = tx_hash.strip()
     if not cleaned:
         return False
-    url = f"{cfg.effective_rest_url}/cosmos/tx/v1beta1/txs/{cleaned}"
     owns_client = client is None
     http = client or make_client(timeout=8.0, retries=1)
+    payload: Any = None
     try:
-        resp = http.get(url)
-        resp.raise_for_status()
-        payload = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        note_degraded(__name__, "onchain_confirm_tx_hash", exc)
-        return False
+        for base_url in cfg.effective_rest_urls:
+            url = f"{base_url}/cosmos/tx/v1beta1/txs/{cleaned}"
+            try:
+                resp = http.get(url)
+                resp.raise_for_status()
+                payload = resp.json()
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                note_degraded(__name__, "onchain_confirm_tx_hash", exc)
+                continue
+        if payload is None:
+            return False
     finally:
         if owns_client:
             http.close()
@@ -150,6 +163,159 @@ def _lookup_tx_confirmed_by_hash(
     except (TypeError, ValueError) as exc:
         note_degraded(__name__, "onchain_confirm_tx_hash_code", exc)
         return False
+
+
+def _empty_topic_row(spec: AlloraTopicSpec, topic_id: int) -> dict[str, Any]:
+    return {
+        "name": spec.name,
+        "asset": spec.asset,
+        "topic_id": topic_id,
+        "worker_address": None,
+        "confirmed_txs": 0,
+        "failed_txs": 0,
+        "duplicate_txs": 0,
+        "confirmed_unique_nonces": 0,
+        "latest_confirmed_nonce": None,
+        "latest_confirmed_tx_hash": None,
+        "latest_confirmed_at_utc": None,
+        "confirmed_per_hour": 0.0,
+        "span_delivery_pct": None,
+    }
+
+
+def _compute_span_delivery_pct(unique_nonces: set[int], epoch_length_blocks: int | None) -> float | None:
+    if len(unique_nonces) < 2 or epoch_length_blocks is None or epoch_length_blocks <= 0:
+        return None
+    sorted_nonces = sorted(unique_nonces)
+    expected_in_span = (sorted_nonces[-1] - sorted_nonces[0]) // epoch_length_blocks + 1
+    return round(min(100.0, 100.0 * len(sorted_nonces) / expected_in_span), 1)
+
+
+def _query_topic_onchain_submissions(
+    http: httpx.Client,
+    *,
+    spec: AlloraTopicSpec,
+    topic_id: int,
+    addr: str,
+    rest_urls: tuple[str, ...],
+    active_rest_url: str,
+    cutoff: datetime,
+    hours: float,
+    max_pages: int,
+) -> tuple[dict[str, Any], str]:
+    confirmed_txs = 0
+    failed_txs = 0
+    failed_entries: list[tuple[list[int], str]] = []
+    unique_nonces: set[int] = set()
+    latest_nonce: int | None = None
+    latest_hash: str | None = None
+    latest_ts: datetime | None = None
+    query_error: str | None = None
+    truncated = False
+    page_limit = 100
+
+    for page in range(1, max_pages + 1):
+        params: dict[str, str] = {
+            "query": f"message.sender='{addr}'",
+            "limit": str(page_limit),
+            "page": str(page),
+            "order_by": "ORDER_BY_DESC",
+        }
+        query_str = urlencode(params)
+        ordered_bases = (active_rest_url,) + tuple(u for u in rest_urls if u != active_rest_url)
+        payload: Any = None
+        last_exc: Exception | None = None
+        for base_url in ordered_bases:
+            url = f"{base_url}/cosmos/tx/v1beta1/txs?{query_str}"
+            try:
+                resp = http.get(url)
+                resp.raise_for_status()
+                payload = resp.json()
+                active_rest_url = base_url
+                last_exc = None
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                last_exc = exc
+                note_degraded(__name__, f"onchain_query_{spec.name}", exc)
+                continue
+        if last_exc is not None:
+            query_error = str(last_exc)
+            break
+
+        tx_responses = payload.get("tx_responses") if isinstance(payload, dict) else None
+        txs = payload.get("txs") if isinstance(payload, dict) else None
+        if not isinstance(tx_responses, list) or not tx_responses:
+            break
+
+        try:
+            total = int(payload.get("total") or 0) if isinstance(payload, dict) else 0
+        except (TypeError, ValueError):
+            total = 0
+
+        hit_cutoff = False
+        for idx, tx_resp in enumerate(tx_responses):
+            if not isinstance(tx_resp, dict):
+                continue
+            ts = _parse_iso_utc(tx_resp.get("timestamp"))
+            if ts is not None and ts < cutoff:
+                hit_cutoff = True
+                break
+            tx_obj = txs[idx] if isinstance(txs, list) and idx < len(txs) else None
+            matched_nonces = _extract_matching_nonces(tx_obj, topic_id=topic_id, spec_name=spec.name)
+            if not matched_nonces:
+                continue
+
+            try:
+                code = int(tx_resp.get("code") or 0)
+            except (TypeError, ValueError):
+                code = -1
+            if code == 0:
+                confirmed_txs += 1
+                unique_nonces.update(matched_nonces)
+                if latest_ts is None or (ts is not None and ts > latest_ts):
+                    latest_ts = ts
+                    latest_hash = str(tx_resp.get("txhash") or "") or None
+                    latest_nonce = max(matched_nonces)
+            else:
+                failed_txs += 1
+                raw_log = str(tx_resp.get("raw_log") or "").lower()
+                failed_entries.append((matched_nonces, raw_log))
+
+        if hit_cutoff:
+            break
+        if total > 0 and page * page_limit >= total:
+            break
+        if total == 0 and len(tx_responses) < page_limit:
+            break
+        if page == max_pages:
+            truncated = (total > max_pages * page_limit) or (len(tx_responses) == page_limit)
+
+    duplicate_txs = sum(
+        1
+        for f_nonces, f_log in failed_entries
+        if "cannot update ema more than once per window" in f_log
+        or "already submitted" in f_log
+        or any(n in unique_nonces for n in f_nonces)
+    )
+    row: dict[str, Any] = {
+        "name": spec.name,
+        "asset": spec.asset,
+        "topic_id": topic_id,
+        "worker_address": addr,
+        "confirmed_txs": confirmed_txs,
+        "failed_txs": failed_txs,
+        "duplicate_txs": duplicate_txs,
+        "confirmed_unique_nonces": len(unique_nonces),
+        "latest_confirmed_nonce": latest_nonce,
+        "latest_confirmed_tx_hash": latest_hash,
+        "latest_confirmed_at_utc": latest_ts.strftime("%Y-%m-%dT%H:%M:%SZ") if latest_ts else None,
+        "confirmed_per_hour": round(len(unique_nonces) / hours, 2),
+        "span_delivery_pct": _compute_span_delivery_pct(unique_nonces, spec.epoch_length_blocks),
+        "truncated": truncated,
+    }
+    if query_error is not None:
+        row["query_error"] = query_error
+    return row, active_rest_url
 
 
 def query_onchain_submissions(
@@ -184,7 +350,8 @@ def query_onchain_submissions(
         if isinstance(default_address, str) and default_address.strip()
         else (state_map.get("worker_address") if isinstance(state_map.get("worker_address"), str) else None)
     )
-    rest_url = cfg.effective_rest_url
+    rest_urls = cfg.effective_rest_urls
+    active_rest_url = rest_urls[0]
 
     owns_client = client is None
     http = client or make_client(timeout=timeout_s, retries=retries)
@@ -196,112 +363,19 @@ def query_onchain_submissions(
             if not isinstance(addr, str) or not addr.strip():
                 addr = primary_addr
             if not addr:
-                topics_out.append(
-                    {
-                        "name": spec.name,
-                        "asset": spec.asset,
-                        "topic_id": topic_id,
-                        "worker_address": None,
-                        "confirmed_txs": 0,
-                        "failed_txs": 0,
-                        "confirmed_unique_nonces": 0,
-                        "latest_confirmed_nonce": None,
-                        "latest_confirmed_tx_hash": None,
-                        "latest_confirmed_at_utc": None,
-                        "confirmed_per_hour": 0.0,
-                    }
-                )
+                topics_out.append(_empty_topic_row(spec, topic_id))
                 continue
-
-            confirmed_txs = 0
-            failed_txs = 0
-            unique_nonces: set[int] = set()
-            latest_nonce: int | None = None
-            latest_hash: str | None = None
-            latest_ts: datetime | None = None
-            query_error: str | None = None
-            truncated = False
-            page_limit = 100
-
-            for page in range(1, max_pages + 1):
-                params: dict[str, str] = {
-                    "query": f"message.sender='{addr}'",
-                    "limit": str(page_limit),
-                    "page": str(page),
-                    "order_by": "ORDER_BY_DESC",
-                }
-                url = f"{rest_url}/cosmos/tx/v1beta1/txs?{urlencode(params)}"
-                try:
-                    resp = http.get(url)
-                    resp.raise_for_status()
-                    payload = resp.json()
-                except (httpx.HTTPError, ValueError) as exc:
-                    note_degraded(__name__, f"onchain_query_{spec.name}", exc)
-                    query_error = str(exc)
-                    break
-
-                tx_responses = payload.get("tx_responses") if isinstance(payload, dict) else None
-                txs = payload.get("txs") if isinstance(payload, dict) else None
-                if not isinstance(tx_responses, list) or not tx_responses:
-                    break
-
-                try:
-                    total = int(payload.get("total") or 0) if isinstance(payload, dict) else 0
-                except (TypeError, ValueError):
-                    total = 0
-
-                hit_cutoff = False
-                for idx, tx_resp in enumerate(tx_responses):
-                    if not isinstance(tx_resp, dict):
-                        continue
-                    ts = _parse_iso_utc(tx_resp.get("timestamp"))
-                    if ts is not None and ts < cutoff:
-                        hit_cutoff = True
-                        break
-                    tx_obj = txs[idx] if isinstance(txs, list) and idx < len(txs) else None
-                    matched_nonces = _extract_matching_nonces(tx_obj, topic_id=topic_id, spec_name=spec.name)
-                    if not matched_nonces:
-                        continue
-
-                    try:
-                        code = int(tx_resp.get("code") or 0)
-                    except (TypeError, ValueError):
-                        code = -1
-                    if code == 0:
-                        confirmed_txs += 1
-                        unique_nonces.update(matched_nonces)
-                        if latest_ts is None or (ts is not None and ts > latest_ts):
-                            latest_ts = ts
-                            latest_hash = str(tx_resp.get("txhash") or "") or None
-                            latest_nonce = max(matched_nonces)
-                    else:
-                        failed_txs += 1
-
-                if hit_cutoff:
-                    break
-                if total > 0 and page * page_limit >= total:
-                    break
-                if total == 0 and len(tx_responses) < page_limit:
-                    break
-                if page == max_pages:
-                    truncated = (total > max_pages * page_limit) or (len(tx_responses) == page_limit)
-
-            row: dict[str, Any] = {
-                "name": spec.name,
-                "asset": spec.asset,
-                "topic_id": topic_id,
-                "worker_address": addr,
-                "confirmed_txs": confirmed_txs,
-                "failed_txs": failed_txs,
-                "confirmed_unique_nonces": len(unique_nonces),
-                "latest_confirmed_nonce": latest_nonce,
-                "latest_confirmed_tx_hash": latest_hash,
-                "latest_confirmed_at_utc": latest_ts.strftime("%Y-%m-%dT%H:%M:%SZ") if latest_ts else None,
-                "confirmed_per_hour": round(len(unique_nonces) / hours, 2),
-                "truncated": truncated,
-            }
-            if query_error is not None:
-                row["query_error"] = query_error
+            row, active_rest_url = _query_topic_onchain_submissions(
+                http,
+                spec=spec,
+                topic_id=topic_id,
+                addr=addr,
+                rest_urls=rest_urls,
+                active_rest_url=active_rest_url,
+                cutoff=cutoff,
+                hours=hours,
+                max_pages=max_pages,
+            )
             topics_out.append(row)
     finally:
         if owns_client:
@@ -309,7 +383,7 @@ def query_onchain_submissions(
 
     return {
         "network": cfg.network,
-        "rest_url": rest_url,
+        "rest_url": active_rest_url,
         "window_hours": hours,
         "queried_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "topics": topics_out,
