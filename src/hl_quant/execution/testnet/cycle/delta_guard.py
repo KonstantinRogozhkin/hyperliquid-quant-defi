@@ -292,7 +292,9 @@ def _unwind_stranded_legs(cy: RebalanceCycle, managed_scope: set[str], rem_exces
                 if _allow_order_with_cancel_failed(cy, u_ord):
                     stranded_unwinds.append(u_ord)
         if stranded_unwinds and cy.sibling_open_orders_by_subaccount:
-            stranded_unwinds, stp_c_str = cy.check_subaccount_stp_conflicts(
+            from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
+
+            stranded_unwinds, stp_c_str = check_subaccount_stp_conflicts(
                 stranded_unwinds,
                 cy.sibling_open_orders_by_subaccount,
                 own_subaccount=cy.subaccount_address or cy.sleeve_id,

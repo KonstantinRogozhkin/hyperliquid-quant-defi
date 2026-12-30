@@ -125,8 +125,6 @@ def apply_entry_halts(cy: RebalanceCycle) -> None:
     if sibling_open_orders_by_subaccount and (surviving or orphan_unwinds):
         from hl_quant.hl_portfolio_netting import check_subaccount_stp_conflicts
 
-        cy.check_subaccount_stp_conflicts = check_subaccount_stp_conflicts
-
         if surviving:
             pre_stp_coins = {o.coin for o in surviving if not o.reduce_only}
             surviving, stp_c_main = check_subaccount_stp_conflicts(
