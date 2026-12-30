@@ -7,11 +7,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from hl_quant import hl_testnet_executor as ex
+from hl_quant.analytics.exposure import _leverage_history_stats
 from hl_quant.diagnostics.activity_sources import leg_reconciliation_text
 from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
+from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
 from hl_quant.hl_micro_alpha_paper import MicroAlphaPaperConfig, run_micro_alpha_paper_tick
 from tests.invariants.executor_replay import run_spec
 from tests.test_audit_dec24_execution import META, FakeTestnet, _bbo, _run_live_cli
@@ -166,3 +169,29 @@ def test_a_settlement_close_that_the_nav_guard_rolls_back_leaves_no_closed_timel
 def test_settlement_entry_names_the_open_interest_floor_it_passed(tmp_path: Path, oi_usd: float, cfg: dict[str, Any], floor: str) -> None:
     out = _micro_tick(tmp_path, 1_700_000_000_000, 100.0, oi_usd=oi_usd, settlement_tier2_min_snr=0.0, **cfg)
     assert [t["reason"] for t in out["trades"]] == [f"signal_oi>={floor}_hist5m(8.00bps)"]
+
+
+# --------------------------------------------------------------------------- cex_dex: 30-day leverage without clamped ticks
+
+
+def _quiet_cex_dex_tick(state_dir: Path, now_ms: int) -> dict[str, Any]:
+    return run_cex_dex_paper_tick(
+        state_dir=state_dir, cfg=CexDexPaperConfig(), now_ms=now_ms, hl_quotes={}, cex_quotes_by_venue={}, book_fetcher=lambda *_a: ([], []),
+    )
+
+
+def test_cex_dex_leverage_history_skips_ticks_clamped_by_the_nav_guard(tmp_path: Path) -> None:
+    now = 1_796_600_000_000
+    ticks = tmp_path / "ticks.parquet"
+    _quiet_cex_dex_tick(tmp_path, now - 4 * HOUR_MS)
+    flat = pd.read_parquet(ticks)
+    history = [
+        flat.assign(tick_ms=now - hours * HOUR_MS, gross_leverage=lev, nav_guard_triggered=clamped)
+        for hours, lev, clamped in ((3, 1.0, False), (2, 1.4, False), (1, 9.0, True))
+    ]
+    pd.concat([flat, *history], ignore_index=True).to_parquet(ticks)
+    # The risk table of the desk reads the same ledger and has always skipped the clamped ticks.
+    assert _leverage_history_stats(ticks, 0.0, now_ms=now) == (0.8, 1.4)  # (0.0 + 1.0 + 1.4) / 3
+    risk = _quiet_cex_dex_tick(tmp_path, now)["state"]["risk_telemetry"]
+    assert risk["gross_leverage"] == 0.0
+    assert (risk["leverage_30d_avg"], risk["leverage_30d_max"]) == (0.6, 1.4)  # this tick counts too: 2.4 / 4
