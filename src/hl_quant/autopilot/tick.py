@@ -277,6 +277,7 @@ def _run_autopilot_tick_locked(
     book_open_leg_pnl(
         state, data_root=data_root, fund_dir=out_dir, prev_ms=prev_ms, now_ms=ts_ms, clamped=book.nav_guard_triggered,
         stack=stack, stack_policy=YieldStackSwitchPolicy.from_config(model.eff_cfg),
+        archived=directory.resolve() == portfolio_store(data_root).root.resolve(),
     )
     if guard:
         state["risk_telemetry"]["reserve_guard"] = {

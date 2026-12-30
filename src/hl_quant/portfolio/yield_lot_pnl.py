@@ -12,24 +12,29 @@ the archive, the P&L stays ``None``: unknown. Only the live fund is archived.
 The archive keeps the last tick before each run, so ticks between two runs are missing from it. A trade there would go
 unnoticed. Such a gap is used when the fund never paid for a trade between lots, or when its own P&L of the gap
 agrees with the rebuilt one.
+
+A lot is one instrument: a PT loop that loses its leverage becomes a plain PT, which is a new lot. An entry whose P&L
+is unknown says why, and a rebuild that failed is tried again on the next tick, unless the archive has no such past.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from hl_quant.common.degradation import note_degraded
+from hl_quant.common.degradation import note_degraded, warn_degraded
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.common.parquet import read_parquet_cached
-from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.portfolio.yield_stack_mix import YieldStackMix, YieldStackSwitchPolicy, lot_interval_return
 
-__all__ = ["STACK_KEY", "accrue_lot_pnl", "seed_lot_pnl"]
+__all__ = ["STACK_KEY", "accrue_lot_pnl", "retry_unknown", "seed_lot_pnl"]
+
+logger = logging.getLogger(__name__)
 
 STACK_KEY = "yield_stack"
 SLEEVE = "hyperevm_yield_stack"
@@ -47,6 +52,8 @@ _GAP_TOLERANCE_USD = 0.25
 # Total switch cost under which the fund has never paid for a trade between lots (rounding of a first purchase aside).
 _NO_TRADES_USD = 0.01
 _DAY_MS = 24 * _HOUR_MS
+# Why a P&L is unknown for good: a later tick would find the same.
+_FINAL = frozenset({"not_archived", "older_than_archive", "archive_gap", "pt_loop"})
 # Below this the stack holds cash worth its own line, and the lots alone cannot explain the sleeve's P&L.
 _MIN_INVESTED = 0.98
 
@@ -74,14 +81,17 @@ def _same_lot(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
     return str(a.get("instrument")) == str(b.get("instrument")) and as_int(a.get("maturity_ms")) == as_int(b.get("maturity_ms"))
 
 
-def _entry(lot: Mapping[str, Any], opened_ms: int | None, pnl: tuple[float, float, float] | None) -> dict[str, Any]:
-    return {
+def _entry(
+    lot: Mapping[str, Any], opened_ms: int | None, pnl: tuple[float, float, float] | None, why: str | None = None
+) -> dict[str, Any]:
+    out = {
         "instrument": str(lot.get("instrument") or ""),
         "maturity_ms": lot.get("maturity_ms"),
         "opened_ms": opened_ms,
         # ``[net, carry, cost]``, as the other legs of ``open_leg_pnl``.
         "pnl": None if pnl is None else [round(v, 4) for v in pnl],
     }
+    return out if pnl is not None else {**out, "why": why}
 
 
 def _held_lots(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -128,7 +138,7 @@ def accrue_lot_pnl(
             out[group] = _entry(lot, now_ms, (0.0 - cost, 0.0, cost))
             continue
         if was.get("pnl") is None:
-            out[group] = _entry(lot, was.get("opened_ms"), None)
+            out[group] = _entry(lot, was.get("opened_ms"), None, was.get("why"))
             continue
         net, carry, paid = (as_float(v) for v in was["pnl"])
         tick = mix.lot_ticks.get(group) if mix else None
@@ -238,30 +248,39 @@ def _agrees_with_the_fund(points: list[_Point], journal: Mapping[int, float | No
 
 
 def _first_purchase(points: list[_Point], lots: Mapping[str, Mapping[str, Any]], journal: Mapping[int, float | None]) -> _Point | None:
-    """The tick that bought the whole stack, when the archive missed it. Only for a fund that never paid for a trade.
+    """The tick that bought the whole stack, which the archive may have missed or kept without the lots.
 
-    A PT's maturity is the purchase tick plus whole days, to the millisecond. Free of charge a stack is bought only at
-    once, as a target it adopts, so the floating lots came with the PTs.
+    Only for a fund that never paid for a trade: free of charge a stack is bought at once, as a target it adopts, so the
+    floating lots came with the PTs. A PT's maturity is that tick plus whole days, to the millisecond, and it stays when
+    a loop loses its leverage.
     """
-    dated = [as_int(lot.get("maturity_ms")) for lot in lots.values() if lot.get("fixed") and lot.get("maturity_ms")]
+    dated = [as_int(lot["maturity_ms"]) for lot in lots.values() if lot.get("fixed") and lot.get("maturity_ms")]
     bought = [ms for ms in journal if dated and all((maturity - ms) % _DAY_MS == 0 for maturity in dated)]
     if len(bought) != 1:
         return None
-    first = next((p for p in points if p.tick_ms >= bought[0]), None)
-    if first is None or first.tick_ms == bought[0] or not all(_holds(first, g, lot) for g, lot in lots.items()):
+    first = next((p for p in points if p.tick_ms >= bought[0] and not p.silent), None)
+    if first is None or not set(lots) <= set(first.held) & set(first.lots):
         return None
     entry = {g: {**lot, "mark_apr_pct": lot.get("entry_apr_pct")} for g, lot in first.lots.items()}
     return first._replace(tick_ms=bought[0], lots=entry, period_return=0.0, cost_usd=0.0, adopted=True)
 
 
 def seed_lot_pnl(
-    state: Mapping[str, Any], *, data_root: Path, fund_dir: Path, policy: YieldStackSwitchPolicy, now_ms: int
+    state: Mapping[str, Any], *, data_root: Path, fund_dir: Path, archived: bool, policy: YieldStackSwitchPolicy, now_ms: int
 ) -> dict[str, Any]:
-    """The ledger of a fund that never kept one: the P&L of each held lot since the fund bought it, or ``None``."""
+    """The ledger of a fund that never kept one: the P&L of each held lot since the fund bought it, or ``None``.
+
+    ``fund_dir`` has the fund's tick journal; during a tick that is a staging copy, so it does not say whose it is.
+    ``archived``: this is the live fund, the one the archive is about.
+    """
     lots = _held_lots(state)
-    unknown = {group: _entry(lot, None, None) for group, lot in lots.items()}
-    if not lots or fund_dir.resolve() != portfolio_store(data_root).root.resolve():
-        return unknown
+
+    def unknown(why: str) -> dict[str, Any]:
+        logger.info("yield_lots_not_rebuilt: %s", why)
+        return {group: _entry(lot, None, None, why) for group, lot in lots.items()}
+
+    if not lots or not archived:
+        return unknown("not_archived")
     try:
         points = _read_points(data_root / ARCHIVE_DIR, lots, now_ms)
         journal = {ms: usd for ms, usd in _journal(fund_dir).items() if ms < now_ms}
@@ -270,28 +289,39 @@ def seed_lot_pnl(
         if first is not None:
             points = [first, *(p for p in points if p.tick_ms > first.tick_ms)]
         now = _point(state)._replace(tick_ms=now_ms)
-        if not points or not all(_holds(now, g, lot) for g, lot in lots.items()):
-            return unknown
+        if not points:
+            return unknown("no_archive")
+        if not all(_holds(now, g, lot) for g, lot in lots.items()):
+            return unknown("tick_without_mix")
         # A tick after the last archived one: the fund's own figure for the gap up to now does not exist yet.
         repriced = any(now.lots[g].get("asset_px") != points[-1].lots.get(g, {}).get("asset_px") for g in lots)
         if (traded or now.cost_usd > 0.0 or repriced) and any(ms > points[-1].tick_ms for ms in journal):
-            return unknown
+            return unknown("unarchived_tick")
         if not _agrees_with_the_fund(points, journal, traded=traded):
-            return unknown
-        return {group: _since_bought(group, lot, [*points, now], policy) or unknown[group] for group, lot in lots.items()}
+            return unknown("unconfirmed")
+        return {group: _since_bought(group, lot, [*points, now], policy) for group, lot in lots.items()}
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        note_degraded(__name__, "seed_lot_pnl", exc)
-        return unknown
+        warn_degraded(__name__, "seed_lot_pnl", exc)
+        return unknown("error")
 
 
-def _since_bought(group: str, lot: Mapping[str, Any], points: list[_Point], policy: YieldStackSwitchPolicy) -> dict[str, Any] | None:
-    """The lot's P&L from the tick that bought it to the last of ``points``; ``None`` where its past breaks off."""
+def retry_unknown(ledger: dict[str, Any], seed: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """``ledger`` with the lots that could not be dated yet taken from a new rebuild, where it succeeds now."""
+    waiting = {g for g, e in ledger.items() if e["pnl"] is None and e["opened_ms"] is None and e.get("why") not in _FINAL}
+    if not waiting:
+        return ledger
+    rebuilt = seed()
+    return {g: rebuilt.get(g, e) if g in waiting else e for g, e in ledger.items()}
+
+
+def _since_bought(group: str, lot: Mapping[str, Any], points: list[_Point], policy: YieldStackSwitchPolicy) -> dict[str, Any]:
+    """The lot's P&L from the tick that bought it to the last of ``points``; unknown where its past breaks off."""
     net = carry = paid = 0.0
     for before, at in zip(reversed(points[:-1]), reversed(points), strict=False):
         if at.adopted:
             return _entry(lot, at.tick_ms, (net, carry, paid))
         if before.silent or at.tick_ms - before.tick_ms > _MAX_GAP_MS:
-            return None
+            return _entry(lot, None, None, "archive_gap")
         if not _holds(before, group, lot):
             cost = _moved_cost(
                 at.held[group], 0.0, lot=lot, stack_usd=before.usd * (1.0 + at.period_return), tick_cost_usd=at.cost_usd, policy=policy
@@ -299,11 +329,13 @@ def _since_bought(group: str, lot: Mapping[str, Any], points: list[_Point], poli
             return _entry(lot, at.tick_ms, (net - cost, carry, paid + cost))
         part = _interval(before, group, at.lots[group], at.tick_ms)
         if part is None:
-            return None
+            return _entry(lot, None, None, "pt_loop")
         cost = _moved_cost(
             at.held[group], before.usd * before.held[group] + part[0],
             lot=lot, stack_usd=before.usd * (1.0 + at.period_return), tick_cost_usd=at.cost_usd, policy=policy,
         )
         net, carry, paid = net + part[0] - cost, carry + part[1], paid + cost
     # Held since before the archive began, unless its first tick is the one that bought the lots.
-    return _entry(lot, points[0].tick_ms, (net, carry, paid)) if points[0].adopted else None
+    if points[0].adopted:
+        return _entry(lot, points[0].tick_ms, (net, carry, paid))
+    return _entry(lot, None, None, "older_than_archive")
