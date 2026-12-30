@@ -182,7 +182,7 @@ class HybridVolModel:
                 self.cal_scale_ = best_scale
         return self
 
-    def predict(self, X_spot: np.ndarray, X_micro: np.ndarray) -> np.ndarray:
+    def _predict_raw_clipped(self, X_spot: np.ndarray, X_micro: np.ndarray) -> np.ndarray:
         if self.scaler is None or self.ridge is None or self.hgb_gamma is None:
             raise RuntimeError("HybridVolModel must be fitted or loaded before calling predict()")
         Xs = np.nan_to_num(np.asarray(X_spot, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
@@ -190,13 +190,18 @@ class HybridVolModel:
         pred_r = np.asarray(self.ridge.predict(self.scaler.transform(Xs)), dtype=np.float64)
         pred_g = np.asarray(self.hgb_gamma.predict(np.hstack([Xs, Xm])), dtype=np.float64)
         blended = self.ridge_weight * pred_r + (1.0 - self.ridge_weight) * pred_g
+        return np.clip(blended, self.floor_, self.cap_)
+
+    def predict(self, X_spot: np.ndarray, X_micro: np.ndarray) -> np.ndarray:
+        raw_clipped = self._predict_raw_clipped(X_spot, X_micro)
         cal_power = float(getattr(self, "cal_power_", 1.0))
         cal_scale = float(getattr(self, "cal_scale_", 1.0))
         cal_center = float(getattr(self, "cal_log_center_", 0.0))
         if abs(cal_power - 1.0) > 1e-9 or abs(cal_scale - 1.0) > 1e-9:
-            pos = np.maximum(blended, self.min_vol_floor)
-            blended = np.exp(cal_center + cal_power * (np.log(pos) - cal_center)) * cal_scale
-        return np.clip(blended, self.floor_, self.cap_)
+            pos = np.maximum(raw_clipped, self.min_vol_floor)
+            calibrated = np.exp(cal_center + cal_power * (np.log(pos) - cal_center)) * cal_scale
+            return np.clip(calibrated, self.floor_, self.cap_)
+        return raw_clipped
 
     def save(self, path: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)

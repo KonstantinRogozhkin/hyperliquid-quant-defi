@@ -1068,3 +1068,21 @@ def test_hybrid_vol_model_causal_variance_calibration_and_v2_compat(tmp_path: Pa
         pickle.dump({"schema_version": 2, "model": legacy}, fh)
     loaded_v2 = HybridVolModel.load(pkl_v2)
     np.testing.assert_allclose(m_uncal.predict(Xs[:20], Xm[:20]), loaded_v2.predict(Xs[:20], Xm[:20]), rtol=0.0, atol=0.0)
+
+    # Pre-calibration clipping parity: raw blend below floor_ must clip to floor_ BEFORE scaling.
+    m_clip = HybridVolModel(
+        spot_cols=m_uncal.spot_cols,
+        micro_cols=m_uncal.micro_cols,
+        scaler=m_uncal.scaler,
+        ridge=m_uncal.ridge,
+        hgb_gamma=m_uncal.hgb_gamma,
+        floor_=0.001,
+        cap_=0.05,
+        cal_log_center_=float(np.log(0.001)),
+        cal_power_=1.0,
+        cal_scale_=2.0,
+    )
+    raw_clipped = m_clip._predict_raw_clipped(Xs[:20], Xm[:20])
+    assert np.all(raw_clipped >= 0.001)
+    cal_out = m_clip.predict(Xs[:20], Xm[:20])
+    np.testing.assert_allclose(cal_out, np.clip(raw_clipped * 2.0, 0.001, 0.05), rtol=1e-12)
