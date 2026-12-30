@@ -312,8 +312,8 @@ def rebalance_venue_bar_4h(
         sign = -1.0 if raw_tgt < 0.0 else (1.0 if raw_tgt > 0.0 else 0.0)
         tgt_q = sign * round_qty_step(abs(raw_tgt), spec.qty_step, spec.min_qty)
         band = float(bands.get(c, 0.0))
-        # Always honor an explicit flatten to 0.0 or change larger than the deadband.
-        if tgt_q != 0.0 and abs(tgt_q - cur_q) + 1e-12 < band:
+        # Always honor fresh entries (cur_q == 0) and explicit flattens (tgt_q == 0); apply deadband only when adjusting.
+        if cur_q != 0.0 and tgt_q != 0.0 and abs(tgt_q - cur_q) + 1e-12 < band:
             continue
         delta_q = tgt_q - cur_q
         if abs(delta_q) <= 1e-12:
