@@ -224,7 +224,7 @@ def test_diagnostics_sets_match_the_former_literals() -> None:
         "hip3_paper",
         "boros_paper",
     }
-    # Sleeves whose look-through APR comes from their equity track: all event alphas but the promoted pool.
+    # Sleeves whose look-through APR comes from their own equity track.
     assert set(sr.event_alpha_sleeve_ids()) == {"stat_arb_paper", "micro_alpha_paper", *_XS, "promoted_alpha_pool_paper"}
 
 

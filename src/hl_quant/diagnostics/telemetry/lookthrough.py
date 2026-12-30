@@ -518,9 +518,8 @@ def _compute_lookthrough_metrics(
     for sid in _STRATEGY_FOLDERS:
         names = (STRATEGY_REGISTRY.get(sid).analytics_id, sid, sid.removesuffix("_paper"))
         lb_beta_aliases[sid] = next((lb_beta[name] for name in names if name in lb_beta), None)
-    # Alpha books without a quoted carry: their APR comes from their own equity track. The promoted pool is not
-    # estimated this way.
-    track_apr_sleeves = frozenset(event_alpha_sleeve_ids()) - {"promoted_alpha_pool_paper"}
+    # Alpha books without a quoted carry: their APR comes from their own equity track.
+    track_apr_sleeves = frozenset(event_alpha_sleeve_ids())
 
     def _estimate_lookthrough_sleeve_apr_pct(
         sname: str,
