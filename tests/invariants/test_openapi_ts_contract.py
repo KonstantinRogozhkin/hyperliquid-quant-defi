@@ -16,7 +16,7 @@ import yaml
 
 from scripts.ops import check_openapi_ts_contract as contract_checker
 from scripts.ops import generate_ts_types as generator
-from scripts.ops.ts_type_sources import load_ts_types
+from scripts.lib.ts_type_sources import load_ts_types
 
 FRONTEND_SRC = contract_checker.DEFAULT_TYPES_TS.parent
 

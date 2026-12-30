@@ -34,7 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.ops import generate_ts_types  # noqa: E402
-from scripts.ops.ts_type_sources import (  # noqa: E402
+from scripts.lib.ts_type_sources import (  # noqa: E402
     TsInterfaceSpec,
     TsSchemaIndex,
     extract_fields_with_types,

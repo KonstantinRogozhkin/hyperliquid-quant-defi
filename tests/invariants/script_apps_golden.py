@@ -42,7 +42,7 @@ from hl_quant import hl_post_trade_attribution as pta
 from hl_quant import hl_testnet_executor as ex
 from hl_quant import hl_testnet_risk as risk
 from hl_quant.market_data_bus import MarketDataBus, SharedMarketSnapshotStore, default_market_snapshot_path
-from tests.invariants.carry_golden import first_mismatch, to_jsonable
+from tests.invariants.carry_golden import first_mismatch, to_jsonable, without_state_format
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_DIR = REPO_ROOT / "tests" / "fixtures" / "script_apps_golden"
@@ -171,7 +171,8 @@ def snapshot_files(root: Path) -> dict[str, Any]:
             }
         elif path.suffix == ".json":
             try:
-                out[rel] = {"json": json.loads(path.read_text(encoding="utf-8"))}
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                out[rel] = {"json": without_state_format(doc) if path.name == "state.json" else doc}
             except json.JSONDecodeError:
                 out[rel] = path.read_text(encoding="utf-8", errors="replace")
         elif path.suffix == ".jsonl":
