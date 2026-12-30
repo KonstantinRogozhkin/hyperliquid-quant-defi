@@ -86,7 +86,8 @@ class ScriptedExchange:
         self.book: dict[str, list[Any]] = {c: list(q) for c, q in (spec.get("book") or {}).items()}
         self.oid = 9_000
         self.n = {"alo": 0, "ioc": 0, "cancel": 0, "leverage": 0, "account": 0, "bbo": 0, "ref": 0, "depth": 0}
-        self.pending: list[tuple[int, str, float]] = []  # (visible from this account read, coin, signed size)
+        # (visible from this account read, coin, signed size)
+        self.pending: list[tuple[int, str, float]] = [(int(at), c, float(sz)) for at, c, sz in self.v.get("pending") or []]
 
     # ------------------------------------------------------------------ helpers
 

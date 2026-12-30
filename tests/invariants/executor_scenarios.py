@@ -555,6 +555,13 @@ SCENARIOS: dict[str, tuple[Spec, tuple[str, ...]]] = {
         ),
         ('"coin_stop_loss_triggered": ["SOL"]', '"orphan_unwind_count": 1'),
     ),
+    "derisk_switched_off": (
+        _spec(
+            account={"equity_usd": 9_000.0, "positions": {"BTC": 0.008, "WLFI": 6_000.0}}, limits={"derisk_on_kill_switch": False},
+            cycle={"book_tops": {"WLFI": [0.149, None, 0]}},
+        ),
+        ('"derisk_mode": "none"', '"orphan_unwind_count": 0', '"orders": []'),
+    ),
     # ---- the leg reconciliation on its own
     "legs_already_hedged": (_spec(kind="reconcile", account={"positions": _HELD}), ('"status": "hedged"',)),
     "legs_not_paired": (
@@ -574,6 +581,12 @@ SCENARIOS: dict[str, tuple[Spec, tuple[str, ...]]] = {
             {"coin": "SOL", "oid": 41, "side": "A", "limitPx": "150.03", "sz": "10", "reduceOnly": False}]},
               venue={"cancel": ["race"]}),
         ('["sleep", 2.0]', '"cancel_all_open_orders"'),
+    ),
+    "leg_fills_but_its_cancel_is_ignored": (
+        _spec(kind="reconcile", reconcile={"leg_chase_timeout_s": 0.0}, account={"positions": {"BTC": 0.008}, "open_orders": [
+            {"coin": "SOL", "oid": 42, "side": "A", "limitPx": "150.03", "sz": "10", "reduceOnly": False}]},
+              venue={"cancel": ["noop"], "pending": [[1, "SOL", -5.33]]}),
+        ('"status": "cancel_unconfirmed"',),
     ),
     "leg_reply_lags_account": (
         _spec(kind="reconcile", account={"positions": {"BTC": 0.008}}, limits={"max_child_usd": 600.0}, venue={"ioc_default": "lag"}),
@@ -623,9 +636,11 @@ SCENARIOS: dict[str, tuple[Spec, tuple[str, ...]]] = {
     ),
 }
 
-# Seeds of ``random_spec`` picked greedily for executor lines the hand-written scenarios miss.
+# Seeds of ``random_spec``: the first group reaches executor lines the hand-written scenarios miss, the second one
+# notices small edits that nothing else in this file noticed (fill threshold, stale first-leg ids, dropped-leg sets).
 RANDOM_SEEDS: tuple[int, ...] = (
     443, 463, 699, 711, 767, 924, 968, 1143, 1915, 1972, 2105, 2289, 2545, 2693, 3132, 4098, 4281, 4692, 4737, 5007, 5065, 5576, 5608,
+    259, 315, 733, 833, 1059, 1315,
 )
 
 
