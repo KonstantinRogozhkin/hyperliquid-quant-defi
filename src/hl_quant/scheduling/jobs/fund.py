@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from hl_quant.common.config_loader import build_autopilot_cli_args_from_config
-from hl_quant.scheduling.argv import CommandContext, paper_root, telegram
+from hl_quant.scheduling.argv import CommandContext, paper, paper_root, telegram
 from hl_quant.scheduling.jobs.definition import HourlyVariant, JobDef
 
 
@@ -97,5 +97,23 @@ FORWARD_PAPER_TRACKER = JobDef(
     args=(
         "--data-root",
         paper_root,
+    ),
+)
+
+
+NMR_HEDGE_PAPER = JobDef(
+    name="nmr_hedge_paper",
+    description="4h Counter-NMR hedge forward-paper ledger (Bybit UTA NMR/proxy + HL Bear CTA, 0% capital)",
+    timeout_s=180,
+    readonly=True,
+    bootstrap=True,
+    gate="always",
+    plane="batch",
+    script="scripts/analytics/run_hl_nmr_hedge.py",
+    args=(
+        "paper-tick",
+        "--cache-dir",
+        paper("hl_nmr_hedge"),
+        lambda ctx: ["--notify"] if ctx.telegram else [],
     ),
 )

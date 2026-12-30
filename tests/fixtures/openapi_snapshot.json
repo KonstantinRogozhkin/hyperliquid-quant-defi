@@ -5446,6 +5446,50 @@
           "summary": "Mm Diagnostics"
         }
       },
+      "/api/v1/nmr-hedge": {
+        "get": {
+          "description": "Read-only Counter-NMR forward-paper hedge state and ledger history.",
+          "operationId": "nmr_hedge_status_api_v1_nmr_hedge_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "max_history",
+              "required": false,
+              "schema": {
+                "default": 180,
+                "minimum": 1,
+                "title": "Max History",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Nmr Hedge Status Api V1 Nmr Hedge Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Nmr Hedge Status"
+        }
+      },
       "/api/v1/overview": {
         "get": {
           "operationId": "overview_api_v1_overview_get",
@@ -11626,6 +11670,50 @@
             }
           },
           "summary": "Mm Diagnostics"
+        }
+      },
+      "/api/v1/nmr-hedge": {
+        "get": {
+          "description": "Read-only Counter-NMR forward-paper hedge state and ledger history.",
+          "operationId": "nmr_hedge_status_api_v1_nmr_hedge_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "max_history",
+              "required": false,
+              "schema": {
+                "default": 180,
+                "minimum": 1,
+                "title": "Max History",
+                "type": "integer"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Nmr Hedge Status Api V1 Nmr Hedge Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Nmr Hedge Status"
         }
       },
       "/api/v1/overview": {

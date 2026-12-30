@@ -46,6 +46,7 @@ class BootstrapMixin(SchedulerBase):
             "listing_short_paper": self.paper_dir / "hl_listing_short_paper" / "state.json",
             "promoted_alpha_pool_paper": self.paper_dir / "hl_promoted_alpha_pool_paper" / "state.json",
             "xs_meta_combiner": self.paper_dir / "hl_xs_meta_combiner" / "state.json",
+            "nmr_hedge_paper": self.paper_dir / "hl_nmr_hedge" / "state.json",
             "data_backup": self.paper_dir / "hl_data_backup" / "latest.json",
         }
         return sentinels.get(job_name)

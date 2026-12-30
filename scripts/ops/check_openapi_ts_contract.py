@@ -52,9 +52,7 @@ DEFAULT_API_WORKSPACE_TSX = REPO_ROOT / "frontend" / "src" / "components" / "Api
 INTERNAL_SIWE_SESSION_GET_ROUTES: frozenset[str] = frozenset({"/api/v1/auth/nonce", "/api/v1/auth/session"})
 
 CORE_TS_INTERFACES: tuple[str, ...] = (
-    "OverviewPayload",
-    "AnalyticsPayload",
-    "PaybackPayload",
+    "OverviewPayload", "AnalyticsPayload", "PaybackPayload",
     "TradesPayload",
     "DoctorDiagnosticsPayload",
     "ReconciliationBridgePayload",
@@ -63,6 +61,7 @@ CORE_TS_INTERFACES: tuple[str, ...] = (
     "V2ArchitecturePayload",
     "AuthSessionPayload",
     "BuildInfo",
+    "NmrHedgePayload",
 )
 
 ENDPOINT_INTERFACE_CONTRACTS: tuple[tuple[str, str], ...] = (
@@ -77,6 +76,7 @@ ENDPOINT_INTERFACE_CONTRACTS: tuple[tuple[str, str], ...] = (
     ("/api/v1/activity", "ActivityLogPayload"),
     ("/api/v1/auth/session", "AuthSessionPayload"),
     ("/api/v1/build-info.json", "BuildInfo"),
+    ("/api/v1/nmr-hedge", "NmrHedgePayload"),
 )
 
 _CONVERTER_RE = re.compile(r"\{([A-Za-z0-9_]+):[^}]+\}")
