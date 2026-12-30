@@ -66,7 +66,7 @@
  "src/hl_quant/apps/stat_arb/exits.py::evaluate_exits": 496,
  "src/hl_quant/apps/stat_arb/settlement.py::settle_tick": 239,
  "src/hl_quant/apps/stat_arb/tick.py::_run_stat_arb_paper_tick_locked": 231,
- "src/hl_quant/apps/testnet_executor/cycle.py::execute_executor_plan": 559,
+ "src/hl_quant/apps/testnet_executor/cycle.py::execute_executor_plan": 554,
  "src/hl_quant/apps/testnet_executor/plan.py::build_executor_plan": 926,
  "src/hl_quant/apps/xsec/rebalance.py::plan_targets": 474,
  "src/hl_quant/apps/xsec/signals.py::compute_xsec_target_weights": 726,

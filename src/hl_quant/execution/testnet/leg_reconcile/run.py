@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import logging
 import time
 from typing import Any
 
 from hl_quant.execution.contracts import ExchangeAdapter
 from hl_quant.execution.testnet.leg_reconcile.chase import chase_missing_leg
 from hl_quant.execution.testnet.leg_reconcile.checks import _eff_max_imbalance
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile, LegReconcileAborted
 from hl_quant.execution.testnet.leg_reconcile.fallback import hedge_residual_delta
 from hl_quant.execution.testnet.leg_reconcile.unwind import unwind_excess_leg
 from hl_quant.execution.testnet.leg_reconcile.wait import (
@@ -18,7 +19,11 @@ from hl_quant.execution.testnet.leg_reconcile.wait import (
     take_market_snapshot,
     wait_for_legs,
 )
+from hl_quant.log_safety import safe_exc_summary
 from hl_quant.risk.violations import AccountSnapshot, AssetSpec, BookDepthUSD, RiskLimits
+
+# Log records keep the name of the entry point, as before the split.
+_logger = logging.getLogger("hl_quant.hl_testnet_executor")
 
 
 def reconcile_unhedged_leg_imbalance(
@@ -63,6 +68,9 @@ def reconcile_unhedged_leg_imbalance(
     Never mixes IOC orders into ``place_bulk_alo_orders``: any leg-chase, tight-spread
     reduce-only unwind, or residual beta fallback hedge uses a separate ``adapter.place_ioc_order(...)``
     call, while wide-spread unwinds fall back to passive oracle-collared ``adapter.place_alo_order(...)``.
+
+    When the exchange fails after the first account read, raises :class:`LegReconcileAborted` with the orders sent so
+    far, the unanswered one included. The caller must record them and stop.
     """
     eff_limits = limits or RiskLimits()
     foreign = set(foreign_coins or ())
@@ -112,6 +120,22 @@ def reconcile_unhedged_leg_imbalance(
         start_t=start_t,
         acct=acct,
     )
+    try:
+        return _run_steps(rc)
+    except Exception as exc:
+        # Intentional broad catch: whatever failed, no further order is sent and the ones already sent reach the caller.
+        _logger.warning("leg_reconcile_aborted actions=%d: %s", len(rc.actions), safe_exc_summary(exc))
+        raise LegReconcileAborted(
+            {
+                "status": "aborted",
+                "error": type(exc).__name__,
+                "imbalance_usd": round(rc.imbalance_usd, 2),
+                "actions": rc.actions,
+            }
+        ) from exc
+
+
+def _run_steps(rc: LegReconcile) -> dict[str, Any]:
     retry_unconfirmed_cancels(rc)
     wait_for_legs(rc)
     if abs(rc.imbalance_usd) <= _eff_max_imbalance(rc, rc.perp_eq):

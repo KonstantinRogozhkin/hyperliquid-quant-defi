@@ -27,9 +27,10 @@ from hl_quant.apps.testnet_executor.core import (
     ledger_tracked_adapter,
     run_executor_with_v2_core,
 )
-from hl_quant.apps.testnet_executor.leg_audit import write_leg_audit
+from hl_quant.apps.testnet_executor.leg_audit import write_leg_audit, write_watchdog_log
 from hl_quant.apps.testnet_executor.plan import ExecutorPlan
 from hl_quant.common.jsonl_log import append_jsonl
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 from hl_quant.risk.xs_neutrality import check_account
@@ -505,45 +506,40 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                 if eff_use_execution_core
                 else contextlib.nullcontext((adapter, True))
             )
-            with leg_orders as (leg_adapter, leg_entries_ok), httpx.Client(timeout=15.0) as leg_client:
-                leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
-                    leg_adapter,
-                    meta,
-                    post_sl_targets,
-                    fetch_account_fn=lambda: ex.fetch_testnet_account(leg_client, account_addr),
-                    fetch_bbo_fn=lambda cs: ex.two_sided_bbo(ex.fetch_testnet_book_tops(leg_client, cs)),
-                    fetch_reference_px_fn=lambda: {
-                        c: ctx.oracle_px for c, ctx in risk.fetch_testnet_asset_ctxs(leg_client).items()
-                    },
-                    fetch_book_depth_fn=lambda cs: ex.fetch_testnet_book_tops_and_depth(leg_client, cs)[1],
-                    limits=limits,
-                    leg_chase_timeout_s=0.0 if watchdog_only else leg_chase_timeout_s,
-                    max_unhedged_leg_usd=max_unhedged_leg_usd,
-                    max_residual_delta_pct_nav=eff_max_residual_delta_pct_nav,
-                    enable_beta_hedge_fallback=not watchdog_only and leg_entries_ok,
-                    allow_entry_orders=not watchdog_only and leg_entries_ok,
-                    force_residual_unwind=watchdog_only,
-                    foreign_coins=foreign_coin_set,
-                    initial_bbo=bbo,
-                    pair_groups=sa_final_pairs if uses_stat_arb else None,
-                    cancel_unconfirmed_coins=unconfirmed_first_leg_coins or None,
-                    blocked_entry_coins=set(result.get("entry_blocked_coins") or ()) or None,
-                    expected_net_weight=expected_net_weight,
-                )
-            if watchdog_only and eff_audit_log is not None and leg_reconciliation and leg_reconciliation.get("actions"):
-                wd_log_path = eff_audit_log.with_name("hl_testnet_watchdog.jsonl")
-                try:
-                    wd_log_path.parent.mkdir(parents=True, exist_ok=True)
-                    wd_rec = {
-                        "ts_ms": int(time.time() * 1000),
-                        "event": "testnet_orphan_watchdog_reconcile",
-                        "testnet_url": ex.TESTNET_API_URL,
-                        "residual_delta_pct_nav": round(residual_delta_pct_nav, 4),
-                        "leg_reconciliation": leg_reconciliation,
-                    }
-                    append_jsonl(wd_log_path, [wd_rec], max_bytes=10 * 1024 * 1024, keep=2)
-                except OSError:
-                    pass
+            try:
+                with leg_orders as (leg_adapter, leg_entries_ok), httpx.Client(timeout=15.0) as leg_client:
+                    leg_reconciliation = ex.reconcile_unhedged_leg_imbalance(
+                        leg_adapter,
+                        meta,
+                        post_sl_targets,
+                        fetch_account_fn=lambda: ex.fetch_testnet_account(leg_client, account_addr),
+                        fetch_bbo_fn=lambda cs: ex.two_sided_bbo(ex.fetch_testnet_book_tops(leg_client, cs)),
+                        fetch_reference_px_fn=lambda: {
+                            c: ctx.oracle_px for c, ctx in risk.fetch_testnet_asset_ctxs(leg_client).items()
+                        },
+                        fetch_book_depth_fn=lambda cs: ex.fetch_testnet_book_tops_and_depth(leg_client, cs)[1],
+                        limits=limits,
+                        leg_chase_timeout_s=0.0 if watchdog_only else leg_chase_timeout_s,
+                        max_unhedged_leg_usd=max_unhedged_leg_usd,
+                        max_residual_delta_pct_nav=eff_max_residual_delta_pct_nav,
+                        enable_beta_hedge_fallback=not watchdog_only and leg_entries_ok,
+                        allow_entry_orders=not watchdog_only and leg_entries_ok,
+                        force_residual_unwind=watchdog_only,
+                        foreign_coins=foreign_coin_set,
+                        initial_bbo=bbo,
+                        pair_groups=sa_final_pairs if uses_stat_arb else None,
+                        cancel_unconfirmed_coins=unconfirmed_first_leg_coins or None,
+                        blocked_entry_coins=set(result.get("entry_blocked_coins") or ()) or None,
+                        expected_net_weight=expected_net_weight,
+                    )
+            except LegReconcileAborted as aborted:
+                # Record the orders that went out, then stop with the error: nothing more is sent in this run.
+                if watchdog_only:
+                    write_watchdog_log(eff_audit_log, aborted.outcome, residual_delta_pct_nav=residual_delta_pct_nav)
+                write_leg_audit(eff_audit_log, result, aborted.outcome, watchdog=watchdog_only, hwm_usd=hwm)
+                raise
+            if watchdog_only:
+                write_watchdog_log(eff_audit_log, leg_reconciliation, residual_delta_pct_nav=residual_delta_pct_nav)
         if xs_constraints is not None and execute_testnet and account_addr:
             try:
                 with httpx.Client(timeout=15.0) as observer:

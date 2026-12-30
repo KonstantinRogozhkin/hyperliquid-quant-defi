@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from hl_quant import hl_testnet_executor as ex
+from hl_quant.diagnostics.activity_sources import leg_reconciliation_text
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
 from tests.invariants.executor_replay import run_spec
+from tests.test_audit_dec24_execution import META, FakeTestnet, _bbo, _run_live_cli
 
 # --------------------------------------------------------------------------- cycle: stranded leg, sibling orders
 
@@ -40,3 +45,67 @@ def test_stranded_leg_unwind_still_yields_to_a_crossing_sibling_order(tmp_path: 
     out = run_spec(_stranded_leg_spec(crossing), tmp_path / "root", monkeypatch)
     assert "raised" not in out["cycle"], out["cycle"]
     assert out["cycle"]["orders"] == []
+
+
+# --------------------------------------------------------------------------- leg reconciliation: the exchange fails midway
+
+
+class _FlakyTestnet(FakeTestnet):
+    """Fills orders, then drops the connection: the reply to ``lose_reply_at`` or the account read after an order."""
+
+    lose_reply_at = 0
+    lose_account_after = 0
+
+    def place_ioc_order(self, order: Any) -> dict[str, Any]:
+        reply = super().place_ioc_order(order)
+        if len(self.sent) == self.lose_reply_at:
+            raise TimeoutError("reply lost")
+        return reply
+
+    def account(self) -> ex.AccountSnapshot:
+        if self.lose_account_after and len(self.sent) >= self.lose_account_after:
+            raise ConnectionError("account read failed")
+        return super().account()
+
+
+def _audit(root: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (root / "hl_testnet_audit.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("failure", ["lose_account_after", "lose_reply_at"])
+@pytest.mark.parametrize("watchdog", [False, True])
+def test_orders_of_an_interrupted_leg_reconciliation_reach_the_audit_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, watchdog: bool
+) -> None:
+    # BTC is held and ETH is not. The watchdog sells BTC; the normal cycle rests an ETH order first, then chases it.
+    fake = _FlakyTestnet({"BTC": 0.00234}, resting=() if watchdog else ("ETH",))
+    failing_order = 1 if watchdog else 2
+    setattr(fake, failure, failing_order)
+    with pytest.raises(LegReconcileAborted):  # the runner stops with an error, as before
+        _run_live_cli(tmp_path, monkeypatch, fake, extra=("--watchdog-only",) if watchdog else ())
+    assert len(fake.sent) == failing_order, "an order was sent after the failure"
+    legs = [r for r in _audit(tmp_path) if r.get("event") == "leg_reconciliation"]
+    assert [r["status"] for r in legs] == ["aborted"]
+    assert legs[0]["leg_reconciliation"]["status"] == "aborted"
+    sent = legs[0]["orders"]
+    assert [(o["order"]["coin"], o["order"]["side"]) for o in sent] == [fake.sent[-1][:2]]
+    # A lost reply is not a rejection: the order may have filled.
+    assert bool(sent[0].get("status_unknown")) is (failure == "lose_reply_at")
+    assert (tmp_path / "hl_testnet_watchdog.jsonl").is_file() is watchdog
+    assert leg_reconciliation_text(legs[0])[:2] == ("error", "Executor: the leg check was cut short")
+
+
+def test_interrupted_leg_reconciliation_keeps_its_cause_and_the_orders_it_sent() -> None:
+    fake = _FlakyTestnet({"ETH": -0.0586})
+    fake.lose_reply_at = 2
+    limits = ex.RiskLimits(max_entry_oracle_dev_pct=1, min_entry_top5_depth_usd=0, min_entry_depth_order_mult=0, max_child_usd=50.0)
+    with pytest.raises(LegReconcileAborted) as aborted:
+        ex.reconcile_unhedged_leg_imbalance(
+            fake, META, {"BTC": 0.2, "ETH": -0.2}, fetch_account_fn=fake.account, fetch_bbo_fn=lambda _c: _bbo(),  # type: ignore[arg-type]
+            limits=limits, leg_chase_timeout_s=0.0, max_unhedged_leg_usd=25.0, initial_bbo=_bbo(),
+        )
+    assert isinstance(aborted.value.__cause__, TimeoutError)
+    outcome = aborted.value.outcome
+    assert (outcome["status"], outcome["error"]) == ("aborted", "TimeoutError")
+    assert [a["action"] for a in outcome["actions"]] == ["chase_ioc", "chase_ioc"] and len(fake.sent) == 2
+    assert "status_unknown" not in outcome["actions"][0]["response"] and outcome["actions"][1]["response"]["status_unknown"] is True

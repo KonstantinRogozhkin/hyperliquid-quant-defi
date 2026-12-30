@@ -68,6 +68,8 @@ def leg_reconciliation_text(rec: dict[str, Any]) -> tuple[str, str, str, str]:
     listed = "".join(
         f"{o.get('coin')} {signs.get(str(o.get('side')), '')}${as_float(o.get('notional_usd')):,.0f} · " for o in orders[:4]
     )
+    if rec.get("status") == "aborted":
+        return "error", "Executor: the leg check was cut short", "Исполнитель: сверка ног прервана ошибкой", listed
     if rec.get("status") != "ok":
         return "warn", "Executor: positions are not hedged", "Исполнитель: позиции не уравновешены", listed
     return "warn", "Executor evened out the legs", "Исполнитель выровнял ноги пары", listed

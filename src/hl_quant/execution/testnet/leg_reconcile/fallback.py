@@ -11,7 +11,7 @@ from hl_quant.execution.testnet.leg_reconcile.checks import (
     _eff_max_imbalance,
     _reconcile_ioc_passes_stp,
 )
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile, send_order
 from hl_quant.execution.testnet.leverage import _entry_leverage_set
 from hl_quant.risk.precision import _collared_reduce_only_px, _ioc_cross_price, round_hl_size
 from hl_quant.risk.violations import PlannedOrder, _effective_entry_oracle_dev_cap
@@ -137,8 +137,7 @@ def _run_fallback(rc: LegReconcile) -> dict[str, Any] | None:
         if not _reconcile_ioc_passes_stp(rc, ord_fb) or not _entry_leverage_set(rc.adapter, rc.acct, rc.meta[ord_fb.coin], rc.eff_limits):
             rc.failed_fb_coins.add(ord_fb.coin)
             continue
-        resp = rc.adapter.place_ioc_order(ord_fb)
-        rc.actions.append({"action": "fallback_hedge_ioc", "order": ord_fb.to_dict(), "response": resp})
+        resp = send_order(rc, "fallback_hedge_ioc", ord_fb)
         if _order_record_succeeded(resp):
             fb_succeeded += 1
             acct_after = rc.fetch_account_fn()
@@ -222,8 +221,7 @@ def _restore_unwinds(rc: LegReconcile) -> bool:
             tif="Alo",
             reduce_only=True,
         )
-        resp_restore = rc.adapter.place_alo_order(ord_restore)
-        rc.actions.append({"action": "restore_unwind_alo", "order": ord_restore.to_dict(), "response": resp_restore})
+        resp_restore = send_order(rc, "restore_unwind_alo", ord_restore)
         if _order_record_succeeded(resp_restore):
             restored_alo = True
     return restored_alo
