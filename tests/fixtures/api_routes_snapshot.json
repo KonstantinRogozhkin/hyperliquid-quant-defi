@@ -390,6 +390,26 @@
       },
       {
         "dependencies": 0,
+        "endpoint": "allora_status",
+        "endpoint_params": [
+          "request",
+          "response",
+          "hours"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "allora_status",
+        "operation_id": "allora_status_api_v1_allora_status_get",
+        "path": "/api/v1/allora/status",
+        "response_class": "JSONResponse",
+        "response_model": "AlloraStatusResponse",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
         "endpoint": "trade_timeline",
         "endpoint_params": [
           "trade_id",
@@ -1372,6 +1392,26 @@
         "path": "/api/v1/scheduler/status",
         "response_class": "JSONResponse",
         "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "allora_status",
+        "endpoint_params": [
+          "request",
+          "response",
+          "hours"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "allora_status",
+        "operation_id": "allora_status_api_v1_allora_status_get",
+        "path": "/api/v1/allora/status",
+        "response_class": "JSONResponse",
+        "response_model": "AlloraStatusResponse",
         "status_code": null
       },
       {

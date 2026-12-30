@@ -71,6 +71,301 @@
           "title": "ActiveAnomalyModel",
           "type": "object"
         },
+        "AlloraStatusResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/allora/status``: read-only Allora Forge worker & on-chain submission status.",
+          "properties": {
+            "available": {
+              "title": "Available",
+              "type": "boolean"
+            },
+            "local_state_present": {
+              "default": false,
+              "title": "Local State Present",
+              "type": "boolean"
+            },
+            "network": {
+              "title": "Network",
+              "type": "string"
+            },
+            "queried_at_utc": {
+              "title": "Queried At Utc",
+              "type": "string"
+            },
+            "rest_url": {
+              "title": "Rest Url",
+              "type": "string"
+            },
+            "stale": {
+              "default": false,
+              "title": "Stale",
+              "type": "boolean"
+            },
+            "status": {
+              "description": "`ok`, `degraded`, `local_only`, or `unconfigured`.",
+              "title": "Status",
+              "type": "string"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/AlloraSummaryModel"
+            },
+            "topics": {
+              "items": {
+                "$ref": "#/components/schemas/AlloraTopicStatusModel"
+              },
+              "title": "Topics",
+              "type": "array"
+            },
+            "window_hours": {
+              "title": "Window Hours",
+              "type": "number"
+            }
+          },
+          "required": [
+            "available",
+            "status",
+            "network",
+            "rest_url",
+            "window_hours",
+            "queried_at_utc",
+            "stale",
+            "local_state_present",
+            "summary",
+            "topics"
+          ],
+          "title": "AlloraStatusResponse",
+          "type": "object"
+        },
+        "AlloraSummaryModel": {
+          "additionalProperties": true,
+          "description": "Aggregated on-chain counters across all tracked Allora topics.",
+          "properties": {
+            "confirmed_per_hour": {
+              "title": "Confirmed Per Hour",
+              "type": "number"
+            },
+            "confirmed_txs": {
+              "title": "Confirmed Txs",
+              "type": "integer"
+            },
+            "confirmed_unique_nonces": {
+              "title": "Confirmed Unique Nonces",
+              "type": "integer"
+            },
+            "failed_txs": {
+              "title": "Failed Txs",
+              "type": "integer"
+            },
+            "topics_active": {
+              "title": "Topics Active",
+              "type": "integer"
+            },
+            "topics_total": {
+              "title": "Topics Total",
+              "type": "integer"
+            },
+            "topics_watched": {
+              "title": "Topics Watched",
+              "type": "integer"
+            },
+            "topics_with_errors": {
+              "title": "Topics With Errors",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "topics_total",
+            "topics_watched",
+            "topics_active",
+            "topics_with_errors",
+            "confirmed_txs",
+            "failed_txs",
+            "confirmed_unique_nonces",
+            "confirmed_per_hour"
+          ],
+          "title": "AlloraSummaryModel",
+          "type": "object"
+        },
+        "AlloraTopicStatusModel": {
+          "additionalProperties": true,
+          "description": "Status snapshot for a single Allora 15m volatility topic.",
+          "properties": {
+            "asset": {
+              "title": "Asset",
+              "type": "string"
+            },
+            "confirmed_per_hour": {
+              "default": 0.0,
+              "title": "Confirmed Per Hour",
+              "type": "number"
+            },
+            "confirmed_txs": {
+              "default": 0,
+              "title": "Confirmed Txs",
+              "type": "integer"
+            },
+            "confirmed_unique_nonces": {
+              "default": 0,
+              "title": "Confirmed Unique Nonces",
+              "type": "integer"
+            },
+            "failed_txs": {
+              "default": 0,
+              "title": "Failed Txs",
+              "type": "integer"
+            },
+            "latest_confirmed_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Latest Confirmed At Utc"
+            },
+            "latest_confirmed_nonce": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Latest Confirmed Nonce"
+            },
+            "model_composite_oos": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Composite Oos"
+            },
+            "model_qlike_oos": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Qlike Oos"
+            },
+            "model_r2_oos": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model R2 Oos"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "network": {
+              "title": "Network",
+              "type": "string"
+            },
+            "nonlinear_backend": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Nonlinear Backend"
+            },
+            "pred_15m_vol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pred 15M Vol"
+            },
+            "predicted_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Predicted At Utc"
+            },
+            "query_error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query Error"
+            },
+            "topic_id": {
+              "title": "Topic Id",
+              "type": "integer"
+            },
+            "truncated": {
+              "default": false,
+              "title": "Truncated",
+              "type": "boolean"
+            },
+            "worker_address": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Worker Address"
+            }
+          },
+          "required": [
+            "name",
+            "asset",
+            "topic_id",
+            "network",
+            "worker_address",
+            "confirmed_txs",
+            "failed_txs",
+            "confirmed_unique_nonces",
+            "confirmed_per_hour",
+            "latest_confirmed_nonce",
+            "latest_confirmed_at_utc",
+            "truncated",
+            "pred_15m_vol",
+            "predicted_at_utc",
+            "model_r2_oos",
+            "model_qlike_oos",
+            "model_composite_oos",
+            "nonlinear_backend",
+            "query_error"
+          ],
+          "title": "AlloraTopicStatusModel",
+          "type": "object"
+        },
         "AnalyticsCorrelationModel": {
           "additionalProperties": true,
           "properties": {
@@ -4433,6 +4728,49 @@
             }
           },
           "summary": "Activity Log"
+        }
+      },
+      "/api/v1/allora/status": {
+        "get": {
+          "description": "Read-only Allora Forge worker on-chain and model status (TTL-cached, rate-limited).",
+          "operationId": "allora_status_api_v1_allora_status_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "hours",
+              "required": false,
+              "schema": {
+                "default": 12.0,
+                "maximum": 72.0,
+                "minimum": 1.0,
+                "title": "Hours",
+                "type": "number"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AlloraStatusResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Allora Status"
         }
       },
       "/api/v1/analytics": {
@@ -6297,6 +6635,301 @@
           "title": "ActiveAnomalyModel",
           "type": "object"
         },
+        "AlloraStatusResponse": {
+          "additionalProperties": true,
+          "description": "``/api/v1/allora/status``: read-only Allora Forge worker & on-chain submission status.",
+          "properties": {
+            "available": {
+              "title": "Available",
+              "type": "boolean"
+            },
+            "local_state_present": {
+              "default": false,
+              "title": "Local State Present",
+              "type": "boolean"
+            },
+            "network": {
+              "title": "Network",
+              "type": "string"
+            },
+            "queried_at_utc": {
+              "title": "Queried At Utc",
+              "type": "string"
+            },
+            "rest_url": {
+              "title": "Rest Url",
+              "type": "string"
+            },
+            "stale": {
+              "default": false,
+              "title": "Stale",
+              "type": "boolean"
+            },
+            "status": {
+              "description": "`ok`, `degraded`, `local_only`, or `unconfigured`.",
+              "title": "Status",
+              "type": "string"
+            },
+            "summary": {
+              "$ref": "#/components/schemas/AlloraSummaryModel"
+            },
+            "topics": {
+              "items": {
+                "$ref": "#/components/schemas/AlloraTopicStatusModel"
+              },
+              "title": "Topics",
+              "type": "array"
+            },
+            "window_hours": {
+              "title": "Window Hours",
+              "type": "number"
+            }
+          },
+          "required": [
+            "available",
+            "status",
+            "network",
+            "rest_url",
+            "window_hours",
+            "queried_at_utc",
+            "stale",
+            "local_state_present",
+            "summary",
+            "topics"
+          ],
+          "title": "AlloraStatusResponse",
+          "type": "object"
+        },
+        "AlloraSummaryModel": {
+          "additionalProperties": true,
+          "description": "Aggregated on-chain counters across all tracked Allora topics.",
+          "properties": {
+            "confirmed_per_hour": {
+              "title": "Confirmed Per Hour",
+              "type": "number"
+            },
+            "confirmed_txs": {
+              "title": "Confirmed Txs",
+              "type": "integer"
+            },
+            "confirmed_unique_nonces": {
+              "title": "Confirmed Unique Nonces",
+              "type": "integer"
+            },
+            "failed_txs": {
+              "title": "Failed Txs",
+              "type": "integer"
+            },
+            "topics_active": {
+              "title": "Topics Active",
+              "type": "integer"
+            },
+            "topics_total": {
+              "title": "Topics Total",
+              "type": "integer"
+            },
+            "topics_watched": {
+              "title": "Topics Watched",
+              "type": "integer"
+            },
+            "topics_with_errors": {
+              "title": "Topics With Errors",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "topics_total",
+            "topics_watched",
+            "topics_active",
+            "topics_with_errors",
+            "confirmed_txs",
+            "failed_txs",
+            "confirmed_unique_nonces",
+            "confirmed_per_hour"
+          ],
+          "title": "AlloraSummaryModel",
+          "type": "object"
+        },
+        "AlloraTopicStatusModel": {
+          "additionalProperties": true,
+          "description": "Status snapshot for a single Allora 15m volatility topic.",
+          "properties": {
+            "asset": {
+              "title": "Asset",
+              "type": "string"
+            },
+            "confirmed_per_hour": {
+              "default": 0.0,
+              "title": "Confirmed Per Hour",
+              "type": "number"
+            },
+            "confirmed_txs": {
+              "default": 0,
+              "title": "Confirmed Txs",
+              "type": "integer"
+            },
+            "confirmed_unique_nonces": {
+              "default": 0,
+              "title": "Confirmed Unique Nonces",
+              "type": "integer"
+            },
+            "failed_txs": {
+              "default": 0,
+              "title": "Failed Txs",
+              "type": "integer"
+            },
+            "latest_confirmed_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Latest Confirmed At Utc"
+            },
+            "latest_confirmed_nonce": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Latest Confirmed Nonce"
+            },
+            "model_composite_oos": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Composite Oos"
+            },
+            "model_qlike_oos": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Qlike Oos"
+            },
+            "model_r2_oos": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model R2 Oos"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "network": {
+              "title": "Network",
+              "type": "string"
+            },
+            "nonlinear_backend": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Nonlinear Backend"
+            },
+            "pred_15m_vol": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pred 15M Vol"
+            },
+            "predicted_at_utc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Predicted At Utc"
+            },
+            "query_error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query Error"
+            },
+            "topic_id": {
+              "title": "Topic Id",
+              "type": "integer"
+            },
+            "truncated": {
+              "default": false,
+              "title": "Truncated",
+              "type": "boolean"
+            },
+            "worker_address": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Worker Address"
+            }
+          },
+          "required": [
+            "name",
+            "asset",
+            "topic_id",
+            "network",
+            "worker_address",
+            "confirmed_txs",
+            "failed_txs",
+            "confirmed_unique_nonces",
+            "confirmed_per_hour",
+            "latest_confirmed_nonce",
+            "latest_confirmed_at_utc",
+            "truncated",
+            "pred_15m_vol",
+            "predicted_at_utc",
+            "model_r2_oos",
+            "model_qlike_oos",
+            "model_composite_oos",
+            "nonlinear_backend",
+            "query_error"
+          ],
+          "title": "AlloraTopicStatusModel",
+          "type": "object"
+        },
         "AnalyticsCorrelationModel": {
           "additionalProperties": true,
           "properties": {
@@ -10659,6 +11292,49 @@
             }
           },
           "summary": "Activity Log"
+        }
+      },
+      "/api/v1/allora/status": {
+        "get": {
+          "description": "Read-only Allora Forge worker on-chain and model status (TTL-cached, rate-limited).",
+          "operationId": "allora_status_api_v1_allora_status_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "hours",
+              "required": false,
+              "schema": {
+                "default": 12.0,
+                "maximum": 72.0,
+                "minimum": 1.0,
+                "title": "Hours",
+                "type": "number"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/AlloraStatusResponse"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          },
+          "summary": "Allora Status"
         }
       },
       "/api/v1/analytics": {

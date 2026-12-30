@@ -3,7 +3,7 @@
 Инженерная документация автономного full-stack стека **`hyperliquid-quant-defi`**. Проект не зависит от внешних монорепозиториев, PyTorch и DuckDB.
 
 - **`src/hl_quant/`** — Python-пакет: стратегии, микроструктура, маркет-мейкинг, фонд, риск и диагностика.
-- **FastAPI Backend (44 маршрута `/api/v1`)** — read-only телеметрия, OpenMetrics `/metrics`, `/api/v1/portfolios`, `/api/v1/payback`, `/api/v1/diagnostics/doctor` (`INV-01..INV-12`), MetaMask **SIWE** и read-only Bearer-токены `hlro_...` с отзывом по `jti`, спреды фандинга по 17 площадкам.
+- **FastAPI Backend (45 маршрутов `/api/v1`)** — read-only телеметрия, OpenMetrics `/metrics`, `/api/v1/portfolios`, `/api/v1/payback`, `/api/v1/diagnostics/doctor` (`INV-01..INV-12`), MetaMask **SIWE** и read-only Bearer-токены `hlro_...` с отзывом по `jti`, спреды фандинга по 17 площадкам.
 - **Live Desk (React + TypeScript)** — короткое меню «Простой» и полное PRO: фонд, сравнение портфелей, AI Арена, сканер рынка, каталог и конвейер стратегий, доходность и риски, Testnet. Простое объяснение фонда с живыми долями — [hl.rogozhkin.com/wiki](https://hl.rogozhkin.com/wiki).
 - **Docker `worker` (48 UTC-задач)** — paper-книги, сканеры, тик фонда, виртуальные портфели, проверки Testnet и Telegram-алерты. Рядом работает демон `market-data` с живыми ценами.
 - **Фонд** — бумажный, политика **V5 Graduated** из `config/portfolios/autopilot.yaml`.
@@ -32,7 +32,7 @@ flowchart LR
     end
 
     subgraph Desk["API & Live Desk"]
-        API["FastAPI (:8000)<br/>44 Routes · SIWE · Bearer · OpenMetrics"]
+        API["FastAPI (:8000)<br/>45 Routes · SIWE · Bearer · OpenMetrics"]
         SPA["React/TS Live Desk + Grafana<br/>Simple/PRO · EN/RU"]
     end
 

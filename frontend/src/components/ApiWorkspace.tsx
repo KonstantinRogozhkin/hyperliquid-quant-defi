@@ -206,20 +206,9 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     summaryEn: "BTC-deconfounded Testnet post-trade attribution, recent Testnet execution audits, risk probe, and MM session calibration.",
     summaryRu: "Пост-трейд атрибуция Testnet (с очисткой от BTC), последние аудиты исполнений, риск-проба и сессия калибровки MM.",
   },
-  {
-    method: "GET",
-    path: "/api/v1/events/latest",
-    auth: "public",
-    summaryEn: "Latest on-chain event alpha snapshot (whale flows, liquidations) and HyperEVM DeFi lending rates.",
-    summaryRu: "Последний снапшот ончейн-событий (потоки китов, ликвидации) и ставок HyperEVM DeFi.",
-  },
-  {
-    method: "GET",
-    path: "/api/v1/strategies/{strategy_id}",
-    auth: "public",
-    summaryEn: "Detailed strategy tear-sheet: mandate, summary metrics, daily gross/net share price series, positions, and liquidity ladder.",
-    summaryRu: "Детальная карточка стратегии: мандат, сводные метрики, дневная кривая gross/net share price, позиции и лестница ликвидности.",
-  },
+  { method: "GET", path: "/api/v1/events/latest", auth: "public", summaryEn: "Latest on-chain event alpha snapshot (whale flows, liquidations) and HyperEVM DeFi lending rates.", summaryRu: "Последний снапшот ончейн-событий (потоки китов, ликвидации) и ставок HyperEVM DeFi." },
+  { method: "GET", path: "/api/v1/allora/status", auth: "public", params: "hours=12 (1..72)", summaryEn: "Read-only Allora Forge 15m volatility worker status: on-chain confirmed/failed counts, last nonces, forecasts, and OOS R².", summaryRu: "Статус воркеров Allora Forge (15m волатильность): подтверждённые/неудачные ончейн-отправки, последний nonce, прогноз и OOS R²." },
+  { method: "GET", path: "/api/v1/strategies/{strategy_id}", auth: "public", summaryEn: "Detailed strategy tear-sheet: mandate, summary metrics, daily gross/net share price series, positions, and liquidity ladder.", summaryRu: "Детальная карточка стратегии: мандат, сводные метрики, дневная кривая gross/net share price, позиции и лестница ликвидности." },
   {
     method: "GET",
     path: "/api/v1/strategies/{strategy_id}/export.csv",

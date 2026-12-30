@@ -887,3 +887,73 @@ class PortfolioDetailResponse(_FlexibleModel):
     )
     ticks: list[dict[str, Any]]
     rebalances: list[PortfolioRebalanceRecordModel]
+
+
+class AlloraTopicStatusModel(_FlexibleModel):
+    """Status snapshot for a single Allora 15m volatility topic."""
+
+    name: str
+    asset: str
+    topic_id: int
+    network: str
+    worker_address: str | None = None
+    confirmed_txs: int = 0
+    failed_txs: int = 0
+    confirmed_unique_nonces: int = 0
+    confirmed_per_hour: float = 0.0
+    latest_confirmed_nonce: int | None = None
+    latest_confirmed_at_utc: str | None = None
+    truncated: bool = False
+    pred_15m_vol: float | None = None
+    predicted_at_utc: str | None = None
+    model_r2_oos: float | None = None
+    model_qlike_oos: float | None = None
+    model_composite_oos: float | None = None
+    nonlinear_backend: str | None = None
+    query_error: str | None = None
+    model_config = _always_sent(
+        "worker_address",
+        "confirmed_txs",
+        "failed_txs",
+        "confirmed_unique_nonces",
+        "confirmed_per_hour",
+        "latest_confirmed_nonce",
+        "latest_confirmed_at_utc",
+        "truncated",
+        "pred_15m_vol",
+        "predicted_at_utc",
+        "model_r2_oos",
+        "model_qlike_oos",
+        "model_composite_oos",
+        "nonlinear_backend",
+        "query_error",
+    )
+
+
+class AlloraSummaryModel(_FlexibleModel):
+    """Aggregated on-chain counters across all tracked Allora topics."""
+
+    topics_total: int
+    topics_watched: int
+    topics_active: int
+    topics_with_errors: int
+    confirmed_txs: int
+    failed_txs: int
+    confirmed_unique_nonces: int
+    confirmed_per_hour: float
+
+
+class AlloraStatusResponse(_FlexibleModel):
+    """``/api/v1/allora/status``: read-only Allora Forge worker & on-chain submission status."""
+
+    available: bool
+    status: str = Field(description="`ok`, `degraded`, `local_only`, or `unconfigured`.")
+    network: str
+    rest_url: str
+    window_hours: float
+    queried_at_utc: str
+    stale: bool = False
+    local_state_present: bool = False
+    summary: AlloraSummaryModel
+    topics: list[AlloraTopicStatusModel]
+    model_config = _always_sent("stale", "local_state_present")

@@ -4,6 +4,7 @@ import { useLang } from "../i18n";
 import { useColumnSort } from "../tableSort";
 import { ARTIFACT_SORT_SPEC, JOB_SORT_SPEC } from "../tableSorts/opsSorts";
 import type { BuildInfo, OverviewPayload } from "../types";
+import { AlloraStatusCard } from "./AlloraStatusCard";
 import { JobErrors } from "./JobErrors";
 import { GlossarySortTh } from "./SortTh";
 import { KpiLabel, SectionTitle } from "./Tooltip";
@@ -115,10 +116,9 @@ export function SystemWorkspace({
         </div>
       </section>
 
+      <AlloraStatusCard />
       <section className="card">
-        <div className="section-header">
-          <SectionTitle k="secJobs" />
-        </div>
+        <div className="section-header"><SectionTitle k="secJobs" /></div>
         <div className="table-wrap">
           <table>
             <thead>
@@ -173,9 +173,7 @@ export function SystemWorkspace({
       </section>
 
       <section className="card">
-        <div className="section-header">
-          <SectionTitle k="secFreshness" />
-        </div>
+        <div className="section-header"><SectionTitle k="secFreshness" /></div>
         <div className="table-wrap">
           <table>
             <thead>

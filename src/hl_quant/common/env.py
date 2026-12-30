@@ -177,6 +177,15 @@ REGISTRY: tuple[EnvVar, ...] = (
     EnvVar("HL_BACKUP_DIR", "str", "", "Directory of the daily data_backup copies, outside the data volume; unset = off."),
     EnvVar("HL_BACKUP_MAX_TOTAL_GB", "float", "10", "Disk space all data_backup copies may take, in GB."),
     EnvVar("HL_BACKUP_MIN_FREE_GB", "float", "5", "Free disk space data_backup must leave, in GB."),
+    EnvVar("HL_ALLORA_NETWORK", "str", "testnet", "Allora network for read-only worker status (testnet/mainnet)."),
+    EnvVar("HL_ALLORA_REST_URL", "str", "", "Optional Allora Cosmos REST base URL override (public endpoint)."),
+    EnvVar(
+        "HL_ALLORA_WATCH_ADDRESSES",
+        "str",
+        "",
+        "Public Allora worker addresses (allo1..., BTC=allo1..., or JSON map) for read-only status.",
+    ),
+    EnvVar("HL_ALLORA_CACHE_TTL_S", "float", "60", "In-process cache TTL in seconds for /api/v1/allora/status."),
 )
 
 
@@ -359,3 +368,23 @@ def backup_max_total_gb() -> float:
 def backup_min_free_gb() -> float:
     """``HL_BACKUP_MIN_FREE_GB``: free space a backup must leave on the disk."""
     return env_float("HL_BACKUP_MIN_FREE_GB", 5.0, min=0.5)
+
+
+def allora_network() -> str:
+    """``HL_ALLORA_NETWORK``: Allora network for read-only status (default ``testnet``)."""
+    return env_str("HL_ALLORA_NETWORK", "testnet").lower()
+
+
+def allora_rest_url() -> str:
+    """``HL_ALLORA_REST_URL``: optional public Allora Cosmos REST base URL override."""
+    return env_str("HL_ALLORA_REST_URL", "")
+
+
+def allora_watch_addresses() -> str:
+    """``HL_ALLORA_WATCH_ADDRESSES``: public Allora worker address list or JSON map."""
+    return env_str("HL_ALLORA_WATCH_ADDRESSES", "")
+
+
+def allora_cache_ttl_s() -> float:
+    """``HL_ALLORA_CACHE_TTL_S``: in-process cache TTL in seconds for Allora status (default 60s)."""
+    return env_float("HL_ALLORA_CACHE_TTL_S", 60.0, min=5.0, max=600.0)

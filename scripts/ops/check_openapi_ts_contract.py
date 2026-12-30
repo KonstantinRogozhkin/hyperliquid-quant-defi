@@ -60,8 +60,7 @@ CORE_TS_INTERFACES: tuple[str, ...] = (
     "ActivityLogPayload",
     "V2ArchitecturePayload",
     "AuthSessionPayload",
-    "BuildInfo",
-    "NmrHedgePayload",
+    "BuildInfo", "NmrHedgePayload", "AlloraStatusPayload",
 )
 
 ENDPOINT_INTERFACE_CONTRACTS: tuple[tuple[str, str], ...] = (
@@ -76,7 +75,7 @@ ENDPOINT_INTERFACE_CONTRACTS: tuple[tuple[str, str], ...] = (
     ("/api/v1/activity", "ActivityLogPayload"),
     ("/api/v1/auth/session", "AuthSessionPayload"),
     ("/api/v1/build-info.json", "BuildInfo"),
-    ("/api/v1/nmr-hedge", "NmrHedgePayload"),
+    ("/api/v1/nmr-hedge", "NmrHedgePayload"), ("/api/v1/allora/status", "AlloraStatusPayload"),
 )
 
 _CONVERTER_RE = re.compile(r"\{([A-Za-z0-9_]+):[^}]+\}")
