@@ -70,6 +70,12 @@ Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_qua
 14. **Import isolation:** a fresh interpreter importing `hl_quant.execution.adapters.paper_l2` or `hl_quant.data.market_data_bus` loads neither `httpx`, nor `hl_quant.hl_testnet_executor`, nor `hl_quant.hl_mm_avellaneda_stoikov`.
 15. **No wall clock in pure code:** `domain/`, `alpha/`, `risk/` and `portfolio/` never call `time.time`, `time.monotonic`, `datetime.now`, `datetime.utcnow` or similar; callers pass the tick time. The only exceptions are pinned `now if now is not None else time.time()` fallbacks (`_CLOCK_FALLBACK_SITES`, may only shrink).
 
+Two ratchets next to it hold what the package rules cannot see:
+- `tests/invariants/test_import_cycles.py`: module-level imports form no cycle, and with function-local imports counted the largest group of modules that import each other in a circle has at most `MAX_COMPONENT_MODULES` members (7; it was 125 before 2026-12-30). The limit may only go down.
+- `tests/invariants/test_function_length_ratchet.py`: no new function in `src/hl_quant/**` is longer than 200 lines, and the older long ones, frozen in `tests/fixtures/function_lengths_baseline.json`, may only shrink.
+
+The cron slots of the worker jobs exist twice on purpose: in the job table `scheduling/specs.py` and, as plain data for the read-only health view, in `common/job_schedule.py`. `tests/invariants/test_job_schedule_mirror.py` fails when they differ.
+
 ### 2.4 Strangler-Fig Migration Rules for Legacy Flat Modules
 Large legacy flat modules (`hl_mm_avellaneda_stoikov.py`, `hl_autopilot.py`, `hl_testnet_executor.py`) are migrated incrementally without big-bang rewrites:
 1. **Zero-Breakage Re-Export Shims:** Flat top-level modules (`instrument_registry.py`, `order_ledger.py`, `execution_core.py`, `market_data_bus.py`, `low_latency_runner.py`, `hl_analytics_risk.py`, `hl_autopilot.py`, ...) remain valid import paths re-exporting symbols from their new domain packages so existing scripts and tests never break. They are for callers outside the v2 packages only (rule 13); v2 code imports the canonical module.
