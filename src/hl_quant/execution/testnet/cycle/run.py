@@ -72,6 +72,7 @@ def execute_rebalance_cycle(
     pair_controller: PairExecutionController | None = None,
     pair_controller_state_path: Path | None = None,
     xs_constraints: Neutrality | None = None,
+    execution_reference: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -185,5 +186,22 @@ def execute_rebalance_cycle(
         from hl_quant.common.jsonl_log import EXECUTOR_AUDIT_LOG
 
         # flock-serialised, fsynced, rotated past HL_EXECUTOR_AUDIT_MAX_MB (64 MiB ~ a decade of cycles).
-        EXECUTOR_AUDIT_LOG.append(audit_log_path, [{"ts_ms": now_ms or int(time.time() * 1000), **summary}])
+        record = {"ts_ms": now_ms or int(time.time() * 1000), **summary}
+        if execution_reference and cycle_mode == "testnet_live" and not watchdog_reduce_only:
+            record["execution_reference"] = _execution_reference_record(cy, execution_reference)
+        EXECUTOR_AUDIT_LOG.append(audit_log_path, [record])
     return summary
+
+
+def _execution_reference_record(cy: RebalanceCycle, execution_reference: dict[str, Any]) -> dict[str, Any]:
+    """The immutable paper reference of the cycle, private to the audit log. Never feed it back to the order planner."""
+    return {
+        **execution_reference,
+        "decision_ms": cy.ts_now,
+        "post_risk_weights": dict(cy.eff_target_weights),
+        "arrival_mids": {
+            c: (bid + ask) / 2
+            for c, (bid, ask, stamp) in cy.bbo.items()
+            if 0 < bid <= ask and 0 <= cy.ts_now - stamp <= cy.limits.max_stale_feed_sec * 1000
+        },
+    }

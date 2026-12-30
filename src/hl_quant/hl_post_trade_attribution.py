@@ -665,9 +665,8 @@ def fetch_post_trade_snapshot(
     markout_cache_path: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch all read-only post-trade endpoints from Hyperliquid for ``account_address``."""
-    fills_list, fills_complete = fetch_all_user_fills(
-        client, account_address, info_url=info_url, start_time_ms=start_time_ms
-    )
+    fills_cutoff_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000) - 1
+    fills_list, fills_complete = fetch_all_user_fills(client, account_address, info_url=info_url, start_time_ms=start_time_ms)
     funding = fetch_all_user_funding(client, account_address, info_url=info_url, start_time_ms=start_time_ms)
     ch = _post_info_with_retry(client, info_url, {"type": "clearinghouseState", "user": account_address}).json()
     spot = _post_info_with_retry(client, info_url, {"type": "spotClearinghouseState", "user": account_address}).json()
@@ -772,6 +771,7 @@ def fetch_post_trade_snapshot(
         "ledger_complete": ledger_complete,
         "fills": fills_list,
         "fills_complete": fills_complete,
+        "fills_cutoff_ms": fills_cutoff_ms,
         "funding": funding if isinstance(funding, list) else [],
         "clearinghouse": ch if isinstance(ch, dict) else {},
         "spot": spot if isinstance(spot, dict) else {},

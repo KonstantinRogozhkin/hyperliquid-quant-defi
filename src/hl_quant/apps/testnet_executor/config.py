@@ -125,6 +125,7 @@ def _load_targets(
     xs_funding_vr_state_json: Path | None = None,
     micro_alpha_state_json: Path | None = None,
     xs_meta_combiner_state_json: Path | None = None,
+    component_trace: dict[str, dict[str, float]] | None = None,
     allowed_coins: tuple[str, ...] | None = ("*",),
 ) -> dict[str, float]:
     try:
@@ -139,6 +140,7 @@ def _load_targets(
             micro_alpha_state_json=micro_alpha_state_json,
             xs_meta_combiner_state_json=xs_meta_combiner_state_json,
             allowed_coins=allowed_coins,
+            component_trace=component_trace,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
