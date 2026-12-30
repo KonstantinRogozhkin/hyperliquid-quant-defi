@@ -117,6 +117,11 @@ export function AlloraStatusCard() {
   const badge = statusBadgeMeta(payload.status, payload.stale, t);
   const s = payload.summary;
   const windowLabel = fx(payload.window_hours, 0, t("h", "ч"));
+  const anyTruncated = payload.topics.some((topic) => Boolean(topic.truncated));
+  const truncatedTip = t(
+    "Scan reached the 200-tx per-topic cap; counts are a lower bound.",
+    "Достигнут лимит 200 транзакций на топик; значения являются нижней оценкой.",
+  );
 
   return (
     <section
@@ -129,6 +134,11 @@ export function AlloraStatusCard() {
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <h3 className="section-title">{t("Allora Forge 15m Vol Workers", "Воркеры Allora Forge (15m волатильность)")}</h3>
             <span className={`badge ${badge.cls}`}>{badge.label}</span>
+            {anyTruncated && (
+              <span className="badge badge-warn" title={truncatedTip}>
+                {t("Partial", "Частично")}
+              </span>
+            )}
             <span className="badge">{payload.network}</span>
           </div>
           <div className="section-sub">
@@ -165,17 +175,26 @@ export function AlloraStatusCard() {
 
         <div className="card" style={{ padding: 12 }}>
           <div className="kpi-label">{t("Confirmed / h", "Подтвержд. / ч")}</div>
-          <div className="kpi-value">{fmtGrouped(s.confirmed_per_hour, 1)}</div>
+          <div className="kpi-value" title={anyTruncated ? truncatedTip : undefined}>
+            {fmtGrouped(s.confirmed_per_hour, 1)}
+            {anyTruncated ? "+" : ""}
+          </div>
           <div className="kpi-sub">
             {t("Unique nonces", "Уник. nonces")}: {fmtInt(s.confirmed_unique_nonces)}
+            {anyTruncated ? "+" : ""}
           </div>
         </div>
 
         <div className="card" style={{ padding: 12 }}>
           <div className="kpi-label">{t("Confirmed Txs", "Подтв. транзакции")}</div>
-          <div className="kpi-value">{fmtInt(s.confirmed_txs)}</div>
+          <div className="kpi-value" title={anyTruncated ? truncatedTip : undefined}>
+            {fmtInt(s.confirmed_txs)}
+            {anyTruncated ? "+" : ""}
+          </div>
           <div className="kpi-sub">
-            {t("Window", "Окно")} {windowLabel}
+            {anyTruncated
+              ? t(`Window ${windowLabel} (200-tx cap)`, `Окно ${windowLabel} (лимит 200 тx)`)
+              : `${t("Window", "Окно")} ${windowLabel}`}
           </div>
         </div>
 
@@ -211,6 +230,11 @@ export function AlloraStatusCard() {
                 <tr key={topic.name}>
                   <td>
                     <strong>{topic.asset}</strong>
+                    {topic.truncated && (
+                      <span className="badge badge-warn" style={{ marginLeft: 6 }} title={truncatedTip}>
+                        {t("partial", "частично")}
+                      </span>
+                    )}
                     {topic.query_error && (
                       <span className="badge badge-warn" style={{ marginLeft: 6 }}>
                         {t("ERR", "ОШ.")}
@@ -218,8 +242,14 @@ export function AlloraStatusCard() {
                     )}
                   </td>
                   <td className="num mono">{fmtInt(topic.topic_id)}</td>
-                  <td className="num">{fmtGrouped(topic.confirmed_per_hour, 1)}</td>
-                  <td className={`num ${topic.failed_txs > 0 ? "neg" : ""}`}>{fmtInt(topic.failed_txs)}</td>
+                  <td className="num" title={topic.truncated ? truncatedTip : undefined}>
+                    {fmtGrouped(topic.confirmed_per_hour, 1)}
+                    {topic.truncated ? "+" : ""}
+                  </td>
+                  <td className={`num ${topic.failed_txs > 0 ? "neg" : ""}`}>
+                    {fmtInt(topic.failed_txs)}
+                    {topic.truncated ? "+" : ""}
+                  </td>
                   <td className="num mono">
                     {topic.latest_confirmed_nonce !== null ? fmtInt(topic.latest_confirmed_nonce) : "—"}
                   </td>

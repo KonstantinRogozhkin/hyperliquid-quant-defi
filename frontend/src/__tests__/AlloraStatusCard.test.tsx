@@ -200,4 +200,27 @@ describe("AlloraStatusCard", () => {
     expect(screen.getByText("Воркеры Allora Forge (15m волатильность)")).toBeTruthy();
     expect(screen.getByText("Активные топики")).toBeTruthy();
   });
+
+  it("marks truncated on-chain scans as partial lower-bound counts", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          ...POPULATED_PAYLOAD,
+          topics: POPULATED_PAYLOAD.topics.map((topic, idx) =>
+            idx === 0 ? { ...topic, truncated: true } : topic,
+          ),
+        }),
+      }),
+    );
+
+    renderWithLang("en");
+    await waitFor(() => expect(screen.getByText("Partial")).toBeTruthy());
+    expect(screen.getByText("partial")).toBeTruthy();
+    expect(screen.getByText("144+")).toBeTruthy();
+    expect(screen.getByText("11.7+")).toBeTruthy();
+    expect(screen.getByText("2.9+")).toBeTruthy();
+    expect(screen.getByText("Window 12h (200-tx cap)")).toBeTruthy();
+  });
 });

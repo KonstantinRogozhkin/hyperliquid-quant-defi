@@ -10,6 +10,7 @@ Strictly read-only: never reads ``ALLORA_API_KEY``, wallet mnemonics, or exposes
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -42,8 +43,15 @@ DEFAULT_ONCHAIN_TIMEOUT_S = 5.0
 DEFAULT_ONCHAIN_RETRIES = 1
 
 _ALLORA_ADDR_RE = re.compile(r"^allo1[a-z0-9]{8,80}$")
+@dataclass(frozen=True)
+class _CacheEntry:
+    fetched_at_mono: float
+    payload: dict[str, Any]
+    retry_after_mono: float = 0.0
+
+
 _CACHE_LOCK = threading.Lock()
-_STATUS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_STATUS_CACHE: dict[tuple[Any, ...], _CacheEntry] = {}
 
 
 def clear_allora_status_cache() -> None:
@@ -329,16 +337,20 @@ def build_allora_status_payload(
         env_default,
     )
     now_mono = time.monotonic()
-    stale_entry: dict[str, Any] | None = None
+    stale_entry: _CacheEntry | None = None
     with _CACHE_LOCK:
         cached = _STATUS_CACHE.get(cache_key)
         if cached is not None:
-            cached_ts, cached_payload = cached
-            age = now_mono - cached_ts
+            age = now_mono - cached.fetched_at_mono
             if age < ttl_s:
-                return copy.deepcopy(cached_payload)
+                return copy.deepcopy(cached.payload)
             if age < STALE_FALLBACK_TTL_S:
-                stale_entry = cached_payload
+                if cached.retry_after_mono > 0.0 and now_mono < cached.retry_after_mono:
+                    fallback = copy.deepcopy(cached.payload)
+                    fallback["status"] = "degraded"
+                    fallback["stale"] = True
+                    return fallback
+                stale_entry = cached
 
     state, model_meta, has_state = _load_local_artifacts(Path(data_root), DEFAULT_VOL_TOPICS)
     addr_map, default_addr = _merge_addresses(state, env_per_topic, env_default)
@@ -350,7 +362,7 @@ def build_allora_status_payload(
     if not has_state and not has_watch:
         payload = sanitize_json(_unconfigured_payload(network, eff_rest_url, eff_hours, queried_at))
         with _CACHE_LOCK:
-            _STATUS_CACHE[cache_key] = (now_mono, payload)
+            _STATUS_CACHE[cache_key] = _CacheEntry(fetched_at_mono=now_mono, payload=payload)
         return copy.deepcopy(payload)
 
     onchain_by_name: dict[str, dict[str, Any]] = {}
@@ -388,7 +400,14 @@ def build_allora_status_payload(
         summary["topics_watched"] > 0 and summary["topics_with_errors"] == summary["topics_watched"]
     )
     if (onchain_exception or all_watched_errored) and stale_entry is not None:
-        fallback = copy.deepcopy(stale_entry)
+        backoff_s = min(ttl_s, 60.0)
+        with _CACHE_LOCK:
+            _STATUS_CACHE[cache_key] = _CacheEntry(
+                fetched_at_mono=stale_entry.fetched_at_mono,
+                payload=stale_entry.payload,
+                retry_after_mono=now_mono + backoff_s,
+            )
+        fallback = copy.deepcopy(stale_entry.payload)
         fallback["status"] = "degraded"
         fallback["stale"] = True
         return fallback
@@ -415,5 +434,5 @@ def build_allora_status_payload(
         }
     )
     with _CACHE_LOCK:
-        _STATUS_CACHE[cache_key] = (now_mono, payload)
+        _STATUS_CACHE[cache_key] = _CacheEntry(fetched_at_mono=now_mono, payload=payload)
     return copy.deepcopy(payload)

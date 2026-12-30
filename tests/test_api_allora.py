@@ -169,6 +169,21 @@ def test_watch_addresses_ttl_cache_and_stale_fallback(
     assert third["stale"] is True
     assert third["summary"]["confirmed_txs"] == 10
 
+    # Immediate follow-up 1s later hits retry-after backoff -> zero extra upstream call.
+    fake_now[0] = 1046.0
+    fourth = allora_api.build_allora_status_payload(tmp_path, hours=12.0)
+    assert calls == 2
+    assert fourth["status"] == "degraded"
+    assert fourth["stale"] is True
+    assert fourth["summary"]["confirmed_txs"] == 10
+
+    # After backoff window (min(ttl=30, 60) = 30s) expires, upstream is retried once.
+    fake_now[0] = 1080.0
+    fifth = allora_api.build_allora_status_payload(tmp_path, hours=12.0)
+    assert calls == 3
+    assert fifth["status"] == "degraded"
+    assert fifth["stale"] is True
+
 
 def test_endpoint_route_serves_allora_status_and_no_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
