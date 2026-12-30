@@ -541,8 +541,9 @@ class OverviewResponse(_FlexibleModel):
     """``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.
 
     ``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with
-    ``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are
-    passed through as objects; only the cross-cutting blocks are typed here.
+    ``build_info`` and ``system_health_flags``). ``?view=desk`` drops the branches the Live Desk never reads
+    (``overview_views``). Strategy paper states and many diagnostics blocks are passed through as objects;
+    only the cross-cutting blocks are typed here.
     """
 
     generated_at_utc: str

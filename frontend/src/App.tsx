@@ -306,7 +306,7 @@ function Desk() {
   const { session: walletSession } = useWalletSession();
 
   const [data, setData] = useState<OverviewPayload | null>(null);
-  // Which `/api/v1/overview` slice `data` holds: Home fetches a `?include=` subset, every other workspace the full doc.
+  // Which `/api/v1/overview` slice `data` holds: Home fetches a `?include=` subset, every other workspace the "full" scope.
   const [dataScope, setDataScope] = useState<OverviewScope | null>(null);
   const [analytics, setAnalytics] = useState<AnalyticsPayload | null>(null);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);

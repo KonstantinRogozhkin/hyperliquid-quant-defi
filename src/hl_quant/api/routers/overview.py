@@ -1,6 +1,6 @@
 """Portfolio overview.
 
-``/api/v1/overview`` with ETag/304, SWR snapshot and ``include=`` filtering.
+``/api/v1/overview`` with ETag/304, SWR snapshot, ``include=`` filtering and the lighter ``view=desk``.
 
 Part of the ``create_app()`` split; see ``hl_quant.api.routers`` for the shared conventions.
 """
@@ -16,41 +16,29 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 
 from hl_quant.api.context import ApiContext
+from hl_quant.api.overview_payload import PAPER_BOOK_FILES
+from hl_quant.api.overview_views import OverviewView, desk_view
 from hl_quant.api.schemas import OverviewResponse
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 
+# The long-lived sleeves come first and the experimental books after the alpha-pool blocks: the order of the
+# JSON keys has always been this one.
+_SLEEVE_KEYS: tuple[str, ...] = tuple(key for key in PAPER_BOOK_FILES if key in telemetry_sleeve_folders())
 _SUMMARY_KEYS: tuple[str, ...] = (
     "generated_at_utc",
     "autopilot",
     "hlp_metrics",
-    "spot_perp_paper",
-    "cross_dex_paper",
-    "cex_dex_paper",
-    "hip3_paper",
-    "stat_arb_paper",
-    "boros_paper",
-    "micro_alpha_paper",
-    "xsec_alpha_paper",
-    "xs_funding_shock_paper",
-    "xs_session_vol_paper",
-    "xs_clv_pressure_paper",
-    "xs_funding_vr_paper",
-    "listing_short_paper",
-    "promoted_alpha_pool_paper",
+    *_SLEEVE_KEYS,
     "promoted_alpha_pool_summary",
     "forward_paper_summary",
     "uw_feed_summary",
-    "options_vrp_paper",
-    "hip3_tradfi_mm_paper",
-    "hip3_equity_rv_paper",
-    "cex_dex_basis_paper",
-    "crowding_fade_paper",
-    "hlp_flow_liq_paper",
+    *(key for key in PAPER_BOOK_FILES if key not in _SLEEVE_KEYS),
     "paper",
 )
 _ANOMALY_KEYS: tuple[str, ...] = ("circuit_breaker", "reconciliation", "testnet_risk", "testnet_alo_live")
 _SCHEDULER_KEYS: tuple[str, ...] = ("worker_status", "artifact_freshness")
 _INCLUDE_GROUPS = frozenset({"summary", "anomalies", "scheduler", "payback"})
-# Encoded ``?include=`` responses per (ETag, requested keys); the frontend asks for two subsets.
+# Encoded partial responses per (ETag, requested keys, view); the frontend asks for three.
 _INCLUDE_BYTES_CACHE_MAX = 16
 
 _HEALTH_FLAGS = object()
@@ -111,20 +99,32 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
     cache_lock = ctx.cache_lock
     overview_response_cache = ctx.overview_response_cache
     should_warmup = ctx.should_warmup
-    include_bytes_cache: OrderedDict[tuple[str, frozenset[str]], bytes] = OrderedDict()
+    include_bytes_cache: OrderedDict[tuple[str, frozenset[str] | None, OverviewView | None], bytes] = OrderedDict()
 
     def _include_bytes(
-        requested: frozenset[str],
+        requested: frozenset[str] | None,
+        view: OverviewView | None,
         source_etag: str,
         parts: Callable[[], tuple[dict[str, Any], dict[str, Any], list[Any]]],
     ) -> bytes:
-        """Encoded ``?include=`` subset of the full overview that ``source_etag`` names (built from ``parts``)."""
-        cache_key = (source_etag, requested)
+        """Encoded part of the full overview that ``source_etag`` names (built from ``parts``).
+
+        ``requested``: the ``?include=`` keys, ``None`` for all of them; ``view`` drops its branches first.
+        """
+        cache_key = (source_etag, requested, view)
         with cache_lock:
             serialized = include_bytes_cache.get(cache_key)
         if serialized is None:
             stripped, health_flags, active_anomalies = parts()
-            filtered = select_overview_include(stripped, requested, health_flags, active_anomalies, api.sanitize_json)
+            doc = desk_view(stripped, PAPER_BOOK_FILES) if view == "desk" else stripped
+            if requested is None:
+                filtered = {
+                    **api.sanitize_json(doc),
+                    "system_health_flags": health_flags,
+                    "active_anomalies": active_anomalies,
+                }
+            else:
+                filtered = select_overview_include(doc, requested, health_flags, active_anomalies, api.sanitize_json)
             serialized = json.dumps(filtered, allow_nan=False, separators=(",", ":")).encode("utf-8")
         with cache_lock:
             include_bytes_cache[cache_key] = serialized
@@ -140,15 +140,17 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
 
     # Always returns ready ``Response`` bytes, so ``response_model`` only documents the contract.
     @router.get("/api/v1/overview", response_model=OverviewResponse)
-    def overview(request: Request, response: Response, include: str | None = None) -> Any:
+    def overview(
+        request: Request, response: Response, include: str | None = None, view: OverviewView | None = None
+    ) -> Any:
         api._no_store(response)
         inc_raw = str(include or "").strip().lower()
+        everything = not inc_raw or inc_raw == "all"
         ov_fp = _artifact_fingerprint(id(api.collect_dashboard_payload), ttl_seconds=30, include_ttl_bucket=False)
         ov_etag = _weak_etag("overview:all", ov_fp, extra=_freshness_validator(ov_fp, max_age_bucket_s=120))
-        full = not inc_raw or inc_raw == "all"
-        not_mod = _maybe_not_modified(
-            request, response, ov_etag if full else _weak_etag(f"overview:{inc_raw}", (ov_etag,))
-        )
+        full = everything and view is None
+        part_key = f"overview:{'all' if everything else inc_raw}{f'@{view}' if view else ''}"
+        not_mod = _maybe_not_modified(request, response, ov_etag if full else _weak_etag(part_key, (ov_etag,)))
         if not_mod is not None:
             return not_mod
         with cache_lock:
@@ -181,23 +183,23 @@ def register_overview_routes(router: APIRouter, ctx: ApiContext) -> None:
                 media_type="application/json",
                 headers={"Cache-Control": "no-store", "ETag": ov_etag},
             )
-        requested = frozenset(part.strip() for part in inc_raw.split(",") if part.strip())
+        requested = None if everything else frozenset(part.strip() for part in inc_raw.split(",") if part.strip())
         source_etag, parts = ov_etag, _build_include_parts
         if cached_parts is not None and cached_etag:
             with cache_lock:
-                current_ready = (ov_etag, requested) in include_bytes_cache
-            # The home page asks for a subset: cut it from the last full copy, under the same 120s rule.
+                current_ready = (ov_etag, requested, view) in include_bytes_cache
+            # The Live Desk asks for a part: cut it from the last full copy, under the same 120s rule.
             serve_stale = should_warmup and cached_etag != ov_etag and not current_ready and cached_age_s <= 120.0
             if serve_stale:
                 _trigger_overview_bg_refresh(ov_etag)
             if serve_stale or cached_etag == ov_etag:
                 source_etag, parts = str(cached_etag), lambda: cached_parts
-        inc_etag = _weak_etag(f"overview:{inc_raw}", (source_etag,))
+        inc_etag = _weak_etag(part_key, (source_etag,))
         not_mod = _maybe_not_modified(request, response, inc_etag)
         if not_mod is not None:
             return not_mod
         return Response(
-            content=_include_bytes(requested, source_etag, parts),
+            content=_include_bytes(requested, view, source_etag, parts),
             media_type="application/json",
             headers={"Cache-Control": "no-store", "ETag": inc_etag},
         )
