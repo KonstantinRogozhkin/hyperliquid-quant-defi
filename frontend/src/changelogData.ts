@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 20,
   venues: 17,
   invariants: 12,
-  automatedTests: 7283, // 6,791 backend in CI + 492 frontend
+  automatedTests: 7307, // 6,814 backend in CI + 493 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–28, 2026", ru: "18–28 дек 2026" },
+    range: { en: "Dec 18–29, 2026", ru: "18–29 дек 2026" },
     label: {
-      en: "V5 demo fund, strategy trials and risk limits",
-      ru: "Демофонд V5, проверка стратегий и лимиты риска",
+      en: "V5 demo fund and V6 virtual portfolios",
+      ru: "Демофонд V5 и виртуальные портфели V6",
     },
     subtitle: {
-      en: "Strategy comparisons, return reliability and reserve protection",
-      ru: "Сравнение стратегий, достоверность результатов и защита резерва",
+      en: "Strategy comparisons, risk limits and forecast testing",
+      ru: "Сравнение стратегий, лимиты риска и проверка прогнозов",
     },
     accent: "violet",
   },
@@ -605,16 +605,123 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Доходность за срок проверки и точный счётчик циклов",
     },
   },
+  {
+    date: "2026-12-29",
+    shortLabel: "29 Dec",
+    prs: 7,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Five V6 virtual portfolios and volatility forecasts for four assets",
+      ru: "Пять виртуальных портфелей V6 и прогнозы колебаний цен четырёх активов",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-29",
+    era: "ai-arena-v3",
+    date: "2026-12-29",
+    versionTag: "2026-12-29 · 7 PRs",
+    categories: ["ui", "safety", "yield", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Compare five V6 virtual portfolios side by side",
+      ru: "Пять виртуальных портфелей V6 теперь в одной таблице",
+    },
+    summary: {
+      en: "In “Compare portfolios”, find the V6 table. Portfolio A follows the V5 rules in place at launch. Compare the returns and drawdowns of B through E with A to see how each approach behaves under the same risk limits.",
+      ru: "В «Сравнении портфелей» появилась таблица V6. Портфель A повторяет правила V5 на момент запуска. Сравните с ним доходность и просадку портфелей B–E, чтобы увидеть, как ведут себя разные стратегии при одинаковых лимитах риска.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "Select a portfolio name to see its holdings and limits. For example, open B · Defensive to see how much it keeps in reserve. The 27% net annual return shown above the table is a research target.",
+        ru: "Нажмите на название портфеля, чтобы увидеть его состав и лимиты. Например, откройте B · Defensive и посмотрите, сколько средств осталось в резерве. Указанные над таблицей 27% чистой годовой доходности — цель исследования.",
+      },
+      {
+        category: "safety",
+        en: "Each portfolio starts with its own virtual $250\u202F000. The balances stay separate from the fund. Even if a strategy beats A, it cannot move into the fund automatically.",
+        ru: "У каждого портфеля на старте свои виртуальные $250\u202F000. Эти суммы не входят в капитал фонда. Даже если стратегия обгонит A, она не перейдёт в фонд автоматически.",
+      },
+      {
+        category: "yield",
+        en: "The model for Allora estimates how much BTC, ETH, XRP and SOL prices may fluctuate over the next 15 minutes. The model also uses Bitcoin movements for ETH and XRP. The forecast does not predict whether prices will rise or fall.",
+        ru: "Модель для Allora оценивает, насколько сильно могут колебаться цены BTC, ETH, XRP и SOL в ближайшие 15 минут. Для ETH и XRP модель также учитывает колебания цены биткоина. По этому прогнозу нельзя определить направление цены.",
+      },
+      {
+        category: "architecture",
+        en: "Each asset has a separate wallet on the Allora test network. A temporary connection failure for one asset need not interrupt the other three. In CrowdCent, the main forecast now gives the HyperCore model a 30% weight when its predictions are available.",
+        ru: "В тестовой сети Allora у каждого актива свой кошелёк. При временном сбое связи по одному активу остальные три могут продолжать работу. Когда доступен прогноз модели на данных HyperCore, его вес в основном прогнозе CrowdCent составляет 30%.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Virtual portfolios", ru: "Виртуальных портфелей" }, value: "5", tone: "info" },
+      { label: { en: "Starting balance per portfolio", ru: "На старте у каждого" }, value: "$250\u202F000", tone: "violet" },
+      { label: { en: "Net annual return target", ru: "Цель за год после расходов" }, value: "27%", tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "When will the annualized return appear?", ru: "Когда появится годовая доходность?" },
+        subtitle: {
+          en: "A portfolio can already show a gain or loss while the V6 comparison still has zero complete days.",
+          ru: "У портфеля уже может быть прибыль или убыток, даже если в сравнении V6 пока нет ни одного полного дня.",
+        },
+        steps: [
+          {
+            label: { en: "Days live", ru: "Дней в работе" },
+            value: { en: "One account", ru: "Один счёт" },
+            detail: { en: "Each portfolio has its own start date.", ru: "У каждого портфеля своя дата старта." },
+            tone: "info",
+          },
+          {
+            label: { en: "Matched UTC days", ru: "Общие полные дни UTC" },
+            value: { en: "All five", ru: "Все пять" },
+            detail: { en: "Only consecutive full days with matching data for all five count.", ru: "Считаем полные дни подряд, когда все пять счетов оценивали в одно и то же время." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Annualized return", ru: "Пересчёт на год" },
+            value: { en: "30 matched days", ru: "30 общих дней" },
+            detail: { en: "The table shows the net annualized return and the dollar difference versus A once this threshold is met.", ru: "Тогда появятся чистая доходность в пересчёте на год и разница с A в долларах." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Seven updates by topic", ru: "Семь обновлений по направлениям" },
+        subtitle: {
+          en: "Five updates cover Allora, one covers the V6 comparison and one covers the main CrowdCent forecast.",
+          ru: "Пять обновлений касаются Allora, одно — сравнения портфелей V6 и ещё одно — основного прогноза CrowdCent.",
+        },
+        diffSummary: { en: "44 files updated", ru: "Изменено 44 файла" },
+        segments: [
+          { category: "ui", count: 1 },
+          { category: "safety", count: 1 },
+          { category: "yield", count: 3 },
+          { category: "architecture", count: 2 },
+        ],
+      },
+    ],
+    prs: [
+      { number: 536, title: "feat(allora): модель V2 LightGBM Gamma 365d + BTC spillover", date: "2026-12-29" },
+      { number: 535, title: "feat(allora): отдельные кошельки на топик, поллинг 15s и txhash", date: "2026-12-29" },
+      { number: 534, title: "fix(allora): изоляция ретраев по топикам и FeeTier.PRIORITY для Testnet", date: "2026-12-29" },
+      { number: 533, title: "fix(allora): безопасный headless-кошелёк и телеметрия сабмишенов", date: "2026-12-29" },
+      { number: 532, title: "feat(allora): изолированный пакет 15m Volatility воркеров (BTC #79, ETH #80, XRP #81, SOL #82)", date: "2026-12-29" },
+      { number: 531, title: "feat(crowdcent): включить нейтрализацию 0.30 и 30% фич HyperCore в основной Slot 1", date: "2026-12-29" },
+      { number: 530, title: "Запустить пять изолированных виртуальных портфелей V6 с лимитами V5", date: "2026-12-29" },
+    ],
+  },
   {
     id: "daily-2026-12-28",
     era: "ai-arena-v3",
     date: "2026-12-28",
     versionTag: "2026-12-28 · 6 PRs",
     categories: ["ui", "safety", "yield", "architecture"],
-    isFeatured: true,
     title: {
       en: "Why some strategies show a return for the test period",
       ru: "Почему у некоторых стратегий доходность указана за период",
