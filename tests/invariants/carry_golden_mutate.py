@@ -236,7 +236,8 @@ def _baseline_one(args: tuple[str, dict[str, Any], Path]) -> tuple[str, str, lis
         return sid, sc["call"], None, type(exc).__name__
     finally:
         signal.alarm(0)
-    (out_dir / "sc" / f"{sid}.json.gz").write_bytes(gzip.compress(json.dumps(sc, sort_keys=True).encode()))
+    # Keep the key order of the rendered scenario: maps with "btc" and "BTC" depend on it.
+    (out_dir / "sc" / f"{sid}.json.gz").write_bytes(gzip.compress(json.dumps(sc).encode()))
     (out_dir / "out" / f"{sid}.txt.gz").write_bytes(gzip.compress(text.encode()))
     return sid, sc["call"], sorted(hits), "ok"
 
