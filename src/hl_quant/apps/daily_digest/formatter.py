@@ -163,6 +163,37 @@ def _format_numerai_section(sec: dict[str, Any]) -> str:
     return f"<li><b>🧠 Numerai ({total_staked:.2f} NMR в слотах):</b> {detail}</li>"
 
 
+def _format_finzdata_section(sec: dict[str, Any]) -> str:
+    if not sec or sec.get("status") == "unavailable":
+        return ""
+    parts: list[str] = []
+    quad = sec.get("macro_quadrant")
+    if quad:
+        parts.append(f"<code>{html.escape(str(quad))}</code>")
+    prob = sec.get("market_stress_prob")
+    if prob is not None:
+        parts.append(f"стресс {float(prob) * 100:.1f}%")
+    ro = sec.get("risk_off_count")
+    if ro is not None:
+        parts.append(f"risk-off {int(ro)}/7")
+    if sec.get("macro_filter_triggered") and sec.get("macro_filter_scale") is not None:
+        parts.append(f"фильтр {float(sec['macro_filter_scale']):.2f}×")
+    gex = sec.get("spx_net_gex_bn")
+    if gex is not None:
+        parts.append(f"SPX GEX {float(gex):+.1f}B")
+    skew = sec.get("skew")
+    if skew is not None:
+        parts.append(f"SKEW {float(skew):.1f}")
+    high_si = sec.get("high_si_tickers")
+    if isinstance(high_si, list) and high_si:
+        parts.append("SI: " + ", ".join(html.escape(str(x)) for x in high_si[:5]))
+    ver_n = int(sec.get("verified_count") or 0)
+    pub_n = int(sec.get("published_count") or 0)
+    if ver_n or pub_n:
+        parts.append(f"Verified {ver_n} / Hub {pub_n}")
+    return f"<li><b>📡 FinzData:</b> {' · '.join(parts) if parts else html.escape(str(sec.get('status')))}</li>"
+
+
 def format_daily_digest_html(snapshot: dict[str, Any]) -> str:
     """Format the sanitized 4-system snapshot as concise Russian Telegram Rich HTML."""
     gen_at = html.escape(str(snapshot.get("generated_at_utc") or ""))
@@ -174,11 +205,14 @@ def format_daily_digest_html(snapshot: dict[str, Any]) -> str:
     cc: dict[str, Any] = cc_raw if isinstance(cc_raw, dict) else {}
     num_raw = snapshot.get("numerai")
     num: dict[str, Any] = num_raw if isinstance(num_raw, dict) else {}
+    fz_raw = snapshot.get("finzdata")
+    fz: dict[str, Any] = fz_raw if isinstance(fz_raw, dict) else {}
     items = (
         _format_nmr_section(nmr),
         _format_allora_section(allora),
         _format_crowdcent_section(cc),
         _format_numerai_section(num),
+        _format_finzdata_section(fz),
     )
     return (
         "<h1>📊 Ежедневный дайджест · 4 контура</h1>"

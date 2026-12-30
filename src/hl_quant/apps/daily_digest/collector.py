@@ -37,6 +37,8 @@ from hl_quant.common.env import (
 )
 from hl_quant.common.http import make_client
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.data.finzdata_feed import FINZDATA_FEED_DIR_NAME, build_finzdata_feed_view
+from hl_quant.portfolio.finzdata_macro_filter import evaluate_finzdata_macro_scale
 
 _ALLORA_ADDR_RE = re.compile(r"^allo1[a-z0-9]{8,80}$")
 
@@ -588,6 +590,53 @@ def collect_numerai_section(
     }
 
 
+def _count_json_list_entries(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        return sum(1 for r in doc if isinstance(r, dict)) if isinstance(doc, list) else 0
+    except (OSError, ValueError) as exc:
+        note_degraded(__name__, f"digest_finzdata_list_{path.name}", exc)
+        return 0
+
+
+def collect_finzdata_section(data_root: Path) -> dict[str, Any]:
+    """Read FinzData macro/GEX/SI snapshot and Verified/Hub counts (zero network calls)."""
+    view = build_finzdata_feed_view(data_root)
+    feed_dir = data_root / FINZDATA_FEED_DIR_NAME
+    pub_count = _count_json_list_entries(feed_dir / "published_strategies.json")
+    ver_count = _count_json_list_entries(feed_dir / "verified_records.json")
+    if view.get("status") == "unavailable" and pub_count == 0 and ver_count == 0:
+        return {"status": "unavailable"}
+    macro_raw = view.get("macro_model")
+    macro: dict[str, Any] = macro_raw if isinstance(macro_raw, dict) else {}
+    gex_raw = view.get("gex_summary")
+    gex: dict[str, Any] = gex_raw if isinstance(gex_raw, dict) else {}
+    idx_raw = view.get("index_latest")
+    idx: dict[str, Any] = idx_raw if isinstance(idx_raw, dict) else {}
+    si_raw = view.get("short_interest_summary")
+    si: dict[str, Any] = si_raw if isinstance(si_raw, dict) else {}
+    filt = evaluate_finzdata_macro_scale(macro_snapshot=macro or None)
+    high_si_raw = si.get("high_si_tickers")
+    high_si = [str(t) for t in high_si_raw[:10]] if isinstance(high_si_raw, list) else []
+    return {
+        "status": str(view.get("status") or "unavailable"),
+        "as_of_date": view.get("as_of_date"),
+        "age_hours": view.get("age_hours"),
+        "macro_quadrant": macro.get("macro_quadrant"),
+        "market_stress_prob": _opt_float(macro.get("market_stress_prob")),
+        "risk_off_count": _opt_int(macro.get("risk_off_count")),
+        "macro_filter_triggered": bool(filt.get("triggered", False)),
+        "macro_filter_scale": _opt_float(filt.get("scale")),
+        "spx_net_gex_bn": _opt_float(gex.get("spx_net_gex_bn")),
+        "skew": _opt_float(idx.get("SKEW")),
+        "high_si_tickers": high_si,
+        "published_count": pub_count,
+        "verified_count": ver_count,
+    }
+
+
 def run_daily_digest(
     *,
     data_root: Path,
@@ -616,6 +665,9 @@ def run_daily_digest(
             http_client=numerai_http_client,
         ),
     }
+    fz_sec = collect_finzdata_section(data_root)
+    if fz_sec.get("status") != "unavailable":
+        raw_snapshot["finzdata"] = fz_sec
     snapshot = raw_snapshot
     write_json_atomic(data_root / "hl_daily_digest" / "state.json", snapshot)
     rich_html = format_daily_digest_html(snapshot)

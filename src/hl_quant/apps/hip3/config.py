@@ -148,6 +148,9 @@ class Hip3PaperConfig:
     uw_max_borrow_fee_pct: float = 15.0
     uw_borrow_rank_penalty_mult: float = 0.5
     uw_snapshot_max_age_hours: float = 96.0
+    # Opt-in FinzData high short-interest squeeze guard (default False keeps legacy config_hash intact).
+    enable_finzdata_short_squeeze_guard: bool = False
+    finzdata_snapshot_max_age_hours: float = 96.0
 
     @property
     def use_alo_maker_active(self) -> bool:
@@ -166,4 +169,7 @@ class Hip3PaperConfig:
                 "uw_snapshot_max_age_hours",
             ):
                 out.pop(k, None)
+        if not self.enable_finzdata_short_squeeze_guard:
+            out.pop("enable_finzdata_short_squeeze_guard", None)
+            out.pop("finzdata_snapshot_max_age_hours", None)
         return out

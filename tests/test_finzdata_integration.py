@@ -25,9 +25,11 @@ from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfo
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.redaction import redact_secrets
 from hl_quant.data.finzdata_feed import (
+    DEFAULT_FUTURES_ROOTS,
     FinzDataApiError,
     build_finzdata_feed_view,
     fetch_finzdata_daily_bars_for_yf_tickers,
+    is_high_short_interest_symbol,
     run_finzdata_feed_sync,
 )
 from hl_quant.common.job_schedule import JOB_SCHEDULE_BY_NAME
@@ -540,3 +542,81 @@ def test_finzdata_live_schemas_and_mcp_model_fallback(tmp_path: Path) -> None:
     filt = evaluate_finzdata_macro_scale(macro_snapshot=stress_only)
     assert filt["triggered"] is True
     assert filt["scale"] == pytest.approx(0.65)
+
+
+def test_finzdata_futures_roots_and_hip3_short_squeeze_helper() -> None:
+    assert "MET" in DEFAULT_FUTURES_ROOTS
+    assert "ETH" not in DEFAULT_FUTURES_ROOTS
+
+    snap = {
+        "updated_at_utc": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "short_interest_summary": {"high_si_tickers": ["BABA", "HIMS"]},
+    }
+    assert is_high_short_interest_symbol(None, "BABA") == (False, "")
+    assert is_high_short_interest_symbol(snap, "BABA", now_ms=NOW_MS) == (True, "finzdata_high_si")
+    assert is_high_short_interest_symbol(snap, "baba", now_ms=NOW_MS) == (True, "finzdata_high_si")
+    assert is_high_short_interest_symbol(snap, "NVDA", now_ms=NOW_MS) == (False, "")
+    stale_ms = NOW_MS + int(100 * 3_600_000)
+    assert is_high_short_interest_symbol(snap, "BABA", now_ms=stale_ms, max_age_hours=96.0) == (False, "")
+
+    from hl_quant.apps.hip3.config import Hip3PaperConfig
+
+    cfg_off = Hip3PaperConfig()
+    assert "enable_finzdata_short_squeeze_guard" not in cfg_off.to_dict()
+    assert "finzdata_snapshot_max_age_hours" not in cfg_off.to_dict()
+    cfg_on = Hip3PaperConfig(enable_finzdata_short_squeeze_guard=True, finzdata_snapshot_max_age_hours=48.0)
+    assert cfg_on.to_dict()["enable_finzdata_short_squeeze_guard"] is True
+    assert cfg_on.to_dict()["finzdata_snapshot_max_age_hours"] == pytest.approx(48.0)
+
+
+def test_finzdata_digest_section_and_doctor_check(tmp_path: Path) -> None:
+    from hl_quant.apps.daily_digest import format_daily_digest_html, run_daily_digest
+    from hl_quant.diagnostics.reconciliation import build_doctor_diagnostics_payload
+
+    # Absent FinzData feed leaves digest snapshot & doctor checks untouched.
+    res_empty = run_daily_digest(data_root=tmp_path, classic_models=(), crypto_models=(), notify=False)
+    assert "finzdata" not in res_empty["snapshot"]
+    assert "FinzData:" not in res_empty["html"]
+    doc_empty = build_doctor_diagnostics_payload(data_root=tmp_path)
+    assert all(c["check_id"] != "finzdata_feed_health" for c in doc_empty["checks"])
+
+    # Populated feed renders Telegram bullet and OK doctor check.
+    feed_dir = tmp_path / "hl_finzdata_feed"
+    fresh_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    snap_doc = {
+        "schema": "hl_finzdata_feed_v1",
+        "status": "partial",
+        "updated_at_utc": fresh_utc,
+        "as_of_date": "2026-12-30",
+        "macro_model": {"macro_quadrant": "STAGFLATION", "market_stress_prob": 0.9932, "risk_off_count": 3},
+        "gex_summary": {"spx_net_gex_bn": -35.2},
+        "index_latest": {"SKEW": 150.0},
+        "short_interest_summary": {"high_si_tickers": ["BABA", "HIMS"]},
+        "errors_count": 0,
+    }
+    write_json_atomic(feed_dir / "snapshot.json", snap_doc)
+    (feed_dir / "published_strategies.json").write_text('[{"strategy_id": "s1"}]', encoding="utf-8")
+    (feed_dir / "verified_records.json").write_text('[{"strategy_id": "s1"}, {"strategy_id": "s2"}]', encoding="utf-8")
+
+    res_pop = run_daily_digest(data_root=tmp_path, classic_models=(), crypto_models=(), notify=False)
+    fz = res_pop["snapshot"]["finzdata"]
+    assert fz["macro_quadrant"] == "STAGFLATION"
+    assert fz["macro_filter_triggered"] is True
+    assert fz["published_count"] == 1
+    assert fz["verified_count"] == 2
+    html_out = format_daily_digest_html(res_pop["snapshot"])
+    assert "FinzData:" in html_out
+    assert "STAGFLATION" in html_out
+    assert "Verified 2 / Hub 1" in html_out
+    assert "BABA, HIMS" in html_out
+
+    doc_ok = build_doctor_diagnostics_payload(data_root=tmp_path)
+    fz_ok = next(c for c in doc_ok["checks"] if c["check_id"] == "finzdata_feed_health")
+    assert fz_ok["status"] == "OK"
+
+    # Stale (>36h) snapshot flips doctor check to WARN.
+    stale_utc = (datetime.now(timezone.utc) - timedelta(hours=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    write_json_atomic(feed_dir / "snapshot.json", {**snap_doc, "updated_at_utc": stale_utc})
+    doc_stale = build_doctor_diagnostics_payload(data_root=tmp_path)
+    fz_warn = next(c for c in doc_stale["checks"] if c["check_id"] == "finzdata_feed_health")
+    assert fz_warn["status"] == "WARN"

@@ -375,6 +375,47 @@ def build_live_reconciliation_bridge_payload(
     }
 
 
+def _append_finzdata_health_check(
+    data_root: Path,
+    checks: list[dict[str, Any]],
+    active_anomalies: list[dict[str, Any]],
+) -> None:
+    """Append conditional FinzData freshness check without altering legacy baseline snapshots."""
+    if not (data_root / "hl_finzdata_feed" / "snapshot.json").is_file():
+        return
+    from hl_quant.data.finzdata_feed import build_finzdata_feed_view
+    from hl_quant.diagnostics.doctor import anomaly_from_check
+
+    fz_view = build_finzdata_feed_view(data_root)
+    fz_status = str(fz_view.get("status") or "unknown")
+    fz_age_raw = fz_view.get("age_hours")
+    fz_age = _f(fz_age_raw, 0.0) if fz_age_raw is not None else None
+    fz_errs = int(_f(fz_view.get("errors_count"), 0.0))
+    fz_warn = fz_status == "error" or fz_errs > 0 or (fz_age is not None and fz_age > 36.0)
+    fz_summary = (
+        f"FinzData feed {fz_status}: age={fz_age:.1f}h errors={fz_errs}"
+        if fz_age is not None
+        else f"FinzData feed {fz_status}: errors={fz_errs}"
+    )
+    checks.append(
+        _make_check(
+            "finzdata_feed_health",
+            category="data_quality",
+            status="WARN" if fz_warn else "OK",
+            summary=fz_summary,
+            metric_value=round(fz_age, 2) if fz_age is not None else 0.0,
+            threshold=36.0,
+            affected_strategies=["finzdata_feed_daily", "lab_v5_finzdata_macro", "hip3_paper"],
+            hint="Inspect hl_finzdata_feed/snapshot.json and confirm FINZDATA_API_KEY + HL_FINZDATA_FEED_ENABLED=true.",
+            evidence={"status": fz_status, "age_hours": fz_age, "errors_count": fz_errs},
+        )
+    )
+    if fz_warn:
+        active_anomalies.append(
+            anomaly_from_check(checks[-1], code="FINZDATA_FEED_STALE_OR_ERROR", component="finzdata_feed")
+        )
+
+
 def build_doctor_diagnostics_payload(
     data_root: Path,
     *,
@@ -852,8 +893,7 @@ def build_doctor_diagnostics_payload(
     # The checks above read an absent or old artifact as "nothing wrong": say so instead of staying green.
     checks.extend(unverified_checks(data_gaps, invariants))
 
-    # Conditional Unusual Whales immutable vintage integrity check (omitted when feed is absent
-    # so legacy golden snapshots with 10 baseline checks stay byte-identical).
+    # Conditional UW vintage check (omitted when absent to keep baseline snapshots byte-identical).
     if (data_root / "hl_uw_feed" / "snapshot.json").is_file():
         from hl_quant.data.uw_feed import build_uw_feed_view
 
@@ -893,6 +933,7 @@ def build_doctor_diagnostics_payload(
         )
         if uw_warn:
             active_anomalies.append(anomaly_from_check(checks[-1], code="UW_VINTAGE_REVISION", component="uw_feed"))
+    _append_finzdata_health_check(data_root, checks, active_anomalies)
 
     # Health summaries consume the same checks and invariants but never display
     # the independent, full-history report of performance across deployments.
