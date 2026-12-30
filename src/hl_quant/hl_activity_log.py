@@ -435,28 +435,9 @@ def _risk_events(data_root: Path) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- scheduler
 
 
-_JOB_STRATEGY_OVERRIDES: dict[str, str] = {
-    "autopilot_allocator": "autopilot",
-    "stat_arb_exit_monitor": "stat_arb_paper",
-    "xs_meta_combiner": "xs_meta_combiner",
-    "xsec_alpha": "xsec_alpha_paper",
-    "xsec_alpha_paper": "xsec_alpha_paper",
-    "xs_funding_shock": "xs_funding_shock_paper",
-    "xs_funding_shock_paper": "xs_funding_shock_paper",
-    "xs_session_vol": "xs_session_vol_paper",
-    "xs_session_vol_paper": "xs_session_vol_paper",
-    "xs_clv_pressure": "xs_clv_pressure_paper",
-    "xs_clv_pressure_paper": "xs_clv_pressure_paper",
-    "xs_funding_vr": "xs_funding_vr_paper",
-    "xs_funding_vr_paper": "xs_funding_vr_paper",
-    "promoted_alpha_pool": "promoted_alpha_pool_paper",
-    "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
-}
-
-
 def _job_strategy(job: str) -> str | None:
     key = job.strip().lower()
-    return _JOB_STRATEGY_OVERRIDES.get(key) or CANONICAL_STRATEGY_MAP.get(key)
+    return CANONICAL_STRATEGY_MAP.get(key)
 
 
 def _job_level(state: str) -> str:

@@ -16,7 +16,13 @@ from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json, _row_ts_ms
-from hl_quant.domain.strategy_registry import carry_stress_ids, dispersion_stress_ids, xsec_engine_ids
+from hl_quant.domain.strategy_registry import (
+    STRATEGY_REGISTRY,
+    carry_stress_ids,
+    dispersion_stress_ids,
+    event_alpha_sleeve_ids,
+    xsec_engine_ids,
+)
 from hl_quant.common.portfolio_store import portfolio_store
 
 
@@ -506,22 +512,14 @@ def _compute_lookthrough_metrics(
                 lb_beta.setdefault(rid, _f(row["beta_btc"]))
             if row.get("days_tracked") is not None:
                 lb_days[rid] = max(0.0, _f(row["days_tracked"]))
-    lb_beta_aliases: dict[str, float | None] = {
-        "spot_perp_paper": lb_beta.get("spot_perp") if "spot_perp" in lb_beta else lb_beta.get("spot_perp_paper"),
-        "cross_dex_paper": lb_beta.get("cross_dex") if "cross_dex" in lb_beta else lb_beta.get("cross_dex_paper"),
-        "cex_dex_paper": lb_beta.get("cex_dex_paper") if "cex_dex_paper" in lb_beta else lb_beta.get("cex_dex"),
-        "hip3_paper": lb_beta.get("hip3_paper") if "hip3_paper" in lb_beta else lb_beta.get("hip3"),
-        "stat_arb_paper": lb_beta.get("stat_arb_paper") if "stat_arb_paper" in lb_beta else lb_beta.get("stat_arb"),
-        "boros_paper": lb_beta.get("boros_paper") if "boros_paper" in lb_beta else lb_beta.get("boros"),
-        "micro_alpha_paper": lb_beta.get("micro_alpha_paper") if "micro_alpha_paper" in lb_beta else lb_beta.get("micro_alpha"),
-        "xsec_alpha_paper": lb_beta.get("xsec_alpha_paper"),
-        "xs_funding_shock_paper": lb_beta.get("xs_funding_shock_paper"),
-        "xs_session_vol_paper": lb_beta.get("xs_session_vol_paper"),
-        "xs_clv_pressure_paper": lb_beta.get("xs_clv_pressure_paper"),
-        "xs_funding_vr_paper": lb_beta.get("xs_funding_vr_paper"),
-        "listing_short_paper": lb_beta.get("listing_short_paper") if "listing_short_paper" in lb_beta else lb_beta.get("listing_short"),
-        "promoted_alpha_pool_paper": lb_beta.get("promoted_alpha_pool_paper"),
-    }
+    # A leaderboard row is named by the analytics id, the canonical id or the short id of its strategy.
+    lb_beta_aliases: dict[str, float | None] = {}
+    for sid in _STRATEGY_FOLDERS:
+        names = (STRATEGY_REGISTRY.get(sid).analytics_id, sid, sid.removesuffix("_paper"))
+        lb_beta_aliases[sid] = next((lb_beta[name] for name in names if name in lb_beta), None)
+    # Alpha books without a quoted carry: their APR comes from their own equity track. The promoted pool is not
+    # estimated this way.
+    track_apr_sleeves = frozenset(event_alpha_sleeve_ids()) - {"promoted_alpha_pool_paper"}
 
     def _estimate_lookthrough_sleeve_apr_pct(
         sname: str,
@@ -532,7 +530,7 @@ def _compute_lookthrough_metrics(
         s_hlp: float,
     ) -> float:
         swept_reserve_apr = (s_swept_t0 / s_eq) * tier0_apr + (s_hlp / s_eq) * hlp_apr
-        if sname in ("stat_arb_paper", "micro_alpha_paper", "xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper"):
+        if sname in track_apr_sleeves:
             cum_ret: float | None = None
             tot_h = 0.0
             folder = _STRATEGY_FOLDERS.get(sname)

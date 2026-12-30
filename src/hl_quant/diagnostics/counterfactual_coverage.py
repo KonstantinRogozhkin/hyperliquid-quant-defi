@@ -12,10 +12,14 @@ from collections.abc import Iterable
 from typing import Any
 
 from hl_quant.diagnostics.standards import _opt_f, canonical_strategy_id
+from hl_quant.domain.strategy_registry import carry_stress_ids
 
 HIP3_SCAN_MIN_SPREAD_APR_PCT = 10.0
 # Below this share of real samples only a verdict that the cut-off itself proves is given.
 MIN_VERDICT_COVERAGE = 0.80
+# Carry books where a gate event without a direction tag may mean either side of the spread. An untagged spot + perp
+# event is the forward trade (short perp).
+BIDIRECTIONAL_STRATEGIES: frozenset[str] = frozenset(carry_stress_ids()) - {"spot_perp_paper"}
 # A rejection is scored 24 hours later. Spot+Perp alone accepts a longer payback of the round trip at entry
 # (``SpotPerpPaperConfig.max_payback_hours``).
 _ACCEPTED_PAYBACK_H: dict[str, float] = {"spot_perp_paper": 168.0}

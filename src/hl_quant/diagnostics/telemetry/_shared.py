@@ -10,43 +10,13 @@ import math
 from pathlib import Path
 from typing import Any
 
-from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+from hl_quant.domain.strategy_registry import telemetry_sleeve_folders, telemetry_strategy_names
 from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
 
 
 _STRATEGY_FOLDERS: dict[str, str] = telemetry_sleeve_folders()
 
-_STRATEGY_ALIASES: dict[str, str] = {
-    "spot_perp": "spot_perp_paper",
-    "spot_perp_hlp": "spot_perp_paper",
-    "spot_perp_paper": "spot_perp_paper",
-    "cross_dex": "cross_dex_paper",
-    "cross_dex_paper": "cross_dex_paper",
-    "cex_dex": "cex_dex_paper",
-    "cex_dex_paper": "cex_dex_paper",
-    "hip3": "hip3_paper",
-    "hip3_paper": "hip3_paper",
-    "stat_arb": "stat_arb_paper",
-    "stat_arb_paper": "stat_arb_paper",
-    "boros": "boros_paper",
-    "boros_paper": "boros_paper",
-    "micro_alpha": "micro_alpha_paper",
-    "micro_alpha_paper": "micro_alpha_paper",
-    "xsec_alpha": "xsec_alpha_paper",
-    "xsec_alpha_paper": "xsec_alpha_paper",
-    "xs_funding_shock": "xs_funding_shock_paper",
-    "xs_funding_shock_paper": "xs_funding_shock_paper",
-    "xs_session_vol": "xs_session_vol_paper",
-    "xs_session_vol_paper": "xs_session_vol_paper",
-    "xs_clv_pressure": "xs_clv_pressure_paper",
-    "xs_clv_pressure_paper": "xs_clv_pressure_paper",
-    "xs_funding_vr": "xs_funding_vr_paper",
-    "xs_funding_vr_paper": "xs_funding_vr_paper",
-    "listing_short": "listing_short_paper",
-    "listing_short_paper": "listing_short_paper",
-    "promoted_alpha_pool": "promoted_alpha_pool_paper",
-    "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
-}
+_STRATEGY_ALIASES: dict[str, str] = telemetry_strategy_names()
 
 CANONICAL_GATE_REASONS = frozenset(
     {

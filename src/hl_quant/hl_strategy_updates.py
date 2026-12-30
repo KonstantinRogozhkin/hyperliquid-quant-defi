@@ -19,6 +19,7 @@ from hl_quant.domain.strategy_registry import (
     STRATEGY_REGISTRY,
     strategy_mandates,
     updates_route_aliases,
+    updates_strategy_names,
 )
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -28,29 +29,7 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = strategy_mandates()
 
 STRATEGY_ID_ALIASES: dict[str, str] = updates_route_aliases()
 
-UPDATES_CANONICAL_STRATEGY_ALIASES: dict[str, str] = {
-    "spot_perp": "spot_perp_paper",
-    "spot_perp_hlp": "spot_perp_paper",
-    "cross_dex": "cross_dex_paper",
-    "cex_dex": "cex_dex_paper",
-    "stat_arb": "stat_arb_paper",
-    "hip3": "hip3_paper",
-    "boros": "boros_paper",
-    "micro_alpha": "micro_alpha_paper",
-    "xsec_alpha": "xsec_alpha_paper",
-    "xs_funding_shock": "xs_funding_shock_paper",
-    "xs_session_vol": "xs_session_vol_paper",
-    "xs_clv_pressure": "xs_clv_pressure_paper",
-    "xs_funding_vr": "xs_funding_vr_paper",
-    "listing_short": "listing_short_paper",
-    "promoted_alpha_pool": "promoted_alpha_pool_paper",
-    "metamodel_paper": "metamodel",
-    "mm_as_sleeve": "mm_paper_queue",
-    "mm_as": "mm_paper_queue",
-    "testnet_alo": "testnet_alo_live",
-    "testnet_executor": "testnet_alo_live",
-    "autopilot_allocator": "autopilot",
-}
+UPDATES_CANONICAL_STRATEGY_ALIASES: dict[str, str] = updates_strategy_names()
 
 
 def canonicalize_updates_strategy_id(strategy_id: str) -> str:

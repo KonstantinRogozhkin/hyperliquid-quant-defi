@@ -13,59 +13,16 @@ from typing import Any
 
 from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.io import dict_or_empty, read_json_safe
-from hl_quant.domain.strategy_registry import strategy_mode_overrides
+from hl_quant.domain.strategy_registry import canonical_strategy_names, strategy_mode_overrides
 from hl_quant.common.portfolio_store import portfolio_store
 
 # Legacy private aliases kept for backward-compatible re-exports
 # (canonical implementations live in ``hl_quant.common``).
 _read_json = read_json_safe
 
+# Every known name of a strategy (registry) plus the fund's reserves, which are not strategies.
 CANONICAL_STRATEGY_MAP: dict[str, str] = {
-    "spot_perp": "spot_perp_paper",
-    "spot_perp_hlp": "spot_perp_paper",
-    "spot_perp_paper": "spot_perp_paper",
-    "cross_dex": "cross_dex_paper",
-    "cross_dex_paper": "cross_dex_paper",
-    "cex_dex": "cex_dex_paper",
-    "cex_dex_paper": "cex_dex_paper",
-    "hip3": "hip3_paper",
-    "hip3_carry": "hip3_paper",
-    "hip3_paper": "hip3_paper",
-    "stat_arb": "stat_arb_paper",
-    "stat_arb_paper": "stat_arb_paper",
-    "boros": "boros_paper",
-    "boros_yu": "boros_paper",
-    "boros_paper": "boros_paper",
-    "micro_alpha": "micro_alpha_paper",
-    "micro_alpha_paper": "micro_alpha_paper",
-    "xsec_alpha": "xsec_alpha_paper",
-    "xsec_alpha_paper": "xsec_alpha_paper",
-    "xs_funding_shock": "xs_funding_shock_paper",
-    "xs_funding_shock_paper": "xs_funding_shock_paper",
-    "xs_session_vol": "xs_session_vol_paper",
-    "xs_session_vol_paper": "xs_session_vol_paper",
-    "xs_clv_pressure": "xs_clv_pressure_paper",
-    "xs_clv_pressure_paper": "xs_clv_pressure_paper",
-    "xs_funding_vr": "xs_funding_vr_paper",
-    "xs_funding_vr_paper": "xs_funding_vr_paper",
-    "xs_meta_combiner": "xs_meta_combiner",
-    "stat_arb_exit_monitor": "stat_arb_paper",
-    "mm_as": "mm_as",
-    "mm_as_sleeve": "mm_as",
-    "mm_paper_queue": "mm_as",
-    "mm_testnet": "mm_as",
-    "testnet_alo": "testnet_alo",
-    "testnet_alo_live": "testnet_alo",
-    "testnet_executor": "testnet_alo",
-    "metamodel": "metamodel",
-    "metamodel_paper": "metamodel",
-    "listing_short": "listing_short_paper",
-    "listing_short_paper": "listing_short_paper",
-    "promoted_alpha_pool": "promoted_alpha_pool_paper",
-    "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
-    "crisis_cta": "crisis_cta",
-    "autopilot": "autopilot",
-    "autopilot_allocator": "autopilot",
+    **canonical_strategy_names(),
     "tier0_lending_reserve": "tier0_lending_reserve",
     "hlp_savings_reserve": "hlp_savings_reserve",
     "hyperevm_yield_stack": "hyperevm_yield_stack",

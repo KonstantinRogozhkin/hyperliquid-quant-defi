@@ -19,6 +19,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.parquet import read_parquet_file
 from hl_quant.domain.mm_universe import last_mm_universe, markout_60s_of_all_fills_bps
+from hl_quant.domain.strategy_registry import allocator_tick_dirs, carry_sleeve_ids
 from hl_quant.autopilot.config import logger
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
@@ -256,29 +257,9 @@ def _mm_as_dir(data_root: Path) -> Path:
 
 def sleeve_ticks_paths(data_root: Path) -> dict[str, Path]:
     """Each tracked sleeve's ``ticks.parquet`` (the source of its ``full_returns`` track)."""
-    return {
-        "spot_perp_paper": data_root / "hl_spot_perp_paper" / "ticks.parquet",
-        "cross_dex_paper": data_root / "hl_cross_dex_paper" / "ticks.parquet",
-        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "ticks.parquet",
-        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "ticks.parquet",
-        "hip3_paper": data_root / "hl_hip3_paper" / "ticks.parquet",
-        "boros_paper": data_root / "hl_boros_paper" / "ticks.parquet",
-        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
-        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
-        "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "ticks.parquet",
-        "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "ticks.parquet",
-        "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet",
-        "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
-        "promoted_alpha_pool_paper": data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet",
-        "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
-        "mm_as_sleeve": _mm_as_dir(data_root) / "ticks.parquet",
-        "options_vrp_paper": data_root / "hl_options_vrp_paper" / "ticks.parquet",
-        "hip3_tradfi_mm_paper": data_root / "hl_hip3_tradfi_mm_paper" / "ticks.parquet",
-        "hip3_equity_rv_paper": data_root / "hl_hip3_equity_rv_paper" / "ticks.parquet",
-        "cex_dex_basis_paper": data_root / "hl_cex_dex_basis_paper" / "ticks.parquet",
-        "crowding_fade_paper": data_root / "hl_crowding_fade_paper" / "ticks.parquet",
-        "hlp_flow_liq_paper": data_root / "hl_hlp_flow_liq_paper" / "ticks.parquet",
-    }
+    dirs = {name: data_root / folder for name, folder in allocator_tick_dirs().items()}
+    dirs["mm_as_sleeve"] = _mm_as_dir(data_root)
+    return {name: folder / "ticks.parquet" for name, folder in dirs.items()}
 
 
 def compute_liquidity_ladder(
@@ -1074,6 +1055,7 @@ def collect_desk_sleeve_metrics(
             "returns_dt_hours": _sh_dts,
             "venue": _venue,
         }
+    basis_carry_sleeves = carry_sleeve_ids()
     for s_name, t_path in _ticks_by_sleeve.items():
         if s_name not in out:
             continue
@@ -1136,7 +1118,7 @@ def collect_desk_sleeve_metrics(
             out[s_name].setdefault("full_returns_dt_hours", full_dts)
             out[s_name].setdefault("full_returns_end_ms", full_ends)
         if (
-            s_name in ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper")
+            s_name in basis_carry_sleeves
             and isinstance(s_doc, dict)
             and t_path.is_file()
         ):
