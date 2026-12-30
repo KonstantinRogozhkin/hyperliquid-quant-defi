@@ -298,7 +298,7 @@ def test_scheduler_strict_flags_never_use_the_lenient_parser() -> None:
     import hl_quant.scheduling as pkg
 
     found: dict[str, list[bool]] = {name: [] for name in _STRICT_SCHEDULER_FLAGS}
-    for path in Path(pkg.__file__).parent.glob("*.py"):
+    for path in Path(pkg.__file__).parent.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)):
                 continue
@@ -307,7 +307,7 @@ def test_scheduler_strict_flags_never_use_the_lenient_parser() -> None:
                 continue
             callee = ast.unparse(node.func)
             strict_kw = any(k.arg == "strict" and getattr(k.value, "value", None) is True for k in node.keywords)
-            found[name].append(callee == "env_bool_strict" or (callee == "_env_toggle" and strict_kw))
+            found[name].append(callee == "env_bool_strict" or (callee in {"env_toggle", "_env_toggle"} and strict_kw))
     assert found.pop("HL_ENABLE_TESTNET_EXECUTION") == []  # only via testnet_execution_enabled()
     for name, sites in found.items():
         assert sites and all(sites), name

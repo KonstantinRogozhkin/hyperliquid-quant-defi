@@ -4,8 +4,10 @@
 ``hl_quant/scheduler.py``; this package holds the code, cut along its seams:
 
 - ``common``: ``ROOT_DIR``, stderr redaction / extraction and env flag parsing;
-- ``commands``: ``build_carry_sleeve_cmd`` and the per-job argv builders (``job_command_builders``);
-- ``specs``: ``JobSpec``, process planes, enable/credential gates, ``build_job_specs`` and the
+- ``jobs``: the job table, one ``JobDef`` (schedule, limits, gate, command) per job, grouped by module;
+- ``argv``: the vocabulary job commands are declared with (paths, parameters, toggles);
+- ``commands``: ``build_carry_sleeve_cmd`` and other command builders outside the table;
+- ``specs``: runtime ``JobSpec``, process planes, enable/credential gates, ``build_job_specs`` and the
   opt-in v2 jobs;
 - ``base``: the shared ``WorkerScheduler`` state the mixins below are typed against;
 - ``status``: ``hl_worker_status.json`` restore / publish / plane merge and ``hl_worker_runs.jsonl``;
