@@ -1,0 +1,122 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_carry_churn_diagnostics.py::test_cost_burn_separates_entry_times_without_diluting_warning[1-24h]",
+ "now_ms": 1796050000000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "24h",
+  "now_ms": 1796050000000,
+  "trades_payload": {
+   "trades": [
+    {
+     "strategy_id": "hip3_paper",
+     "status": "closed",
+     "closed_at_ms": 1796046400000,
+     "round_trip_cost_usd": 1,
+     "funding_pnl_usd": 0.25,
+     "basis_pnl_usd": 0.75,
+     "gross_alpha_usd": 1,
+     "net_pnl_usd": 0,
+     "notional_usd": 5000,
+     "exit_reason_raw": "apr_decay",
+     "exit_diagnostics": {
+      "premature_exit_flag": false
+     },
+     "opened_at_ms": 1796042799999,
+     "config_hash": "close-config"
+    },
+    {
+     "strategy_id": "hip3_paper",
+     "status": "closed",
+     "closed_at_ms": 1796046400000,
+     "round_trip_cost_usd": 2,
+     "funding_pnl_usd": 0.25,
+     "basis_pnl_usd": 0.75,
+     "gross_alpha_usd": 1,
+     "net_pnl_usd": -1,
+     "notional_usd": 5000,
+     "exit_reason_raw": "apr_decay",
+     "exit_diagnostics": {
+      "premature_exit_flag": false
+     },
+     "opened_at_ms": 1796042800000,
+     "config_hash": "close-config"
+    },
+    {
+     "strategy_id": "hip3_paper",
+     "status": "closed",
+     "closed_at_ms": 1796046400000,
+     "round_trip_cost_usd": 3,
+     "funding_pnl_usd": 0.25,
+     "basis_pnl_usd": 0.75,
+     "gross_alpha_usd": 1,
+     "net_pnl_usd": -2,
+     "notional_usd": 5000,
+     "exit_reason_raw": "apr_decay",
+     "exit_diagnostics": {
+      "premature_exit_flag": false
+     },
+     "opened_at_ms": 1796042800010,
+     "config_hash": "close-config"
+    },
+    {
+     "strategy_id": "hip3_paper",
+     "status": "closed",
+     "closed_at_ms": 1796046400000,
+     "round_trip_cost_usd": 4,
+     "funding_pnl_usd": 0.25,
+     "basis_pnl_usd": 0.75,
+     "gross_alpha_usd": 1,
+     "net_pnl_usd": -3,
+     "notional_usd": 5000,
+     "exit_reason_raw": "apr_decay",
+     "exit_diagnostics": {
+      "premature_exit_flag": false
+     },
+     "opened_at_ms": null,
+     "config_hash": "close-config"
+    },
+    {
+     "strategy_id": "hip3_paper",
+     "status": "closed",
+     "closed_at_ms": 1796046400000,
+     "round_trip_cost_usd": 5,
+     "funding_pnl_usd": 0.25,
+     "basis_pnl_usd": 0.75,
+     "gross_alpha_usd": 1,
+     "net_pnl_usd": null,
+     "notional_usd": 5000,
+     "exit_reason_raw": "apr_decay",
+     "exit_diagnostics": {
+      "premature_exit_flag": false
+     },
+     "opened_at_ms": 1796050000001,
+     "config_hash": "close-config"
+    }
+   ]
+  },
+  "analytics": {
+   "leaderboard": [
+    {
+     "strategy_id": "boros_paper",
+     "pnl_bridge": {
+      "gross_funding_usd": 300,
+      "total_execution_costs_usd": 3,
+      "cost_to_gross_alpha_ratio": 0.01
+     }
+    }
+   ]
+  },
+  "autopilot_attr": {},
+  "mm_diag": {}
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_hip3_paper/state.json": {
+   "__text__": "{\n  \"carry_forward\": {\n    \"start_ms\": 1796042800000\n  }\n}"
+  }
+ }
+}

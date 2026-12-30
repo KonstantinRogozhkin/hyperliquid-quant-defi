@@ -1,0 +1,232 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_pr120_accounting_cohorts_counterfactual_tier0.py::test_inv05_inv06_inv07_since_deploy_cohort_isolation",
+ "now_ms": 1796403600000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "since_deploy",
+  "now_ms": 1796403600000,
+  "build_sha": "newsha",
+  "built_at": "2026-12-04 16:30 UTC"
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_boros_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 24800.0,\n  \"positions\": {\n    \"OLD-MKT\": {\n      \"symbol\": \"OLD-MKT\",\n      \"opened_ms\": 1796382000000,\n      \"hours_to_maturity\": 200.0,\n      \"min_payback_hours_at_entry\": 400.0\n    }\n  }\n}"
+  },
+  "hl_boros_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "market_id",
+     "symbol",
+     "notional_usd",
+     "cost_usd",
+     "hours_held",
+     "round_trip_cost_usd",
+     "final_net_pnl_usd",
+     "paid_back",
+     "exit_reason"
+    ],
+    "dtypes": {
+     "ts_ms": "int64",
+     "action": "str",
+     "market_id": "str",
+     "symbol": "str",
+     "notional_usd": "float64",
+     "cost_usd": "float64",
+     "hours_held": "float64",
+     "round_trip_cost_usd": "float64",
+     "final_net_pnl_usd": "float64",
+     "paid_back": "object",
+     "exit_reason": "str"
+    },
+    "data": [
+     [
+      1796381400000,
+      "OPEN",
+      "m0",
+      "SYM-0",
+      5000.0,
+      5.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796381700000,
+      "CLOSE",
+      "m0",
+      "SYM-0",
+      5000.0,
+      5.0,
+      0.5,
+      10.0,
+      -9.9,
+      false,
+      "below_exit_threshold"
+     ],
+     [
+      1796381460000,
+      "OPEN",
+      "m1",
+      "SYM-1",
+      5000.0,
+      5.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796381760000,
+      "CLOSE",
+      "m1",
+      "SYM-1",
+      5000.0,
+      5.0,
+      0.5,
+      10.0,
+      -9.9,
+      false,
+      "below_exit_threshold"
+     ],
+     [
+      1796381520000,
+      "OPEN",
+      "m2",
+      "SYM-2",
+      5000.0,
+      5.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796381820000,
+      "CLOSE",
+      "m2",
+      "SYM-2",
+      5000.0,
+      5.0,
+      0.5,
+      10.0,
+      -9.9,
+      false,
+      "below_exit_threshold"
+     ],
+     [
+      1796381580000,
+      "OPEN",
+      "m3",
+      "SYM-3",
+      5000.0,
+      5.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796381880000,
+      "CLOSE",
+      "m3",
+      "SYM-3",
+      5000.0,
+      5.0,
+      0.5,
+      10.0,
+      -9.9,
+      false,
+      "below_exit_threshold"
+     ],
+     [
+      1796381640000,
+      "OPEN",
+      "m4",
+      "SYM-4",
+      5000.0,
+      5.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796381940000,
+      "CLOSE",
+      "m4",
+      "SYM-4",
+      5000.0,
+      5.0,
+      0.5,
+      10.0,
+      -9.9,
+      false,
+      "below_exit_threshold"
+     ]
+    ]
+   }
+  },
+  "hl_micro_alpha_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 25000.0,\n  \"positions\": {},\n  \"settlement_positions\": {}\n}"
+  },
+  "hl_micro_alpha_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "action",
+     "coin",
+     "sleeve",
+     "opened_lag_sec",
+     "notional_usd",
+     "cost_usd",
+     "net_pnl_usd"
+    ],
+    "dtypes": {
+     "ts_ms": "int64",
+     "action": "str",
+     "coin": "str",
+     "sleeve": "str",
+     "opened_lag_sec": "float64",
+     "notional_usd": "float64",
+     "cost_usd": "float64",
+     "net_pnl_usd": "float64"
+    },
+    "data": [
+     [
+      1796382000000,
+      "SETTLEMENT_OPEN",
+      "XMR",
+      "settlement_00",
+      420.0,
+      4000.0,
+      1.0,
+      null
+     ],
+     [
+      1796382600000,
+      "SETTLEMENT_CLOSE",
+      "XMR",
+      "settlement_00",
+      420.0,
+      4000.0,
+      1.0,
+      -2.0
+     ]
+    ]
+   }
+  }
+ }
+}

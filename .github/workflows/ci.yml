@@ -33,9 +33,9 @@ permissions:
   contents: read
 
 jobs:
-  # Python gate = typecheck ∥ unit ∥ docker-smoke, aggregated into the required `tests` check.
-  # pyright (~2-4 min) used to run serially before pytest in one job; running them on separate
-  # runners keeps every check while the wall time becomes the slower of the two.
+  # Python gate = typecheck ∥ unit (3 parts) ∥ docker-smoke, aggregated into the required `tests` check.
+  # Separate runners keep every check while the wall time becomes the slowest of them.
+  # A push to main that starts release.yml is verified there (the same typecheck and unit jobs, exact SHA).
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -79,7 +79,14 @@ jobs:
           fi
           echo "Changed files:"
           printf '%s\n' "$CHANGED"
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/(grafana|wiki)/|docs/(DEPLOYMENT_DOKPLOY|threat-model)\.md$|(README|AGENTS)\.md$|\.agents/skills/|\.env\.example$|frontend/src/(types\.ts|fundPolicy\.json|components/ApiWorkspace\.tsx)$|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|docker-compose\.v2-dev\.yml$|\.github/workflows/(ci|release|prod-drift)\.yml$|\.github/actions/)'; then
+          # Any error of the script leaves the answer empty, and the checks run here.
+          if [ "$EVENT_NAME" = "push" ] && [ "$(printf '%s\n' "$CHANGED" | python3 scripts/ops/release_verifies_push.py)" = "true" ]; then
+            echo "::notice title=Verified by the release::release.yml runs the Python checks (verify-*) for this push"
+            echo "run_py=false" >> "$GITHUB_OUTPUT"
+            echo "run_docker=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(src/|tests/|scripts/|config/|docs/(grafana|wiki)/|docs/(DEPLOYMENT_DOKPLOY|threat-model)\.md$|(README|AGENTS)\.md$|\.agents/skills/|\.env\.example$|frontend/src/(types(\.generated)?\.ts|types/[^/]+\.ts|fundPolicy\.json|components/ApiWorkspace\.tsx)$|Makefile$|pyproject\.toml$|uv\.lock$|\.dockerignore$|docker/|docker-compose\.yml$|docker-compose\.dokploy\.yml$|docker-compose\.v2-dev\.yml$|\.github/workflows/(ci|release|prod-drift)\.yml$|\.github/actions/)'; then
             echo "run_py=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_py=false" >> "$GITHUB_OUTPUT"
@@ -112,6 +119,10 @@ jobs:
   unit:
     needs: changes
     if: needs.changes.outputs.run_py == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
@@ -124,11 +135,20 @@ jobs:
 
       - uses: ./.github/actions/setup-python-dev
 
-      - name: Run lint, portfolio replay and unit tests
+      - name: Run lint and portfolio replay
+        if: matrix.shard == 1
         run: |
           .venv/bin/ruff check src scripts tests
           make check-portfolio
-          .venv/bin/pytest -q --tb=short -p no:cacheprovider
+
+      - name: Run unit tests of this part
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          files="$(.venv/bin/python scripts/ops/ci_test_shard.py "$SHARD" "$SHARDS")"
+          .venv/bin/pytest -q --tb=short -p no:cacheprovider $files
 
   docker-smoke:
     needs: changes
@@ -242,8 +262,8 @@ jobs:
             echo "run_fe=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # config/ and src/ entries: files read by frontend/src/__tests__/strategyPolicyMirror.test.ts.
-          if printf '%s\n' "$CHANGED" | grep -Eq '^(frontend/|config/(portfolios|strategies)/|src/hl_quant/(scheduling/commands|alpha/xsec/config|apps/hip3/config|autopilot/portfolios/allocators|autopilot/risk_budget|autopilot/config|autopilot/yield_stack|portfolio/issuer_peg|hl_xs_funding_vr_paper)\.py$|scripts/analytics/run_hl_(spot_perp|hip3)_paper_tick\.py$|Makefile$|\.dockerignore$|docker/frontend\.Dockerfile$|docker/nginx\.conf$|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
+          # config/ and src/ entries: files read by strategyPolicyMirror.test.ts and overviewDeskView.test.ts in frontend/src/__tests__/.
+          if printf '%s\n' "$CHANGED" | grep -Eq '^(frontend/|config/(portfolios|strategies)/|src/hl_quant/(api/overview_views|scheduling/jobs/(carry|xs)|alpha/xsec/config|apps/hip3/config|autopilot/portfolios/allocators|autopilot/risk_budget|autopilot/config|autopilot/yield_stack|portfolio/issuer_peg|hl_xs_funding_vr_paper)\.py$|scripts/analytics/run_hl_(spot_perp|hip3)_paper_tick\.py$|Makefile$|\.dockerignore$|docker/frontend\.Dockerfile$|docker/nginx\.conf$|docker-compose\.yml$|docker-compose\.dokploy\.yml$|\.github/workflows/(ci|release)\.yml$)'; then
             echo "run_fe=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_fe=false" >> "$GITHUB_OUTPUT"

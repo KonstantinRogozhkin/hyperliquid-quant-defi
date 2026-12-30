@@ -29,13 +29,36 @@
               "type": "string"
             },
             "metric_value": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Metric Value"
             },
             "severity": {
+              "description": "`critical` or `warning`.",
               "title": "Severity",
               "type": "string"
             },
             "threshold": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Threshold"
             }
           },
@@ -59,18 +82,11 @@
               "type": "array"
             },
             "labels": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Labels"
+              "additionalProperties": {
+                "type": "string"
+              },
+              "title": "Labels",
+              "type": "object"
             },
             "matrix": {
               "items": {
@@ -118,14 +134,8 @@
               "type": "object"
             },
             "deploy_epoch": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/DeployEpochModel"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/DeployEpochModel",
+              "title": "Deploy Epoch"
             },
             "generated_at_utc": {
               "title": "Generated At Utc",
@@ -148,34 +158,20 @@
               "type": "object"
             },
             "methodology": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Methodology"
+              "additionalProperties": true,
+              "title": "Methodology",
+              "type": "object"
             },
             "risk_exposure": {
               "$ref": "#/components/schemas/AnalyticsRiskExposureModel"
             },
             "strategy_readiness": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Strategy Readiness"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Strategy Readiness",
+              "type": "array"
             },
             "tier0_benchmark": {
               "anyOf": [
@@ -190,26 +186,12 @@
               "title": "Tier0 Benchmark"
             },
             "window": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Window"
+              "title": "Window",
+              "type": "string"
             },
             "window_applied": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Window Applied"
+              "title": "Window Applied",
+              "type": "boolean"
             }
           },
           "required": [
@@ -407,7 +389,10 @@
           },
           "required": [
             "build_sha",
-            "epoch_id"
+            "epoch_id",
+            "started_at_utc",
+            "cutoff_ms",
+            "source"
           ],
           "title": "DeployEpochModel",
           "type": "object"
@@ -943,9 +928,21 @@
               "type": "string"
             },
             "metric_value": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Metric Value"
             },
             "status": {
+              "description": "`OK`, `WARN` or `CRIT`.",
               "title": "Status",
               "type": "string"
             },
@@ -954,6 +951,17 @@
               "type": "string"
             },
             "threshold": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Threshold"
             }
           },
@@ -961,7 +969,12 @@
             "check_id",
             "category",
             "status",
-            "summary"
+            "summary",
+            "metric_value",
+            "threshold",
+            "affected_strategies",
+            "hint",
+            "evidence"
           ],
           "title": "DoctorCheckModel",
           "type": "object"
@@ -1013,6 +1026,7 @@
               "type": "object"
             },
             "overall_status": {
+              "description": "`OK`, `WARN` or `CRIT`.",
               "title": "Overall Status",
               "type": "string"
             },
@@ -1040,7 +1054,8 @@
             "window",
             "deploy_epoch",
             "overall_status",
-            "summary"
+            "summary",
+            "checks"
           ],
           "title": "DoctorDiagnosticsResponse",
           "type": "object"
@@ -1079,7 +1094,6 @@
           "description": "One isolated 48h forward-paper OOS candidate (0% capital, outside PAP registry).",
           "properties": {
             "active_positions": {
-              "default": 0,
               "title": "Active Positions",
               "type": "integer"
             },
@@ -1099,7 +1113,6 @@
               "type": "string"
             },
             "capital_weight_pct": {
-              "default": 0.0,
               "title": "Capital Weight Pct",
               "type": "number"
             },
@@ -1137,22 +1150,18 @@
               "title": "Family"
             },
             "fee_drag_pct": {
-              "default": 0.0,
               "title": "Fee Drag Pct",
               "type": "number"
             },
             "funding_pnl_usd": {
-              "default": 0.0,
               "title": "Funding Pnl Usd",
               "type": "number"
             },
             "gate_ready": {
-              "default": false,
               "title": "Gate Ready",
               "type": "boolean"
             },
             "gross_exposure_pct": {
-              "default": 0.0,
               "title": "Gross Exposure Pct",
               "type": "number"
             },
@@ -1168,12 +1177,10 @@
               "title": "Group"
             },
             "initial_capital_usd": {
-              "default": 25000.0,
               "title": "Initial Capital Usd",
               "type": "number"
             },
             "isolated_from_capital": {
-              "default": true,
               "title": "Isolated From Capital",
               "type": "boolean"
             },
@@ -1211,32 +1218,26 @@
               "title": "Last Rebalance Utc"
             },
             "live_hours": {
-              "default": 0.0,
               "title": "Live Hours",
               "type": "number"
             },
             "maker_nav_usd": {
-              "default": 25000.0,
               "title": "Maker Nav Usd",
               "type": "number"
             },
             "maker_return_pct": {
-              "default": 0.0,
               "title": "Maker Return Pct",
               "type": "number"
             },
             "max_dd_pct": {
-              "default": 0.0,
               "title": "Max Dd Pct",
               "type": "number"
             },
             "nav_usd": {
-              "default": 25000.0,
               "title": "Nav Usd",
               "type": "number"
             },
             "net_return_pct": {
-              "default": 0.0,
               "title": "Net Return Pct",
               "type": "number"
             },
@@ -1274,12 +1275,10 @@
               "title": "Rank"
             },
             "rebalance_cycles": {
-              "default": 0,
               "title": "Rebalance Cycles",
               "type": "integer"
             },
             "rebalance_hours": {
-              "default": 48,
               "title": "Rebalance Hours",
               "type": "integer"
             },
@@ -1295,17 +1294,22 @@
               "title": "Research Sharpe"
             },
             "signal_version": {
-              "default": 1,
-              "title": "Signal Version",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Above 1: the signal was corrected and the track restarted; results of the older signal are kept apart.",
+              "title": "Signal Version"
             },
             "status": {
-              "default": "pending",
               "title": "Status",
               "type": "string"
             },
             "target_cycles": {
-              "default": 15,
               "title": "Target Cycles",
               "type": "integer"
             },
@@ -1332,9 +1336,16 @@
               "title": "Tier"
             },
             "traded_cycles": {
-              "default": 0,
-              "title": "Traded Cycles",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Rebalances with a trade or an open book: the only ones the gate counts towards `target_cycles`.",
+              "title": "Traded Cycles"
             },
             "venues": {
               "items": {
@@ -1345,7 +1356,26 @@
             }
           },
           "required": [
-            "candidate_id"
+            "candidate_id",
+            "venues",
+            "rebalance_hours",
+            "status",
+            "capital_weight_pct",
+            "isolated_from_capital",
+            "initial_capital_usd",
+            "nav_usd",
+            "maker_nav_usd",
+            "net_return_pct",
+            "maker_return_pct",
+            "fee_drag_pct",
+            "funding_pnl_usd",
+            "max_dd_pct",
+            "live_hours",
+            "rebalance_cycles",
+            "target_cycles",
+            "active_positions",
+            "gross_exposure_pct",
+            "gate_ready"
           ],
           "title": "ForwardPaperCandidateModel",
           "type": "object"
@@ -1362,7 +1392,6 @@
               "type": "array"
             },
             "capital_weight_pct": {
-              "default": 0.0,
               "title": "Capital Weight Pct",
               "type": "number"
             },
@@ -1389,7 +1418,6 @@
               "title": "Current Market Phase Raw"
             },
             "isolated_from_capital": {
-              "default": true,
               "title": "Isolated From Capital",
               "type": "boolean"
             },
@@ -1424,6 +1452,12 @@
               "type": "object"
             }
           },
+          "required": [
+            "isolated_from_capital",
+            "capital_weight_pct",
+            "venue_health",
+            "candidates"
+          ],
           "title": "ForwardPaperSummaryModel",
           "type": "object"
         },
@@ -1587,6 +1621,9 @@
             }
           },
           "required": [
+            "quote_lifetime_p50_sec",
+            "calibration_window_sec",
+            "horizon_to_calib_ratio",
             "status"
           ],
           "title": "HorizonCalibrationAuditModel",
@@ -1663,6 +1700,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Live P&L of the MM's own Testnet sub-account (`null` until the `mm_testnet_live` job has run).",
               "title": "Testnet Live"
             },
             "tkan_health": {
@@ -1704,14 +1742,17 @@
             "paused_coins_count",
             "active_quoting_ratio",
             "tkan_health",
-            "horizon_calibration_audit"
+            "venue_fee_viability",
+            "horizon_calibration_audit",
+            "universe_selector_audit",
+            "fill_toxicity_matrix"
           ],
           "title": "MmDiagnosticsResponse",
           "type": "object"
         },
         "OverviewResponse": {
           "additionalProperties": true,
-          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are\npassed through as objects; only the cross-cutting blocks are typed here.",
+          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). ``?view=desk`` drops the branches the Live Desk never reads\n(``overview_views``). Strategy paper states and many diagnostics blocks are passed through as objects;\nonly the cross-cutting blocks are typed here.",
           "properties": {
             "active_anomalies": {
               "anyOf": [
@@ -1983,19 +2024,12 @@
           "description": "``/api/v1/payback`` (``PaybackPayload``); also the ``payback`` block of ``/overview``.",
           "properties": {
             "boros_locks": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Boros Locks"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Boros Locks",
+              "type": "array"
             },
             "churn_detectors": {
               "items": {
@@ -2006,50 +2040,32 @@
               "type": "array"
             },
             "closed_summary": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Closed Summary"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Closed Summary",
+              "type": "array"
             },
             "fund_positions": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Fund Positions"
+              "description": "What the fund holds, in fund dollars. Absent on an older backend; `[]` when it holds nothing.",
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Fund Positions",
+              "type": "array"
             },
             "generated_at_utc": {
               "title": "Generated At Utc",
               "type": "string"
             },
             "go_live_gate": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/PaybackGoLiveGateModel"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/PaybackGoLiveGateModel",
+              "title": "Go Live Gate"
             },
             "open_positions": {
+              "description": "Positions of the paper books, each in its own dollars.",
               "items": {
                 "additionalProperties": true,
                 "type": "object"
@@ -2062,19 +2078,12 @@
               "type": "string"
             },
             "recent_closed_deals": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Recent Closed Deals"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Recent Closed Deals",
+              "type": "array"
             },
             "strategies": {
               "items": {
@@ -2166,6 +2175,7 @@
               "type": "string"
             },
             "kind": {
+              "description": "`tier0` or `buy_and_hold`.",
               "title": "Kind",
               "type": "string"
             },
@@ -2256,16 +2266,9 @@
               "title": "Trial"
             },
             "v6_study": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "V6 Study"
+              "additionalProperties": true,
+              "title": "V6 Study",
+              "type": "object"
             }
           },
           "required": [
@@ -2369,6 +2372,7 @@
               "title": "Gross Exposure Usd"
             },
             "group": {
+              "description": "`PortfolioGroup`: `fund`, `fund_sleeve`, `live`, `book` or `sandbox`.",
               "title": "Group",
               "type": "string"
             },
@@ -2452,6 +2456,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Set once the live overlay is applied (see `PortfolioPnlBasis`).",
               "title": "Pnl Basis"
             },
             "pnl_usd": {
@@ -2499,7 +2504,8 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Virtual fund portfolios (`pf_*`) only: Promotion Gate against the live fund. Read only."
             },
             "return_7d_pct": {
               "anyOf": [
@@ -2568,6 +2574,7 @@
               "title": "Starting Capital Usd"
             },
             "status": {
+              "description": "`PortfolioStatus`: `running`, `paused`, `stale` or `unknown`.",
               "title": "Status",
               "type": "string"
             }
@@ -2668,7 +2675,7 @@
         },
         "PortfolioDetailResponse": {
           "additionalProperties": true,
-          "description": "``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio in full.",
+          "description": "``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio\n(``autopilot`` or ``pf_<id>``) in full.",
           "properties": {
             "id": {
               "title": "Id",
@@ -2699,6 +2706,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Minute loss-budget estimate of the portfolio (`risk_watch.json` without private fallback prices).",
               "title": "Risk Watch"
             },
             "row": {
@@ -2806,18 +2814,11 @@
           "description": "Normalized Autopilot state of one fund portfolio; only the fields the portfolio page reads are typed.",
           "properties": {
             "actual_weights": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "number"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Actual Weights"
+              "additionalProperties": {
+                "type": "number"
+              },
+              "title": "Actual Weights",
+              "type": "object"
             },
             "last_rebalance_ms": {
               "anyOf": [
@@ -2853,59 +2854,32 @@
               "title": "Rebalances Count"
             },
             "risk_telemetry": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Risk Telemetry"
+              "additionalProperties": true,
+              "title": "Risk Telemetry",
+              "type": "object"
             },
             "sleeve_allocations_usd": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "number"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Sleeve Allocations Usd"
+              "additionalProperties": {
+                "type": "number"
+              },
+              "title": "Sleeve Allocations Usd",
+              "type": "object"
             },
             "sleeves": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Sleeves"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Sleeves",
+              "type": "array"
             },
             "target_weights": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "number"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Target Weights"
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Fractions of equity (0.12 = 12%).",
+              "title": "Target Weights",
+              "type": "object"
             }
           },
           "title": "PortfolioDetailStateModel",
@@ -2961,6 +2935,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Set once the live overlay is applied: true = live price, false = last tick's price.",
               "title": "Live"
             },
             "mark_px": {
@@ -3071,13 +3046,14 @@
         },
         "PortfolioPromotionModel": {
           "additionalProperties": true,
-          "description": "Promotion Gate of a virtual ``pf_*`` portfolio against the live fund (read only).",
+          "description": "Promotion Gate of a virtual ``pf_*`` portfolio: its daily excess over Tier-0 minus the live fund's, on the\ncompleted UTC days both cover, scored with the forward trial's rule. ``ready`` never switches the fund.",
           "properties": {
             "baseline": {
               "title": "Baseline",
               "type": "string"
             },
             "blockers": {
+              "description": "`collecting`, `ci_not_above_zero`, `depends_on_best_day`, `drawdown`, `fails_double_costs`.",
               "items": {
                 "type": "string"
               },
@@ -3087,9 +3063,16 @@
             "ci95_usd": {
               "anyOf": [
                 {
-                  "items": {
-                    "type": "number"
-                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
                   "type": "array"
                 },
                 {
@@ -3187,6 +3170,7 @@
         },
         "PortfolioRebalanceRecordModel": {
           "additionalProperties": true,
+          "description": "One row of a fund portfolio's ``rebalances.jsonl``.",
           "properties": {
             "cost_usd": {
               "anyOf": [
@@ -3252,6 +3236,7 @@
                   "type": "null"
                 }
               ],
+              "description": "The limit a `paper_risk_budget` cut hit, its coin if any, and the held share against the limit, % of NAV.",
               "title": "Risk Limit"
             },
             "risk_limit_pct": {
@@ -3411,13 +3396,16 @@
             "requested_window",
             "effective_window",
             "window_applied",
+            "window_note",
             "deploy_epoch",
             "strategy_id",
             "mode",
             "paper_return_bps",
             "live_return_bps",
             "total_tracking_diff_bps",
-            "bridge_components_bps"
+            "bridge_components_bps",
+            "worst_offenders",
+            "data_completeness"
           ],
           "title": "ReconciliationBridgeResponse",
           "type": "object"
@@ -3531,18 +3519,12 @@
               "type": "array"
             },
             "invariants_summary": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Invariants Summary"
+              "additionalProperties": true,
+              "title": "Invariants Summary",
+              "type": "object"
             },
             "overall_status": {
+              "description": "`OK`, `WARN` or `CRIT`.",
               "title": "Overall Status",
               "type": "string"
             },
@@ -3587,17 +3569,41 @@
               "type": "string"
             },
             "metric_value": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Metric Value"
             },
             "severity": {
+              "description": "`critical`, `warning` or `info`.",
               "title": "Severity",
               "type": "string"
             },
             "status": {
+              "description": "`PASS`, `WARN` or `FAIL`.",
               "title": "Status",
               "type": "string"
             },
             "threshold": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Threshold"
             }
           },
@@ -3608,7 +3614,10 @@
             "severity",
             "component",
             "formula",
-            "message"
+            "message",
+            "metric_value",
+            "threshold",
+            "evidence"
           ],
           "title": "SystemInvariantModel",
           "type": "object"
@@ -3683,8 +3692,12 @@
           "required": [
             "weights_artifact_loaded",
             "warmup_progress_pct",
+            "inference_p99_us",
+            "rolling_ic_1s",
+            "rolling_ic_5s",
             "active_tilt_p90_bps",
-            "tilt_std_bps"
+            "tilt_std_bps",
+            "ic_by_coin"
           ],
           "title": "TkanHealthModel",
           "type": "object"
@@ -3725,7 +3738,8 @@
             "trade_id",
             "strategy_id",
             "pair",
-            "status"
+            "status",
+            "snapshots"
           ],
           "title": "TradeTimelineResponse",
           "type": "object"
@@ -3842,7 +3856,10 @@
             }
           },
           "required": [
-            "t_plus_h"
+            "t_plus_h",
+            "cum_funding_usd",
+            "cum_fees_usd",
+            "net_pnl_usd"
           ],
           "title": "TradeTimelineSnapshotModel",
           "type": "object"
@@ -3863,6 +3880,7 @@
               "type": "integer"
             },
             "status": {
+              "description": "The requested filter: `closed`, `open` or `all`.",
               "title": "Status",
               "type": "string"
             },
@@ -3979,7 +3997,10 @@
           "required": [
             "coin",
             "paused",
-            "active_quoting_uptime_pct"
+            "pause_reason",
+            "active_quoting_uptime_pct",
+            "avg_half_spread_bps",
+            "calibration_ok"
           ],
           "title": "UniverseSelectorAuditItem",
           "type": "object"
@@ -4009,7 +4030,6 @@
               "title": "Crypto Proxy Gex"
             },
             "errors_count": {
-              "default": 0,
               "title": "Errors Count",
               "type": "integer"
             },
@@ -4045,12 +4065,10 @@
               "title": "Schema"
             },
             "status": {
-              "default": "unconfigured",
               "title": "Status",
               "type": "string"
             },
             "tickers_fetched": {
-              "default": 0,
               "title": "Tickers Fetched",
               "type": "integer"
             },
@@ -4082,6 +4100,15 @@
               "type": "object"
             }
           },
+          "required": [
+            "status",
+            "tickers_fetched",
+            "errors_count",
+            "vintage_audit",
+            "active_earnings_blackouts",
+            "hard_to_borrow_tickers",
+            "upcoming_earnings"
+          ],
           "title": "UwFeedSummaryModel",
           "type": "object"
         },
@@ -5437,6 +5464,23 @@
                   }
                 ],
                 "title": "Include"
+              }
+            },
+            {
+              "in": "query",
+              "name": "view",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "const": "desk",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "View"
               }
             }
           ],
@@ -6167,13 +6211,36 @@
               "type": "string"
             },
             "metric_value": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Metric Value"
             },
             "severity": {
+              "description": "`critical` or `warning`.",
               "title": "Severity",
               "type": "string"
             },
             "threshold": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Threshold"
             }
           },
@@ -6197,18 +6264,11 @@
               "type": "array"
             },
             "labels": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Labels"
+              "additionalProperties": {
+                "type": "string"
+              },
+              "title": "Labels",
+              "type": "object"
             },
             "matrix": {
               "items": {
@@ -6256,14 +6316,8 @@
               "type": "object"
             },
             "deploy_epoch": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/DeployEpochModel"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/DeployEpochModel",
+              "title": "Deploy Epoch"
             },
             "generated_at_utc": {
               "title": "Generated At Utc",
@@ -6286,34 +6340,20 @@
               "type": "object"
             },
             "methodology": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Methodology"
+              "additionalProperties": true,
+              "title": "Methodology",
+              "type": "object"
             },
             "risk_exposure": {
               "$ref": "#/components/schemas/AnalyticsRiskExposureModel"
             },
             "strategy_readiness": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Strategy Readiness"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Strategy Readiness",
+              "type": "array"
             },
             "tier0_benchmark": {
               "anyOf": [
@@ -6328,26 +6368,12 @@
               "title": "Tier0 Benchmark"
             },
             "window": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Window"
+              "title": "Window",
+              "type": "string"
             },
             "window_applied": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Window Applied"
+              "title": "Window Applied",
+              "type": "boolean"
             }
           },
           "required": [
@@ -6545,7 +6571,10 @@
           },
           "required": [
             "build_sha",
-            "epoch_id"
+            "epoch_id",
+            "started_at_utc",
+            "cutoff_ms",
+            "source"
           ],
           "title": "DeployEpochModel",
           "type": "object"
@@ -7081,9 +7110,21 @@
               "type": "string"
             },
             "metric_value": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Metric Value"
             },
             "status": {
+              "description": "`OK`, `WARN` or `CRIT`.",
               "title": "Status",
               "type": "string"
             },
@@ -7092,6 +7133,17 @@
               "type": "string"
             },
             "threshold": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Threshold"
             }
           },
@@ -7099,7 +7151,12 @@
             "check_id",
             "category",
             "status",
-            "summary"
+            "summary",
+            "metric_value",
+            "threshold",
+            "affected_strategies",
+            "hint",
+            "evidence"
           ],
           "title": "DoctorCheckModel",
           "type": "object"
@@ -7151,6 +7208,7 @@
               "type": "object"
             },
             "overall_status": {
+              "description": "`OK`, `WARN` or `CRIT`.",
               "title": "Overall Status",
               "type": "string"
             },
@@ -7178,7 +7236,8 @@
             "window",
             "deploy_epoch",
             "overall_status",
-            "summary"
+            "summary",
+            "checks"
           ],
           "title": "DoctorDiagnosticsResponse",
           "type": "object"
@@ -7217,7 +7276,6 @@
           "description": "One isolated 48h forward-paper OOS candidate (0% capital, outside PAP registry).",
           "properties": {
             "active_positions": {
-              "default": 0,
               "title": "Active Positions",
               "type": "integer"
             },
@@ -7237,7 +7295,6 @@
               "type": "string"
             },
             "capital_weight_pct": {
-              "default": 0.0,
               "title": "Capital Weight Pct",
               "type": "number"
             },
@@ -7275,22 +7332,18 @@
               "title": "Family"
             },
             "fee_drag_pct": {
-              "default": 0.0,
               "title": "Fee Drag Pct",
               "type": "number"
             },
             "funding_pnl_usd": {
-              "default": 0.0,
               "title": "Funding Pnl Usd",
               "type": "number"
             },
             "gate_ready": {
-              "default": false,
               "title": "Gate Ready",
               "type": "boolean"
             },
             "gross_exposure_pct": {
-              "default": 0.0,
               "title": "Gross Exposure Pct",
               "type": "number"
             },
@@ -7306,12 +7359,10 @@
               "title": "Group"
             },
             "initial_capital_usd": {
-              "default": 25000.0,
               "title": "Initial Capital Usd",
               "type": "number"
             },
             "isolated_from_capital": {
-              "default": true,
               "title": "Isolated From Capital",
               "type": "boolean"
             },
@@ -7349,32 +7400,26 @@
               "title": "Last Rebalance Utc"
             },
             "live_hours": {
-              "default": 0.0,
               "title": "Live Hours",
               "type": "number"
             },
             "maker_nav_usd": {
-              "default": 25000.0,
               "title": "Maker Nav Usd",
               "type": "number"
             },
             "maker_return_pct": {
-              "default": 0.0,
               "title": "Maker Return Pct",
               "type": "number"
             },
             "max_dd_pct": {
-              "default": 0.0,
               "title": "Max Dd Pct",
               "type": "number"
             },
             "nav_usd": {
-              "default": 25000.0,
               "title": "Nav Usd",
               "type": "number"
             },
             "net_return_pct": {
-              "default": 0.0,
               "title": "Net Return Pct",
               "type": "number"
             },
@@ -7412,12 +7457,10 @@
               "title": "Rank"
             },
             "rebalance_cycles": {
-              "default": 0,
               "title": "Rebalance Cycles",
               "type": "integer"
             },
             "rebalance_hours": {
-              "default": 48,
               "title": "Rebalance Hours",
               "type": "integer"
             },
@@ -7433,17 +7476,22 @@
               "title": "Research Sharpe"
             },
             "signal_version": {
-              "default": 1,
-              "title": "Signal Version",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Above 1: the signal was corrected and the track restarted; results of the older signal are kept apart.",
+              "title": "Signal Version"
             },
             "status": {
-              "default": "pending",
               "title": "Status",
               "type": "string"
             },
             "target_cycles": {
-              "default": 15,
               "title": "Target Cycles",
               "type": "integer"
             },
@@ -7470,9 +7518,16 @@
               "title": "Tier"
             },
             "traded_cycles": {
-              "default": 0,
-              "title": "Traded Cycles",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Rebalances with a trade or an open book: the only ones the gate counts towards `target_cycles`.",
+              "title": "Traded Cycles"
             },
             "venues": {
               "items": {
@@ -7483,7 +7538,26 @@
             }
           },
           "required": [
-            "candidate_id"
+            "candidate_id",
+            "venues",
+            "rebalance_hours",
+            "status",
+            "capital_weight_pct",
+            "isolated_from_capital",
+            "initial_capital_usd",
+            "nav_usd",
+            "maker_nav_usd",
+            "net_return_pct",
+            "maker_return_pct",
+            "fee_drag_pct",
+            "funding_pnl_usd",
+            "max_dd_pct",
+            "live_hours",
+            "rebalance_cycles",
+            "target_cycles",
+            "active_positions",
+            "gross_exposure_pct",
+            "gate_ready"
           ],
           "title": "ForwardPaperCandidateModel",
           "type": "object"
@@ -7500,7 +7574,6 @@
               "type": "array"
             },
             "capital_weight_pct": {
-              "default": 0.0,
               "title": "Capital Weight Pct",
               "type": "number"
             },
@@ -7527,7 +7600,6 @@
               "title": "Current Market Phase Raw"
             },
             "isolated_from_capital": {
-              "default": true,
               "title": "Isolated From Capital",
               "type": "boolean"
             },
@@ -7562,6 +7634,12 @@
               "type": "object"
             }
           },
+          "required": [
+            "isolated_from_capital",
+            "capital_weight_pct",
+            "venue_health",
+            "candidates"
+          ],
           "title": "ForwardPaperSummaryModel",
           "type": "object"
         },
@@ -7725,6 +7803,9 @@
             }
           },
           "required": [
+            "quote_lifetime_p50_sec",
+            "calibration_window_sec",
+            "horizon_to_calib_ratio",
             "status"
           ],
           "title": "HorizonCalibrationAuditModel",
@@ -7801,6 +7882,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Live P&L of the MM's own Testnet sub-account (`null` until the `mm_testnet_live` job has run).",
               "title": "Testnet Live"
             },
             "tkan_health": {
@@ -7842,14 +7924,17 @@
             "paused_coins_count",
             "active_quoting_ratio",
             "tkan_health",
-            "horizon_calibration_audit"
+            "venue_fee_viability",
+            "horizon_calibration_audit",
+            "universe_selector_audit",
+            "fill_toxicity_matrix"
           ],
           "title": "MmDiagnosticsResponse",
           "type": "object"
         },
         "OverviewResponse": {
           "additionalProperties": true,
-          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are\npassed through as objects; only the cross-cutting blocks are typed here.",
+          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). ``?view=desk`` drops the branches the Live Desk never reads\n(``overview_views``). Strategy paper states and many diagnostics blocks are passed through as objects;\nonly the cross-cutting blocks are typed here.",
           "properties": {
             "active_anomalies": {
               "anyOf": [
@@ -8121,19 +8206,12 @@
           "description": "``/api/v1/payback`` (``PaybackPayload``); also the ``payback`` block of ``/overview``.",
           "properties": {
             "boros_locks": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Boros Locks"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Boros Locks",
+              "type": "array"
             },
             "churn_detectors": {
               "items": {
@@ -8144,50 +8222,32 @@
               "type": "array"
             },
             "closed_summary": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Closed Summary"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Closed Summary",
+              "type": "array"
             },
             "fund_positions": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Fund Positions"
+              "description": "What the fund holds, in fund dollars. Absent on an older backend; `[]` when it holds nothing.",
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Fund Positions",
+              "type": "array"
             },
             "generated_at_utc": {
               "title": "Generated At Utc",
               "type": "string"
             },
             "go_live_gate": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/PaybackGoLiveGateModel"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/components/schemas/PaybackGoLiveGateModel",
+              "title": "Go Live Gate"
             },
             "open_positions": {
+              "description": "Positions of the paper books, each in its own dollars.",
               "items": {
                 "additionalProperties": true,
                 "type": "object"
@@ -8200,19 +8260,12 @@
               "type": "string"
             },
             "recent_closed_deals": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Recent Closed Deals"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Recent Closed Deals",
+              "type": "array"
             },
             "strategies": {
               "items": {
@@ -8304,6 +8357,7 @@
               "type": "string"
             },
             "kind": {
+              "description": "`tier0` or `buy_and_hold`.",
               "title": "Kind",
               "type": "string"
             },
@@ -8394,16 +8448,9 @@
               "title": "Trial"
             },
             "v6_study": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "V6 Study"
+              "additionalProperties": true,
+              "title": "V6 Study",
+              "type": "object"
             }
           },
           "required": [
@@ -8507,6 +8554,7 @@
               "title": "Gross Exposure Usd"
             },
             "group": {
+              "description": "`PortfolioGroup`: `fund`, `fund_sleeve`, `live`, `book` or `sandbox`.",
               "title": "Group",
               "type": "string"
             },
@@ -8590,6 +8638,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Set once the live overlay is applied (see `PortfolioPnlBasis`).",
               "title": "Pnl Basis"
             },
             "pnl_usd": {
@@ -8637,7 +8686,8 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Virtual fund portfolios (`pf_*`) only: Promotion Gate against the live fund. Read only."
             },
             "return_7d_pct": {
               "anyOf": [
@@ -8706,6 +8756,7 @@
               "title": "Starting Capital Usd"
             },
             "status": {
+              "description": "`PortfolioStatus`: `running`, `paused`, `stale` or `unknown`.",
               "title": "Status",
               "type": "string"
             }
@@ -8806,7 +8857,7 @@
         },
         "PortfolioDetailResponse": {
           "additionalProperties": true,
-          "description": "``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio in full.",
+          "description": "``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio\n(``autopilot`` or ``pf_<id>``) in full.",
           "properties": {
             "id": {
               "title": "Id",
@@ -8837,6 +8888,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Minute loss-budget estimate of the portfolio (`risk_watch.json` without private fallback prices).",
               "title": "Risk Watch"
             },
             "row": {
@@ -8944,18 +8996,11 @@
           "description": "Normalized Autopilot state of one fund portfolio; only the fields the portfolio page reads are typed.",
           "properties": {
             "actual_weights": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "number"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Actual Weights"
+              "additionalProperties": {
+                "type": "number"
+              },
+              "title": "Actual Weights",
+              "type": "object"
             },
             "last_rebalance_ms": {
               "anyOf": [
@@ -8991,59 +9036,32 @@
               "title": "Rebalances Count"
             },
             "risk_telemetry": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Risk Telemetry"
+              "additionalProperties": true,
+              "title": "Risk Telemetry",
+              "type": "object"
             },
             "sleeve_allocations_usd": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "number"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Sleeve Allocations Usd"
+              "additionalProperties": {
+                "type": "number"
+              },
+              "title": "Sleeve Allocations Usd",
+              "type": "object"
             },
             "sleeves": {
-              "anyOf": [
-                {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Sleeves"
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Sleeves",
+              "type": "array"
             },
             "target_weights": {
-              "anyOf": [
-                {
-                  "additionalProperties": {
-                    "type": "number"
-                  },
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Target Weights"
+              "additionalProperties": {
+                "type": "number"
+              },
+              "description": "Fractions of equity (0.12 = 12%).",
+              "title": "Target Weights",
+              "type": "object"
             }
           },
           "title": "PortfolioDetailStateModel",
@@ -9099,6 +9117,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Set once the live overlay is applied: true = live price, false = last tick's price.",
               "title": "Live"
             },
             "mark_px": {
@@ -9209,13 +9228,14 @@
         },
         "PortfolioPromotionModel": {
           "additionalProperties": true,
-          "description": "Promotion Gate of a virtual ``pf_*`` portfolio against the live fund (read only).",
+          "description": "Promotion Gate of a virtual ``pf_*`` portfolio: its daily excess over Tier-0 minus the live fund's, on the\ncompleted UTC days both cover, scored with the forward trial's rule. ``ready`` never switches the fund.",
           "properties": {
             "baseline": {
               "title": "Baseline",
               "type": "string"
             },
             "blockers": {
+              "description": "`collecting`, `ci_not_above_zero`, `depends_on_best_day`, `drawdown`, `fails_double_costs`.",
               "items": {
                 "type": "string"
               },
@@ -9225,9 +9245,16 @@
             "ci95_usd": {
               "anyOf": [
                 {
-                  "items": {
-                    "type": "number"
-                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ],
                   "type": "array"
                 },
                 {
@@ -9325,6 +9352,7 @@
         },
         "PortfolioRebalanceRecordModel": {
           "additionalProperties": true,
+          "description": "One row of a fund portfolio's ``rebalances.jsonl``.",
           "properties": {
             "cost_usd": {
               "anyOf": [
@@ -9390,6 +9418,7 @@
                   "type": "null"
                 }
               ],
+              "description": "The limit a `paper_risk_budget` cut hit, its coin if any, and the held share against the limit, % of NAV.",
               "title": "Risk Limit"
             },
             "risk_limit_pct": {
@@ -9549,13 +9578,16 @@
             "requested_window",
             "effective_window",
             "window_applied",
+            "window_note",
             "deploy_epoch",
             "strategy_id",
             "mode",
             "paper_return_bps",
             "live_return_bps",
             "total_tracking_diff_bps",
-            "bridge_components_bps"
+            "bridge_components_bps",
+            "worst_offenders",
+            "data_completeness"
           ],
           "title": "ReconciliationBridgeResponse",
           "type": "object"
@@ -9669,18 +9701,12 @@
               "type": "array"
             },
             "invariants_summary": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Invariants Summary"
+              "additionalProperties": true,
+              "title": "Invariants Summary",
+              "type": "object"
             },
             "overall_status": {
+              "description": "`OK`, `WARN` or `CRIT`.",
               "title": "Overall Status",
               "type": "string"
             },
@@ -9725,17 +9751,41 @@
               "type": "string"
             },
             "metric_value": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Metric Value"
             },
             "severity": {
+              "description": "`critical`, `warning` or `info`.",
               "title": "Severity",
               "type": "string"
             },
             "status": {
+              "description": "`PASS`, `WARN` or `FAIL`.",
               "title": "Status",
               "type": "string"
             },
             "threshold": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Threshold"
             }
           },
@@ -9746,7 +9796,10 @@
             "severity",
             "component",
             "formula",
-            "message"
+            "message",
+            "metric_value",
+            "threshold",
+            "evidence"
           ],
           "title": "SystemInvariantModel",
           "type": "object"
@@ -9821,8 +9874,12 @@
           "required": [
             "weights_artifact_loaded",
             "warmup_progress_pct",
+            "inference_p99_us",
+            "rolling_ic_1s",
+            "rolling_ic_5s",
             "active_tilt_p90_bps",
-            "tilt_std_bps"
+            "tilt_std_bps",
+            "ic_by_coin"
           ],
           "title": "TkanHealthModel",
           "type": "object"
@@ -9863,7 +9920,8 @@
             "trade_id",
             "strategy_id",
             "pair",
-            "status"
+            "status",
+            "snapshots"
           ],
           "title": "TradeTimelineResponse",
           "type": "object"
@@ -9980,7 +10038,10 @@
             }
           },
           "required": [
-            "t_plus_h"
+            "t_plus_h",
+            "cum_funding_usd",
+            "cum_fees_usd",
+            "net_pnl_usd"
           ],
           "title": "TradeTimelineSnapshotModel",
           "type": "object"
@@ -10001,6 +10062,7 @@
               "type": "integer"
             },
             "status": {
+              "description": "The requested filter: `closed`, `open` or `all`.",
               "title": "Status",
               "type": "string"
             },
@@ -10117,7 +10179,10 @@
           "required": [
             "coin",
             "paused",
-            "active_quoting_uptime_pct"
+            "pause_reason",
+            "active_quoting_uptime_pct",
+            "avg_half_spread_bps",
+            "calibration_ok"
           ],
           "title": "UniverseSelectorAuditItem",
           "type": "object"
@@ -10147,7 +10212,6 @@
               "title": "Crypto Proxy Gex"
             },
             "errors_count": {
-              "default": 0,
               "title": "Errors Count",
               "type": "integer"
             },
@@ -10183,12 +10247,10 @@
               "title": "Schema"
             },
             "status": {
-              "default": "unconfigured",
               "title": "Status",
               "type": "string"
             },
             "tickers_fetched": {
-              "default": 0,
               "title": "Tickers Fetched",
               "type": "integer"
             },
@@ -10220,6 +10282,15 @@
               "type": "object"
             }
           },
+          "required": [
+            "status",
+            "tickers_fetched",
+            "errors_count",
+            "vintage_audit",
+            "active_earnings_blackouts",
+            "hard_to_borrow_tickers",
+            "upcoming_earnings"
+          ],
           "title": "UwFeedSummaryModel",
           "type": "object"
         },
@@ -11575,6 +11646,23 @@
                   }
                 ],
                 "title": "Include"
+              }
+            },
+            {
+              "in": "query",
+              "name": "view",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "const": "desk",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "View"
               }
             }
           ],

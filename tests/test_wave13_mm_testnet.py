@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import importlib.util
 import json
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -239,7 +240,7 @@ def test_asset_vol_halt_non_crypto_only_and_session_multipliers_and_quote_age(tm
     )
     assert res_age["summaries"]["io:ANTH"]["quote_lifetime_p50_ms"] <= 2_000.0
 
-    # Hot-loop CPU latency guard: compute_as_quotes p50 < 20 us
+    # Hot-loop CPU latency guard: compute_as_quotes p50 < 20 us locally (50 us on shared CI runners)
     samples_ns: list[int] = []
     for _ in range(200):
         t0 = time.perf_counter_ns()
@@ -247,7 +248,8 @@ def test_asset_vol_halt_non_crypto_only_and_session_multipliers_and_quote_age(tm
         samples_ns.append(time.perf_counter_ns() - t0)
     samples_ns.sort()
     p50_us = samples_ns[len(samples_ns) // 2] / 1_000.0
-    assert p50_us < 20.0, f"compute_as_quotes p50={p50_us:.2f} us >= 20 us"
+    p50_limit_us = 50.0 if os.environ.get("CI") else 20.0
+    assert p50_us < p50_limit_us, f"compute_as_quotes p50={p50_us:.2f} us >= {p50_limit_us:.0f} us"
 
 
 # ---------------------------------------------------------------------------

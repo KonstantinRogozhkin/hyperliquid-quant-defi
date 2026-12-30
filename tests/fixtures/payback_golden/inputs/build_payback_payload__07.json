@@ -1,0 +1,48 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_payback_cex_dex_and_stat_arb.py::test_paused_reserves_earn_no_direct_stack_or_recycled_yield",
+ "now_ms": 1798644294134,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "overview": {
+   "autopilot": {
+    "starting_capital_usd": 100000,
+    "net_equity_usd": 100000,
+    "risk_telemetry": {
+     "reserve_guard": {
+      "blocked": true
+     },
+     "tier0_lending_apr_pct": 12,
+     "capital_efficiency": {
+      "standing_margin_netting_recycle_enabled": true,
+      "recycled_hc_margin_usd": 10000
+     }
+    },
+    "yield_stack_apr_pct": 15,
+    "sleeves": [
+     {
+      "name": "tier0_lending_reserve",
+      "allocation_usd": 40000
+     },
+     {
+      "name": "hyperevm_yield_stack",
+      "allocation_usd": 50000
+     },
+     {
+      "name": "uninvested_cash",
+      "allocation_usd": 10000
+     }
+    ]
+   }
+  }
+ },
+ "files": {}
+}

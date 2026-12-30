@@ -1,0 +1,14 @@
+{
+ "call": "resolve_live_reserve_benchmark_apr",
+ "test": "tests/test_audit_remediation_carry_roe_slicing.py::test_resolve_live_reserve_benchmark_apr_and_net_roe",
+ "now_ms": 1798644276462,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  null
+ ],
+ "kwargs": {},
+ "files": {}
+}

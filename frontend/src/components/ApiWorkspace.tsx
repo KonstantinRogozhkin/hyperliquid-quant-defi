@@ -48,7 +48,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/overview",
     auth: "public",
-    params: "include=all|summary|anomalies|scheduler|payback",
+    params: "include=all|summary|anomalies|scheduler|payback, view=desk",
     summaryEn: "Full live desk snapshot: paper sleeves, Autopilot state, worker status, artifact freshness, and payback.",
     summaryRu: "Полный снимок деска: бумажные сливы, состояние Autopilot, статус воркера, свежесть артефактов и payback.",
   },

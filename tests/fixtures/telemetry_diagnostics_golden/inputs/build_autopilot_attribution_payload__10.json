@@ -1,0 +1,73 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "test": "tests/test_audit_dec25_telemetry.py::test_fund_report_names_risk_cuts_and_measures_one_turnover",
+ "now_ms": 1798200000000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "itd",
+  "now_ms": 1798200000000
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "reason",
+     "trigger_reason",
+     "turnover_usd",
+     "cost_usd",
+     "gross_equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "reason": "str",
+     "trigger_reason": "str",
+     "turnover_usd": "float64",
+     "cost_usd": "float64",
+     "gross_equity_usd": "float64"
+    },
+    "data": [
+     [
+      1794744000000,
+      "deadband_drift(12.00%)",
+      "regime_shift",
+      100000.0,
+      1.0,
+      250000.0
+     ],
+     [
+      1798027200000,
+      "hard_limit_breach",
+      "hard_limit_breach",
+      9000.0,
+      1.0,
+      250000.0
+     ],
+     [
+      1798113600000,
+      "paper_risk_budget",
+      "regime_shift",
+      20902.0,
+      1.0,
+      250000.0
+     ],
+     [
+      1798192800000,
+      "paper_risk_budget",
+      "drift_band_breach",
+      1000.0,
+      1.0,
+      250000.0
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\"gross_equity_usd\": 250000.0, \"net_equity_usd\": 250000.0, \"starting_capital_usd\": 250000.0, \"last_tick_ms\": 1798200000000, \"cum_turnover_usd\": 1073398.0, \"rebalance_reasons\": {\"weight_drift\": 90, \"cap_breach\": 3}, \"sleeves\": []}"
+  }
+ }
+}

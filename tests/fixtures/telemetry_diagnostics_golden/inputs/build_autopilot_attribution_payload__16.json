@@ -1,0 +1,96 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "test": "tests/test_telemetry_blindspots.py::test_codex_review_closing_weights_net_deposit_apr_backfill_and_overlap",
+ "now_ms": 1798646074580,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {},
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "reason",
+     "gross_equity_usd",
+     "turnover_usd",
+     "cost_usd",
+     "before_weights_json",
+     "after_weights_json"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "reason": "str",
+     "gross_equity_usd": "float64",
+     "turnover_usd": "float64",
+     "cost_usd": "float64",
+     "before_weights_json": "str",
+     "after_weights_json": "str"
+    },
+    "data": [
+     [
+      1796864000000,
+      "weight_drift",
+      150.0,
+      50.0,
+      0.0,
+      "{\"stat_arb_paper\": 0.6666666666666666, \"hyperevm_yield_stack\": 0.1}",
+      "{\"stat_arb_paper\": 0.5, \"hyperevm_yield_stack\": 0.1}"
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100.0,\n  \"gross_equity_usd\": 150.0,\n  \"net_equity_usd\": 150.0,\n  \"last_tick_ms\": 1796864000000,\n  \"sleeve_cum_pnl_usd\": {},\n  \"sleeves\": [\n    {\n      \"name\": \"stat_arb_paper\",\n      \"label\": \"Stat-Arb\",\n      \"target_weight_pct\": 50.0,\n      \"actual_weight_pct\": 66.6667,\n      \"allocation_usd\": 100.0\n    },\n    {\n      \"name\": \"hyperevm_yield_stack\",\n      \"label\": \"HyperEVM Yield\",\n      \"target_weight_pct\": 10.0,\n      \"actual_weight_pct\": 10.0,\n      \"allocation_usd\": 15.0\n    }\n  ]\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "equity_usd": "float64"
+    },
+    "data": [
+     [
+      1796000000000,
+      100.0
+     ],
+     [
+      1796864000000,
+      150.0
+     ]
+    ]
+   }
+  },
+  "hl_hyperevm_yield_stack/snapshot.json": {
+   "__text__": "{\n  \"strategies\": [\n    {\n      \"name\": \"Felix USDC\",\n      \"rate_type\": \"Supply\",\n      \"net_deposit_apr_pct\": 12.0\n    }\n  ]\n}"
+  },
+  "hl_stat_arb_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "equity_usd": "float64"
+    },
+    "data": [
+     [
+      1796000000000,
+      100.0
+     ],
+     [
+      1796864000000,
+      200.0
+     ]
+    ]
+   }
+  }
+ }
+}

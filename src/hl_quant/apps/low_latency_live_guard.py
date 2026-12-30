@@ -133,7 +133,8 @@ def fetch_testnet_live_account_bundle(
     )
     try:
         import httpx
-        from hl_quant.hl_testnet_executor import TESTNET_API_URL, fetch_testnet_account
+        from hl_quant.execution.contracts import TESTNET_API_URL
+        from hl_quant.execution.testnet.info import fetch_testnet_account
         from hl_quant.risk.violations import AccountSnapshot
 
         with httpx.Client(timeout=timeout_s) as client:

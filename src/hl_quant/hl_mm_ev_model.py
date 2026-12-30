@@ -1128,16 +1128,11 @@ def compare_mm_model_variants(
     plus an explicit ``winner``.
     """
     from hl_quant.hl_lob_tkan import OnlineTKANEngine
-    from hl_quant.hl_mm_avellaneda_stoikov import (
-        ASParams,
-        EWMAVolatilityEstimator,
-        L2BookSnapshot,
-        _InventoryLedger,
-        _append_monotonic_mid,
-        _compute_vw_markout,
-        compute_as_quotes,
-        should_requote_side,
-    )
+    from hl_quant.alpha.mm.quoting import ASParams, compute_as_quotes
+    from hl_quant.alpha.mm.toxicity import EWMAVolatilityEstimator
+    from hl_quant.apps.mm_as.books import _append_monotonic_mid
+    from hl_quant.apps.mm_as.models import _compute_vw_markout, _InventoryLedger, should_requote_side
+    from hl_quant.domain.books import L2BookSnapshot
 
     if l2_df.empty:
         raise ValueError("l2_df is empty")

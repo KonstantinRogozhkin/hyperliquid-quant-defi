@@ -1,0 +1,18 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_audit_dec24_mm.py::test_idle_maker_does_not_bring_retired_coins_back[universe1]",
+ "now_ms": 1796760000000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "now_ms": 1796760000000
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{\"observed_at_ms\": 1796760000000, \"starting_capital_usd\": 10000.0, \"equity_usd\": 10010.0, \"active_universe\": [], \"idle_reason\": \"no_eligible_coins\", \"summaries\": {\"xyz:NVDA\": {\"coin\": \"xyz:NVDA\", \"inventory_usd\": 0.0, \"fills_count\": 5, \"vw_markout_5s_bps\": 2.0, \"calibration_age_min\": null}, \"kBONK\": {\"coin\": \"kBONK\", \"inventory_usd\": 0.0, \"fills_count\": 5, \"vw_markout_5s_bps\": 2.0, \"calibration_age_min\": null}, \"xyz:BE\": {\"coin\": \"xyz:BE\", \"inventory_usd\": 0.0, \"fills_count\": 5, \"vw_markout_5s_bps\": 2.0, \"calibration_age_min\": null, \"halt_reason\": \"stale\"}}}"
+  }
+ }
+}

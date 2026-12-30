@@ -11,7 +11,7 @@ description: >-
 
 ## Critical Protocol & Safety Invariants
 
-1. **Testnet Hard-Pin:** `TESTNET_API_URL = "https://api.hyperliquid-testnet.xyz"` in `src/hl_quant/hl_testnet_executor.py` and `src/hl_quant/hl_mm_avellaneda_stoikov.py` must never point to Mainnet in automated execution. `DryRunAdapter` is the default unless `--execute-testnet` and `HL_TESTNET_PRIVATE_KEY` / `HL_TESTNET_ACCOUNT_ADDRESS` are explicitly supplied.
+1. **Testnet Hard-Pin:** `TESTNET_API_URL = "https://api.hyperliquid-testnet.xyz"` in `src/hl_quant/execution/contracts.py` (re-exported by `hl_testnet_executor.py`, used by `hl_mm_avellaneda_stoikov.py`) must never point to Mainnet in automated execution. `DryRunAdapter` is the default unless `--execute-testnet` and `HL_TESTNET_PRIVATE_KEY` / `HL_TESTNET_ACCOUNT_ADDRESS` are explicitly supplied.
 2. **HyperCore Mempool Priority:**
    - HyperCore prioritizes explicit canonical L1 `cancel` (`{"a", "o"}`) and **pure `Alo`-only** order batches ahead of incoming `IOC` taker sweeps **only** when `userAbstraction` is `Standard` (`disabled`/`default`/`standard`). `Unified Account` and `Portfolio Margin` forfeit mempool priority and must remain flagged.
    - Never mix `GTC` or `IOC` orders into `place_bulk_alo_orders` (`ValueError` guard).
@@ -53,7 +53,7 @@ description: >-
   - Keep single-tick inference (`predict_one` and `compute_as_quotes`) under **`20 µs` p50** on CPU (no PyTorch/SciPy overhead in the hot loop).
 
 ### 3. Rebalance Executor, `STP` & Post-Trade Attribution
-- Before `_submit_alo_orders` in `execute_rebalance_cycle` (`hl_testnet_executor.py`), pass `sibling_open_orders_by_subaccount` when running multiple sub-accounts (`SubAccountRegistry`) so `check_subaccount_stp_conflicts` (`hl_portfolio_netting.py`) blocks self-trades.
+- Before `_submit_alo_orders` in `execute_rebalance_cycle` (`execution/testnet/cycle/`), pass `sibling_open_orders_by_subaccount` when running multiple sub-accounts (`SubAccountRegistry`) so `check_subaccount_stp_conflicts` (`hl_portfolio_netting.py`) blocks self-trades.
 - Keep `surveillance_meta` populated on every `audit.jsonl` cycle (`algo_id`, `code_version`, `decision_reason`, `risk_snapshot_sha256`, `pre_trade_bbo`, `stp_prevented_coins`).
 - In `src/hl_quant/hl_post_trade_attribution.py`, `fetch_post_trade_snapshot` fetches `"BTC"` 1m benchmark candles (`include_btc_benchmark=True`) so `compute_post_trade_attribution` reports both raw `vw_markout_bps` and BTC-beta-adjusted `vw_deconfounded_markout_bps`.
 

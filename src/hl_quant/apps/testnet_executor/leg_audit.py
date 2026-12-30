@@ -13,8 +13,8 @@ import time
 from typing import Any
 
 from hl_quant.common.jsonl_log import EXECUTOR_AUDIT_LOG
+from hl_quant.execution.contracts import TESTNET_API_URL
 from hl_quant.execution.order_replies import _accepted_notional_usd, _order_record_succeeded
-from hl_quant.hl_testnet_executor import TESTNET_API_URL
 from hl_quant.risk.violations import PlannedOrder
 
 LEG_RECONCILIATION_EVENT = "leg_reconciliation"

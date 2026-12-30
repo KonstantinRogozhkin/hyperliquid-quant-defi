@@ -98,6 +98,7 @@ def test_overview_and_doctor_share_cached_24h_payload(tmp_path: Path, monkeypatc
         return orig(*args, **kwargs)
 
     from hl_quant import hl_telemetry_diagnostics as telemetry
+    from hl_quant.diagnostics.telemetry import deploy_epochs
 
     epoch_calls = 0
     compare = telemetry.compute_deploy_epoch_comparison
@@ -111,7 +112,9 @@ def test_overview_and_doctor_share_cached_24h_payload(tmp_path: Path, monkeypatc
     import time as _time
 
     monkeypatch.setattr("hl_quant.api.context.time", SimpleNamespace(time=lambda: 1_796_000_100.0, monotonic=_time.monotonic))
+    # The API router resolves the name on the facade, the Doctor payload in the owning module.
     monkeypatch.setattr(telemetry, "compute_deploy_epoch_comparison", counting_comparison)
+    monkeypatch.setattr(deploy_epochs, "compute_deploy_epoch_comparison", counting_comparison)
     monkeypatch.setattr(api_app, "build_doctor_diagnostics_payload", counting_doctor)
     app = create_app(data_root=tmp_path, warmup=False)
     client = TestClient(app)

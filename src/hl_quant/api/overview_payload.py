@@ -28,6 +28,7 @@ from hl_quant.api.freshness import FreshnessEvaluator
 from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.portfolio_store import cohort_summary_path
+from hl_quant.domain.strategy_registry import paper_book_artifacts
 
 _OVERVIEW_INTERNAL_HISTORY_KEYS = frozenset(
     {
@@ -51,28 +52,8 @@ _OVERVIEW_MM_SUMMARY_HEAVY_KEYS = frozenset(
         "model_challengers",
     }
 )
-_OVERVIEW_PAPER_STATE_KEYS = (
-    "cex_dex_paper",
-    "cross_dex_paper",
-    "hip3_paper",
-    "spot_perp_paper",
-    "stat_arb_paper",
-    "boros_paper",
-    "micro_alpha_paper",
-    "xsec_alpha_paper",
-    "xs_funding_shock_paper",
-    "xs_session_vol_paper",
-    "xs_clv_pressure_paper",
-    "xs_funding_vr_paper",
-    "listing_short_paper",
-    "promoted_alpha_pool_paper",
-    "options_vrp_paper",
-    "hip3_tradfi_mm_paper",
-    "hip3_equity_rv_paper",
-    "cex_dex_basis_paper",
-    "crowding_fade_paper",
-    "hlp_flow_liq_paper",
-)
+# Every paper book of the strategy registry: overview key -> ``state.json``. A new book needs no change here.
+PAPER_BOOK_FILES: dict[str, str] = paper_book_artifacts()
 _EMPTY_DOCTOR_SUMMARY = {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}
 
 
@@ -87,21 +68,9 @@ def build_overview_base(
     payload["testnet_audit_recent"] = api._read_testnet_audit_tail(data_root, limit=15)
     payload["testnet_risk"] = api._read_json(data_root / "hl_testnet_risk" / "latest.json")
     payload["mm_paper_queue"] = api._read_json(data_root / "hl_mm_paper_queue" / "summary.json")
-    payload["boros_paper"] = api._read_json(data_root / "hl_boros_paper" / "state.json")
-    payload["micro_alpha_paper"] = api._read_json(data_root / "hl_micro_alpha_paper" / "state.json")
-    payload["xsec_alpha_paper"] = api._read_json(data_root / "hl_xsec_alpha_paper" / "state.json")
-    payload["xs_funding_shock_paper"] = api._read_json(data_root / "hl_xs_funding_shock_paper" / "state.json")
-    payload["xs_session_vol_paper"] = api._read_json(data_root / "hl_xs_session_vol_paper" / "state.json")
-    payload["xs_clv_pressure_paper"] = api._read_json(data_root / "hl_xs_clv_pressure_paper" / "state.json")
-    payload["xs_funding_vr_paper"] = api._read_json(data_root / "hl_xs_funding_vr_paper" / "state.json")
-    payload["listing_short_paper"] = api._read_json(data_root / "hl_listing_short_paper" / "state.json")
-    payload["promoted_alpha_pool_paper"] = api._read_json(data_root / "hl_promoted_alpha_pool_paper" / "state.json")
-    payload["options_vrp_paper"] = api._read_json(data_root / "hl_options_vrp_paper" / "state.json")
-    payload["hip3_tradfi_mm_paper"] = api._read_json(data_root / "hl_hip3_tradfi_mm_paper" / "state.json")
-    payload["hip3_equity_rv_paper"] = api._read_json(data_root / "hl_hip3_equity_rv_paper" / "state.json")
-    payload["cex_dex_basis_paper"] = api._read_json(data_root / "hl_cex_dex_basis_paper" / "state.json")
-    payload["crowding_fade_paper"] = api._read_json(data_root / "hl_crowding_fade_paper" / "state.json")
-    payload["hlp_flow_liq_paper"] = api._read_json(data_root / "hl_hlp_flow_liq_paper" / "state.json")
+    for book, state_file in PAPER_BOOK_FILES.items():
+        if book not in payload:  # the dashboard has already read the books it draws
+            payload[book] = api._read_json(data_root / state_file)
     from hl_quant.hl_promoted_alpha_pool import build_promoted_alphas_view
     from hl_quant.alpha.forward_paper import build_forward_paper_view
     from hl_quant.data.uw_feed import build_uw_feed_view
@@ -227,7 +196,7 @@ def strip_overview_internal_bloat(doc: dict[str, Any]) -> dict[str, Any]:
     and internal diagnostics/payback builders are unaffected.
     """
     out = {k: v for k, v in doc.items() if k not in _OVERVIEW_TOP_LEVEL_UNUSED_TICKS}
-    for key in _OVERVIEW_PAPER_STATE_KEYS:
+    for key in PAPER_BOOK_FILES:
         val = out.get(key)
         if not isinstance(val, dict):
             continue
@@ -438,6 +407,7 @@ class OverviewBuilder:
 
 
 __all__ = [
+    "PAPER_BOOK_FILES",
     "OverviewBuilder",
     "apply_overview_overlay",
     "build_overview_base",

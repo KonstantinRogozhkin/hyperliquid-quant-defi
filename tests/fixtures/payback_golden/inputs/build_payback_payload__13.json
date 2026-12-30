@@ -1,0 +1,33 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_goal_wave5_payback_guards_and_fixes.py::test_payback_payload_and_api_endpoint_plus_hex64_sanitization",
+ "now_ms": 1798644284549,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "now_utc": {
+   "__dt__": "2026-11-28T20:00:00+00:00"
+  }
+ },
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 250000.0, \"gross_equity_usd\": 249940.0, \"net_equity_usd\": 249934.37, \"equity_usd\": 249934.37, \"cum_mgmt_fee_usd\": 13.7, \"cum_perf_fee_usd\": 0.0, \"cum_rebalance_cost_usd\": 0.0, \"perf_fee_migrated_v2\": true, \"sleeves\": [{\"name\": \"spot_perp_paper\", \"allocation_usd\": 100000.0, \"actual_weight_pct\": 40.0}, {\"name\": \"cross_dex_paper\", \"allocation_usd\": 87500.0, \"actual_weight_pct\": 35.0}, {\"name\": \"hip3_paper\", \"allocation_usd\": 62500.0, \"actual_weight_pct\": 25.0}]}"
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 99960.0, \"hlp_reserve_usd\": 60000.0, \"hlp_apr_pct\": 14.6, \"cum_funding_usd\": 18.0, \"cum_hlp_yield_usd\": 12.0, \"cum_basis_mtm_usd\": -20.0, \"cum_costs_usd\": 50.0, \"positions\": {\"PAXG\": {\"base_symbol\": \"PAXG\", \"spot_pair\": \"PAXG/USDC\", \"spot_notional_usd\": 20000.0, \"perp_notional_usd\": 20000.0, \"live_funding_apr_pct\": 10.95, \"entry_cost_usd\": 14.0, \"cum_cost_usd\": 14.0, \"cum_funding_usd\": 9.5, \"cum_basis_mtm_usd\": 0.5, \"net_pnl_usd\": -4.0, \"hours_held\": 36.0}}}"
+  },
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\"observed_at_ms\": 1795800000000, \"equity_usd\": 949.08, \"open_positions_count\": 2, \"funding_pnl_usd\": 1.25, \"fees_usd\": -2.4, \"realized_price_pnl_usd\": -30.0, \"unrealized_price_pnl_usd\": -19.77, \"net_attributed_pnl_usd\": -50.92, \"per_coin\": [{\"coin\": \"WLFI\", \"position_sz\": 0.0, \"position_usd\": 0.0, \"net_pnl_usd\": -35.49, \"fees_usd\": -0.8}, {\"coin\": \"INIT\", \"position_sz\": -500.0, \"position_usd\": 65.0, \"net_pnl_usd\": 15.21, \"fees_usd\": -0.4}]}"
+  },
+  "hl_testnet_hwm.json": {
+   "__text__": "{\"high_water_mark_usd\": 1000.0, \"net_external_flow_usd\": 1000.0}"
+  }
+ }
+}

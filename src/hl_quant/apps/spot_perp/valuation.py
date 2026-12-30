@@ -23,7 +23,7 @@ from hl_quant.apps.spot_perp.market import _resolve_khype_loop_rates, load_local
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.autopilot.treasury import accrue_treasury_yield
-from hl_quant.hl_payback import reserve_yield_blocked
+from hl_quant.autopilot.reserve_yield import reserve_yield_blocked
 from hl_quant.hl_telemetry_diagnostics import update_position_excursion
 from hl_quant.portfolio.accounting import TickPnl
 

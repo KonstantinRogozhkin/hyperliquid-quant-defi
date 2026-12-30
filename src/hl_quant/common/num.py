@@ -28,7 +28,15 @@ from __future__ import annotations
 import math
 from typing import SupportsFloat, SupportsIndex
 
-__all__ = ["as_float", "as_int", "clean_text", "combine_leg_slippage_bps", "opt_finite_float", "strict_float"]
+__all__ = [
+    "as_float",
+    "as_int",
+    "clean_text",
+    "combine_leg_slippage_bps",
+    "lenient_float",
+    "opt_finite_float",
+    "strict_float",
+]
 
 
 def clean_text(value: object, default: str = "") -> str:
@@ -80,6 +88,20 @@ def as_float(value: object, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return x if math.isfinite(x) else default
+
+
+def lenient_float(value: object, default: float = 0.0) -> float:
+    """:func:`as_float` of the payback report and the reserve accrual, which never raise on a number.
+
+    Unlike :func:`as_float` it maps an integer too large for a float to ``default`` and reads ``numpy.bool_`` as 0 or 1.
+    """
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        val = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return val if math.isfinite(val) else default
 
 
 def opt_finite_float(value: object) -> float | None:

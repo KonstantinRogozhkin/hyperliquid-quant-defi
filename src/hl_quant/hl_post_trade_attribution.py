@@ -23,9 +23,8 @@ from hl_quant.risk.beta_helpers import estimate_coin_btc_beta as _estimate_coin_
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import canonicalize_coin, is_hip3_growth_market
 from hl_quant.execution.alo_fill_rate import count_audit_alo_fills
-from hl_quant.hl_testnet_executor import extract_hl_order_statuses, load_logged_order_oids
-
-TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
+from hl_quant.execution.contracts import TESTNET_INFO_URL as TESTNET_INFO_URL, extract_hl_order_statuses
+from hl_quant.execution.testnet.audit_ids import load_logged_order_oids
 
 
 @dataclass(frozen=True, slots=True)

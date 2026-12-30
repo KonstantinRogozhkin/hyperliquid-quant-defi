@@ -3426,9 +3426,9 @@ describe("P0.4 scoped data loading", () => {
     // Market Radar needs the full overview (fetched right away) but no analytics.
     await openRadarSpreads(user);
     expect(await screen.findByTestId("market-radar-workspace")).toBeInTheDocument();
-    await waitFor(() => expect(overviewCalls(fetchSpy)).toContain("/api/v1/overview"));
+    await waitFor(() => expect(overviewCalls(fetchSpy)).toContain(overviewUrl("full")));
     await user.click(screen.getByRole("button", { name: "Refresh" }));
-    await waitFor(() => expect(overviewCalls(fetchSpy).filter((u) => u === "/api/v1/overview")).toHaveLength(2));
+    await waitFor(() => expect(overviewCalls(fetchSpy).filter((u) => u === overviewUrl("full"))).toHaveLength(2));
     expect(analyticsCalls(fetchSpy)).toHaveLength(1);
 
     // Opening an analytics workspace refreshes analytics immediately instead of waiting for the next poll.
@@ -3466,7 +3466,7 @@ describe("P0.4 scoped data loading", () => {
       new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url === "/api/v1/overview") return fullDeferred;
+      if (url === overviewUrl("full")) return fullDeferred;
       if (url.startsWith("/api/v1/overview?include=")) return Promise.resolve(json(makeOverview()));
       if (url.includes("/api/v1/analytics")) return Promise.resolve(json({ leaderboard: [], curves: {} }));
       return Promise.resolve(json({ service: "hl-frontend", sha: BASE_SHA, built_at: "" }));

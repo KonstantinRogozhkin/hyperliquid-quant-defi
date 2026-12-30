@@ -1,0 +1,76 @@
+{
+ "spec": {"kind": "chain", "adapter": "dry_run", "now_ms": 1796000390000, "account": {"equity_usd": 600.0, "free_margin_usd": 480.0, "positions": {"SOL": 0.2, "HYPE": -1.05, "DOGE": -315.0}, "open_orders": [{"coin": "BTC", "oid": 100, "side": "A", "limitPx": "100080.0", "sz": "0.003", "reduceOnly": false}], "with_notional": true, "leverage": {"BTC": ["cross", 3], "ETH": ["cross", 3]}, "upnl": {"HYPE": -18.0}}, "targets": {"HYPE": 0.1, "DOGE": 0.15, "BTC": 0.15, "SOL": 0.1, "ETH": 0.1}, "book": {"BTC": [100080.0, 100120.0, 0], "ETH": [2502.2, 2502.8, 0], "SOL": [150.135, 150.165, 0], "HYPE": [39.838, 39.842, 0], "DOGE": [0.202519, 0.202681, 0]}, "reference_px": {"BTC": 100000.0, "ETH": 2505.0, "SOL": 150.3, "HYPE": 40.0, "DOGE": 0.2004}, "depth": {"BTC": [6000.0, 9000.0], "ETH": [90000.0, 80000.0], "SOL": [30000.0, 25000.0], "HYPE": [90000.0, 80000.0], "DOGE": [30000.0, 25000.0]}, "limits": {"two_leg_sequential_mode": false, "two_leg_first_leg_timeout_s": 5.0, "two_leg_second_leg_timeout_s": 0.0, "max_child_usd": 400.0, "max_entry_oracle_dev_pct": 0.0, "max_entry_spread_bps": 15.0, "min_entry_top5_depth_usd": 0.0, "max_single_coin_weight": 0.15, "max_post_trade_net_delta_pct": 0.0, "use_kappa_alo_offset": true, "block_settlement_alo_blackout": true}, "cycle": {"fetchers": false, "two_leg_poll_interval_s": 1.0, "foreign_coins": ["HYPE"]}, "reconcile": {"leg_chase_timeout_s": 8.0, "leg_chase_mid_shift_bps": 0.0, "max_unhedged_leg_usd": 25.0, "max_residual_delta_pct_nav": 5.0, "enable_beta_hedge_fallback": false, "allow_entry_orders": true, "force_residual_unwind": false, "with_initial_bbo": true, "with_reference": true, "with_depth": true, "poll_interval_s": 1.0, "foreign_coins": ["HYPE"], "expected_net_weight": 0.0}, "files": {"hl_mm_calibration/calibration.json": {"BTC": {"kappa_per_bp": 0.4, "empirical_sigma_1s_bps": 0.7}, "ETH": {"kappa_per_bp": "0.8", "empirical_sigma_1s_bps": "x"}, "SOL": {"kappa_per_bp": 0.4, "empirical_sigma_1s_bps": 0.7}, "HYPE": {"kappa_per_bp": "bad", "empirical_sigma_1s_bps": "x"}, "DOGE": {"kappa_per_bp": 0.0, "empirical_sigma_1s_bps": null}}}, "venue": {"alo": [["part", 0.5]], "alo_default": "fill", "ioc": [], "ioc_default": "fill", "cancel": ["raise", "race", "ok"], "cancel_default": "ok", "leverage": ["ok"], "read_s": 1.5}},
+ "calls": [
+  ["cycle"],
+  ["reconcile"]
+ ],
+ "cycle": {
+  "mode": "dry_run",
+  "status": "ok",
+  "violations": [],
+  "is_agent_wallet": null,
+  "sleeve_id": null,
+  "subaccount_address": null,
+  "risk_config_sha256": "ef83c2c31b723fec",
+  "cancelled_count": 1,
+  "placed_count": 1,
+  "rejected_count": 0,
+  "total_notional_usd": 63.79,
+  "orphan_unwind_count": 0,
+  "cancel_failed_coins": [],
+  "oracle_band_blocked_coins": [],
+  "thin_book_blocked_coins": [],
+  "universe_mismatch_coins": [],
+  "universe_parity_ok": true,
+  "paper_universe_count": 0,
+  "paper_dropped_coins": [],
+  "l2_liquidity_rejections": {},
+  "allowlist_blocked_coins": [],
+  "rejection_reasons": {},
+  "toxic_asset_blocked_coins": [],
+  "coin_stop_loss_triggered": [],
+  "coin_stop_loss_cooldown_coins": [],
+  "high_water_mark_usd": 600.0,
+  "leverage_updates": [],
+  "blocked_isolated_coins": [],
+  "blocked_leverage_coins": [],
+  "entry_blocked_coins": [],
+  "idle_targets": {"BTC": "other_leg", "ETH": "other_leg", "SOL": "other_leg"},
+  "skipped_unquoted_coins": [],
+  "orphan_positions": {},
+  "foreign_coins": ["HYPE"],
+  "stp_conflicts": [],
+  "equity_usd": 600.0,
+  "perps_equity_usd": 600.0,
+  "spot_usdc_usd": 0.0,
+  "available_spot_usdc_usd": 0.0,
+  "spot_to_perp_transfer_needed": false,
+  "free_margin_usd": 480.0,
+  "drawdown_pct": 0.0,
+  "orphan_notional_usd": 0,
+  "positions_sz": {"DOGE": -315.0, "HYPE": -1.05, "SOL": 0.2},
+  "target_weights": {"HYPE": 0.1, "DOGE": 0.15, "BTC": 0.15, "SOL": 0.1, "ETH": 0.1},
+  "orders": [{"mode": "dry_run", "status": "simulated_alo", "oid": 100001, "response": {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": 100001}}]}}}, "coin": "DOGE", "side": "buy", "limit_px": 0.20251, "sz": 315.0, "notional_usd": 63.79, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}],
+  "surveillance_meta": {"algo_id": "hl_testnet_alo_executor", "code_version": "golden", "decision_reason": "ok", "risk_snapshot_sha256": "1cda35c810b5bfbc", "pre_trade_bbo": {"BTC": {"bid": 100080.0, "ask": 100120.0, "spread_bps": 4.0}, "DOGE": {"bid": 0.202519, "ask": 0.202681, "spread_bps": 8.0}, "ETH": {"bid": 2502.2, "ask": 2502.8, "spread_bps": 2.4}, "HYPE": {"bid": 39.838, "ask": 39.842, "spread_bps": 1.0}, "SOL": {"bid": 150.135, "ask": 150.165, "spread_bps": 2.0}}, "stp_prevented_coins": []}
+ },
+ "reconcile": {
+  "status": "not_paired",
+  "imbalance_usd": 0.0,
+  "actions": []
+ },
+ "dry_run": {
+  "placed": [{"mode": "dry_run", "status": "simulated_alo", "oid": 100001, "response": {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": 100001}}]}}}, "coin": "DOGE", "side": "buy", "limit_px": 0.20251, "sz": 315.0, "notional_usd": 63.79, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}],
+  "cancelled": [{"mode": "dry_run", "status": "simulated_cancel", "oid": 100, "coin": "BTC", "fast": false}],
+  "leverage": []
+ },
+ "left_on_exchange": {
+  "positions": {"SOL": 0.2, "HYPE": -1.05, "DOGE": -315.0},
+  "open_orders": [{"coin": "BTC", "oid": 100, "side": "A", "limitPx": "100080.0", "sz": "0.003", "reduceOnly": false}]
+ },
+ "logs": [],
+ "files": {
+  "hl_testnet_audit.jsonl": [{"ts_ms": 1796000390000, "mode": "dry_run", "status": "ok", "violations": [], "is_agent_wallet": null, "sleeve_id": null, "subaccount_address": null, "risk_config_sha256": "ef83c2c31b723fec", "cancelled_count": 1, "placed_count": 1, "rejected_count": 0, "total_notional_usd": 63.79, "orphan_unwind_count": 0, "cancel_failed_coins": [], "oracle_band_blocked_coins": [], "thin_book_blocked_coins": [], "universe_mismatch_coins": [], "universe_parity_ok": true, "paper_universe_count": 0, "paper_dropped_coins": [], "l2_liquidity_rejections": {}, "allowlist_blocked_coins": [], "rejection_reasons": {}, "toxic_asset_blocked_coins": [], "coin_stop_loss_triggered": [], "coin_stop_loss_cooldown_coins": [], "high_water_mark_usd": 600.0, "leverage_updates": [], "blocked_isolated_coins": [], "blocked_leverage_coins": [], "entry_blocked_coins": [], "idle_targets": {"BTC": "other_leg", "ETH": "other_leg", "SOL": "other_leg"}, "skipped_unquoted_coins": [], "orphan_positions": {}, "foreign_coins": ["HYPE"], "stp_conflicts": [], "equity_usd": 600.0, "perps_equity_usd": 600.0, "spot_usdc_usd": 0.0, "available_spot_usdc_usd": 0.0, "spot_to_perp_transfer_needed": false, "free_margin_usd": 480.0, "drawdown_pct": 0.0, "orphan_notional_usd": 0, "positions_sz": {"DOGE": -315.0, "HYPE": -1.05, "SOL": 0.2}, "target_weights": {"HYPE": 0.1, "DOGE": 0.15, "BTC": 0.15, "SOL": 0.1, "ETH": 0.1}, "orders": [{"mode": "dry_run", "status": "simulated_alo", "oid": 100001, "response": {"status": "ok", "response": {"data": {"statuses": [{"resting": {"oid": 100001}}]}}}, "coin": "DOGE", "side": "buy", "limit_px": 0.20251, "sz": 315.0, "notional_usd": 63.79, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}], "surveillance_meta": {"algo_id": "hl_testnet_alo_executor", "code_version": "golden", "decision_reason": "ok", "risk_snapshot_sha256": "1cda35c810b5bfbc", "pre_trade_bbo": {"BTC": {"bid": 100080.0, "ask": 100120.0, "spread_bps": 4.0}, "DOGE": {"bid": 0.202519, "ask": 0.202681, "spread_bps": 8.0}, "ETH": {"bid": 2502.2, "ask": 2502.8, "spread_bps": 2.4}, "HYPE": {"bid": 39.838, "ask": 39.842, "spread_bps": 1.0}, "SOL": {"bid": 150.135, "ask": 150.165, "spread_bps": 2.0}}, "stp_prevented_coins": []}}],
+  "hl_testnet_audit.jsonl.lock": ""
+ },
+ "ledger": []
+}

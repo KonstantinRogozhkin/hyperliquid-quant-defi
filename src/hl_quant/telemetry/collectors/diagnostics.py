@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.domain.strategy_registry import carry_stress_ids
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.telemetry.core import MetricsContext, _num, _PromBuilder, _read_optional_json
 
@@ -216,7 +217,7 @@ def collect_doctor_and_capital_efficiency(b: _PromBuilder, ctx: MetricsContext) 
         data_root is not None
         or any(
             isinstance(overview.get(s), dict) and isinstance(overview[s].get("positions"), dict) and overview[s]["positions"]
-            for s in ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "boros_paper")
+            for s in carry_stress_ids()
         )
     ):
         try:

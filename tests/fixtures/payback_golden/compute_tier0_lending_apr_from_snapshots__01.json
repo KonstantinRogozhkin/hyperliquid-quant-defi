@@ -1,0 +1,20 @@
+{
+ "result": 11.24,
+ "args_after": [
+  [
+   {
+    "inputs": {
+     "khype_apy_pct": 3.2,
+     "hyperlend_borrow_apr_pct": 4.2
+    }
+   },
+   {
+    "tier0_lending_apr_pct": 11.24,
+    "hlp_apr_pct": 11.9
+   }
+  ],
+  {
+   "default_tier0_apr_pct": 5.79
+  }
+ ]
+}

@@ -1,0 +1,417 @@
+{
+ "files": {
+  "paper/hl_hyperevm_defi/snapshot.json": {
+   "json": {
+    "observed_at_ms": 1795999800000,
+    "tier0_lending_apr_pct": 9.5
+   }
+  },
+  "paper/hl_liq_funding/latest.json": {
+   "json": {
+    "clusters": [
+     {
+      "coin": "ETH",
+      "long_liq_0_2_usd": 60000000.0,
+      "long_liq_2_5_usd": 0.0,
+      "mark_px": 3000.0,
+      "nearest_long_dist_pct": 0.5,
+      "nearest_short_dist_pct": 4.0,
+      "short_liq_0_2_usd": 1000000.0,
+      "short_liq_2_5_usd": 0.0
+     }
+    ],
+    "funding_micro": [
+     {
+      "coin": "PENDLE",
+      "funding_apr_pct": 963.6,
+      "funding_hourly_bps": 11.0,
+      "mark_px": 5.0,
+      "net_capture_1m_bps": 7.0,
+      "net_capture_5m_bps": 9.0,
+      "open_interest_usd": 30000000.0,
+      "receiver_side": "short"
+     }
+    ],
+    "observed_at_ms": 1795999800000
+   }
+  },
+  "paper/hl_micro_alpha_paper/report.md": "# Micro-Alpha Paper Sleeve (:00 Settlement + H2 Bounce \u00b7 2026-11-30 00:57 UTC)\n\n- **Equity:** `$24,999.60` (`-0.002%` \u00b7 Share `$1.0000` \u00b7 MaxDD `0.00%`)\n- **Open Orders/Positions:** `1` \u00b7 Leverage `0.04x` \u00b7 Avg Unhedged Beta `$900.00`\n- **Cumulative PnL:** `:00` Settlement `+0.00$` (Capture `+0.00$`, Hedge `+0.00$`) + H2 Bounce `+0.00$` + Tier-0 Reserve `+0.00$` (`0.00%` APR on `$24,775`) - Costs `0.41$`\n- **Activity:** Settlement Trades `0` \u00b7 Closed Bounces `0`\n",
+  "paper/hl_micro_alpha_paper/state.json": {
+   "json": {
+    "avg_unhedged_beta_usd": 900.0,
+    "bounce_trades_count": 0,
+    "build_sha": "dev",
+    "closed_trade_returns_bps": [],
+    "closed_trades_count": 0,
+    "coin_loss_cooldown_until_ms": {},
+    "config_hash": "6e6aec44f81e",
+    "cum_bounce_pnl_usd": 0.0,
+    "cum_costs_usd": 0.405,
+    "cum_funding_usd": 0.0,
+    "cum_hedge_pnl_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_settlement_capture_usd": 0.0,
+    "cum_settlement_price_pnl_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "current_dd_pct": 0.0016,
+    "equity_usd": 24999.595,
+    "free_cash_usd": 24774.6,
+    "gate_breakdown": {
+     "spread_gate": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     }
+    },
+    "gate_hourly_buckets": {
+     "498888": {
+      "passed": 1,
+      "rejected": 1
+     }
+    },
+    "gate_hourly_buckets_since_ms": 1,
+    "gate_rejections": {
+     "spread_gate": 1
+    },
+    "gross_leverage": 0.036,
+    "gross_notional_usd": 900.0,
+    "hwm_equity_usd": 25000.0,
+    "idle_cash_usd": 24774.6,
+    "idle_cash_yield_usd": 0.0,
+    "in_centralized_treasury": false,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1796000250000,
+    "last_tick_ms": 1796000250000,
+    "last_trade_ms": 1796000190000,
+    "margin_locked_usd": 225.0,
+    "max_dd_pct": 0.0016,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "nav_guard_triggers": 0,
+    "open_unhedged_beta_usd": 900.0,
+    "pooled_treasury_usd": 0.0,
+    "positions": {},
+    "recent_gate_passes": [
+     {
+      "apr_pct": 1051.2,
+      "symbol": "PENDLE",
+      "ts_ms": 1796000190000,
+      "venue": "settlement_00"
+     }
+    ],
+    "recent_gate_rejections": [
+     {
+      "apr_pct": -788.4,
+      "detail": "apr=-788.4%<=0 (short_positive_funding_only)",
+      "failed_gates": [
+       "spread_gate"
+      ],
+      "reason": "spread_gate",
+      "reason_raw": "neg_funding_blocked",
+      "symbol": "KPEPE",
+      "ts_ms": 1796000190000,
+      "venue": "hyperliquid"
+     }
+    ],
+    "reserve_apr_pct": 0.0,
+    "reserve_sweep_enabled": false,
+    "reserve_yield_usd": 0.0,
+    "seen_settlement_keys": [
+     "PENDLE:1796000400000"
+    ],
+    "settlement_positions": {
+     "PENDLE": {
+      "adaptive_clip_scale": 1.0,
+      "adaptive_l2_resized": false,
+      "bbo_source": "l2_book",
+      "bbo_spread_bps": 1.0,
+      "beta_hedged": false,
+      "beta_value": 1.0,
+      "build_sha": "dev",
+      "coin": "PENDLE",
+      "config_hash": "6e6aec44f81e",
+      "entry_fee_usd": 0.405,
+      "entry_funding_apr_pct": 1051.2,
+      "entry_l2_slip_bps": null,
+      "entry_lead_sec": 45,
+      "entry_mark_px": 5.0,
+      "execution_mode": "taker",
+      "exit_horizon_min": 5,
+      "funding_hourly_bps": 11.999999999999998,
+      "hedge_coin": "BTC",
+      "hedge_entry_px": 0.0,
+      "hedge_funding_hourly_bps": 0.0,
+      "hedge_notional_usd": 0.0,
+      "impact_spread_bps": 8.0,
+      "margin_locked_usd": 225.0,
+      "notional_usd": 900.0,
+      "opened_lag_sec": -210.0,
+      "opened_ms": 1796000190000,
+      "opened_snap_ms": 1795999800000,
+      "residual_vol_18m_bps": 65.24,
+      "settlement_hour_ms": 1796000400000,
+      "side": "short",
+      "snr": 0.0719,
+      "target_event_ts": "2026-11-30 01:00 UTC",
+      "timeline_snapshots": [
+       {
+        "cum_fees_usd": -0.0,
+        "cum_funding_usd": 0.0,
+        "event": "open",
+        "ewma_24h_apr": null,
+        "fixed_yu_apr": null,
+        "net_pnl_usd": 0.0,
+        "observed_at_utc": "2026-11-30T00:56:30Z",
+        "spot_1h_apr": null,
+        "t_plus_h": 0.0,
+        "ts_ms": 1796000190000
+       },
+       {
+        "cum_fees_usd": -0.0,
+        "cum_funding_usd": 0.0,
+        "ewma_24h_apr": null,
+        "fixed_yu_apr": null,
+        "net_pnl_usd": 0.0,
+        "observed_at_utc": "2026-11-30T00:57:30Z",
+        "spot_1h_apr": null,
+        "t_plus_h": 0.02,
+        "ts_ms": 1796000250000
+       }
+      ],
+      "unhedged_beta_usd": 900.0,
+      "vol_scale": 1.0
+     }
+    },
+    "settlement_trades_count": 0,
+    "sharpe_ex_outliers": 0.0,
+    "signals_passed_count": 1,
+    "snapshot_observed_at_ms": 1795999800000,
+    "starting_capital_usd": 25000.0,
+    "summary": {
+     "avg_unhedged_beta_usd": 900.0,
+     "bounce_pnl_usd": 0.0,
+     "closed_trades_count": 0,
+     "costs_usd": 0.405,
+     "current_dd_pct": 0.0016,
+     "equity_usd": 24999.595,
+     "funding_pnl_usd": 0.0,
+     "hedge_pnl_usd": 0.0,
+     "idle_cash_usd": 24774.6,
+     "idle_cash_yield_usd": 0.0,
+     "leverage": 0.036,
+     "max_dd_pct": 0.0016,
+     "nav_guard_active": false,
+     "net_pnl_usd": -0.405,
+     "open_positions": 1,
+     "reserve_apr_pct": 0.0,
+     "reserve_sweep_enabled": false,
+     "reserve_yield_usd": 0.0,
+     "return_pct": -0.0016,
+     "settlement_capture_usd": 0.0,
+     "settlement_price_pnl_usd": 0.0,
+     "share_price": 0.999984,
+     "sharpe_ex_outliers": 0.0,
+     "starting_capital_usd": 25000.0
+    },
+    "swept_to_treasury_usd": 0.0,
+    "swept_treasury_usd": 0.0,
+    "treasury_lending_apr_pct": 0.0,
+    "unhedged_beta_samples": 0,
+    "unhedged_beta_sum_usd": 0.0
+   }
+  },
+  "paper/hl_micro_alpha_paper/ticks.parquet": {
+   "dtypes": {
+    "bounce_closed": "int64",
+    "bounce_opened": "int64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "dt_hours": "float64",
+    "equity_usd": "float64",
+    "gross_notional_usd": "float64",
+    "idle_cash_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "open_positions": "int64",
+    "reserve_apr_pct": "float64",
+    "settlement_trades": "int64",
+    "tick_bounce_pnl_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_hedge_pnl_usd": "float64",
+    "tick_net_pnl_usd": "float64",
+    "tick_reserve_yield_usd": "float64",
+    "tick_settlement_capture_usd": "float64",
+    "tick_settlement_price_pnl_usd": "float64",
+    "ts_ms": "int64"
+   },
+   "rows": [
+    [
+     1796000190000,
+     0.0,
+     24999.595,
+     0,
+     900.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.405,
+     -0.405,
+     24774.6,
+     0.0,
+     0,
+     0,
+     0,
+     false,
+     "dev",
+     "6e6aec44f81e"
+    ],
+    [
+     1796000250000,
+     0.017,
+     24999.595,
+     0,
+     900.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     24774.6,
+     0.0,
+     0,
+     0,
+     0,
+     false,
+     "dev",
+     "6e6aec44f81e"
+    ]
+   ]
+  },
+  "paper/hl_micro_alpha_paper/trades.parquet": {
+   "dtypes": {
+    "action": "str",
+    "adaptive_clip_scale": "float64",
+    "adaptive_l2_resized": "bool",
+    "avg_unhedged_beta_usd": "float64",
+    "beta_hedged": "bool",
+    "beta_value": "float64",
+    "build_sha": "str",
+    "coin": "str",
+    "config_hash": "str",
+    "cost_usd": "float64",
+    "entry_l2_slip_bps": "object",
+    "entry_lead_sec": "int64",
+    "execution_mode": "str",
+    "exit_horizon_min": "int64",
+    "hedge_coin": "str",
+    "hedge_notional_usd": "float64",
+    "net_pnl_usd": "float64",
+    "notional_usd": "float64",
+    "opened_lag_sec": "float64",
+    "price": "float64",
+    "reason": "str",
+    "residual_vol_18m_bps": "float64",
+    "settle_hour_ms": "int64",
+    "side": "str",
+    "sleeve": "str",
+    "snr": "float64",
+    "spread_apr_pct": "float64",
+    "target_event_ts": "str",
+    "ts_ms": "int64",
+    "vol_scale": "float64"
+   },
+   "rows": [
+    [
+     1796000190000,
+     "settlement_00",
+     "SETTLEMENT_OPEN",
+     "PENDLE",
+     "short",
+     900.0,
+     5.0,
+     0.405,
+     -0.405,
+     1051.2,
+     "2026-11-30 01:00 UTC",
+     1796000400000,
+     -210.0,
+     false,
+     1.0,
+     "",
+     0.0,
+     900.0,
+     1.0,
+     1.0,
+     false,
+     null,
+     65.24,
+     0.0719,
+     "taker",
+     5,
+     45,
+     "signal_oi>=$10M_hist5m(4.69bps)",
+     "dev",
+     "6e6aec44f81e"
+    ]
+   ]
+  }
+ },
+ "runs": [
+  {
+   "cli": {
+    "exit_code": 0,
+    "stderr": "telegram={\"ok\": true}",
+    "stdout": "# Micro-Alpha Paper Sleeve (:00 Settlement + H2 Bounce \u00b7 2026-11-30 00:56 UTC)\n\n- **Equity:** `$24,999.60` (`-0.002%` \u00b7 Share `$1.0000` \u00b7 MaxDD `0.00%`)\n- **Open Orders/Positions:** `1` \u00b7 Leverage `0.04x` \u00b7 Avg Unhedged Beta `$900.00`\n- **Cumulative PnL:** `:00` Settlement `+0.00$` (Capture `+0.00$`, Hedge `+0.00$`) + H2 Bounce `+0.00$` + Tier-0 Reserve `+0.00$` (`0.00%` APR on `$24,775`) - Costs `0.41$`\n- **Activity:** Settlement Trades `0` \u00b7 Closed Bounces `0`\n\n"
+   },
+   "http": [
+    "POST api.hyperliquid.xyz/info {\"type\":\"metaAndAssetCtxs\"}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"PENDLE\",\"interval\":\"1m\",\"startTime\":1795870590000,\"endTime\":1796000190000}}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"fundingHistory\",\"coin\":\"PENDLE\",\"startTime\":1795870590000,\"endTime\":1796000190000}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"kPEPE\",\"interval\":\"1m\",\"startTime\":1795870590000,\"endTime\":1796000190000}}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"fundingHistory\",\"coin\":\"kPEPE\",\"startTime\":1795870590000,\"endTime\":1796000190000}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"l2Book\",\"coin\":\"PENDLE\"}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"l2Book\",\"coin\":\"XMR\"}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"l2Book\",\"coin\":\"kPEPE\"}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"kPEPE\",\"interval\":\"1h\",\"startTime\":1795395390000,\"endTime\":1796000190000}}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"PENDLE\",\"interval\":\"1h\",\"startTime\":1795395390000,\"endTime\":1796000190000}}"
+   ]
+  },
+  {
+   "cli": {
+    "exit_code": 0,
+    "stderr": "telegram_warn=telegram is down",
+    "stdout": "# Micro-Alpha Paper Sleeve (:00 Settlement + H2 Bounce \u00b7 2026-11-30 00:57 UTC)\n\n- **Equity:** `$24,999.60` (`-0.002%` \u00b7 Share `$1.0000` \u00b7 MaxDD `0.00%`)\n- **Open Orders/Positions:** `1` \u00b7 Leverage `0.04x` \u00b7 Avg Unhedged Beta `$900.00`\n- **Cumulative PnL:** `:00` Settlement `+0.00$` (Capture `+0.00$`, Hedge `+0.00$`) + H2 Bounce `+0.00$` + Tier-0 Reserve `+0.00$` (`0.00%` APR on `$24,775`) - Costs `0.41$`\n- **Activity:** Settlement Trades `0` \u00b7 Closed Bounces `0`\n\n"
+   },
+   "http": [
+    "POST api.hyperliquid.xyz/info {\"type\":\"metaAndAssetCtxs\"}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"allMids\"}",
+    "POST api.hyperliquid.xyz/info {\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"PENDLE\",\"interval\":\"1h\",\"startTime\":1795395450000,\"endTime\":1796000250000}}"
+   ]
+  }
+ ],
+ "telegram": [
+  [
+   "<h1>\u26a1 Micro-Alpha Paper (:00 + H2 Bounce) \u00b7 30.11 00:56 UTC</h1><p>\ud83d\udd34 <b>Equity:</b> $24,999.60 (-0.002%)<br><b>Positions:</b> 1 \u00b7 Settlement +0.00$ \u00b7 Costs -0.41$</p>",
+   [
+    "bot_token",
+    "chat_id",
+    "thread_id"
+   ]
+  ],
+  [
+   "<h1>\u26a1 Micro-Alpha Paper (:00 + H2 Bounce) \u00b7 30.11 00:57 UTC</h1><p>\ud83d\udd34 <b>Equity:</b> $24,999.60 (-0.002%)<br><b>Positions:</b> 1 \u00b7 Settlement +0.00$ \u00b7 Costs -0.41$</p>",
+   [
+    "bot_token",
+    "chat_id",
+    "thread_id"
+   ]
+  ]
+ ]
+}

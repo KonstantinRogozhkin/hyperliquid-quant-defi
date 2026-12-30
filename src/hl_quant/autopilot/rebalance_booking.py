@@ -304,7 +304,7 @@ def _book_rebalance(
         )
         rebal_expected_7d_uplift_usd = round(rebal_delta_daily_exp * 7.0, 4)
 
-        from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+        from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
         ap_sha = current_build_sha()
         ap_cfg_hash = compute_config_hash(ctx.epoch_config)
@@ -550,7 +550,7 @@ def _book_residuals(
             )
             tail_sweep_usd = round(swept_total_usd, 2)
             rebal_reason = "zero_target_tail_sweep"
-            from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+            from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
             turnover_usd = round(sum(dv_f for _, dv_f in dust_keys), 2)
             _append_parquet(

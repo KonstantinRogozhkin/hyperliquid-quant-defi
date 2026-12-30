@@ -1,0 +1,25 @@
+{
+ "call": "compute_tier0_lending_apr_from_snapshots",
+ "test": "tests/test_audit_0ded5a8_carry_boros_spotperp.py::test_spot_perp_khype_hyperlend_composite_collateral_loop_and_equity_conservation",
+ "now_ms": 1798644268603,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "inputs": {
+    "khype_apy_pct": 3.2,
+    "hyperlend_borrow_apr_pct": 4.2
+   }
+  },
+  {
+   "tier0_lending_apr_pct": 11.24,
+   "hlp_apr_pct": 11.9
+  }
+ ],
+ "kwargs": {
+  "default_tier0_apr_pct": 5.79
+ },
+ "files": {}
+}

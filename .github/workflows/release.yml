@@ -62,7 +62,8 @@ jobs:
           echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
   # Verification and image builds run side by side; nothing is pushed to GHCR (and nothing is deployed)
-  # until verify-typecheck, verify-unit and verify-frontend have all succeeded for this exact SHA.
+  # until verify-typecheck, every part of verify-unit and verify-frontend have all succeeded for this exact SHA.
+  # ci.yml does not repeat the Python checks for a push that starts this workflow (release_verifies_push.py).
   verify-typecheck:
     needs: gate
     if: needs.gate.outputs.ready == 'true'
@@ -83,8 +84,13 @@ jobs:
         run: make typecheck
 
   verify-unit:
+    name: verify-unit-${{ matrix.shard }}
     needs: gate
     if: needs.gate.outputs.ready == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
@@ -98,11 +104,20 @@ jobs:
 
       - uses: ./.github/actions/setup-python-dev
 
-      - name: Run Python lint, portfolio replay and unit tests
+      - name: Run lint and portfolio replay
+        if: matrix.shard == 1
         run: |
           .venv/bin/ruff check src scripts tests
           make check-portfolio
-          .venv/bin/pytest -q --tb=short -p no:cacheprovider
+
+      - name: Run unit tests of this part
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          files="$(.venv/bin/python scripts/ops/ci_test_shard.py "$SHARD" "$SHARDS")"
+          .venv/bin/pytest -q --tb=short -p no:cacheprovider $files
 
   verify-frontend:
     needs: gate
@@ -269,7 +284,7 @@ jobs:
 
       - name: Wait for verify-typecheck, verify-unit and verify-frontend to succeed
         env:
-          REQUIRED_JOBS: "verify-typecheck verify-unit verify-frontend"
+          REQUIRED_JOBS: "verify-typecheck verify-unit-1 verify-unit-2 verify-unit-3 verify-frontend"
         run: |
           python3 - <<'PY'
           import json, os, sys, time, urllib.error, urllib.request

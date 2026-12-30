@@ -67,11 +67,13 @@ def test_tkan_spline_forecaster_nonlinear_fit_latency_and_alpha_decay_gate() -> 
     row0 = X[305]
     assert model.predict_one(row0) == pytest.approx(float(oos_preds[5]), abs=1e-6)
     _ = model.predict_one(row0)  # warm up
-    t_start = time.perf_counter_ns()
+    lat_ns: list[int] = []
     for _ in range(500):
+        t_start = time.perf_counter_ns()
         _ = model.predict_one(row0)
-    avg_us = (time.perf_counter_ns() - t_start) / 500.0 / 1_000.0
-    assert avg_us < 80.0
+        lat_ns.append(time.perf_counter_ns() - t_start)
+    # The median: one 40 ms pause of the runner alone moves the mean of 500 calls by 80 us.
+    assert float(np.median(lat_ns)) / 1_000.0 < 80.0
 
     imp = model.feature_importance()
     assert sum(imp.values()) == pytest.approx(1.0, abs=1e-3)

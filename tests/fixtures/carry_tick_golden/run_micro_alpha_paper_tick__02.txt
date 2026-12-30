@@ -1,0 +1,630 @@
+{
+ "files_after": {
+  "hl_micro_alpha_paper/state.json": {
+   "json": {
+    "avg_unhedged_beta_usd": 0.0,
+    "bounce_trades_count": 0,
+    "build_sha": "dev",
+    "capital_pullback_on_signal": true,
+    "capital_pulled_back_usd": 0.0,
+    "closed_trade_returns_bps": [],
+    "closed_trades_count": 0,
+    "coin_loss_cooldown_until_ms": {},
+    "config_hash": "750d8c0de082",
+    "cum_bounce_pnl_usd": 0.0,
+    "cum_costs_usd": 0.54,
+    "cum_funding_usd": 0.0,
+    "cum_hedge_pnl_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_settlement_capture_usd": 0.0,
+    "cum_settlement_price_pnl_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "current_dd_pct": 0.0022,
+    "equity_usd": 24999.46,
+    "free_cash_usd": 2499.95,
+    "gate_breakdown": {
+     "spread_gate": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     },
+     "timing_gate": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     },
+     "wide_spread": {
+      "failed_total": 1,
+      "sole_blocker_count": 1
+     }
+    },
+    "gate_hourly_buckets": {
+     "498979": {
+      "passed": 1,
+      "rejected": 3
+     }
+    },
+    "gate_hourly_buckets_since_ms": 1,
+    "gate_rejections": {
+     "spread_gate": 1,
+     "timing_gate": 1,
+     "wide_spread": 1
+    },
+    "gross_leverage": 0.072,
+    "gross_notional_usd": 1800.0,
+    "hwm_equity_usd": 25000.0,
+    "idle_cash_usd": 24099.46,
+    "idle_cash_yield_usd": 0.0,
+    "in_centralized_treasury": false,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 1796327790000,
+    "last_tick_ms": 1796327790000,
+    "last_trade_ms": 1796327790000,
+    "margin_buffer_usd": 2499.95,
+    "margin_locked_usd": 900.0,
+    "max_dd_pct": 0.0022,
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "nav_guard_reason": "",
+    "nav_guard_triggered": false,
+    "nav_guard_triggers": 0,
+    "open_unhedged_beta_usd": 0.0,
+    "pooled_treasury_usd": 21599.51,
+    "positions": {},
+    "recent_gate_passes": [
+     {
+      "apr_pct": 429.24,
+      "symbol": "WLFI",
+      "ts_ms": 1796327790000,
+      "venue": "settlement_00"
+     }
+    ],
+    "recent_gate_rejections": [
+     {
+      "apr_pct": 438.0,
+      "detail": "snapshot expired and coin not refreshed by live scan",
+      "failed_gates": [
+       "timing_gate"
+      ],
+      "reason": "timing_gate",
+      "reason_raw": "stale_snapshot",
+      "symbol": "STALEONLY",
+      "ts_ms": 1796327790000,
+      "venue": "hyperliquid"
+     },
+     {
+      "apr_pct": 438.0,
+      "detail": "oi=6000000 bbo_spread=18.00bps>10.0bps",
+      "failed_gates": [
+       "wide_spread"
+      ],
+      "reason": "wide_spread",
+      "reason_raw": "tier2_wide_spread",
+      "symbol": "WIDESP",
+      "ts_ms": 1796327790000,
+      "venue": "hyperliquid"
+     },
+     {
+      "apr_pct": 350.4,
+      "detail": "snr=0.126 (cap=6.90bps/rvol18m=55.0bps) < 0.18",
+      "failed_gates": [
+       "spread_gate"
+      ],
+      "reason": "spread_gate",
+      "reason_raw": "low_snr",
+      "symbol": "LOWSNR",
+      "ts_ms": 1796327790000,
+      "venue": "hyperliquid"
+     }
+    ],
+    "reserve_apr_pct": 10.42,
+    "reserve_sweep_enabled": true,
+    "reserve_yield_usd": 0.0,
+    "seen_settlement_keys": [
+     "WLFI:1796328000000"
+    ],
+    "settlement_positions": {
+     "WLFI": {
+      "adaptive_clip_scale": 1.0,
+      "adaptive_l2_resized": false,
+      "bbo_source": null,
+      "bbo_spread_bps": 4.0,
+      "beta_hedged": true,
+      "beta_value": 1.0,
+      "build_sha": "dev",
+      "coin": "WLFI",
+      "config_hash": "750d8c0de082",
+      "entry_fee_usd": 0.54,
+      "entry_funding_apr_pct": 429.24,
+      "entry_l2_slip_bps": null,
+      "entry_lead_sec": 45,
+      "entry_mark_px": 0.2,
+      "execution_mode": "maker_alo",
+      "exit_horizon_min": 5,
+      "funding_hourly_bps": 4.9,
+      "hedge_coin": "BTC",
+      "hedge_entry_px": 60000.0,
+      "hedge_funding_hourly_bps": 0.1,
+      "hedge_notional_usd": 1800.0,
+      "impact_spread_bps": null,
+      "margin_locked_usd": 900.0,
+      "notional_usd": 1800.0,
+      "opened_lag_sec": -210.0,
+      "opened_ms": 1796327790000,
+      "opened_snap_ms": 1796298990000,
+      "residual_vol_18m_bps": 35.0,
+      "settlement_hour_ms": 1796328000000,
+      "side": "short",
+      "snr": 0.3114,
+      "target_event_ts": "2026-12-03 20:00 UTC",
+      "timeline_snapshots": [
+       {
+        "cum_fees_usd": -0.0,
+        "cum_funding_usd": 0.0,
+        "event": "open",
+        "ewma_24h_apr": null,
+        "fixed_yu_apr": null,
+        "net_pnl_usd": 0.0,
+        "observed_at_utc": "2026-12-03T19:56:30Z",
+        "spot_1h_apr": null,
+        "t_plus_h": 0.0,
+        "ts_ms": 1796327790000
+       }
+      ],
+      "unhedged_beta_usd": 0.0,
+      "vol_scale": 1.0
+     }
+    },
+    "settlement_trades_count": 0,
+    "sharpe_ex_outliers": 0.0,
+    "signals_passed_count": 1,
+    "snapshot_observed_at_ms": 1796298990000,
+    "starting_capital_usd": 25000.0,
+    "summary": {
+     "avg_unhedged_beta_usd": 0.0,
+     "bounce_pnl_usd": 0.0,
+     "closed_trades_count": 0,
+     "costs_usd": 0.54,
+     "current_dd_pct": 0.0022,
+     "equity_usd": 24999.46,
+     "funding_pnl_usd": 0.0,
+     "hedge_pnl_usd": 0.0,
+     "idle_cash_usd": 24099.46,
+     "idle_cash_yield_usd": 0.0,
+     "leverage": 0.072,
+     "max_dd_pct": 0.0022,
+     "nav_guard_active": false,
+     "net_pnl_usd": -0.54,
+     "open_positions": 1,
+     "reserve_apr_pct": 10.42,
+     "reserve_sweep_enabled": true,
+     "reserve_yield_usd": 0.0,
+     "return_pct": -0.0022,
+     "settlement_capture_usd": 0.0,
+     "settlement_price_pnl_usd": 0.0,
+     "share_price": 0.999978,
+     "sharpe_ex_outliers": 0.0,
+     "starting_capital_usd": 25000.0
+    },
+    "swept_to_treasury_usd": 21599.51,
+    "swept_treasury_usd": 21599.51,
+    "treasury_lending_apr_pct": 10.42,
+    "unhedged_beta_samples": 0,
+    "unhedged_beta_sum_usd": 0.0
+   }
+  },
+  "hl_micro_alpha_paper/ticks.parquet": {
+   "dtypes": {
+    "bounce_closed": "int64",
+    "bounce_opened": "int64",
+    "build_sha": "str",
+    "config_hash": "str",
+    "dt_hours": "float64",
+    "equity_usd": "float64",
+    "gross_notional_usd": "float64",
+    "idle_cash_usd": "float64",
+    "nav_guard_triggered": "bool",
+    "open_positions": "int64",
+    "reserve_apr_pct": "float64",
+    "settlement_trades": "int64",
+    "tick_bounce_pnl_usd": "float64",
+    "tick_costs_usd": "float64",
+    "tick_funding_usd": "float64",
+    "tick_hedge_pnl_usd": "float64",
+    "tick_net_pnl_usd": "float64",
+    "tick_reserve_yield_usd": "float64",
+    "tick_settlement_capture_usd": "float64",
+    "tick_settlement_price_pnl_usd": "float64",
+    "ts_ms": "int64"
+   },
+   "rows": [
+    [
+     1796327790000,
+     0.0,
+     24999.46,
+     0,
+     1800.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.54,
+     -0.54,
+     24099.46,
+     10.42,
+     0,
+     0,
+     0,
+     false,
+     "dev",
+     "750d8c0de082"
+    ]
+   ]
+  },
+  "hl_micro_alpha_paper/trades.parquet": {
+   "dtypes": {
+    "action": "str",
+    "adaptive_clip_scale": "float64",
+    "adaptive_l2_resized": "bool",
+    "avg_unhedged_beta_usd": "float64",
+    "beta_hedged": "bool",
+    "beta_value": "float64",
+    "build_sha": "str",
+    "coin": "str",
+    "config_hash": "str",
+    "cost_usd": "float64",
+    "entry_l2_slip_bps": "object",
+    "entry_lead_sec": "int64",
+    "execution_mode": "str",
+    "exit_horizon_min": "int64",
+    "hedge_coin": "str",
+    "hedge_notional_usd": "float64",
+    "net_pnl_usd": "float64",
+    "notional_usd": "float64",
+    "opened_lag_sec": "float64",
+    "price": "float64",
+    "reason": "str",
+    "residual_vol_18m_bps": "float64",
+    "settle_hour_ms": "int64",
+    "side": "str",
+    "sleeve": "str",
+    "snr": "float64",
+    "spread_apr_pct": "float64",
+    "target_event_ts": "str",
+    "ts_ms": "int64",
+    "vol_scale": "float64"
+   },
+   "rows": [
+    [
+     1796327790000,
+     "settlement_00",
+     "SETTLEMENT_OPEN",
+     "WLFI",
+     "short",
+     1800.0,
+     0.2,
+     0.54,
+     -0.54,
+     429.24,
+     "2026-12-03 20:00 UTC",
+     1796328000000,
+     -210.0,
+     true,
+     1.0,
+     "BTC",
+     1800.0,
+     0.0,
+     1.0,
+     1.0,
+     false,
+     null,
+     35.0,
+     0.3114,
+     "maker_alo",
+     5,
+     45,
+     "signal_oi>=$10M_hist5m(10.90bps)",
+     "dev",
+     "750d8c0de082"
+    ]
+   ]
+  }
+ },
+ "result": {
+  "clusters_scanned": 0,
+  "funding_micro_scanned": 4,
+  "state": {
+   "avg_unhedged_beta_usd": 0.0,
+   "bounce_trades_count": 0,
+   "build_sha": "dev",
+   "capital_pullback_on_signal": true,
+   "capital_pulled_back_usd": 0.0,
+   "closed_trade_returns_bps": [],
+   "closed_trades_count": 0,
+   "coin_loss_cooldown_until_ms": {},
+   "config_hash": "750d8c0de082",
+   "cum_bounce_pnl_usd": 0.0,
+   "cum_costs_usd": 0.54,
+   "cum_funding_usd": 0.0,
+   "cum_hedge_pnl_usd": 0.0,
+   "cum_idle_yield_usd": 0.0,
+   "cum_settlement_capture_usd": 0.0,
+   "cum_settlement_price_pnl_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.0,
+   "current_dd_pct": 0.0022,
+   "equity_usd": 24999.46,
+   "free_cash_usd": 2499.95,
+   "gate_breakdown": {
+    "spread_gate": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    },
+    "timing_gate": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    },
+    "wide_spread": {
+     "failed_total": 1,
+     "sole_blocker_count": 1
+    }
+   },
+   "gate_hourly_buckets": {
+    "498979": {
+     "passed": 1,
+     "rejected": 3
+    }
+   },
+   "gate_hourly_buckets_since_ms": 1,
+   "gate_rejections": {
+    "spread_gate": 1,
+    "timing_gate": 1,
+    "wide_spread": 1
+   },
+   "gross_leverage": 0.072,
+   "gross_notional_usd": 1800.0,
+   "hwm_equity_usd": 25000.0,
+   "idle_cash_usd": 24099.46,
+   "idle_cash_yield_usd": 0.0,
+   "in_centralized_treasury": false,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 1796327790000,
+   "last_tick_ms": 1796327790000,
+   "last_trade_ms": 1796327790000,
+   "margin_buffer_usd": 2499.95,
+   "margin_locked_usd": 900.0,
+   "max_dd_pct": 0.0022,
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "nav_guard_reason": "",
+   "nav_guard_triggered": false,
+   "nav_guard_triggers": 0,
+   "open_unhedged_beta_usd": 0.0,
+   "pooled_treasury_usd": 21599.51,
+   "positions": {},
+   "recent_gate_passes": [
+    {
+     "apr_pct": 429.24,
+     "symbol": "WLFI",
+     "ts_ms": 1796327790000,
+     "venue": "settlement_00"
+    }
+   ],
+   "recent_gate_rejections": [
+    {
+     "apr_pct": 438.0,
+     "detail": "snapshot expired and coin not refreshed by live scan",
+     "failed_gates": [
+      "timing_gate"
+     ],
+     "reason": "timing_gate",
+     "reason_raw": "stale_snapshot",
+     "symbol": "STALEONLY",
+     "ts_ms": 1796327790000,
+     "venue": "hyperliquid"
+    },
+    {
+     "apr_pct": 438.0,
+     "detail": "oi=6000000 bbo_spread=18.00bps>10.0bps",
+     "failed_gates": [
+      "wide_spread"
+     ],
+     "reason": "wide_spread",
+     "reason_raw": "tier2_wide_spread",
+     "symbol": "WIDESP",
+     "ts_ms": 1796327790000,
+     "venue": "hyperliquid"
+    },
+    {
+     "apr_pct": 350.4,
+     "detail": "snr=0.126 (cap=6.90bps/rvol18m=55.0bps) < 0.18",
+     "failed_gates": [
+      "spread_gate"
+     ],
+     "reason": "spread_gate",
+     "reason_raw": "low_snr",
+     "symbol": "LOWSNR",
+     "ts_ms": 1796327790000,
+     "venue": "hyperliquid"
+    }
+   ],
+   "reserve_apr_pct": 10.42,
+   "reserve_sweep_enabled": true,
+   "reserve_yield_usd": 0.0,
+   "seen_settlement_keys": [
+    "WLFI:1796328000000"
+   ],
+   "settlement_positions": {
+    "WLFI": {
+     "adaptive_clip_scale": 1.0,
+     "adaptive_l2_resized": false,
+     "bbo_source": null,
+     "bbo_spread_bps": 4.0,
+     "beta_hedged": true,
+     "beta_value": 1.0,
+     "build_sha": "dev",
+     "coin": "WLFI",
+     "config_hash": "750d8c0de082",
+     "entry_fee_usd": 0.54,
+     "entry_funding_apr_pct": 429.24,
+     "entry_l2_slip_bps": null,
+     "entry_lead_sec": 45,
+     "entry_mark_px": 0.2,
+     "execution_mode": "maker_alo",
+     "exit_horizon_min": 5,
+     "funding_hourly_bps": 4.9,
+     "hedge_coin": "BTC",
+     "hedge_entry_px": 60000.0,
+     "hedge_funding_hourly_bps": 0.1,
+     "hedge_notional_usd": 1800.0,
+     "impact_spread_bps": null,
+     "margin_locked_usd": 900.0,
+     "notional_usd": 1800.0,
+     "opened_lag_sec": -210.0,
+     "opened_ms": 1796327790000,
+     "opened_snap_ms": 1796298990000,
+     "residual_vol_18m_bps": 35.0,
+     "settlement_hour_ms": 1796328000000,
+     "side": "short",
+     "snr": 0.3114,
+     "target_event_ts": "2026-12-03 20:00 UTC",
+     "timeline_snapshots": [
+      {
+       "cum_fees_usd": -0.0,
+       "cum_funding_usd": 0.0,
+       "event": "open",
+       "ewma_24h_apr": null,
+       "fixed_yu_apr": null,
+       "net_pnl_usd": 0.0,
+       "observed_at_utc": "2026-12-03T19:56:30Z",
+       "spot_1h_apr": null,
+       "t_plus_h": 0.0,
+       "ts_ms": 1796327790000
+      }
+     ],
+     "unhedged_beta_usd": 0.0,
+     "vol_scale": 1.0
+    }
+   },
+   "settlement_trades_count": 0,
+   "sharpe_ex_outliers": 0.0,
+   "signals_passed_count": 1,
+   "snapshot_observed_at_ms": 1796298990000,
+   "starting_capital_usd": 25000.0,
+   "summary": {
+    "avg_unhedged_beta_usd": 0.0,
+    "bounce_pnl_usd": 0.0,
+    "closed_trades_count": 0,
+    "costs_usd": 0.54,
+    "current_dd_pct": 0.0022,
+    "equity_usd": 24999.46,
+    "funding_pnl_usd": 0.0,
+    "hedge_pnl_usd": 0.0,
+    "idle_cash_usd": 24099.46,
+    "idle_cash_yield_usd": 0.0,
+    "leverage": 0.072,
+    "max_dd_pct": 0.0022,
+    "nav_guard_active": false,
+    "net_pnl_usd": -0.54,
+    "open_positions": 1,
+    "reserve_apr_pct": 10.42,
+    "reserve_sweep_enabled": true,
+    "reserve_yield_usd": 0.0,
+    "return_pct": -0.0022,
+    "settlement_capture_usd": 0.0,
+    "settlement_price_pnl_usd": 0.0,
+    "share_price": 0.999978,
+    "sharpe_ex_outliers": 0.0,
+    "starting_capital_usd": 25000.0
+   },
+   "swept_to_treasury_usd": 21599.51,
+   "swept_treasury_usd": 21599.51,
+   "treasury_lending_apr_pct": 10.42,
+   "unhedged_beta_samples": 0,
+   "unhedged_beta_sum_usd": 0.0
+  },
+  "status": "ok",
+  "summary": {
+   "avg_unhedged_beta_usd": 0.0,
+   "bounce_pnl_usd": 0.0,
+   "closed_trades_count": 0,
+   "costs_usd": 0.54,
+   "current_dd_pct": 0.0022,
+   "equity_usd": 24999.46,
+   "funding_pnl_usd": 0.0,
+   "hedge_pnl_usd": 0.0,
+   "idle_cash_usd": 24099.46,
+   "idle_cash_yield_usd": 0.0,
+   "leverage": 0.072,
+   "max_dd_pct": 0.0022,
+   "nav_guard_active": false,
+   "net_pnl_usd": -0.54,
+   "open_positions": 1,
+   "reserve_apr_pct": 10.42,
+   "reserve_sweep_enabled": true,
+   "reserve_yield_usd": 0.0,
+   "return_pct": -0.0022,
+   "settlement_capture_usd": 0.0,
+   "settlement_price_pnl_usd": 0.0,
+   "share_price": 0.999978,
+   "sharpe_ex_outliers": 0.0,
+   "starting_capital_usd": 25000.0
+  },
+  "tick": {
+   "bounce_closed": 0,
+   "bounce_opened": 0,
+   "build_sha": "dev",
+   "config_hash": "750d8c0de082",
+   "dt_hours": 0.0,
+   "equity_usd": 24999.46,
+   "gross_notional_usd": 1800.0,
+   "idle_cash_usd": 24099.46,
+   "nav_guard_triggered": false,
+   "open_positions": 0,
+   "reserve_apr_pct": 10.42,
+   "settlement_trades": 0,
+   "tick_bounce_pnl_usd": 0.0,
+   "tick_costs_usd": 0.54,
+   "tick_funding_usd": 0.0,
+   "tick_hedge_pnl_usd": 0.0,
+   "tick_net_pnl_usd": -0.54,
+   "tick_reserve_yield_usd": 0.0,
+   "tick_settlement_capture_usd": 0.0,
+   "tick_settlement_price_pnl_usd": 0.0,
+   "ts_ms": 1796327790000
+  },
+  "trades": [
+   {
+    "action": "SETTLEMENT_OPEN",
+    "adaptive_clip_scale": 1.0,
+    "adaptive_l2_resized": false,
+    "avg_unhedged_beta_usd": 0.0,
+    "beta_hedged": true,
+    "beta_value": 1.0,
+    "build_sha": "dev",
+    "coin": "WLFI",
+    "config_hash": "750d8c0de082",
+    "cost_usd": 0.54,
+    "entry_l2_slip_bps": null,
+    "entry_lead_sec": 45,
+    "execution_mode": "maker_alo",
+    "exit_horizon_min": 5,
+    "hedge_coin": "BTC",
+    "hedge_notional_usd": 1800.0,
+    "net_pnl_usd": -0.54,
+    "notional_usd": 1800.0,
+    "opened_lag_sec": -210.0,
+    "price": 0.2,
+    "reason": "signal_oi>=$10M_hist5m(10.90bps)",
+    "residual_vol_18m_bps": 35.0,
+    "settle_hour_ms": 1796328000000,
+    "side": "short",
+    "sleeve": "settlement_00",
+    "snr": 0.3114,
+    "spread_apr_pct": 429.24,
+    "target_event_ts": "2026-12-03 20:00 UTC",
+    "ts_ms": 1796327790000,
+    "vol_scale": 1.0
+   }
+  ]
+ }
+}

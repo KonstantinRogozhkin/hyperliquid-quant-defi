@@ -1,0 +1,171 @@
+{
+ "args": [],
+ "call": "run_micro_alpha_paper_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "micro/state.json": {
+   "__text__": "{\"starting_capital_usd\": 25000.0, \"equity_usd\": 0.0, \"last_tick_ms\": 1764105040000, \"positions\": {\"HYPE\": {\"coin\": \"HYPE\", \"sleeve\": \"h2_bounce\", \"status\": \"open\", \"side\": \"long\", \"notional_usd\": 3500.0, \"wall_usd\": 40000000.0, \"wall_dist_pct\": 1.5, \"bounce_offset_pct\": 2.0, \"limit_px\": 39.980000000000004, \"tp_px\": 40.15991, \"sl_px\": 39.840070000000004, \"opened_ms\": 1763964640000, \"hours_held\": 40.0, \"cum_pnl_usd\": 4.2, \"cum_cost_usd\": 0.525, \"net_pnl_usd\": 0.0, \"entry_px\": 39.980000000000004, \"last_px\": 39.900040000000004, \"qty\": 87.54377188594296, \"margin_locked_usd\": 875.0}}, \"settlement_positions\": {\"KPEPE\": {\"coin\": \"KPEPE\", \"side\": \"short\", \"notional_usd\": 4000.0, \"entry_mark_px\": 0.01, \"funding_hourly_bps\": 2.0, \"opened_ms\": 1764000000000, \"opened_snap_ms\": 1764000000000, \"exit_horizon_min\": 5}, \"BTC\": {\"coin\": \"BTC\", \"side\": \"short\", \"notional_usd\": 4000.0, \"entry_mark_px\": 88200.0, \"funding_hourly_bps\": 8.0, \"entry_fee_usd\": 0.6, \"opened_ms\": 1764097840000, \"opened_snap_ms\": 0, \"settlement_hour_ms\": 0, \"exit_horizon_min\": 5, \"entry_lead_sec\": 45, \"beta_hedged\": false, \"vol_scale\": 1.0, \"execution_mode\": \"maker_alo\"}}, \"snapshot_observed_at_ms\": 1764108640000, \"swept_treasury_usd\": 9000.0, \"pooled_treasury_usd\": 9000.0, \"cum_idle_yield_usd\": 3.5, \"reserve_sweep_enabled\": true}"
+  }
+ },
+ "kwargs": {
+  "cfg": {
+   "__dc__": "hl_quant.hl_micro_alpha_paper:MicroAlphaPaperConfig",
+   "f": {
+    "allow_long_negative_funding": false,
+    "bounce_margin_ratio": null,
+    "bounce_slot_notional_usd": 3500.0,
+    "enable_adaptive_l2_clip": null,
+    "enable_economic_spread_gate": false,
+    "enable_oi_scaled_clip_gate": false,
+    "enforce_settlement_entry_window": false,
+    "fail_closed_missing_bbo_spread": true,
+    "h2_bounce_enabled": true,
+    "h2_bounce_offset_max_pct": 3.5,
+    "h2_bounce_offset_min_pct": 1.5,
+    "h2_default_offset_pct": 2.0,
+    "h2_max_hold_hours": 12.0,
+    "h2_max_wall_dist_pct": 3.0,
+    "h2_min_asymmetry_ratio": 1.5,
+    "h2_min_wall_usd": 25000000.0,
+    "h2_stop_loss_bps": 35.0,
+    "h2_take_profit_bps": 45.0,
+    "idle_cash_lending_apr_pct": 0.0,
+    "losing_coin_cooldown_hours": 4.0,
+    "maker_fee_bps": 1.5,
+    "margin_buffer_share": 0.1,
+    "max_funding_age_minutes": 75.0,
+    "max_slots": 6,
+    "max_snapshot_age_hours": 6.0,
+    "max_tick_nav_jump_pct": 8.0,
+    "min_adaptive_clip_scale": 0.25,
+    "min_adaptive_clip_usd": 100.0,
+    "min_free_cash_share": 0.05,
+    "min_tick_interval_ms": 60000,
+    "reserve_sweep_enabled": null,
+    "settlement_alo_rt_cost_bps": 0.0,
+    "settlement_beta_hedge": false,
+    "settlement_blocked_coins": {
+     "__tuple__": []
+    },
+    "settlement_default_beta": 1.0,
+    "settlement_enable_residual_vol_sizing": false,
+    "settlement_entry_lead_sec": 45,
+    "settlement_entry_window_end_sec": 3585,
+    "settlement_entry_window_start_sec": 3240,
+    "settlement_fail_closed_missing_residual_vol": false,
+    "settlement_hedge_coin": "BTC",
+    "settlement_liquid_1m_coins": {
+     "__tuple__": [
+      "BTC",
+      "ETH",
+      "SOL",
+      "kPEPE",
+      "HYPE"
+     ]
+    },
+    "settlement_maker_impact_fallback_scale": 0.25,
+    "settlement_maker_l1_queue_slip_fraction": 0.5,
+    "settlement_margin_ratio": 0.25,
+    "settlement_max_clip_oi_share": 0.0025,
+    "settlement_max_hold_minutes": 20.0,
+    "settlement_max_spread_bps": 25.0,
+    "settlement_max_vol_scale": 1.0,
+    "settlement_min_abs_apr_pct": 0.0,
+    "settlement_min_capture_1m_bps": 0.0,
+    "settlement_min_capture_5m_bps": 5.0,
+    "settlement_min_net_funding_bps": 0.0,
+    "settlement_min_oi_usd": 10000000.0,
+    "settlement_min_pos_apr_pct": 0.0,
+    "settlement_min_post_hour_close_minutes": 0.0,
+    "settlement_min_snr": 0.0,
+    "settlement_min_vol_scale": 0.25,
+    "settlement_oi_scaled_max_slippage_bps": 5.0,
+    "settlement_oi_scaled_min_oi_usd": 1500000.0,
+    "settlement_post_hour_max_minutes": 0.0,
+    "settlement_short_positive_funding_only": false,
+    "settlement_slot_notional_usd": 4000.0,
+    "settlement_spread_ev_mult": 2.0,
+    "settlement_stop_loss_bps": 0.0,
+    "settlement_stop_loss_rvol_mult": 2.0,
+    "settlement_target_residual_vol_18m_bps": 35.0,
+    "settlement_tier2_max_spread_bps": 10.0,
+    "settlement_tier2_min_oi_usd": 0.0,
+    "settlement_tier2_min_snr": 0.18,
+    "settlement_tier2_slot_scale": 0.45,
+    "settlement_use_maker_alo": false,
+    "settlement_wide_spread_scale_bps": 10.0,
+    "settlement_wide_spread_slot_scale": 0.5,
+    "starting_capital_usd": 25000.0,
+    "taker_fee_bps": 4.5,
+    "use_live_reserve_benchmark": true
+   }
+  },
+  "live_bbo_source_by_coin": {
+   "HYPE": "impact_fallback"
+  },
+  "live_bbo_spread_bps": {
+   "HYPE": 0.6
+  },
+  "live_funding_hourly_bps": {
+   "HYPE": 0.3
+  },
+  "live_funding_micro_rows": [],
+  "live_l2_books": {
+   "HYPE": {
+    "__tuple__": [
+     [
+      [
+       40.004,
+       5000.0
+      ]
+     ],
+     [
+      [
+       39.996,
+       5000.0
+      ],
+      [
+       39.876000000000005,
+       5000.0
+      ],
+      [
+       39.756,
+       5000.0
+      ],
+      [
+       39.636,
+       5000.0
+      ]
+     ]
+    ]
+   }
+  },
+  "live_marks": {
+   "BTC": 90000.0,
+   "HYPE": 40.0
+  },
+  "live_oi_usd": {
+   "hype": 2000000.0
+  },
+  "live_residual_vol_18m_bps": {
+   "HYPE": 6.0
+  },
+  "now_ms": 1764108640000,
+  "settled_funding_hourly_bps": {
+   "HYPE": -0.5
+  },
+  "snapshot": {
+   "clusters": [],
+   "funding_micro": [],
+   "observed_at_ms": 1764102640000
+  },
+  "state_dir": {
+   "__path__": "micro"
+  }
+ },
+ "now_ms": 1764108640000,
+ "test": "mutation of a recorded scenario (exits, gates, breaker, ledger recovery)"
+}

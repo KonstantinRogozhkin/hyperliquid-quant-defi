@@ -64,6 +64,7 @@ def economic_revision() -> str:
     }
     for pattern in (
         "hl_*paper*.py",
+        "common/num.py",  # parses every rate and weight, e.g. ``lenient_float`` of the reserve yield
         "hl_payback.py",
         "hl_promoted_alpha_pool.py",
         "hl_testnet_executor.py",

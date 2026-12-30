@@ -1,0 +1,17 @@
+{
+ "call": "reserve_yield_blocked",
+ "test": "tests/e2e_yield/test_tier2_boundaries.py::test_f10_bva_minute_59_vs_00_utc_wraparound",
+ "now_ms": 1798644261337,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  },
+  1700002740000
+ ],
+ "kwargs": {},
+ "files": {}
+}

@@ -1,0 +1,22 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "test": "tests/test_wave9_mm_diag_apy.py::test_gates_diagnostics_since_deploy_uses_windowed_counts_by_reason",
+ "now_ms": 1798644078816,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "since_deploy",
+  "build_sha": "abc123"
+ },
+ "file_age_min": {},
+ "files": {
+  "deploy_epoch.json": {
+   "__text__": "{\"build_sha\": \"abc123\", \"epoch_id\": \"abc123\", \"cutoff_ms\": 1798643478815}"
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"equity_usd\": 100000.0, \"last_tick_ms\": 1798644078815, \"signals_passed_count\": 0, \"gate_rejections\": {\"persistence\": 58, \"ewma_gate\": 5, \"roe_hurdle\": 42}, \"recent_gate_rejections\": [{\"ts_ms\": 1798639878815, \"symbol\": \"BTC\", \"reason\": \"persistence\"}, {\"ts_ms\": 1798643538815, \"symbol\": \"ETH\", \"reason\": \"roe_hurdle\"}], \"recent_gate_passes\": [{\"ts_ms\": 1798643508815, \"symbol\": \"SOL\"}]}"
+  }
+ }
+}

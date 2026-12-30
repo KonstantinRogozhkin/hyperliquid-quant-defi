@@ -1,0 +1,13 @@
+{
+ "result": 71.11785714285716,
+ "args_after": [
+  [],
+  {
+   "spread_apr_pct": 143.8,
+   "leg_notional_usd": 1750.0,
+   "total_locked_capital_usd": 3500.0,
+   "rt_cost_bps": 6.0,
+   "amort_days": 14.0
+  }
+ ]
+}

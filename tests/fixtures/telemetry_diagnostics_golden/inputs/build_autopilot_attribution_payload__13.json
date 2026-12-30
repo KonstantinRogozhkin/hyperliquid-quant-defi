@@ -1,0 +1,70 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "test": "tests/test_api_diagnostics_upgrade.py::test_fund_window_return_matches_attribution_between_ticks",
+ "now_ms": 1798646073157,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "7d",
+  "now_ms": 1798646073157
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100, \"net_equity_usd\": 110, \"equity_usd\": 112}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "net_equity_usd",
+     "equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "net_equity_usd": "int64",
+     "equity_usd": "int64"
+    },
+    "data": [
+     [
+      1797998073157,
+      91,
+      93
+     ],
+     [
+      1798037673157,
+      100,
+      100
+     ],
+     [
+      1798044873157,
+      108,
+      110
+     ],
+     [
+      1798548873157,
+      104,
+      106
+     ],
+     [
+      1798556073157,
+      105,
+      108
+     ],
+     [
+      1798563273157,
+      109,
+      111
+     ],
+     [
+      1798638873157,
+      110,
+      112
+     ]
+    ]
+   }
+  }
+ }
+}

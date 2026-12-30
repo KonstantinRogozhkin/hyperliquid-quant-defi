@@ -96,7 +96,7 @@ from hl_quant.common.num import as_int
 from hl_quant.data.borrow_rates_public import BorrowReserveState, fetch_live_borrow_reserves
 from hl_quant.hl_mm_avellaneda_stoikov import PassiveLegExecutionQuote
 from hl_quant.hl_mm_avellaneda_stoikov import compute_passive_execution_quote as compute_passive_execution_quote
-from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+from hl_quant.autopilot.reserve_yield import resolve_live_reserve_benchmark_apr
 from hl_quant.storage.paper_ledger import serialized_tick
 
 _DEFAULT_CONFIG = SpotPerpPaperConfig()

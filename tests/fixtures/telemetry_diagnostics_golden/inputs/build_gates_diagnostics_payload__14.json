@@ -1,0 +1,21 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "test": "tests/test_audit_0ded5a8_micro_alpha_scheduler.py::test_l2_boros_fallback_ttm_40pct_threshold_and_reason_priority",
+ "now_ms": 1798644074858,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "24h"
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_boros/snapshot.json": {
+   "__text__": "{\"observed_at_ms\": 1798644074857, \"markets\": [{\"market_id\": \"201\", \"symbol\": \"HL-PASS-30PCT\", \"is_actionable\": true, \"days_to_maturity\": 25.0, \"best_ask_apr_pct\": 5.0, \"floating_apr_pct\": 14.0}, {\"market_id\": \"202\", \"symbol\": \"HL-REJ-46PCT\", \"is_actionable\": true, \"days_to_maturity\": 25.0, \"best_ask_apr_pct\": 5.0, \"floating_apr_pct\": 11.0}]}"
+  },
+  "hl_boros_paper/state.json": {
+   "__text__": "{\"equity_usd\": 25000.0, \"last_tick_ms\": 1798644074857, \"positions\": {}}"
+  }
+ }
+}

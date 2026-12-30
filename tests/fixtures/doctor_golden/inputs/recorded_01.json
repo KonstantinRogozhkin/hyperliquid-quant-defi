@@ -1,0 +1,80 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_post_release_11h_fixes_and_20pct_apy.py::test_inv03_fifo_unlocked_withdrawal_passes_while_true_early_redemption_fails",
+ "now_ms": 1796800000000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "24h",
+  "now_ms": 1796800000000
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "observed_at_utc",
+     "reason",
+     "turnover_usd",
+     "cost_usd",
+     "gross_equity_usd",
+     "hlp_lockup_remaining_hours",
+     "before_weights_json",
+     "after_weights_json"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "observed_at_utc": "str",
+     "reason": "str",
+     "turnover_usd": "float64",
+     "cost_usd": "float64",
+     "gross_equity_usd": "float64",
+     "hlp_lockup_remaining_hours": "float64",
+     "before_weights_json": "str",
+     "after_weights_json": "str"
+    },
+    "data": [
+     [
+      1796368000000,
+      "2026-12-04 04:40 UTC",
+      "deadband_drift(10.00%)",
+      54000.0,
+      5.4,
+      250000.0,
+      0.0,
+      "{\"hlp_savings_reserve\": 0.0, \"tier0_lending_reserve\": 1.0}",
+      "{\"hlp_savings_reserve\": 0.2165, \"tier0_lending_reserve\": 0.7835}"
+     ],
+     [
+      1796771200000,
+      "2026-12-08 20:40 UTC",
+      "deadband_drift(10.00%)",
+      40000.0,
+      4.0,
+      250000.0,
+      92.0,
+      "{\"hlp_savings_reserve\": 0.2165, \"tier0_lending_reserve\": 0.7835}",
+      "{\"hlp_savings_reserve\": 0.05, \"tier0_lending_reserve\": 0.95}"
+     ],
+     [
+      1796796400000,
+      "2026-12-09 04:40 UTC",
+      "deadband_drift(5.00%)",
+      12500.0,
+      1.25,
+      250000.0,
+      85.0,
+      "{\"hlp_savings_reserve\": 0.0499, \"tier0_lending_reserve\": 0.9501}",
+      "{\"hlp_savings_reserve\": 0.0, \"tier0_lending_reserve\": 1.0}"
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 250000.0,\n  \"net_equity_usd\": 250000.0,\n  \"hlp_last_deposit_ts_ms\": 1796756800000,\n  \"hlp_tranches\": [\n    {\n      \"ts_ms\": 1796368000000,\n      \"amount_usd\": 0.0005\n    },\n    {\n      \"ts_ms\": 1796756800000,\n      \"amount_usd\": 1.7695\n    }\n  ],\n  \"sleeve_allocations_usd\": {\n    \"tier0_lending_reserve\": 249998.23,\n    \"hlp_savings_reserve\": 1.77\n  },\n  \"sleeves\": [\n    {\n      \"name\": \"tier0_lending_reserve\",\n      \"actual_weight_pct\": 100.0,\n      \"allocation_usd\": 249998.23\n    },\n    {\n      \"name\": \"hlp_savings_reserve\",\n      \"actual_weight_pct\": 0.0,\n      \"allocation_usd\": 1.77\n    }\n  ],\n  \"risk_telemetry\": {\n    \"tier0_lending_apr_pct\": 6.7\n  }\n}"
+  }
+ }
+}

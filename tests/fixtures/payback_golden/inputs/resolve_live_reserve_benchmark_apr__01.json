@@ -1,0 +1,26 @@
+{
+ "call": "resolve_live_reserve_benchmark_apr",
+ "test": "tests/test_audit_0ded5a8_carry_boros_spotperp.py::test_h2_m1_m5_khype_cdp_ltv_repay_liquidation_guard_venue_conservation_and_sanitization",
+ "now_ms": 1798644269387,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "default_tier0_apr_pct": 11.24,
+  "default_hlp_apr_pct": 12.0
+ },
+ "files": {
+  "hl_hyperevm_defi/snapshot.json": {
+   "__text__": "{\"tier0_lending_apr_pct\": 11.24, \"hlp_apr_pct\": 11.9, \"khype_apr_pct\": 3.45, \"hyperlend_usdc_borrow_apr_pct\": 5.25}"
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 100000.0, \"hlp_reserve_usd\": 0.0, \"free_cash_usd\": 89000.0, \"swept_treasury_usd\": 0.0, \"cum_khype_borrow_cost_usd\": -42.0, \"last_tick_ms\": 1796655600000, \"ewma_24h_apr_by_symbol\": {\"HYPE\": {\"val\": 28.0, \"last_ms\": 1796655600000, \"samples\": 24}, \"BAD\": {\"val\": NaN, \"last_ms\": \"oops\"}}, \"positions\": {\"HYPE\": {\"base_symbol\": \"HYPE\", \"spot_pair\": \"@107\", \"spot_token\": \"HYPE\", \"asset_tier\": \"Crypto - Large Cap\", \"direction\": \"forward\", \"qty\": 500.0, \"entry_spot_px\": 20.0, \"entry_perp_px\": 20.0, \"last_spot_px\": 20.0, \"last_perp_px\": 20.0, \"spot_notional_usd\": 10000.0, \"spot_collateral_usd\": 10000.0, \"perp_notional_usd\": 10000.0, \"perp_margin_usd\": 4500.0, \"khype_collateral_loop\": true, \"khype_borrowed_margin_usd\": 3500.0, \"cum_khype_borrow_cost_usd\": -9.0, \"max_leverage\": 10, \"hours_held\": 24.0, \"opened_ms\": 1796569200000, \"last_accrual_ms\": 1796655600000, \"entry_cost_usd\": 5.5, \"cum_cost_usd\": 5.5, \"cum_funding_usd\": 30.0, \"cum_basis_mtm_usd\": 0.0, \"payback_achieved\": true}}}"
+  }
+ }
+}

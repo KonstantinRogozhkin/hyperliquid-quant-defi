@@ -1,0 +1,196 @@
+{
+ "result": {
+  "ready_for_mainnet": false,
+  "passed_count": 1,
+  "total_count": 9,
+  "readiness_pct": 11.1,
+  "summary_en": "1/9 gates passed — keep accumulating paper & Testnet evidence before Mainnet.",
+  "summary_ru": "Пройдено 1 из 9 критериев — продолжаем набор статистики на Paper и Testnet.",
+  "criteria": [
+   {
+    "id": "observation_days",
+    "label_en": "Continuous Observation Window",
+    "label_ru": "Непрерывное наблюдение",
+    "target_en": ">= 14 days",
+    "target_ru": ">= 14 дней",
+    "actual_en": "0.0 days",
+    "actual_ru": "0.0 дн.",
+    "passed": false,
+    "progress_pct": 0.0
+   },
+   {
+    "id": "closed_hit_rate",
+    "label_en": "Closed-Deal Payback Hit-Rate (14d / last 20)",
+    "label_ru": "Окупаемость закрытых сделок (14 дн. / посл. 20)",
+    "target_en": ">= 60% (>= 5 deals)",
+    "target_ru": ">= 60% (>= 5 сделок)",
+    "actual_en": "0/0 deals",
+    "actual_ru": "0/0 сделок",
+    "all_time_closed": 10,
+    "all_time_paid": 10,
+    "window_closed": 0,
+    "window_paid": 0,
+    "passed": false,
+    "progress_pct": 0.0
+   },
+   {
+    "id": "autopilot_surplus_dd",
+    "label_en": "Autopilot Net Surplus & MaxDD",
+    "label_ru": "Плюс Автопилота и просадка",
+    "target_en": ">= $250,000 & DD < 3%",
+    "target_ru": ">= $250,000 и DD < 3%",
+    "actual_en": "$250,500.00 (+0.00%, MaxDD 0.00%)",
+    "actual_ru": "$250,500.00 (+0.00%, MaxDD 0.00%)",
+    "max_drawdown_pct": 0.0,
+    "passed": true,
+    "progress_pct": 100.0
+   },
+   {
+    "id": "fee_to_carry",
+    "label_en": "Fee Churn vs Carry Ratio",
+    "label_ru": "Комиссии к доходу кэри",
+    "target_en": "<= 0.50x & +carry",
+    "target_ru": "<= 0.50x и +кэри",
+    "actual_en": "No carry ($0.00/d)",
+    "actual_ru": "Нет кэри ($0.00/дн)",
+    "passed": false,
+    "progress_pct": 0.0
+   },
+   {
+    "id": "testnet_alo_quality",
+    "label_en": "Testnet ALO Fill Quality & Risk Hygiene",
+    "label_ru": "Качество ALO и гигиена риска Testnet",
+    "target_en": ">= 85% (>= 20 fills), DD < 5%, 0 orphans",
+    "target_ru": ">= 85% (>= 20 сделок), DD < 5%, 0 сирот",
+    "actual_en": "0.0% (0 fills) · No risk telemetry",
+    "actual_ru": "0.0% (0 филл.) · Нет данных риска",
+    "testnet_risk_telemetry_present": false,
+    "testnet_drawdown_pct": 0.0,
+    "testnet_capital_loss_pct": 0.0,
+    "testnet_unmanaged_orphans": 0,
+    "passed": false,
+    "progress_pct": 0.0
+   },
+   {
+    "id": "worker_reliability",
+    "label_en": "Worker & Pipeline Reliability",
+    "label_ru": "Стабильность воркера",
+    "target_en": "0 failed jobs",
+    "target_ru": "0 упавших задач",
+    "actual_en": "No worker telemetry",
+    "actual_ru": "Нет телеметрии воркера",
+    "passed": false,
+    "progress_pct": 0.0
+   },
+   {
+    "id": "agent_wallet_verified",
+    "label_en": "Trade-Only Agent Wallet",
+    "label_ru": "Торговый Agent-кошелёк",
+    "target_en": "is_agent_wallet == true",
+    "target_ru": "is_agent_wallet == true",
+    "actual_en": "Not verified yet",
+    "actual_ru": "Не подтверждён",
+    "passed": false,
+    "progress_pct": 0.0
+   },
+   {
+    "id": "global_circuit_breaker_clear",
+    "label_en": "Global Circuit Breaker Clear",
+    "label_ru": "Глобальный стоп-кран снят",
+    "target_en": "tripped == false",
+    "target_ru": "tripped == false",
+    "actual_en": "No telemetry",
+    "actual_ru": "Нет данных",
+    "passed": false,
+    "progress_pct": 0.0
+   },
+   {
+    "id": "reconciliation_clean",
+    "label_en": "Exchange Reconciliation Clean",
+    "label_ru": "Сверка с биржей без расхождений",
+    "target_en": "ok == true & |bridge diff| <= 250 bps",
+    "target_ru": "ok == true и |мост| <= 250 б.п.",
+    "actual_en": "No telemetry",
+    "actual_ru": "Нет данных",
+    "bridge_tracking_diff_bps": null,
+    "bridge_universe_mismatch_bps": null,
+    "passed": false,
+    "progress_pct": 0.0
+   }
+  ]
+ },
+ "args_after": [
+  [],
+  {
+   "strategies": [
+    {
+     "strategy_id": "autopilot",
+     "starting_capital_usd": 250000.0,
+     "current_equity_usd": 250500.0
+    }
+   ],
+   "closed_summary": [
+    {
+     "strategy_id": "stat_arb_paper",
+     "closed_count": 10,
+     "paid_back_count": 10
+    }
+   ],
+   "churn_detectors": [],
+   "ov": {},
+   "rolling_paper_deals": [
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    },
+    {
+     "_ts_ms": 1764856400000,
+     "strategy_id": "stat_arb_paper",
+     "paid_back": true
+    }
+   ],
+   "cohort_cutoff_ms": 1764860900000
+  }
+ ]
+}

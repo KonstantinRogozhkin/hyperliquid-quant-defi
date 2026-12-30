@@ -3,15 +3,18 @@
 Introspects ``create_app().openapi()`` against an isolated temporary ``data_root``
 (zero network calls, zero repo state mutation) and verifies:
 1. Public ``GET /api/v1/*`` OpenAPI routes match ``API_ENDPOINTS`` in ``ApiWorkspace.tsx``.
-2. Core response payload interfaces exist in ``frontend/src/types.ts``.
+2. Core response payload interfaces are exported by ``frontend/src/types.ts`` (the entry point: its re-exports of
+   ``types.generated.ts`` and ``types/*.ts`` are followed, and no file there may be left out of them).
 3. Key read-only endpoints return every non-optional top-level key declared in their
-   corresponding ``frontend/src/types.ts`` interface.
+   corresponding TypeScript interface.
 4. Nested contracts: on a data root seeded by the real fund/portfolio engine, the payloads of
    ``/api/v1/portfolios``, ``/api/v1/portfolios/{id}`` and ``/overview``'s ``fund_portfolios`` carry every
    required key of every nested TS interface, recursively (arrays, ``Record<string, T>``, inline
    ``{ ... }`` objects and ``T | null`` unions are followed).
 5. Response models: the OpenAPI component schema of each documented ``response_model`` declares the
    same fields as its TS interface (TS-required fields required, no undeclared required fields).
+6. ``types.generated.ts`` is exactly what ``scripts/ops/generate_ts_types.py`` renders from OpenAPI, and every
+   hand-written type it refers to exists.
 """
 
 from __future__ import annotations
@@ -28,7 +31,21 @@ from fastapi.testclient import TestClient
 from hl_quant.api.app import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.ops import generate_ts_types  # noqa: E402
+from scripts.lib.ts_type_sources import (  # noqa: E402
+    TsInterfaceSpec,
+    TsSchemaIndex,
+    extract_fields_with_types,
+    find_matching_brace,
+    load_ts_types,
+    parse_ts_interfaces as parse_ts_interfaces,
+    strip_ts_comments,
+)
+
 DEFAULT_TYPES_TS = REPO_ROOT / "frontend" / "src" / "types.ts"
+DEFAULT_GENERATED_TS = generate_ts_types.GENERATED_TS
 DEFAULT_API_WORKSPACE_TSX = REPO_ROOT / "frontend" / "src" / "components" / "ApiWorkspace.tsx"
 
 # Interactive SIWE browser session routes intentionally excluded from public API reference table.
@@ -62,27 +79,7 @@ ENDPOINT_INTERFACE_CONTRACTS: tuple[tuple[str, str], ...] = (
     ("/api/v1/build-info.json", "BuildInfo"),
 )
 
-_COMMENT_OR_STR_RE = re.compile(
-    r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*[\s\S]*?\*/'
-)
-_IFACE_HEADER_RE = re.compile(r"\bexport\s+interface\s+([A-Za-z_][A-Za-z0-9_]*)[^{]*\{")
-_TYPE_ALIAS_RE = re.compile(r"\bexport\s+type\s+([A-Za-z_][A-Za-z0-9_]*)\s*=")
-_FIELD_RE = re.compile(r'^(?:readonly\s+)?(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z_$][A-Za-z0-9_$]*))\s*(\?)?\s*:')
 _CONVERTER_RE = re.compile(r"\{([A-Za-z0-9_]+):[^}]+\}")
-
-
-@dataclass(frozen=True)
-class TsInterfaceSpec:
-    name: str
-    required_fields: tuple[str, ...]
-    optional_fields: tuple[str, ...]
-    field_types: dict[str, str] = field(default_factory=dict, compare=False)
-
-
-@dataclass(frozen=True)
-class TsSchemaIndex:
-    interfaces: dict[str, TsInterfaceSpec]
-    type_aliases: frozenset[str]
 
 
 @dataclass
@@ -92,129 +89,13 @@ class ContractReport:
     checked_endpoints: list[str] = field(default_factory=list)
     checked_nested_paths: list[str] = field(default_factory=list)
     checked_schema_pairs: list[str] = field(default_factory=list)
+    generated_interfaces: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.errors
-
-
-def _strip_ts_comments(source: str) -> str:
-    return _COMMENT_OR_STR_RE.sub(lambda m: m.group(1) if m.group(1) is not None else "", source)
-
-
-def _find_matching_brace(text: str, open_idx: int) -> int:
-    depth, quote, escaped = 0, None, False
-    for idx in range(open_idx, len(text)):
-        ch = text[idx]
-        if quote is not None:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = None
-            continue
-        if ch in ('"', "'", "`"):
-            quote = ch
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return idx
-    raise ValueError(f"Unclosed '{{' starting at offset {open_idx}")
-
-
-def _extract_top_level_fields(body: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Extract top-level (required, optional) field names from a TS interface body."""
-    required, optional, _types = _extract_fields_with_types(body)
-    return required, optional
-
-
-def _extract_fields_with_types(body: str) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
-    """Top-level (required, optional) field names of a TS interface/object body and each field's type text."""
-    statements: list[str] = []
-    buf: list[str] = []
-    brace = paren = bracket = angle = 0
-    quote: str | None = None
-    escaped = False
-    prev = ""
-
-    for ch in body:
-        if quote is not None:
-            buf.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == quote:
-                quote = None
-            prev = ch
-            continue
-        if ch in ('"', "'", "`"):
-            quote = ch
-            buf.append(ch)
-            prev = ch
-            continue
-        if ch in "{([<":
-            if ch == "{":
-                brace += 1
-            elif ch == "(":
-                paren += 1
-            elif ch == "[":
-                bracket += 1
-            else:
-                angle += 1
-        elif ch == "}":
-            brace = max(0, brace - 1)
-        elif ch == ")":
-            paren = max(0, paren - 1)
-        elif ch == "]":
-            bracket = max(0, bracket - 1)
-        elif ch == ">" and prev != "=" and angle > 0:
-            angle -= 1
-
-        if ch == ";" and brace == 0 and paren == 0 and bracket == 0 and angle == 0:
-            if stmt := "".join(buf).strip():
-                statements.append(stmt)
-            buf.clear()
-        else:
-            buf.append(ch)
-        prev = ch
-    if tail := "".join(buf).strip():
-        statements.append(tail)
-
-    required: list[str] = []
-    optional: list[str] = []
-    types: dict[str, str] = {}
-    for stmt in statements:
-        cleaned = stmt.lstrip(",; \t\r\n")
-        if not cleaned or cleaned.startswith("["):
-            continue
-        if (m := _FIELD_RE.match(cleaned)) is None:
-            continue
-        name = m.group(1) or m.group(2) or m.group(3)
-        if name:
-            (optional if m.group(4) == "?" else required).append(name)
-            types[name] = cleaned[m.end() :].strip().rstrip(",").strip()
-    return tuple(required), tuple(optional), types
-
-
-def parse_ts_interfaces(ts_source: str) -> TsSchemaIndex:
-    """Parse exported ``interface`` definitions and ``type`` alias names from TypeScript source."""
-    stripped = _strip_ts_comments(ts_source)
-    interfaces: dict[str, TsInterfaceSpec] = {}
-    for m in _IFACE_HEADER_RE.finditer(stripped):
-        name = m.group(1)
-        close_idx = _find_matching_brace(stripped, m.end() - 1)
-        req, opt, types = _extract_fields_with_types(stripped[m.end() : close_idx])
-        interfaces[name] = TsInterfaceSpec(name=name, required_fields=req, optional_fields=opt, field_types=types)
-    return TsSchemaIndex(
-        interfaces=interfaces,
-        type_aliases=frozenset(m.group(1) for m in _TYPE_ALIAS_RE.finditer(stripped)),
-    )
 
 
 def normalize_api_path(path: str) -> str:
@@ -230,11 +111,11 @@ def parse_api_workspace_routes(tsx_source: str) -> set[str]:
     )
     if m_block is None:
         raise ValueError("Could not locate exported API_ENDPOINTS array in ApiWorkspace.tsx")
-    body = _strip_ts_comments(m_block.group("body"))
+    body = strip_ts_comments(m_block.group("body"))
     routes: set[str] = set()
     idx = 0
     while (open_idx := body.find("{", idx)) != -1:
-        close_idx = _find_matching_brace(body, open_idx)
+        close_idx = find_matching_brace(body, open_idx)
         chunk = body[open_idx : close_idx + 1]
         idx = close_idx + 1
         m_path = re.search(r'path:\s*"([^"]+)"', chunk)
@@ -319,6 +200,8 @@ SCHEMA_INTERFACE_PAIRS: tuple[tuple[str, str, str], ...] = (
     ("PortfolioDetailSpec", "PortfolioDetailSpecModel", "full"),
     ("PortfolioDetailState", "PortfolioDetailStateModel", "full"),
     ("PortfolioRebalanceRecord", "PortfolioRebalanceRecordModel", "full"),
+    ("ActiveAnomaly", "ActiveAnomalyModel", "subset"),
+    ("SystemInvariantItem", "SystemInvariantModel", "subset"),
 )
 
 # Fields the backend serves and documents in OpenAPI that ``frontend/src/types.ts`` does not type yet
@@ -392,7 +275,7 @@ def _resolve_ts_member(text: str, ts_index: TsSchemaIndex) -> _TsShape | None:
             inner = _resolve_ts_type(text[len(prefix) : -1], ts_index)
             return _TsShape(kind, item=inner) if inner is not None else None
     if text.startswith("{") and text.endswith("}"):
-        req, opt, types = _extract_fields_with_types(text[1:-1])
+        req, opt, types = extract_fields_with_types(text[1:-1])
         return _TsShape("object", spec=TsInterfaceSpec("<inline>", req, opt, types))
     if _IDENT_RE.match(text) and text in ts_index.interfaces:
         return _TsShape("object", spec=ts_index.interfaces[text])
@@ -509,6 +392,18 @@ def check_schema_interface_pairs(
             report.errors.append(f"{label}: OpenAPI fields missing in types.ts: {untyped}")
 
 
+def check_generated_types(
+    openapi_schema: dict[str, Any], generated_path: Path, ts_index: TsSchemaIndex, report: ContractReport
+) -> None:
+    """``types.generated.ts`` matches OpenAPI and imports only types that ``types.ts`` really exports."""
+    if (error := generate_ts_types.staleness_error(openapi_schema, generated_path)) is not None:
+        report.errors.append(error)
+    known = {*ts_index.interfaces, *ts_index.type_aliases}
+    if unknown := sorted(set(generate_ts_types.handwritten_imports(openapi_schema)) - known):
+        report.errors.append(f"{generated_path.name} refers to hand-written types that types.ts does not export: {unknown}")
+    report.generated_interfaces = sorted(generate_ts_types.generated_interface_names(openapi_schema).values())
+
+
 def seed_contract_data_root(data_root: Path) -> None:
     """Fill ``data_root`` by running the real fund engine: 3 Autopilot ticks plus every enabled portfolio.
 
@@ -596,7 +491,8 @@ def verify_openapi_ts_contract(
 ) -> ContractReport:
     """Run all deterministic offline OpenAPI <-> TypeScript contract checks."""
     report = ContractReport()
-    ts_index = parse_ts_interfaces(types_ts_path.read_text(encoding="utf-8"))
+    ts_index, source_errors = load_ts_types(types_ts_path)
+    report.errors.extend(source_errors)
     report.documented_v1_get_routes = parse_api_workspace_routes(api_workspace_path.read_text(encoding="utf-8"))
 
     for iface_name in CORE_TS_INTERFACES:
@@ -607,6 +503,7 @@ def verify_openapi_ts_contract(
         data_root = Path(tmp_dir)
         app = create_app(data_root=data_root, build_sha="contract-check", built_at="2026-01-01T00:00:00Z", warmup=False)
         report.openapi_v1_get_routes = extract_openapi_v1_get_routes(app.openapi())
+        check_generated_types(app.openapi(), types_ts_path.with_name(DEFAULT_GENERATED_TS.name), ts_index, report)
 
         if missing_docs := sorted(report.openapi_v1_get_routes - report.documented_v1_get_routes):
             report.errors.append(f"OpenAPI GET /api/v1/* routes missing in ApiWorkspace.tsx: {missing_docs}")
@@ -641,7 +538,8 @@ def main() -> int:
             f"({len(report.openapi_v1_get_routes)} GET /api/v1/* routes documented, "
             f"{len(report.checked_endpoints)} live payload contracts, "
             f"{len(report.checked_nested_paths)} nested payloads, "
-            f"{len(report.checked_schema_pairs)} response models checked)."
+            f"{len(report.checked_schema_pairs)} response models checked, "
+            f"{len(report.generated_interfaces)} generated interfaces up to date)."
         )
         for note in report.notes:
             print(f"NOTE: {note}")

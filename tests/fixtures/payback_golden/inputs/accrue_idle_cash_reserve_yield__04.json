@@ -1,0 +1,65 @@
+{
+ "call": "accrue_idle_cash_reserve_yield",
+ "test": "tests/e2e_yield/test_tier1_features.py::test_f4_zero_positions_cross_dex_and_cex_dex_sweep_to_treasury",
+ "now_ms": 1798644256255,
+ "env": {
+  "HL_DATA_DIR": "<ROOT>/data",
+  "HL_DATA_ROOT": "<ROOT>/data/paper",
+  "HL_DISABLE_DOTENV": "1",
+  "HL_ENABLE_TESTNET_EXECUTION": "false",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "starting_capital_usd": 50000.0,
+   "equity_usd": 50000.0,
+   "free_cash_usd": 0.0,
+   "margin_buffer_usd": 0.0,
+   "swept_treasury_usd": 50000.0,
+   "swept_to_treasury_usd": 50000.0,
+   "pooled_treasury_usd": 50000.0,
+   "in_centralized_treasury": true,
+   "capital_pullback_on_signal": false,
+   "capital_pulled_back_usd": 0.0,
+   "treasury_lending_apr_pct": 5.5,
+   "cum_funding_usd": 0.0,
+   "cum_basis_mtm_usd": 0.0,
+   "cum_costs_usd": 0.0,
+   "cum_idle_yield_usd": 0.0,
+   "cum_tier0_lending_yield_usd": 0.0,
+   "last_tick_ms": 0,
+   "last_risk_check_ms": 0,
+   "last_clamped_ms": 0,
+   "last_idle_accrual_ms": 0,
+   "positions": {},
+   "spread_streaks": {},
+   "combo_streaks": {},
+   "ewma_apr_by_key": {},
+   "spread_history_by_key": {},
+   "closed_pairs_count": 0,
+   "payback_achieved_count": 0,
+   "nav_guard_triggers": 0,
+   "nav_guard_triggered": false,
+   "nav_guard_reason": "",
+   "nav_guard_pending_ms": null,
+   "nav_guard_pending_ret_pct": null,
+   "gate_rejections": {},
+   "recent_gate_rejections": []
+  }
+ ],
+ "kwargs": {
+  "now_ms": 1700000100000,
+  "locked_capital_usd": 0,
+  "equity_usd": 50000.0,
+  "reserve_apr_pct": 5.5,
+  "data_root": {
+   "__path__": "data/paper"
+  },
+  "has_open_positions": false,
+  "margin_buffer_share": 0.1,
+  "dt_cap_hours": 24.0,
+  "prev_tick_ms": 0,
+  "enabled": true
+ },
+ "files": {}
+}

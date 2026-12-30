@@ -66,6 +66,7 @@ from hl_quant.domain.instruments import (
 )
 from hl_quant.domain.mm_universe import UnifiedMMUniverseResult
 from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
+from hl_quant.execution.contracts import AssetSpec, PlannedOrder, safe_int
 from hl_quant.execution.core import ExecutionCore
 from hl_quant.hl_circuit_breaker import is_entries_halted
 from hl_quant.hl_lob_tkan import (
@@ -77,11 +78,6 @@ from hl_quant.hl_mm_avellaneda_stoikov import (
     ASParams,
     MMQuoteDecision,
     compute_as_quotes,
-)
-from hl_quant.hl_testnet_executor import (
-    AssetSpec,
-    PlannedOrder,
-    safe_int,
 )
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.storage.order_ledger import BootReconciliationReport

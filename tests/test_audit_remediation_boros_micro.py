@@ -15,6 +15,7 @@ from hl_quant import hl_boros_fixed_funding as boros
 from hl_quant import hl_boros_paper as bp
 from hl_quant import hl_micro_alpha_paper as mapaper
 from hl_quant import scheduler
+from tests.micro_alpha_patching import patch_micro_alpha
 
 
 def _load_cli_module(rel_path: str, mod_name: str):
@@ -348,17 +349,17 @@ def test_run_hl_micro_alpha_paper_tick_cli_defaults_and_scheduler(
     captured: dict[str, Any] = {}
 
     monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
-    monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
-    monkeypatch.setattr(mod, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}))
-    monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
-    monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: [])
-    monkeypatch.setattr(mod, "_fetch_live_betas", lambda *_a, **_kw: {})
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {}, cli=mod)
+    patch_micro_alpha(monkeypatch, "_extract_snapshot_coins", lambda *_a, **_kw: [], cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_live_betas", lambda *_a, **_kw: {}, cli=mod)
 
     def _fake_tick(**kwargs):
         captured["cfg"] = kwargs["cfg"]
         return {"status": "duplicate_hour_skipped", "tick": {"ts_ms": 1}}
 
-    monkeypatch.setattr(mod.mapaper, "run_micro_alpha_paper_tick", _fake_tick)
+    patch_micro_alpha(monkeypatch, "run_micro_alpha_paper_tick", _fake_tick)
     res = CliRunner().invoke(mod.app, ["--state-dir", str(tmp_path)])
     assert res.exit_code == 0, res.output
     cfg: mapaper.MicroAlphaPaperConfig = captured["cfg"]

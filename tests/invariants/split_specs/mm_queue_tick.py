@@ -137,5 +137,5 @@ IMPORT_OVERRIDES = {
 }
 TEXT_REPLACEMENTS = {
     "from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha":
-        "from hl_quant.diagnostics.standards import compute_config_hash, current_build_sha",
+        "from hl_quant.common.build_info import compute_config_hash, current_build_sha",
 }

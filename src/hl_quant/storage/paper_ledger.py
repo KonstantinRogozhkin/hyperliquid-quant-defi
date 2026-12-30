@@ -16,11 +16,14 @@ import pandas as pd
 
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import opt_finite_float
+from hl_quant.common.state_format import StateFormat
 from hl_quant.common.state_io import exclusive_directory, read_state
 from hl_quant.storage.tick_commit import append_frame, recover_tick, stage_tick
 
 _HISTORY = ("ticks.parquet", "trades.parquet")
 _FILES = (*_HISTORY, "state.json")
+# Format of every book that declares none of its own.
+BOOK_FORMAT = StateFormat()
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 _held = threading.local()
@@ -50,9 +53,16 @@ def _validate_checkpoint(
 
 
 def read_paper_state(
-    path: Path, *, strict: bool = False, positions_type: type | tuple[type, ...] = dict
+    path: Path,
+    *,
+    strict: bool = False,
+    positions_type: type | tuple[type, ...] = dict,
+    state_format: StateFormat = BOOK_FORMAT,
 ) -> dict[str, Any] | None:
-    """Legacy child strategies can bootstrap broken JSON only before their first row."""
+    """Legacy child strategies can bootstrap broken JSON only before their first row.
+
+    A state newer than ``state_format`` is not broken: it raises ``StateFormatError`` with or without history.
+    """
     active = any(_present(path.parent / name) for name in _HISTORY)
     try:
         state = read_state(path)
@@ -60,6 +70,8 @@ def read_paper_state(
         if active or strict:
             raise
         return None
+    if state is not None:
+        state = state_format.load(state, path)
     if active:
         if state is None:
             raise ValueError("Missing paper checkpoint for existing ledger")
@@ -125,8 +137,12 @@ def commit_paper_tick(
     require_nonnegative: bool = False,
     positions_type: type | tuple[type, ...] = dict,
     json_default: Callable[[Any], Any] | None = str,
+    state_format: StateFormat = BOOK_FORMAT,
 ) -> None:
-    """Publish one recoverable decision per strategy, including exit-only updates."""
+    """Publish one recoverable decision per strategy, including exit-only updates.
+
+    ``state_format`` must be the one the state was read with.
+    """
     with paper_ledger_lock(directory):
         if expected_version is not None and checkpoint_version(directory) != expected_version:
             raise ValueError("Stale paper plan: checkpoint changed since planning")
@@ -136,4 +152,4 @@ def commit_paper_tick(
                 append_frame(stage / "ticks.parquet", pd.DataFrame(ticks), dedup_subset=tick_key)
             if trades:
                 append_frame(stage / "trades.parquet", pd.DataFrame(trades), dedup_subset=trade_key)
-            write_json_atomic(stage / "state.json", state, json_default=json_default)
+            write_json_atomic(stage / "state.json", state_format.dump(state), json_default=json_default)

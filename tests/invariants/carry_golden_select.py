@@ -38,7 +38,8 @@ def _block_network() -> None:
 def _tick_ranges() -> dict[str, tuple[str, int, int]]:
     out: dict[str, tuple[str, int, int]] = {}
     for fn_name, mod_name in ENTRYPOINTS.items():
-        fn = getattr(importlib.import_module(mod_name), COVERAGE_FUNCTIONS.get(fn_name, fn_name))
+        # Unwrap ``serialized_tick``: ``getsourcefile`` alone would name the file of the decorator.
+        fn = inspect.unwrap(getattr(importlib.import_module(mod_name), COVERAGE_FUNCTIONS.get(fn_name, fn_name)))
         lines, start = inspect.getsourcelines(fn)
         out[fn_name] = (inspect.getsourcefile(fn) or "", start, start + len(lines) - 1)
     return out

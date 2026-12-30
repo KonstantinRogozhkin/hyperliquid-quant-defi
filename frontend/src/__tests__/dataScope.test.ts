@@ -25,12 +25,13 @@ describe("dataScope", () => {
     for (const ws of ["portfolio", "radar", "analytics", "system", "wallet"] as WorkspaceId[]) {
       expect(overviewScopeFor(ws)).toBe("full");
     }
-    expect(overviewUrl("full")).toBe("/api/v1/overview");
-    expect(overviewUrl("home")).toBe(`/api/v1/overview?include=${HOME_OVERVIEW_INCLUDE.join(",")}`);
+    expect(overviewUrl("full")).toBe("/api/v1/overview?view=desk");
+    expect(overviewUrl("home")).toBe(`/api/v1/overview?include=${HOME_OVERVIEW_INCLUDE.join(",")}&view=desk`);
   });
 
   it("covers the pipeline and shared shell without unrelated strategy snapshots", () => {
-    const fields = overviewUrl(overviewScopeFor("pipeline")).split("?include=")[1].split(",");
+    const url = new URL(overviewUrl(overviewScopeFor("pipeline")), "https://desk.example.test");
+    const fields = (url.searchParams.get("include") ?? "").split(",");
     const allowed = new Set([...fields, ...ALWAYS_INCLUDED]);
     for (const src of [appSrc, pipelineSrc, commandPaletteSrc, notificationSrc]) {
       expect([...topLevelOverviewKeys(src)].filter((key) => !allowed.has(key))).toEqual([]);

@@ -54,7 +54,13 @@ def test_ci_and_release_gate_on_pyright_and_pytest() -> None:
     wait_idx = next(i for i, name in enumerate(names) if name.startswith("Wait for verify"))
     push_idx = next(i for i, name in enumerate(names) if name.startswith("Push verified"))
     assert wait_idx < push_idx
-    assert set(steps[wait_idx]["env"]["REQUIRED_JOBS"].split()) == required
+    # The API lists every part of verify-unit as its own job: all of them must be waited for, by their exact names.
+    unit = rel["verify-unit"]
+    assert unit["name"] == "verify-unit-${{ matrix.shard }}"
+    parts = {f"verify-unit-{shard}" for shard in unit["strategy"]["matrix"]["shard"]}
+    waited = steps[wait_idx]["env"]["REQUIRED_JOBS"].split()
+    assert len(waited) == len(set(waited))
+    assert set(waited) == (required - {"verify-unit"}) | parts
     assert required <= set(rel["deploy-dokploy"]["needs"])
 
 

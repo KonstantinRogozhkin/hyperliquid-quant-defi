@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from hl_quant import hl_micro_alpha_paper as mapaper
 from hl_quant import hl_stat_arb_paper as sa
 from hl_quant.hl_telemetry_diagnostics import normalize_gate_reason
+from tests.micro_alpha_patching import patch_micro_alpha
 
 
 def _ts_utc(y: int, m: int, d: int, hh: int, mm: int, ss: int = 0) -> int:
@@ -356,7 +357,7 @@ def test_micro_alpha_cli_pr2_defaults_and_single_pass_rvol_fetch(
     def _fake_candle_returns(_client, coin, _start, _end):
         return {"BTC": btc_rets, "XMR": xmr_rets, "PAXG": paxg_rets}.get(coin, {})
 
-    monkeypatch.setattr(mod, "_fetch_candle_returns", _fake_candle_returns)
+    patch_micro_alpha(monkeypatch, "_fetch_candle_returns", _fake_candle_returns, cli=mod)
     rvols: dict[str, float] = {}
     betas = mod._fetch_live_betas(["XMR", "PAXG"], now_ms=_ts_utc(2026, 12, 3, 12, 56, 30), out_residual_vol_18m_bps=rvols)
     assert betas["XMR"] == pytest.approx(0.72, abs=0.05)
@@ -367,23 +368,23 @@ def test_micro_alpha_cli_pr2_defaults_and_single_pass_rvol_fetch(
     # 2. Verify CLI defaults preserve OI >= $10M and enable residual-vol sizing + SNR gate
     captured: dict[str, Any] = {}
     monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
-    monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
-    monkeypatch.setattr(mod, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}))
-    monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
-    monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: ["XMR"])
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {}, cli=mod)
+    patch_micro_alpha(monkeypatch, "_extract_snapshot_coins", lambda *_a, **_kw: ["XMR"], cli=mod)
 
     def _fake_fetch_betas(_coins, *, out_residual_vol_18m_bps=None, **_kw):
         if out_residual_vol_18m_bps is not None:
             out_residual_vol_18m_bps["XMR"] = 68.5
         return {"XMR": 0.72}
 
-    monkeypatch.setattr(mod, "_fetch_live_betas", _fake_fetch_betas)
+    patch_micro_alpha(monkeypatch, "_fetch_live_betas", _fake_fetch_betas, cli=mod)
 
     def _fake_tick(**kwargs):
         captured.update(kwargs)
         return {"status": "duplicate_hour_skipped", "tick": {"ts_ms": 1}}
 
-    monkeypatch.setattr(mod.mapaper, "run_micro_alpha_paper_tick", _fake_tick)
+    patch_micro_alpha(monkeypatch, "run_micro_alpha_paper_tick", _fake_tick)
     res = CliRunner().invoke(mod.app, ["--state-dir", str(tmp_path / "ma")])
     assert res.exit_code == 0, res.output
     cfg: mapaper.MicroAlphaPaperConfig = captured["cfg"]
@@ -504,29 +505,29 @@ def test_micro_alpha_unhedged_mode_measures_total_exposure_vol(
     # Verify CLI --no-beta-hedge wires hedged=False into _fetch_live_betas
     captured_hedged: list[bool] = []
     monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
-    monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
-    monkeypatch.setattr(mod, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}))
-    monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
-    monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: ["ETH"])
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {}, cli=mod)
+    patch_micro_alpha(monkeypatch, "_extract_snapshot_coins", lambda *_a, **_kw: ["ETH"], cli=mod)
 
     def _fake_candle_returns(_client, coin, _start, _end):
         return {"BTC": btc_rets, "ETH": corr_coin_rets}.get(coin, {})
 
-    monkeypatch.setattr(mod, "_fetch_candle_returns", _fake_candle_returns)
+    patch_micro_alpha(monkeypatch, "_fetch_candle_returns", _fake_candle_returns, cli=mod)
     orig_fetch_betas = mod._fetch_live_betas
 
     def _spy_fetch_betas(*args, **kwargs):
         captured_hedged.append(bool(kwargs.get("hedged", True)))
         return orig_fetch_betas(*args, **kwargs)
 
-    monkeypatch.setattr(mod, "_fetch_live_betas", _spy_fetch_betas)
+    patch_micro_alpha(monkeypatch, "_fetch_live_betas", _spy_fetch_betas, cli=mod)
     captured_tick: dict[str, Any] = {}
 
     def _fake_tick(**kwargs):
         captured_tick.update(kwargs)
         return {"status": "duplicate_hour_skipped", "tick": {"ts_ms": 1}}
 
-    monkeypatch.setattr(mod.mapaper, "run_micro_alpha_paper_tick", _fake_tick)
+    patch_micro_alpha(monkeypatch, "run_micro_alpha_paper_tick", _fake_tick)
     res = CliRunner().invoke(mod.app, ["--state-dir", str(tmp_path / "ma_unhedged"), "--no-beta-hedge"])
     assert res.exit_code == 0, res.output
     assert captured_hedged == [False]
@@ -571,7 +572,7 @@ def test_micro_alpha_fetch_live_betas_keeps_beta_and_rvol_atomically_paired_on_e
             return xmr_rets
         raise RuntimeError("transient timeout")
 
-    monkeypatch.setattr(mod, "_fetch_candle_returns", _flaky_coin)
+    patch_micro_alpha(monkeypatch, "_fetch_candle_returns", _flaky_coin, cli=mod)
     rvols_partial: dict[str, float] = {}
     betas_partial = mod._fetch_live_betas(
         ["XMR", "FLAKY"],
@@ -586,7 +587,7 @@ def test_micro_alpha_fetch_live_betas_keeps_beta_and_rvol_atomically_paired_on_e
     def _hedge_fails(_client, _coin, _start, _end):
         raise RuntimeError("hedge fetch failed")
 
-    monkeypatch.setattr(mod, "_fetch_candle_returns", _hedge_fails)
+    patch_micro_alpha(monkeypatch, "_fetch_candle_returns", _hedge_fails, cli=mod)
     rvols_fail: dict[str, float] = {}
     betas_fail = mod._fetch_live_betas(
         ["XMR"],

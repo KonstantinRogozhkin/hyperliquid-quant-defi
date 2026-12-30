@@ -23,7 +23,7 @@ from hl_quant.apps.cex_dex.pricing import PairQuote
 from hl_quant.apps.carry_entry import resolve_soft_persistence_tier0_roe_floor_pct as _resolve_soft_persistence_tier0_roe_floor_pct
 from hl_quant.apps.cex_dex.valuation import PairBook, awaits_settlement
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_payback import compute_carry_net_roe_apr
+from hl_quant.portfolio.carry_forecast import compute_carry_net_roe_apr
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
 from hl_quant.persistence_clock import streak_count
 from hl_quant.portfolio.accounting import cost_from_bps

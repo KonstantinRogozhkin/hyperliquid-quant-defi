@@ -1,0 +1,18 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "test": "tests/test_audit_dec25_telemetry.py::test_filter_precision_leaves_out_rejections_one_day_cannot_judge",
+ "now_ms": 1798644074389,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "7d"
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_counterfactual/latest.json": {
+   "__text__": "{\"rejected_gates\": {\"k0\": {\"strategy_id\": \"spot_perp_paper\", \"symbol\": \"HYPE\", \"venue\": \"\", \"direction\": \"short_perp\", \"reason\": \"payback_gate\", \"ts_ms\": 1798550474389, \"avg_apr_24h_pct\": 10.92, \"modeled_rt_cost_bps\": 8.0, \"shadow_net_pnl_24h_bps\": -5.01, \"would_have_paid_back\": false, \"verdict\": \"saved_from_funding_mirage\", \"evaluated_at_ms\": 1798640474389}, \"k1\": {\"strategy_id\": \"spot_perp_paper\", \"symbol\": \"DOGE\", \"venue\": \"\", \"direction\": \"short_perp\", \"reason\": \"payback_gate\", \"ts_ms\": 1798550474389, \"avg_apr_24h_pct\": -4.0, \"modeled_rt_cost_bps\": 8.0, \"shadow_net_pnl_24h_bps\": -9.1, \"would_have_paid_back\": false, \"verdict\": \"saved_from_funding_mirage\", \"evaluated_at_ms\": 1798640474389}, \"k2\": {\"strategy_id\": \"spot_perp_paper\", \"symbol\": \"ZEC\", \"venue\": \"\", \"direction\": \"short_perp\", \"reason\": \"payback_gate\", \"ts_ms\": 1798550474389, \"avg_apr_24h_pct\": 60.0, \"modeled_rt_cost_bps\": 8.0, \"shadow_net_pnl_24h_bps\": 8.44, \"would_have_paid_back\": true, \"verdict\": \"true_missed_alpha\", \"evaluated_at_ms\": 1798640474389}, \"k3\": {\"strategy_id\": \"cex_dex_paper\", \"symbol\": \"SOL\", \"venue\": \"\", \"direction\": \"short_perp\", \"reason\": \"payback_gate\", \"ts_ms\": 1798550474389, \"avg_apr_24h_pct\": 20.0, \"modeled_rt_cost_bps\": 12.0, \"shadow_net_pnl_24h_bps\": -6.52, \"would_have_paid_back\": false, \"verdict\": \"saved_from_funding_mirage\", \"evaluated_at_ms\": 1798640474389}}}"
+  }
+ }
+}
