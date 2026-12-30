@@ -799,7 +799,9 @@ L4_OPTIONAL_FIELDS: tuple[str, ...] = (
 
 def test_l4_all_wave2_optional_fields_present_in_schemas_and_frontend_types() -> None:
     schemas_src = (ROOT / "src" / "hl_quant" / "api" / "schemas.py").read_text(encoding="utf-8")
-    ts_src = (ROOT / "frontend" / "src" / "types.ts").read_text(encoding="utf-8")
+    frontend_src = ROOT / "frontend" / "src"  # types.ts re-exports the generated and the hand-written files
+    ts_files = [frontend_src / "types.generated.ts", *sorted((frontend_src / "types").glob("*.ts"))]
+    ts_src = "\n".join(path.read_text(encoding="utf-8") for path in ts_files)
 
     missing_py = [f for f in L4_OPTIONAL_FIELDS if f not in schemas_src]
     missing_ts = [f for f in L4_OPTIONAL_FIELDS if f not in ts_src]

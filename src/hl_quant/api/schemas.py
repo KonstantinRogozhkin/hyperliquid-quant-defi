@@ -1,13 +1,35 @@
 """Pydantic v2 response schemas for diagnostic endpoints & cross-cutting standards.
 
 All models set ``extra="allow"`` so forward-compatible fields are never stripped from JSON payloads.
+
+``frontend/src/types.generated.ts`` is generated from the OpenAPI schema of these models, docstrings and field
+descriptions included: run ``make update-api-types`` after a change (``make check-api-types`` fails otherwise).
+FastAPI still validates and serializes four routes with their model (doctor, reconciliation bridge, MM
+diagnostics, trade timeline). There a new field, a stricter type or a removed default changes the answer or
+turns it into HTTP 500, so what only the TypeScript type needs is said with the schema-only helpers below.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic.json_schema import SkipJsonSchema, WithJsonSchema
+
+# ``X | _Omitted = None``: the key may be absent, but the backend never sends ``null`` there.
+_Omitted = SkipJsonSchema[None]
+# The value or limit of a health check: a number or a text such as "[-300, -5]". Not validated, only described.
+_MetricValue = Annotated[Any, WithJsonSchema({"anyOf": [{"type": "number"}, {"type": "string"}, {"type": "null"}]})]
+
+
+def _always_sent(*fields: str) -> ConfigDict:
+    """Marks fields with a Python default as required in OpenAPI: serialization fills them in, so the JSON has them."""
+
+    def _mark(schema: dict[str, Any]) -> None:
+        required = {*schema.get("required", []), *fields}
+        schema["required"] = [name for name in schema["properties"] if name in required]
+
+    return ConfigDict(json_schema_extra=_mark)
 
 
 class _FlexibleModel(BaseModel):
@@ -20,6 +42,7 @@ class DeployEpochModel(_FlexibleModel):
     started_at_utc: str | None = None
     cutoff_ms: int = 0
     source: str = "none"
+    model_config = _always_sent("started_at_utc", "cutoff_ms", "source")
 
 
 class CapitalEfficiencyModel(_FlexibleModel):
@@ -36,13 +59,14 @@ class CapitalEfficiencyModel(_FlexibleModel):
 class DoctorCheckModel(_FlexibleModel):
     check_id: str
     category: str
-    status: str
+    status: str = Field(description="`OK`, `WARN` or `CRIT`.")
     summary: str
-    metric_value: Any = None
-    threshold: Any = None
+    metric_value: _MetricValue = None
+    threshold: _MetricValue = None
     affected_strategies: list[str] = Field(default_factory=list)
     hint: str = ""
     evidence: dict[str, Any] = Field(default_factory=dict)
+    model_config = _always_sent("metric_value", "threshold", "affected_strategies", "hint", "evidence")
 
 
 class DoctorSummaryModel(_FlexibleModel):
@@ -55,14 +79,15 @@ class DoctorSummaryModel(_FlexibleModel):
 class SystemInvariantModel(_FlexibleModel):
     id: str
     code: str
-    status: str
-    severity: str
+    status: str = Field(description="`PASS`, `WARN` or `FAIL`.")
+    severity: str = Field(description="`critical`, `warning` or `info`.")
     component: str
     formula: str
     message: str
-    metric_value: Any = None
-    threshold: Any = None
+    metric_value: _MetricValue = None
+    threshold: _MetricValue = None
     evidence: dict[str, Any] = Field(default_factory=dict)
+    model_config = _always_sent("metric_value", "threshold", "evidence")
 
 
 class InvariantsSummaryModel(_FlexibleModel):
@@ -78,11 +103,11 @@ class InvariantsSummaryModel(_FlexibleModel):
 class ActiveAnomalyModel(_FlexibleModel):
     id: str | None = None
     code: str
-    severity: str
+    severity: str = Field(description="`critical` or `warning`.")
     component: str
     message: str
-    metric_value: Any = None
-    threshold: Any = None
+    metric_value: _MetricValue = None
+    threshold: _MetricValue = None
 
 
 class DeployEpochSegmentModel(_FlexibleModel):
@@ -151,13 +176,14 @@ class DoctorDiagnosticsResponse(_FlexibleModel):
     window: str
     deploy_epoch: DeployEpochModel
     deploy_epochs: DeployEpochsComparisonModel | None = None
-    overall_status: str
+    overall_status: str = Field(description="`OK`, `WARN` or `CRIT`.")
     summary: DoctorSummaryModel
     checks: list[DoctorCheckModel] = Field(default_factory=list)
     invariants_summary: dict[str, Any] = Field(default_factory=dict)
     invariants: list[SystemInvariantModel] = Field(default_factory=list)
     active_anomalies: list[ActiveAnomalyModel] = Field(default_factory=list)
     unattributed_pnl_threshold_usd: float | None = None
+    model_config = _always_sent("checks")
 
 
 class TradeTimelineSnapshotModel(_FlexibleModel):
@@ -173,6 +199,7 @@ class TradeTimelineSnapshotModel(_FlexibleModel):
     cum_fees_usd: float = 0.0
     net_pnl_usd: float = 0.0
     event: str | None = None
+    model_config = _always_sent("cum_funding_usd", "cum_fees_usd", "net_pnl_usd")
 
 
 class TradeTimelineResponse(_FlexibleModel):
@@ -182,6 +209,7 @@ class TradeTimelineResponse(_FlexibleModel):
     status: str
     source: str = "ring_buffer"
     snapshots: list[TradeTimelineSnapshotModel] = Field(default_factory=list)
+    model_config = _always_sent("snapshots")
 
 
 class BridgeComponentsModel(_FlexibleModel):
@@ -217,6 +245,7 @@ class ReconciliationBridgeResponse(_FlexibleModel):
     bridge_components_bps: BridgeComponentsModel
     worst_offenders: list[BridgeOffenderModel] = Field(default_factory=list)
     data_completeness: dict[str, bool] = Field(default_factory=dict)
+    model_config = _always_sent("window_note", "worst_offenders", "data_completeness")
 
 
 class TkanHealthModel(_FlexibleModel):
@@ -229,6 +258,7 @@ class TkanHealthModel(_FlexibleModel):
     tilt_std_bps: float
     ic_by_coin: dict[str, float] = Field(default_factory=dict)
     decayed_coins: list[str] = Field(default_factory=list)
+    model_config = _always_sent("inference_p99_us", "rolling_ic_1s", "rolling_ic_5s", "ic_by_coin")
 
 
 class HorizonCalibrationAuditModel(_FlexibleModel):
@@ -236,6 +266,7 @@ class HorizonCalibrationAuditModel(_FlexibleModel):
     calibration_window_sec: float | None = None
     horizon_to_calib_ratio: float | None = None
     status: str
+    model_config = _always_sent("quote_lifetime_p50_sec", "calibration_window_sec", "horizon_to_calib_ratio")
 
 
 class UniverseSelectorAuditItem(_FlexibleModel):
@@ -246,6 +277,7 @@ class UniverseSelectorAuditItem(_FlexibleModel):
     avg_half_spread_bps: float | None = None
     median_book_spread_bps: float | None = None
     calibration_ok: bool | None = None
+    model_config = _always_sent("pause_reason", "avg_half_spread_bps", "calibration_ok")
 
 
 class MmDiagnosticsResponse(_FlexibleModel):
@@ -264,7 +296,11 @@ class MmDiagnosticsResponse(_FlexibleModel):
     horizon_calibration_audit: HorizonCalibrationAuditModel
     universe_selector_audit: list[UniverseSelectorAuditItem] = Field(default_factory=list)
     fill_toxicity_matrix: dict[str, Any] = Field(default_factory=dict)
-    testnet_live: dict[str, Any] | None = None
+    testnet_live: dict[str, Any] | None = Field(
+        default=None,
+        description="Live P&L of the MM's own Testnet sub-account (`null` until the `mm_testnet_live` job has run).",
+    )
+    model_config = _always_sent("venue_fee_viability", "universe_selector_audit", "fill_toxicity_matrix")
 
 
 class WorkerPlaneStatusModel(_FlexibleModel):
@@ -400,9 +436,9 @@ class AlphaPaperStateModel(_FlexibleModel):
 # Documentation-only response models of the big cached routes (``/overview``, ``/analytics``,
 # ``/payback``, ``/trades``, ``/v2/architecture``, ``/portfolios``, ``/portfolios/{id}``). Those routes
 # return their pre-sanitized payload as ready JSON bytes (see ``hl_quant.api.routers.json_response``),
-# so these models only describe the contract in OpenAPI and are never run on a request. Field names
-# and required/optional mirror ``frontend/src/types.ts``; ``scripts/ops/check_openapi_ts_contract.py``
-# checks them against it, and ``tests/test_api_response_models.py`` validates real payloads with them.
+# so these models only describe the contract in OpenAPI and are never run on a request. The TypeScript
+# types are generated from them (``scripts/ops/generate_ts_types.py``); ``scripts/ops/check_openapi_ts_contract.py``
+# checks that they match, and ``tests/test_api_response_models.py`` validates real payloads with them.
 
 
 class BuildInfoModel(_FlexibleModel):
@@ -418,9 +454,9 @@ class SystemHealthAlertModel(_FlexibleModel):
 
 
 class SystemHealthFlagsModel(_FlexibleModel):
-    overall_status: str
+    overall_status: str = Field(description="`OK`, `WARN` or `CRIT`.")
     summary: DoctorSummaryModel
-    invariants_summary: dict[str, Any] | None = None
+    invariants_summary: dict[str, Any] | _Omitted = None
     active_alerts: list[SystemHealthAlertModel]
 
 
@@ -458,13 +494,16 @@ class PaybackResponse(_FlexibleModel):
     generated_at_utc: str
     primary_strategy_id: str
     strategies: list[PaybackStrategyRowModel]
-    open_positions: list[dict[str, Any]]  # the paper books, each in its own dollars
-    fund_positions: list[dict[str, Any]] | None = None  # what the fund holds, in fund dollars
+    open_positions: list[dict[str, Any]] = Field(description="Positions of the paper books, each in its own dollars.")
+    fund_positions: list[dict[str, Any]] | _Omitted = Field(
+        default=None,
+        description="What the fund holds, in fund dollars. Absent on an older backend; `[]` when it holds nothing.",
+    )
     churn_detectors: list[dict[str, Any]]
-    closed_summary: list[dict[str, Any]] | None = None
-    recent_closed_deals: list[dict[str, Any]] | None = None
-    boros_locks: list[dict[str, Any]] | None = None
-    go_live_gate: PaybackGoLiveGateModel | None = None
+    closed_summary: list[dict[str, Any]] | _Omitted = None
+    recent_closed_deals: list[dict[str, Any]] | _Omitted = None
+    boros_locks: list[dict[str, Any]] | _Omitted = None
+    go_live_gate: PaybackGoLiveGateModel | _Omitted = None
 
 
 class ForwardPaperCandidateModel(_FlexibleModel):
@@ -473,8 +512,8 @@ class ForwardPaperCandidateModel(_FlexibleModel):
     candidate_id: str
     label_en: str | None = None
     label_ru: str | None = None
-    venues: list[str] = Field(default_factory=list)
-    rebalance_hours: int = 48
+    venues: list[str]
+    rebalance_hours: int
     group: str | None = None
     rank: int | None = None
     tier: str | None = None
@@ -483,29 +522,37 @@ class ForwardPaperCandidateModel(_FlexibleModel):
     target_phase: str | None = None
     family: str | None = None
     research_sharpe: float | None = None
-    status: str = "pending"
-    capital_weight_pct: float = 0.0
-    isolated_from_capital: bool = True
-    initial_capital_usd: float = 25_000.0
-    nav_usd: float = 25_000.0
-    maker_nav_usd: float = 25_000.0
-    net_return_pct: float = 0.0
-    maker_return_pct: float = 0.0
-    fee_drag_pct: float = 0.0
-    funding_pnl_usd: float = 0.0
+    status: str
+    capital_weight_pct: float
+    isolated_from_capital: bool
+    initial_capital_usd: float
+    nav_usd: float
+    maker_nav_usd: float
+    net_return_pct: float
+    maker_return_pct: float
+    fee_drag_pct: float
+    funding_pnl_usd: float
     ann_sharpe: float | None = None
-    max_dd_pct: float = 0.0
+    max_dd_pct: float
     corr_with_pap: float | None = None
-    live_hours: float = 0.0
-    rebalance_cycles: int = 0
-    traded_cycles: int = 0
-    target_cycles: int = 15
-    signal_version: int = 1
-    active_positions: int = 0
-    gross_exposure_pct: float = 0.0
+    live_hours: float
+    rebalance_cycles: int
+    traded_cycles: int | None = Field(
+        default=None,
+        description="Rebalances with a trade or an open book: the only ones the gate counts towards `target_cycles`.",
+    )
+    target_cycles: int
+    signal_version: int | None = Field(
+        default=None,
+        description=(
+            "Above 1: the signal was corrected and the track restarted; results of the older signal are kept apart."
+        ),
+    )
+    active_positions: int
+    gross_exposure_pct: float
     last_rebalance_utc: str | None = None
     next_rebalance_utc: str | None = None
-    gate_ready: bool = False
+    gate_ready: bool
 
 
 class ForwardPaperSummaryModel(_FlexibleModel):
@@ -513,28 +560,28 @@ class ForwardPaperSummaryModel(_FlexibleModel):
 
     schema_name: str | None = Field(default=None, alias="schema")
     updated_at_utc: str | None = None
-    isolated_from_capital: bool = True
-    capital_weight_pct: float = 0.0
+    isolated_from_capital: bool
+    capital_weight_pct: float
     current_market_phase: str | None = None
     current_market_phase_raw: str | None = None
-    venue_health: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    candidates: list[ForwardPaperCandidateModel] = Field(default_factory=list)
+    venue_health: dict[str, dict[str, Any]]
+    candidates: list[ForwardPaperCandidateModel]
 
 
 class UwFeedSummaryModel(_FlexibleModel):
     """Read-only summary of Unusual Whales daily feed, vintage revision audit, and HIP-3 guards."""
 
     schema_name: str | None = Field(default=None, alias="schema")
-    status: str = "unconfigured"
+    status: str
     updated_at_utc: str | None = None
-    tickers_fetched: int = 0
-    errors_count: int = 0
+    tickers_fetched: int
+    errors_count: int
     crypto_proxy_gex: dict[str, Any] | None = None
     etf_gex: dict[str, Any] | None = None
-    vintage_audit: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    active_earnings_blackouts: list[dict[str, Any]] = Field(default_factory=list)
-    hard_to_borrow_tickers: list[dict[str, Any]] = Field(default_factory=list)
-    upcoming_earnings: list[dict[str, Any]] = Field(default_factory=list)
+    vintage_audit: dict[str, dict[str, Any]]
+    active_earnings_blackouts: list[dict[str, Any]]
+    hard_to_borrow_tickers: list[dict[str, Any]]
+    upcoming_earnings: list[dict[str, Any]]
 
 
 class OverviewResponse(_FlexibleModel):
@@ -568,7 +615,7 @@ class OverviewResponse(_FlexibleModel):
 
 class AnalyticsCorrelationModel(_FlexibleModel):
     ids: list[str]
-    labels: dict[str, str] | None = None
+    labels: dict[str, str] | _Omitted = None
     matrix: list[list[float | None]]
     overlap_days: int
 
@@ -584,17 +631,17 @@ class AnalyticsResponse(_FlexibleModel):
     """``/api/v1/analytics`` (``AnalyticsPayload``): desk leaderboard, curves, correlation and risk."""
 
     generated_at_utc: str
-    window: str | None = None
-    window_applied: bool | None = None
-    deploy_epoch: DeployEpochModel | None = None
+    window: str | _Omitted = None
+    window_applied: bool | _Omitted = None
+    deploy_epoch: DeployEpochModel | _Omitted = None
     tier0_benchmark: dict[str, Any] | None = None
-    methodology: dict[str, Any] | None = None
+    methodology: dict[str, Any] | _Omitted = None
     leaderboard: list[dict[str, Any]]
     curves: dict[str, dict[str, Any]]
     correlation: AnalyticsCorrelationModel
     market_exposure: dict[str, dict[str, Any]]
     risk_exposure: AnalyticsRiskExposureModel
-    strategy_readiness: list[dict[str, Any]] | None = None
+    strategy_readiness: list[dict[str, Any]] | _Omitted = None
 
 
 class TradesResponse(_FlexibleModel):
@@ -602,7 +649,7 @@ class TradesResponse(_FlexibleModel):
 
     window: str
     deploy_epoch: DeployEpochModel
-    status: str
+    status: str = Field(description="The requested filter: `closed`, `open` or `all`.")
     strategy: str | None
     count: int
     total_available: int
@@ -669,7 +716,10 @@ class PortfolioPositionModel(_FlexibleModel):
     opened_ms: int | None
     weight_pct: float | None
     venue: str | None
-    live: bool | None = None
+    live: bool | None = Field(
+        default=None,
+        description="Set once the live overlay is applied: true = live price, false = last tick's price.",
+    )
 
 
 class PortfolioCurveModel(_FlexibleModel):
@@ -678,7 +728,9 @@ class PortfolioCurveModel(_FlexibleModel):
 
 
 class PortfolioPromotionModel(_FlexibleModel):
-    """Promotion Gate of a virtual ``pf_*`` portfolio against the live fund (read only)."""
+    """Promotion Gate of a virtual ``pf_*`` portfolio: its daily excess over Tier-0 minus the live fund's, on the
+    completed UTC days both cover, scored with the forward trial's rule. ``ready`` never switches the fund.
+    """
 
     baseline: str
     days: int
@@ -687,12 +739,14 @@ class PortfolioPromotionModel(_FlexibleModel):
     last_day: str | None
     delta_excess_usd: float
     mean_daily_delta_usd: float | None
-    ci95_usd: list[float] | None
+    ci95_usd: tuple[float, float] | None
     delta_without_best_day_usd: float | None
     stressed_delta_usd: float
     max_drawdown_pct: float
     ready: bool
-    blockers: list[str]
+    blockers: list[str] = Field(
+        description="`collecting`, `ci_not_above_zero`, `depends_on_best_day`, `drawdown`, `fails_double_costs`."
+    )
 
 
 class PortfolioCompareRowModel(_FlexibleModel):
@@ -701,10 +755,10 @@ class PortfolioCompareRowModel(_FlexibleModel):
     id: str
     name: str
     category: str
-    group: str
+    group: str = Field(description="`PortfolioGroup`: `fund`, `fund_sleeve`, `live`, `book` or `sandbox`.")
     mode: str
     is_experimental: bool
-    status: str
+    status: str = Field(description="`PortfolioStatus`: `running`, `paused`, `stale` or `unknown`.")
     last_update_ms: int | None
     equity_usd: float | None
     net_equity_usd: float | None = None
@@ -729,14 +783,19 @@ class PortfolioCompareRowModel(_FlexibleModel):
     positions: list[PortfolioPositionModel]
     positions_truncated: bool
     curve: PortfolioCurveModel | None
-    pnl_basis: str | None = None
-    promotion: PortfolioPromotionModel | None = None
+    pnl_basis: str | None = Field(
+        default=None, description="Set once the live overlay is applied (see `PortfolioPnlBasis`)."
+    )
+    promotion: PortfolioPromotionModel | None = Field(
+        default=None,
+        description="Virtual fund portfolios (`pf_*`) only: Promotion Gate against the live fund. Read only.",
+    )
 
 
 class PortfolioBenchmarkModel(_FlexibleModel):
     id: str
     name: str
-    kind: str
+    kind: str = Field(description="`tier0` or `buy_and_hold`.")
     apr_pct: float | None = None
     return_pct: float | None
     curve: PortfolioCurveModel
@@ -759,7 +818,7 @@ class PortfolioCompareResponse(_FlexibleModel):
     benchmarks: list[PortfolioBenchmarkModel]
     trial: dict[str, Any] | None
     ai_arena: dict[str, Any] | None = None
-    v6_study: dict[str, Any] | None = None
+    v6_study: dict[str, Any] | _Omitted = None
     gaps: list[str]
 
 
@@ -778,14 +837,18 @@ class PortfolioDetailStateModel(_FlexibleModel):
     last_tick_ms: int | None = None
     last_rebalance_ms: int | None = None
     rebalances_count: int | None = None
-    sleeves: list[dict[str, Any]] | None = None
-    target_weights: dict[str, float] | None = None
-    actual_weights: dict[str, float] | None = None
-    sleeve_allocations_usd: dict[str, float] | None = None
-    risk_telemetry: dict[str, Any] | None = None
+    sleeves: list[dict[str, Any]] | _Omitted = None
+    target_weights: dict[str, float] | _Omitted = Field(
+        default=None, description="Fractions of equity (0.12 = 12%)."
+    )
+    actual_weights: dict[str, float] | _Omitted = None
+    sleeve_allocations_usd: dict[str, float] | _Omitted = None
+    risk_telemetry: dict[str, Any] | _Omitted = None
 
 
 class PortfolioRebalanceRecordModel(_FlexibleModel):
+    """One row of a fund portfolio's ``rebalances.jsonl``."""
+
     tick_ms: int | None = None
     observed_at_utc: str | None = None
     reason: str | None = None
@@ -794,14 +857,21 @@ class PortfolioRebalanceRecordModel(_FlexibleModel):
     turnover_pct: float | None = None
     turnover_usd: float | None = None
     cost_usd: float | None = None
-    risk_limit: str | None = None
+    risk_limit: str | None = Field(
+        default=None,
+        description=(
+            "The limit a `paper_risk_budget` cut hit, its coin if any, and the held share against the limit, % of NAV."
+        ),
+    )
     risk_coin: str | None = None
     risk_value_pct: float | None = None
     risk_limit_pct: float | None = None
 
 
 class PortfolioDetailResponse(_FlexibleModel):
-    """``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio in full."""
+    """``/api/v1/portfolios/{portfolio_id}`` (``PortfolioDetailPayload``): one fund portfolio
+    (``autopilot`` or ``pf_<id>``) in full.
+    """
 
     id: str
     portfolio_id: str
@@ -809,6 +879,10 @@ class PortfolioDetailResponse(_FlexibleModel):
     spec: PortfolioDetailSpecModel | None
     row: PortfolioCompareRowModel
     state: PortfolioDetailStateModel | None
-    risk_watch: dict[str, Any] | None
+    risk_watch: dict[str, Any] | None = Field(
+        description=(
+            "Minute loss-budget estimate of the portfolio (`risk_watch.json` without private fallback prices)."
+        )
+    )
     ticks: list[dict[str, Any]]
     rebalances: list[PortfolioRebalanceRecordModel]
