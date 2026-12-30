@@ -13,6 +13,7 @@ from hl_quant.common.num import signed_shown
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.data_backup import data_backup_checks
 from hl_quant.diagnostics.data_gaps import find_data_gaps, unverified_checks
+from hl_quant.diagnostics.finzdata_health import append_finzdata_health_check
 from hl_quant.diagnostics.issuer_peg import issuer_peg_checks
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import (
@@ -852,8 +853,7 @@ def build_doctor_diagnostics_payload(
     # The checks above read an absent or old artifact as "nothing wrong": say so instead of staying green.
     checks.extend(unverified_checks(data_gaps, invariants))
 
-    # Conditional Unusual Whales immutable vintage integrity check (omitted when feed is absent
-    # so legacy golden snapshots with 10 baseline checks stay byte-identical).
+    # Conditional UW vintage check (omitted when absent to keep baseline snapshots byte-identical).
     if (data_root / "hl_uw_feed" / "snapshot.json").is_file():
         from hl_quant.data.uw_feed import build_uw_feed_view
 
@@ -893,6 +893,7 @@ def build_doctor_diagnostics_payload(
         )
         if uw_warn:
             active_anomalies.append(anomaly_from_check(checks[-1], code="UW_VINTAGE_REVISION", component="uw_feed"))
+    append_finzdata_health_check(data_root, checks, active_anomalies, anomaly_from_check=anomaly_from_check)
 
     # Health summaries consume the same checks and invariants but never display
     # the independent, full-history report of performance across deployments.

@@ -47,7 +47,7 @@ FINZDATA_FEED_DIR_NAME = "hl_finzdata_feed"
 DEFAULT_REQUEST_DELAY_S = 1.05
 
 DEFAULT_INDEX_SYMBOLS: tuple[str, ...] = ("VIX", "VIX3M", "VIX9D", "SKEW", "SPX", "NDX", "DXY")
-DEFAULT_FUTURES_ROOTS: tuple[str, ...] = ("ES", "NQ", "GC", "CL", "SI", "ZN", "BTC", "ETH")
+DEFAULT_FUTURES_ROOTS: tuple[str, ...] = ("ES", "NQ", "GC", "CL", "SI", "ZN", "BTC", "MET")
 DEFAULT_COT_MARKETS: tuple[str, ...] = ("BITCOIN", "ETHER", "GOLD", "CRUDE_OIL", "SILVER", "SP500", "NASDAQ")
 DEFAULT_MACRO_SERIES: tuple[str, ...] = ("WALCL", "WTREGEN", "RRPONTSYD", "NFCI", "CFNAIMA3", "PCEPILFE")
 
@@ -726,6 +726,46 @@ def build_finzdata_feed_view(data_root: Path | None, *, now_utc: datetime | None
     }
 
 
+def is_high_short_interest_symbol(
+    snapshot: Mapping[str, Any] | None,
+    symbol: str,
+    *,
+    now_ms: int | None = None,
+    max_age_hours: float = 96.0,
+) -> tuple[bool, str]:
+    """Return ``(True, reason)`` if ``symbol`` is flagged high short-interest in a fresh snapshot.
+
+    Fails open (``(False, "")``) when ``snapshot`` is missing, invalid, or older than ``max_age_hours``.
+    """
+    if not isinstance(snapshot, Mapping):
+        return False, ""
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return False, ""
+    if now_ms is not None:
+        updated = str(snapshot.get("updated_at_utc") or "").strip()
+        if not updated:
+            return False, ""
+        try:
+            dt = pd.Timestamp(updated)
+            dt = dt.tz_localize("UTC") if dt.tzinfo is None else dt.tz_convert("UTC")
+            age_h = (pd.Timestamp(int(now_ms), unit="ms", tz="UTC") - dt).total_seconds() / 3600.0
+            if age_h > float(max_age_hours):
+                return False, ""
+        except (TypeError, ValueError):
+            return False, ""
+    si_sum = snapshot.get("short_interest_summary")
+    if not isinstance(si_sum, Mapping):
+        return False, ""
+    high_raw = si_sum.get("high_si_tickers")
+    if not isinstance(high_raw, list):
+        return False, ""
+    flagged = {str(x).strip().upper() for x in high_raw if str(x).strip()}
+    if sym in flagged:
+        return True, "finzdata_high_si"
+    return False, ""
+
+
 __all__ = [
     "DEFAULT_COT_MARKETS",
     "DEFAULT_FUTURES_ROOTS",
@@ -740,6 +780,7 @@ __all__ = [
     "YF_TO_FINZDATA_INDEX",
     "build_finzdata_feed_view",
     "fetch_finzdata_daily_bars_for_yf_tickers",
+    "is_high_short_interest_symbol",
     "load_finzdata_snapshot",
     "run_finzdata_feed_sync",
 ]
