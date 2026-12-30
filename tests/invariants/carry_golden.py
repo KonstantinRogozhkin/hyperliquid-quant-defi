@@ -259,6 +259,14 @@ def materialize_files(root: Path, files: dict[str, Any]) -> None:
             path.write_text(content["__text__"].replace(ROOT_TOKEN, str(root)), encoding="utf-8")
 
 
+def without_state_format(doc: Any) -> Any:
+    """The version field belongs to the file, not to the tick: ``tests/test_state_format.py`` checks it.
+
+    Spelled out, because this harness also runs on code from before the field (``carry_golden_mutate baseline``).
+    """
+    return {k: v for k, v in doc.items() if k != "state_format"} if isinstance(doc, dict) else doc
+
+
 def snapshot_files(root: Path) -> dict[str, Any]:
     """Read back every file under ``root`` (parquet as records) for the golden comparison."""
     out: dict[str, Any] = {}
@@ -272,9 +280,11 @@ def snapshot_files(root: Path) -> dict[str, Any]:
             }
         elif path.suffix == ".json":
             try:
-                out[rel] = {"json": json.loads(path.read_text(encoding="utf-8"))}
+                doc = json.loads(path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 out[rel] = path.read_text(encoding="utf-8", errors="replace")
+                continue
+            out[rel] = {"json": without_state_format(doc) if path.name == "state.json" else doc}
         elif path.suffix == ".jsonl":
             out[rel] = {"jsonl": [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]}
         else:

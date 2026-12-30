@@ -28,22 +28,22 @@ T0 = 1_796_000_000_000
 HOUR = 3_600_000
 
 
-@pytest.mark.parametrize(
-    "load,cfg",
-    [
-        (boros._load_or_init_state, boros.BorosPaperConfig()),
-        (cex._load_or_init_state, cex.CexDexPaperConfig()),
-        (cross._load_or_init_state, cross.CrossDexPaperConfig()),
-        (hip3._load_or_init_state, hip3.Hip3PaperConfig()),
-        (listing._load_state, listing.ListingShortConfig()),
-        (micro._load_or_init_state, micro.MicroAlphaPaperConfig()),
-        (spot._load_or_init_state, spot.SpotPerpPaperConfig()),
-        (stat._load_or_init_state, stat.StatArbPaperConfig()),
-        (xs._load_or_init_state, xs.XSecAlphaConfig()),
-        (paper_tracker._load_or_init_paper_state, 50000.0),
-    ],
-    ids=["boros", "cex", "cross", "hip3", "listing", "micro", "spot", "pairs", "xs", "tracker"],
-)
+LOADERS = [
+    (boros._load_or_init_state, boros.BorosPaperConfig()),
+    (cex._load_or_init_state, cex.CexDexPaperConfig()),
+    (cross._load_or_init_state, cross.CrossDexPaperConfig()),
+    (hip3._load_or_init_state, hip3.Hip3PaperConfig()),
+    (listing._load_state, listing.ListingShortConfig()),
+    (micro._load_or_init_state, micro.MicroAlphaPaperConfig()),
+    (spot._load_or_init_state, spot.SpotPerpPaperConfig()),
+    (stat._load_or_init_state, stat.StatArbPaperConfig()),
+    (xs._load_or_init_state, xs.XSecAlphaConfig()),
+    (paper_tracker._load_or_init_paper_state, 50000.0),
+]
+BOOKS = ["boros", "cex", "cross", "hip3", "listing", "micro", "spot", "pairs", "xs", "tracker"]
+
+
+@pytest.mark.parametrize("load,cfg", LOADERS, ids=BOOKS)
 @pytest.mark.parametrize("history", ["ticks.parquet", "trades.parquet"])
 def test_strategy_never_reinitializes_an_existing_book(tmp_path, load, cfg, history):
     path = tmp_path / "state.json"
