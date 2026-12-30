@@ -9,7 +9,7 @@ from hl_quant.execution.testnet.leg_reconcile.checks import (
     _eff_max_imbalance,
     _reconcile_ioc_passes_stp,
 )
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile, send_order
 from hl_quant.risk.precision import _ioc_cross_price, round_hl_size
 from hl_quant.risk.violations import PlannedOrder, _effective_entry_oracle_dev_cap
 
@@ -88,8 +88,7 @@ def chase_missing_leg(rc: LegReconcile) -> None:
         )
         if not _reconcile_ioc_passes_stp(rc, ord_ioc):
             continue
-        resp = rc.adapter.place_ioc_order(ord_ioc)
-        rc.actions.append({"action": "chase_ioc", "order": ord_ioc.to_dict(), "response": resp})
+        resp = send_order(rc, "chase_ioc", ord_ioc)
         chase_done.add(c)
         if _order_record_succeeded(resp):
             acct_after = rc.fetch_account_fn()

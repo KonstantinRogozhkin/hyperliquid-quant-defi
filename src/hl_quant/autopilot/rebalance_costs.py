@@ -61,7 +61,7 @@ class RebalanceCosts:
             return float(self.cfg.rebalance_cost_bps)
         num = 0.0
         den = 0.0
-        for k_name in set(tgt_w) | set(act_w):
+        for k_name in sorted(set(tgt_w) | set(act_w)):
             if k_name in self.reserves:
                 continue
             dw = abs(as_float(tgt_w.get(k_name), 0.0) - as_float(act_w.get(k_name), 0.0))

@@ -262,33 +262,6 @@
     ]
    ]
   },
-  "ma_hfund/trade_timelines.json": {
-   "json": {
-    "trades": {
-     "micro_alpha_paper:ETH~settlement_00:1796309645": {
-      "pair": "ETH",
-      "saved_at_ms": 1796309645000,
-      "snapshots": [
-       {
-        "cum_fees_usd": -21.375,
-        "cum_funding_usd": -270.0,
-        "event": "exit:settlement_dynamic_stop_loss(-236.5bps<=-20.0bps)",
-        "ewma_24h_apr": null,
-        "fixed_yu_apr": null,
-        "net_pnl_usd": -2128.1097,
-        "observed_at_utc": "2026-12-03T14:54:05Z",
-        "spot_1h_apr": null,
-        "t_plus_h": 0.0,
-        "ts_ms": 1796309645000
-       }
-      ],
-      "status": "closed",
-      "strategy_id": "micro_alpha_paper",
-      "trade_id": "micro_alpha_paper:ETH~settlement_00:1796309645"
-     }
-    }
-   }
-  },
   "ma_hfund/trades.parquet": {
    "dtypes": {
     "action": "str",

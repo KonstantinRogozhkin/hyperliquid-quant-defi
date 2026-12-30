@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.num import round_shown
 from hl_quant.diagnostics.churn import evaluate_churn
 from hl_quant.diagnostics.health_sla import _DIRECTIONAL_OR_RV_SLEEVES, _f, _opt_f
 from hl_quant.diagnostics.invariants.context import InvariantContext
@@ -48,11 +49,11 @@ def check_inv04(ctx: InvariantContext) -> dict[str, Any]:
     roe_text = "locked capital unavailable"
     if locked > 0:
         weighted = annual / locked
-        roe_text = f"{weighted:.2f}% capital-weighted gross ROE vs {tier0_apr:.2f}% Tier-0 (estimated gap ${daily_gap:.2f}/day)"
+        roe_text = f"{round_shown(weighted, 2):.2f}% capital-weighted gross ROE vs {tier0_apr:.2f}% Tier-0 (estimated gap ${daily_gap:.2f}/day)"
         evidence04.update(
             position_count=len(neg_roe_positions),
             total_locked_capital_usd=round(locked, 2),
-            weighted_gross_roe_pct=round(weighted, 4),
+            weighted_gross_roe_pct=round_shown(weighted, 4),
             estimated_tier0_gap_usd_per_day=round(daily_gap, 6),
         )
     return make_invariant(

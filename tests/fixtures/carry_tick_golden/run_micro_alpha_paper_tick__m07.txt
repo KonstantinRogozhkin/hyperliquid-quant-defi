@@ -950,33 +950,6 @@
      "c03fc8dbc5a3"
     ]
    ]
-  },
-  "bad_too_close_59_50/trade_timelines.json": {
-   "json": {
-    "trades": {
-     "micro_alpha_paper:KPEPE~settlement_00:1796227890": {
-      "pair": "KPEPE",
-      "saved_at_ms": 1796230590000,
-      "snapshots": [
-       {
-        "cum_fees_usd": -33.75,
-        "cum_funding_usd": 0.0,
-        "event": "exit:settlement_exit",
-        "ewma_24h_apr": null,
-        "fixed_yu_apr": null,
-        "net_pnl_usd": 18011.295,
-        "observed_at_utc": "2026-12-02T16:56:30Z",
-        "spot_1h_apr": null,
-        "t_plus_h": 0.75,
-        "ts_ms": 1796230590000
-       }
-      ],
-      "status": "closed",
-      "strategy_id": "micro_alpha_paper",
-      "trade_id": "micro_alpha_paper:KPEPE~settlement_00:1796227890"
-     }
-    }
-   }
   }
  },
  "result": {

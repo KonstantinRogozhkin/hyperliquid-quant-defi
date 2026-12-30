@@ -1,8 +1,8 @@
 """Golden snapshots of ``evaluate_system_invariants`` (INV-01..INV-12) in every reachable status.
 
 Statuses: ``PASS``, ``WARN``, ``FAIL`` (warning or critical) and ``UNKNOWN`` (a PASS computed from a missing or
-stale source). ``test_every_reachable_status_is_covered`` pins which invariant can take which of them, so a new
-branch needs a scenario. Inputs and the regeneration recipe: ``tests/invariants/doctor_golden_record.py``.
+stale source; any check that raises is ``UNKNOWN`` too, see ``tests/test_diagnostics_broken_records.py``).
+``test_every_reachable_status_is_covered`` pins which invariant can take which of them, so a new branch needs a scenario. Inputs and the regeneration recipe: ``tests/invariants/doctor_golden_record.py``.
 
 Regenerate only for an intentional change of the Doctor::
 

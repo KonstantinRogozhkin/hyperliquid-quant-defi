@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiJson } from "../apiClient";
 import { FETCH_TIMEOUT_MS } from "../helpers";
 import { useLang, type Lang } from "../i18n";
+import { humanSleeveName } from "../strategyGuideMeta";
 import type { ActivityEvent, ActivityLogPayload } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
 
@@ -81,9 +82,8 @@ function label(list: Array<{ id: string; en: string; ru: string }>, id: string, 
   return hit ? (lang === "ru" ? hit.ru : hit.en) : id;
 }
 
-function strategyLabel(id: string | null | undefined): string {
-  if (!id) return "—";
-  return STRATEGY_LABELS[id] ?? id;
+function strategyLabel(id: string | null | undefined, lang: Lang): string {
+  return id ? STRATEGY_LABELS[id] ?? humanSleeveName(id, lang) : "—";
 }
 
 function facetValue(e: ActivityEvent, key: FacetKey): string {
@@ -276,7 +276,7 @@ export function ActivityWorkspace() {
       title: t("Strategy", "Стратегия"),
       options: strategyIds.map((id) => ({
         id,
-        label: id === NO_STRATEGY ? t("No strategy", "Без стратегии") : strategyLabel(id),
+        label: id === NO_STRATEGY ? t("No strategy", "Без стратегии") : strategyLabel(id, lang),
         dot: "activity-dot-neutral",
       })),
     },
@@ -460,7 +460,7 @@ export function ActivityWorkspace() {
                           {title(e)}
                         </span>
                         <span className="activity-row-sub muted">
-                          {label(CATEGORIES, e.category, lang)} · {strategyLabel(e.strategy_id)}
+                          {label(CATEGORIES, e.category, lang)} · {strategyLabel(e.strategy_id, lang)}
                           {detail(e) ? ` · ${detail(e)}` : ""}
                         </span>
                       </span>
@@ -497,7 +497,7 @@ export function ActivityWorkspace() {
                 <dt>{t("Category", "Категория")}</dt>
                 <dd>{label(CATEGORIES, selected.category, lang)}</dd>
                 <dt>{t("Strategy", "Стратегия")}</dt>
-                <dd className="mono">{strategyLabel(selected.strategy_id)}</dd>
+                <dd className="mono">{strategyLabel(selected.strategy_id, lang)}</dd>
                 <dt>{t("Mode", "Режим")}</dt>
                 <dd>{label(MODES, selected.mode, lang)}</dd>
                 <dt>{t("Source", "Источник")}</dt>

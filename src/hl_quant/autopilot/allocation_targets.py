@@ -223,7 +223,7 @@ def _halve_sleeves_in_drawdown(
     for key in halved:
         out[key] *= 0.5
     if halved:
-        out[RESERVE] = out.get(RESERVE, 0.0) + sum(out[key] for key in halved)
+        out[RESERVE] = out.get(RESERVE, 0.0) + sum(out[key] for key in sorted(halved))
     return out, halved
 
 

@@ -469,7 +469,7 @@
      "maker_alo",
      5.0,
      45.0,
-     "signal_oi>=$10M_hist5m(1.50bps)",
+     "signal_oi>=$1M_hist5m(1.50bps)",
      "dev",
      "fdda032ea8c6"
     ],
@@ -839,7 +839,7 @@
     "notional_usd": 1000.0,
     "opened_lag_sec": -210.0,
     "price": 10.0,
-    "reason": "signal_oi>=$10M_hist5m(1.50bps)",
+    "reason": "signal_oi>=$1M_hist5m(1.50bps)",
     "residual_vol_18m_bps": null,
     "settle_hour_ms": 1796234400000,
     "side": "long",

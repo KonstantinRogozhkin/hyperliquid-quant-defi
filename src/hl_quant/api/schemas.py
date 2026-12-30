@@ -79,7 +79,7 @@ class DoctorSummaryModel(_FlexibleModel):
 class SystemInvariantModel(_FlexibleModel):
     id: str
     code: str
-    status: str = Field(description="`PASS`, `WARN` or `FAIL`.")
+    status: str = Field(description="`PASS`, `WARN`, `FAIL` or `UNKNOWN` (not verified: no current data, or the check itself failed).")
     severity: str = Field(description="`critical`, `warning` or `info`.")
     component: str
     formula: str

@@ -60,6 +60,8 @@ class MicroAlphaTick:
     closed_returns_backup: Any = None
     closed_returns_bps: Any = None
     closed_this_tick: Any = None
+    # ``:00`` trades closed by this tick, as arguments of ``finalize_closed_position_timeline``.
+    closed_timelines: list[dict[str, Any]] = field(default_factory=list)
     closed_unhedged_betas: Any = None
     cluster_by_coin: Any = None
     clusters: Any = None

@@ -246,7 +246,7 @@ def _decide_rebalance(
             0.5
             * sum(
                 abs(planned_exec_weights.get(k, 0.0) - actual_weights.get(k, 0.0))
-                for k in (set(planned_exec_weights) | set(actual_weights))
+                for k in sorted(set(planned_exec_weights) | set(actual_weights))
             )
             * max(0.0, as_float(allocation.holdings.gross_before_rebal, 0.0))
         )

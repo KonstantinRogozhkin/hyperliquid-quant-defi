@@ -215,7 +215,7 @@ def _evaluate_portable_alpha_overlay_metrics(
     w_t0_master = phys_w.get("tier0_lending_reserve", 0.0)
     m_hc_phys = sum(
         phys_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
-        for k in HYPERCORE_MARGIN_SLEEVES
+        for k in sorted(HYPERCORE_MARGIN_SLEEVES)
     )
     m_hc_ov = sum(
         ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
@@ -259,7 +259,7 @@ def _evaluate_portable_alpha_overlay_metrics(
         ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=True)
         for k in ov_w
     )
-    eff_alloc_check = {k: max(0.0, as_float(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in set(alloc_usd) | set(ov_u)}
+    eff_alloc_check = {k: max(0.0, as_float(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in sorted(set(alloc_usd) | set(ov_u))}
     ce_zero_net = compute_yield_collateral_layer(
         eff_alloc_check,
         sleeves,
@@ -403,7 +403,7 @@ def compute_portable_alpha_overlay(
         w_t0_master = phys_w.get("tier0_lending_reserve", 0.0)
         m_hc_phys = sum(
             phys_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
-            for k in HYPERCORE_MARGIN_SLEEVES
+            for k in sorted(HYPERCORE_MARGIN_SLEEVES)
         )
         m_hc_ov = sum(
             ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=False)
@@ -448,7 +448,7 @@ def compute_portable_alpha_overlay(
             ov_w.get(k, 0.0) * _sleeve_margin_frac(k, conservative_for_overlay=True)
             for k in ov_w
         )
-        eff_alloc_check = {k: max(0.0, as_float(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in set(alloc_usd) | set(ov_u)}
+        eff_alloc_check = {k: max(0.0, as_float(alloc_usd.get(k))) + ov_u.get(k, 0.0) for k in sorted(set(alloc_usd) | set(ov_u))}
         ce_zero_net = compute_yield_collateral_layer(
             eff_alloc_check,
             sleeves,

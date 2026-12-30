@@ -166,7 +166,7 @@ def _settle_overlay(
         ):
             ov_l1_usd = sum(
                 abs(as_float(pa_post_overlay_usd.get(k_d)) - as_float(prev_overlay_usd.get(k_d)))
-                for k_d in (set(pa_post_overlay_usd) | set(prev_overlay_usd))
+                for k_d in sorted(set(pa_post_overlay_usd) | set(prev_overlay_usd))
             )
             ov_l1_pct = (ov_l1_usd / max(pre_ov_gross, 1.0)) * 100.0
             if ov_l1_pct < float(cfg.portable_alpha_rebal_deadband_pct):

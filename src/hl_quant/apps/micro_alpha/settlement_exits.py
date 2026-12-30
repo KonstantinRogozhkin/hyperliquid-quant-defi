@@ -245,7 +245,6 @@ def price_exit(tk: MicroAlphaTick, cand: SettlementExit, coin: str, spos: dict[s
 def book_exit(tk: MicroAlphaTick, cand: SettlementExit, coin: str, spos: dict[str, Any]) -> Flow:
     """Book the closed trade: counters, timeline, loss cooldown, trade row."""
     cfg = tk.cfg
-    state_dir = tk.state_dir
     ts_ms = tk.ts_ms
     # Separate pure funding coupons from directional settlement price + hedge PnL so
     # cum_funding_usd / funding_pnl_usd strictly reflects settled funding cashflows.
@@ -258,18 +257,16 @@ def book_exit(tk: MicroAlphaTick, cand: SettlementExit, coin: str, spos: dict[st
     tk.closed_unhedged_betas.append(cand.avg_unhedged_beta_usd)
     if cand.notional > 0.0:
         tk.closed_returns_bps.append(round((cand.final_rt_net_pnl / cand.notional) * 1e4, 4))
-    finalize_closed_position_timeline(
-        state_dir,
-        strategy_id="micro_alpha_paper",
-        pair=coin,
-        pos=spos,
-        ts_ms=ts_ms,
-        exit_reason=cand.stop_loss_detail if cand.stop_loss_triggered else "settlement_exit",
-        spot_1h_apr=opt_finite_float(spos.get("funding_apr_pct")),
-        cum_funding_usd=round(cand.primary_funding_usd + cand.hedge_funding_usd, 4),
-        cum_fees_usd=cand.rt_cost_usd,
-        net_pnl_usd=cand.final_rt_net_pnl,
-        qualifier="settlement_00",
+    tk.closed_timelines.append(
+        {
+            "pair": coin,
+            "pos": spos,
+            "exit_reason": cand.stop_loss_detail if cand.stop_loss_triggered else "settlement_exit",
+            "spot_1h_apr": opt_finite_float(spos.get("funding_apr_pct")),
+            "cum_funding_usd": round(cand.primary_funding_usd + cand.hedge_funding_usd, 4),
+            "cum_fees_usd": cand.rt_cost_usd,
+            "net_pnl_usd": cand.final_rt_net_pnl,
+        }
     )
     tk.settlement_positions.pop(coin, None)
     if cfg.losing_coin_cooldown_hours > 0.0 and cand.final_rt_net_pnl < 0.0:
@@ -346,6 +343,14 @@ def close_settlements(tk: MicroAlphaTick) -> None:
                 break
         if flow is Flow.STOP:
             break
+
+
+def write_closed_timelines(tk: MicroAlphaTick) -> None:
+    """Timelines of the closed trades. Runs after the NAV guard: a trade it put back is not closed."""
+    for closed in tk.closed_timelines:
+        finalize_closed_position_timeline(
+            tk.state_dir, strategy_id="micro_alpha_paper", ts_ms=tk.ts_ms, qualifier="settlement_00", **closed
+        )
 
 
 # Former body of the loop, in order; each step returns ``Flow``.

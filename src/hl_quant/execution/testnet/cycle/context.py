@@ -123,9 +123,6 @@ class RebalanceCycle:
     watchdog_dropped_coins: set[str] = field(default_factory=set)
     stp_conflicts: list[dict[str, Any]] = field(default_factory=list)
     stp_dropped_coins: set[str] = field(default_factory=set)
-    # The self-trade filter, set only when the halts had orders to filter. ``delta_guard`` relies on it later and
-    # raises when it is unset, as the unbound local did before the split.
-    check_subaccount_stp_conflicts: Any = None
 
     # ---- submit.submit_orders
     submitted_orders: list[PlannedOrder] = field(default_factory=list)

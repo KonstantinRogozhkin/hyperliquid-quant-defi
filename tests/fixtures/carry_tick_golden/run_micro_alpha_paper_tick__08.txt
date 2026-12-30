@@ -561,18 +561,6 @@
         "ts_ms": 1796007200000
        },
        {
-        "cum_fees_usd": -1.2,
-        "cum_funding_usd": 1.6,
-        "event": "exit:settlement_exit",
-        "ewma_24h_apr": null,
-        "fixed_yu_apr": null,
-        "net_pnl_usd": -75999.6,
-        "observed_at_utc": "2026-11-30T04:53:20Z",
-        "spot_1h_apr": null,
-        "t_plus_h": 2.0,
-        "ts_ms": 1796014400000
-       },
-       {
         "cum_fees_usd": -0.0,
         "cum_funding_usd": 0.0,
         "ewma_24h_apr": null,
@@ -757,39 +745,6 @@
       "status": "closed",
       "strategy_id": "micro_alpha_paper",
       "trade_id": "micro_alpha_paper:ETH~settlement_00:1796000000"
-     },
-     "micro_alpha_paper:ETH~settlement_00:1796007200": {
-      "pair": "ETH",
-      "saved_at_ms": 1796014400000,
-      "snapshots": [
-       {
-        "cum_fees_usd": -0.0,
-        "cum_funding_usd": 0.0,
-        "event": "open",
-        "ewma_24h_apr": null,
-        "fixed_yu_apr": null,
-        "net_pnl_usd": 0.0,
-        "observed_at_utc": "2026-11-30T02:53:20Z",
-        "spot_1h_apr": null,
-        "t_plus_h": 0.0,
-        "ts_ms": 1796007200000
-       },
-       {
-        "cum_fees_usd": -1.2,
-        "cum_funding_usd": 1.6,
-        "event": "exit:settlement_exit",
-        "ewma_24h_apr": null,
-        "fixed_yu_apr": null,
-        "net_pnl_usd": -75999.6,
-        "observed_at_utc": "2026-11-30T04:53:20Z",
-        "spot_1h_apr": null,
-        "t_plus_h": 2.0,
-        "ts_ms": 1796014400000
-       }
-      ],
-      "status": "closed",
-      "strategy_id": "micro_alpha_paper",
-      "trade_id": "micro_alpha_paper:ETH~settlement_00:1796007200"
      }
     }
    }
@@ -1975,18 +1930,6 @@
        "spot_1h_apr": null,
        "t_plus_h": 0.0,
        "ts_ms": 1796007200000
-      },
-      {
-       "cum_fees_usd": -1.2,
-       "cum_funding_usd": 1.6,
-       "event": "exit:settlement_exit",
-       "ewma_24h_apr": null,
-       "fixed_yu_apr": null,
-       "net_pnl_usd": -75999.6,
-       "observed_at_utc": "2026-11-30T04:53:20Z",
-       "spot_1h_apr": null,
-       "t_plus_h": 2.0,
-       "ts_ms": 1796014400000
       },
       {
        "cum_fees_usd": -0.0,

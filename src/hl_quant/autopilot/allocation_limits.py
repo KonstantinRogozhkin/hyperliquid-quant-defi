@@ -413,7 +413,7 @@ def _constrain_weights(
             0.5
             * sum(
                 abs(target_weights.get(k, 0.0) - as_float(prev_targets.get(k), 0.0))
-                for k in (set(target_weights) | set(prev_targets))
+                for k in sorted(set(target_weights) | set(prev_targets))
             )
             * 100.0,
             2,

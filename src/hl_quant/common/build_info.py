@@ -33,6 +33,14 @@ _DYNAMIC_RATE_CONFIG_KEYS: frozenset[str] = frozenset(
 )
 
 
+def _stable_text(value: Any) -> str:
+    """``str(value)``, but a set prints sorted: its own order changes with ``PYTHONHASHSEED``, so with every process."""
+    if not isinstance(value, (set, frozenset)) or not value:
+        return str(value)
+    body = ", ".join(sorted(_stable_text(v) if isinstance(v, frozenset) else repr(v) for v in value))
+    return f"{{{body}}}" if isinstance(value, set) else f"frozenset({{{body}}})"
+
+
 def compute_config_hash(cfg: Any) -> str:
     """Compute a deterministic 12-char SHA-256 hash of a strategy/allocator config.
 
@@ -52,5 +60,5 @@ def compute_config_hash(cfg: Any) -> str:
         payload = str(cfg)
     if isinstance(payload, dict):
         payload = {k: v for k, v in payload.items() if k not in _DYNAMIC_RATE_CONFIG_KEYS}
-    raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
+    raw = json.dumps(payload, sort_keys=True, default=_stable_text, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]

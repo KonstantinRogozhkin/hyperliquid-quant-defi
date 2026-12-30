@@ -9,7 +9,7 @@
      "severity": "ok",
      "component": "autopilot",
      "formula": "|autopilot_unattributed_pnl| < 0.02 * |gross_pnl| + $5",
-     "message": "Autopilot accounting reconciled within ±$8.89 (unattributed $+0.00)",
+     "message": "Autopilot accounting reconciled within ±$8.89 (unattributed $0.00)",
      "metric_value": 0.0,
      "threshold": 8.89,
      "evidence": {

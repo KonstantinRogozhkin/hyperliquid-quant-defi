@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import signed_shown
 from hl_quant.diagnostics.telemetry._shared import _clean_str, _f, _opt_f, _read_json, normalize_gate_reason
 from hl_quant.hl_boros_fixed_funding import DEFAULT_PERP_ROUND_TRIP_COST_BPS, compute_boros_ttm_lock_hurdle_apr
 
@@ -86,7 +87,7 @@ def _extract_boros_gate_state(data_root: Path, st: dict[str, Any] | None) -> dic
             cand_apr = round(max(0.0, best_e), 2) if math.isfinite(best_e) else 0.0
             fails: list[tuple[str, str]] = []
             if best_e < hurdle:
-                fails.append(("below_ttm_hurdle", f"edge={best_e:+.2f}% < hurdle={hurdle:.2f}%"))
+                fails.append(("below_ttm_hurdle", f"edge={signed_shown(best_e, 2)}% < hurdle={hurdle:.2f}%"))
             if abs(float(entry_fixed)) < 1.0:
                 fails.append(("min_abs_fixed_apr", f"|fixed|={abs(float(entry_fixed)):.2f}% < 1.0%"))
             if abs(float(entry_fixed) - flt) < 4.0:

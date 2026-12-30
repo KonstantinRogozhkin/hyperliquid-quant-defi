@@ -9,7 +9,7 @@
      "severity": "critical",
      "component": "autopilot",
      "formula": "|autopilot_unattributed_pnl| < 0.02 * |gross_pnl| + $5",
-     "message": "Autopilot unattributed PnL $-50.00 exceeds tolerance ±$5.00 (gross sleeve PnL $+0.00)",
+     "message": "Autopilot unattributed PnL $-50.00 exceeds tolerance ±$5.00 (gross sleeve PnL $0.00)",
      "metric_value": -50.0,
      "threshold": 5.0,
      "evidence": {
@@ -257,7 +257,7 @@
      "code": "AUTOPILOT_UNATTRIBUTED_PNL_DRIFT",
      "severity": "critical",
      "component": "autopilot",
-     "message": "Autopilot unattributed PnL $-50.00 exceeds tolerance ±$5.00 (gross sleeve PnL $+0.00)",
+     "message": "Autopilot unattributed PnL $-50.00 exceeds tolerance ±$5.00 (gross sleeve PnL $0.00)",
      "metric_value": -50.0,
      "threshold": 5.0
     },

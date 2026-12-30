@@ -1,4 +1,4 @@
-"""State of the leg reconciliation."""
+"""State of the leg reconciliation, and how it sends an order and reports a failure."""
 
 from __future__ import annotations
 
@@ -7,7 +7,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hl_quant.execution.contracts import ExchangeAdapter
-from hl_quant.risk.violations import AccountSnapshot, AssetSpec, BookDepthUSD, RiskLimits
+from hl_quant.execution.order_replies import _unknown_status_record
+from hl_quant.log_safety import safe_exc_summary
+from hl_quant.risk.violations import AccountSnapshot, AssetSpec, BookDepthUSD, PlannedOrder, RiskLimits
+
+
+class LegReconcileAborted(RuntimeError):
+    """The exchange failed in the middle of the reconciliation; ``outcome`` holds what had been sent by then."""
+
+    def __init__(self, outcome: dict[str, Any]) -> None:
+        super().__init__(f"{outcome['error']} after {len(outcome['actions'])} actions")
+        self.outcome = outcome
 
 
 @dataclass(slots=True)
@@ -64,3 +74,16 @@ class LegReconcile:
     failed_fb_coins: set[str] = field(default_factory=set)
     allowed_entry_upper: set[str] = field(default_factory=set)
     blocked_entry_upper: set[str] = field(default_factory=set)
+
+
+def send_order(rc: LegReconcile, action: str, order: PlannedOrder) -> dict[str, Any]:
+    """The adapter's reply; a failed call is noted as an order of unknown status before it is raised again."""
+    place = rc.adapter.place_ioc_order if order.tif == "Ioc" else rc.adapter.place_alo_order
+    try:
+        resp = place(order)
+    except Exception as exc:
+        unknown = _unknown_status_record(order, safe_exc_summary(exc))
+        rc.actions.append({"action": action, "order": order.to_dict(), "response": unknown})
+        raise
+    rc.actions.append({"action": action, "order": order.to_dict(), "response": resp})
+    return resp

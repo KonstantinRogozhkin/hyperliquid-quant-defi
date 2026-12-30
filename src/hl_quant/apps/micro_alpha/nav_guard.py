@@ -87,6 +87,7 @@ def apply_nav_guard(tk: MicroAlphaTick) -> None:
         tk.tick_reserve_yield_usd = 0.0
         tk.tick_costs_usd = 0.0
         tk.trade_rows = []
+        tk.closed_timelines = []
         tk.settlement_trades = 0
         tk.settlement_opened = 0
         tk.closed_unhedged_betas = []

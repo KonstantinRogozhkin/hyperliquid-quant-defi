@@ -358,7 +358,7 @@ def _record_netting(
     )
     effective_post_alloc_usd = {
         k: max(0.0, as_float(gross.alloc_usd.get(k))) + pa_post_overlay_usd.get(k, 0.0)
-        for k in (set(gross.alloc_usd) | set(pa_post_overlay_usd))
+        for k in sorted(set(gross.alloc_usd) | set(pa_post_overlay_usd))
     }
     cap_eff_post = compute_yield_collateral_layer(
         effective_post_alloc_usd,

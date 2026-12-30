@@ -172,7 +172,7 @@ def evidence_target_weights(
     min_tier0_weight: float = 0.0,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """Profile D weights (sum to 1) and a per-sleeve decision record for telemetry."""
-    out = {k: max(0.0, as_float(base.get(k), 0.0)) for k in BASE_KEYS if k in base}
+    out = {k: max(0.0, as_float(base.get(k), 0.0)) for k in sorted(BASE_KEYS) if k in base}
     decisions: dict[str, dict[str, Any]] = {}
     proven: dict[str, float] = {}
     incubating: list[str] = []
@@ -222,7 +222,7 @@ def evidence_target_weights(
     # pro rata, never the core or the floor.
     active_keys = [k for k in out if k not in BASE_KEYS and k != RESERVE]
     active_total = sum(out[k] for k in active_keys)
-    room = max(0.0, 1.0 - max(0.0, min_tier0_weight) - sum(out[k] for k in BASE_KEYS if k in out))
+    room = max(0.0, 1.0 - max(0.0, min_tier0_weight) - sum(out[k] for k in sorted(BASE_KEYS) if k in out))
     active_scale = 1.0
     if active_total > room + 1e-12:
         active_scale = room / active_total if active_total > 1e-12 else 0.0

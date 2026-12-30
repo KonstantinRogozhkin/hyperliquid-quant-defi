@@ -8,7 +8,7 @@ from hl_quant.execution.testnet.leg_reconcile.checks import (
     _eff_max_imbalance,
     _reconcile_ioc_passes_stp,
 )
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile, send_order
 from hl_quant.risk.precision import _collared_reduce_only_px, _ioc_cross_price, round_hl_size
 from hl_quant.risk.violations import PlannedOrder
 
@@ -69,7 +69,6 @@ def unwind_excess_leg(rc: LegReconcile) -> None:
             )
             if not _reconcile_ioc_passes_stp(rc, ord_ro):
                 continue
-            resp = rc.adapter.place_ioc_order(ord_ro)
             kind = "unwind_ioc"
         else:
             alo_px = _collared_reduce_only_px(
@@ -90,9 +89,8 @@ def unwind_excess_leg(rc: LegReconcile) -> None:
                 tif="Alo",
                 reduce_only=True,
             )
-            resp = rc.adapter.place_alo_order(ord_ro)
             kind = "unwind_alo"
-        rc.actions.append({"action": kind, "order": ord_ro.to_dict(), "response": resp})
+        resp = send_order(rc, kind, ord_ro)
         if kind == "unwind_alo":
             rc.unwind_statuses.append(kind)
             if _order_record_succeeded(resp):
@@ -159,8 +157,7 @@ def unwind_excess_leg(rc: LegReconcile) -> None:
                         tif="Alo",
                         reduce_only=True,
                     )
-                    resp_fb_alo = rc.adapter.place_alo_order(ord_fb_alo)
-                    rc.actions.append({"action": "unwind_alo_after_unfilled_ioc", "order": ord_fb_alo.to_dict(), "response": resp_fb_alo})
+                    resp_fb_alo = send_order(rc, "unwind_alo_after_unfilled_ioc", ord_fb_alo)
                     rc.unwind_statuses.append("unwind_alo")
                     if _order_record_succeeded(resp_fb_alo):
                         rc.resting_alo_unwind_coins.add(c)

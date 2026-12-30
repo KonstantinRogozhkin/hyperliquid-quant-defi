@@ -159,6 +159,8 @@ _SLEEVE_IDS = {sid: sid for sid in (*_MARKET_NEUTRAL, "listing_short_paper")}
 
 def test_canonical_strategy_map_matches_the_former_literal() -> None:
     assert standards.CANONICAL_STRATEGY_MAP == {
+        # The former literal did not list them: the activity log showed their jobs without a strategy.
+        **{sid: sid for sid in _SANDBOX},
         **_SLEEVE_ALIASES,
         **_LATER_ALIASES,
         **_SLEEVE_IDS,
@@ -208,8 +210,8 @@ def test_activity_log_names_the_same_jobs() -> None:
     assert hl_activity_log._job_strategy("autopilot_allocator") == "autopilot"
     assert hl_activity_log._job_strategy(" XS_Funding_VR ") == "xs_funding_vr_paper"
     assert hl_activity_log._job_strategy("xs_meta_combiner") == "xs_meta_combiner"
-    # The jobs of the experimental books carry no strategy id in the log.
-    assert [hl_activity_log._job_strategy(name) for name in (*_SANDBOX, "data_backup")] == [None] * 7
+    assert [hl_activity_log._job_strategy(name) for name in _SANDBOX] == list(_SANDBOX)
+    assert hl_activity_log._job_strategy("data_backup") is None
 
 
 # --------------------------------------------------------------------------- diagnostics
@@ -222,7 +224,7 @@ def test_diagnostics_sets_match_the_former_literals() -> None:
         "hip3_paper",
         "boros_paper",
     }
-    # Sleeves whose look-through APR comes from their equity track: all event alphas but the promoted pool.
+    # Sleeves whose look-through APR comes from their own equity track.
     assert set(sr.event_alpha_sleeve_ids()) == {"stat_arb_paper", "micro_alpha_paper", *_XS, "promoted_alpha_pool_paper"}
 
 

@@ -35,8 +35,22 @@ __all__ = [
     "combine_leg_slippage_bps",
     "lenient_float",
     "opt_finite_float",
+    "round_shown",
+    "signed_shown",
     "strict_float",
 ]
+
+
+def round_shown(value: float, digits: int) -> float:
+    """``round`` for a number that is shown: what rounds to zero has no sign (``-0.001`` -> ``0.0``, never ``-0.0``)."""
+    shown = round(value, digits)
+    return shown if shown else abs(shown)
+
+
+def signed_shown(value: float, digits: int) -> str:
+    """``+1.20`` or ``-1.20`` for a text, and an unsigned ``0.00`` for what rounds to zero."""
+    shown = round_shown(value, digits)
+    return f"{shown:+.{digits}f}" if shown else f"{shown:.{digits}f}"
 
 
 def clean_text(value: object, default: str = "") -> str:

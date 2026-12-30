@@ -3588,7 +3588,7 @@
               "type": "string"
             },
             "status": {
-              "description": "`PASS`, `WARN` or `FAIL`.",
+              "description": "`PASS`, `WARN`, `FAIL` or `UNKNOWN` (not verified: no current data, or the check itself failed).",
               "title": "Status",
               "type": "string"
             },
@@ -9814,7 +9814,7 @@
               "type": "string"
             },
             "status": {
-              "description": "`PASS`, `WARN` or `FAIL`.",
+              "description": "`PASS`, `WARN`, `FAIL` or `UNKNOWN` (not verified: no current data, or the check itself failed).",
               "title": "Status",
               "type": "string"
             },

@@ -182,11 +182,11 @@ def shadow_outcomes(
     }
     # Also surface matured evaluations from durable hl_counterfactual/latest.json even if source ring rotated
     for cf_k, cf_v in sorted(
-        cf_gates.items(),
-        key=lambda kv: int(_f((kv[1] or {}).get("evaluated_at_ms") or (kv[1] or {}).get("ts_ms"))),
+        ((cf_k, cf_v) for cf_k, cf_v in cf_gates.items() if isinstance(cf_v, dict)),
+        key=lambda kv: int(_f(kv[1].get("evaluated_at_ms") or kv[1].get("ts_ms"))),
         reverse=True,
     ):
-        if cf_k in seen_shadow_keys or not isinstance(cf_v, dict):
+        if cf_k in seen_shadow_keys:
             continue
         sh_bps = _opt_f(cf_v.get("shadow_net_pnl_24h_bps"))
         if sh_bps is None:

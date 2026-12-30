@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.num import round_shown
 from hl_quant.diagnostics.standards import canonical_strategy_id, strategy_mode
 from hl_quant.diagnostics.telemetry._shared import _f
 from hl_quant.diagnostics.telemetry.legacy_attribution import (
@@ -193,4 +194,4 @@ def settle_sleeve_rows(
                         )
                 attributed_sleeve_sum = sum(_f(r.get("pnl_itd_usd")) for r in sleeve_rows)
                 unattributed_pnl = round(master_net_pnl - (attributed_sleeve_sum - eff_rebal_cost - cum_fees_usd), 2)
-    return attributed_sleeve_sum, unattributed_pnl
+    return attributed_sleeve_sum, round_shown(unattributed_pnl, 2)

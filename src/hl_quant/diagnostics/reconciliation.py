@@ -9,6 +9,7 @@ from typing import Any
 
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import signed_shown
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.data_backup import data_backup_checks
 from hl_quant.diagnostics.data_gaps import describe_data_gaps, find_data_gaps
@@ -529,7 +530,7 @@ def build_doctor_diagnostics_payload(
     weights_missing = not bool(tkan_h.get("weights_artifact_loaded", True))
     dormant_ml = total_mm > 0 and (ic_non_positive or zero_disp_no_ic or weights_missing)
     if eff_rolling_ic is not None and eff_rolling_ic < 0.0:
-        ml_summary = f"T-KAN microprice alpha has negative rolling IC ({eff_rolling_ic:+.4f} <= 0.0)"
+        ml_summary = f"T-KAN microprice alpha has negative rolling IC ({signed_shown(eff_rolling_ic, 4)} <= 0.0)"
     elif dormant_ml:
         ml_summary = "T-KAN microprice alpha is dormant (non-positive IC, zero tilt dispersion, or weights not loaded)"
     else:
@@ -632,12 +633,12 @@ def build_doctor_diagnostics_payload(
             continue
         if str(t.get("strategy_id") or t.get("strategy") or "") != "micro_alpha_paper":
             continue
-        lag_v = _opt_f((t.get("event_timing") or {}).get("opened_lag_sec"))
+        lag_v = _opt_f(dict_or_empty(t.get("event_timing")).get("opened_lag_sec"))
         if lag_v is None:
             continue
         if lag_v < -300.0 or lag_v > -5.0:
             phase_errs.append(t)
-    max_lag = max((abs(_f((t.get("event_timing") or {}).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
+    max_lag = max((abs(_f(dict_or_empty(t.get("event_timing")).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
     checks.append(
         _make_check(
             "EVENT_CRON_PHASE_ERROR",

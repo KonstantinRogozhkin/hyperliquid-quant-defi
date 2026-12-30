@@ -8,6 +8,7 @@ from typing import Any
 
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import round_shown, signed_shown
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.diagnostics.health_sla import _f, _opt_f
 from hl_quant.diagnostics.invariants.context import InvariantContext
@@ -34,13 +35,16 @@ def check_inv01(ctx: InvariantContext) -> dict[str, Any]:
         component="autopilot",
         formula="|autopilot_unattributed_pnl| < 0.02 * |gross_pnl| + $5",
         message=(
-            f"Autopilot unattributed PnL ${unattr_pnl:+.2f} exceeds tolerance ±${inv01_thresh:.2f} (gross sleeve PnL ${sum_sleeve_pnl:+.2f})"
+            f"Autopilot unattributed PnL ${signed_shown(unattr_pnl, 2)} exceeds tolerance ±${inv01_thresh:.2f} (gross sleeve PnL ${signed_shown(sum_sleeve_pnl, 2)})"
             if inv01_fail
-            else f"Autopilot accounting reconciled within ±${inv01_thresh:.2f} (unattributed ${unattr_pnl:+.2f})"
+            else f"Autopilot accounting reconciled within ±${inv01_thresh:.2f} (unattributed ${signed_shown(unattr_pnl, 2)})"
         ),
-        metric_value=round(unattr_pnl, 2),
+        metric_value=round_shown(unattr_pnl, 2),
         threshold=inv01_thresh,
-        evidence={"unattributed_pnl_usd": round(unattr_pnl, 2), "sum_sleeve_pnl_usd": round(sum_sleeve_pnl, 2)},
+        evidence={
+            "unattributed_pnl_usd": round_shown(unattr_pnl, 2),
+            "sum_sleeve_pnl_usd": round_shown(sum_sleeve_pnl, 2),
+        },
     )
 
 
@@ -83,7 +87,7 @@ def _tick_ledger_costs(
                 ledger = fund_ledger(ap_tdf, ap_state)
                 bounds = ledger.bounds(eff_inv02_cutoff_ms) if ledger else None
                 if bounds is not None:
-                    window_pnl_24h_usd = round(bounds[1] - bounds[0], 2)
+                    window_pnl_24h_usd = round_shown(bounds[1] - bounds[0], 2)
         except Exception as exc:
             note_degraded(__name__, "inv02_fund_ticks", exc)
     return overlay_cost_24h, ticks_rebal_cost_24h, window_pnl_24h_usd

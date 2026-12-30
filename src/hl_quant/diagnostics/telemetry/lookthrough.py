@@ -13,6 +13,7 @@ from hl_quant.common.frames import string_records
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.cta_idle_cash import cta_idle_cash_and_swept_tier0 as _cta_idle_cash_and_swept_tier0
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import round_shown
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
@@ -518,9 +519,8 @@ def _compute_lookthrough_metrics(
     for sid in _STRATEGY_FOLDERS:
         names = (STRATEGY_REGISTRY.get(sid).analytics_id, sid, sid.removesuffix("_paper"))
         lb_beta_aliases[sid] = next((lb_beta[name] for name in names if name in lb_beta), None)
-    # Alpha books without a quoted carry: their APR comes from their own equity track. The promoted pool is not
-    # estimated this way.
-    track_apr_sleeves = frozenset(event_alpha_sleeve_ids()) - {"promoted_alpha_pool_paper"}
+    # Alpha books without a quoted carry: their APR comes from their own equity track.
+    track_apr_sleeves = frozenset(event_alpha_sleeve_ids())
 
     def _estimate_lookthrough_sleeve_apr_pct(
         sname: str,
@@ -801,7 +801,7 @@ def _compute_lookthrough_metrics(
         "lookthrough_hlp_pct": round((hlp_usd / master_eq) * 100.0, 2),
         "lookthrough_tier0_pct": round((tier0_usd / master_eq) * 100.0, 2),
         "lookthrough_hyperevm_pct": round((ys_usd / master_eq) * 100.0, 2),
-        "expected_blended_net_apr_pct": round(weighted_apr_sum, 2),
+        "expected_blended_net_apr_pct": round_shown(weighted_apr_sum, 2),
         "expected_blended_gross_apr_pct": round(gross_apr_sum, 2),
         "expected_fund_fees_apr_pct": round(mgmt_fee_apr + perf_fee_apr, 2),
         "expected_apr_source": "autopilot" if ap_breakdown else "lookthrough",

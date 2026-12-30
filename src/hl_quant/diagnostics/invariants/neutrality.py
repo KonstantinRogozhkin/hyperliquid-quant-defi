@@ -172,7 +172,7 @@ def _state_only_exposure(
                     unh_open += abs(_f(sp_p.get("unhedged_beta_usd")))
         unh_24h = 0.0
         for tr in closed_by_strat.get("micro_alpha_paper", []):
-            u_b = _opt_f((tr.get("event_timing") or {}).get("avg_unhedged_beta_usd"))
+            u_b = _opt_f(dict_or_empty(tr.get("event_timing")).get("avg_unhedged_beta_usd"))
             if u_b is not None and u_b > 0.0:
                 unh_24h += u_b
                 hedged = False
