@@ -472,7 +472,9 @@ def test_live_settlement_scan_fails_closed_without_funding_history_and_uses_make
     assert rows == []
 
     # Verify CLI passes maker-fee basis (or ALO RT override) even when settlement_use_maker_alo=False (no double taker fee subtraction)
-    src_text = script_path.read_text(encoding="utf-8")
+    from hl_quant.apps.micro_alpha import cli_tick
+
+    src_text = Path(cli_tick.__file__).read_text(encoding="utf-8")
     assert "round_trip_maker_bps=cfg.effective_settlement_rt_cost_bps" in src_text
     assert mod.mapaper.MicroAlphaPaperConfig(settlement_use_maker_alo=False).effective_settlement_rt_cost_bps == pytest.approx(3.0)
 

@@ -24,6 +24,7 @@ from hl_quant import hl_micro_alpha_paper as mapaper
 from hl_quant import hl_telemetry_diagnostics as td
 from hl_quant.api.app import ARTIFACT_SLA_MINUTES
 from hl_quant.scheduler import WorkerScheduler, build_job_specs
+from tests.micro_alpha_patching import patch_micro_alpha
 
 
 def _ts_utc(y: int, m: int, d: int, hh: int, mm: int, ss: int = 0) -> int:
@@ -454,17 +455,17 @@ def test_run_hl_micro_alpha_paper_tick_cli_new_defaults(monkeypatch: pytest.Monk
     captured: dict[str, Any] = {}
 
     monkeypatch.setattr(mod, "_load_dotenv", lambda _p: None)
-    monkeypatch.setattr(mod, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}))
-    monkeypatch.setattr(mod, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}))
-    monkeypatch.setattr(mod, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {})
-    monkeypatch.setattr(mod, "_extract_snapshot_coins", lambda *_a, **_kw: [])
-    monkeypatch.setattr(mod, "_fetch_live_betas", lambda *_a, **_kw: {})
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_marks_and_funding", lambda: ({}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_live_hl_market_context", lambda: ({}, {}, {}, {}), cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_settled_funding_bps_for_open_positions", lambda *_a, **_kw: {}, cli=mod)
+    patch_micro_alpha(monkeypatch, "_extract_snapshot_coins", lambda *_a, **_kw: [], cli=mod)
+    patch_micro_alpha(monkeypatch, "_fetch_live_betas", lambda *_a, **_kw: {}, cli=mod)
 
     def _fake_tick(**kwargs):
         captured["cfg"] = kwargs["cfg"]
         return {"status": "duplicate_hour_skipped", "tick": {"ts_ms": 1}}
 
-    monkeypatch.setattr(mod.mapaper, "run_micro_alpha_paper_tick", _fake_tick)
+    patch_micro_alpha(monkeypatch, "run_micro_alpha_paper_tick", _fake_tick)
     res = CliRunner().invoke(mod.app, ["--state-dir", str(paper_root / "hl_micro_alpha_paper")])
     assert res.exit_code == 0, res.output
     cfg: mapaper.MicroAlphaPaperConfig = captured["cfg"]
@@ -917,7 +918,7 @@ def test_m6_beta_hedge_rt_fee_screening_and_non_positive_empirical_beta_fail_clo
             return flat_rets
         return {}
 
-    monkeypatch.setattr(cli_mod, "_fetch_candle_returns", _fake_candle_returns)
+    patch_micro_alpha(monkeypatch, "_fetch_candle_returns", _fake_candle_returns, cli=cli_mod)
     betas = cli_mod._fetch_live_betas(["PAXG", "USDE"], now_ms=t_5630, hedge_coin="BTC")
     assert "PAXG" in betas and betas["PAXG"] == pytest.approx(-0.35)
     assert "USDE" in betas and betas["USDE"] == pytest.approx(0.0)

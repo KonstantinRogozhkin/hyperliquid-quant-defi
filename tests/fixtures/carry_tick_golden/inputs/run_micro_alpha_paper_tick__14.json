@@ -1,0 +1,149 @@
+{
+ "args": [],
+ "call": "run_micro_alpha_paper_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {},
+ "kwargs": {
+  "cfg": {
+   "__dc__": "hl_quant.hl_micro_alpha_paper:MicroAlphaPaperConfig",
+   "f": {
+    "allow_long_negative_funding": false,
+    "bounce_margin_ratio": null,
+    "bounce_slot_notional_usd": 3500.0,
+    "enable_adaptive_l2_clip": null,
+    "enable_economic_spread_gate": false,
+    "enable_oi_scaled_clip_gate": true,
+    "enforce_settlement_entry_window": false,
+    "fail_closed_missing_bbo_spread": true,
+    "h2_bounce_enabled": true,
+    "h2_bounce_offset_max_pct": 3.5,
+    "h2_bounce_offset_min_pct": 1.5,
+    "h2_default_offset_pct": 2.0,
+    "h2_max_hold_hours": 12.0,
+    "h2_max_wall_dist_pct": 3.0,
+    "h2_min_asymmetry_ratio": 1.5,
+    "h2_min_wall_usd": 25000000.0,
+    "h2_stop_loss_bps": 35.0,
+    "h2_take_profit_bps": 45.0,
+    "idle_cash_lending_apr_pct": 0.0,
+    "losing_coin_cooldown_hours": 4.0,
+    "maker_fee_bps": 1.5,
+    "margin_buffer_share": 0.1,
+    "max_funding_age_minutes": 75.0,
+    "max_slots": 6,
+    "max_snapshot_age_hours": 6.0,
+    "max_tick_nav_jump_pct": 8.0,
+    "min_adaptive_clip_scale": 0.25,
+    "min_adaptive_clip_usd": 100.0,
+    "min_free_cash_share": 0.05,
+    "min_tick_interval_ms": 0,
+    "reserve_sweep_enabled": null,
+    "settlement_alo_rt_cost_bps": 0.0,
+    "settlement_beta_hedge": false,
+    "settlement_blocked_coins": {
+     "__tuple__": []
+    },
+    "settlement_default_beta": 1.0,
+    "settlement_enable_residual_vol_sizing": false,
+    "settlement_entry_lead_sec": 45,
+    "settlement_entry_window_end_sec": 3585,
+    "settlement_entry_window_start_sec": 3240,
+    "settlement_fail_closed_missing_residual_vol": false,
+    "settlement_hedge_coin": "BTC",
+    "settlement_liquid_1m_coins": {
+     "__tuple__": [
+      "BTC",
+      "ETH",
+      "SOL",
+      "kPEPE",
+      "HYPE"
+     ]
+    },
+    "settlement_maker_impact_fallback_scale": 0.25,
+    "settlement_maker_l1_queue_slip_fraction": 0.5,
+    "settlement_margin_ratio": 0.25,
+    "settlement_max_clip_oi_share": 0.0025,
+    "settlement_max_hold_minutes": 0.0,
+    "settlement_max_spread_bps": 25.0,
+    "settlement_max_vol_scale": 1.0,
+    "settlement_min_abs_apr_pct": 0.0,
+    "settlement_min_capture_1m_bps": 0.0,
+    "settlement_min_capture_5m_bps": 5.0,
+    "settlement_min_net_funding_bps": 0.0,
+    "settlement_min_oi_usd": 10000000.0,
+    "settlement_min_pos_apr_pct": 0.0,
+    "settlement_min_post_hour_close_minutes": 0.0,
+    "settlement_min_snr": 0.0,
+    "settlement_min_vol_scale": 0.25,
+    "settlement_oi_scaled_max_slippage_bps": 5.0,
+    "settlement_oi_scaled_min_oi_usd": 1500000.0,
+    "settlement_post_hour_max_minutes": 0.0,
+    "settlement_short_positive_funding_only": false,
+    "settlement_slot_notional_usd": 20000.0,
+    "settlement_spread_ev_mult": 2.0,
+    "settlement_stop_loss_bps": 0.0,
+    "settlement_stop_loss_rvol_mult": 2.0,
+    "settlement_target_residual_vol_18m_bps": 35.0,
+    "settlement_tier2_max_spread_bps": 10.0,
+    "settlement_tier2_min_oi_usd": 0.0,
+    "settlement_tier2_min_snr": 0.18,
+    "settlement_tier2_slot_scale": 0.45,
+    "settlement_use_maker_alo": true,
+    "settlement_wide_spread_scale_bps": 10.0,
+    "settlement_wide_spread_slot_scale": 0.5,
+    "starting_capital_usd": 25000.0,
+    "taker_fee_bps": 4.5,
+    "use_live_reserve_benchmark": true
+   }
+  },
+  "live_bbo_spread_bps": {
+   "MIDCAP": 3.0,
+   "WIDESLIP": 6.5
+  },
+  "live_funding_hourly_bps": {
+   "MIDCAP": 12.0,
+   "WIDESLIP": 15.0
+  },
+  "live_funding_micro_rows": [
+   {
+    "bbo_spread_bps": 3.0,
+    "coin": "MIDCAP",
+    "funding_hourly_bps": 12.0,
+    "mark_px": 2.0,
+    "net_capture_1m_bps": 10.0,
+    "net_capture_5m_bps": 12.0,
+    "observed_at_ms": 1796119165000,
+    "open_interest_usd": 2000000.0,
+    "residual_vol_18m_bps": 10.0
+   },
+   {
+    "bbo_spread_bps": 6.5,
+    "coin": "WIDESLIP",
+    "funding_hourly_bps": 15.0,
+    "mark_px": 2.0,
+    "net_capture_1m_bps": 10.0,
+    "net_capture_5m_bps": 12.0,
+    "observed_at_ms": 1796119165000,
+    "open_interest_usd": 2000000.0,
+    "residual_vol_18m_bps": 10.0
+   }
+  ],
+  "live_marks": {
+   "MIDCAP": 2.0,
+   "WIDESLIP": 2.0
+  },
+  "live_oi_usd": {
+   "MIDCAP": 2000000.0,
+   "WIDESLIP": 2000000.0
+  },
+  "now_ms": 1796119170000,
+  "state_dir": {
+   "__path__": "micro_alpha"
+  }
+ },
+ "now_ms": 1796119170000,
+ "test": "tests/test_wave13_carry_micro_statarb.py::test_micro_alpha_clip_scaled_oi_gate"
+}

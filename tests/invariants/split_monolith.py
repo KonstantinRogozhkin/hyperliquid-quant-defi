@@ -20,6 +20,11 @@ What it does, and why the result behaves exactly like the original:
   each later function (``positions = tk.positions``), so bodies stay line-for-line identical.
 * ``continue`` / ``break`` of the split loop become ``return Flow.SKIP`` / ``return Flow.STOP``; each step
   returns ``Flow.NEXT`` otherwise and the driver loop runs the steps in order.
+* A function with several big loops names them in ``STEP_LOOPS`` (see ``StepLoop``) instead of the single
+  ``STEP_LOOP_LINE``; every loop gets its own context class and its own tuple of steps.
+* ``PRECISE_LOCALS = True`` in the spec also keeps a name local when a unit binds it several times or in both
+  branches of an ``if``, as long as every read follows a binding of the same unit (default off: older specs
+  keep generating the same text).
 * ``tk.x: T = v`` is not a valid annotated target for type checkers: the annotation moves to the field.
 * Imports are resolved from the original module's imports (``ruff F821`` until fixpoint), so lazy
   function-local imports stay lazy.
@@ -53,6 +58,30 @@ class Occ:
     nested: str | None  # set when the occurrence is a free variable inside a nested scope
 
 
+@dataclass
+class StepLoop:
+    """One loop of the function whose body is cut into steps."""
+
+    line: int  # line of the ``for`` / ``while`` header (its ``loophead`` unit)
+    cand_class: str  # class of the per-iteration context
+    functions: list[tuple[str]]  # step functions in execution order
+    steps_name: str = "STEPS"  # module constant that holds them
+    loop_vars: tuple[str, ...] = ()
+    loop_var_types: tuple[str, ...] = ()
+    doc: str = "Values one loop iteration carries between its steps (formerly loop-body locals)."
+
+
+def _step_loops(spec: Any) -> list[StepLoop]:
+    loops = getattr(spec, "STEP_LOOPS", None)
+    if loops is not None:
+        return [StepLoop(**loop) for loop in loops]
+    if not getattr(spec, "STEP_LOOP_LINE", None):
+        return []
+    var = getattr(spec, "LOOP_VAR", None)
+    types = (getattr(spec, "LOOP_VAR_TYPE", "Any"),) if var else ()
+    return [StepLoop(spec.STEP_LOOP_LINE, spec.CAND_CLASS, spec.STEP_FUNCTIONS, loop_vars=(var,) if var else (), loop_var_types=types)]
+
+
 class Splitter:
     def __init__(self, spec: Any) -> None:
         self.spec = spec
@@ -75,7 +104,13 @@ class Splitter:
         self.oidx = {u: i for i, u in enumerate(self.order)}
         self.steps = [u for u, *_, k in [(u, lo, hi, k) for u, lo, hi, k in self.units] if k == "step"]
         self.params = {a.arg for a in [*self.fn.args.args, *self.fn.args.kwonlyargs]}
-        self.loop = self._find_loop(spec.STEP_LOOP_LINE) if getattr(spec, "STEP_LOOP_LINE", None) else None
+        self.loops = _step_loops(spec)
+        self.loop_nodes = [self._find_loop(loop.line) for loop in self.loops]
+        # Which loop a step belongs to: the split loop whose body holds the step's first line.
+        self.loop_of = {
+            u: next(i for i, node in enumerate(self.loop_nodes) if node.lineno < self.unit_range[u][0] <= (node.end_lineno or 0))
+            for u in self.steps
+        }
         self.parents: dict[int, tuple[ast.AST, str]] = {}
         for node in ast.walk(self.fn):
             for fname, val in ast.iter_fields(node):
@@ -91,12 +126,16 @@ class Splitter:
             if o.name in local_names:
                 self.by_name[o.name].append(o)
         self.toplevel = self._toplevel_stmts()
+        self.precise = bool(getattr(spec, "PRECISE_LOCALS", False))
         self._classify()
         self.jumps = self._loop_jumps()
 
     # ------------------------------------------------------------------ analysis
 
-    def _find_loop(self, line: int) -> ast.For:
+    def loop_steps(self, i: int) -> list[str]:
+        return [u for u in self.steps if self.loop_of[u] == i]
+
+    def _find_loop(self, line: int) -> ast.For | ast.While:
         return next(n for n in ast.walk(self.fn) if isinstance(n, (ast.For, ast.While)) and n.lineno == line)
 
     def unit_of(self, line: int) -> str:
@@ -138,7 +177,7 @@ class Splitter:
             yield from self._walk_same_scope(ch)
 
     def _collect(self) -> None:
-        def add(name: str, node: ast.AST, store: bool, nested: str | None, end: int | None = None) -> None:
+        def add(name: str, node: ast.expr | ast.stmt, store: bool, nested: str | None, end: int | None = None) -> None:
             self.occs.append(Occ(name, node.lineno, node.col_offset, end if end is not None else node.end_col_offset or 0,
                                  store, self.unit_of(node.lineno), nested))
 
@@ -205,7 +244,7 @@ class Splitter:
                     pu = self.unit_of(parent.lineno)
                 except KeyError:
                     pu = None
-            if pu != u or parent is self.loop:
+            if pu != u or any(parent is node_ for node_ in self.loop_nodes):
                 out[u].append(node)
         return out
 
@@ -260,10 +299,51 @@ class Splitter:
         st = self._innermost_stmt(first.line, first.col)
         return any(st is x for x in self.toplevel[u])
 
+    def _must_bind(self, st: ast.AST, name: str) -> bool:
+        """The statement binds ``name`` on every path that goes on to the next statement."""
+        if isinstance(st, ast.Assign) or (isinstance(st, ast.AnnAssign) and st.value is not None):
+            targets = st.targets if isinstance(st, ast.Assign) else [st.target]
+            return any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == name for tg in targets for n in ast.walk(tg))
+        if isinstance(st, ast.If):
+            jumps = (ast.Continue, ast.Break, ast.Return, ast.Raise)
+            return all(b and (isinstance(b[-1], jumps) or any(self._must_bind(x, name) for x in b)) for b in (st.body, st.orelse))
+        return False
+
+    def _bound_before(self, name: str, o: Occ) -> bool:
+        """A binding made in the same unit always runs before this read."""
+        lo = self.unit_range[o.unit][0]
+        node: ast.AST = self._innermost_stmt(o.line, o.col)
+        while node is not self.fn:
+            parent, fname = self.parents[id(node)]
+            block = getattr(parent, fname)
+            if isinstance(block, list):
+                at = next(i for i, x in enumerate(block) if x is node)
+                if any(isinstance(x, ast.stmt) and x.lineno >= lo and self._must_bind(x, name) for x in block[:at]):
+                    return True
+            if isinstance(parent, ast.For) and fname == "body" and parent.lineno >= lo:
+                if any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(parent.target)):
+                    return True
+            node = parent
+        return False
+
+    def bound_in_unit(self, name: str, uo: list[Occ]) -> bool:
+        """First-store analysis, or (``PRECISE_LOCALS``) a binding of the unit before each of its reads."""
+        if self.first_store_safe(name, uo):
+            return True
+        reads = [o for o in uo if not o.store or isinstance(self._innermost_stmt(o.line, o.col), ast.AugAssign)]
+        return self.precise and all(self._bound_before(name, o) for o in reads)
+
+    def defines(self, u: str, name: str, uo: list[Occ]) -> bool:
+        """After the step ``u`` the name is always bound by it."""
+        if self.must_def_top(u, name, uo):
+            return True
+        return self.precise and self.bound_in_unit(name, uo) and any(self._must_bind(st, name) for st in self.toplevel[u])
+
     def _classify(self) -> None:
         verbatim = {u for u, *_, k in self.units if k in ("prologue", "epilogue")}
         closer_units = {u for u, *_, k in self.units if k == "closer"}
         groups: dict[str, set[str]] = {}
+        shared: dict[str, list[set[str]]] = {}
         for name, os_ in self.by_name.items():
             if name in getattr(self.spec, "CLOSERS", {}):
                 continue
@@ -276,20 +356,27 @@ class Splitter:
             binders = {u for u, uo in units.items() if any(o.store for o in uo)}
             if name in self.params:
                 binders.add(self.order[0])
+            in_loops: list[set[str]] = []  # what each use inside a step needs to share
             for u, uo in units.items():
+                if u in self.loop_of and name in self.loops[self.loop_of[u]].loop_vars:
+                    if any(o.store for o in uo):
+                        raise SystemExit(f"step {u} rebinds the loop variable {name!r}")
+                    continue  # every step gets the loop variables as arguments
                 if u in verbatim:
                     if self.unit_kind[u] == "epilogue":
                         group |= {u} | binders
                     continue
-                if self.first_store_safe(name, uo):
+                if self.bound_in_unit(name, uo):
                     continue
                 if u in self.steps:
-                    k = self.steps.index(u)
-                    definer = next((d for d in reversed(self.steps[:k]) if d in units and self.must_def_top(d, name, units[d])), None)
+                    steps = self.loop_steps(self.loop_of[u])
+                    k = steps.index(u)
+                    definer = next((d for d in reversed(steps[:k]) if d in units and self.defines(d, name, units[d])), None)
                     if definer is not None:
-                        group |= {s for s in self.steps[self.steps.index(definer): k + 1] if s in units}
-                        continue
-                    group |= {u} | {b for b in binders if self.oidx[b] < self.oidx[u] or b in self.steps}
+                        in_loops.append({s for s in steps[steps.index(definer): k + 1] if s in units})
+                    else:
+                        in_loops.append({u} | {b for b in binders if self.oidx[b] < self.oidx[u] or b in steps})
+                    group |= in_loops[-1]
                 else:
                     group |= {u} | {b for b in binders if self.oidx[b] < self.oidx[u] or u in closer_units}
             if group & closer_units:
@@ -298,10 +385,13 @@ class Splitter:
                 continue
             if group:
                 groups[name] = group
-        groups.pop(getattr(self.spec, "LOOP_VAR", "__none__"), None)
+                shared[name] = in_loops
         self.groups = groups
-        steps = set(self.steps)
-        self.cand = {n for n, g in groups.items() if g <= steps}
+        # Per-iteration: only steps use the name, and no use reaches from one loop into another.
+        loop_sets = [set(self.loop_steps(i)) for i in range(len(self.loops))]
+        self.cand = {
+            n for n, g in groups.items() if g <= set(self.steps) and all(any(s <= ls for ls in loop_sets) for s in shared[n])
+        }
         self.tick = set(groups) - self.cand
         first = self.order[0]
         prologue_bound = {n for n in self.tick if n in self.params or any(o.store and self.unit_kind[o.unit] == "prologue" for o in self.by_name[n])}
@@ -319,30 +409,39 @@ class Splitter:
         self.prologue_bound = prologue_bound
         self.mutable = self.tick - self.frozen
         del first
-        self.flagged = [n for n in self.cand if not sorted(self.by_name[n], key=lambda o: (o.line, o.col))[0].store]
+        self.flagged = [n for n in self.cand for i in range(len(self.loops)) if self._carried_over(n, i)]
         if self.flagged:
             raise SystemExit(f"loop-carried per-iteration names (need a manual decision): {sorted(self.flagged)}")
         for bad in ("tk", "cand", "flow", "Flow", "step"):
             if bad in self.by_name:
                 raise SystemExit(f"the function already uses the name {bad!r}")
 
+    def _carried_over(self, n: str, i: int) -> bool:
+        """The first use of ``n`` in loop ``i`` reads it: the value comes from the previous iteration."""
+        steps = set(self.loop_steps(i))
+        occs = sorted((o for o in self.by_name[n] if o.unit in steps and o.unit in self.groups[n]), key=lambda o: (o.line, o.col))
+        return bool(occs) and not occs[0].store
+
+    def cand_names(self, i: int) -> list[str]:
+        """Fields of the per-iteration context of loop ``i``."""
+        return sorted(n for n in self.cand if self.groups[n] & set(self.loop_steps(i)))
+
     def _loop_jumps(self) -> dict[tuple[int, int], str]:
         out: dict[tuple[int, int], str] = {}
-        if self.loop is None:
-            return out
 
-        def visit(node: ast.AST, owner: ast.AST | None) -> None:
+        def visit(node: ast.AST, owner: ast.AST | None, loop: ast.AST) -> None:
             if isinstance(node, (ast.FunctionDef, ast.Lambda)):
                 return
-            if isinstance(node, (ast.Continue, ast.Break)) and owner is self.loop:
+            if isinstance(node, (ast.Continue, ast.Break)) and owner is loop:
                 out[(node.lineno, node.col_offset)] = "return Flow.SKIP" if isinstance(node, ast.Continue) else "return Flow.STOP"
             for fname, val in ast.iter_fields(node):
                 for ch in val if isinstance(val, list) else [val]:
                     if isinstance(ch, ast.AST):
-                        visit(ch, node if isinstance(node, (ast.For, ast.While)) and fname in ("body", "orelse") else owner)
+                        visit(ch, node if isinstance(node, (ast.For, ast.While)) and fname in ("body", "orelse") else owner, loop)
 
-        for st in self.loop.body:
-            visit(st, self.loop)
+        for loop in self.loop_nodes:
+            for st in loop.body:
+                visit(st, loop, loop)
         return out
 
     # ------------------------------------------------------------------ rewriting
@@ -362,7 +461,7 @@ class Splitter:
         su = self.store_units(n)
         if su & set(units):
             return False
-        if any(u in self.steps for u in units) and su & set(self.steps):
+        if any(su & set(self.loop_steps(self.loop_of[u])) for u in units if u in self.loop_of):
             return False
         return all(self.oidx[u] < first for u in su)
 
@@ -485,16 +584,16 @@ def build(spec: Any) -> None:
     sp = Splitter(spec)
     pkg_dir = Path("src") / spec.PACKAGE.replace(".", "/")
     pkg_dir.mkdir(parents=True, exist_ok=True)
-    tk_cls, cand_cls = spec.TICK_CLASS, spec.CAND_CLASS
-    loop_var = getattr(spec, "LOOP_VAR", None)
+    tk_cls = spec.TICK_CLASS
     sig_t = f"tk: {tk_cls}"
-    # A ``while`` loop has no loop variable: its steps only take the two contexts.
-    sig_c = sig_t + f", cand: {cand_cls}" + (f", {loop_var}: {getattr(spec, 'LOOP_VAR_TYPE', 'Any')}" if loop_var else "")
-    step_args = "tk, cand" + (f", {loop_var}" if loop_var else "")
+
+    def step_sig(loop: StepLoop) -> str:
+        # A ``while`` loop has no loop variable: its steps only take the two contexts.
+        return ", ".join([sig_t, f"cand: {loop.cand_class}", *(f"{v}: {ty}" for v, ty in zip(loop.loop_vars, loop.loop_var_types, strict=True))])
 
     def func(name: str, units: list[str], doc: str, kind: str, ret: str) -> list[str]:
         body, alias = sp.rewrite(units)
-        sig = sig_c if kind == "step" else sig_t
+        sig = step_sig(sp.loops[sp.loop_of[units[0]]]) if kind == "step" else sig_t
         return [f"def {name}({sig}) -> {ret}:", f'    """{doc}"""', *[f"    {n} = tk.{n}" for n in sorted(alias)],
                 *_indent(body, 4), *(["    return Flow.NEXT"] if kind == "step" else [])]
 
@@ -504,12 +603,14 @@ def build(spec: Any) -> None:
         body = body[:-1]
         while body and not body[-1]:
             body.pop()
-        steps = ", ".join(f for f, *_ in spec.STEP_FUNCTIONS)
+        loop = next(x for x in sp.loops if x.line == sp.unit_range[header_unit][0])
+        steps = ", ".join(f for f, *_ in loop.functions)
+        step_args = ", ".join(["tk", "cand", *loop.loop_vars])
         return [f"def {name}(tk: {tk_cls}) -> None:", f'    """{doc}"""', *[f"    {n} = tk.{n}" for n in sorted(alias)],
-                *_indent(body, 4), *([""] if body or alias else []), "    " + header, f"        cand = {cand_cls}()", "        flow = Flow.NEXT",
-                "        for step in STEPS:", f"            flow = step({step_args})", "            if flow is not Flow.NEXT:",
+                *_indent(body, 4), *([""] if body or alias else []), "    " + header, f"        cand = {loop.cand_class}()", "        flow = Flow.NEXT",
+                f"        for step in {loop.steps_name}:", f"            flow = step({step_args})", "            if flow is not Flow.NEXT:",
                 "                break", "        if flow is Flow.STOP:", "            break", "", "",
-                "# Former body of the loop, in order; each step returns ``Flow``.", f"STEPS = ({steps},)"]
+                "# Former body of the loop, in order; each step returns ``Flow``.", f"{loop.steps_name} = ({steps},)"]
 
     ann = sp.annotations()
     types = dict(getattr(spec, "FIELD_TYPES", {}))
@@ -531,12 +632,12 @@ def build(spec: Any) -> None:
         "    The first group is set before the phases run; the rest is bound by the phase that",
         '    computes it (``None`` until then)."""', "",
         *[f"    {n}: {types.get(n, ann.get(n, 'Any'))}" for n in req], "",
-        *[f"    {n}: {later_type(n)}" for n in later], "", "",
-        "@dataclass(slots=True)", f"class {cand_cls}:",
-        '    """Values one loop iteration carries between its steps (formerly loop-body locals)."""', "",
-        *[f"    {n}: {later_type(n)}" for n in sorted(sp.cand)],
+        *[f"    {n}: {later_type(n)}" for n in later],
     ]
-    modules: dict[str, dict[str, Any]] = {"context": {"doc": spec.CONTEXT_DOC, "parts": [context], "defines": ["Flow", tk_cls, cand_cls]}}
+    for i, loop in enumerate(sp.loops):
+        context += ["", "", "@dataclass(slots=True)", f"class {loop.cand_class}:", f'    """{loop.doc}"""', "",
+                    *[f"    {n}: {later_type(n)}" for n in sp.cand_names(i)]]
+    modules: dict[str, dict[str, Any]] = {"context": {"doc": spec.CONTEXT_DOC, "parts": [context], "defines": ["Flow", tk_cls, *(x.cand_class for x in sp.loops)]}}
     for mname, doc, names in spec.HELPERS:
         parts = []
         for nm in names:
@@ -553,7 +654,7 @@ def build(spec: Any) -> None:
         modules.setdefault(mname, {"doc": doc, "parts": [], "defines": []})
         if kind == "driver":
             part = driver(fname, units[:-1], fdoc, units[-1])
-            modules[mname]["defines"] += [fname, "STEPS"]
+            modules[mname]["defines"] += [fname, next(x.steps_name for x in sp.loops if x.line == sp.unit_range[units[-1]][0])]
         else:
             part = func(fname, units, fdoc, kind, ret)
             modules[mname]["defines"].append(fname)

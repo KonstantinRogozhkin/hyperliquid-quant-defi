@@ -1,4 +1,4 @@
-"""Offline golden scenarios for the four heavy CLI scripts whose logic lives in ``hl_quant.apps``.
+"""Offline golden scenarios for the heavy CLI scripts whose logic lives in ``hl_quant.apps``.
 
 Each scenario drives the real Typer CLI (loaded from its path, as the scheduler runs it) against
 offline fixtures and renders everything it produced: exit code, stdout, stderr, the calls that
@@ -54,6 +54,7 @@ SCRIPTS: dict[str, str] = {
     "low_latency_runner": "scripts/ops/run_hl_low_latency_runner.py",
     "mm_paper_tick": "scripts/analytics/run_hl_mm_paper_tick.py",
     "mm_calibration": "scripts/analytics/run_hl_mm_calibration.py",
+    "micro_alpha_paper_tick": "scripts/analytics/run_hl_micro_alpha_paper_tick.py",
 }
 
 # Wall-clock / perf-counter readings and random ids: kept as keys, values masked.
@@ -877,6 +878,165 @@ def cal_record_with_prefilter(root: Path, mp: pytest.MonkeyPatch) -> dict[str, A
     return {"cli": cli, "calls": calls, "http": http}
 
 
+# --------------------------------------------------------------------------- micro-alpha paper tick
+
+_MA_HOUR = 1_796_000_400_000  # 2026-11-30 01:00 UTC
+_H, _M = 3_600_000, 60_000
+_MA_MARKS = {"BTC": 90_000.0, "ETH": 3_000.0, "PENDLE": 5.0, "kPEPE": 0.01, "XMR": 150.0}
+_MA_FUNDING = {"BTC": 0.0000125, "ETH": -0.00001, "PENDLE": 0.0012, "kPEPE": -0.0009, "XMR": 0.0011}
+_MA_OI_USD = {"BTC": 2e9, "ETH": 9e8, "PENDLE": 3e7, "kPEPE": 7e6, "XMR": 4e5}
+
+
+def _ma_wave(coin: str, t_ms: int) -> float:
+    """A deterministic price path: BTC moves on a fixed hourly pattern, alts follow it plus their own ripple."""
+    h, m = t_ms // _H, t_ms // _M % 60
+    btc = 0.004 * ((h * 7) % 5 - 2) + 0.0001 * (m % 7 - 3)
+    own = 0.0 if coin == "BTC" else 0.0006 * ((h * (3 + len(coin))) % 7 - 3)
+    return _MA_MARKS.get(coin, 1.0) * (1.0 + (1.0 if coin == "BTC" else 1.2) * btc + own)
+
+
+def _ma_routes(now: dict[str, int]) -> Callable[[httpx.Request], Any]:
+    """Hyperliquid ``/info`` answers as of ``now["ms"]``; ``now["broken"]`` damages ``metaAndAssetCtxs``."""
+
+    def routes(request: httpx.Request) -> Any:
+        if request.url.host != "api.hyperliquid.xyz":
+            return None
+        body = json.loads(request.content or b"{}")
+        kind, req = body.get("type"), body.get("req") or {}
+        if kind == "metaAndAssetCtxs":
+            if now.get("broken"):
+                return {"error": "busy"}
+            universe: list[Any] = [{"name": c} for c in _MA_MARKS] + [{"name": "OLD", "isDelisted": True}, {"name": ""}, "junk", {"name": "ODD"}]
+            ctxs: list[Any] = [
+                {
+                    "markPx": str(px),
+                    "funding": str(_MA_FUNDING[c]),
+                    "openInterest": str(_MA_OI_USD[c] / px),
+                    "impactPxs": [str(px * 0.9996), str(px * 1.0004)],
+                }
+                for c, px in _MA_MARKS.items()
+            ]
+            return [{"universe": universe}, [*ctxs, {}, {}, {}, {"markPx": "x", "funding": "y", "openInterest": "z", "impactPxs": ["a", 1]}]]
+        if kind == "allMids":
+            return {**{c: str(px) for c, px in _MA_MARKS.items()}, "@107": "bad"}
+        if kind == "candleSnapshot":
+            step = _M if req["interval"] == "1m" else _H
+            first = (int(req["startTime"]) + step - 1) // step * step
+            coin = str(req["coin"])
+            bars: list[Any] = [
+                {"t": t, "o": str(_ma_wave(coin, t)), "c": str(_ma_wave(coin, t + step - 1)), "l": str(_ma_wave(coin, t) * 0.97), "h": str(_ma_wave(coin, t) * 1.01)}
+                for t in range(first, min(int(req["endTime"]), now["ms"]), step)
+            ]
+            return [*bars, "junk", {"t": "x"}] if step == _H else bars
+        if kind == "fundingHistory":
+            coin, first = str(body["coin"]), (int(body["startTime"]) - 76 + _H - 1) // _H
+            hours = range(first, (min(int(body.get("endTime") or now["ms"]), now["ms"]) - 76) // _H + 1)
+            return [{"coin": coin, "fundingRate": str(_MA_FUNDING.get(coin, 0.0)), "premium": "0", "time": h * _H + 76} for h in hours]
+        if kind == "l2Book":
+            px = _MA_MARKS.get(str(body.get("coin")), 1.0)
+            levels = [[{"px": str(px * (1 + s * (1 + i) * 5e-5)), "sz": str(900.0 / px), "n": 1} for i in range(9)] for s in (-1, 1)]
+            return {"coin": body.get("coin"), "time": now["ms"], "levels": levels}
+        return None
+
+    return routes
+
+
+def _ma_seed(root: Path, observed_ms: int) -> Path:
+    paper = root / "paper"
+    wall = {"coin": "ETH", "mark_px": 3_000.0, "long_liq_0_2_usd": 6e7, "long_liq_2_5_usd": 0.0, "short_liq_0_2_usd": 1e6,
+            "short_liq_2_5_usd": 0.0, "nearest_long_dist_pct": 0.5, "nearest_short_dist_pct": 4.0}  # fmt: skip
+    row = {"coin": "PENDLE", "mark_px": 5.0, "open_interest_usd": 3e7, "funding_hourly_bps": 11.0, "funding_apr_pct": 963.6,
+           "receiver_side": "short", "net_capture_1m_bps": 7.0, "net_capture_5m_bps": 9.0}  # fmt: skip
+    _write_json(paper / "hl_liq_funding" / "latest.json", {"observed_at_ms": observed_ms, "clusters": [wall], "funding_micro": [row]})
+    _write_json(paper / "hl_hyperevm_defi" / "snapshot.json", {"observed_at_ms": observed_ms, "tier0_lending_apr_pct": 9.5})
+    return paper / "hl_micro_alpha_paper"
+
+
+def _ma_clock(mp: pytest.MonkeyPatch, now: dict[str, int], ms: int, env: dict[str, str] | None = None) -> None:
+    now["ms"] = ms
+    freeze(mp, ms, env)
+
+
+def ma_window_then_exit(root: Path, mp: pytest.MonkeyPatch) -> dict[str, Any]:
+    """:56:30 entry against live scans, :12:00 settlement exit on ``fundingHistory``, then a duplicate run."""
+    now: dict[str, int] = {}
+    http = offline_http(mp, _ma_routes(now))
+    state_dir = _ma_seed(root, _MA_HOUR - 10 * _M)
+    _publish_snapshot(state_dir.parent, _MA_HOUR - 4 * _M)
+    script = load_script("micro_alpha_paper_tick")
+    runs = []
+    for ms, extra in ((_MA_HOUR - 210_000, []), (_MA_HOUR + 12 * _M, ["--report-path", str(root / "out" / "ma.md")]), (_MA_HOUR + 12 * _M + 30_000, [])):
+        _ma_clock(mp, now, ms)
+        runs.append({"cli": invoke(script, ["--state-dir", str(state_dir), *extra]), "http": [*http]})
+        http.clear()
+    return {"runs": runs}
+
+
+def ma_offline_exit_only(root: Path, mp: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Every request fails: the open trade of the book waits, nothing opens, the report is still written."""
+    now: dict[str, int] = {}
+    _ma_clock(mp, now, _MA_HOUR + 15 * _M)
+    http = offline_http(mp)
+    state_dir = _ma_seed(root, _MA_HOUR - 10 * _M)
+    opened = _MA_HOUR - 210_000
+    trade = {"coin": "PENDLE", "side": "short", "notional_usd": 4_000.0, "entry_mark_px": 5.0, "opened_ms": opened, "beta_hedged": True, "hedge_coin": "BTC"}
+    order = {"coin": "ETH", "status": "resting_alo", "side": "long", "limit_px": 2_900.0, "tp_px": 2_913.0, "sl_px": 2_890.0, "opened_ms": opened, "hours_held": 1.0}
+    _write_json(state_dir / "state.json", {"equity_usd": 25_000.0, "last_tick_ms": opened, "positions": {"ETH": order}, "settlement_positions": {"PENDLE": trade}})
+    cli = invoke(load_script("micro_alpha_paper_tick"), ["--state-dir", str(state_dir), "--exit-only", "--idle-cash-lending-apr-pct", "4.2"])
+    return {"cli": cli, "http": http}
+
+
+def ma_flags_fallbacks_telegram(root: Path, mp: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Non-default flags, ``allMids`` fallback, explicit snapshot paths and both Telegram outcomes."""
+    from hl_quant import paper_tracker
+
+    now: dict[str, int] = {}
+    sent: list[Any] = []
+
+    def _send(html: str, **kw: Any) -> dict[str, Any]:
+        sent.append([html, sorted(kw)])
+        if len(sent) > 1:
+            raise RuntimeError("telegram is down")
+        return {"ok": True}
+
+    mp.setattr(paper_tracker, "load_telegram_credentials", lambda _paths: ("token", "chat", None))
+    mp.setattr(paper_tracker, "send_telegram_rich_message", _send)
+    state_dir = _ma_seed(root, _MA_HOUR - 10 * _M)
+    flags = [
+        "--state-dir", str(state_dir), "--snapshot-path", str(state_dir.parent / "hl_liq_funding" / "latest.json"),
+        "--onchain-snapshot-path", str(root / "missing.json"), "--telegram", "--no-beta-hedge", "--taker", "--oi-scaled-clip-gate",
+        "--no-economic-spread-gate", "--no-adaptive-l2-clip", "--no-residual-vol-sizing", "--allow-missing-rvol", "--no-reserve-sweep",
+        "--settlement-min-snr", "0", "--settlement-min-pos-apr-pct", "20", "--settlement-min-capture-5m-bps", "-80",
+        "--settlement-slot-notional-usd", "900", "--settlement-max-hold-minutes", "90", "--min-tick-interval-ms", "1000",
+        "--h2-max-wall-dist-pct", "2", "--settlement-short-positive-funding-only", "--no-h2-bounce-enabled",
+    ]  # fmt: skip
+    script = load_script("micro_alpha_paper_tick")
+    http = offline_http(mp, _ma_routes(now))
+    runs = []
+    for ms, broken in ((_MA_HOUR - 210_000, 0), (_MA_HOUR - 150_000, 1)):
+        now["broken"] = broken
+        _ma_clock(mp, now, ms, {"HL_MICRO_ALPHA_ADAPTIVE_L2_CLIP": "true"})
+        runs.append({"cli": invoke(script, flags), "http": [*http]})
+        http.clear()
+    return {"runs": runs, "telegram": sent}
+
+
+def ma_cli_contract(root: Path, mp: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Every flag with its default and help, and the exit codes of a wrong flag and a wrong value."""
+    import typer.main
+
+    freeze(mp, _MA_HOUR)
+    http = offline_http(mp)
+    script = load_script("micro_alpha_paper_tick")
+    params = [
+        {"name": p.name, "opts": p.opts, "off": p.secondary_opts, "default": str(p.default).replace(str(REPO_ROOT), "<REPO>"), "help": getattr(p, "help", None)}
+        for p in typer.main.get_command(script.app).params
+    ]
+    state_dir = str(root / "never" / "hl_micro_alpha_paper")
+    bad = [invoke(script, ["--state-dir", state_dir, *args]) for args in (["--no-such-flag"], ["--max-slots", "many"])]
+    return {"params": params, "bad": bad, "http": http}
+
+
 SCENARIOS: dict[str, Scenario] = {
     "testnet_executor__stat_arb_dry_run": exec_stat_arb_dry_run,
     "testnet_executor__composite_no_core": exec_composite_no_core,
@@ -893,6 +1053,10 @@ SCENARIOS: dict[str, Scenario] = {
     "mm_paper_tick__auto_idle": mm_auto_idle,
     "mm_calibration__reuse_existing": cal_reuse_existing,
     "mm_calibration__record_with_prefilter": cal_record_with_prefilter,
+    "micro_alpha_paper_tick__window_then_exit": ma_window_then_exit,
+    "micro_alpha_paper_tick__offline_exit_only": ma_offline_exit_only,
+    "micro_alpha_paper_tick__flags_fallbacks_telegram": ma_flags_fallbacks_telegram,
+    "micro_alpha_paper_tick__cli_contract": ma_cli_contract,
 }
 
 SECRET_VALUE_RE = re.compile(r"0x[0-9a-fA-F]{40}|\b[0-9a-fA-F]{64}\b|\b\d{8,12}:[A-Za-z0-9_-]{30,}\b")
