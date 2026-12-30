@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 from pathlib import Path
 from typing import Any
@@ -11,8 +12,10 @@ import pytest
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.diagnostics.activity_sources import leg_reconciliation_text
 from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
+from hl_quant.hl_micro_alpha_paper import MicroAlphaPaperConfig, run_micro_alpha_paper_tick
 from tests.invariants.executor_replay import run_spec
 from tests.test_audit_dec24_execution import META, FakeTestnet, _bbo, _run_live_cli
+from tests.test_hl_micro_alpha_paper import _make_micro_row
 
 # --------------------------------------------------------------------------- cycle: stranded leg, sibling orders
 
@@ -109,3 +112,37 @@ def test_interrupted_leg_reconciliation_keeps_its_cause_and_the_orders_it_sent()
     assert (outcome["status"], outcome["error"]) == ("aborted", "TimeoutError")
     assert [a["action"] for a in outcome["actions"]] == ["chase_ioc", "chase_ioc"] and len(fake.sent) == 2
     assert "status_unknown" not in outcome["actions"][0]["response"] and outcome["actions"][1]["response"]["status_unknown"] is True
+
+
+# --------------------------------------------------------------------------- micro-alpha: timeline of a rolled-back close
+
+HOUR_MS = 3_600_000
+
+
+def _micro_tick(state_dir: Path, now_ms: int, mark_px: float, *, oi_usd: float = 50e6, **cfg: Any) -> dict[str, Any]:
+    row = asdict(_make_micro_row("ETH", oi_usd=oi_usd, net_capture_5m_bps=8.0, mark_px=mark_px))
+    return run_micro_alpha_paper_tick(
+        state_dir=state_dir,
+        cfg=MicroAlphaPaperConfig(starting_capital_usd=10_000.0, settlement_slot_notional_usd=10_000.0, **cfg),
+        now_ms=now_ms,
+        snapshot={"observed_at_ms": now_ms, "clusters": [], "funding_micro": [row]},
+    )
+
+
+def test_a_settlement_close_that_the_nav_guard_rolls_back_leaves_no_closed_timeline(tmp_path: Path) -> None:
+    t0 = 1_700_000_000_000
+    timelines = tmp_path / "trade_timelines.json"
+    _micro_tick(tmp_path, t0, 100.0, max_tick_nav_jump_pct=5.0)
+    clamped = _micro_tick(tmp_path, t0 + HOUR_MS, 80.0, max_tick_nav_jump_pct=5.0)
+    assert clamped["tick"]["nav_guard_triggered"] is True and "ETH" in clamped["state"]["settlement_positions"]
+    assert not timelines.is_file(), "the book still holds the trade that the timeline shows as closed"
+    held = clamped["state"]["settlement_positions"]["ETH"].get("timeline_snapshots") or []
+    assert not [s for s in held if str(s.get("event") or "").startswith("exit:")]
+
+    # The jump goes away: the trade closes for real and its timeline ends with that one exit.
+    closed = _micro_tick(tmp_path, t0 + 2 * HOUR_MS, 99.0, max_tick_nav_jump_pct=5.0)
+    assert closed["tick"]["settlement_trades"] == 1
+    (trade,) = json.loads(timelines.read_text(encoding="utf-8"))["trades"].values()
+    exits = [s for s in trade["snapshots"] if str(s.get("event") or "").startswith("exit:")]
+    row = next(r for r in closed["trades"] if r["action"] == "SETTLEMENT_CLOSE")
+    assert [s["net_pnl_usd"] for s in exits] == [row["final_net_pnl_usd"]] and trade["saved_at_ms"] == t0 + 2 * HOUR_MS

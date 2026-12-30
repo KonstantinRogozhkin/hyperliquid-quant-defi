@@ -15,7 +15,7 @@ from hl_quant.apps.micro_alpha.finalize import finalize_tick
 from hl_quant.apps.micro_alpha.inputs import collect_inputs, open_book
 from hl_quant.apps.micro_alpha.nav_guard import apply_nav_guard
 from hl_quant.apps.micro_alpha.settlement_entries import open_settlements
-from hl_quant.apps.micro_alpha.settlement_exits import close_settlements
+from hl_quant.apps.micro_alpha.settlement_exits import close_settlements, write_closed_timelines
 from hl_quant.apps.micro_alpha.settlement_screen import check_entry_window, screen_settlements
 from hl_quant.apps.micro_alpha.state import _load_or_init_state
 from hl_quant.common.num import opt_finite_float
@@ -162,6 +162,7 @@ def run_micro_alpha_paper_tick(
         screen_settlements(tk)
         open_settlements(tk)
     apply_nav_guard(tk)
+    write_closed_timelines(tk)
     close_bounce_positions(tk)
     place_bounce_orders(tk)
     return finalize_tick(tk)
