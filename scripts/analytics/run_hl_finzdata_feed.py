@@ -16,11 +16,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", required=True, type=Path, help="Paper data root (e.g. data/paper)")
     parser.add_argument("--max-tickers", type=int, default=40, help="Max equity/ETF tickers to sync")
+    parser.add_argument("--request-delay", type=float, default=1.05, help="Delay between REST calls in seconds")
     args = parser.parse_args()
     snap = run_finzdata_feed_sync(
         args.data_root,
         now_utc=datetime.now(timezone.utc),
         max_tickers=max(10, int(args.max_tickers)),
+        request_delay_s=max(0.0, float(args.request_delay)),
     )
     print(
         f"finzdata_feed {snap.get('status')}: tickers={snap.get('tickers_fetched', 0)} "

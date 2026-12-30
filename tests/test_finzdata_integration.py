@@ -471,3 +471,72 @@ def test_finzdata_scheduler_job_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> No
     ok2, reason2 = fz.is_enabled()
     assert ok2 is True and reason2 == "active"
     assert "finzdata_feed_daily" in JOB_SCHEDULE_BY_NAME
+
+
+def test_finzdata_live_schemas_and_mcp_model_fallback(tmp_path: Path) -> None:
+    def _live_like_fetch(path: str, params: dict[str, Any]) -> Any:
+        if path == "/v1/model/latest":
+            raise FinzDataApiError("HTTP 403 on /v1/model/latest", status_code=403, kind="plan_restricted")
+        if path == "/v1/crypto/flows":
+            raise FinzDataApiError("HTTP 403 on /v1/crypto/flows", status_code=403, kind="plan_restricted")
+        if path == "/v1/index/bars":
+            sym = params["symbol"]
+            return {"data": [{"symbol": sym, "ts": "2026-12-29", "open": 15.0, "high": 16.0, "low": 14.5, "close": 15.57}]}
+        if path == "/v1/short_interest":
+            tk = params["ticker"]
+            return {"data": [{"settlement_date": "2026-12-15", "ticker": tk, "days_to_cover": 6.2 if tk == "MSTR" else 1.8}]}
+        return {"data": []}
+
+    def _mock_mcp_model() -> dict[str, Any]:
+        return {
+            "model": "FinzData Quantitative Model",
+            "labels": {
+                "credit_direction": {"label": "FLAT"},
+                "credit_stress": {"label": "BENIGN"},
+                "fincond_direction": {"label": "FLAT"},
+                "growth_level": {"label": "BELOW_TREND"},
+                "inflation_direction": {"label": "RISING"},
+                "liquidity_direction": {"label": "FLAT"},
+            },
+            "stress": {"asof": "2026-12-29", "prob_stressed": 0.993247},
+            "provenance": {"as_of": "2026-12-30"},
+        }
+
+    snap = run_finzdata_feed_sync(
+        tmp_path,
+        now_utc=NOW,
+        max_tickers=10,
+        endpoint_fetcher=_live_like_fetch,
+        mcp_model_fetcher=_mock_mcp_model,
+        environ={"FINZDATA_API_KEY": "fz_test_key_1234567890"},
+    )
+    assert snap["datasets_status"]["model_latest"]["status"] == "ok"
+    assert snap["datasets_status"]["model_latest"]["source"] == "mcp"
+    assert snap["macro_model"]["market_stress_prob"] == pytest.approx(0.993247)
+    assert snap["macro_model"]["risk_off_count"] == 3
+    assert snap["index_latest"]["VIX"] == pytest.approx(15.57)
+    assert "MSTR" in snap["short_interest_summary"]["high_si_tickers"]
+    assert (tmp_path / "hl_finzdata_feed" / "model_latest.json").is_file()
+    assert (tmp_path / "hl_finzdata_feed" / "vintage" / "model_latest" / "2026-12-30.json").is_file()
+
+    # fetch_finzdata_daily_bars_for_yf_tickers also parses the live ``ts`` date column.
+    bars = fetch_finzdata_daily_bars_for_yf_tickers(
+        ["^VIX"],
+        start_date="2026-12-01",
+        end_date="2026-12-30",
+        api_key="fz_test_key_1234567890",
+        endpoint_fetcher=_live_like_fetch,
+    )
+    assert len(bars) == 1
+    assert bars["ticker"].iloc[0] == "^VIX"
+    assert bars["close"].iloc[0] == pytest.approx(15.57)
+
+    # Stress-prob-only payload (no regime labels) must preserve risk_off_count=None so filter still de-risks.
+    from hl_quant.data.finzdata_feed import _extract_model_summary
+
+    stress_only = _extract_model_summary({"stress_prob": 0.99}, fallback_date="2026-12-30")
+    assert stress_only["market_stress_prob"] == pytest.approx(0.99)
+    assert stress_only["risk_off_count"] is None
+    filt = evaluate_finzdata_macro_scale(macro_snapshot=stress_only)
+    assert filt["triggered"] is True
+    assert filt["scale"] == pytest.approx(0.65)
