@@ -31,6 +31,7 @@ __all__ = [
     "StrategyMode",
     "StrategyEngine",
     "PAPER_SLEEVE_ENGINES",
+    "PAPER_BOOK_ENGINES",
     "MARKET_NEUTRAL_ENGINES",
     "DIRECTIONAL_OR_RV_ENGINES",
     "EVENT_ALPHA_ENGINES",
@@ -48,6 +49,13 @@ __all__ = [
     "api_route_aliases",
     "updates_route_aliases",
     "artifact_file_entry",
+    "paper_book_artifacts",
+    "canonical_strategy_names",
+    "telemetry_strategy_names",
+    "updates_strategy_names",
+    "analytics_allocator_sleeves",
+    "allocator_tick_dirs",
+    "margin_pool_sleeves",
     "strategy_ids_by_engine",
     "xsec_engine_ids",
     "event_alpha_sleeve_ids",
@@ -60,6 +68,7 @@ __all__ = [
 ]
 
 StrategyMode = Literal["paper", "testnet", "mainnet"]
+MarginPool = Literal["hypercore", "cex"]
 _V = TypeVar("_V")
 _VALID_MODES: frozenset[str] = frozenset({"paper", "testnet", "mainnet"})
 
@@ -89,6 +98,8 @@ StrategyEngine = Literal[
 _VALID_ENGINES: frozenset[str] = frozenset(StrategyEngine.__args__)  # type: ignore[attr-defined]
 # Paper trading sleeves whose ``state.json`` carries a P&L ledger (funding / price / costs).
 PAPER_SLEEVE_ENGINES: frozenset[str] = frozenset({"carry", "fixed_rate", "pairs", "event", "xsec", "listing"})
+# Paper books shown by the desk: the sleeves above plus the experimental books run by their own engines.
+PAPER_BOOK_ENGINES: frozenset[str] = PAPER_SLEEVE_ENGINES | {"mm"}
 # Sleeves that hold hedged (market-neutral) books.
 MARKET_NEUTRAL_ENGINES: frozenset[str] = frozenset({"carry", "fixed_rate", "pairs", "event", "xsec"})
 # Directional or relative-value books: a cheap losing day is price noise, not fee burn.
@@ -137,6 +148,15 @@ class StrategySpec:
     telemetry_sleeve: bool = False
     tracks_position_spread: bool = False
     experimental: bool = False
+    # Name of the sleeve in the fund allocator's state (one of ``aliases``) where it is not ``id``.
+    allocator_name: str | None = None
+    # Pool that holds the locked perp margin, for yield-bearing collateral; ``None``: the margin earns nothing.
+    margin_pool: MarginPool | None = None
+
+    @property
+    def allocator_sleeve(self) -> str:
+        """Key of the sleeve in ``sleeve_allocations_usd`` and the other allocator maps."""
+        return self.allocator_name or self.id
 
     @property
     def state_file(self) -> str | None:
@@ -187,6 +207,10 @@ class StrategyRegistry:
                 if alias in self._by_alias:
                     errors.append(f"{spec.id}: duplicate alias {alias!r}")
                 self._by_alias[alias] = spec
+            if spec.allocator_name is not None and spec.allocator_name not in spec.aliases:
+                errors.append(f"{spec.id}: allocator_name {spec.allocator_name!r} is not an alias")
+            if spec.margin_pool not in (None, "hypercore", "cex"):
+                errors.append(f"{spec.id}: invalid margin pool {spec.margin_pool!r}")
             for alias, mode in spec.alias_modes:
                 if alias not in spec.aliases:
                     errors.append(f"{spec.id}: alias_modes key {alias!r} is not an alias")
@@ -332,6 +356,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="cex_dex_paper",
             engine="carry",
+            margin_pool="cex",
             display_name="CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
             analytics_id="cex_dex_paper",
             aliases=("cex_dex",),
@@ -352,6 +377,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="stat_arb_paper",
             engine="pairs",
+            margin_pool="hypercore",
             display_name="Stat-Arb Pairs (Zero-Beta)",
             analytics_id="stat_arb_paper",
             aliases=("stat_arb", "stat_arb_exit_monitor"),
@@ -409,6 +435,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="micro_alpha_paper",
             engine="event",
+            margin_pool="hypercore",
             display_name="Micro-Alpha (:00 + H2)",
             analytics_id="micro_alpha_paper",
             aliases=("micro_alpha",),
@@ -427,6 +454,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="xsec_alpha_paper",
             engine="xsec",
+            margin_pool="hypercore",
             display_name="Cross-Sectional 24h Reversal (HyperCore)",
             analytics_id="xsec_alpha_paper",
             aliases=("xsec_alpha",),
@@ -445,6 +473,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="xs_funding_shock_paper",
             engine="xsec",
+            margin_pool="hypercore",
             display_name="Cross-Sectional Funding-Shock (LIQ30)",
             analytics_id="xs_funding_shock_paper",
             aliases=("xs_funding_shock",),
@@ -466,6 +495,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="xs_session_vol_paper",
             engine="xsec",
+            margin_pool="hypercore",
             display_name="Cross-Sectional US-Session + Vol-Surge (LIQ30)",
             analytics_id="xs_session_vol_paper",
             aliases=("xs_session_vol",),
@@ -487,6 +517,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="xs_clv_pressure_paper",
             engine="xsec",
+            margin_pool="hypercore",
             display_name="Cross-Sectional CLV-14 Bar-Pressure (LIQ30)",
             analytics_id="xs_clv_pressure_paper",
             aliases=("xs_clv_pressure",),
@@ -507,6 +538,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="xs_funding_vr_paper",
             engine="xsec",
+            margin_pool="hypercore",
             display_name="Cross-Sectional Funding-Vol + VarRatio (LIQ30)",
             analytics_id="xs_funding_vr_paper",
             aliases=("xs_funding_vr",),
@@ -550,6 +582,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="promoted_alpha_pool_paper",
             engine="xsec",
+            margin_pool="hypercore",
             display_name="Promoted Neutral Alpha Pool (Sandbox)",
             analytics_id="promoted_alpha_pool_paper",
             aliases=("promoted_alpha_pool",),
@@ -572,6 +605,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="crisis_cta",
             engine="cta",
+            margin_pool="hypercore",
             display_name="Crisis-Alpha CTA (TSMOM)",
             analytics_id="crisis_cta",
             mandate=StrategyMandate(
@@ -586,6 +620,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="metamodel",
             engine="metamodel",
+            allocator_name="metamodel_paper",
             display_name="6-Family Metamodel (Obs)",
             analytics_id="metamodel",
             aliases=("metamodel_paper",),
@@ -622,6 +657,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="mm_as",
             engine="mm",
+            allocator_name="mm_as_sleeve",
             display_name="Paper MM Queue (AS)",
             analytics_id="mm_paper_queue",
             aliases=("mm_as_sleeve", "mm_paper_queue", "mm_testnet"),
@@ -649,6 +685,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="options_vrp_paper",
             engine="mm",
+            margin_pool="hypercore",
             display_name="Options VRP (BTC/ETH Winged Iron Condor)",
             analytics_id="options_vrp_paper",
             artifact_dir="hl_options_vrp_paper",
@@ -666,6 +703,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="hip3_tradfi_mm_paper",
             engine="mm",
+            margin_pool="hypercore",
             display_name="HIP-3 TradFi Equity Perps Maker MM",
             analytics_id="hip3_tradfi_mm_paper",
             artifact_dir="hl_hip3_tradfi_mm_paper",
@@ -683,6 +721,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="hip3_equity_rv_paper",
             engine="mm",
+            margin_pool="hypercore",
             display_name="HIP-3 Equity/RWA Sector-Neutral RV",
             analytics_id="hip3_equity_rv_paper",
             artifact_dir="hl_hip3_equity_rv_paper",
@@ -700,6 +739,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="cex_dex_basis_paper",
             engine="mm",
+            margin_pool="cex",
             display_name="CEX×DEX Basis Dislocation MR",
             analytics_id="cex_dex_basis_paper",
             artifact_dir="hl_cex_dex_basis_paper",
@@ -717,6 +757,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="crowding_fade_paper",
             engine="mm",
+            margin_pool="hypercore",
             display_name="HL Positioning Crowding Fade",
             analytics_id="crowding_fade_paper",
             artifact_dir="hl_crowding_fade_paper",
@@ -734,6 +775,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
         StrategySpec(
             id="hlp_flow_liq_paper",
             engine="mm",
+            margin_pool="hypercore",
             display_name="HLP Flow & Liq-Wall Magnet",
             analytics_id="hlp_flow_liq_paper",
             artifact_dir="hl_hlp_flow_liq_paper",
@@ -938,6 +980,86 @@ def artifact_file_entry(strategy_id: str, registry: StrategyRegistry = STRATEGY_
     if spec.artifact_key is None or spec.artifact_file is None:
         raise KeyError(f"strategy {strategy_id!r} has no API artifact")
     return spec.artifact_key, spec.artifact_file
+
+
+def paper_book_artifacts(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """Paper books of ``/api/v1/overview``: artifact key -> ``state.json`` path.
+
+    The MM queue (``summary.json``) and the allocator, metamodel and combiner states are not books here:
+    the overview has its own blocks for them.
+    """
+    pairs = [
+        (spec.id, (spec.artifact_key, spec.artifact_file))
+        for spec in registry
+        if spec.engine in PAPER_BOOK_ENGINES
+        and spec.artifact_filename == "state.json"
+        and spec.artifact_key is not None
+        and spec.artifact_file is not None
+    ]
+    return {key: path for _, (key, path) in _apply_legacy_order(pairs, _LEGACY_TELEMETRY_FOLDER_ORDER)}
+
+
+def canonical_strategy_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``diagnostics.standards.CANONICAL_STRATEGY_MAP`` core: every id and alias -> canonical id.
+
+    An experimental book without a legacy alias is left out: its id is canonical as it is, and the activity
+    log does not label its job with a strategy.
+    """
+    return {
+        name: spec.id
+        for spec in registry
+        if spec.aliases or not spec.experimental
+        for name in (*spec.aliases, spec.id)
+    }
+
+
+def telemetry_strategy_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``diagnostics.telemetry._STRATEGY_ALIASES``: ids and aliases of the telemetry sleeves -> canonical id."""
+    return {name: spec.id for spec in registry if spec.telemetry_sleeve for name in (*spec.aliases, spec.id)}
+
+
+def updates_strategy_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``hl_strategy_updates.UPDATES_CANONICAL_STRATEGY_ALIASES``: any name -> strategy id of the updates feed.
+
+    The feed names a telemetry sleeve by its canonical id and everything else by its analytics id.
+    """
+    return {
+        name: target
+        for spec in registry
+        if (target := spec.id if spec.telemetry_sleeve else spec.analytics_id) is not None
+        for name in (*spec.aliases, spec.id)
+        if name != target
+    }
+
+
+def analytics_allocator_sleeves(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """Analytics id -> sleeve name in the fund allocator's ``sleeve_allocations_usd``.
+
+    A sleeve the allocator knows under a name of its own is also listed by its canonical id (``mm_as``).
+    """
+    return {
+        name: spec.allocator_sleeve
+        for spec in registry
+        if spec.analytics_id is not None and (spec.telemetry_sleeve or spec.allocator_name is not None)
+        for name in ((spec.analytics_id, spec.id) if spec.allocator_name else (spec.analytics_id,))
+    }
+
+
+def allocator_tick_dirs(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """Allocator sleeve name -> artifact folder of the books whose return track the fund allocator reads.
+
+    The listing sleeve is not among them: the fund gives it no capital.
+    """
+    return {
+        spec.allocator_sleeve: spec.artifact_dir
+        for spec in registry
+        if spec.engine in (PAPER_BOOK_ENGINES | {"metamodel"}) - {"listing"} and spec.artifact_dir is not None
+    }
+
+
+def margin_pool_sleeves(pool: MarginPool, registry: StrategyRegistry = STRATEGY_REGISTRY) -> frozenset[str]:
+    """Allocator sleeve names whose locked perp margin sits in ``pool``."""
+    return frozenset(spec.allocator_sleeve for spec in registry if spec.margin_pool == pool)
 
 
 # --------------------------------------------------------------------------- Engine views

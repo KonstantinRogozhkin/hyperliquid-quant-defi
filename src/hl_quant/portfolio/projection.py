@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.common.num import as_float
-from hl_quant.domain.strategy_registry import xsec_engine_ids
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, xsec_engine_ids
 
 __all__ = [
     "XS_MOMENTUM_CLUSTER_SLEEVES",
@@ -45,30 +45,23 @@ __all__ = [
 
 XS_MOMENTUM_CLUSTER_SLEEVES: tuple[str, ...] = xsec_engine_ids()
 
+# Books of one engine move together: XS momentum / dispersion, delta-neutral funding and basis carry, zero-beta
+# stat-arb, event-driven micro-alpha, directional Crisis CTA.
+_ENGINE_RISK_CLUSTER: dict[str, str] = {
+    "xsec": "xs_momentum_cluster",
+    "carry": "carry_cluster",
+    "fixed_rate": "carry_cluster",
+    "pairs": "stat_arb_cluster",
+    "event": "event_micro_cluster",
+    "listing": "event_micro_cluster",
+    "cta": "cta_cluster",
+}
+
 SLEEVE_RISK_CLUSTERS: dict[str, str] = {
-    # XS momentum / cross-sectional dispersion cluster
-    "xsec_alpha_paper": "xs_momentum_cluster",
-    "xs_funding_shock_paper": "xs_momentum_cluster",
-    "xs_session_vol_paper": "xs_momentum_cluster",
-    "xs_clv_pressure_paper": "xs_momentum_cluster",
-    "xs_funding_vr_paper": "xs_momentum_cluster",
-    "promoted_alpha_pool_paper": "xs_momentum_cluster",
-    # Delta-neutral funding & basis carry cluster
-    "spot_perp_paper": "carry_cluster",
-    "cross_dex_paper": "carry_cluster",
-    "cex_dex_paper": "carry_cluster",
-    "hip3_paper": "carry_cluster",
-    "boros_paper": "carry_cluster",
-    # Zero-beta stat-arb cluster
-    "stat_arb_paper": "stat_arb_cluster",
-    # Event-driven / micro-alpha cluster
-    "micro_alpha_paper": "event_micro_cluster",
-    "listing_short_paper": "event_micro_cluster",
-    # Market-making cluster
+    **{spec.id: _ENGINE_RISK_CLUSTER[spec.engine] for spec in STRATEGY_REGISTRY if spec.engine in _ENGINE_RISK_CLUSTER},
+    # Market-making cluster: the Avellaneda-Stoikov queue only, not the experimental books of the ``mm`` engine
     "mm_paper_queue": "mm_cluster",
     "mm_as_sleeve": "mm_cluster",
-    # Directional Crisis-CTA cluster
-    "crisis_cta": "cta_cluster",
     # Reserve / savings cluster
     "tier0_reserve": "reserve_cluster",
     "tier0_lending_reserve": "reserve_cluster",

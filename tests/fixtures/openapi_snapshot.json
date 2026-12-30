@@ -1752,7 +1752,7 @@
         },
         "OverviewResponse": {
           "additionalProperties": true,
-          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are\npassed through as objects; only the cross-cutting blocks are typed here.",
+          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). ``?view=desk`` drops the branches the Live Desk never reads\n(``overview_views``). Strategy paper states and many diagnostics blocks are passed through as objects;\nonly the cross-cutting blocks are typed here.",
           "properties": {
             "active_anomalies": {
               "anyOf": [
@@ -5464,6 +5464,23 @@
                   }
                 ],
                 "title": "Include"
+              }
+            },
+            {
+              "in": "query",
+              "name": "view",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "const": "desk",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "View"
               }
             }
           ],
@@ -7917,7 +7934,7 @@
         },
         "OverviewResponse": {
           "additionalProperties": true,
-          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). Strategy paper states and many diagnostics blocks are\npassed through as objects; only the cross-cutting blocks are typed here.",
+          "description": "``/api/v1/overview`` (``OverviewPayload``): the full desk snapshot.\n\n``?include=summary,anomalies,scheduler,payback`` returns a subset of these keys (always with\n``build_info`` and ``system_health_flags``). ``?view=desk`` drops the branches the Live Desk never reads\n(``overview_views``). Strategy paper states and many diagnostics blocks are passed through as objects;\nonly the cross-cutting blocks are typed here.",
           "properties": {
             "active_anomalies": {
               "anyOf": [
@@ -11629,6 +11646,23 @@
                   }
                 ],
                 "title": "Include"
+              }
+            },
+            {
+              "in": "query",
+              "name": "view",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "const": "desk",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "View"
               }
             }
           ],

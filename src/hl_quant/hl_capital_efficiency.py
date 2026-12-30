@@ -24,20 +24,13 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from hl_quant.common.num import as_float
+from hl_quant.domain.strategy_registry import margin_pool_sleeves
 
 HOURS_PER_YEAR = 8_760.0
 HARD_MAX_SUSDE_NAV_SHARE = 0.15  # Hard institutional ceiling on portfolio-wide sUSDe exposure (<= 15% NAV)
 
-HYPERCORE_MARGIN_SLEEVES = frozenset(
-    {
-        "stat_arb_paper", "xsec_alpha_paper", "xs_funding_shock_paper",
-        "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper",
-        "promoted_alpha_pool_paper", "micro_alpha_paper", "crisis_cta",
-        "options_vrp_paper", "hip3_equity_rv_paper", "hip3_tradfi_mm_paper",
-        "crowding_fade_paper", "hlp_flow_liq_paper",
-    }
-)
-CEX_MARGIN_SLEEVES = frozenset({"cex_dex_paper", "cex_dex_basis_paper"})
+HYPERCORE_MARGIN_SLEEVES = margin_pool_sleeves("hypercore")
+CEX_MARGIN_SLEEVES = margin_pool_sleeves("cex")
 
 
 @dataclass(frozen=True, slots=True)

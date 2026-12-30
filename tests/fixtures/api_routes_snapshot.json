@@ -135,7 +135,8 @@
         "endpoint_params": [
           "request",
           "response",
-          "include"
+          "include",
+          "view"
         ],
         "include_in_schema": true,
         "kind": "APIRoute",
@@ -1101,7 +1102,8 @@
         "endpoint_params": [
           "request",
           "response",
-          "include"
+          "include",
+          "view"
         ],
         "include_in_schema": true,
         "kind": "APIRoute",

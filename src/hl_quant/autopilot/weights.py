@@ -18,6 +18,7 @@ from hl_quant.portfolio.projection import (
     _trim_rounded_xs_cluster_overflow as _trim_rounded_xs_cluster_overflow,
 )
 from hl_quant.common.num import as_float, as_int
+from hl_quant.domain.strategy_registry import MARKET_NEUTRAL_ENGINES, strategy_ids_by_engine
 from hl_quant.autopilot.config import (
     AutopilotConfig,
     _EVENT_ALPHA_SLEEVES,
@@ -32,6 +33,7 @@ from hl_quant.autopilot.sleeve_quality import (
     _sleeve_health_baseline_equity_usd,
 )
 from hl_quant.autopilot.caps import (
+    _CARRY_SLEEVES,
     _compute_sleeve_hard_cap,
     fixed_sleeve_cap,
     _is_14d_track_confirmed,
@@ -83,23 +85,10 @@ def compute_autopilot_target_weights(
     if cfg.enable_cta_regime_gate and not _is_cta_regime_active(daily_closes, cfg=cfg, btc_dvol=btc_dvol):
         cta_active = False
     cta_w = cfg.max_directional_weight if cta_active else 0.0
-    mn_candidates = [
-        "spot_perp_paper",
-        "cross_dex_paper",
-        "cex_dex_paper",
-        "stat_arb_paper",
-        "hip3_paper",
-        "boros_paper",
-        "micro_alpha_paper",
-        "xsec_alpha_paper",
-        "xs_funding_shock_paper",
-        "xs_session_vol_paper",
-        "xs_clv_pressure_paper",
-        "xs_funding_vr_paper",
-        "promoted_alpha_pool_paper",
-        "mm_as_sleeve",
-        "metamodel_paper",
-    ]
+    # In registry order: the weights are built in this order.
+    mn_candidates = [*strategy_ids_by_engine(*MARKET_NEUTRAL_ENGINES), "mm_as_sleeve", "metamodel_paper"]
+    # Carry books whose weight may go to zero while they hold nothing; CEX-DEX keeps at least 1%.
+    zero_when_flat = _CARRY_SLEEVES - {"cex_dex_paper"}
 
     eligible_mn, sharpe_map, vol_map, rets_map, dts_map = _select_eligible_mn_sleeves(
         mn_candidates,
@@ -463,7 +452,7 @@ def compute_autopilot_target_weights(
                 cfg.enable_yield_stack_priority_sweep
                 and s_pos_cnt == 0
                 and (dep_f <= 1e-6 or n == "spot_perp_paper")
-                and n in ("spot_perp_paper", "hip3_paper", "cross_dex_paper", "boros_paper")
+                and n in zero_when_flat
             ) or (n == "stat_arb_paper" and _is_flat_underwater_stat_arb(sleeves.get(n), cfg=cfg))
             min_retained = 0.0 if flat_carry_zero_ok else max(0.01, final[n] * dep_f)
             if n == "stat_arb_paper" and cfg.min_stat_arb_weight > 0.0:
@@ -506,14 +495,7 @@ def compute_autopilot_target_weights(
                         margin_budget_frac = min(1.0, max(0.15, dep_f * 1.35))
                         cd_fl_sw = min(cd_fl_sw, max(0.01, cfg.min_healthy_cross_dex_weight * margin_budget_frac))
                     min_retained = max(min_retained, cd_fl_sw)
-            elif n in (
-                "xsec_alpha_paper",
-                "xs_funding_shock_paper",
-                "xs_session_vol_paper",
-                "xs_clv_pressure_paper",
-                "xs_funding_vr_paper",
-                "promoted_alpha_pool_paper",
-            ):
+            elif n in _XSEC_ALPHA_SLEEVES:
                 xs_info = sleeves.get(n) or {}
                 xs_healthy = _is_healthy_sleeve(n, 0.98)
                 xs_floor_cfg = {
@@ -522,8 +504,7 @@ def compute_autopilot_target_weights(
                     "xs_session_vol_paper": cfg.min_xs_session_vol_weight,
                     "xs_clv_pressure_paper": cfg.min_xs_clv_pressure_weight,
                     "xs_funding_vr_paper": cfg.min_xs_funding_vr_weight,
-                    "promoted_alpha_pool_paper": 0.0,
-                }[n]
+                }.get(n, 0.0)
                 if xs_healthy:
                     if xs_floor_cfg > 0.0:
                         xs_fl_sw = dynamic_adjusted_floors.get(n, min(xs_floor_cfg, _sleeve_cap(n)))
@@ -651,7 +632,7 @@ def compute_autopilot_target_weights(
                                     and (
                                         (
                                             int(as_float((sleeves.get(n) or {}).get("positions_count"), 0.0)) == 0
-                                            and n in ("spot_perp_paper", "hip3_paper", "cross_dex_paper", "boros_paper")
+                                            and n in zero_when_flat
                                         )
                                         or (
                                             n == "stat_arb_paper"
@@ -701,7 +682,6 @@ def compute_autopilot_target_weights(
         if freed_total > 1e-6:
             idle_floor_reallocated_w = freed_total
             rem_freed = freed_total
-            _carry_pref = {"spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "boros_paper"}
             t0_info_rel = sleeves.get("tier0_lending_reserve") or {}
             t0_apr_rel = as_float(t0_info_rel.get("apr_pct"), cfg.default_tier0_lending_apr_pct)
             active_recipients = [
@@ -718,7 +698,7 @@ def compute_autopilot_target_weights(
                 key=lambda n: (
                     min(1.0, max(0.20, as_float((sleeves.get(n) or {}).get("deployed_frac"), 0.0) * 1.35))
                     * max(0.0, estimate_sleeve_expected_apr_pct(n, sleeves, cfg=cfg, tier0_apr_pct=t0_apr_rel) - t0_apr_rel),
-                    1 if n in _carry_pref else 0,
+                    1 if n in _CARRY_SLEEVES else 0,
                     final.get(n, 0.0),
                 ),
                 reverse=True,
@@ -732,7 +712,7 @@ def compute_autopilot_target_weights(
                     continue
                 cap_n = _sleeve_cap(n)
                 dep_n = max(0.0, min(1.0, as_float((sleeves.get(n) or {}).get("deployed_frac"), 0.0)))
-                if cfg.sweep_all_idle_cash and n in _carry_pref and dep_n < 0.35 and not _keeps_time_averaged_floor(n):
+                if cfg.sweep_all_idle_cash and n in _CARRY_SLEEVES and dep_n < 0.35 and not _keeps_time_averaged_floor(n):
                     cap_n = min(cap_n, max(final.get(n, 0.0), cap_n * min(1.0, max(0.15, dep_n * 1.35))))
                 room_n = max(0.0, cap_n - final.get(n, 0.0))
                 if cfg.max_xs_cluster_weight > 0.0 and SLEEVE_RISK_CLUSTERS.get(n) == "xs_momentum_cluster":

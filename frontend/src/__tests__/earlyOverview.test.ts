@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { overviewUrl } from "../dataScope";
 import { consumeEarlyOverviewFetch, startEarlyOverviewFetch } from "../earlyOverview";
 
 describe("earlyOverview", () => {
@@ -19,6 +20,7 @@ describe("earlyOverview", () => {
     });
 
     startEarlyOverviewFetch();
+    expect(vi.mocked(fetch).mock.calls.map(([input]) => String(input))).toEqual([overviewUrl("full")]);
     const consumerCtrl = new AbortController();
     const pending = consumeEarlyOverviewFetch(consumerCtrl.signal);
     expect(pending).not.toBeNull();

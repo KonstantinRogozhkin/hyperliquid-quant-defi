@@ -23,6 +23,7 @@ from typing import Any
 from hl_quant.common.frames import string_records
 from hl_quant.diagnostics.standards import _parse_utc_to_ms, canonical_strategy_id
 from hl_quant.diagnostics.counterfactual_coverage import (
+    BIDIRECTIONAL_STRATEGIES as _BIDIRECTIONAL_STRATEGIES,
     HIP3_SCAN_MIN_SPREAD_APR_PCT,
     MIN_VERDICT_COVERAGE,
     _avg_apr_in_window,
@@ -55,7 +56,6 @@ SIX_HOURS_MS = 6 * 3_600_000
 TWENTY_FOUR_HOURS_MS = 24 * 3_600_000
 MAX_OBSERVATION_AGE_MS = 72 * 3_600_000
 
-_BIDIRECTIONAL_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper", "hip3_paper", "boros_paper"})
 _VENUE_SCOPED_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper"})
 
 _DEFAULT_SHADOW_RT_COST_BPS: dict[str, float] = {

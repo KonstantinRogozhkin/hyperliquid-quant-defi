@@ -5,13 +5,14 @@
  */
 
 import { apiFetch } from "./apiClient";
+import { overviewUrl } from "./dataScope";
 
 let inflightOverview: Promise<Response> | null = null;
 let inflightController: AbortController | null = null;
 let inflightUrl: string | null = null;
 
-/** `url` is the scoped overview URL for the landing route (see `dataScope.ts`); defaults to the full payload. */
-export function startEarlyOverviewFetch(url: string = "/api/v1/overview"): void {
+/** `url` is the scoped overview URL for the landing route (see `dataScope.ts`); defaults to the "full" scope. */
+export function startEarlyOverviewFetch(url: string = overviewUrl("full")): void {
   if (inflightOverview !== null || typeof fetch !== "function") return;
   try {
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
