@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import html
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
+from hl_quant import paper_tracker as pt
 from hl_quant.apps.nmr_hedge.backtest import compute_live_target_positions
 from hl_quant.apps.nmr_hedge.config import (
     BYBIT_RISK_SPECS,
@@ -24,6 +26,7 @@ from hl_quant.apps.nmr_hedge.margin import (
     rebalance_venue_bar_4h,
     step_venue_bar_4h,
 )
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 
@@ -78,6 +81,9 @@ def _config_fingerprint(cfg: NmrHedgeConfig) -> str:
         "nmr_squeeze_min_ratio": cfg.nmr_squeeze_min_ratio,
         "nmr_squeeze_funding_apr_trigger": cfg.nmr_squeeze_funding_apr_trigger,
         "nmr_squeeze_ema_days": cfg.nmr_squeeze_ema_days,
+        "nmr_funding_gate_min_apr_pct": cfg.nmr_funding_gate_min_apr_pct,
+        "nmr_proxy_max_equity_mult": cfg.nmr_proxy_max_equity_mult,
+        "nmr_proxy_rebalance_band_usd": cfg.nmr_proxy_rebalance_band_usd,
         "nmr_rebalance_band_tokens": cfg.nmr_rebalance_band_tokens,
         "bybit_min_squeeze_headroom_mult": cfg.bybit_min_squeeze_headroom_mult,
         "bybit_min_equity_floor_usd": cfg.bybit_min_equity_floor_usd,
@@ -90,6 +96,9 @@ def _config_fingerprint(cfg: NmrHedgeConfig) -> str:
         "bear_cta_ema_fast": cfg.bear_cta_ema_fast,
         "bear_cta_ema_slow": cfg.bear_cta_ema_slow,
         "bear_cta_ret30_thresh": cfg.bear_cta_ret30_thresh,
+        "bear_cta_min_breadth": cfg.bear_cta_min_breadth,
+        "bear_cta_atr_days": cfg.bear_cta_atr_days,
+        "bear_cta_atr_trail_mult": cfg.bear_cta_atr_trail_mult,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
@@ -100,10 +109,102 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
 
 
+def detect_paper_alerts(
+    prev_state: dict[str, Any] | None,
+    new_state: dict[str, Any],
+    cfg: NmrHedgeConfig,
+) -> list[str]:
+    """Return concise alert reasons ONLY on material regime, funding, floor, or risk transitions."""
+    reasons: list[str] = []
+    prev_d = (prev_state or {}).get("last_decision")
+    new_d = new_state.get("last_decision")
+    if not isinstance(new_d, dict):
+        return reasons
+    prev_d_map: dict[str, Any] = prev_d if isinstance(prev_d, dict) else {}
+
+    if prev_d_map:
+        prev_proxy = bool(prev_d_map.get("nmr_proxy_active", False))
+        new_proxy = bool(new_d.get("nmr_proxy_active", False))
+        if prev_proxy != new_proxy:
+            label = "прокси BTC/ETH/SOL (фандинг NMR < 0%)" if new_proxy else "прямой шорт NMRUSDT"
+            reasons.append(f"Смена режима Layer 1: {label}")
+        else:
+            prev_q = float(prev_d_map.get("nmr_target_short_qty") or 0.0)
+            new_q = float(new_d.get("nmr_target_short_qty") or 0.0)
+            crossed_zero = (prev_q == 0.0) != (new_q == 0.0)
+            if crossed_zero or abs(new_q - prev_q) >= max(cfg.nmr_rebalance_band_tokens, 1e-6):
+                reasons.append(f"Изменение цели шорта NMR: {prev_q:.1f} → {new_q:.1f} NMR")
+
+        prev_bear = str(prev_d_map.get("bear_regime") or "")
+        new_bear = str(new_d.get("bear_regime") or "")
+        if prev_bear and new_bear and prev_bear != new_bear:
+            reasons.append(f"Смена режима Bear CTA: {prev_bear} → {new_bear}")
+
+    new_f = float(new_d.get("nmr_funding_24h_apr_pct") or 0.0)
+    prev_f = float(prev_d_map.get("nmr_funding_24h_apr_pct") or 0.0) if prev_d_map else 0.0
+    if new_f < -20.0 and (not prev_d_map or prev_f >= -20.0):
+        reasons.append(f"Фандинг NMR упал ниже -20% APR: {new_f:+.1f}%")
+
+    prev_bb_raw = (prev_state or {}).get("bybit")
+    prev_bb: dict[str, Any] = prev_bb_raw if isinstance(prev_bb_raw, dict) else {}
+    new_bb_raw = new_state.get("bybit")
+    new_bb: dict[str, Any] = new_bb_raw if isinstance(new_bb_raw, dict) else {}
+    prev_hl_raw = (prev_state or {}).get("hyperliquid")
+    prev_hl: dict[str, Any] = prev_hl_raw if isinstance(prev_hl_raw, dict) else {}
+    new_hl_raw = new_state.get("hyperliquid")
+    new_hl: dict[str, Any] = new_hl_raw if isinstance(new_hl_raw, dict) else {}
+
+    warn_floor = cfg.bybit_min_equity_floor_usd + 150.0
+    new_eq = float(new_bb.get("equity_usd") or cfg.bybit_usdt_capital)
+    prev_eq = float(prev_bb.get("equity_usd") or cfg.bybit_usdt_capital) if prev_bb else new_eq + 100.0
+    if cfg.bybit_min_equity_floor_usd > 0.0 and new_eq <= warn_floor:
+        if not prev_bb or prev_eq > warn_floor or (prev_eq - new_eq) >= 50.0:
+            reasons.append(
+                f"Баланс Bybit близко к стоп-полу ${cfg.bybit_min_equity_floor_usd:.0f}: ${new_eq:.0f}"
+            )
+
+    for venue_label, p_acc, n_acc in (("Bybit", prev_bb, new_bb), ("Hyperliquid", prev_hl, new_hl)):
+        if int(n_acc.get("liquidated_bars") or 0) > int(p_acc.get("liquidated_bars") or 0):
+            reasons.append(f"Ликвидация на {venue_label}!")
+        if int(n_acc.get("deleverage_events") or 0) > int(p_acc.get("deleverage_events") or 0):
+            reasons.append(f"Сработало снижение риска / стоп на {venue_label}")
+
+    return reasons
+
+
+def format_nmr_hedge_alert_html(new_state: dict[str, Any], reasons: list[str]) -> str:
+    """Format a concise Russian Telegram Rich HTML alert for Counter-NMR paper-tick events."""
+    dec_raw = new_state.get("last_decision")
+    dec: dict[str, Any] = dec_raw if isinstance(dec_raw, dict) else {}
+    bb_raw = new_state.get("bybit")
+    bb: dict[str, Any] = bb_raw if isinstance(bb_raw, dict) else {}
+    hl_raw = new_state.get("hyperliquid")
+    hl: dict[str, Any] = hl_raw if isinstance(hl_raw, dict) else {}
+    items = "".join(f"<li>{html.escape(r)}</li>" for r in reasons)
+    nmr_q = float(dec.get("nmr_target_short_qty") or 0.0)
+    nmr_f = float(dec.get("nmr_funding_24h_apr_pct") or 0.0)
+    proxy_flag = "да" if dec.get("nmr_proxy_active") else "нет"
+    bear_reg = str(dec.get("bear_regime") or "OFF")
+    bar_utc = str(new_state.get("last_bar_utc") or "")
+    return (
+        "<h1>🛡 Counter-NMR Paper Alert</h1>"
+        f"<ul>{items}</ul>"
+        f"<p><b>Бар:</b> <code>{html.escape(bar_utc)}</code> · "
+        f"<b>Дней:</b> {float(new_state.get('days_tracked') or 0.0):.1f}/{int(new_state.get('forward_gate_days') or 30)}<br>"
+        f"<b>Bybit:</b> ${float(bb.get('equity_usd') or 0.0):.0f} · "
+        f"<b>HL:</b> ${float(hl.get('equity_usd') or 0.0):.0f} · "
+        f"<b>NMR f24:</b> {nmr_f:+.1f}% APR<br>"
+        f"<b>Цель NMR:</b> -{nmr_q:.1f} · <b>Прокси:</b> {proxy_flag} · <b>Bear CTA:</b> {html.escape(bear_reg)}</p>"
+        "<footer>Read-only forward-paper (реальные ордера отключены)</footer>"
+    )
+
+
 def run_paper_tick(
     cfg: NmrHedgeConfig,
     *,
     panel: MarketPanel | None = None,
+    notify: bool = False,
+    alert_sender: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Advance the isolated forward-paper ledger by any newly closed 4h Bybit bars."""
     # 450d warmup (2700 4h bars = 4.5x EMA100 span) keeps initial-seed weight < 0.012%.
@@ -115,7 +216,8 @@ def run_paper_tick(
     state_path = cfg.cache_dir / "state.json"
     ledger_path = cfg.cache_dir / "ledger.jsonl"
     raw_state = read_json_safe(state_path)
-    state: dict[str, Any] = dict(raw_state) if isinstance(raw_state, dict) else {}
+    prev_state: dict[str, Any] | None = dict(raw_state) if isinstance(raw_state, dict) else None
+    state: dict[str, Any] = dict(prev_state) if prev_state is not None else {}
     cfg_fp = _config_fingerprint(cfg)
     existing_fp = state.get("config_fingerprint")
     if isinstance(existing_fp, str) and existing_fp and existing_fp != cfg_fp:
@@ -126,9 +228,16 @@ def run_paper_tick(
 
     bybit = _account_from_dict("bybit", cfg.bybit_usdt_capital, state.get("bybit"))
     hl = _account_from_dict("hyperliquid", cfg.hl_usdt_capital, state.get("hyperliquid"))
+    bybit_usd_bands = (
+        {c: cfg.nmr_proxy_rebalance_band_usd for c in MAJOR_ASSETS}
+        if cfg.nmr_hedge_mode == "funding_gated_proxy"
+        else None
+    )
     last_ms = int(state.get("last_bar_ms") or 0)
     started_at_ms = int(state.get("started_at_ms") or 0)
     bars_processed = 0
+    collected_alerts: list[str] = []
+    running_prev_state: dict[str, Any] | None = prev_state
 
     latest_ts = idx[-1]
     latest_ms = int(latest_ts.timestamp() * 1000)
@@ -152,6 +261,7 @@ def run_paper_tick(
             max_mmr_util=cfg.bybit_max_mmr_utilization,
             free_cash_earn_apr=0.0,
             rebalance_band_qty={"NMR": cfg.nmr_rebalance_band_tokens},
+            rebalance_band_notional_usd=bybit_usd_bands,
             min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
         )
         step_venue_bar_4h(
@@ -191,6 +301,11 @@ def run_paper_tick(
                     "cannot advance validation gate across missing 4h bars."
                 )
             prev_expected = cur_ms
+        hl_fund_aligned = (
+            live_panel.hl_funding_4h.reindex(idx).reindex(columns=list(MAJOR_ASSETS)).astype(float)
+            if live_panel.hl_funding_4h is not None
+            else None
+        )
         decision = compute_live_target_positions(
             live_panel,
             cfg,
@@ -205,6 +320,17 @@ def run_paper_tick(
             b_lo = {str(c): float(live_panel.low_4h[c].iloc[pos]) for c in live_panel.close_4h.columns}
             b_cl = {str(c): float(live_panel.close_4h[c].iloc[pos]) for c in live_panel.close_4h.columns}
             b_fn = {str(c): float(live_panel.funding_4h[c].iloc[pos]) for c in live_panel.close_4h.columns}
+            if hl_fund_aligned is not None:
+                b_hl_fn = {
+                    c: (
+                        float(hl_fund_aligned[c].iloc[pos])
+                        if pd.notna(hl_fund_aligned[c].iloc[pos])
+                        else b_fn[c]
+                    )
+                    for c in MAJOR_ASSETS
+                }
+            else:
+                b_hl_fn = {c: b_fn[c] for c in MAJOR_ASSETS}
             sub_panel = MarketPanel(
                 dataset_name=live_panel.dataset_name,
                 open_4h=live_panel.open_4h.iloc[: pos + 1],
@@ -213,6 +339,7 @@ def run_paper_tick(
                 close_4h=live_panel.close_4h.iloc[: pos + 1],
                 funding_4h=live_panel.funding_4h.iloc[: pos + 1],
                 notes=live_panel.notes,
+                hl_funding_4h=(hl_fund_aligned.iloc[: pos + 1] if hl_fund_aligned is not None else None),
             )
             # Mark bar FIRST so target sizing uses post-mark equity.
             mark_bb = mark_venue_bar_4h(
@@ -224,11 +351,12 @@ def run_paper_tick(
                 min_equity_floor_usd=cfg.bybit_min_equity_floor_usd,
             )
             mark_hl = mark_venue_bar_4h(
-                hl, prev_c, b_hi, b_lo, b_cl, b_fn,
+                hl, prev_c, b_hi, b_lo, b_cl, b_hl_fn,
                 HL_RISK_SPECS,
                 fee_rt_bps=cfg.fee_rt_bps,
                 max_mmr_util=cfg.hl_max_mmr_utilization,
                 free_cash_earn_apr=cfg.free_cash_earn_apr,
+                conservative_intrabar_funding=True,
             )
             decision = compute_live_target_positions(
                 sub_panel,
@@ -243,6 +371,7 @@ def run_paper_tick(
                 BYBIT_RISK_SPECS,
                 fee_rt_bps=cfg.fee_rt_bps,
                 rebalance_band_qty={"NMR": cfg.nmr_rebalance_band_tokens},
+                rebalance_band_notional_usd=bybit_usd_bands,
                 skip_rebalance=(mark_bb.liquidated or mark_bb.deleveraged),
             )
             rebalance_venue_bar_4h(
@@ -252,6 +381,15 @@ def run_paper_tick(
                 fee_rt_bps=cfg.fee_rt_bps,
                 skip_rebalance=(mark_hl.liquidated or mark_hl.deleveraged),
             )
+            step_state: dict[str, Any] = {
+                "bybit": _account_to_dict(bybit),
+                "hyperliquid": _account_to_dict(hl),
+                "last_decision": decision.to_dict(),
+            }
+            for reason in detect_paper_alerts(running_prev_state, step_state, cfg):
+                if reason not in collected_alerts:
+                    collected_alerts.append(reason)
+            running_prev_state = step_state
             bars_processed += 1
 
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -277,6 +415,8 @@ def run_paper_tick(
         "last_decision": decision.to_dict(),
     }
     write_json_atomic(state_path, new_state)
+    alerts_triggered: list[str] = []
+    alert_sent = False
     if bars_processed > 0:
         _append_jsonl(
             ledger_path,
@@ -292,8 +432,34 @@ def run_paper_tick(
                 "liquidated_bars_total": bybit.liquidated_bars + hl.liquidated_bars,
             },
         )
+        alerts_triggered = (
+            list(collected_alerts)
+            if collected_alerts
+            else detect_paper_alerts(prev_state, new_state, cfg)
+        )
+        if notify and alerts_triggered:
+            rich_html = format_nmr_hedge_alert_html(new_state, alerts_triggered)
+            try:
+                if alert_sender is not None:
+                    alert_sender(rich_html)
+                    alert_sent = True
+                else:
+                    token, chat_id, thread_id = pt.load_telegram_credentials((Path.cwd() / ".env",))
+                    if token and chat_id:
+                        pt.send_telegram_rich_message(
+                            rich_html,
+                            bot_token=token,
+                            chat_id=chat_id,
+                            thread_id=thread_id,
+                            humanize=False,
+                        )
+                        alert_sent = True
+            except Exception as exc:  # noqa: BLE001
+                note_degraded(__name__, "nmr_hedge_telegram_alert", exc)
     return {
         "bars_processed": bars_processed,
+        "alerts_triggered": alerts_triggered,
+        "alert_sent": alert_sent,
         **new_state,
     }
 

@@ -1488,3 +1488,85 @@ def test_live_logging_uses_utc_gmtime_converter(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(logging, "basicConfig", lambda **_kw: None)
     mod._configure_live_logging()
     assert logging.Formatter.converter is time.gmtime
+
+
+def test_hybrid_vol_model_causal_variance_calibration_and_v2_compat(tmp_path: Path) -> None:
+    """Strictly causal inner-OOF calibration runs when n >= cal_min_samples and preserves v2 load compat."""
+    import pickle
+
+    spot = _make_synthetic_spot_1m(n=6000, seed=53)
+    perp_5m, oi_5m, taker_5m = _make_synthetic_5m(spot, seed=59)
+    sf = build_spot_vol_features(spot)
+    mf = build_microstructure_features(spot, perp_5m=perp_5m, oi_5m=oi_5m, taker_5m=taker_5m)
+    y = compute_volatility_target(spot["close"], horizon_bars=15)
+
+    idx = np.arange(0, len(spot), 5)
+    Xs = sf.iloc[idx].to_numpy(dtype=np.float64)
+    Xm = mf.iloc[idx].to_numpy(dtype=np.float64)
+    yv = y.iloc[idx].to_numpy(dtype=np.float64)
+    valid = np.isfinite(yv) & (yv > 0.0) & np.all(np.isfinite(Xs), axis=1) & np.all(np.isfinite(Xm), axis=1)
+    Xs, Xm, yv = Xs[valid], Xm[valid], yv[valid]
+    assert len(yv) >= 1000
+
+    m_uncal = HybridVolModel(
+        spot_cols=list(sf.columns),
+        micro_cols=list(mf.columns),
+        calibrate_variance=False,
+    ).fit(Xs, Xm, yv)
+    assert m_uncal.cal_power_ == 1.0
+    assert m_uncal.cal_scale_ == 1.0
+
+    m_cal = HybridVolModel(
+        spot_cols=list(sf.columns),
+        micro_cols=list(mf.columns),
+        calibrate_variance=True,
+        cal_min_samples=1000,
+    ).fit(Xs, Xm, yv)
+    preds = m_cal.predict(Xs, Xm)
+    assert np.all(np.isfinite(preds))
+    assert np.all(preds >= m_cal.floor_)
+    assert np.all(preds <= m_cal.cap_)
+    assert 1.0 <= m_cal.cal_power_ <= 1.40
+
+    pkl_cal = tmp_path / "cal_v3.pkl"
+    m_cal.save(pkl_cal)
+    reloaded = HybridVolModel.load(pkl_cal)
+    np.testing.assert_allclose(preds, reloaded.predict(Xs, Xm), rtol=0.0, atol=0.0)
+
+    # Legacy schema_version=2 payload missing cal_* attributes still loads and predicts identically.
+    legacy = HybridVolModel(
+        spot_cols=m_uncal.spot_cols,
+        micro_cols=m_uncal.micro_cols,
+        schema_version=2,
+        scaler=m_uncal.scaler,
+        ridge=m_uncal.ridge,
+        hgb_gamma=m_uncal.hgb_gamma,
+        nonlinear_backend_=m_uncal.nonlinear_backend_,
+        floor_=m_uncal.floor_,
+        cap_=m_uncal.cap_,
+    )
+    for attr in ("cal_log_center_", "cal_power_", "cal_scale_"):
+        delattr(legacy, attr)
+    pkl_v2 = tmp_path / "legacy_v2.pkl"
+    with pkl_v2.open("wb") as fh:
+        pickle.dump({"schema_version": 2, "model": legacy}, fh)
+    loaded_v2 = HybridVolModel.load(pkl_v2)
+    np.testing.assert_allclose(m_uncal.predict(Xs[:20], Xm[:20]), loaded_v2.predict(Xs[:20], Xm[:20]), rtol=0.0, atol=0.0)
+
+    # Pre-calibration clipping parity: raw blend below floor_ must clip to floor_ BEFORE scaling.
+    m_clip = HybridVolModel(
+        spot_cols=m_uncal.spot_cols,
+        micro_cols=m_uncal.micro_cols,
+        scaler=m_uncal.scaler,
+        ridge=m_uncal.ridge,
+        hgb_gamma=m_uncal.hgb_gamma,
+        floor_=0.001,
+        cap_=0.05,
+        cal_log_center_=float(np.log(0.001)),
+        cal_power_=1.0,
+        cal_scale_=2.0,
+    )
+    raw_clipped = m_clip._predict_raw_clipped(Xs[:20], Xm[:20])
+    assert np.all(raw_clipped >= 0.001)
+    cal_out = m_clip.predict(Xs[:20], Xm[:20])
+    np.testing.assert_allclose(cal_out, np.clip(raw_clipped * 2.0, 0.001, 0.05), rtol=1e-12)
