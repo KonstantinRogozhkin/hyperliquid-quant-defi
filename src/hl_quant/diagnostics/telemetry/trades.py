@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import round_shown
 from hl_quant.diagnostics.standards import (
     canonical_strategy_id,
     open_trade_id_pair,
@@ -240,8 +241,8 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                 "ewma_24h_apr": round(ewma_syn, 2) if ewma_syn is not None else None,
                 "fixed_yu_apr": round(fixed_syn, 2) if fixed_syn is not None else None,
                 "cum_funding_usd": 0.0,
-                "cum_fees_usd": round(-abs(entry_fee_syn), 4),
-                "net_pnl_usd": round(-abs(entry_fee_syn), 4),
+                "cum_fees_usd": round_shown(-abs(entry_fee_syn), 4),
+                "net_pnl_usd": round_shown(-abs(entry_fee_syn), 4),
                 "event": "open",
             }
             out_snaps.insert(0, open_snap)
@@ -439,8 +440,8 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                     "ewma_24h_apr": eda.get("ewma_24h_apr_at_entry"),
                     "fixed_yu_apr": fixed_yu,
                     "cum_funding_usd": 0.0,
-                    "cum_fees_usd": round(-entry_fees, 4),
-                    "net_pnl_usd": round(-entry_fees, 4),
+                    "cum_fees_usd": round_shown(-entry_fees, 4),
+                    "net_pnl_usd": round_shown(-entry_fees, 4),
                     "event": "open",
                 }
             ]
@@ -476,7 +477,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                                         "ewma_24h_apr": eda.get("ewma_24h_apr_at_entry"),
                                         "fixed_yu_apr": fixed_yu,
                                         "cum_funding_usd": est_fund,
-                                        "cum_fees_usd": round(-entry_fees, 4),
+                                        "cum_fees_usd": round_shown(-entry_fees, 4),
                                         "net_pnl_usd": round(est_fund - entry_fees, 4),
                                     }
                                 )
@@ -493,7 +494,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                         "ewma_24h_apr": ed.get("exit_ewma_24h_apr"),
                         "fixed_yu_apr": fixed_yu,
                         "cum_funding_usd": round(_f(tr.get("funding_pnl_usd")), 4),
-                        "cum_fees_usd": round(-total_fees, 4),
+                        "cum_fees_usd": round_shown(-total_fees, 4),
                         "net_pnl_usd": round(_f(tr.get("net_pnl_usd")), 4),
                         "event": f"exit:{raw_er}",
                     }
@@ -516,7 +517,7 @@ def build_trade_timeline_payload(data_root: Path, trade_id: str) -> dict[str, An
                         "ewma_24h_apr": lh.get("current_spread_ewma_24h_apr"),
                         "fixed_yu_apr": fixed_yu,
                         "cum_funding_usd": round(_f(tr.get("funding_pnl_usd")), 4),
-                        "cum_fees_usd": round(-entry_fees, 4),
+                        "cum_fees_usd": round_shown(-entry_fees, 4),
                         "net_pnl_usd": round(_f(tr.get("net_pnl_usd")), 4),
                         "event": "live",
                     }

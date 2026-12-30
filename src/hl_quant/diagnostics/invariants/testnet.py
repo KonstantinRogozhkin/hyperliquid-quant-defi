@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hl_quant.common.num import round_shown
 from hl_quant.diagnostics.invariants.context import InvariantContext
 from hl_quant.diagnostics.invariants.result import make_invariant
 
@@ -45,7 +46,7 @@ def check_inv12(ctx: InvariantContext) -> dict[str, Any]:
         if dd_hwm_12 is not None:
             dd_parts.append(f"hwm_dd={float(dd_hwm_12):.2f}%")
         if cap_loss_12 is not None:
-            dd_parts.append(f"cap_loss={float(cap_loss_12):.2f}%")
+            dd_parts.append(f"cap_loss={round_shown(float(cap_loss_12), 2):.2f}%")
         dd_suffix_12 = "; " + ", ".join(dd_parts)
     if inv12_fail:
         inv12_status = "FAIL"

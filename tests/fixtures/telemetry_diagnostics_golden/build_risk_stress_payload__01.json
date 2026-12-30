@@ -32,25 +32,25 @@
   {
    "scenario": "alts_down_35",
    "label": "Alts -35% De-risking",
-   "portfolio_pnl_usd": -0.0,
+   "portfolio_pnl_usd": 0.0,
    "notes": "Net crypto-alt exposure of CTA, XS books and the promoted pool (everything but BTC; no TradFi/FX/commodities/equities) + HLP tail inventory shock",
-   "portfolio_pnl_pct": -0.0
+   "portfolio_pnl_pct": 0.0
   },
   {
    "scenario": "funding_inversion_neg50",
    "label": "Funding Inversion (-50% APR for 7d)",
-   "portfolio_pnl_usd": -0.0,
+   "portfolio_pnl_usd": 0.0,
    "carry_notional_usd": 0.0,
    "notes": "7-day negative carry bleed on Autopilot-scaled open carry notional before persistence exits flatten inverted pairs",
-   "portfolio_pnl_pct": -0.0
+   "portfolio_pnl_pct": 0.0
   },
   {
    "scenario": "hlp_4d_lockup_squeeze",
    "label": "HLP 4-Day Lockup Liquidity Squeeze",
-   "portfolio_pnl_usd": -0.0,
+   "portfolio_pnl_usd": 0.0,
    "immediate_illiquid_usd": 0.0,
    "notes": "HLP redemptions gated for 4 days; immediate liquidity depends on Tier-0 + idle cash",
-   "portfolio_pnl_pct": -0.0
+   "portfolio_pnl_pct": 0.0
   },
   {
    "scenario": "usdt0_depeg_neg1",

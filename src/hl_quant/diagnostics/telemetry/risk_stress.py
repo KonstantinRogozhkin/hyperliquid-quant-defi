@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import round_shown
 from hl_quant.hl_portfolio_dashboard import normalize_autopilot_state
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json
 from hl_quant.diagnostics.telemetry.lookthrough import (
@@ -320,39 +321,39 @@ def build_risk_stress_payload(
         {
             "scenario": "btc_down_20",
             "label": "BTC -20% Spot Shock",
-            "portfolio_pnl_usd": round(master_eq * net_btc_beta * (-0.20) - hlp_usd * 0.03, 2),
+            "portfolio_pnl_usd": round_shown(master_eq * net_btc_beta * (-0.20) - hlp_usd * 0.03, 2),
             "notes": "Portfolio BTC beta MTM + estimated 3% HLP inventory adverse drawdown",
         },
         {
             "scenario": "btc_up_20",
             "label": "BTC +20% Spot Shock",
-            "portfolio_pnl_usd": round(master_eq * net_btc_beta * (+0.20) - hlp_usd * 0.02, 2),
+            "portfolio_pnl_usd": round_shown(master_eq * net_btc_beta * (+0.20) - hlp_usd * 0.02, 2),
             "notes": "Portfolio BTC beta MTM + estimated 2% HLP short-squeeze inventory impact",
         },
         {
             "scenario": "alts_down_35",
             "label": "Alts -35% De-risking",
-            "portfolio_pnl_usd": round(alt_net_usd * (-0.35) - hlp_usd * 0.04, 2),
+            "portfolio_pnl_usd": round_shown(alt_net_usd * (-0.35) - hlp_usd * 0.04, 2),
             "notes": "Net crypto-alt exposure of CTA, XS books and the promoted pool (everything but BTC; no TradFi/FX/commodities/equities) + HLP tail inventory shock",
         },
         {
             "scenario": "funding_inversion_neg50",
             "label": "Funding Inversion (-50% APR for 7d)",
-            "portfolio_pnl_usd": round(-carry_notional_usd * (0.50 * (7.0 / 365.0)), 2),
+            "portfolio_pnl_usd": round_shown(-carry_notional_usd * (0.50 * (7.0 / 365.0)), 2),
             "carry_notional_usd": round(carry_notional_usd, 2),
             "notes": "7-day negative carry bleed on Autopilot-scaled open carry notional before persistence exits flatten inverted pairs",
         },
         {
             "scenario": "hlp_4d_lockup_squeeze",
             "label": "HLP 4-Day Lockup Liquidity Squeeze",
-            "portfolio_pnl_usd": round(-hlp_usd * 0.02, 2),
+            "portfolio_pnl_usd": round_shown(-hlp_usd * 0.02, 2),
             "immediate_illiquid_usd": round(hlp_usd, 2),
             "notes": "HLP redemptions gated for 4 days; immediate liquidity depends on Tier-0 + idle cash",
         },
         {
             "scenario": "usdt0_depeg_neg1",
             "label": "USDT0 / Stable Depeg (-1%)",
-            "portfolio_pnl_usd": round(-(tier0_usd + hyperevm_usd) * 0.01, 2),
+            "portfolio_pnl_usd": round_shown(-(tier0_usd + hyperevm_usd) * 0.01, 2),
             "notes": "1% haircut on Tier-0 lending + HyperEVM yield stack stablecoin reserves",
         },
     ]
@@ -361,7 +362,7 @@ def build_risk_stress_payload(
             {
                 "scenario": "xsec_statarb_dispersion_shock",
                 "label": "XSec & Stat-Arb Dispersion Shock (-5% Gross)",
-                "portfolio_pnl_usd": round(-xsec_statarb_gross_notional_usd * 0.05, 2),
+                "portfolio_pnl_usd": round_shown(-xsec_statarb_gross_notional_usd * 0.05, 2),
                 "dispersion_gross_notional_usd": round(xsec_statarb_gross_notional_usd, 2),
                 "notes": "Simultaneous idiosyncratic dispersion / correlation breakdown hurting XSec & Stat-Arb long/short legs (-5% of Autopilot-scaled gross notional)",
             }
@@ -372,7 +373,7 @@ def build_risk_stress_payload(
     scenarios.extend(loop_depeg_scenarios(held_mix, held_lots, stack_usd))
     scenarios.extend(stack_depeg_scenarios(held_mix, held_lots, stack_usd))
     for sc in scenarios:
-        sc["portfolio_pnl_pct"] = round((sc["portfolio_pnl_usd"] / master_eq) * 100.0, 2) if master_eq > 0 else 0.0
+        sc["portfolio_pnl_pct"] = round_shown(sc["portfolio_pnl_usd"] / master_eq * 100.0, 2) if master_eq > 0 else 0.0
 
     return {
         "master_equity_usd": round(master_eq, 2),

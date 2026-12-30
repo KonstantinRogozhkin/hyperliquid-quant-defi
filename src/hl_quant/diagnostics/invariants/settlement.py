@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.num import round_shown, signed_shown
 from hl_quant.diagnostics.health_sla import _f, _opt_f
 from hl_quant.diagnostics.invariants.context import InvariantContext
 from hl_quant.diagnostics.invariants.result import make_invariant
@@ -70,11 +71,11 @@ def check_inv07(ctx: InvariantContext) -> dict[str, Any]:
         component="micro_alpha_paper",
         formula="opened_lag_sec in [-300, -5] before :00 UTC",
         message=(
-            f"{len(ma_phase_bad)} :00 settlement trade(s) opened outside [-300s, -5s] window (worst lag {worst_lag:+.1f}s)"
+            f"{len(ma_phase_bad)} :00 settlement trade(s) opened outside [-300s, -5s] window (worst lag {signed_shown(worst_lag, 1)}s)"
             if inv07_fail
             else "All :00 settlement trades opened inside pre-settlement window [-300s, -5s]"
         ),
-        metric_value=round(float(worst_lag), 1),
+        metric_value=round_shown(float(worst_lag), 1),
         threshold="[-300, -5]",
         evidence={"offending_trades": ma_phase_bad[:8]},
     )

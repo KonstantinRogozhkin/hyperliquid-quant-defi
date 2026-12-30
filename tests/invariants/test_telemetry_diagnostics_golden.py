@@ -19,7 +19,7 @@ Wall-clock time is pinned by replacing ``datetime`` in every ``hl_quant`` module
 
 Regenerate only for an intentional payload change::
 
-    TELEMETRY_DIAG_GOLDEN_UPDATE=1 .venv/bin/pytest -q -p no:xdist tests/invariants/test_telemetry_diagnostics_golden.py
+    TELEMETRY_DIAG_GOLDEN_UPDATE=1 .venv/bin/pytest -q -n 0 tests/invariants/test_telemetry_diagnostics_golden.py
 """
 
 from __future__ import annotations

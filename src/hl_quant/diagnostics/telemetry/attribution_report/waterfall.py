@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 
+from hl_quant.common.num import round_shown
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS, _f, _opt_f, _read_json
 from hl_quant.diagnostics.telemetry.attribution_report.rebalances import RebalanceJournal
@@ -88,7 +89,7 @@ def unattributed_breakdown(ev_attr: dict[str, Any], unattributed_pnl: float) -> 
     cash_lag_usd = _opt_f(ev_attr.get("unallocated_cash_lag_usd"))
     fee_rounding_usd = _opt_f(ev_attr.get("fee_accrual_rounding_usd"))
     explained_sum = sum(v for v in (sync_skew_usd, cash_lag_usd, fee_rounding_usd) if v is not None)
-    unexplained_residual_usd = round(unattributed_pnl - explained_sum, 2)
+    unexplained_residual_usd = round_shown(unattributed_pnl - explained_sum, 2)
     return {
         "timestamp_sync_skew_usd": sync_skew_usd,
         "unallocated_cash_lag_usd": cash_lag_usd,
@@ -182,7 +183,7 @@ def reconciliation_waterfall(
 
     fee_rounding_usd = _opt_f(ev_attr.get("fee_accrual_rounding_usd"))
     rounding_dust = (
-        round(_f(fee_rounding_usd), 2)
+        round_shown(_f(fee_rounding_usd), 2)
         if fee_rounding_usd is not None
         else (unattributed_pnl if abs(unattributed_pnl) <= 0.05 else 0.0)
     )
@@ -191,7 +192,7 @@ def reconciliation_waterfall(
     explicit_ts_async = _opt_f(ev_attr.get("tick_timestamp_asynchronicity_usd"))
     if explicit_reset_skew is not None or explicit_ts_async is not None:
         reset_skew_usd = round(_f(explicit_reset_skew), 2)
-        ts_async_usd = round(_f(explicit_ts_async, rem_unattr - reset_skew_usd), 2)
+        ts_async_usd = round_shown(_f(explicit_ts_async, rem_unattr - reset_skew_usd), 2)
     elif abs(rem_unattr) < 0.01:
         reset_skew_usd = 0.0
         ts_async_usd = 0.0

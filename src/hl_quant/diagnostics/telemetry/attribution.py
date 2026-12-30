@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.num import round_shown
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.diagnostics.standards import (
@@ -129,7 +130,7 @@ def build_autopilot_attribution_payload(
     )
     if isinstance(lookthrough, dict) and isinstance(ap, dict) and fund.equity_usd > 0.0:
         lookthrough["lookthrough_idle_cash_pct"] = lt_idle_pct
-    foregone_daily = round(total_idle_usd * (tier0_apr / 100.0) / 365.0, 4)
+    foregone_daily = round_shown(total_idle_usd * (tier0_apr / 100.0) / 365.0, 4)
 
     # Windowed P&L, turnover & rebalance cost (preserving ITD totals for backward compatibility)
     if cutoff_ms <= 0:
