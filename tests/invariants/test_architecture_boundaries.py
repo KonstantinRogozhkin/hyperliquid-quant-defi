@@ -796,7 +796,6 @@ _PENDING_SHIM_IMPORTS: dict[str, frozenset[str]] = {
             "src/hl_quant/apps/xsec/state.py",
             "src/hl_quant/autopilot/fund_checkpoint.py",
             "src/hl_quant/autopilot/rebalance_booking.py",
-            "src/hl_quant/diagnostics/doctor.py",
         }
     ),
     "hl_quant.hl_telemetry_diagnostics": frozenset(
@@ -823,7 +822,6 @@ _PENDING_SHIM_IMPORTS: dict[str, frozenset[str]] = {
             "src/hl_quant/apps/xsec/settlement.py",
             "src/hl_quant/apps/xsec/valuation.py",
             "src/hl_quant/autopilot/tick_inputs.py",
-            "src/hl_quant/diagnostics/doctor.py",
             "src/hl_quant/telemetry/collectors/diagnostics.py",
             "src/hl_quant/telemetry/collectors/execution.py",
         }
