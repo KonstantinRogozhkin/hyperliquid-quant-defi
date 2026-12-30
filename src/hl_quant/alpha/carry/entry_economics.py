@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from hl_quant.common.num import as_float
-from hl_quant.diagnostics.standards import compute_config_hash
+from hl_quant.common.build_info import compute_config_hash
 
 POLICY = "net_carry_v1"
 

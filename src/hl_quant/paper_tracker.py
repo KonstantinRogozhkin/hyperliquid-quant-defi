@@ -1196,7 +1196,7 @@ def run_paper_tick(
     cum_costs_usd = round(prev_cum_costs + abs(cost_pnl_usd), 4)
     cum_adverse_markout_usd = round(as_float(state.get("cum_adverse_markout_usd"), 0.0) + tick_adverse_markout_usd, 4)
 
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     build_sha = current_build_sha()
     hash_sleeves = config_sleeves if config_sleeves is not None else active_sleeves
