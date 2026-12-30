@@ -141,7 +141,7 @@
  "src/hl_quant/paper_tracker.py::run_paper_tick": 777,
  "src/hl_quant/portfolio/bayes_cusum.py::extract_ticks_parquet_sharpe_stats": 230,
  "src/hl_quant/portfolio/regimes.py::extract_canonical_regime_features": 220,
- "src/hl_quant/portfolio/yield_stack_mix.py::resolve_held_mix": 344,
+ "src/hl_quant/portfolio/yield_stack_mix.py::resolve_held_mix": 263,
  "src/hl_quant/scheduling/runner.py::WorkerScheduler.run_job": 214,
  "src/hl_quant/scheduling/status.py::StatusMixin.publish_status": 249,
  "src/hl_quant/storage/ledger_sqlite.py::compact_and_rollover_db": 209,

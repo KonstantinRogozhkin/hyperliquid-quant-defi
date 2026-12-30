@@ -48,7 +48,7 @@ from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers, with_issuer_
 from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
 from hl_quant.portfolio.pt_series import with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
-from hl_quant.portfolio.yield_stack_mix import stack_leg_cost_bps
+from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, stack_leg_cost_bps
 from hl_quant.storage.fund_ledger import FUND_FORMAT, fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -275,7 +275,8 @@ def _run_autopilot_tick_locked(
     _record_portfolio(ctx, allocation, rotation, closing)
     weighted_lev = _record_netting(market, ctx, allocation, closing)
     book_open_leg_pnl(
-        state, data_root=data_root, fund_dir=out_dir, prev_ms=prev_ms, now_ms=ts_ms, clamped=book.nav_guard_triggered
+        state, data_root=data_root, fund_dir=out_dir, prev_ms=prev_ms, now_ms=ts_ms, clamped=book.nav_guard_triggered,
+        stack=stack, stack_policy=YieldStackSwitchPolicy.from_config(model.eff_cfg),
     )
     if guard:
         state["risk_telemetry"]["reserve_guard"] = {

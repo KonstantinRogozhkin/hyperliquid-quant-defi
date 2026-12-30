@@ -431,6 +431,58 @@
        },
        "share": 0.02038716
       }
+     },
+     "yield_stack": {
+      "felix": {
+       "instrument": "Felix",
+       "maturity_ms": null,
+       "opened_ms": 1796814400000,
+       "pnl": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "hyperlend": {
+       "instrument": "HyperLend",
+       "maturity_ms": null,
+       "opened_ms": 1796814400000,
+       "pnl": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "liminal": {
+       "instrument": "Liminal",
+       "maturity_ms": null,
+       "opened_ms": 1796814400000,
+       "pnl": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "morpho": {
+       "instrument": "Morpho",
+       "maturity_ms": null,
+       "opened_ms": 1796814400000,
+       "pnl": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "pendle": {
+       "instrument": "Pendle",
+       "maturity_ms": null,
+       "opened_ms": 1796814400000,
+       "pnl": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      }
      }
     },
     "perf_fee_crystallization": "quarter",
@@ -1718,6 +1770,58 @@
        ]
       },
       "share": 0.02038716
+     }
+    },
+    "yield_stack": {
+     "felix": {
+      "instrument": "Felix",
+      "maturity_ms": null,
+      "opened_ms": 1796814400000,
+      "pnl": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "hyperlend": {
+      "instrument": "HyperLend",
+      "maturity_ms": null,
+      "opened_ms": 1796814400000,
+      "pnl": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "liminal": {
+      "instrument": "Liminal",
+      "maturity_ms": null,
+      "opened_ms": 1796814400000,
+      "pnl": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "morpho": {
+      "instrument": "Morpho",
+      "maturity_ms": null,
+      "opened_ms": 1796814400000,
+      "pnl": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "pendle": {
+      "instrument": "Pendle",
+      "maturity_ms": null,
+      "opened_ms": 1796814400000,
+      "pnl": [
+       0.0,
+       0.0,
+       0.0
+      ]
      }
     }
    },

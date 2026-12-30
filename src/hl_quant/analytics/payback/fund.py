@@ -276,7 +276,7 @@ def _add_yield_stack(inp: PaybackInputs, fund: _Fund, run: _Running, alloc_usd: 
     run.own_rows["hyperevm_yield_stack"] = yield_stack_rows(
         fund.state or {}, alloc_usd, stack_apr_pct=max(0.0, ys_eff_apr), tier0_apr_pct=fund.tier0_apr_pct,
         exit_cost_bps=inp.readers.yield_stack_exit_cost_bps(),
-        blocked=fund.reserve_blocked,
+        blocked=fund.reserve_blocked, now_ms=inp.now_ms,
     )
     ys_dir_daily = sum(r["carry_per_day_usd"] for r in run.own_rows["hyperevm_yield_stack"])
     if "hyperevm_yield_stack" in fund.sleeve_cum_pnl:

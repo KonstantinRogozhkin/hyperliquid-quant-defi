@@ -237,7 +237,8 @@ describe("fund page: open positions", () => {
     expect(total).toHaveTextContent("+$44");
     expect(total).toHaveTextContent("-$55");
     // ZEC has no funding quote: the daily total says one deal is missing instead of counting it as zero
-    expect([...total.querySelectorAll(".section-sub")].map((x) => x.textContent)).toEqual(["no data: 1"]);
+    // and the P&L total says that it leaves out the reserve whose P&L is not known
+    expect([...total.querySelectorAll(".section-sub")].map((x) => x.textContent)).toEqual(["no data: 1", "without reserves: 1"]);
     expect(screen.queryByTestId("deals-scale-note")).toBeNull();
     // Spot + Perp has no weight in the fund, so its account position is not here
     expect(document.body).not.toHaveTextContent("PURR");
@@ -256,6 +257,14 @@ describe("fund page: open positions", () => {
     expect(bodyRows().map((r) => r.dataset.cat)).toEqual(["reserve"]);
     await user.click(legend.getByRole("button", { name: /CLV/ }));
     expect(bodyRows().map((r) => r.querySelector("strong")!.textContent)).toEqual(["ZEC"]);
+  });
+
+  it("adds the P&L of a Yield Stack lot to the total", () => {
+    fundPage(fundOverview(FUND_ROWS.map((r) => (r.category === "reserve" ? { ...r, net_pnl_usd: 160, hours_held: 262.5 } : r))));
+    const total = screen.getByTestId("deals-total-row");
+    expect(bodyRows()[0]).toHaveTextContent("+$160");
+    expect(total).toHaveTextContent("+$105");
+    expect(total).not.toHaveTextContent("without reserves");
   });
 
   it("marks a Yield Stack lot whose stablecoin lost its peg", () => {

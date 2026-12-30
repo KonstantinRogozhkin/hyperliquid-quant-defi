@@ -70,9 +70,13 @@ def _own_states(outcome: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _plain(value: Any) -> Any:
-    """Code from before the field carries it along in the state it returns."""
+    """Without what ``BASE`` does not know: the field, which it carries along, and the ledger of the Yield Stack lots.
+
+    The ledger is for display only: old code drops it, and the current code rebuilds it from the archive.
+    """
     if isinstance(value, dict):
-        return {k: _plain(v) for k, v in without_state_format(value).items()}
+        lots = {"yield_stack"} if {"as_of_ms", "sleeves"} <= set(value) else set()
+        return {k: _plain(v) for k, v in without_state_format(value).items() if k not in lots}
     return [_plain(v) for v in value] if isinstance(value, list) else value
 
 
@@ -84,7 +88,7 @@ def test_the_next_tick_is_the_same_after_a_rollback_and_after_the_way_back(run: 
     scenarios = _scenarios()
     first = {code: run(code, scenarios) for code in ("old", "new")}
     for name in scenarios:
-        assert first["new"][name]["text"] == first["old"][name]["text"], name
+        assert _comparable(first["new"][name]) == _comparable(first["old"][name]), name
         assert not any("state_format" in s for s in _own_states(first["old"][name])), name
     written = [name for name in scenarios if any("state_format" in s for s in _own_states(first["new"][name]))]
     assert len(written) >= 5 * PER_CALL  # the comparison below is about files that do have the field
