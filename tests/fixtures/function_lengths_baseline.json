@@ -89,7 +89,7 @@
  "src/hl_quant/autopilot/rebalance_booking.py::_book_residuals": 222,
  "src/hl_quant/autopilot/rebalance_costs.py::_price_rotation": 247,
  "src/hl_quant/autopilot/rebalance_decision.py::_decide_rebalance": 258,
- "src/hl_quant/autopilot/sleeve_metrics.py::collect_desk_sleeve_metrics": 870,
+ "src/hl_quant/autopilot/sleeve_metrics.py::collect_desk_sleeve_metrics": 821,
  "src/hl_quant/autopilot/state.py::_load_or_init_autopilot_state": 207,
  "src/hl_quant/autopilot/weights.py::compute_autopilot_target_weights": 929,
  "src/hl_quant/cex_perp_public.py::fetch_binance_live_quotes": 206,

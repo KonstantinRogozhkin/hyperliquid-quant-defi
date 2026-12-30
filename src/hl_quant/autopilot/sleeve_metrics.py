@@ -27,6 +27,7 @@ from hl_quant.portfolio.pt_series import PT_SERIES_FILE
 from hl_quant.portfolio.tick_spacing import spaced_ticks
 from hl_quant.portfolio.yield_stack_feed import pt_marks
 from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
+from hl_quant.autopilot.reserve_yield import compute_tier0_lending_apr_from_snapshots
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
 from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns, tier0_apr_history
 from hl_quant.autopilot.market_data import _metamodel_position_gross
@@ -847,67 +848,18 @@ def collect_desk_sleeve_metrics(
             if oc and as_float(oc.get("hlp_apr_pct")) != 0.0:
                 hlp_apr = as_float(oc.get("hlp_apr_pct"))
 
-    from hl_quant.hl_hyperevm_yield_stack import (
-        is_allocatable_yield_stack_strategy,
-        is_tier0_lending_pool_eligible,
-    )
-
-    tier0_candidates: list[float] = []
-    cross_chain_tier0: list[float] = []
-    morpho_apy = as_float(ys_inputs.get("morpho_feusd_apy_pct"))
-    morpho_tvl = ys_inputs.get("morpho_feusd_tvl_usd")
-    if morpho_apy > 0.0 and (morpho_tvl is None or as_float(morpho_tvl) >= tier0_lending_min_tvl_usd):
-        tier0_candidates.append(min(25.0, morpho_apy))
-    for apy_key, tvl_key in (
-        ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-        ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-        ("morpho_feusdt0_apy_pct", "morpho_feusdt0_tvl_usd"),
-        ("hyperbeat_usdc_apy_pct", "hyperbeat_usdc_tvl_usd"),
-        ("felix_feusd_stability_apy_pct", "felix_feusd_stability_tvl_usd"),
-        ("hyperliquid_earn_usdc_apy_pct", "hyperliquid_earn_usdc_tvl_usd"),
-    ):
-        if not is_tier0_lending_pool_eligible(ys_inputs, apy_key):
-            continue
-        cand_apy = as_float(ys_inputs.get(apy_key))
-        cand_tvl = ys_inputs.get(tvl_key)
-        if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
-            tier0_candidates.append(min(25.0, cand_apy))
-    for apy_key, tvl_key in (("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),):
-        cand_apy = as_float(ys_inputs.get(apy_key))
-        cand_tvl = ys_inputs.get(tvl_key)
-        if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):
-            cross_chain_tier0.append(min(25.0, cand_apy))
+    from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 
     # HyperEVM Yield Stack health & net APR (gated by the hl_hyperevm_defi peg)
     evm_snap = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
-    if not tier0_candidates and evm_snap:
-        # Fallback to hl_hyperevm_defi/snapshot.json (matching autopilot.reserve_yield.resolve_live_reserve_benchmark_apr)
-        for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
-            val = as_float(evm_snap.get(key))
-            if val > 0.0:
-                tier0_candidates.append(min(25.0, val))
-        evm_inputs = evm_snap["inputs"] if isinstance(evm_snap.get("inputs"), dict) else evm_snap
-        for apy_key, tvl_key in (
-            ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
-            ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-            ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-            ("morpho_feusdt0_apy_pct", "morpho_feusdt0_tvl_usd"),
-            ("hyperbeat_usdc_apy_pct", "hyperbeat_usdc_tvl_usd"),
-            ("hyperliquid_earn_usdc_apy_pct", "hyperliquid_earn_usdc_tvl_usd"),
-        ):
-            if not is_tier0_lending_pool_eligible(evm_inputs, apy_key):
-                continue
-            cand_apy = as_float(evm_inputs.get(apy_key))
-            cand_tvl = evm_inputs.get(tvl_key)
-            if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
-                tier0_candidates.append(min(25.0, cand_apy))
-    if cross_chain_tier0:
-        # Diversified top-3 average across HyperEVM + vetted L2/Mainnet T+0 pools (50% HyperEVM / 50% cross-chain mix)
-        hevm_best = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
-        top_pools = sorted([hevm_best, *cross_chain_tier0], reverse=True)[:3]
-        tier0_apr = sum(top_pools) / len(top_pools)
-    else:
-        tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
+    # The books take their Tier-0 rate from the same function; only the rate without any quote is the fund's own.
+    quoted_tier0_apr = compute_tier0_lending_apr_from_snapshots(
+        ys,
+        evm_snap,
+        default_tier0_apr_pct=default_tier0_lending_apr_pct,
+        min_tvl_usd=tier0_lending_min_tvl_usd,
+    )
+    tier0_apr = default_tier0_lending_apr_pct if quoted_tier0_apr is None else quoted_tier0_apr
     evm_chain = (evm_snap.get("chain") or {}) if isinstance(evm_snap.get("chain"), dict) else evm_snap
     peg_disc_bps = abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
     peg_healthy = peg_disc_bps <= 50.0

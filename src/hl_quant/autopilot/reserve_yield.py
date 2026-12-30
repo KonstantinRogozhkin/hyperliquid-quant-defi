@@ -1,7 +1,8 @@
 """The live Tier-0 / HLP reserve rate of the paper books, read from the desk's snapshots under ``data_root``.
 
-The books, their CLIs and the payback report take the benchmark from here, so all of them price idle cash alike, and
-the fund's own reserve guard (``reserve_guard``) stops the books' yield too. Accrual math is in
+The books, their CLIs and the payback report take the benchmark from here, and the fund reads its Tier-0 rate with the
+same function (``sleeve_metrics``), so all of them price idle cash alike; the fund's own reserve guard
+(``reserve_guard``) stops the books' yield too. Accrual math is in
 ``hl_quant.portfolio.reserve_sweep``. Keep module-level imports light: every paper book's job loads this module.
 """
 
