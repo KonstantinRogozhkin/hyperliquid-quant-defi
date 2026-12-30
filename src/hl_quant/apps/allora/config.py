@@ -12,10 +12,15 @@ ALLORA_API_KEY_ENV_VAR = "ALLORA_API_KEY"
 ALLORA_NETWORK_ENV_VAR = "HL_ALLORA_NETWORK"
 ALLORA_CACHE_DIR_ENV_VAR = "HL_ALLORA_CACHE_DIR"
 ALLORA_GRPC_URL_ENV_VAR = "HL_ALLORA_GRPC_URL"
+ALLORA_GRPC_URLS_ENV_VAR = "HL_ALLORA_GRPC_URLS"
 ALLORA_WEBSOCKET_URL_ENV_VAR = "HL_ALLORA_WEBSOCKET_URL"
 ALLORA_REST_URL_ENV_VAR = "HL_ALLORA_REST_URL"
 DEFAULT_TESTNET_REST_URL = "https://allora-api.testnet.allora.network"
 DEFAULT_MAINNET_REST_URL = "https://allora-api.mainnet.allora.network"
+DEFAULT_TESTNET_GRPC_URLS: tuple[str, ...] = (
+    "grpc+http://allora-testnet-grpc.polkachu.com:26790",
+    "grpc+https://allora-grpc.testnet.allora.network:443",
+)
 VALID_NETWORKS: tuple[str, ...] = ("testnet", "mainnet")
 
 
@@ -79,6 +84,7 @@ DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
         horizon_minutes=15,
         interval_minutes=1,
         binance_symbol="SOLUSDT",
+        use_btc_spillover=True,
     ),
 )
 
@@ -121,15 +127,24 @@ class AlloraVolConfig:
     stride_minutes: int = 5
     val_fraction: float = 0.20
     purge_minutes: int = 16
-    polling_interval_secs: int = 15
+    polling_interval_secs: int = 10
     grpc_url: str | None = None
+    grpc_urls: tuple[str, ...] = ()
     websocket_url: str | None = None
     rest_url: str | None = None
-    congestion_aware_fees: bool = True
+    congestion_aware_fees: bool = False
+    simulate_gas_from_start: bool = False
+    base_gas: int = 220_000
+    gas_adjustment: float = 1.2
+    sanity_check_enabled: bool = False
     submit_transient_max_retries: int = 6
     submit_transient_retry_base_secs: float = 3.0
     submit_transient_retry_max_secs: float = 18.0
-    account_sequence_retry_delay_secs: float = 3.0
+    account_sequence_retry_delay_secs: float = 1.5
+    query_timeout_secs: int = 12
+    gas_price_cache_ttl_secs: int = 60
+    grpc_max_connection_age_secs: int = 7200
+    grpc_drain_window_secs: int = 30
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "network", _validate_network(self.network))
@@ -141,6 +156,20 @@ class AlloraVolConfig:
             raise ValueError(f"stride_minutes must be >= 1, got {self.stride_minutes}")
         if self.polling_interval_secs < 5:
             raise ValueError(f"polling_interval_secs must be >= 5, got {self.polling_interval_secs}")
+        if self.base_gas <= 0:
+            raise ValueError(f"base_gas must be > 0, got {self.base_gas}")
+        if not math.isfinite(self.gas_adjustment) or self.gas_adjustment < 1.0:
+            raise ValueError(f"gas_adjustment must be a finite value >= 1.0, got {self.gas_adjustment}")
+        if self.query_timeout_secs < 1:
+            raise ValueError(f"query_timeout_secs must be >= 1, got {self.query_timeout_secs}")
+        if self.gas_price_cache_ttl_secs < 1:
+            raise ValueError(f"gas_price_cache_ttl_secs must be >= 1, got {self.gas_price_cache_ttl_secs}")
+        if self.grpc_max_connection_age_secs < 60:
+            raise ValueError(
+                f"grpc_max_connection_age_secs must be >= 60, got {self.grpc_max_connection_age_secs}"
+            )
+        if self.grpc_drain_window_secs < 1:
+            raise ValueError(f"grpc_drain_window_secs must be >= 1, got {self.grpc_drain_window_secs}")
         if self.submit_transient_max_retries < 0:
             raise ValueError(
                 f"submit_transient_max_retries must be >= 0, got {self.submit_transient_max_retries}"
@@ -162,6 +191,19 @@ class AlloraVolConfig:
                 "account_sequence_retry_delay_secs must be a finite value >= 0, "
                 f"got {self.account_sequence_retry_delay_secs}"
             )
+
+    @property
+    def effective_grpc_urls(self) -> tuple[str, ...]:
+        ordered: list[str] = []
+        if self.grpc_url and self.grpc_url.strip():
+            ordered.append(self.grpc_url.strip())
+        for raw in self.grpc_urls:
+            item = raw.strip()
+            if item and item not in ordered:
+                ordered.append(item)
+        if ordered:
+            return tuple(ordered)
+        return DEFAULT_TESTNET_GRPC_URLS if self.network == "testnet" else ()
 
     @property
     def effective_rest_url(self) -> str:
@@ -193,6 +235,8 @@ class AlloraVolConfig:
         resolved_net = _validate_network(network or env_str(ALLORA_NETWORK_ENV_VAR, "testnet"))
         resolved_cache = default_allora_cache_dir() if cache_dir is None else Path(cache_dir)
         grpc_url = env_str(ALLORA_GRPC_URL_ENV_VAR, "").strip() or None
+        raw_grpc_urls = env_str(ALLORA_GRPC_URLS_ENV_VAR, "").strip()
+        grpc_urls = tuple(u.strip() for u in raw_grpc_urls.split(",") if u.strip())
         websocket_url = env_str(ALLORA_WEBSOCKET_URL_ENV_VAR, "").strip() or None
         rest_url = env_str(ALLORA_REST_URL_ENV_VAR, "").strip() or None
         return cls(
@@ -201,6 +245,7 @@ class AlloraVolConfig:
             lookback_days=lookback_days,
             retrain_hours=retrain_hours,
             grpc_url=grpc_url,
+            grpc_urls=grpc_urls,
             websocket_url=websocket_url,
             rest_url=rest_url,
         )

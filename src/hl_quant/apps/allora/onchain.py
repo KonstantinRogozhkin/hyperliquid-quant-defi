@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
@@ -114,29 +115,76 @@ def _lookup_confirmed_nonce_onchain(
     return None
 
 
+def _lookup_tx_confirmed_by_hash(
+    cfg: AlloraVolConfig,
+    tx_hash: str,
+    *,
+    client: httpx.Client | None = None,
+) -> bool:
+    """Return True when ``tx_hash`` is confirmed on-chain with ``code == 0``."""
+    cleaned = tx_hash.strip()
+    if not cleaned:
+        return False
+    url = f"{cfg.effective_rest_url}/cosmos/tx/v1beta1/txs/{cleaned}"
+    owns_client = client is None
+    http = client or make_client(timeout=8.0, retries=1)
+    try:
+        resp = http.get(url)
+        resp.raise_for_status()
+        payload = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        note_degraded(__name__, "onchain_confirm_tx_hash", exc)
+        return False
+    finally:
+        if owns_client:
+            http.close()
+
+    tx_resp = payload.get("tx_response") if isinstance(payload, dict) else None
+    if not isinstance(tx_resp, dict):
+        return False
+    try:
+        return int(tx_resp.get("code") or -1) == 0
+    except (TypeError, ValueError) as exc:
+        note_degraded(__name__, "onchain_confirm_tx_hash_code", exc)
+        return False
+
+
 def query_onchain_submissions(
     cfg: AlloraVolConfig,
     specs: tuple[AlloraTopicSpec, ...],
     *,
     hours: float = 12.0,
+    worker_addresses: Mapping[str, str] | None = None,
+    default_address: str | None = None,
+    max_pages: int = 5,
+    timeout_s: float = 15.0,
+    retries: int = 2,
     client: httpx.Client | None = None,
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Query Allora REST API for confirmed and failed on-chain worker submissions (read-only)."""
     if hours <= 0.0:
         raise ValueError(f"hours must be > 0, got {hours}")
+    if max_pages < 1:
+        raise ValueError(f"max_pages must be >= 1, got {max_pages}")
 
     now = now_utc or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=hours)
     state = read_json_safe(cfg.cache_dir / "state.json")
     state_map = state if isinstance(state, dict) else {}
     raw_addrs = state_map.get("worker_addresses")
-    addr_map: dict[str, Any] = raw_addrs if isinstance(raw_addrs, dict) else {}
-    primary_addr = state_map.get("worker_address") if isinstance(state_map.get("worker_address"), str) else None
+    addr_map: dict[str, Any] = dict(raw_addrs) if isinstance(raw_addrs, dict) else {}
+    if worker_addresses:
+        addr_map.update(worker_addresses)
+    primary_addr = (
+        default_address.strip()
+        if isinstance(default_address, str) and default_address.strip()
+        else (state_map.get("worker_address") if isinstance(state_map.get("worker_address"), str) else None)
+    )
     rest_url = cfg.effective_rest_url
 
     owns_client = client is None
-    http = client or make_client(timeout=15.0, retries=2)
+    http = client or make_client(timeout=timeout_s, retries=retries)
     topics_out: list[dict[str, Any]] = []
     try:
         for spec in specs:
@@ -171,7 +219,6 @@ def query_onchain_submissions(
             query_error: str | None = None
             truncated = False
             page_limit = 100
-            max_pages = 5
 
             for page in range(1, max_pages + 1):
                 params: dict[str, str] = {

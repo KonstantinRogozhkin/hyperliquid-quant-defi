@@ -8,17 +8,22 @@ import logging
 import math
 import os
 from pathlib import Path
-import random
 import threading
 import time
-from typing import Any, Awaitable, Callable, cast
+from typing import Any
 
 import httpx
 import numpy as np
 import pandas as pd
 
 from hl_quant.apps.allora.config import ALLORA_API_KEY_ENV_VAR, AlloraTopicSpec, AlloraVolConfig
-from hl_quant.apps.allora.data_feed import fetch_binance_futures_5m_bundle, fetch_binance_spot_1m
+from hl_quant.apps.allora.data_feed import (
+    _df_to_utc_series,
+    fetch_binance_funding_series,
+    fetch_binance_futures_5m_bundle,
+    fetch_binance_spot_1m,
+    fetch_deribit_dvol_daily,
+)
 from hl_quant.apps.allora.features import (
     build_btc_spillover_features,
     build_microstructure_features,
@@ -27,15 +32,29 @@ from hl_quant.apps.allora.features import (
 )
 from hl_quant.apps.allora.model import HybridVolModel, compute_vol_metrics
 from hl_quant.apps.allora.onchain import (
-    _lookup_confirmed_nonce_onchain,
+    _lookup_confirmed_nonce_onchain as _lookup_confirmed_nonce_onchain,
+    _lookup_tx_confirmed_by_hash as _lookup_tx_confirmed_by_hash,
     query_onchain_submissions as query_onchain_submissions,
+)
+from hl_quant.apps.allora.submit_guard import (
+    _STATE_LOCK,
+    _attach_submit_meta as _attach_submit_meta,
+    _classify_transient_submit_error as _classify_transient_submit_error,
+    _is_already_submitted_error,
+    _is_submission_window_closed as _is_submission_window_closed,
+    _is_transport_failure,
+    _is_window_closed_error,
+    _record_submission,
+    _record_submit_telemetry,
+    _to_already_submitted_error as _to_already_submitted_error,
+    _to_tx_expired_error as _to_tx_expired_error,
+    _wrap_use_case_transient_retry,
 )
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 logger = logging.getLogger("hl_quant.apps.allora.worker")
-_STATE_LOCK = threading.Lock()
 _BTC_CACHE_LOCK = threading.Lock()
 
 
@@ -125,6 +144,63 @@ def _load_btc_spot_1m(
         return None
 
 
+def _load_dvol_and_funding(
+    spec: AlloraTopicSpec,
+    cfg: AlloraVolConfig,
+    *,
+    refresh_data: bool,
+    lookback_days: int,
+    client: httpx.Client | None,
+) -> tuple[pd.Series, pd.Series]:
+    """Load strictly causal daily DVOL (ETH->ETH, others->BTC) and Binance funding series."""
+    data_dir = cfg.cache_dir / "data"
+    dvol_ccy = "ETH" if spec.asset == "ETH" else "BTC"
+    dvol_path = data_dir / f"{dvol_ccy}_dvol_1d.parquet"
+    fund_path = data_dir / f"{spec.binance_symbol}_funding_1h.parquet"
+
+    dvol_series = pd.Series(dtype=np.float64)
+    if refresh_data or not dvol_path.is_file():
+        if dvol_ccy == "BTC":
+            with _BTC_CACHE_LOCK:
+                dvol_series = fetch_deribit_dvol_daily(
+                    dvol_ccy,
+                    cache_path=dvol_path,
+                    lookback_days=lookback_days,
+                    retain_days=cfg.lookback_days,
+                    client=client,
+                )
+        else:
+            dvol_series = fetch_deribit_dvol_daily(
+                dvol_ccy,
+                cache_path=dvol_path,
+                lookback_days=lookback_days,
+                retain_days=cfg.lookback_days,
+                client=client,
+            )
+    else:
+        try:
+            dvol_series = _df_to_utc_series(pd.read_parquet(dvol_path), "dvol", floor_freq="D")
+        except (OSError, ValueError) as exc:
+            note_degraded(__name__, f"read_cached_dvol_{dvol_ccy}", exc)
+
+    fund_series = pd.Series(dtype=np.float64)
+    if refresh_data or not fund_path.is_file():
+        fund_series = fetch_binance_funding_series(
+            spec.binance_symbol,
+            cache_path=fund_path,
+            lookback_days=lookback_days,
+            retain_days=cfg.lookback_days,
+            client=client,
+        )
+    else:
+        try:
+            fund_series = _df_to_utc_series(pd.read_parquet(fund_path), "funding_rate", floor_freq="h")
+        except (OSError, ValueError) as exc:
+            note_degraded(__name__, f"read_cached_funding_{spec.binance_symbol}", exc)
+
+    return dvol_series, fund_series
+
+
 def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, Any]) -> None:
     state_path = cfg.cache_dir / "state.json"
     with _STATE_LOCK:
@@ -139,413 +215,6 @@ def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, 
         state["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         state["topics"] = topics_map
         write_json_atomic(state_path, state)
-
-
-def _record_submit_telemetry(
-    cfg: AlloraVolConfig,
-    spec: AlloraTopicSpec,
-    *,
-    event: str,
-    tx_hash: str | None = None,
-    nonce: int | None = None,
-    reason: str | None = None,
-    error: str | None = None,
-) -> None:
-    """Persist submission and transient-retry counters in ``state.json`` under ``_STATE_LOCK``."""
-    state_path = cfg.cache_dir / "state.json"
-    with _STATE_LOCK:
-        existing = read_json_safe(state_path)
-        state: dict[str, Any] = existing if isinstance(existing, dict) else {"network": cfg.network, "topics": {}}
-        topics = state.get("topics")
-        topics_map: dict[str, Any] = topics if isinstance(topics, dict) else {}
-        raw_entry = topics_map.get(spec.name)
-        entry: dict[str, Any] = dict(raw_entry) if isinstance(raw_entry, dict) else {}
-        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        if event == "submitted":
-            if tx_hash is not None:
-                entry["last_tx_hash"] = str(tx_hash)
-            if nonce is not None:
-                entry["last_nonce"] = int(nonce)
-            entry["last_submitted_at_utc"] = now_utc
-            entry["submissions_count"] = int(entry.get("submissions_count") or 0) + 1
-        elif event == "already_submitted":
-            if nonce is not None:
-                entry["last_nonce"] = int(nonce)
-            entry["last_already_submitted_at_utc"] = now_utc
-            entry["already_submitted_count"] = int(entry.get("already_submitted_count") or 0) + 1
-        elif event == "transient_retry":
-            entry["transient_retry_count"] = int(entry.get("transient_retry_count") or 0) + 1
-            if reason is not None:
-                entry["last_transient_reason"] = reason
-            entry["last_transient_at_utc"] = now_utc
-        elif event == "transient_recovered":
-            entry["transient_recovered_count"] = int(entry.get("transient_recovered_count") or 0) + 1
-            if reason is not None:
-                entry["last_transient_reason"] = reason
-        elif event == "transient_exhausted":
-            entry["transient_exhausted_count"] = int(entry.get("transient_exhausted_count") or 0) + 1
-            if reason is not None:
-                entry["last_transient_reason"] = reason
-            if error is not None:
-                entry["last_error"] = error
-        elif event == "error":
-            if error is not None:
-                entry["last_error"] = error
-            entry["error_count"] = int(entry.get("error_count") or 0) + 1
-            entry["last_error_at_utc"] = now_utc
-
-        topics_map[spec.name] = entry
-        state["network"] = cfg.network
-        state["updated_at_utc"] = now_utc
-        state["topics"] = topics_map
-        write_json_atomic(state_path, state)
-
-
-def _record_submission(
-    cfg: AlloraVolConfig,
-    spec: AlloraTopicSpec,
-    *,
-    tx_hash: str | None,
-    nonce: int | None,
-) -> None:
-    _record_submit_telemetry(cfg, spec, event="submitted", tx_hash=tx_hash, nonce=nonce)
-
-
-def _is_already_submitted_error(result: Any) -> bool:
-    """Return True when the chain rejected a duplicate submission for this window."""
-    if not isinstance(result, Exception):
-        return False
-    if type(result).__name__ == "AlreadySubmittedError":
-        return True
-    msg = str(result).lower()
-    return "already submitted" in msg or "cannot update ema more than once per window" in msg
-
-
-def _is_window_closed_error(result: Any) -> bool:
-    """Return True when the submission window has already closed for this nonce."""
-    if not isinstance(result, Exception):
-        return False
-    if type(result).__name__ == "TxExpiredError":
-        return True
-    msg = str(result).lower()
-    return "timeout height" in msg and "closed" in msg
-
-
-def _attach_submit_meta(
-    obj: Any,
-    *,
-    nonce: int | None = None,
-    confirmed_tx_hash: str | None = None,
-) -> None:
-    """Safely attach epoch nonce and confirmed tx hash metadata to SDK results/errors."""
-    try:
-        if nonce is not None:
-            obj._hl_nonce = int(nonce)
-        if confirmed_tx_hash:
-            obj._hl_confirmed_tx_hash = str(confirmed_tx_hash)
-    except (AttributeError, TypeError) as exc:
-        note_degraded(__name__, "attach_submit_meta", exc)
-
-
-def _to_already_submitted_error(
-    result: Exception,
-    *,
-    nonce: int | None = None,
-    confirmed_tx_hash: str | None = None,
-) -> Exception:
-    """Convert duplicate/on-chain-confirmed errors into ``AlreadySubmittedError`` when available."""
-    if type(result).__name__ == "AlreadySubmittedError":
-        _attach_submit_meta(result, nonce=nonce, confirmed_tx_hash=confirmed_tx_hash)
-        return result
-    converted: Exception = result
-    try:
-        from allora_sdk.worker.types import AlreadySubmittedError  # type: ignore[import-not-found]
-
-        raw_code = getattr(result, "code", None)
-        code_int = int(raw_code) if raw_code is not None else 2
-        codespace = str(getattr(result, "codespace", None) or "simulation")
-        tx_hash = confirmed_tx_hash or getattr(result, "tx_hash", None)
-        converted = AlreadySubmittedError(
-            codespace=codespace,
-            code=code_int,
-            tx_hash=tx_hash,
-            message=str(result),
-        )
-    except (ImportError, TypeError, ValueError) as exc:
-        note_degraded(__name__, "convert_already_submitted_error", exc)
-        converted = result
-    _attach_submit_meta(converted, nonce=nonce, confirmed_tx_hash=confirmed_tx_hash)
-    return converted
-
-
-def _to_tx_expired_error(result: Exception, *, nonce: int | None = None) -> Exception:
-    """Convert closed-window errors into ``TxExpiredError`` so SDK marks the nonce done."""
-    if type(result).__name__ == "TxExpiredError":
-        _attach_submit_meta(result, nonce=nonce)
-        return result
-    converted: Exception = result
-    try:
-        from allora_sdk.rpc_client.tx_manager import TxExpiredError  # type: ignore[import-not-found]
-
-        converted = TxExpiredError(
-            codespace="sdk",
-            code=30,
-            message=str(result),
-            tx_hash=getattr(result, "tx_hash", None),
-        )
-    except (ImportError, TypeError, ValueError) as exc:
-        note_degraded(__name__, "convert_tx_expired_error", exc)
-        converted = result
-    _attach_submit_meta(converted, nonce=nonce)
-    return converted
-
-
-def _classify_transient_submit_error(result: Any) -> str | None:
-    """Return a transient retry reason for recoverable submit rejections, else ``None``."""
-    if not isinstance(result, Exception):
-        return None
-    if _is_already_submitted_error(result) or _is_window_closed_error(result):
-        return None
-    code = getattr(result, "code", None)
-    codespace = getattr(result, "codespace", None)
-    msg = str(result).lower()
-    if (code == 20 and codespace in ("sdk", "", None)) or "mempool is full" in msg:
-        return "mempool_full"
-    if "unfulfilled nonce not found" in msg:
-        return "unfulfilled_nonce_lag"
-    if type(result).__name__ == "AccountSequenceMismatchError" or "account sequence mismatch" in msg:
-        return "account_sequence_mismatch"
-    return None
-
-
-async def _is_submission_window_closed(worker: Any, nonce: int) -> bool:
-    """Return True when latest committed block height has reached/passed ``nonce + window``."""
-    use_case = getattr(worker, "use_case", None)
-    if use_case is None:
-        return False
-    try:
-        topic = getattr(use_case, "_topic_cache", None)
-        if topic is None:
-            cached_topic_fn = getattr(use_case, "_cached_topic", None)
-            if callable(cached_topic_fn):
-                topic = await cast(Callable[[], Awaitable[Any]], cached_topic_fn)()
-        window = int(getattr(topic, "worker_submission_window", 0) or 0) if topic is not None else 0
-        if window <= 0:
-            return False
-        timeout_height = int(nonce) + window
-
-        client = getattr(worker, "client", None)
-        tm_query = getattr(getattr(client, "tendermint", None), "query", None) or getattr(
-            getattr(client, "tx_manager", None), "tendermint_client", None
-        )
-        get_latest_block = getattr(tm_query, "get_latest_block", None)
-        if not callable(get_latest_block):
-            return False
-
-        from allora_sdk.rpc_client.protos.cosmos.base.tendermint.v1beta1 import (  # type: ignore[import-not-found]
-            GetLatestBlockRequest,
-        )
-
-        resp = await cast(Callable[[Any], Awaitable[Any]], get_latest_block)(GetLatestBlockRequest())
-        block = getattr(resp, "sdk_block", None) or getattr(resp, "block", None)
-        header = getattr(block, "header", None)
-        height = int(getattr(header, "height", 0) or 0)
-        return height > 0 and height >= timeout_height
-    except Exception as exc:  # noqa: BLE001
-        note_degraded(__name__, "check_window_closed", exc)
-        return False
-
-
-def _wrap_use_case_transient_retry(
-    worker: Any,
-    spec: AlloraTopicSpec,
-    cfg: AlloraVolConfig,
-    *,
-    sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
-    window_closed_fn: Callable[[Any, int], Awaitable[bool]] | None = None,
-    confirm_onchain_fn: Callable[[str, int], Awaitable[str | None]] | None = None,
-) -> None:
-    """Wrap ``worker.use_case.submit`` with bounded retry for transient node/mempool errors."""
-    use_case = getattr(worker, "use_case", None)
-    if use_case is None:
-        return
-    orig_submit_raw = getattr(use_case, "submit", None)
-    if not callable(orig_submit_raw):
-        return
-    if getattr(orig_submit_raw, "_hl_transient_retry_wrapped", False):
-        return
-    orig_submit = cast(Callable[..., Awaitable[Any]], orig_submit_raw)
-
-    topic_id = spec.topic_id_for(cfg.network)
-    use_jitter = sleep_fn is asyncio.sleep
-    check_closed = window_closed_fn or _is_submission_window_closed
-    closed_nonces: set[int] = set()
-
-    async def _default_confirm_onchain(addr: str, nonce_int: int) -> str | None:
-        return await asyncio.to_thread(_lookup_confirmed_nonce_onchain, cfg, spec, addr, nonce_int)
-
-    confirm_onchain = confirm_onchain_fn or _default_confirm_onchain
-
-    def _mark_closed(nonce_int: int | None) -> None:
-        if nonce_int is None:
-            return
-        closed_nonces.add(nonce_int)
-        if len(closed_nonces) > 256:
-            for old_nonce in sorted(closed_nonces)[: len(closed_nonces) - 256]:
-                closed_nonces.discard(old_nonce)
-        submitted_nonces = getattr(worker, "submitted_nonces", None)
-        add_fn = getattr(submitted_nonces, "add", None)
-        if callable(add_fn):
-            add_fn(nonce_int)
-
-    async def _retrying_submit(nonce: Any, account_seq: Any = None) -> Any:
-        try:
-            nonce_int: int | None = int(nonce)
-        except (TypeError, ValueError):
-            nonce_int = None
-
-        if nonce_int is not None and nonce_int in closed_nonces:
-            return _to_tx_expired_error(
-                RuntimeError(f"submission window already closed for nonce {nonce_int}"),
-                nonce=nonce_int,
-            )
-
-        attempts = 0
-        last_reason: str | None = None
-        while True:
-            result = await orig_submit(nonce, account_seq)
-            _attach_submit_meta(result, nonce=nonce_int)
-
-            if _is_already_submitted_error(result):
-                converted = _to_already_submitted_error(cast(Exception, result), nonce=nonce_int)
-                if attempts > 0:
-                    _record_submit_telemetry(
-                        cfg,
-                        spec,
-                        event="transient_recovered",
-                        nonce=nonce_int,
-                        reason=last_reason,
-                    )
-                    logger.info(
-                        "Recovered transient submit error %s topic_id=%d nonce=%s after %d retry(ies) (reason=%s)",
-                        spec.name,
-                        topic_id,
-                        nonce,
-                        attempts,
-                        last_reason,
-                    )
-                return converted
-
-            if _is_window_closed_error(result):
-                _mark_closed(nonce_int)
-                return result
-
-            reason = _classify_transient_submit_error(result)
-            if reason is None:
-                if attempts > 0 and not isinstance(result, Exception):
-                    _record_submit_telemetry(
-                        cfg,
-                        spec,
-                        event="transient_recovered",
-                        nonce=nonce_int,
-                        reason=last_reason,
-                    )
-                    logger.info(
-                        "Recovered transient submit error %s topic_id=%d nonce=%s after %d retry(ies) (reason=%s)",
-                        spec.name,
-                        topic_id,
-                        nonce,
-                        attempts,
-                        last_reason,
-                    )
-                return result
-
-            if reason == "account_sequence_mismatch" and nonce_int is not None:
-                worker_addr = getattr(worker, "address", None)
-                if isinstance(worker_addr, str) and worker_addr.strip():
-                    confirmed_hash = await confirm_onchain(worker_addr, nonce_int)
-                    if confirmed_hash:
-                        if attempts > 0:
-                            _record_submit_telemetry(
-                                cfg,
-                                spec,
-                                event="transient_recovered",
-                                nonce=nonce_int,
-                                reason=last_reason,
-                            )
-                        logger.info(
-                            "Confirmed on-chain after AccountSequenceMismatchError %s topic_id=%d nonce=%d tx_hash=%s",
-                            spec.name,
-                            topic_id,
-                            nonce_int,
-                            confirmed_hash,
-                        )
-                        return _to_already_submitted_error(
-                            cast(Exception, result),
-                            nonce=nonce_int,
-                            confirmed_tx_hash=confirmed_hash,
-                        )
-
-            if nonce_int is not None and await check_closed(worker, nonce_int):
-                _mark_closed(nonce_int)
-                logger.info(
-                    "Submission window already closed for %s topic_id=%d nonce=%d (skipping %s retry)",
-                    spec.name,
-                    topic_id,
-                    nonce_int,
-                    reason,
-                )
-                return _to_tx_expired_error(cast(Exception, result), nonce=nonce_int)
-
-            ctx = getattr(worker, "_ctx", None)
-            is_cancelled = getattr(ctx, "is_cancelled", None)
-            if callable(is_cancelled) and is_cancelled():
-                return result
-
-            if attempts >= cfg.submit_transient_max_retries:
-                _record_submit_telemetry(
-                    cfg,
-                    spec,
-                    event="transient_exhausted",
-                    nonce=nonce_int,
-                    reason=reason,
-                    error=str(result),
-                )
-                logger.warning(
-                    "Transient submit retries exhausted %s topic_id=%d nonce=%s reason=%s attempts=%d err=%s",
-                    spec.name,
-                    topic_id,
-                    nonce,
-                    reason,
-                    attempts,
-                    result,
-                )
-                return result
-
-            last_reason = reason
-            delay = min(
-                cfg.submit_transient_retry_max_secs,
-                cfg.submit_transient_retry_base_secs * (1.5**attempts),
-            )
-            if use_jitter:
-                delay += random.uniform(0.0, 0.75)
-            attempts += 1
-            _record_submit_telemetry(cfg, spec, event="transient_retry", nonce=nonce_int, reason=reason)
-            logger.warning(
-                "Transient submit error %s topic_id=%d nonce=%s reason=%s; retry %d/%d in %.2fs",
-                spec.name,
-                topic_id,
-                nonce,
-                reason,
-                attempts,
-                cfg.submit_transient_max_retries,
-                delay,
-            )
-            await sleep_fn(delay)
-
-    _retrying_submit._hl_transient_retry_wrapped = True  # type: ignore[attr-defined]
-    use_case.submit = _retrying_submit
 
 
 def _ensure_wallet_file(wallet_path: Path) -> str:
@@ -723,7 +392,14 @@ def train_topic_model(
     if spot_df.empty:
         raise ValueError(f"No 1m spot data available for {spec.name}")
 
-    spot_feats = build_spot_vol_features(spot_df)
+    dvol_daily, funding_1h = _load_dvol_and_funding(
+        spec,
+        cfg,
+        refresh_data=refresh_data,
+        lookback_days=cfg.lookback_days,
+        client=client,
+    )
+    spot_feats = build_spot_vol_features(spot_df, dvol_daily=dvol_daily, funding_1h=funding_1h)
     if spec.use_btc_spillover:
         btc_df = _load_btc_spot_1m(cfg, refresh_data=refresh_data, spot_days=cfg.lookback_days, client=client)
         spot_feats = pd.concat([spot_feats, build_btc_spillover_features(spot_df, btc_df)], axis=1)
@@ -815,16 +491,19 @@ def predict_topic_once(
         or not isinstance(meta, dict)
         or (time.time() - float(meta.get("trained_at_epoch") or 0.0)) > cfg.retrain_hours * 3600.0
     )
+    trained_now = False
     if stale_model:
         if not auto_train:
             raise FileNotFoundError(f"Model missing or stale for {spec.name}: {pkl_path}")
         meta = train_topic_model(spec, cfg, refresh_data=refresh_data, client=client)
+        trained_now = True
 
+    infer_refresh = refresh_data and not trained_now
     model = HybridVolModel.load(pkl_path)
     spot_df, perp_5m, oi_5m, taker_5m = _load_cached_data(
         spec,
         cfg,
-        refresh_data=refresh_data,
+        refresh_data=infer_refresh,
         spot_days=cfg.inference_lookback_days,
         micro_days=cfg.inference_lookback_days,
         client=client,
@@ -832,11 +511,18 @@ def predict_topic_once(
     if spot_df.empty:
         raise ValueError(f"No 1m spot bars available for inference on {spec.name}")
 
-    spot_feats = build_spot_vol_features(spot_df)
+    dvol_daily, funding_1h = _load_dvol_and_funding(
+        spec,
+        cfg,
+        refresh_data=infer_refresh,
+        lookback_days=max(cfg.inference_lookback_days, 7),
+        client=client,
+    )
+    spot_feats = build_spot_vol_features(spot_df, dvol_daily=dvol_daily, funding_1h=funding_1h)
     if spec.use_btc_spillover:
         btc_df = _load_btc_spot_1m(
             cfg,
-            refresh_data=refresh_data,
+            refresh_data=infer_refresh,
             spot_days=cfg.inference_lookback_days,
             client=client,
         )
@@ -898,6 +584,49 @@ def load_allora_status(cfg: AlloraVolConfig, specs: tuple[AlloraTopicSpec, ...])
     }
 
 
+def _build_sdk_network_config(
+    cfg: AlloraVolConfig,
+    network_cfg_cls: Any,
+    active_grpc_url: str | None,
+) -> Any:
+    """Build ``AlloraNetworkConfig`` for one worker attempt and apply ``query_timeout_secs``."""
+    net_kwargs: dict[str, Any] = {
+        "congestion_aware_fees": cfg.congestion_aware_fees,
+        "gas_price_cache_ttl_secs": cfg.gas_price_cache_ttl_secs,
+        "grpc_max_connection_age_secs": cfg.grpc_max_connection_age_secs,
+        "grpc_drain_window_secs": cfg.grpc_drain_window_secs,
+    }
+    if active_grpc_url:
+        net_kwargs["url"] = active_grpc_url
+    if cfg.websocket_url:
+        net_kwargs["websocket_url"] = cfg.websocket_url
+    network_cfg = (
+        network_cfg_cls.testnet(**net_kwargs)
+        if cfg.network == "testnet"
+        else network_cfg_cls.mainnet(**net_kwargs)
+    )
+    if not isinstance(network_cfg, str):
+        try:
+            network_cfg.query_timeout_secs = cfg.query_timeout_secs
+        except (AttributeError, TypeError) as exc:
+            note_degraded(__name__, "set_query_timeout_secs", exc)
+    return network_cfg
+
+
+async def _close_worker_client(worker: Any, spec_name: str) -> None:
+    """Close ``worker.client`` cleanly whether ``close()`` is sync or async."""
+    worker_client = getattr(worker, "client", None)
+    close_fn = getattr(worker_client, "close", None)
+    if not callable(close_fn):
+        return
+    try:
+        close_res = close_fn()
+        if asyncio.iscoroutine(close_res):
+            await close_res
+    except Exception as close_exc:  # noqa: BLE001
+        note_degraded(__name__, f"close_worker_client_{spec_name}", close_exc)
+
+
 async def _run_sdk_topic_worker(
     spec: AlloraTopicSpec,
     cfg: AlloraVolConfig,
@@ -931,19 +660,19 @@ async def _run_sdk_topic_worker(
         note_degraded(__name__, "import_grpc_error", exc)
     retryable = tuple(retryable_list)
 
+    sanity_check_cfg: Any = None
+    try:
+        from allora_sdk.worker.inferer import SanityCheckConfig  # type: ignore[import-not-found]
+
+        sanity_check_cfg = SanityCheckConfig(enabled=cfg.sanity_check_enabled)
+    except (ImportError, TypeError) as exc:
+        note_degraded(__name__, "import_sanity_check_config", exc)
+
     if start_delay_s > 0.0:
         await asyncio.sleep(start_delay_s)
 
-    net_kwargs: dict[str, Any] = {"congestion_aware_fees": cfg.congestion_aware_fees}
-    if cfg.grpc_url:
-        net_kwargs["url"] = cfg.grpc_url
-    if cfg.websocket_url:
-        net_kwargs["websocket_url"] = cfg.websocket_url
-    network_cfg = (
-        AlloraNetworkConfig.testnet(**net_kwargs)
-        if cfg.network == "testnet"
-        else AlloraNetworkConfig.mainnet(**net_kwargs)
-    )
+    grpc_urls = cfg.effective_grpc_urls
+    grpc_idx = 0
     wallet_cfg = AlloraWalletConfig(mnemonic_file=str(wallet_path))
     topic_id = spec.topic_id_for(cfg.network)
 
@@ -969,6 +698,12 @@ async def _run_sdk_topic_worker(
 
     attempts = 0
     while True:
+        worker: Any = None
+        failover_restart = False
+        consecutive_transport_failures = 0
+        active_grpc_url = grpc_urls[grpc_idx % len(grpc_urls)] if grpc_urls else None
+        network_cfg = _build_sdk_network_config(cfg, AlloraNetworkConfig, active_grpc_url)
+
         try:
             # Share one asyncio.Lock across topic workers using the same wallet to avoid sequence collisions.
             worker = AlloraWorker.inferer(
@@ -978,40 +713,66 @@ async def _run_sdk_topic_worker(
                 api_key=api_key,
                 fee_tier=FeeTier.PRIORITY,
                 polling_interval=cfg.polling_interval_secs,
+                simulate_gas_from_start=cfg.simulate_gas_from_start,
+                base_gas=cfg.base_gas,
+                gas_adjustment=cfg.gas_adjustment,
                 account_sequence_retry_delay=cfg.account_sequence_retry_delay_secs,
+                sanity_check=sanity_check_cfg,
                 run=_run_model,
                 lock=submission_lock,
                 show_banner=(show_banner and attempts == 0),
             )
             _wrap_use_case_transient_retry(worker, spec, cfg)
-            logger.info("Starting Allora worker %s (network=%s topic_id=%d)", spec.name, cfg.network, topic_id)
+            logger.info(
+                "Starting Allora worker %s (network=%s topic_id=%d grpc=%s)",
+                spec.name, cfg.network, topic_id, active_grpc_url or "sdk-default",
+            )
             async for result in worker.run():
                 if isinstance(result, Exception):
+                    nonce = getattr(result, "nonce", None) or getattr(result, "_hl_nonce", None)
                     if _is_already_submitted_error(result):
-                        nonce = getattr(result, "nonce", None) or getattr(result, "_hl_nonce", None)
+                        consecutive_transport_failures = 0
                         confirmed_tx_hash = getattr(result, "_hl_confirmed_tx_hash", None)
                         if confirmed_tx_hash:
                             _record_submission(cfg, spec, tx_hash=str(confirmed_tx_hash), nonce=nonce)
                             logger.info(
                                 "Confirmed on-chain submission %s topic_id=%d nonce=%s tx_hash=%s",
-                                spec.name,
-                                topic_id,
-                                nonce,
-                                confirmed_tx_hash,
+                                spec.name, topic_id, nonce, confirmed_tx_hash,
                             )
                         else:
                             _record_submit_telemetry(cfg, spec, event="already_submitted", nonce=nonce)
                             logger.info(
                                 "Already submitted on-chain %s topic_id=%d nonce=%s",
-                                spec.name,
-                                topic_id,
-                                nonce,
+                                spec.name, topic_id, nonce,
                             )
+                    elif _is_window_closed_error(result):
+                        _record_submit_telemetry(cfg, spec, event="expired", nonce=nonce)
+                        logger.info(
+                            "Submission window expired %s topic_id=%d nonce=%s: %s",
+                            spec.name, topic_id, nonce, result,
+                        )
                     else:
                         note_degraded(__name__, f"sdk_worker_{spec.name}", result)
                         _record_submit_telemetry(cfg, spec, event="error", error=str(result))
                         logger.warning("Allora worker error %s topic_id=%d: %s", spec.name, topic_id, result)
+                        if _is_transport_failure(result):
+                            consecutive_transport_failures += 1
+                            if consecutive_transport_failures >= 2 and len(grpc_urls) > 1:
+                                next_url = grpc_urls[(grpc_idx + 1) % len(grpc_urls)]
+                                logger.warning(
+                                    "Failing over gRPC endpoint for %s topic_id=%d after %d transport failures: %s -> %s",
+                                    spec.name, topic_id, consecutive_transport_failures, active_grpc_url, next_url,
+                                )
+                                stop_fn = getattr(worker, "stop", None)
+                                if callable(stop_fn):
+                                    stop_res = stop_fn()
+                                    if asyncio.iscoroutine(stop_res):
+                                        await stop_res
+                                grpc_idx = (grpc_idx + 1) % len(grpc_urls)
+                                failover_restart = True
+                                break
                 else:
+                    consecutive_transport_failures = 0
                     tx_result = getattr(result, "tx_result", None)
                     tx_hash = getattr(result, "tx_hash", None) or getattr(tx_result, "txhash", None)
                     nonce = (
@@ -1021,21 +782,27 @@ async def _run_sdk_topic_worker(
                     )
                     _record_submission(cfg, spec, tx_hash=tx_hash, nonce=nonce)
                     logger.info("Submitted %s topic_id=%d nonce=%s tx_hash=%s", spec.name, topic_id, nonce, tx_hash)
+            if failover_restart:
+                attempts += 1
+                if max_retries is not None and attempts >= max_retries:
+                    return
+                continue
             return
         except retryable as exc:
             attempts += 1
+            if _is_transport_failure(exc) and len(grpc_urls) > 1:
+                grpc_idx = (grpc_idx + 1) % len(grpc_urls)
             note_degraded(__name__, f"sdk_worker_restart_{spec.name}", exc)
             logger.warning(
                 "Allora worker %s topic_id=%d failed (attempt=%d): %s; retrying in %.1fs",
-                spec.name,
-                topic_id,
-                attempts,
-                exc,
-                retry_delay_s,
+                spec.name, topic_id, attempts, exc, retry_delay_s,
             )
             if max_retries is not None and attempts >= max_retries:
                 raise
             await asyncio.sleep(retry_delay_s)
+        finally:
+            if worker is not None:
+                await _close_worker_client(worker, spec.name)
 
 
 def run_allora_vol_workers(
