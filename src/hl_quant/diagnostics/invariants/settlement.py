@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from hl_quant.common.io import read_json_safe
+from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.diagnostics.health_sla import _f, _opt_f
 from hl_quant.diagnostics.invariants.context import InvariantContext
 from hl_quant.diagnostics.invariants.result import make_invariant
@@ -30,7 +30,7 @@ def check_inv07(ctx: InvariantContext) -> dict[str, Any]:
             t_op_ms = int(_f(t.get("opened_at_ms"), 0))
             if t_op_ms > 0 and t_op_ms < cutoff_ms:
                 continue
-        lag = _opt_f((t.get("event_timing") or {}).get("opened_lag_sec"))
+        lag = _opt_f(dict_or_empty(t.get("event_timing")).get("opened_lag_sec"))
         if lag is None:
             continue
         if str(t.get("status") or "") == "open":

@@ -72,6 +72,6 @@ def render_scenario(scenario: dict[str, Any], root: Path) -> str:
     """Key order is part of the snapshot (no ``sort_keys``); an exception of the entrypoint is a result too."""
     try:
         doc = {"result": to_jsonable(call_scenario(scenario, root))}
-    except Exception as exc:  # noqa: BLE001 - the Doctor does not guard its checks: which error escapes is behaviour
+    except Exception as exc:  # noqa: BLE001 - only the checks are guarded: which error of their inputs escapes is behaviour
         doc = {"raised": f"{type(exc).__name__}: {exc}"}
     return (json.dumps(doc, indent=1, ensure_ascii=False) + "\n").replace(str(root), ROOT_TOKEN)

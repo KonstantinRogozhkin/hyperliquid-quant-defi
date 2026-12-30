@@ -632,12 +632,12 @@ def build_doctor_diagnostics_payload(
             continue
         if str(t.get("strategy_id") or t.get("strategy") or "") != "micro_alpha_paper":
             continue
-        lag_v = _opt_f((t.get("event_timing") or {}).get("opened_lag_sec"))
+        lag_v = _opt_f(dict_or_empty(t.get("event_timing")).get("opened_lag_sec"))
         if lag_v is None:
             continue
         if lag_v < -300.0 or lag_v > -5.0:
             phase_errs.append(t)
-    max_lag = max((abs(_f((t.get("event_timing") or {}).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
+    max_lag = max((abs(_f(dict_or_empty(t.get("event_timing")).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
     checks.append(
         _make_check(
             "EVENT_CRON_PHASE_ERROR",

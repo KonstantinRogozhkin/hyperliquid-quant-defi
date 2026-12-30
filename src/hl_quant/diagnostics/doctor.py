@@ -124,11 +124,13 @@ def evaluate_system_invariants(
         autopilot_attr=autopilot_attr,
         now_ms=now_ms,
     )
-    invariants = [check(ctx) for check in INVARIANT_CHECKS]
+    invariants = [item.run(ctx) for item in INVARIANT_CHECKS]
+    # The inputs of a check that failed may fail here too, and it is UNKNOWN already.
+    testnet_checked = any(inv["id"] == "INV-12" and inv["status"] != "UNKNOWN" for inv in invariants)
     mark_unverified(
         invariants,
         find_data_gaps(data_root, overview, now_ms=ctx.now_ms, has_trades=ctx.has_trades),
-        testnet_enforced=ctx.testnet.enforced,
+        testnet_enforced=testnet_checked and ctx.testnet.enforced,
     )
 
     pass_cnt = sum(1 for inv in invariants if inv["status"] == "PASS")
