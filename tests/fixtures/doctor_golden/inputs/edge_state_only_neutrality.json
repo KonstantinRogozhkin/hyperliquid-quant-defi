@@ -1,0 +1,98 @@
+{
+ "call": "evaluate_system_invariants",
+ "now_ms": 1796760000000,
+ "env": {},
+ "kwargs": {
+  "now_ms": 1796760000000,
+  "autopilot_attr": {
+   "unattributed_pnl_usd": 0.0,
+   "sleeves": [],
+   "rebalances": []
+  },
+  "analytics": {
+   "leaderboard": [
+    {
+     "strategy_id": "stat_arb_paper",
+     "neutrality_audit": {
+      "is_hedged_structure": false,
+      "max_net_directional_pct_nav": 6.0,
+      "max_net_directional_usd_24h": 1500.0
+     }
+    }
+   ]
+  },
+  "trades_payload": {
+   "trades": [
+    {
+     "status": "closed",
+     "strategy_id": "micro_alpha_paper",
+     "pair": "ETH",
+     "closed_at_ms": 1796756400000,
+     "event_timing": {
+      "opened_lag_sec": -60.0,
+      "avg_unhedged_beta_usd": 700.0
+     }
+    }
+   ]
+  },
+  "overview": {
+   "autopilot": {
+    "starting_capital_usd": 250000.0,
+    "gross_equity_usd": 251000.0,
+    "net_equity_usd": 250900.0,
+    "last_tick_ms": 1796756400000,
+    "sleeve_allocations_usd": {
+     "hip3_paper": 40000.0
+    }
+   },
+   "micro_alpha_paper": {
+    "equity_usd": 20000.0,
+    "last_tick_ms": 1796756400000,
+    "avg_unhedged_beta_usd": 10.0,
+    "positions": {
+     "E": {
+      "status": "open",
+      "notional_usd": 900.0
+     },
+     "F": {
+      "status": "closed",
+      "notional_usd": 9.0
+     },
+     "j": 1
+    },
+    "settlement_positions": {
+     "BTC": {
+      "beta_hedged": true,
+      "unhedged_beta_usd": 300.0,
+      "opened_lag_sec": -30.0
+     },
+     "ETH": {
+      "notional_usd": 400.0,
+      "opened_lag_sec": -20.0
+     },
+     "j": 2
+    }
+   },
+   "hip3_paper": {
+    "equity_usd": 30000.0,
+    "last_tick_ms": 1796756400000,
+    "net_delta_pct": 5.5,
+    "margin_buffer_usd": 4000.0
+   },
+   "mm_session": {
+    "observed_at_ms": 1796760000000,
+    "active_universe": [
+     "BTC"
+    ],
+    "summaries": {
+     "BTC": {
+      "coin": "BTC",
+      "calibration_age_min": 20.0
+     }
+    }
+   }
+  }
+ },
+ "file_age_min": {},
+ "files": {}
+}

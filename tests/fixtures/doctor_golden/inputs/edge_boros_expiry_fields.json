@@ -1,0 +1,43 @@
+{
+ "call": "evaluate_system_invariants",
+ "now_ms": 1796760000000,
+ "env": {},
+ "kwargs": {
+  "now_ms": 1796760000000,
+  "window": "itd",
+  "autopilot_attr": {
+   "unattributed_pnl_usd": 0.0,
+   "sleeves": [],
+   "rebalances": []
+  },
+  "trades_payload": {
+   "trades": [
+    {
+     "status": "closed",
+     "strategy_id": "boros_paper",
+     "pair": "B-CLOSED",
+     "closed_at_ms": 1796742000000,
+     "days_to_maturity": 5.0,
+     "exit_diagnostics": {
+      "min_payback_hours_at_entry": 100.0
+     }
+    },
+    {
+     "status": "closed",
+     "strategy": "boros_paper",
+     "pair": "B-FLAG",
+     "closed_at_ms": 1796738400000,
+     "entry_decision_audit": {
+      "payback_exceeds_maturity": true
+     }
+    }
+   ]
+  }
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_boros_paper/state.json": {
+   "__text__": "{\"equity_usd\": 24000.0, \"last_tick_ms\": 1796756400000, \"positions\": {\"junk\": \"x\", \"A\": {\"symbol\": \"A\", \"entry_days_to_maturity\": 10.0, \"breakeven_days\": 9.0}, \"B\": {\"days_to_maturity\": 4.0, \"min_payback_hours_at_entry\": 90.0}, \"C\": {\"hours_to_maturity\": 400.0, \"min_payback_hours_at_entry\": 20.0}, \"D\": {\"symbol\": \"D\"}}}"
+  }
+ }
+}

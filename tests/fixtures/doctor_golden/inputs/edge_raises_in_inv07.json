@@ -1,0 +1,26 @@
+{
+ "call": "evaluate_system_invariants",
+ "now_ms": 1796760000000,
+ "env": {},
+ "kwargs": {
+  "now_ms": 1796760000000,
+  "autopilot_attr": {
+   "unattributed_pnl_usd": 0.0,
+   "sleeves": [],
+   "rebalances": []
+  },
+  "trades_payload": {
+   "trades": [
+    {
+     "status": "closed",
+     "strategy_id": "micro_alpha_paper",
+     "pair": "ETH",
+     "closed_at_ms": 1796756400000,
+     "event_timing": "late"
+    }
+   ]
+  }
+ },
+ "file_age_min": {},
+ "files": {}
+}

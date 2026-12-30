@@ -1,0 +1,22 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_post_release_11h_fixes_and_20pct_apy.py::test_inv09_passes_on_fresh_safe_toxicity_pause_and_fails_when_stale",
+ "now_ms": 1796820000000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "24h",
+  "now_ms": 1796820000000
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_mm_calibration/calibration.json": {
+   "__text__": "{\n  \"xyz:TSLA\": {\n    \"coin\": \"xyz:TSLA\",\n    \"observed_at_ms\": 1796818500000,\n    \"calibration_ok\": false,\n    \"toxic_at_calibration\": true\n  }\n}"
+  },
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{\n  \"observed_at_ms\": 1796820000000,\n  \"active_universe\": [\n    \"xyz:TSLA\"\n  ],\n  \"summaries\": {\n    \"xyz:TSLA\": {\n      \"coin\": \"xyz:TSLA\",\n      \"paused\": true,\n      \"pause_reason\": \"toxic_at_calibration\",\n      \"calibration_ok\": false,\n      \"calibration_age_min\": 25.0,\n      \"tkan_tilt_bps\": 0.02\n    }\n  }\n}"
+  }
+ }
+}

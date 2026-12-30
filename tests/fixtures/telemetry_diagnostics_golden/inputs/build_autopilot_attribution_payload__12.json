@@ -1,0 +1,98 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "test": "tests/test_diagnostics_stress_doctor_gates_fixes.py::test_m5_inv02_and_allocator_churn_since_deploy_and_overlay_cost",
+ "now_ms": 1798646059697,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "overview": null,
+  "analytics": null,
+  "window": "since_deploy",
+  "build_sha": null,
+  "built_at": null,
+  "epoch_id": null
+ },
+ "file_age_min": {},
+ "files": {
+  "deploy_epoch.json": {
+   "__text__": "{\n  \"build_sha\": \"sha_m5\",\n  \"epoch_id\": \"sha_m5\",\n  \"cutoff_ms\": 1798638859682,\n  \"started_at_utc\": \"2026-12-30 13:54:19 UTC\",\n  \"last_seen_ms\": 1798638859682,\n  \"last_seen_utc\": \"2026-12-30 13:54:19 UTC\",\n  \"history\": []\n}"
+  },
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "reason",
+     "turnover_usd",
+     "cost_usd",
+     "optimizer_target_jump_pct",
+     "gross_equity_usd"
+    ],
+    "dtypes": {
+     "ts_ms": "int64",
+     "reason": "str",
+     "turnover_usd": "float64",
+     "cost_usd": "float64",
+     "optimizer_target_jump_pct": "float64",
+     "gross_equity_usd": "float64"
+    },
+    "data": [
+     [
+      1798624459682,
+      "weight_drift",
+      80000.0,
+      100.0,
+      45.0,
+      100000.0
+     ],
+     [
+      1798642459682,
+      "weight_drift",
+      5000.0,
+      2.5,
+      3.0,
+      100000.0
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"gross_equity_usd\": 100000.0,\n  \"net_equity_usd\": 100000.0,\n  \"last_tick_ms\": 1798646059682,\n  \"sleeves\": [\n    {\n      \"name\": \"spot_perp_paper\",\n      \"actual_weight_pct\": 100.0,\n      \"allocation_usd\": 100000.0\n    }\n  ]\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "net_equity_usd",
+     "rebalanced",
+     "rebalance_cost_usd",
+     "overlay_rebal_cost_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "net_equity_usd": "float64",
+     "rebalanced": "bool",
+     "rebalance_cost_usd": "float64",
+     "overlay_rebal_cost_usd": "float64"
+    },
+    "data": [
+     [
+      1798642459682,
+      100000.0,
+      true,
+      2.5,
+      0.0
+     ],
+     [
+      1798646059682,
+      99982.0,
+      false,
+      18.0,
+      18.0
+     ]
+    ]
+   }
+  }
+ }
+}

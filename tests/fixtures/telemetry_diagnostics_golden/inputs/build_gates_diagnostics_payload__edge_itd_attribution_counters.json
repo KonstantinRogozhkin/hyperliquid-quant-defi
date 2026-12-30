@@ -1,0 +1,16 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "now_ms": 1796761500000,
+ "args": [],
+ "kwargs": {
+  "window": "itd"
+ },
+ "files": {
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\"observed_at_ms\": 1796761500000, \"fills_count\": 4, \"gate_rejections\": {\"spread_gate\": 6}, \"recent_gate_rejections\": [{\"ts_ms\": 1796761500000, \"symbol\": \"BTC\", \"apr_pct\": 0.0, \"reason\": \"spread_gate\"}]}"
+  },
+  "hl_xs_clv_pressure_paper/state.json": {
+   "__text__": "{\"gate_rejections\": {\"min_oi\": 1}, \"total_evaluated\": 50, \"gate_hourly_buckets\": {\"499076\": {\"passed\": 3, \"rejected\": 1}, \"x\": 1}}"
+  }
+ }
+}

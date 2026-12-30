@@ -1,0 +1,42 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "test": "tests/test_telemetry_invariants_and_timeline.py::test_metrics_and_doctor_count_only_in_window_hlp_redemptions",
+ "now_ms": 1798646066426,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "overview": {},
+  "analytics": null
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "before_weights_json",
+     "after_weights_json"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "before_weights_json": "str",
+     "after_weights_json": "str"
+    },
+    "data": [
+     [
+      1798386866419,
+      "{\"hlp_savings_reserve\": 0}",
+      "{\"hlp_savings_reserve\": 0.2}"
+     ],
+     [
+      1798473266419,
+      "{\"hlp_savings_reserve\": 0.2}",
+      "{\"hlp_savings_reserve\": 0.1}"
+     ]
+    ]
+   }
+  }
+ }
+}

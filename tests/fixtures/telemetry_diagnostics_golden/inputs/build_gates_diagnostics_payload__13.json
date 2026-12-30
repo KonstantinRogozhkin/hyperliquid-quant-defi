@@ -1,0 +1,18 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "test": "tests/test_audit_0ded5a8_micro_alpha_scheduler.py::test_telemetry_diagnostics_surfaces_boros_gate_rejections_not_100pct_pass",
+ "now_ms": 1798644074700,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "24h"
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_boros_paper/state.json": {
+   "__text__": "{\"equity_usd\": 25000.0, \"last_tick_ms\": 1798644074694, \"signals_passed_count\": 0, \"gate_rejections\": {\"below_ttm_hurdle\": 14, \"min_days_to_maturity\": 6, \"min_abs_fixed_apr\": 4}, \"recent_gate_rejections\": [{\"ts_ms\": 1798644074694, \"symbol\": \"HL-HYPE-28D\", \"venue\": \"boros\", \"apr_pct\": 3.5, \"reason\": \"below_ttm_hurdle\", \"detail\": \"edge < hurdle\"}], \"positions\": {}}"
+  }
+ }
+}

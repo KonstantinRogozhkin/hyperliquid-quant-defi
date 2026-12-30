@@ -170,7 +170,7 @@ def test_doctor_and_metrics_only_infer_lag_from_observed_event_time(tmp_path: Pa
 
 
 def test_breach_weights_all_collateral_before_display_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr("hl_quant.hl_diagnostics_doctor.resolve_tier0_benchmark_apr", lambda *a, **kw: 7.0)
+    monkeypatch.setattr("hl_quant.diagnostics.invariants.context.resolve_tier0_benchmark_apr", lambda *a, **kw: 7.0)
     positions = {
         f"SMALL{i}": {"notional_usd": 100, "margin_locked_usd": 100, "live_spread_apr_pct": -10}
         for i in range(10)
