@@ -88,7 +88,22 @@ def backtest(
     target_ledger = ledger_path or tl.default_ledger_path(ROOT)
 
     for name, mechanism, v_cfg in _build_variant_matrix(base):
-        res = run_backtest(panel, v_cfg, name=name)
+        run_panel = panel
+        if dataset == "binance-6y" and v_cfg.nmr_hedge_mode != "none":
+            from hl_quant.apps.nmr_hedge import MarketPanel
+
+            # Binance NMRUSDT perpetual only listed on 2023-06-22; avoid simulating pre-listing shorts on spot.
+            perp_mask = panel.close_4h.index >= "2023-06-22"
+            run_panel = MarketPanel(
+                dataset_name="binance_nmr_perp",
+                open_4h=panel.open_4h.loc[perp_mask],
+                high_4h=panel.high_4h.loc[perp_mask],
+                low_4h=panel.low_4h.loc[perp_mask],
+                close_4h=panel.close_4h.loc[perp_mask],
+                funding_4h=panel.funding_4h.loc[perp_mask],
+                notes=("Restricted to NMRUSDT perpetual listing period (>= 2023-06-22) with real funding.",),
+            )
+        res = run_backtest(run_panel, v_cfg, name=name)
         csv_path = returns_dir / f"{name}_fee{int(fee_rt_bps)}.csv"
         res.daily_returns[["day", "ret"]].to_csv(csv_path, index=False)
         results.append(res.summary)

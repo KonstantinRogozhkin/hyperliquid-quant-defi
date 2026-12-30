@@ -350,3 +350,8 @@ def test_paper_ledger_config_fingerprint_mismatch_and_hold_qty(tmp_path: Path) -
     )
     with pytest.raises(ValueError, match="config mismatch"):
         run_paper_tick(cfg2, panel=panel)
+
+    # Gap guard: if saved last_bar_ms precedes the fetched panel start, fail closed instead of skipping PnL.
+    later_panel = _make_panel(60, nmr_prices=np.full(60, 12.0), start="2026-06-01")
+    with pytest.raises(ValueError, match="ledger gap"):
+        run_paper_tick(cfg1, panel=later_panel)

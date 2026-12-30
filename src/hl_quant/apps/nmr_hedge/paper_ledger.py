@@ -154,6 +154,11 @@ def run_paper_tick(
         bars_processed = 1
     else:
         idx_ms = ((pd.DatetimeIndex(idx) - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1ms")).to_numpy(dtype="int64")
+        if last_ms < int(idx_ms[0]):
+            raise ValueError(
+                f"Forward-paper ledger gap: saved last_bar_ms={last_ms} precedes panel start {int(idx_ms[0])}; "
+                "cannot guarantee continuous PnL/liquidation accounting — fetch wider history or restart validation."
+            )
         new_mask = idx_ms > last_ms
         new_positions = [i for i, flag in enumerate(new_mask) if flag]
         decision = compute_live_target_positions(
