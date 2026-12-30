@@ -873,7 +873,7 @@ def train_and_predict_slot_specs(
                 "neutralization": neut,
                 "cross_horizon": ch_w,
                 "hl_weight": w_hl if hl_preds is not None else 0.0,
-                "n_hl_features": n_hl_feats if hl_preds is not None else 0,
+                "n_hl_features": n_hl_feats if (hl_preds is not None and w_hl > 0.0) else 0,
                 "notes": notes,
                 "submission_path": str(slot_path),
             }
@@ -1039,7 +1039,7 @@ def run_daily_multi_slot(
             client.download_training_dataset(cfg.training_version, train_path)
 
         meta_path = cfg.cache_dir / "meta_model.parquet"
-        if not meta_path.is_file() or (time.time() - meta_path.stat().st_mtime) > 86_400.0:
+        if not meta_path.is_file() or (time.time() - meta_path.stat().st_mtime) > 72_000.0:
             try:
                 client.download_meta_model(meta_path)
             except Exception as exc:

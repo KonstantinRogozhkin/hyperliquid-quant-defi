@@ -27,7 +27,7 @@
  "src/hl_quant/apps/cross_dex/exits.py::evaluate_exits": 250,
  "src/hl_quant/apps/cross_dex/sizing.py::size_entry": 426,
  "src/hl_quant/apps/cross_dex/tick.py::run_cross_dex_paper_tick": 231,
- "src/hl_quant/apps/crowdcent/colab_runner.py::run_daily_multi_slot_colab": 277,
+ "src/hl_quant/apps/crowdcent/colab_runner.py::run_daily_multi_slot_colab": 270,
  "src/hl_quant/apps/crowdcent/pipeline.py::run_benchmark": 267,
  "src/hl_quant/apps/crowdcent/v3_pipeline.py::run_v3_ablation": 248,
  "src/hl_quant/apps/crowdcent/v3_pipeline.py::train_and_predict_slot_specs": 296,
