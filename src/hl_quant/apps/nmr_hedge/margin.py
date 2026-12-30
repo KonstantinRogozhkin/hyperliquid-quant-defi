@@ -171,29 +171,36 @@ def mark_venue_bar_4h(
             bar_mmr_util_pct = util * 100.0
             account.max_mmr_util_pct = max(account.max_mmr_util_pct, bar_mmr_util_pct)
             if min_equity_floor_usd > 0.0 and intraday_eq <= min_equity_floor_usd:
-                # Only treat as a floor stop if the floor sits ABOVE maintenance margin at the stop price.
+                # Only treat as a floor stop if the fill stays within observed [low, high] and equity > stop MMR.
                 loss_limit = max(0.0, account.equity_usd - min_equity_floor_usd)
                 stop_frac = max(0.0, min(1.0, loss_limit / max(1e-12, -adverse_upnl))) if adverse_upnl < 0.0 else 0.0
                 stop_mmr = 0.0
                 stop_fee = 0.0
                 stop_turnover = 0.0
+                stop_pnl = 0.0
                 for c in held_coins:
                     q = account.positions_qty[c]
                     p_prev = float(prev_close.get(c, 0.0))
-                    p_adv = float(bar_high.get(c, p_prev)) if q < 0.0 else float(bar_low.get(c, p_prev))
-                    p_stop = p_prev + stop_frac * (p_adv - p_prev)
+                    p_hi = float(bar_high.get(c, p_prev))
+                    p_lo = float(bar_low.get(c, p_prev))
+                    p_adv = p_hi if q < 0.0 else p_lo
+                    p_stop_raw = p_prev + stop_frac * (p_adv - p_prev)
+                    # Clamp to observed candle range so gaps through the stop fill at worst feasible candle bound.
+                    p_stop = max(p_lo, min(p_hi, p_stop_raw))
+                    stop_pnl += q * (p_stop - p_prev)
                     stop_mmr += abs(q) * p_stop * risk_specs[c].mmr
                     stop_fee += abs(q) * p_stop * one_way_fee
                     stop_turnover += abs(q) * p_stop
-                if min_equity_floor_usd > stop_mmr:
+                stop_eq = account.equity_usd + stop_pnl
+                if stop_eq > stop_mmr:
                     deleveraged = True
                     account.deleverage_events += 1
                     account.total_turnover_usd += stop_turnover
-                    realized_delev_pnl = -loss_limit
+                    realized_delev_pnl = stop_pnl
                     fee_usd += stop_fee
                     account.total_price_pnl_usd += realized_delev_pnl
                     account.total_fees_usd += stop_fee
-                    account.equity_usd = max(0.0, account.equity_usd + realized_delev_pnl - stop_fee)
+                    account.equity_usd = max(0.0, stop_eq - stop_fee)
                     account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
                     account.positions_qty = {c: 0.0 for c in account.positions_qty}
                     return BarStepResult(
