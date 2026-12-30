@@ -20,6 +20,7 @@ from hl_quant.apps.allora import (  # noqa: E402
     AlloraVolConfig,
     load_allora_status,
     predict_topic_once,
+    query_onchain_submissions,
     resolve_topic_specs,
     run_allora_vol_workers,
     train_topic_model,
@@ -61,10 +62,21 @@ def status(
     assets: _ASSETS_OPT = None,
     network: _NETWORK_OPT = None,
     cache_dir: _CACHE_DIR_OPT = None,
+    onchain: Annotated[
+        bool,
+        typer.Option("--onchain/--no-onchain", help="Query Allora REST API for confirmed on-chain submissions."),
+    ] = False,
+    hours: Annotated[
+        float,
+        typer.Option("--hours", help="Lookback window in hours for --onchain verification."),
+    ] = 12.0,
 ) -> None:
     """Show configured 15m volatility topics, cached models, OOS metrics, and latest predictions."""
     cfg, specs = _bootstrap(assets=assets, network=network, cache_dir=cache_dir)
-    typer.echo(json.dumps(load_allora_status(cfg, specs), indent=2))
+    payload = load_allora_status(cfg, specs)
+    if onchain:
+        payload["onchain"] = query_onchain_submissions(cfg, specs, hours=hours)
+    typer.echo(json.dumps(payload, indent=2))
 
 
 @app.command()

@@ -19,6 +19,7 @@ from hl_quant.apps.allora.model import HybridVolModel, compute_vol_metrics
 from hl_quant.apps.allora.worker import (
     load_allora_status,
     predict_topic_once,
+    query_onchain_submissions,
     run_allora_vol_workers,
     train_topic_model,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "compute_volatility_target",
     "load_allora_status",
     "predict_topic_once",
+    "query_onchain_submissions",
     "resolve_topic_specs",
     "run_allora_vol_workers",
     "train_topic_model",

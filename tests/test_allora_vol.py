@@ -372,11 +372,13 @@ def test_sdk_topic_worker_isolates_transient_tx_error_and_uses_priority_fee(
 
     class _FakeNetworkConfig:
         @staticmethod
-        def testnet() -> str:
+        def testnet(**kwargs: object) -> str:
+            assert kwargs.get("congestion_aware_fees") is True
             return "testnet-cfg"
 
         @staticmethod
-        def mainnet() -> str:
+        def mainnet(**kwargs: object) -> str:
+            assert kwargs.get("congestion_aware_fees") is True
             return "mainnet-cfg"
 
     class _FakeWalletConfig:
@@ -608,3 +610,318 @@ def test_btc_cache_refresh_is_serialized_and_atomic_tmp_paths_unique(
 
     assert len(tmp_names) == 4
     assert len(set(tmp_names)) == 4
+
+
+def test_config_custom_node_urls_and_congestion_aware_fees(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.apps.allora.config import (
+        ALLORA_GRPC_URL_ENV_VAR,
+        ALLORA_REST_URL_ENV_VAR,
+        ALLORA_WEBSOCKET_URL_ENV_VAR,
+        DEFAULT_MAINNET_REST_URL,
+        DEFAULT_TESTNET_REST_URL,
+    )
+
+    monkeypatch.delenv(ALLORA_GRPC_URL_ENV_VAR, raising=False)
+    monkeypatch.delenv(ALLORA_WEBSOCKET_URL_ENV_VAR, raising=False)
+    monkeypatch.delenv(ALLORA_REST_URL_ENV_VAR, raising=False)
+
+    default_cfg = AlloraVolConfig.from_env(network="testnet")
+    assert default_cfg.congestion_aware_fees is True
+    assert default_cfg.grpc_url is None
+    assert default_cfg.websocket_url is None
+    assert default_cfg.rest_url is None
+    assert default_cfg.effective_rest_url == DEFAULT_TESTNET_REST_URL
+
+    mainnet_cfg = AlloraVolConfig.from_env(network="mainnet")
+    assert mainnet_cfg.effective_rest_url == DEFAULT_MAINNET_REST_URL
+
+    monkeypatch.setenv(ALLORA_GRPC_URL_ENV_VAR, "grpc+https://custom.node:443")
+    monkeypatch.setenv(ALLORA_WEBSOCKET_URL_ENV_VAR, "wss://custom.node/websocket")
+    monkeypatch.setenv(ALLORA_REST_URL_ENV_VAR, "https://custom-rest.node/")
+    custom_cfg = AlloraVolConfig.from_env(network="testnet")
+    assert custom_cfg.grpc_url == "grpc+https://custom.node:443"
+    assert custom_cfg.websocket_url == "wss://custom.node/websocket"
+    assert custom_cfg.effective_rest_url == "https://custom-rest.node"
+
+    with pytest.raises(ValueError):
+        AlloraVolConfig(submit_transient_max_retries=-1)
+    with pytest.raises(ValueError):
+        AlloraVolConfig(submit_transient_retry_base_secs=0.0)
+    with pytest.raises(ValueError):
+        AlloraVolConfig(submit_transient_retry_base_secs=5.0, submit_transient_retry_max_secs=2.0)
+
+
+def test_transient_submit_retry_recovers_mempool_full_and_nonce_lag(tmp_path: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from hl_quant.common.io import read_json_safe
+
+    class _FakeTxError(Exception):
+        def __init__(self, codespace: str, code: int, message: str) -> None:
+            super().__init__(message)
+            self.codespace = codespace
+            self.code = code
+
+    cfg = AlloraVolConfig(
+        network="testnet",
+        cache_dir=tmp_path / "hl_allora",
+        submit_transient_max_retries=4,
+        submit_transient_retry_base_secs=2.0,
+        submit_transient_retry_max_secs=10.0,
+    )
+    spec = resolve_topic_specs(["BTC"])[0]
+    outcomes: list[object] = [
+        _FakeTxError("sdk", 20, "mempool is full"),
+        _FakeTxError("emissions", 12, "unfulfilled nonce not found for topic 79"),
+        SimpleNamespace(tx_hash="0xabc123", nonce=101),
+    ]
+    calls = 0
+    delays: list[float] = []
+
+    async def _fake_submit(nonce: int, account_seq: int | None = None) -> object:
+        nonlocal calls
+        assert nonce == 101
+        assert account_seq is None
+        res = outcomes[calls]
+        calls += 1
+        return res
+
+    async def _fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    fake_worker = SimpleNamespace(use_case=SimpleNamespace(submit=_fake_submit), _ctx=None)
+    worker_mod._wrap_use_case_transient_retry(fake_worker, spec, cfg, sleep_fn=_fake_sleep)
+    final = asyncio.run(fake_worker.use_case.submit(101, None))
+
+    assert calls == 3
+    assert delays == [2.0, 3.0]
+    assert getattr(final, "tx_hash", None) == "0xabc123"
+
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    assert isinstance(state, dict)
+    entry = state["topics"][spec.name]
+    assert entry["transient_retry_count"] == 2
+    assert entry["transient_recovered_count"] == 1
+    assert entry["last_transient_reason"] == "unfulfilled_nonce_lag"
+
+
+def test_transient_submit_retry_stops_on_terminal_errors(tmp_path: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    class AlreadySubmittedError(Exception):
+        code = 13
+
+    class TxExpiredError(Exception):
+        code = 30
+
+    class _PermError(Exception):
+        codespace = "emissions"
+        code = 5
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", submit_transient_max_retries=3)
+    spec = resolve_topic_specs(["ETH"])[0]
+
+    for err in (AlreadySubmittedError("already"), TxExpiredError("expired"), _PermError("unauthorized")):
+        calls = 0
+        sleeps = 0
+
+        async def _fake_submit(_nonce: int, _seq: int | None = None, _err: Exception = err) -> object:
+            nonlocal calls
+            calls += 1
+            return _err
+
+        async def _fake_sleep(_delay: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+
+        fake_worker = SimpleNamespace(use_case=SimpleNamespace(submit=_fake_submit), _ctx=None)
+        worker_mod._wrap_use_case_transient_retry(fake_worker, spec, cfg, sleep_fn=_fake_sleep)
+        res = asyncio.run(fake_worker.use_case.submit(202, None))
+        assert res is err
+        assert calls == 1
+        assert sleeps == 0
+
+
+def test_transient_submit_retry_caps_at_max_retries(tmp_path: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from hl_quant.common.io import read_json_safe
+
+    class _MempoolFull(Exception):
+        codespace = "sdk"
+        code = 20
+
+    cfg = AlloraVolConfig(
+        network="testnet",
+        cache_dir=tmp_path / "hl_allora",
+        submit_transient_max_retries=2,
+        submit_transient_retry_base_secs=1.0,
+        submit_transient_retry_max_secs=5.0,
+    )
+    spec = resolve_topic_specs(["SOL"])[0]
+    calls = 0
+    delays: list[float] = []
+
+    async def _always_full(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal calls
+        calls += 1
+        return _MempoolFull("mempool is full")
+
+    async def _fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    fake_worker = SimpleNamespace(use_case=SimpleNamespace(submit=_always_full), _ctx=None)
+    worker_mod._wrap_use_case_transient_retry(fake_worker, spec, cfg, sleep_fn=_fake_sleep)
+    res = asyncio.run(fake_worker.use_case.submit(303, None))
+
+    assert isinstance(res, _MempoolFull)
+    assert calls == 3  # 1 initial + 2 retries
+    assert delays == [1.0, 1.5]
+
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    assert isinstance(state, dict)
+    entry = state["topics"][spec.name]
+    assert entry["transient_retry_count"] == 2
+    assert entry["transient_exhausted_count"] == 1
+    assert entry["error_count"] == 1
+
+
+def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    import json
+
+    import httpx
+
+    from hl_quant.common.io import write_json_atomic
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    spec = resolve_topic_specs(["BTC"])[0]
+    write_json_atomic(
+        cfg.cache_dir / "state.json",
+        {
+            "network": "testnet",
+            "worker_address": "allo1btc",
+            "worker_addresses": {"BTC_15M_VOL": "allo1btc"},
+            "topics": {},
+        },
+    )
+
+    seen_pages = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_pages
+        seen_pages += 1
+        if "pagination.key=page2" not in str(request.url):
+            body = {
+                "tx_responses": [
+                    {"txhash": "H1", "code": 0, "timestamp": "2026-12-30T11:30:00Z"},
+                    {"txhash": "H2_DUP", "code": 0, "timestamp": "2026-12-30T11:25:00Z"},
+                    {"txhash": "H3_FAIL", "code": 20, "timestamp": "2026-12-30T11:20:00Z"},
+                    {"txhash": "H4_OTHER_TOPIC", "code": 0, "timestamp": "2026-12-30T11:15:00Z"},
+                ],
+                "txs": [
+                    {
+                        "body": {
+                            "messages": [
+                                {
+                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
+                                    "topic_id": "79",
+                                    "nonce": {"block_height": "500"},
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "body": {
+                            "messages": [
+                                {
+                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
+                                    "topic_id": "79",
+                                    "nonce": {"block_height": "500"},
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "body": {
+                            "messages": [
+                                {
+                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
+                                    "topic_id": "79",
+                                    "nonce": {"block_height": "499"},
+                                }
+                            ]
+                        }
+                    },
+                    {
+                        "body": {
+                            "messages": [
+                                {
+                                    "@type": "/emissions.v9.InsertWorkerPayloadRequest",
+                                    "topic_id": "80",
+                                    "nonce": {"block_height": "501"},
+                                }
+                            ]
+                        }
+                    },
+                ],
+                "pagination": {"next_key": "page2"},
+            }
+            return httpx.Response(200, json=body)
+
+        body = {
+            "tx_responses": [
+                {"txhash": "H5_P2", "code": 0, "timestamp": "2026-12-30T10:00:00Z"},
+                {"txhash": "H6_OLD", "code": 0, "timestamp": "2026-12-29T00:00:00Z"},
+            ],
+            "txs": [
+                {
+                    "body": {
+                        "messages": [
+                            {
+                                "@type": "/emissions.v9.InsertWorkerPayloadRequest",
+                                "topic_id": "79",
+                                "nonce": {"block_height": "490"},
+                            }
+                        ]
+                    }
+                },
+                {
+                    "body": {
+                        "messages": [
+                            {
+                                "@type": "/emissions.v9.InsertWorkerPayloadRequest",
+                                "topic_id": "79",
+                                "nonce": {"block_height": "100"},
+                            }
+                        ]
+                    }
+                },
+            ],
+            "pagination": {"next_key": None},
+        }
+        return httpx.Response(200, json=body)
+
+    transport = httpx.MockTransport(_handler)
+    with httpx.Client(transport=transport) as client:
+        res = worker_mod.query_onchain_submissions(
+            cfg,
+            (spec,),
+            hours=12.0,
+            client=client,
+            now_utc=datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc),
+        )
+
+    assert seen_pages == 2
+    row = res["topics"][0]
+    assert row["confirmed_txs"] == 3
+    assert row["failed_txs"] == 1
+    assert row["confirmed_unique_nonces"] == 2
+    assert row["latest_confirmed_nonce"] == 500
+    assert row["latest_confirmed_tx_hash"] == "H1"
+    assert row["latest_confirmed_at_utc"] == "2026-12-30T11:30:00Z"
+    assert row["confirmed_per_hour"] == round(2 / 12.0, 2)
+    assert json.loads(json.dumps(res)) == res
