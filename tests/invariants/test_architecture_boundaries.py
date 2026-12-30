@@ -464,6 +464,35 @@ def test_sdk_adapter_passes_the_pinned_endpoint_and_takes_no_other() -> None:
     assert clients == 1, f"Expected exactly one exchange client in {path.name}, found {clients}"
 
 
+def test_exchange_clients_are_built_only_in_the_two_reviewed_modules() -> None:
+    """Rule 5b: the SDK's ``Exchange`` goes to Mainnet without ``base_url``, so nobody else may build or redirect one."""
+    allowed = {
+        "src/hl_quant/execution/adapters/hl_testnet_sdk.py",  # pinned to Testnet, checked above
+        "src/hl_quant/cross_usdc_micro_execution.py",  # CLI-only, behind require_mainnet_execution_opt_in()
+    }
+    found: set[str] = set()
+    redirects: list[str] = []
+    for path in [*_iter_py_files(PKG_ROOT), *_iter_py_files(REPO_ROOT / "scripts")]:
+        source = path.read_text(encoding="utf-8")
+        if "hyperliquid.exchange" not in source and "Exchange(" not in source and "base_url" not in source:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            if isinstance(node, ast.ImportFrom) and node.module == "hyperliquid.exchange":
+                found.add(rel)
+            elif isinstance(node, ast.Import) and any(a.name == "hyperliquid.exchange" for a in node.names):
+                found.add(rel)
+            elif isinstance(node, ast.Call) and (
+                getattr(node.func, "id", None) == "Exchange" or getattr(node.func, "attr", None) == "Exchange"
+            ):
+                found.add(rel)
+            elif isinstance(node, ast.Attribute) and node.attr == "base_url" and not isinstance(node.ctx, ast.Load):
+                if "exchange" in ast.unparse(node.value).lower():  # ``adapter._exchange.base_url = ...``
+                    redirects.append(f"{rel}:{node.lineno}")
+    assert found == allowed, f"Exchange clients outside the reviewed modules: {sorted(found ^ allowed)}"
+    assert not redirects, f"base_url of an exchange client is reassigned: {redirects}"
+
+
 def test_testnet_endpoint_is_defined_once_as_a_literal() -> None:
     """Rule 5c: ``TESTNET_API_URL`` is bound once in ``src/`` and ``scripts/``: a literal in ``execution/contracts.py``."""
     bindings: list[str] = []

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.diagnostics.health_sla import _ALL_PAPER_SLEEVE_FOLDERS, _MARKET_NEUTRAL_SLEEVES, _f, _opt_f
 from hl_quant.diagnostics.invariants.context import InvariantContext
@@ -51,8 +52,8 @@ def _ticks_peak(ticks_p: Path, min_ts_ms: int) -> tuple[bool, float, float]:
                             if p_val > peak_pct:
                                 peak_pct = p_val
                                 peak_usd = u_val
-        except Exception:
-            return found, peak_pct, peak_usd
+        except Exception as exc:
+            note_degraded(__name__, "net_delta_peak", exc)
     return found, peak_pct, peak_usd
 
 

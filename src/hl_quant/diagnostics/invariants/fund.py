@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.diagnostics.health_sla import _f, _opt_f
@@ -83,8 +84,8 @@ def _tick_ledger_costs(
                 bounds = ledger.bounds(eff_inv02_cutoff_ms) if ledger else None
                 if bounds is not None:
                     window_pnl_24h_usd = round(bounds[1] - bounds[0], 2)
-        except Exception:
-            return overlay_cost_24h, ticks_rebal_cost_24h, window_pnl_24h_usd
+        except Exception as exc:
+            note_degraded(__name__, "inv02_fund_ticks", exc)
     return overlay_cost_24h, ticks_rebal_cost_24h, window_pnl_24h_usd
 
 

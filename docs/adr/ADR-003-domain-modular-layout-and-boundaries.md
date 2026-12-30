@@ -71,7 +71,7 @@ Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_qua
 15. **No wall clock in pure code:** `domain/`, `alpha/`, `risk/` and `portfolio/` never call `time.time`, `time.monotonic`, `datetime.now`, `datetime.utcnow` or similar; callers pass the tick time. The only exceptions are pinned `now if now is not None else time.time()` fallbacks (`_CLOCK_FALLBACK_SITES`, may only shrink).
 
 Two ratchets next to it hold what the package rules cannot see:
-- `tests/invariants/test_import_cycles.py`: module-level imports form no cycle, and with function-local imports counted the largest group of modules that import each other in a circle has at most `MAX_COMPONENT_MODULES` members (7; it was 125 before 2026-12-30). The limit may only go down.
+- `tests/invariants/test_import_cycles.py`: module-level imports form no cycle, and with function-local imports counted the largest group of modules that import each other in a circle has at most `MAX_COMPONENT_MODULES` members (7; it was 125 before 2026-12-30). That measure leaves out the `__init__` files of parent packages, which Python also runs; with them the largest group is 46 (`MAX_COMPONENT_WITH_PACKAGES`, it was 287), and 29 modules are part of any cycle (`MAX_CYCLIC_MODULES`, it was 141). The limits may only go down.
 - `tests/invariants/test_function_length_ratchet.py`: no new function in `src/hl_quant/**` is longer than 200 lines, and the older long ones, frozen in `tests/fixtures/function_lengths_baseline.json`, may only shrink.
 
 The cron slots of the worker jobs are plain data in `common/job_schedule.py`, the only place with run times. The job table `scheduling/jobs/` and the read-only health view both read it, so the view does not load the worker; `tests/invariants/test_job_schedule_mirror.py` checks that both resolve the `*_HOURLY` flags alike.
@@ -79,7 +79,7 @@ The cron slots of the worker jobs are plain data in `common/job_schedule.py`, th
 ### 2.4 Strangler-Fig Migration Rules for Legacy Flat Modules
 Large legacy flat modules (`hl_mm_avellaneda_stoikov.py`, `hl_autopilot.py`, `hl_testnet_executor.py`) are migrated incrementally without big-bang rewrites:
 1. **Zero-Breakage Re-Export Shims:** Flat top-level modules (`instrument_registry.py`, `order_ledger.py`, `execution_core.py`, `market_data_bus.py`, `low_latency_runner.py`, `hl_analytics_risk.py`, `hl_autopilot.py`, ...) remain valid import paths re-exporting symbols from their new domain packages so existing scripts and tests never break. They are for callers outside the v2 packages only (rule 13); v2 code imports the canonical module.
-2. **Pure Core First:** Extract pure mathematical, pricing, calendar, and risk primitives out of legacy monoliths into `domain/`, `portfolio/`, and `treasury/` first—preserving `< 20 µs` p50 MM hot-loop latency (`make bench-mm`).
+2. **Pure Core First:** Extract pure mathematical, pricing, calendar, and risk primitives out of legacy monoliths into `domain/`, `portfolio/`, and `treasury/` first—preserving `< 20 µs` p50 MM hot-loop latency (`make bench-mm`; the unit test allows 50 µs on shared CI runners).
 3. **Edge Isolation Second:** Move external HTTP/WS/SDK/SQLite side effects exclusively behind `data/`, `storage/`, and `execution/adapters/`.
 4. **No Monolith Growth:** New features and config tuning MUST land in the modular v2 packages and declarative `config/` YAML files rather than expanding legacy flat files; legacy entrypoints delegate into the new components until retired.
 

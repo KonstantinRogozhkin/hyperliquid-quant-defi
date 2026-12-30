@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import dict_or_empty
 from hl_quant.diagnostics.telemetry._shared import _f, _opt_f, _read_json
 
@@ -25,7 +26,8 @@ class _AuditTally:
 def _json_or_none(raw_line: str) -> Any:
     try:
         return json.loads(raw_line)
-    except Exception:
+    except Exception as exc:
+        note_degraded(__name__, "audit_line", exc)
         return None
 
 
@@ -89,7 +91,8 @@ def _tally_audit(
     tn_rej, tn_recent_rej, tn_gate_breakdown = tally.rejections, tally.recent, tally.breakdown
     try:
         raw_lines = audit_path.read_text(encoding="utf-8").splitlines()
-    except Exception:
+    except Exception as exc:
+        note_degraded(__name__, "audit_log", exc)
         raw_lines = []
     for raw_line in raw_lines:
         raw_line = raw_line.strip()

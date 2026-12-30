@@ -2,8 +2,8 @@
 
 The document without ``view`` is the public contract and never changes shape. ``view=desk`` is what the Live
 Desk SPA polls: the same document without the branches that no screen reads. Paths are only ever removed, so
-everything the view keeps is equal to the full document; ``tests/test_overview_desk_view.py`` fails when the
-frontend starts to read a removed name.
+everything the view keeps is equal to the full document; ``frontend/src/__tests__/overviewDeskView.test.ts`` fails
+when the frontend starts to read a removed name (it parses the two tables below, so keep them plain literals).
 """
 
 from __future__ import annotations

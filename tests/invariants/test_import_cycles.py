@@ -12,8 +12,10 @@ loaded, tested or moved alone. This file measures the module graph and keeps two
 
 What is an edge: every ``import`` / ``from ... import`` of a ``hl_quant`` module, at any depth of the file, plus
 ``importlib.import_module("hl_quant...")`` with a literal name. ``from pkg import name`` points at ``pkg.name`` when
-that is a module, else at ``pkg``. Not counted: ``if TYPE_CHECKING:`` blocks (never executed) and the ``__init__`` of
-the parent packages, which Python runs on the way to a submodule.
+that is a module, else at ``pkg``. Not counted: ``if TYPE_CHECKING:`` blocks (never executed), imports whose name is
+computed at run time, and the ``__init__`` of the parent packages, which Python runs on the way to a submodule. An
+import placed in a package ``__init__`` would slip through that gap, so ``MAX_COMPONENT_WITH_PACKAGES`` holds the same
+measure with those edges added, and ``MAX_CYCLIC_MODULES`` holds all cycles together, not only the largest.
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ PACKAGE = "hl_quant"
 # Largest strongly connected component today: ``autopilot`` caps / risk_budget / evidence_allocation and
 # ``autopilot.portfolios`` spec / allocators / v6 with ``hl_promoted_alpha_pool``. Only ever lower it.
 MAX_COMPONENT_MODULES = 7
+
+# All modules that are part of some cycle.
+MAX_CYCLIC_MODULES = 29
+# Largest component when ``import a.b.c`` also counts as an import of ``a`` and ``a.b``.
+MAX_COMPONENT_WITH_PACKAGES = 46
 
 # ``{module: {imported module: [(line, function-local?), ...]}}``
 Graph = dict[str, dict[str, list[tuple[int, bool]]]]
@@ -92,6 +99,21 @@ def import_graph(src_root: Path) -> Graph:
                 edges.setdefault(target, []).append((getattr(node, "lineno", 0), local))
         graph[module] = edges
     return graph
+
+
+def with_parent_packages(graph: Graph) -> Graph:
+    """``graph`` plus an edge to every parent package whose ``__init__`` runs on the way to an imported module."""
+    out: Graph = {}
+    for module, edges in graph.items():
+        more = {dst: list(sites) for dst, sites in edges.items()}
+        for dst, sites in edges.items():
+            parts = dst.split(".")
+            for depth in range(2, len(parts)):  # the root package imports nothing
+                parent = ".".join(parts[:depth])
+                if parent in graph and parent != module and not module.startswith(f"{parent}."):
+                    more.setdefault(parent, []).extend(sites)
+        out[module] = more
+    return out
 
 
 def module_level_only(graph: Graph) -> Graph:
@@ -175,9 +197,28 @@ def test_largest_import_cycle_does_not_grow() -> None:
     )
 
 
-def test_limit_is_tight() -> None:
-    largest = len(next(iter(import_cycles(_graph())), []))
-    assert largest >= MAX_COMPONENT_MODULES, f"Lower MAX_COMPONENT_MODULES: {MAX_COMPONENT_MODULES} -> {largest}"
+def test_other_cycle_measures_do_not_grow() -> None:
+    cyclic = sum(map(len, import_cycles(_graph())))
+    assert cyclic <= MAX_CYCLIC_MODULES, (
+        f"{cyclic} modules are part of an import cycle (limit {MAX_CYCLIC_MODULES}):\n"
+        + "\n\n".join(_describe(_graph(), c) for c in import_cycles(_graph()))
+    )
+    packages = with_parent_packages(_graph())
+    largest = next(iter(import_cycles(packages)), [])
+    assert len(largest) <= MAX_COMPONENT_WITH_PACKAGES, (
+        f"{len(largest)} modules form a circle through package __init__ files (limit {MAX_COMPONENT_WITH_PACKAGES}). "
+        "Keep __init__.py free of imports or resolve them lazily, as hl_quant.execution does.\n" + _describe(packages, largest)
+    )
+
+
+def test_limits_are_tight() -> None:
+    current = {
+        "MAX_COMPONENT_MODULES": len(next(iter(import_cycles(_graph())), [])),
+        "MAX_CYCLIC_MODULES": sum(map(len, import_cycles(_graph()))),
+        "MAX_COMPONENT_WITH_PACKAGES": len(next(iter(import_cycles(with_parent_packages(_graph()))), [])),
+    }
+    loose = {name: f"{globals()[name]} -> {now}" for name, now in current.items() if now < globals()[name]}
+    assert not loose, f"Lower the limits: {loose}"
 
 
 @pytest.fixture()
@@ -203,6 +244,15 @@ def test_graph_counts_local_and_dynamic_imports_but_not_type_checking(toy: Path)
     assert import_cycles(graph) == [["hl_quant.a", "hl_quant.b", "hl_quant.pkg.c", "hl_quant.pkg.d"]]
     assert graph["hl_quant.e"] == {"hl_quant.pkg.c": [(1, False)]}  # imports the cycle, is not part of it
     assert import_cycles(module_level_only(graph)) == []
+
+
+def test_a_cycle_through_a_package_init_is_found(toy: Path) -> None:
+    (toy / PACKAGE / "pkg" / "__init__.py").write_text("from hl_quant import f\n", encoding="utf-8")
+    (toy / PACKAGE / "f.py").write_text("from hl_quant.pkg import e2\n", encoding="utf-8")
+    (toy / PACKAGE / "pkg" / "e2.py").write_text("", encoding="utf-8")
+    graph = import_graph(toy)
+    assert not any("hl_quant.f" in c for c in import_cycles(graph))
+    assert ["hl_quant.f", "hl_quant.pkg"] in import_cycles(with_parent_packages(graph))
 
 
 def test_module_level_cycle_is_found(toy: Path) -> None:

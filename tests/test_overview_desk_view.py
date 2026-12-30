@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-import re
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -16,9 +15,6 @@ from hl_quant.api.app import create_app
 from hl_quant.api.overview_views import DESK_OMITTED_BOOK_KEYS, DESK_OMITTED_PATHS, desk_view
 from hl_quant.api.routers import overview as overview_router
 
-FRONTEND_SRC = Path(__file__).resolve().parents[1] / "frontend" / "src"
-# Type declarations and the prose of the release chronicle: neither reads a payload.
-_NOT_READERS = {"types.ts", "types.generated.ts", "changelogData.ts"}
 _BOT_TOKEN = "bot123456:" + "A" * 30
 
 _SLEEVES = (
@@ -198,20 +194,3 @@ def test_view_combines_with_include(client: TestClient) -> None:
         "/api/v1/overview?view=desk"
     ).content
     assert client.get("/api/v1/overview?view=nope").status_code == 422
-
-
-def test_no_frontend_file_reads_an_omitted_name() -> None:
-    names = {path.rsplit(".", 1)[-1] for path in DESK_OMITTED_PATHS} | DESK_OMITTED_BOOK_KEYS
-    word = re.compile(rf"\b(?:{'|'.join(sorted(names))})\b")
-    files = [
-        path
-        for path in sorted(FRONTEND_SRC.rglob("*.ts*"))
-        if "__tests__" not in path.parts and path.name not in _NOT_READERS and path.parent != FRONTEND_SRC / "types"
-    ]
-    assert len(files) > 50
-    readers = {
-        path.relative_to(FRONTEND_SRC).as_posix(): sorted(set(hits))
-        for path in files
-        if (hits := word.findall(path.read_text(encoding="utf-8")))
-    }
-    assert not readers, f"take these names out of overview_views.py, the desk reads them now: {readers}"

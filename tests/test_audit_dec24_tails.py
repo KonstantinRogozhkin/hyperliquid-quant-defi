@@ -69,6 +69,7 @@ def test_ci_runs_frontend_tests_for_the_files_the_mirror_test_reads() -> None:
     assert all((ROOT / path).is_file() for path in listed)
     listed += re.findall(r'repoFile\("([^"]+)"\)', source)
     assert [path for path in listed if not run_fe.search(path)] == []
+    assert run_fe.search("src/hl_quant/api/overview_views.py")  # overviewDeskView.test.ts
     assert run_fe.search("config/portfolios/evidence.yaml")
     assert not run_fe.search("src/hl_quant/scheduling/runner.py")
     assert not run_fe.search("config/envs/prod.yaml")
