@@ -93,6 +93,7 @@ GOLDEN_API_ROUTE_ALIASES: list[tuple[str, str]] = [
     ("spot_perp_paper", "spot_perp"),
     ("cross_dex_paper", "cross_dex"),
     ("metamodel_paper", "metamodel"),
+    ("nmr_hedge", "nmr_hedge_paper"),
 ]
 
 GOLDEN_STRATEGY_MODE_MAP: list[tuple[str, str]] = [
@@ -127,6 +128,7 @@ GOLDEN_STRATEGY_NAMES: list[tuple[str, str]] = [
     ("cex_dex_basis_paper", "CEX×DEX Basis Dislocation MR"),
     ("crowding_fade_paper", "HL Positioning Crowding Fade"),
     ("hlp_flow_liq_paper", "HLP Flow & Liq-Wall Magnet"),
+    ("nmr_hedge_paper", "Counter-NMR Hedge (Bybit UTA + HL Bear CTA)"),
 ]
 
 GOLDEN_STRATEGY_STATE_FILES: list[tuple[str, str]] = [
@@ -144,6 +146,7 @@ GOLDEN_STRATEGY_ID_ALIASES: list[tuple[str, str]] = [
     ("metamodel_paper", "metamodel"),
     ("mm_as_sleeve", "mm_paper_queue"),
     ("mm_as", "mm_paper_queue"),
+    ("nmr_hedge", "nmr_hedge_paper"),
 ]
 
 GOLDEN_TELEMETRY_STRATEGY_FOLDERS: list[tuple[str, str]] = [
@@ -462,6 +465,17 @@ GOLDEN_STRATEGY_MANDATES: list[tuple[str, list[tuple[str, str]]]] = [
             ("fee_structure", "Paper (1.5 bps maker fee + 2.0 bps slippage)"),
         ],
     ),
+    (
+        "nmr_hedge_paper",
+        [
+            ("max_leverage", "1.0x NMR hedge + Bear CTA capped by venue headroom"),
+            ("max_dd_pct", "Bybit equity floor stop-out + independent venue liquidation guard"),
+            ("venue_caps", "Numerai Spot NMR (112.16) · Bybit UTA (funding-gated NMR/proxy) · Hyperliquid Bear CTA (BTC/ETH/SOL)"),
+            ("redemption_window_en", "4h paper rebalance (30-day forward gate)"),
+            ("redemption_window_ru", "Ребаланс раз в 4ч (бумажный тест 30 дней)"),
+            ("fee_structure", "Paper (10 bps roundtrip + live 4h/8h funding)"),
+        ],
+    ),
 ]
 
 
@@ -526,7 +540,7 @@ def _all_specs() -> list[StrategySpec]:
 
 def test_registry_size_and_ids_unique() -> None:
     ids = [spec.id for spec in _all_specs()]
-    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 26
+    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 27
     assert STRATEGY_REGISTRY.ids == tuple(ids)
 
 

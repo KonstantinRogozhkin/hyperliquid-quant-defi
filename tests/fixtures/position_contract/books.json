@@ -2516,6 +2516,39 @@
           "net_pnl_usd": 15.0
         }
       ]
+    },
+    "hl_nmr_hedge/state.json": {
+      "updated_at_utc": "2026-12-30T16:08:56Z",
+      "last_bar_ms": 1798632000000,
+      "nmr_total_tokens": 112.16,
+      "nmr_eq_usd": 782.43,
+      "bybit": {
+        "venue": "bybit",
+        "equity_usd": 1500.41,
+        "positions_qty": {
+          "NMR": -84.1
+        }
+      },
+      "hyperliquid": {
+        "venue": "hyperliquid",
+        "equity_usd": 709.21,
+        "positions_qty": {
+          "BTC": -0.0029,
+          "SOL": -2.37
+        }
+      },
+      "last_decision": {
+        "nmr_mark_price": 6.976,
+        "nmr_target_notional_usd": 586.68,
+        "bear_targets_notional_usd": {
+          "BTC": 141.72,
+          "SOL": 142.06
+        },
+        "bear_targets_short_qty": {
+          "BTC": 0.0029,
+          "SOL": 2.37
+        }
+      }
     }
   },
   "parquet": {
@@ -2684,7 +2717,7 @@
       },
       {
         "id": "cross_dex",
-        "name": "Cross-DEX (HL×Lighter×Ext)",
+        "name": "Cross-DEX (HL\u00d7Lighter\u00d7Ext)",
         "category": "Market Neutral",
         "is_benchmark": false,
         "equity_usd": 50087.41,
@@ -2720,7 +2753,7 @@
       },
       {
         "id": "cex_dex_paper",
-        "name": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+        "name": "CEX\u00d7DEX Multi-Venue (HL\u00d7OKX/Bybit/Bin)",
         "category": "Market Neutral",
         "is_benchmark": false,
         "equity_usd": 100667.18,

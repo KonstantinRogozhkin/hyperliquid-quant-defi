@@ -742,7 +742,7 @@ def compute_strategy_readiness_and_capacity(
     if ap_sleeve_key and isinstance(alloc_map, dict) and ap_sleeve_key in alloc_map and alloc_map[ap_sleeve_key] is not None:
         cap_alloc_usd = max(0.0, _f(alloc_map.get(ap_sleeve_key)))
         deployed_ntl = deployed_ntl * (cap_alloc_usd / standalone_eq) if standalone_eq > 0.0 else 0.0
-    elif has_ap_state and (sid in EXPERIMENTAL_ANALYTICS_IDS or sid == "mm_as" or bool(row.get("is_experimental"))):
+    elif has_ap_state and (sid in EXPERIMENTAL_ANALYTICS_IDS or sid in ("mm_as", "nmr_hedge_paper") or bool(row.get("is_experimental"))):
         cap_alloc_usd = 0.0
         deployed_ntl = 0.0
 

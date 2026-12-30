@@ -260,7 +260,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         ("cex_dex_canary_dry", "hl_cex_dex_canary_dry/state.json"),
         ("fund_portfolios", "hl_portfolios/last_run.json"),
         ("forward_paper", "hl_forward_paper/state.json"),
-        ("nmr_hedge_paper", "hl_nmr_hedge/state.json"),
+        artifact_file_entry("nmr_hedge_paper"),
         ("uw_feed", "hl_uw_feed/snapshot.json"),
         ("ai_council_tick", "hl_ai_council/last_run.json"),
         ("data_backup", "hl_data_backup/latest.json"),
