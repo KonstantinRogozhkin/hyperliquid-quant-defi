@@ -1006,6 +1006,490 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
     assert res_trunc["topics"][0]["truncated"] is True
 
 
+def _install_allora_sdk_error_stubs(monkeypatch: pytest.MonkeyPatch) -> tuple[type, type]:
+    """Stub optional ``allora_sdk`` error types so tests run without the ``allora`` extra in CI."""
+    import sys
+    import types
+
+    class _TxErrorBase(Exception):
+        def __init__(
+            self,
+            codespace: str = "",
+            code: int = 0,
+            message: str = "",
+            tx_hash: str | None = None,
+        ) -> None:
+            super().__init__(message)
+            self.codespace = codespace
+            self.code = code
+            self.message = message
+            self.tx_hash = tx_hash
+
+    class AlreadySubmittedError(_TxErrorBase):
+        pass
+
+    class TxExpiredError(_TxErrorBase):
+        pass
+
+    sdk_mod = types.ModuleType("allora_sdk")
+    sdk_worker_mod = types.ModuleType("allora_sdk.worker")
+    sdk_types_mod = types.ModuleType("allora_sdk.worker.types")
+    sdk_rpc_mod = types.ModuleType("allora_sdk.rpc_client")
+    sdk_tx_mod = types.ModuleType("allora_sdk.rpc_client.tx_manager")
+    sdk_types_mod.AlreadySubmittedError = AlreadySubmittedError  # type: ignore[attr-defined]
+    sdk_tx_mod.TxExpiredError = TxExpiredError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "allora_sdk", sdk_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.worker", sdk_worker_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.worker.types", sdk_types_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client", sdk_rpc_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client.tx_manager", sdk_tx_mod)
+    return AlreadySubmittedError, TxExpiredError
+
+
+def test_ema_once_per_window_treated_as_already_submitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from hl_quant.common.io import read_json_safe
+
+    AlreadySubmittedError, _TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
+
+    class _FakeTxError(Exception):
+        def __init__(self, codespace: str, code: int, message: str) -> None:
+            super().__init__(message)
+            self.codespace = codespace
+            self.code = code
+
+    cfg = AlloraVolConfig(
+        network="testnet",
+        cache_dir=tmp_path / "hl_allora",
+        submit_transient_max_retries=4,
+        submit_transient_retry_base_secs=1.0,
+        submit_transient_retry_max_secs=5.0,
+    )
+    spec = resolve_topic_specs(["ETH"])[0]
+    ema_err = _FakeTxError(
+        "simulation",
+        2,
+        "Error planning inference admission: cannot update EMA more than once per window",
+    )
+
+    # Immediate EMA duplicate error: no retry, converted to AlreadySubmittedError with _hl_nonce.
+    calls = 0
+    sleeps: list[float] = []
+
+    async def _only_ema(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal calls
+        calls += 1
+        return ema_err
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    async def _open_window(_w: object, _n: int) -> bool:
+        return False
+
+    fake_worker = SimpleNamespace(use_case=SimpleNamespace(submit=_only_ema), _ctx=None)
+    worker_mod._wrap_use_case_transient_retry(
+        fake_worker,
+        spec,
+        cfg,
+        sleep_fn=_fake_sleep,
+        window_closed_fn=_open_window,
+    )
+    res = asyncio.run(fake_worker.use_case.submit(12275137, None))
+    assert isinstance(res, AlreadySubmittedError)
+    assert getattr(res, "_hl_nonce", None) == 12275137
+    assert calls == 1
+    assert sleeps == []
+
+    # After a transient mempool_full rejection, EMA duplicate counts as recovered.
+    seq = [_FakeTxError("sdk", 20, "mempool is full"), ema_err]
+    idx = 0
+
+    async def _mempool_then_ema(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal idx
+        out = seq[idx]
+        idx += 1
+        return out
+
+    fake_worker2 = SimpleNamespace(use_case=SimpleNamespace(submit=_mempool_then_ema), _ctx=None)
+    worker_mod._wrap_use_case_transient_retry(
+        fake_worker2,
+        spec,
+        cfg,
+        sleep_fn=_fake_sleep,
+        window_closed_fn=_open_window,
+    )
+    res2 = asyncio.run(fake_worker2.use_case.submit(12275197, None))
+    assert isinstance(res2, AlreadySubmittedError)
+    assert getattr(res2, "_hl_nonce", None) == 12275197
+    assert idx == 2
+    assert sleeps == [1.0]
+
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    assert isinstance(state, dict)
+    entry = state["topics"][spec.name]
+    assert entry["transient_retry_count"] == 1
+    assert entry["transient_recovered_count"] == 1
+
+
+def test_unfulfilled_nonce_on_closed_window_aborts_and_short_circuits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    _AlreadySubmittedError, TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
+
+    class _LagError(Exception):
+        codespace = "simulation"
+        code = 2
+
+    class _ClosedTimeout(Exception):
+        pass
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", submit_transient_max_retries=5)
+    spec = resolve_topic_specs(["BTC"])[0]
+    calls = 0
+    sleeps: list[float] = []
+    submitted: set[int] = set()
+
+    async def _lag_submit(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal calls
+        calls += 1
+        return _LagError("unfulfilled nonce not found")
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    async def _closed_window(_w: object, _n: int) -> bool:
+        return True
+
+    w1 = SimpleNamespace(use_case=SimpleNamespace(submit=_lag_submit), _ctx=None, submitted_nonces=submitted)
+    worker_mod._wrap_use_case_transient_retry(
+        w1,
+        spec,
+        cfg,
+        sleep_fn=_fake_sleep,
+        window_closed_fn=_closed_window,
+    )
+    r1 = asyncio.run(w1.use_case.submit(12275500, None))
+    assert isinstance(r1, TxExpiredError)
+    assert getattr(r1, "_hl_nonce", None) == 12275500
+    assert 12275500 in submitted
+    assert calls == 1
+    assert sleeps == []
+
+    # Second call for the closed nonce must short-circuit without calling orig_submit.
+    r2 = asyncio.run(w1.use_case.submit(12275500, None))
+    assert isinstance(r2, TxExpiredError)
+    assert calls == 1
+
+    # Timeout-height-closed error marks nonce closed and short-circuits subsequent calls.
+    calls2 = 0
+    submitted2: set[int] = set()
+
+    async def _timeout_closed(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal calls2
+        calls2 += 1
+        return _ClosedTimeout(
+            "broadcast ABC123 unconfirmed; timeout height 100 closed before inclusion could be resolved"
+        )
+
+    w2 = SimpleNamespace(use_case=SimpleNamespace(submit=_timeout_closed), _ctx=None, submitted_nonces=submitted2)
+    worker_mod._wrap_use_case_transient_retry(
+        w2,
+        spec,
+        cfg,
+        sleep_fn=_fake_sleep,
+    )
+    t1 = asyncio.run(w2.use_case.submit(100, None))
+    assert isinstance(t1, _ClosedTimeout)
+    assert 100 in submitted2
+    assert calls2 == 1
+
+    t2 = asyncio.run(w2.use_case.submit(100, None))
+    assert isinstance(t2, TxExpiredError)
+    assert calls2 == 1
+
+
+def test_account_sequence_mismatch_confirms_onchain_or_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from hl_quant.common.io import read_json_safe
+
+    AlreadySubmittedError, _TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
+
+    class AccountSequenceMismatchError(Exception):
+        pass
+
+    cfg = AlloraVolConfig(
+        network="testnet",
+        cache_dir=tmp_path / "hl_allora",
+        submit_transient_max_retries=3,
+        submit_transient_retry_base_secs=1.0,
+        submit_transient_retry_max_secs=5.0,
+    )
+    spec = resolve_topic_specs(["XRP"])[0]
+    sleeps: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    async def _open_window(_w: object, _n: int) -> bool:
+        return False
+
+    # Case 1: Confirmed on-chain -> no retry, returns AlreadySubmittedError with confirmed hash.
+    calls1 = 0
+
+    async def _asm_only(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal calls1
+        calls1 += 1
+        return AccountSequenceMismatchError("account sequence mismatch, expected 5, got 4")
+
+    async def _found_onchain(addr: str, nonce_int: int) -> str | None:
+        assert addr == "allo1xrp"
+        assert nonce_int == 12275642
+        return "CONFIRMEDHASH99"
+
+    w1 = SimpleNamespace(use_case=SimpleNamespace(submit=_asm_only), _ctx=None, address="allo1xrp")
+    worker_mod._wrap_use_case_transient_retry(
+        w1,
+        spec,
+        cfg,
+        sleep_fn=_fake_sleep,
+        window_closed_fn=_open_window,
+        confirm_onchain_fn=_found_onchain,
+    )
+    r1 = asyncio.run(w1.use_case.submit(12275642, None))
+    assert isinstance(r1, AlreadySubmittedError)
+    assert getattr(r1, "_hl_confirmed_tx_hash", None) == "CONFIRMEDHASH99"
+    assert getattr(r1, "_hl_nonce", None) == 12275642
+    assert calls1 == 1
+    assert sleeps == []
+
+    # Case 2: Not found on-chain and window open -> retries with backoff and recovers.
+    outcomes = [
+        AccountSequenceMismatchError("account sequence mismatch, expected 6, got 5"),
+        SimpleNamespace(tx_hash="OKHASH123", nonce=12275702),
+    ]
+    calls2 = 0
+
+    async def _asm_then_ok(_nonce: int, _seq: int | None = None) -> object:
+        nonlocal calls2
+        out = outcomes[calls2]
+        calls2 += 1
+        return out
+
+    async def _not_found(_addr: str, _nonce_int: int) -> str | None:
+        return None
+
+    w2 = SimpleNamespace(use_case=SimpleNamespace(submit=_asm_then_ok), _ctx=None, address="allo1xrp")
+    worker_mod._wrap_use_case_transient_retry(
+        w2,
+        spec,
+        cfg,
+        sleep_fn=_fake_sleep,
+        window_closed_fn=_open_window,
+        confirm_onchain_fn=_not_found,
+    )
+    r2 = asyncio.run(w2.use_case.submit(12275702, None))
+    assert getattr(r2, "tx_hash", None) == "OKHASH123"
+    assert calls2 == 2
+    assert sleeps == [1.0]
+
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    assert isinstance(state, dict)
+    entry = state["topics"][spec.name]
+    assert entry["transient_retry_count"] == 1
+    assert entry["transient_recovered_count"] == 1
+
+
+def test_lookup_confirmed_nonce_onchain_filters_topic_nonce_and_code(tmp_path: Path) -> None:
+    import httpx
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+    spec = resolve_topic_specs(["SOL"])[0]  # topic_id=82
+
+    def _make_payload(rows: list[tuple[str, int, str, str]]) -> dict[str, object]:
+        return {
+            "tx_responses": [{"txhash": h, "code": c} for h, c, _t, _n in rows],
+            "txs": [
+                {
+                    "body": {
+                        "messages": [
+                            {
+                                "@type": "/emissions.v10.InsertWorkerPayloadRequest",
+                                "worker_data_bundle": {"topic_id": t, "nonce": {"block_height": n}},
+                            }
+                        ]
+                    }
+                }
+                for _h, _c, t, n in rows
+            ],
+        }
+
+    hit_payload = _make_payload(
+        [
+            ("FAIL_HASH", 2, "82", "555"),
+            ("WRONG_TOPIC", 0, "80", "555"),
+            ("WRONG_NONCE", 0, "82", "554"),
+            ("MATCH_HASH", 0, "82", "555"),
+        ]
+    )
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=hit_payload))) as client:
+        assert worker_mod._lookup_confirmed_nonce_onchain(cfg, spec, "allo1sol", 555, client=client) == "MATCH_HASH"
+
+    miss_payload = _make_payload(
+        [
+            ("FAIL_HASH", 2, "82", "555"),
+            ("WRONG_TOPIC", 0, "80", "555"),
+            ("WRONG_NONCE", 0, "82", "554"),
+        ]
+    )
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=miss_payload))) as client:
+        assert worker_mod._lookup_confirmed_nonce_onchain(cfg, spec, "allo1sol", 555, client=client) is None
+
+
+def test_sdk_worker_passes_seq_retry_delay_caches_pred_per_nonce_and_records_epoch_nonce(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import sys
+    import types
+
+    AlreadySubmittedError, _TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
+
+    for bad_delay in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="account_sequence_retry_delay_secs"):
+            AlloraVolConfig(account_sequence_retry_delay_secs=bad_delay)
+
+    class _FakeFeeTier:
+        PRIORITY = "priority"
+
+    class _FakeTxError(Exception):
+        pass
+
+    predict_calls: list[int] = []
+
+    def _fake_predict(*_a: object, **_kw: object) -> dict[str, float]:
+        predict_calls.append(len(predict_calls) + 1)
+        return {"pred_15m_vol": 0.002 + 0.0001 * len(predict_calls)}
+
+    monkeypatch.setattr(worker_mod, "predict_topic_once", _fake_predict)
+
+    captured_kwargs: list[dict[str, object]] = []
+    confirmed_err = AlreadySubmittedError(
+        codespace="simulation",
+        code=2,
+        tx_hash="CONFIRMEDTX1",
+        message="confirmed",
+    )
+    confirmed_err._hl_nonce = 500  # type: ignore[attr-defined]
+    confirmed_err._hl_confirmed_tx_hash = "CONFIRMEDTX1"  # type: ignore[attr-defined]
+
+    plain_dup_err = AlreadySubmittedError(
+        codespace="simulation",
+        code=2,
+        tx_hash=None,
+        message="already submitted",
+    )
+    plain_dup_err._hl_nonce = 501  # type: ignore[attr-defined]
+
+    class _FakeWorkerInstance:
+        def __init__(self, run_fn: object) -> None:
+            self._run_fn = run_fn
+
+        async def run(self):  # type: ignore[no-untyped-def]
+            # Same nonce twice must hit cache; new nonce triggers a fresh predict_topic_once call.
+            v1 = await self._run_fn(types.SimpleNamespace(nonce=500))  # type: ignore[operator]
+            v2 = await self._run_fn(types.SimpleNamespace(nonce=500))  # type: ignore[operator]
+            v3 = await self._run_fn(types.SimpleNamespace(nonce=501))  # type: ignore[operator]
+            assert v1 == v2
+            assert v3 != v1
+            yield confirmed_err
+            yield plain_dup_err
+
+    class _FakeAlloraWorker:
+        @staticmethod
+        def inferer(**kwargs: object) -> _FakeWorkerInstance:
+            captured_kwargs.append(dict(kwargs))
+            return _FakeWorkerInstance(kwargs["run"])
+
+    class _FakeNetworkConfig:
+        @staticmethod
+        def testnet(**_kwargs: object) -> str:
+            return "testnet-cfg"
+
+        @staticmethod
+        def mainnet(**_kwargs: object) -> str:
+            return "mainnet-cfg"
+
+    class _FakeWalletConfig:
+        def __init__(self, mnemonic_file: str) -> None:
+            self.mnemonic_file = mnemonic_file
+
+    sdk_mod = types.ModuleType("allora_sdk")
+    sdk_rpc_mod = types.ModuleType("allora_sdk.rpc_client")
+    sdk_tx_mod = types.ModuleType("allora_sdk.rpc_client.tx_manager")
+    sdk_mod.AlloraNetworkConfig = _FakeNetworkConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWalletConfig = _FakeWalletConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWorker = _FakeAlloraWorker  # type: ignore[attr-defined]
+    sdk_tx_mod.FeeTier = _FakeFeeTier  # type: ignore[attr-defined]
+    sdk_tx_mod.TxError = _FakeTxError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "allora_sdk", sdk_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client", sdk_rpc_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client.tx_manager", sdk_tx_mod)
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", wallet_dir=tmp_path / "secrets")
+    spec = resolve_topic_specs(["BTC"])[0]
+    asyncio.run(
+        worker_mod._run_sdk_topic_worker(
+            spec,
+            cfg,
+            wallet_path=tmp_path / "secrets" / "wallet_testnet.mnemonic",
+            api_key="forge_test_key",
+            submission_lock=asyncio.Lock(),
+            show_banner=False,
+            start_delay_s=0.0,
+            retry_delay_s=0.0,
+            max_retries=1,
+        )
+    )
+
+    assert len(predict_calls) == 2
+    assert captured_kwargs[0]["account_sequence_retry_delay"] == pytest.approx(3.0)
+    st = load_allora_status(cfg, (spec,))
+    entry = st["topics"][0]["latest_prediction"]
+    assert entry["submissions_count"] == 1
+    assert entry["last_tx_hash"] == "CONFIRMEDTX1"
+    assert entry["already_submitted_count"] == 1
+    assert entry["last_nonce"] == 501
+
+
+def test_live_logging_uses_utc_gmtime_converter(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    import logging
+    import time
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "analytics" / "run_hl_allora_vol.py"
+    spec = importlib.util.spec_from_file_location("run_hl_allora_vol_test_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.setattr(logging.Formatter, "converter", staticmethod(time.localtime))
+    monkeypatch.setattr(logging, "basicConfig", lambda **_kw: None)
+    mod._configure_live_logging()
+    assert logging.Formatter.converter is time.gmtime
+
+
 def test_hybrid_vol_model_causal_variance_calibration_and_v2_compat(tmp_path: Path) -> None:
     """Strictly causal inner-OOF calibration runs when n >= cal_min_samples and preserves v2 load compat."""
     import pickle

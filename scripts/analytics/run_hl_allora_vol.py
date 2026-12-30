@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 import sys
+import time
 from typing import Annotated
 
 import typer
@@ -112,6 +113,15 @@ def predict(
     typer.echo(json.dumps({"network": cfg.network, "predictions": preds}, indent=2))
 
 
+def _configure_live_logging() -> None:
+    logging.Formatter.converter = time.gmtime
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%SZ",
+    )
+
+
 @app.command("run-worker")
 def run_worker(
     assets: _ASSETS_OPT = None,
@@ -124,11 +134,7 @@ def run_worker(
 ) -> None:
     """Run dry-run predictions or live 24/7 Allora inference workers."""
     if live:
-        logging.basicConfig(
-            level=logging.INFO,
-            format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-            datefmt="%Y-%m-%dT%H:%M:%SZ",
-        )
+        _configure_live_logging()
     cfg, specs = _bootstrap(assets=assets, network=network, cache_dir=cache_dir)
     result = run_allora_vol_workers(specs, cfg, dry_run=not live)
     typer.echo(json.dumps(result, indent=2))
