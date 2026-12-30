@@ -178,6 +178,8 @@ def test_train_and_predict_once_end_to_end_offline(tmp_path: Path, monkeypatch: 
     perp_5m, oi_5m, taker_5m = _make_synthetic_5m(spot, seed=29)
     monkeypatch.setattr(worker_mod, "fetch_binance_spot_1m", lambda *a, **kw: spot)
     monkeypatch.setattr(worker_mod, "fetch_binance_futures_5m_bundle", lambda *a, **kw: (perp_5m, oi_5m, taker_5m))
+    monkeypatch.setattr(worker_mod, "fetch_deribit_dvol_daily", lambda *a, **kw: pd.Series(dtype=np.float64))
+    monkeypatch.setattr(worker_mod, "fetch_binance_funding_series", lambda *a, **kw: pd.Series(dtype=np.float64))
     monkeypatch.delenv("ALLORA_API_KEY", raising=False)
 
     cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
@@ -373,12 +375,12 @@ def test_sdk_topic_worker_isolates_transient_tx_error_and_uses_priority_fee(
     class _FakeNetworkConfig:
         @staticmethod
         def testnet(**kwargs: object) -> str:
-            assert kwargs.get("congestion_aware_fees") is True
+            assert kwargs.get("congestion_aware_fees") is False
             return "testnet-cfg"
 
         @staticmethod
         def mainnet(**kwargs: object) -> str:
-            assert kwargs.get("congestion_aware_fees") is True
+            assert kwargs.get("congestion_aware_fees") is False
             return "mainnet-cfg"
 
     class _FakeWalletConfig:
@@ -419,7 +421,7 @@ def test_sdk_topic_worker_isolates_transient_tx_error_and_uses_priority_fee(
     assert run_calls["count"] == 2
     assert len(captured_kwargs) == 2
     assert captured_kwargs[0]["fee_tier"] == _FakeFeeTier.PRIORITY
-    assert captured_kwargs[0]["polling_interval"] == cfg.polling_interval_secs == 15
+    assert captured_kwargs[0]["polling_interval"] == cfg.polling_interval_secs == 10
     assert captured_kwargs[0]["api_key"] == "forge_test_key"
     assert captured_kwargs[0]["lock"] is lock
     assert isinstance(captured_kwargs[0]["wallet"], _FakeWalletConfig)
@@ -506,7 +508,7 @@ def test_btc_spillover_strict_causality_and_backend_fallback(monkeypatch: pytest
 
     by_asset = {s.asset: s for s in DEFAULT_VOL_TOPICS}
     assert by_asset["BTC"].use_btc_spillover is False
-    assert by_asset["SOL"].use_btc_spillover is False
+    assert by_asset["SOL"].use_btc_spillover is True
     assert by_asset["ETH"].use_btc_spillover is True
     assert by_asset["XRP"].use_btc_spillover is True
 
@@ -626,7 +628,7 @@ def test_config_custom_node_urls_and_congestion_aware_fees(monkeypatch: pytest.M
     monkeypatch.delenv(ALLORA_REST_URL_ENV_VAR, raising=False)
 
     default_cfg = AlloraVolConfig.from_env(network="testnet")
-    assert default_cfg.congestion_aware_fees is True
+    assert default_cfg.congestion_aware_fees is False
     assert default_cfg.grpc_url is None
     assert default_cfg.websocket_url is None
     assert default_cfg.rest_url is None
@@ -1207,7 +1209,7 @@ def test_unfulfilled_nonce_on_closed_window_aborts_and_short_circuits(
         sleep_fn=_fake_sleep,
     )
     t1 = asyncio.run(w2.use_case.submit(100, None))
-    assert isinstance(t1, _ClosedTimeout)
+    assert isinstance(t1, TxExpiredError)
     assert 100 in submitted2
     assert calls2 == 1
 
@@ -1464,7 +1466,7 @@ def test_sdk_worker_passes_seq_retry_delay_caches_pred_per_nonce_and_records_epo
     )
 
     assert len(predict_calls) == 2
-    assert captured_kwargs[0]["account_sequence_retry_delay"] == pytest.approx(3.0)
+    assert captured_kwargs[0]["account_sequence_retry_delay"] == pytest.approx(1.5)
     st = load_allora_status(cfg, (spec,))
     entry = st["topics"][0]["latest_prediction"]
     assert entry["submissions_count"] == 1
@@ -1570,3 +1572,588 @@ def test_hybrid_vol_model_causal_variance_calibration_and_v2_compat(tmp_path: Pa
     assert np.all(raw_clipped >= 0.001)
     cal_out = m_clip.predict(Xs[:20], Xm[:20])
     np.testing.assert_allclose(cal_out, np.clip(raw_clipped * 2.0, 0.001, 0.05), rtol=1e-12)
+
+
+def test_config_v4_defaults_effective_grpc_urls_and_validations(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.apps.allora.config import (
+        ALLORA_GRPC_URL_ENV_VAR,
+        ALLORA_GRPC_URLS_ENV_VAR,
+        DEFAULT_TESTNET_GRPC_URLS,
+    )
+
+    monkeypatch.delenv(ALLORA_GRPC_URL_ENV_VAR, raising=False)
+    monkeypatch.delenv(ALLORA_GRPC_URLS_ENV_VAR, raising=False)
+
+    cfg = AlloraVolConfig.from_env(network="testnet")
+    assert cfg.polling_interval_secs == 10
+    assert cfg.congestion_aware_fees is False
+    assert cfg.simulate_gas_from_start is False
+    assert cfg.base_gas == 220_000
+    assert cfg.gas_adjustment == pytest.approx(1.2)
+    assert cfg.sanity_check_enabled is False
+    assert cfg.account_sequence_retry_delay_secs == pytest.approx(1.5)
+    assert cfg.query_timeout_secs == 12
+    assert cfg.gas_price_cache_ttl_secs == 60
+    assert cfg.grpc_max_connection_age_secs == 7200
+    assert cfg.grpc_drain_window_secs == 30
+    assert cfg.effective_grpc_urls == DEFAULT_TESTNET_GRPC_URLS
+
+    mainnet_cfg = AlloraVolConfig.from_env(network="mainnet")
+    assert mainnet_cfg.effective_grpc_urls == ()
+
+    monkeypatch.setenv(ALLORA_GRPC_URL_ENV_VAR, "grpc+https://primary.node:443")
+    monkeypatch.setenv(
+        ALLORA_GRPC_URLS_ENV_VAR,
+        "grpc+https://primary.node:443, grpc+http://backup1.node:26790 , grpc+https://backup2.node:443,",
+    )
+    custom = AlloraVolConfig.from_env(network="testnet")
+    assert custom.effective_grpc_urls == (
+        "grpc+https://primary.node:443",
+        "grpc+http://backup1.node:26790",
+        "grpc+https://backup2.node:443",
+    )
+
+    by_asset = {s.asset: s for s in DEFAULT_VOL_TOPICS}
+    assert by_asset["SOL"].use_btc_spillover is True
+
+    with pytest.raises(ValueError, match="base_gas"):
+        AlloraVolConfig(base_gas=0)
+    with pytest.raises(ValueError, match="gas_adjustment"):
+        AlloraVolConfig(gas_adjustment=0.9)
+    with pytest.raises(ValueError, match="query_timeout_secs"):
+        AlloraVolConfig(query_timeout_secs=0)
+    with pytest.raises(ValueError, match="gas_price_cache_ttl_secs"):
+        AlloraVolConfig(gas_price_cache_ttl_secs=0)
+    with pytest.raises(ValueError, match="grpc_max_connection_age_secs"):
+        AlloraVolConfig(grpc_max_connection_age_secs=10)
+    with pytest.raises(ValueError, match="grpc_drain_window_secs"):
+        AlloraVolConfig(grpc_drain_window_secs=0)
+
+
+def test_fetch_deribit_dvol_daily_and_binance_funding_series(tmp_path: Path) -> None:
+    import httpx
+
+    from hl_quant.apps.allora.data_feed import (
+        MS_PER_DAY,
+        MS_PER_HOUR,
+        fetch_binance_funding_series,
+        fetch_deribit_dvol_daily,
+    )
+
+    now_ms = 1_798_569_600_000  # aligned UTC midnight
+    day_prev = now_ms - 2 * MS_PER_DAY
+    day_last = now_ms - MS_PER_DAY
+
+    def _dvol_handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.params["currency"] == "ETH"
+        assert req.url.params["resolution"] == "1D"
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "data": [
+                        [day_prev, 55.0, 58.0, 54.0, 56.5],
+                        [day_last, 56.5, 62.0, 56.0, 60.0],
+                    ]
+                }
+            },
+        )
+
+    dvol_cache = tmp_path / "ETH_dvol_1d.parquet"
+    with httpx.Client(transport=httpx.MockTransport(_dvol_handler)) as client:
+        dvol = fetch_deribit_dvol_daily(
+            "ETH",
+            cache_path=dvol_cache,
+            lookback_days=10,
+            client=client,
+            now_ms=now_ms,
+        )
+    assert len(dvol) == 2
+    assert str(dvol.index.tz) == "UTC"  # type: ignore[attr-defined]
+    assert dvol.iloc[0] == pytest.approx(0.565)
+    assert dvol.iloc[1] == pytest.approx(0.60)
+    assert dvol_cache.is_file()
+
+    # Failure with no cache degrades cleanly to empty Series.
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(500))) as client:
+        empty_dvol = fetch_deribit_dvol_daily(
+            "BTC",
+            cache_path=tmp_path / "BTC_missing_dvol.parquet",
+            lookback_days=10,
+            client=client,
+            now_ms=now_ms,
+        )
+    assert isinstance(empty_dvol, pd.Series) and empty_dvol.empty
+
+    # Binance funding series with pagination.
+    t1 = now_ms - 16 * MS_PER_HOUR
+    t2 = now_ms - 8 * MS_PER_HOUR
+    fund_cache = tmp_path / "BTCUSDT_funding_1h.parquet"
+
+    def _fund_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=[
+                {"symbol": "BTCUSDT", "fundingTime": t1, "fundingRate": "0.00010000"},
+                {"symbol": "BTCUSDT", "fundingTime": t2, "fundingRate": "-0.00025000"},
+            ],
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(_fund_handler)) as client:
+        fund = fetch_binance_funding_series(
+            "BTCUSDT",
+            cache_path=fund_cache,
+            lookback_days=5,
+            client=client,
+            now_ms=now_ms,
+        )
+    assert len(fund) == 2
+    assert str(fund.index.tz) == "UTC"  # type: ignore[attr-defined]
+    assert fund.iloc[0] == pytest.approx(0.0001)
+    assert fund.iloc[1] == pytest.approx(-0.00025)
+    assert fund_cache.is_file()
+
+    with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(502))) as client:
+        empty_fund = fetch_binance_funding_series(
+            "SOLUSDT",
+            cache_path=tmp_path / "SOL_missing_fund.parquet",
+            lookback_days=5,
+            client=client,
+            now_ms=now_ms,
+        )
+    assert isinstance(empty_fund, pd.Series) and empty_fund.empty
+
+
+def test_build_spot_vol_features_utc_safe_with_tz_naive_series() -> None:
+    spot = _make_synthetic_spot_1m(n=3000, seed=61)
+    ts_utc = pd.DatetimeIndex(pd.to_datetime(spot["open_ms"], unit="ms", utc=True))
+    day0 = ts_utc[0].floor("D").tz_localize(None)
+    day1 = day0 + pd.Timedelta(days=1)
+
+    # tz-naive daily DVOL with duplicate index entries; groupby(last) + shift(1) applies day0 to day1.
+    dvol_naive = pd.Series([0.41, 0.55, 0.88], index=pd.DatetimeIndex([day0, day0, day1]))
+    hr0 = ts_utc[0].floor("h").tz_localize(None)
+    hr1 = hr0 + pd.Timedelta(hours=1)
+    fund_naive = pd.Series([0.0002, -0.0004], index=pd.DatetimeIndex([hr0, hr1]))
+
+    feats = build_spot_vol_features(spot, dvol_daily=dvol_naive, funding_1h=fund_naive)
+    assert "dvol_lag1d" in feats.columns
+    assert "fund_1h_lag" in feats.columns
+    assert "abs_fund_1h_lag" in feats.columns
+
+    # On day0 there is no prior day DVOL -> filled with 0.0; on day1 it must equal day0's last value (0.55).
+    on_day0 = ts_utc.floor("D") == day0.tz_localize("UTC")
+    on_day1 = ts_utc.floor("D") == day1.tz_localize("UTC")
+    assert (feats.loc[on_day0, "dvol_lag1d"] == 0.0).all()
+    assert np.allclose(feats.loc[on_day1, "dvol_lag1d"].to_numpy(dtype=np.float64), 0.55)
+
+    on_hr1 = ts_utc.floor("h") == hr1.tz_localize("UTC")
+    assert np.allclose(feats.loc[on_hr1, "fund_1h_lag"].to_numpy(dtype=np.float64), 0.0002)
+    assert np.allclose(feats.loc[on_hr1, "abs_fund_1h_lag"].to_numpy(dtype=np.float64), 0.0002)
+
+
+def test_transient_submit_grpc_error_and_timeout_classification() -> None:
+    from types import SimpleNamespace
+
+    class GRPCError(Exception):
+        def __init__(self, status_name: str) -> None:
+            super().__init__(status_name)
+            self.status = SimpleNamespace(name=status_name)
+
+    class TxTimeoutError(Exception):
+        pass
+
+    for status in ("CANCELLED", "DEADLINE_EXCEEDED", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "ABORTED"):
+        assert worker_mod._classify_transient_submit_error(GRPCError(status)) == "grpc_transient"
+    assert worker_mod._classify_transient_submit_error(GRPCError("INVALID_ARGUMENT")) is None
+    assert worker_mod._classify_transient_submit_error(TimeoutError("timed out")) == "timeout_deadline_exceeded"
+    assert worker_mod._classify_transient_submit_error(TxTimeoutError("tx timeout")) is None
+
+
+def test_tx_timeout_and_unfulfilled_nonce_confirm_onchain_and_clean_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from hl_quant.common.io import read_json_safe
+
+    AlreadySubmittedError, TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
+
+    class TxTimeoutError(Exception):
+        def __init__(self, message: str, tx_hash: str | None = None) -> None:
+            super().__init__(f"TxError: codespace=sdk code=31 msg={message}")
+            self.message = message
+            self.tx_hash = tx_hash
+
+    class _LagError(Exception):
+        codespace = "simulation"
+        code = 2
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora", submit_transient_max_retries=2)
+    spec = resolve_topic_specs(["BTC"])[0]
+
+    # 1. Clean _to_tx_expired_error extracts .message without nested "TxError: codespace=..." prefix.
+    cleaned = worker_mod._to_tx_expired_error(
+        TxTimeoutError("timeout height 999 closed before inclusion"), nonce=999
+    )
+    assert isinstance(cleaned, TxExpiredError)
+    assert "TxError:" not in str(cleaned)
+    assert "timeout height 999 closed" in str(cleaned)
+
+    # 2. TxTimeoutError with "timeout height ... closed" still checks on-chain confirmation FIRST.
+    async def _no_nonce_hit(_addr: str, _nonce: int) -> str | None:
+        return None
+
+    async def _hash_hit(tx_hash: str) -> bool:
+        return tx_hash == "TXHASH_CONFIRMED_1"
+
+    async def _timeout_closed_err(_n: int, _s: int | None = None) -> object:
+        return TxTimeoutError("timeout height 555 closed before inclusion", tx_hash="TXHASH_CONFIRMED_1")
+
+    w1 = SimpleNamespace(use_case=SimpleNamespace(submit=_timeout_closed_err), _ctx=None, address="allo1btc")
+    worker_mod._wrap_use_case_transient_retry(
+        w1,
+        spec,
+        cfg,
+        confirm_onchain_fn=_no_nonce_hit,
+        confirm_tx_hash_fn=_hash_hit,
+    )
+    r1 = asyncio.run(w1.use_case.submit(555, None))
+    assert isinstance(r1, AlreadySubmittedError)
+    assert getattr(r1, "_hl_confirmed_tx_hash", None) == "TXHASH_CONFIRMED_1"
+
+    # 3. Unconfirmed TxTimeoutError with closed window converts to clean TxExpiredError and marks closed.
+    submitted2: set[int] = set()
+
+    async def _hash_miss(_tx_hash: str) -> bool:
+        return False
+
+    async def _timeout_unconfirmed(_n: int, _s: int | None = None) -> object:
+        return TxTimeoutError("timeout height 556 closed before inclusion", tx_hash="TXHASH_MISS")
+
+    w2 = SimpleNamespace(
+        use_case=SimpleNamespace(submit=_timeout_unconfirmed),
+        _ctx=None,
+        address="allo1btc",
+        submitted_nonces=submitted2,
+    )
+    worker_mod._wrap_use_case_transient_retry(
+        w2,
+        spec,
+        cfg,
+        confirm_onchain_fn=_no_nonce_hit,
+        confirm_tx_hash_fn=_hash_miss,
+    )
+    r2 = asyncio.run(w2.use_case.submit(556, None))
+    assert isinstance(r2, TxExpiredError)
+    assert "TxError:" not in str(r2)
+    assert 556 in submitted2
+
+    # 4. unfulfilled_nonce_lag checks on-chain confirmation before retrying.
+    async def _nonce_hit(addr: str, nonce_int: int) -> str | None:
+        assert addr == "allo1btc" and nonce_int == 557
+        return "NONCE_LAG_CONFIRMED"
+
+    async def _lag_submit(_n: int, _s: int | None = None) -> object:
+        return _LagError("unfulfilled nonce not found")
+
+    w3 = SimpleNamespace(use_case=SimpleNamespace(submit=_lag_submit), _ctx=None, address="allo1btc")
+    worker_mod._wrap_use_case_transient_retry(
+        w3,
+        spec,
+        cfg,
+        confirm_onchain_fn=_nonce_hit,
+    )
+    r3 = asyncio.run(w3.use_case.submit(557, None))
+    assert isinstance(r3, AlreadySubmittedError)
+    assert getattr(r3, "_hl_confirmed_tx_hash", None) == "NONCE_LAG_CONFIRMED"
+
+    # 5. expired telemetry event does NOT increment error_count or overwrite last_error.
+    worker_mod._record_submit_telemetry(cfg, spec, event="error", error="boom")
+    worker_mod._record_submit_telemetry(cfg, spec, event="expired", nonce=558)
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    assert isinstance(state, dict)
+    entry = state["topics"][spec.name]
+    assert entry["expired_count"] == 1
+    assert entry["last_expired_nonce"] == 558
+    assert entry["error_count"] == 1
+    assert entry["last_error"] == "boom"
+
+
+def test_sdk_worker_rotates_grpc_url_on_consecutive_transport_failures_and_handles_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import sys
+    import types
+
+    _AlreadySubmittedError, TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
+
+    class _FakeFeeTier:
+        PRIORITY = "priority"
+
+    class _FakeTxError(Exception):
+        pass
+
+    seen_urls: list[str] = []
+    seen_net_cfgs: list[_FakeNetObj] = []
+    seen_inferer_kwargs: list[dict[str, object]] = []
+    events = {"stopped": 0, "closed": 0, "runs": 0}
+
+    class _FakeNetObj:
+        def __init__(self, url: str) -> None:
+            self.url = url
+            self.query_timeout_secs = 0
+
+    class _FakeNetworkConfig:
+        @staticmethod
+        def testnet(**kwargs: object) -> _FakeNetObj:
+            obj = _FakeNetObj(str(kwargs.get("url") or ""))
+            seen_urls.append(obj.url)
+            seen_net_cfgs.append(obj)
+            return obj
+
+        @staticmethod
+        def mainnet(**kwargs: object) -> _FakeNetObj:
+            obj = _FakeNetObj(str(kwargs.get("url") or ""))
+            seen_urls.append(obj.url)
+            seen_net_cfgs.append(obj)
+            return obj
+
+    class _FakeWalletConfig:
+        def __init__(self, mnemonic_file: str) -> None:
+            self.mnemonic_file = mnemonic_file
+
+    class _FakeClient:
+        async def close(self) -> None:
+            events["closed"] += 1
+
+    class _FakeWorkerInstance:
+        def __init__(self) -> None:
+            self.client = _FakeClient()
+
+        def stop(self) -> None:
+            events["stopped"] += 1
+
+        async def run(self):  # type: ignore[no-untyped-def]
+            events["runs"] += 1
+            if events["runs"] == 1:
+                expired = TxExpiredError(codespace="sdk", code=30, message="window closed")
+                expired._hl_nonce = 700  # type: ignore[attr-defined]
+                yield expired
+                yield TimeoutError("grpc timeout 1")
+                yield TimeoutError("grpc timeout 2")
+            else:
+                yield types.SimpleNamespace(
+                    submission=0.002,
+                    tx_result=types.SimpleNamespace(txhash="FAILOVER_OK", height=701),
+                )
+
+    class _FakeAlloraWorker:
+        @staticmethod
+        def inferer(**kwargs: object) -> _FakeWorkerInstance:
+            seen_inferer_kwargs.append(dict(kwargs))
+            return _FakeWorkerInstance()
+
+    sdk_mod = types.ModuleType("allora_sdk")
+    sdk_rpc_mod = types.ModuleType("allora_sdk.rpc_client")
+    sdk_tx_mod = types.ModuleType("allora_sdk.rpc_client.tx_manager")
+    sdk_mod.AlloraNetworkConfig = _FakeNetworkConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWalletConfig = _FakeWalletConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWorker = _FakeAlloraWorker  # type: ignore[attr-defined]
+    sdk_tx_mod.FeeTier = _FakeFeeTier  # type: ignore[attr-defined]
+    sdk_tx_mod.TxError = _FakeTxError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "allora_sdk", sdk_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client", sdk_rpc_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client.tx_manager", sdk_tx_mod)
+
+    cfg = AlloraVolConfig(
+        network="testnet",
+        cache_dir=tmp_path / "hl_allora",
+        wallet_dir=tmp_path / "secrets",
+        grpc_urls=("grpc+http://node-a:26790", "grpc+https://node-b:443"),
+        query_timeout_secs=12,
+    )
+    spec = resolve_topic_specs(["BTC"])[0]
+    asyncio.run(
+        worker_mod._run_sdk_topic_worker(
+            spec,
+            cfg,
+            wallet_path=tmp_path / "secrets" / "wallet_testnet.mnemonic",
+            api_key="forge_test_key",
+            submission_lock=asyncio.Lock(),
+            show_banner=False,
+            start_delay_s=0.0,
+            retry_delay_s=0.0,
+            max_retries=3,
+        )
+    )
+
+    assert seen_urls == ["grpc+http://node-a:26790", "grpc+https://node-b:443"]
+    assert all(nc.query_timeout_secs == 12 for nc in seen_net_cfgs)
+    assert seen_inferer_kwargs[0]["simulate_gas_from_start"] is False
+    assert seen_inferer_kwargs[0]["base_gas"] == 220_000
+    assert seen_inferer_kwargs[0]["gas_adjustment"] == pytest.approx(1.2)
+    assert seen_inferer_kwargs[0]["account_sequence_retry_delay"] == pytest.approx(1.5)
+    assert events["stopped"] == 1
+    assert events["closed"] == 2
+
+    st = load_allora_status(cfg, (spec,))
+    entry = st["topics"][0]["latest_prediction"]
+    assert entry["expired_count"] == 1
+    assert entry["last_expired_nonce"] == 700
+    assert entry["error_count"] == 2  # only the two TimeoutErrors, NOT the TxExpiredError
+    assert entry["submissions_count"] == 1
+    assert entry["last_tx_hash"] == "FAILOVER_OK"
+
+
+def test_lookup_tx_confirmed_by_hash_handles_numeric_zero_missing_and_nonzero(tmp_path: Path) -> None:
+    import httpx
+
+    cfg = AlloraVolConfig(network="testnet", cache_dir=tmp_path / "hl_allora")
+
+    def _check(payload: dict[str, object]) -> bool:
+        with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=payload))) as client:
+            return worker_mod._lookup_tx_confirmed_by_hash(cfg, "TXHASH1", client=client)
+
+    assert _check({"tx_response": {"code": 0}}) is True
+    assert _check({"tx_response": {"code": "0"}}) is True
+    assert _check({"tx_response": {}}) is False
+    assert _check({"tx_response": {"code": None}}) is False
+    assert _check({"tx_response": {"code": 2}}) is False
+
+
+def test_sparse_8h_funding_uses_1h_timestamp_lag_not_8h_positional_shift() -> None:
+    spot = _make_synthetic_spot_1m(n=1200, seed=71)
+    # Force timestamps aligned cleanly starting at 2026-12-30T00:00:00Z.
+    start_ms = int(pd.Timestamp("2026-12-30T00:00:00Z").value // 1_000_000)
+    spot = spot.copy()
+    spot["open_ms"] = start_ms + np.arange(len(spot), dtype=np.int64) * 60_000
+    ts_utc = pd.DatetimeIndex(pd.to_datetime(spot["open_ms"], unit="ms", utc=True))
+
+    # Sparse 8h Binance funding settlements at 00:00, 08:00, and 16:00 UTC.
+    funding_8h = pd.Series(
+        [0.0001, 0.0005, -0.0003],
+        index=pd.DatetimeIndex(
+            [
+                "2026-12-30T00:00:00Z",
+                "2026-12-30T08:00:00Z",
+                "2026-12-30T16:00:00Z",
+            ]
+        ),
+    )
+    feats = build_spot_vol_features(spot, funding_1h=funding_8h)
+
+    at_0830 = ts_utc == pd.Timestamp("2026-12-30T08:30:00Z")
+    at_0900 = ts_utc == pd.Timestamp("2026-12-30T09:00:00Z")
+    at_1630 = ts_utc == pd.Timestamp("2026-12-30T16:30:00Z")
+    at_1700 = ts_utc == pd.Timestamp("2026-12-30T17:00:00Z")
+
+    # 08:00 rate (0.0005) must NOT leak at 08:30 (still 00:00 rate = 0.0001),
+    # and MUST be active by 09:00 (1h lag, NOT delayed until 16:00).
+    assert np.allclose(feats.loc[at_0830, "fund_1h_lag"].to_numpy(dtype=np.float64), 0.0001)
+    assert np.allclose(feats.loc[at_0900, "fund_1h_lag"].to_numpy(dtype=np.float64), 0.0005)
+    assert np.allclose(feats.loc[at_1630, "fund_1h_lag"].to_numpy(dtype=np.float64), 0.0005)
+    assert np.allclose(feats.loc[at_1700, "fund_1h_lag"].to_numpy(dtype=np.float64), -0.0003)
+
+
+def test_connection_refused_and_reset_trigger_grpc_failover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import sys
+    import types
+
+    from hl_quant.apps.allora.submit_guard import _is_transport_failure
+
+    assert _is_transport_failure(ConnectionRefusedError("refused")) is True
+    assert _is_transport_failure(ConnectionResetError("reset")) is True
+    assert _is_transport_failure(ValueError("bad value")) is False
+
+    _install_allora_sdk_error_stubs(monkeypatch)
+
+    class _FakeFeeTier:
+        PRIORITY = "priority"
+
+    class _FakeTxError(Exception):
+        pass
+
+    seen_urls: list[str] = []
+    runs = {"count": 0}
+
+    class _FakeNetObj:
+        def __init__(self, url: str) -> None:
+            self.url = url
+            self.query_timeout_secs = 0
+
+    class _FakeNetworkConfig:
+        @staticmethod
+        def testnet(**kwargs: object) -> _FakeNetObj:
+            obj = _FakeNetObj(str(kwargs.get("url") or ""))
+            seen_urls.append(obj.url)
+            return obj
+
+        @staticmethod
+        def mainnet(**kwargs: object) -> _FakeNetObj:
+            obj = _FakeNetObj(str(kwargs.get("url") or ""))
+            seen_urls.append(obj.url)
+            return obj
+
+    class _FakeWalletConfig:
+        def __init__(self, mnemonic_file: str) -> None:
+            self.mnemonic_file = mnemonic_file
+
+    class _FakeWorkerInstance:
+        async def run(self):  # type: ignore[no-untyped-def]
+            runs["count"] += 1
+            if runs["count"] == 1:
+                yield ConnectionRefusedError("connect refused")
+                yield ConnectionResetError("connection reset by peer")
+            else:
+                yield types.SimpleNamespace(
+                    submission=0.002,
+                    tx_result=types.SimpleNamespace(txhash="TCP_FAILOVER_OK", height=801),
+                )
+
+    class _FakeAlloraWorker:
+        @staticmethod
+        def inferer(**_kwargs: object) -> _FakeWorkerInstance:
+            return _FakeWorkerInstance()
+
+    sdk_mod = types.ModuleType("allora_sdk")
+    sdk_rpc_mod = types.ModuleType("allora_sdk.rpc_client")
+    sdk_tx_mod = types.ModuleType("allora_sdk.rpc_client.tx_manager")
+    sdk_mod.AlloraNetworkConfig = _FakeNetworkConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWalletConfig = _FakeWalletConfig  # type: ignore[attr-defined]
+    sdk_mod.AlloraWorker = _FakeAlloraWorker  # type: ignore[attr-defined]
+    sdk_tx_mod.FeeTier = _FakeFeeTier  # type: ignore[attr-defined]
+    sdk_tx_mod.TxError = _FakeTxError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "allora_sdk", sdk_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client", sdk_rpc_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client.tx_manager", sdk_tx_mod)
+
+    cfg = AlloraVolConfig(
+        network="testnet",
+        cache_dir=tmp_path / "hl_allora",
+        wallet_dir=tmp_path / "secrets",
+        grpc_urls=("grpc+http://dead-node:26790", "grpc+https://live-node:443"),
+    )
+    spec = resolve_topic_specs(["BTC"])[0]
+    asyncio.run(
+        worker_mod._run_sdk_topic_worker(
+            spec,
+            cfg,
+            wallet_path=tmp_path / "secrets" / "wallet_testnet.mnemonic",
+            api_key="forge_test_key",
+            submission_lock=asyncio.Lock(),
+            show_banner=False,
+            start_delay_s=0.0,
+            retry_delay_s=0.0,
+            max_retries=3,
+        )
+    )
+    assert seen_urls == ["grpc+http://dead-node:26790", "grpc+https://live-node:443"]
+    st = load_allora_status(cfg, (spec,))
+    entry = st["topics"][0]["latest_prediction"]
+    assert entry["last_tx_hash"] == "TCP_FAILOVER_OK"
