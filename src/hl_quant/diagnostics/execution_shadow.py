@@ -36,7 +36,9 @@ def _num(x: Any, *, positive: bool = False) -> float:
 
 
 def _window(rows: list[dict[str, Any]], snap: dict[str, Any], source: str, days: int) -> dict[str, Any]:
-    end = int(snap["observed_at_ms"])
+    # Exchange reads are sequential. Use the last millisecond before *starting* fills,
+    # and exclude cycles still in flight then, even if their decision was earlier.
+    end = min(int(snap["fills_cutoff_ms"]), int(snap["observed_at_ms"]))
     start = end - days * _DAY
     counts = dict.fromkeys(_COUNTS, 0)
     amounts = dict.fromkeys(_MONEY, 0.0)
@@ -46,7 +48,7 @@ def _window(rows: list[dict[str, Any]], snap: dict[str, Any], source: str, days:
             continue
         ref = row.get("execution_reference") or {}
         stamp = int(ref.get("decision_ms", row["ts_ms"]))
-        if not start < stamp <= end:
+        if not start < stamp <= end or int(row["ts_ms"]) > end:
             continue
         if not ref:
             counts["legacy_cycles"] += 1
@@ -59,7 +61,14 @@ def _window(rows: list[dict[str, Any]], snap: dict[str, Any], source: str, days:
         counts["no_order_cycles"] += int(not row["orders"])
         for item in row["orders"]:
             counts["attempts"] += 1
-            statuses, err = extract_hl_order_statuses(item.get("response"))
+            response = item.get("response")
+            if item.get("status_unknown"):
+                counts["unknown"] += 1
+                continue
+            if isinstance(response, dict) and response.get("status") == "err" and response.get("response"):
+                counts["rejected"] += 1
+                continue
+            statuses, err = extract_hl_order_statuses(response)
             if err or len(statuses) != 1 or not isinstance(statuses[0], dict):
                 counts["unknown"] += 1
                 continue
@@ -80,7 +89,7 @@ def _window(rows: list[dict[str, Any]], snap: dict[str, Any], source: str, days:
     seen: dict[tuple[str, int, int], dict[str, Any]] = {}
     for f in snap["fills"]:
         key = (f.get("coin"), f.get("oid"))
-        if key not in orders:
+        if key not in orders or int(f["time"]) > end:
             continue
         tid = f.get("tid")
         if not isinstance(tid, int) or tid <= 0:

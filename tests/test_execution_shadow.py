@@ -17,7 +17,7 @@ def sample():
            "orders": [{"order": {"coin": "BTC", "side": "buy", "sz": 2}, "response": reply}]}
     fill = {"coin": "BTC", "oid": 4, "tid": 3, "time": NOW + 10, "sz": "1", "side": "B",
             "px": "101", "fee": "0.05", "feeToken": "USDC"}
-    snap = {"observed_at_ms": NOW + 100, "all_mids": {"BTC": 110}, "fills": [fill], "fills_complete": True,
+    snap = {"observed_at_ms": NOW + 100, "fills_cutoff_ms": NOW + 90, "all_mids": {"BTC": 110}, "fills": [fill], "fills_complete": True,
             "funding": [{"time": NOW + 20, "delta": {"usdc": "-3"}}], "open_orders": [{"coin": "BTC", "oid": 4}]}
     return row, snap
 
@@ -89,7 +89,7 @@ def test_short_and_boundary(tmp_path):
     row["orders"][0]["order"]["side"] = "sell"
     snap["fills"][0].update(side="A", sz="2")
     snap["open_orders"] = []
-    snap["observed_at_ms"] = NOW + 86_400_000
+    snap["fills_cutoff_ms"] = snap["observed_at_ms"] = NOW + 86_400_000
     result = replay(tmp_path, [row], snap)
     assert result["24h"]["cycles"] == 0
     assert result["7d"]["net_difference_usd"] == pytest.approx(1.95)
@@ -120,3 +120,28 @@ def test_private_reference_uses_actual_combiner_and_fresh_decision_prices(tmp_pa
     first, second = map(json.loads, audit.read_text().splitlines())
     assert first["execution_reference"]["arrival_mids"] == {"BTC": 100.5}
     assert "execution_reference" not in second
+
+
+def test_exclude_concurrent_cycles_and_fills_even_if_markout_completed_later(tmp_path):
+    row, snap = sample()
+    late = {**row, "ts_ms": NOW + 95}
+    newer = {**late, "execution_reference": {**row["execution_reference"], "decision_ms": NOW + 92}}
+    snap["fills"].append({**snap["fills"][0], "time": NOW + 91, "tid": 6})
+    r = replay(tmp_path, [row, late, newer], snap)["7d"]
+    assert r["as_of_ms"] == NOW + 90
+    assert r["cycles"] == r["fills"] == 1
+    assert r["net_difference_usd"] == pytest.approx(-11.05)
+    del snap["fills_cutoff_ms"]
+    assert not replay(tmp_path, [row], snap)
+
+
+def test_batch_rejection_keeps_other_costs_but_transport_failure_does_not(tmp_path):
+    row, snap = sample()
+    rejected = {"order": {"coin": "BTC"}, "response": {"status": "err", "response": "insufficient margin"}}
+    row["orders"].append(rejected)
+    r = replay(tmp_path, [row], snap)["24h"]
+    assert r["accepted"] == r["rejected"] == 1 and r["unknown"] == 0
+    assert r["net_difference_usd"] == pytest.approx(-11.05)
+    rejected["status_unknown"] = True
+    r = replay(tmp_path, [row], snap)["24h"]
+    assert r["unknown"] == 1 and not r["rejected"] and r["price_cost_bps"] is None
