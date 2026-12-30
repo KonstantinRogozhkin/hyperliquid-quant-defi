@@ -22,7 +22,7 @@ from hl_quant.autopilot.portfolios.allocators import (
     StatisticalPolicy,
     track_stats,
 )
-from hl_quant.autopilot.portfolios.funding_study import FUNDING_ARMS, V5_ARMS, public_study
+from hl_quant.autopilot.portfolios.funding_study import FUNDING_ARMS, V5_ARMS, V5_DEC30_ARMS, public_study
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portfolio, primary_policy
 from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.metrics import render_prometheus_metrics
@@ -99,6 +99,12 @@ def test_repo_portfolios_load_with_the_live_fund_as_primary() -> None:
     for f in dc_fields(PaperRiskPolicy):
         assert getattr(lab_v5.policy, f.name) == getattr(v5_base, f.name), f.name
     for spec in specs.values():
+        if spec.id in V5_DEC30_ARMS:
+            assert spec.policy is not None
+            for f in dc_fields(PaperRiskPolicy):
+                expected = 0.10 if (spec.id, f.name) == ("v5_dec30_xs10", "xs_cap") else getattr(primary.policy, f.name)
+                assert getattr(spec.policy, f.name) == expected, (spec.id, f.name)
+            continue
         if spec.id in V5_ARMS:
             assert spec.enabled and not spec.is_primary and spec.policy is not None
             for f in dc_fields(PaperRiskPolicy):
@@ -714,3 +720,40 @@ def test_v5_study_arms_differ_from_their_control_only_in_xs(tmp_path: Path) -> N
     assert all(report["current"]["v5_study_no_xs"]["effective_pct"][k] == 0 for k in xs)
     payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=list(specs.values()))
     assert payload["v5_study"] == report and "funding_study" not in payload
+
+
+def test_dec30_study_isolated_synchronised_and_replay_safe(tmp_path: Path) -> None:
+    from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
+
+    ids = V5_DEC30_ARMS
+    specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG) if s.id in ids}
+    control = specs[ids[0]].policy
+    assert isinstance(control, VolTargetSharpePolicy)
+    assert control == replace(primary_policy(REPO_CONFIG), name=ids[0])
+    assert control.target_ann_vol_pct == 4 and control.xs_cap == 0.20 and control.limit_holdings_vol
+    assert specs[ids[2]].policy == replace(control, name=ids[2], xs_cap=0.10)
+    exclusions = {ids[1]: "xs_funding_shock_paper", ids[3]: "xs_clv_pressure_paper"}
+    for pid, excluded in exclusions.items():
+        assert specs[pid].policy == replace(
+            control,
+            name=pid,
+            selection=SleeveSelection(allowed=tuple(k for k in control.selection.allowed if k != excluded)),
+            prior_weights=tuple((k, w) for k, w in control.prior_weights if k != excluded),
+        )
+    root = tmp_path / "paper"
+    _seed(root)
+    for spec in specs.values():
+        assert spec.enabled and not spec.is_primary and spec.cohort is None and spec.capital_usd == 250_000
+    for expected in ("ok", "duplicate_tick_skipped"):
+        out = run_portfolio_ticks(root, AutopilotConfig(), MARKET, list(specs.values()), now_ms=T0)
+        assert {r["status"] for r in out.values()} == {expected}
+        assert {r["last_tick_ms"] for r in out.values()} == {T0}
+    assert not (root / "hl_autopilot").exists()
+    assert public_study(root, "v5_study") is None
+    report = public_study(root, "v5_dec30_study")
+    assert report and report["complete"] and set(report["current"]) == set(ids)
+    assert report["days"] == 0 and not report["comparisons"]
+    for pid, excluded in exclusions.items():
+        assert report["current"][pid]["effective_pct"][excluded] == 0
+    payload = build_portfolio_compare_payload(root, analytics={}, portfolio_specs=list(specs.values()))
+    assert payload["v5_dec30_study"] == report
