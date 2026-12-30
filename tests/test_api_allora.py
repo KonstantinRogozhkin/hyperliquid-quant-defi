@@ -121,8 +121,8 @@ def test_watch_addresses_ttl_cache_and_stale_fallback(
         nonlocal calls
         calls += 1
         assert kwargs["max_pages"] == 2
-        assert kwargs["timeout_s"] == 5.0
-        assert kwargs["retries"] == 1
+        assert kwargs["timeout_s"] == 4.0
+        assert kwargs["retries"] == 0
         if calls == 1:
             return {
                 "queried_at_utc": "2026-12-30T12:00:00Z",
@@ -271,3 +271,59 @@ def test_single_flight_coalesces_concurrent_cold_requests(
     assert entered.is_set()
     assert calls == 1
     assert all(r["available"] is True and r["summary"]["confirmed_txs"] == 4 for r in results)
+
+
+def test_hung_onchain_refresh_hits_deadline_and_returns_stale_degraded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    monkeypatch.setenv("HL_ALLORA_WATCH_ADDRESSES", "BTC=allo1btcworker00001")
+    monkeypatch.setenv("HL_ALLORA_CACHE_TTL_S", "30")
+    monkeypatch.setattr(allora_api, "DEFAULT_REFRESH_DEADLINE_S", 0.08)
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(allora_api.time, "monotonic", lambda: fake_now[0])
+
+    release = threading.Event()
+    calls = 0
+
+    def _query(cfg: Any, specs: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {
+                "queried_at_utc": "2026-12-30T12:00:00Z",
+                "topics": [
+                    {
+                        "name": "BTC_15M_VOL",
+                        "asset": "BTC",
+                        "topic_id": 79,
+                        "worker_address": "allo1btcworker00001",
+                        "confirmed_txs": 7,
+                        "failed_txs": 0,
+                        "confirmed_unique_nonces": 7,
+                        "confirmed_per_hour": 0.58,
+                        "truncated": False,
+                    }
+                ],
+            }
+        release.wait(timeout=2.0)
+        return {"queried_at_utc": "2026-12-30T12:05:00Z", "topics": []}
+
+    monkeypatch.setattr(allora_api, "query_onchain_submissions", _query)
+
+    try:
+        first = allora_api.build_allora_status_payload(tmp_path, hours=12.0)
+        assert first["status"] == "ok"
+        assert first["summary"]["confirmed_txs"] == 7
+
+        fake_now[0] = 1040.0
+        second = allora_api.build_allora_status_payload(tmp_path, hours=12.0)
+        assert calls == 2
+        assert second["available"] is True
+        assert second["status"] == "degraded"
+        assert second["stale"] is True
+        assert second["summary"]["confirmed_txs"] == 7
+    finally:
+        release.set()

@@ -9,6 +9,7 @@ Strictly read-only: never reads ``ALLORA_API_KEY``, wallet mnemonics, or exposes
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -39,8 +40,9 @@ ALLORA_STATE_REL = "hl_allora/state.json"
 ALLORA_MODELS_REL = "hl_allora/models"
 STALE_FALLBACK_TTL_S = 600.0
 DEFAULT_ONCHAIN_MAX_PAGES = 2
-DEFAULT_ONCHAIN_TIMEOUT_S = 5.0
-DEFAULT_ONCHAIN_RETRIES = 1
+DEFAULT_ONCHAIN_TIMEOUT_S = 4.0
+DEFAULT_ONCHAIN_RETRIES = 0
+DEFAULT_REFRESH_DEADLINE_S = 12.0
 
 _ALLORA_ADDR_RE = re.compile(r"^allo1[a-z0-9]{8,80}$")
 @dataclass(frozen=True)
@@ -401,24 +403,33 @@ def build_allora_status_payload(
         onchain_by_name: dict[str, dict[str, Any]] = {}
         onchain_exception = False
         if has_watch:
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(
+                query_onchain_submissions,
+                cfg,
+                DEFAULT_VOL_TOPICS,
+                hours=eff_hours,
+                worker_addresses=addr_map,
+                default_address=default_addr,
+                max_pages=DEFAULT_ONCHAIN_MAX_PAGES,
+                timeout_s=DEFAULT_ONCHAIN_TIMEOUT_S,
+                retries=DEFAULT_ONCHAIN_RETRIES,
+            )
             try:
-                onchain_res = query_onchain_submissions(
-                    cfg,
-                    DEFAULT_VOL_TOPICS,
-                    hours=eff_hours,
-                    worker_addresses=addr_map,
-                    default_address=default_addr,
-                    max_pages=DEFAULT_ONCHAIN_MAX_PAGES,
-                    timeout_s=DEFAULT_ONCHAIN_TIMEOUT_S,
-                    retries=DEFAULT_ONCHAIN_RETRIES,
-                )
+                onchain_res = future.result(timeout=DEFAULT_REFRESH_DEADLINE_S)
                 queried_at = str(onchain_res.get("queried_at_utc") or queried_at)
                 for row in onchain_res.get("topics") or []:
                     if isinstance(row, dict) and row.get("name"):
                         onchain_by_name[str(row["name"])] = row
+            except FutureTimeoutError as exc:
+                onchain_exception = True
+                future.cancel()
+                note_degraded("api.allora", "query_onchain_deadline_exceeded", exc)
             except Exception as exc:
                 onchain_exception = True
                 note_degraded("api.allora", "query_onchain_submissions", exc)
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
 
         topics: list[dict[str, Any]] = []
         for spec in DEFAULT_VOL_TOPICS:
