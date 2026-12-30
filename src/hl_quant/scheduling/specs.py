@@ -18,6 +18,7 @@ from hl_quant.common.env import (
     ai_council_enabled,
     backup_dir,
     crowdcent_daily_enabled,
+    daily_digest_enabled,
     env_bool_strict,
     env_str,
     testnet_execution_enabled,
@@ -29,7 +30,7 @@ from hl_quant.common.config_loader import load_env_config, load_scheduler_param_
 from hl_quant.scheduling.common import _env_flag
 from hl_quant.scheduling.jobs import SCHEDULED_JOBS
 from hl_quant.scheduling.jobs.definition import GateName, JobDef, schedule_from_cron
-from hl_quant.scheduling.jobs.research import CROWDCENT_RANKING_DAILY
+from hl_quant.scheduling.jobs.research import CROWDCENT_RANKING_DAILY, DAILY_PORTFOLIO_DIGEST
 from hl_quant.scheduling.jobs.testnet import MM_SESSION_TIMEOUT_MARGIN_S as MM_SESSION_TIMEOUT_MARGIN_S
 from hl_quant.scheduling.jobs.xs import XS_META_COMBINER
 
@@ -245,6 +246,12 @@ def _data_backup_enabled() -> tuple[bool, str]:
     return True, "active"
 
 
+def _daily_digest_enabled() -> tuple[bool, str]:
+    if not daily_digest_enabled(False):
+        return False, "disabled (set HL_ENABLE_DAILY_DIGEST=true to enable)"
+    return True, "active"
+
+
 def _gate_checks(gate: GateName) -> tuple[GateCheck, GateCheck]:
     """``(is_enabled, has_required_credentials)`` of a job; looked up here when the job table is built."""
     checks: dict[GateName, tuple[GateCheck, GateCheck]] = {
@@ -258,6 +265,7 @@ def _gate_checks(gate: GateName) -> tuple[GateCheck, GateCheck]:
         "uw_feed": (_uw_feed_enabled, _uw_feed_creds),
         "data_backup": (_data_backup_enabled, _data_backup_enabled),
         "crowdcent": (_crowdcent_daily_enabled, _crowdcent_daily_creds),
+        "daily_digest": (_daily_digest_enabled, _default_enabled),
     }
     return checks[gate]
 
@@ -319,7 +327,7 @@ def _canonical_job_order() -> dict[str, int]:
     global _CANONICAL_JOB_ORDER_CACHE
     if _CANONICAL_JOB_ORDER_CACHE is None:
         names = [j.name for j in build_job_specs()]
-        for extra in ("xs_meta_combiner", "crowdcent_ranking_daily"):
+        for extra in ("xs_meta_combiner", "crowdcent_ranking_daily", "daily_portfolio_digest"):
             if extra not in names:
                 names.append(extra)
         _CANONICAL_JOB_ORDER_CACHE = {name: idx for idx, name in enumerate(names)}
@@ -337,4 +345,6 @@ def _apply_optional_v2_scheduler_jobs(jobs: list[JobSpec]) -> list[JobSpec]:
         out.append(_job_spec(XS_META_COMBINER, sys.executable, {}))
     if crowdcent_daily_enabled(False):
         out.append(_job_spec(CROWDCENT_RANKING_DAILY, sys.executable, {}))
+    if daily_digest_enabled(False):
+        out.append(_job_spec(DAILY_PORTFOLIO_DIGEST, sys.executable, {}))
     return out

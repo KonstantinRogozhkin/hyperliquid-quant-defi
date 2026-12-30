@@ -23,6 +23,7 @@ GateName: TypeAlias = Literal[
     "uw_feed",
     "data_backup",
     "crowdcent",
+    "daily_digest",
 ]
 
 

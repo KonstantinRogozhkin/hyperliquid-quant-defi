@@ -204,3 +204,19 @@ CROWDCENT_RANKING_DAILY = JobDef(
         flag_if(lambda: crowdcent_slot() == 1, "--include-experimental", "--primary-only"),
     ),
 )
+
+
+DAILY_PORTFOLIO_DIGEST = JobDef(
+    name="daily_portfolio_digest",
+    description="Daily 4-system Telegram digest (NMR Hedge, Allora, CrowdCent, Numerai, 11:17 UTC)",
+    timeout_s=180.0,
+    readonly=True,
+    bootstrap=False,
+    gate="daily_digest",
+    script="scripts/analytics/run_hl_daily_digest.py",
+    args=(
+        "--data-root",
+        paper_root,
+        lambda ctx: ["--notify"] if ctx.telegram else [],
+    ),
+)

@@ -186,6 +186,30 @@ REGISTRY: tuple[EnvVar, ...] = (
         "Public Allora worker addresses (allo1..., BTC=allo1..., or JSON map) for read-only status.",
     ),
     EnvVar("HL_ALLORA_CACHE_TTL_S", "float", "60", "In-process cache TTL in seconds for /api/v1/allora/status."),
+    EnvVar(
+        "HL_ENABLE_DAILY_DIGEST",
+        "bool",
+        "false",
+        "Enable daily 4-system Telegram digest job (NMR Hedge, Allora, CrowdCent, Numerai).",
+    ),
+    EnvVar(
+        "HL_DIGEST_ALLORA_WINDOW_HOURS",
+        "float",
+        "24",
+        "Lookback window in hours for Allora on-chain counts in the daily digest.",
+    ),
+    EnvVar(
+        "HL_DIGEST_NUMERAI_CLASSIC_MODELS",
+        "str",
+        "",
+        "Comma-separated public Numerai Classic (tournament=8) model names for daily digest.",
+    ),
+    EnvVar(
+        "HL_DIGEST_NUMERAI_CRYPTO_MODELS",
+        "str",
+        "",
+        "Comma-separated public Numerai Crypto (tournament=12) model names for daily digest.",
+    ),
 )
 
 
@@ -388,3 +412,37 @@ def allora_watch_addresses() -> str:
 def allora_cache_ttl_s() -> float:
     """``HL_ALLORA_CACHE_TTL_S``: in-process cache TTL in seconds for Allora status (default 60s)."""
     return env_float("HL_ALLORA_CACHE_TTL_S", 60.0, min=5.0, max=600.0)
+
+
+def _split_csv_names(raw: str, *, max_items: int = 12) -> tuple[str, ...]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in raw.split(","):
+        name = part.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+        if len(out) >= max_items:
+            break
+    return tuple(out)
+
+
+def daily_digest_enabled(default: bool = False) -> bool:
+    """``HL_ENABLE_DAILY_DIGEST``: opt-in daily 4-system Telegram digest job (default off)."""
+    return env_bool("HL_ENABLE_DAILY_DIGEST", default)
+
+
+def digest_allora_window_hours(default: float = 24.0) -> float:
+    """``HL_DIGEST_ALLORA_WINDOW_HOURS``: Allora lookback window in hours clamped to ``[1, 168]``."""
+    return env_float("HL_DIGEST_ALLORA_WINDOW_HOURS", default, min=1.0, max=168.0)
+
+
+def digest_numerai_classic_models() -> tuple[str, ...]:
+    """``HL_DIGEST_NUMERAI_CLASSIC_MODELS``: comma-separated public Classic model names (max 12)."""
+    return _split_csv_names(env_str("HL_DIGEST_NUMERAI_CLASSIC_MODELS", ""))
+
+
+def digest_numerai_crypto_models() -> tuple[str, ...]:
+    """``HL_DIGEST_NUMERAI_CRYPTO_MODELS``: comma-separated public Crypto model names (max 12)."""
+    return _split_csv_names(env_str("HL_DIGEST_NUMERAI_CRYPTO_MODELS", ""))

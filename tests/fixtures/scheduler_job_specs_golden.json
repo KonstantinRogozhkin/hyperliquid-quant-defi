@@ -878,7 +878,7 @@
     "cron_expr": "7 */4 * * *",
     "minutes": [7],
     "hours": [0, 4, 8, 12, 16, 20],
-    "timeout_s": 180,
+    "timeout_s": 240,
     "readonly": true,
     "bootstrap_eligible": true,
     "retries": null,
