@@ -306,10 +306,13 @@ def rebalance_venue_bar_4h(
         return 0.0
     one_way_fee = max(0.0, fee_rt_bps) * 0.5 * 1e-4
     bands = rebalance_band_qty or {}
-    rebal_fee = 0.0
+    # Stage proposed targets so we can enforce aggregate initial margin before committing increases.
+    staged: dict[str, float] = {c: float(account.positions_qty.get(c, 0.0)) for c in risk_specs}
+    staged_fees: dict[str, float] = {}
+    staged_turnover: dict[str, float] = {}
     for c, spec in risk_specs.items():
         if account.equity_usd <= 0.0:
-            account.positions_qty[c] = 0.0
+            staged[c] = 0.0
             continue
         p_cur = float(bar_close.get(c, 0.0))
         if p_cur <= 0.0 or not math.isfinite(p_cur):
@@ -325,11 +328,26 @@ def rebalance_venue_bar_4h(
         delta_q = tgt_q - cur_q
         if abs(delta_q) <= 1e-12:
             continue
+        # Enforce IMR on any exposure increase: reject increase if post-fee equity cannot cover aggregate IMR.
+        if abs(tgt_q) > abs(cur_q) + 1e-12:
+            other_imr = sum(
+                abs(staged[k]) * float(bar_close.get(k, 0.0)) * risk_specs[k].imr
+                for k in risk_specs
+                if k != c and float(bar_close.get(k, 0.0)) > 0.0
+            )
+            tentative_fee = sum(staged_fees.values()) + abs(delta_q) * p_cur * one_way_fee
+            required_imr = other_imr + abs(tgt_q) * p_cur * spec.imr
+            if required_imr > max(0.0, account.equity_usd - tentative_fee):
+                continue
         notional_chg = abs(delta_q) * p_cur
-        fee_c = notional_chg * one_way_fee
-        rebal_fee += fee_c
-        account.total_turnover_usd += notional_chg
-        account.positions_qty[c] = tgt_q
+        staged[c] = tgt_q
+        staged_fees[c] = notional_chg * one_way_fee
+        staged_turnover[c] = notional_chg
+
+    rebal_fee = sum(staged_fees.values())
+    for c, q_new in staged.items():
+        account.positions_qty[c] = q_new
+    account.total_turnover_usd += sum(staged_turnover.values())
 
     if rebal_fee > 0.0:
         account.equity_usd = max(0.0, account.equity_usd - rebal_fee)

@@ -370,8 +370,9 @@ def run_backtest(
 
     end_tot = float(tot_eq.iloc[-1])
     end_hedge = float(hedge_eq.iloc[-1])
-    dd_usd, dd_pct = _max_dd(tot_eq_d)
-    hedge_dd_usd, hedge_dd_pct = _max_dd(hedge_eq_d)
+    t_base = tot_eq_d.index[0] - pd.Timedelta(days=1)
+    dd_usd, dd_pct = _max_dd(pd.concat([pd.Series([start_tot], index=[t_base]), tot_eq_d]))
+    hedge_dd_usd, hedge_dd_pct = _max_dd(pd.concat([pd.Series([start_hedge_usd], index=[t_base]), hedge_eq_d]))
     max_nmr_ratio = float(panel.high_4h["NMR"].max() / panel.close_4h["NMR"].iloc[0])
 
     daily_df = pd.DataFrame(
