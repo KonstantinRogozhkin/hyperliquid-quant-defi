@@ -305,7 +305,7 @@ def _resize_position(
             cur_pos["soft_trim_ts_ms"] = batch.ts_ms
             batch.state["soft_trim_triggers_count"] = int(batch.state.get("soft_trim_triggers_count") or 0) + 1
         try:
-            from hl_quant.hl_position_spread import extract_leg_marks
+            from hl_quant.portfolio.leg_marks import extract_leg_marks
 
             trim_leg_marks = extract_leg_marks(cur_pos) or {}
         except Exception:

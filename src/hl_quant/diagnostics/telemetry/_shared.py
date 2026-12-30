@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
-from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
+from hl_quant.diagnostics.standards import _parse_utc_to_ms, canonical_strategy_id
 
 
 _STRATEGY_FOLDERS: dict[str, str] = telemetry_sleeve_folders()

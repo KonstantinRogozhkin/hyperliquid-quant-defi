@@ -21,7 +21,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.frames import string_records
-from hl_quant.hl_analytics_risk import _read_parquet_cached as _shared_read_parquet_cached
+from hl_quant.common.parquet import read_parquet_cached as _shared_read_parquet_cached
 from hl_quant.common.io import read_json_safe
 
 _LATENCY_TTL_S = 300.0

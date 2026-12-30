@@ -4,10 +4,10 @@ import math
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 
 from hl_quant.alpha.carry.spot_perp.models import SpotPerpPaperConfig
 from hl_quant.common.num import as_float, as_int, opt_finite_float
+from hl_quant.storage.leverage_history import leverage_stats_30d as _compute_30d_leverage_stats  # noqa: F401 - re-exported
 from hl_quant.storage.paper_ledger import read_paper_state
 from hl_quant.alpha.carry.entry_gates import sanitize_streak_val as _sanitize_streak_val
 
@@ -212,27 +212,6 @@ def _load_or_init_state(state_path: Path, cfg: SpotPerpPaperConfig) -> dict[str,
         "gate_rejections": {},
         "recent_gate_rejections": [],
     }
-
-
-def _compute_30d_leverage_stats(ticks_path: Path, current_leverage: float, now_ms: int) -> tuple[float, float]:
-    """Compute Neutral-style ``(leverage_30d_avg, leverage_30d_max)`` from persisted tick history."""
-    vals = [current_leverage]
-    if ticks_path.is_file():
-        try:
-            df = pd.read_parquet(ticks_path)
-            if not df.empty and "gross_leverage" in df.columns and "tick_ms" in df.columns:
-                if "nav_guard_triggered" in df.columns:
-                    ng = df["nav_guard_triggered"].map(lambda v: bool(v) if pd.notna(v) else False)
-                    if bool((~ng).any()):
-                        df = df.loc[~ng]
-                cutoff = now_ms - 30 * 24 * 3_600_000
-                recent = df.loc[df["tick_ms"] >= cutoff, "gross_leverage"].dropna().astype(float).tolist()
-                vals = recent + [current_leverage]
-        except Exception:
-            pass
-    avg_lev = sum(vals) / len(vals)
-    max_lev = max(vals)
-    return round(avg_lev, 3), round(max_lev, 3)
 
 
 # Two runs of the 4h ``liq_funding_alpha`` job plus an hour: an older map says nothing about today's liquidations.

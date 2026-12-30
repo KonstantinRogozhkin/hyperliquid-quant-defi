@@ -20,6 +20,7 @@ from hl_quant.autopilot.tick_inputs import TickContext
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _effective_yield_stack_cap
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float, as_int
+from hl_quant.storage.leverage_history import leverage_stats_30d
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,8 +44,6 @@ def _closing_exposure(
 ) -> ClosingExposure:
     sleeves = ctx.sleeves
     # 5. Consolidated Risk Telemetry (weighted leverage, 30D avg/max, look-through venue breakdown)
-    from hl_quant import hl_spot_perp_arb as spa
-
     prev_rt = ctx.state.get("risk_telemetry") if isinstance(ctx.state.get("risk_telemetry"), dict) else None
     if book.nav_guard_triggered and prev_rt:
         weighted_lev = round(as_float(prev_rt.get("gross_leverage")), 3)
@@ -54,7 +53,7 @@ def _closing_exposure(
             for k, v in (raw_prev_vb.items() if isinstance(raw_prev_vb, dict) else ())
             if as_float(v) > 0
         }
-        lev_30d_avg, lev_30d_max = spa._compute_30d_leverage_stats(ctx.ticks_path, weighted_lev, ctx.ts_ms)
+        lev_30d_avg, lev_30d_max = leverage_stats_30d(ctx.ticks_path, weighted_lev, ctx.ts_ms)
         cta_dir_pct = round(as_float(prev_rt.get("cta_directional_exposure_pct")), 3)
         net_dir_pct = round(as_float(prev_rt.get("net_directional_exposure_pct")), 3)
     else:
@@ -142,7 +141,7 @@ def _closing_exposure(
             weighted_lev += w * lev_k
 
         weighted_lev = round(weighted_lev, 3)
-        lev_30d_avg, lev_30d_max = spa._compute_30d_leverage_stats(ctx.ticks_path, weighted_lev, ctx.ts_ms)
+        lev_30d_avg, lev_30d_max = leverage_stats_30d(ctx.ticks_path, weighted_lev, ctx.ts_ms)
         cta_net_for_dir = as_float(cta.cta_state.get("net_exposure"), exposure.live_cta_net_exp)
         cta_dir_pct = round(gross.actual_weights.get("crisis_cta", 0.0) * cta_net_for_dir * 100.0, 3)
         # Residual delta of the "neutral" sleeves (e.g. spot_perp spot-vs-perp drift) is directional too.

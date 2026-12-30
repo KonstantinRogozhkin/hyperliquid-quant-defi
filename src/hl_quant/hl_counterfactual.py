@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.frames import string_records
-from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
+from hl_quant.diagnostics.standards import _parse_utc_to_ms, canonical_strategy_id
 from hl_quant.diagnostics.counterfactual_coverage import (
     HIP3_SCAN_MIN_SPREAD_APR_PCT,
     MIN_VERDICT_COVERAGE,

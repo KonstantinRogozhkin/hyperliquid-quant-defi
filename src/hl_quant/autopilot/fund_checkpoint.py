@@ -474,7 +474,7 @@ def _record_netting(
         closing.trade.rebal_flow_netting_savings_usd, 4
     )
 
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     state["build_sha"] = current_build_sha()
     state["config_hash"] = compute_config_hash(ctx.epoch_config)
