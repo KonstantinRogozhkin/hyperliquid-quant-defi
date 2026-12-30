@@ -620,3 +620,9 @@ def test_finzdata_digest_section_and_doctor_check(tmp_path: Path) -> None:
     doc_stale = build_doctor_diagnostics_payload(data_root=tmp_path)
     fz_warn = next(c for c in doc_stale["checks"] if c["check_id"] == "finzdata_feed_health")
     assert fz_warn["status"] == "WARN"
+
+    # Malformed/unreadable snapshot.json must also report WARN (never OK).
+    (feed_dir / "snapshot.json").write_text("{bad json", encoding="utf-8")
+    doc_bad = build_doctor_diagnostics_payload(data_root=tmp_path)
+    fz_bad = next(c for c in doc_bad["checks"] if c["check_id"] == "finzdata_feed_health")
+    assert fz_bad["status"] == "WARN"

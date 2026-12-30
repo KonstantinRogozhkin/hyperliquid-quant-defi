@@ -391,7 +391,7 @@ def _append_finzdata_health_check(
     fz_age_raw = fz_view.get("age_hours")
     fz_age = _f(fz_age_raw, 0.0) if fz_age_raw is not None else None
     fz_errs = int(_f(fz_view.get("errors_count"), 0.0))
-    fz_warn = fz_status == "error" or fz_errs > 0 or (fz_age is not None and fz_age > 36.0)
+    fz_warn = fz_status in ("error", "unavailable") or fz_errs > 0 or fz_age is None or fz_age > 36.0
     fz_summary = (
         f"FinzData feed {fz_status}: age={fz_age:.1f}h errors={fz_errs}"
         if fz_age is not None

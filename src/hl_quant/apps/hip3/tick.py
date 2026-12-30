@@ -32,7 +32,6 @@ from hl_quant.storage.paper_ledger import serialized_tick
 _DEFAULT_CONFIG = Hip3PaperConfig()
 
 
-@serialized_tick
 def _attach_external_snapshots(tk: Hip3Tick, data_root: Path, cfg: Hip3PaperConfig, ts_ms: int) -> None:
     if cfg.enable_uw_earnings_blackout or cfg.enable_uw_borrow_filter:
         tk.uw_snapshot = load_uw_snapshot(data_root, now_ms=ts_ms, max_age_hours=cfg.uw_snapshot_max_age_hours)
@@ -40,6 +39,7 @@ def _attach_external_snapshots(tk: Hip3Tick, data_root: Path, cfg: Hip3PaperConf
         tk.finzdata_snapshot = load_finzdata_snapshot(data_root)
 
 
+@serialized_tick
 def run_hip3_paper_tick(
     client: httpx.Client | None = None,
     *,
