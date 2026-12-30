@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from typing import Any
 
@@ -271,11 +272,13 @@ def test_background_refresh_does_not_wait_for_a_venue_on_cooldown(monkeypatch: p
             )
         }
 
+    answer = threading.Event()
+
     def slow(_c: Any) -> dict[str, cds.DexMarketQuote]:
-        time.sleep(0.6)
+        answer.wait(30.0)
         return quotes("phemex")
 
-    svc = ld.LiveDeskService(arb_deadline_s=0.3)
+    svc = ld.LiveDeskService(arb_deadline_s=1.0)
     monkeypatch.setattr(
         svc,
         "_venue_fetchers",
@@ -284,12 +287,21 @@ def test_background_refresh_does_not_wait_for_a_venue_on_cooldown(monkeypatch: p
     try:
         svc.get_live_arb_spreads(min_day_vol_usd=0.0)
         assert "phemex" in svc._venue_slow_until
-        time.sleep(0.5)  # the late answer arrives, but the venue is still slower than the deadline
+        time.sleep(0.5)
+        answer.set()  # the late answer arrives, but the venue is still slower than the deadline
+        give_up = time.monotonic() + 10.0
+        while "phemex" not in svc._venue_cache and time.monotonic() < give_up:
+            time.sleep(0.01)
+        assert "phemex" in svc._venue_cache and "phemex" in svc._venue_slow_until
+        # The next fetch hangs again. A refresh that waited for it would take the whole 30 s, on any machine.
+        answer.clear()
+        svc._arb_deadline_s = 30.0
         svc._cache.clear()
         started = time.monotonic()
         svc.get_live_arb_spreads(min_day_vol_usd=0.0, force=True, background=True)
-        assert time.monotonic() - started < 0.25
+        assert time.monotonic() - started < 10.0
     finally:
+        answer.set()
         svc.close()
 
 

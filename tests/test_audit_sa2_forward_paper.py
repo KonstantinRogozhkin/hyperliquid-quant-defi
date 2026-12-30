@@ -470,7 +470,7 @@ def test_market_feeds_timeout_does_not_block_executor_shutdown(tmp_path: Path, m
     release = threading.Event()
 
     def _slow_fetch(_client: object, _ticker: str, *, cold: bool) -> list[dict[str, object]]:
-        release.wait(timeout=8.0)
+        release.wait(timeout=60.0)
         return []
 
     monkeypatch.setattr(mf_mod, "_fetch_one_yf", _slow_fetch)
@@ -484,8 +484,8 @@ def test_market_feeds_timeout_does_not_block_executor_shutdown(tmp_path: Path, m
             max_workers=1,
         )
         elapsed = time.monotonic() - t0
-        # Before fix, executor shutdown(wait=True) would block for full 8.0s+ sleep.
-        assert elapsed < 6.5
+        # Before fix, executor shutdown(wait=True) would block for the full 60 s of the hung fetch.
+        assert elapsed < 20.0
         assert health["cached"] is False
     finally:
         release.set()

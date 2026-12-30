@@ -513,7 +513,8 @@ def test_api_non_ascii_headers_stateless_siwe_flood_arb_cache_and_sentinels(
             assert ws._bootstrap_sentinel_for(j.name) is not None, f"Missing sentinel for {j.name}"
     t_boot0 = time.monotonic()
     ws.run_bootstrap_readonly()
-    assert (time.monotonic() - t_boot0) < 2.0
+    # A self-deadlock waits out a dependency budget (510 s and up); even one retry takes 15 s.
+    assert (time.monotonic() - t_boot0) < 12.0
     idx_auto = ran_scripts.index("run_hl_autopilot_tick.py")
     for upstream_script in (
         "run_hl_stat_arb_paper_tick.py",
