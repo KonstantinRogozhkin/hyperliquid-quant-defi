@@ -10,7 +10,7 @@ from hl_quant.common.env import data_dir, data_root
 
 ALL_ASSETS: tuple[str, ...] = ("NMR", "BTC", "ETH", "SOL")
 MAJOR_ASSETS: tuple[str, ...] = ("BTC", "ETH", "SOL")
-HEDGE_MODES: tuple[str, ...] = ("none", "static", "squeeze_graduated")
+HEDGE_MODES: tuple[str, ...] = ("none", "static", "squeeze_graduated", "funding_gated_proxy")
 BEAR_CTA_MODES: tuple[str, ...] = ("none", "structural_crisis", "legacy_v4_audit")
 BEAR_CTA_VENUES: tuple[str, ...] = ("hyperliquid", "bybit")
 
@@ -134,12 +134,15 @@ class NmrHedgeConfig:
     free_cash_earn_apr: float = 0.0
     fee_rt_bps: float = 10.0
 
-    # Layer 1: Direct NMRUSDT token-matched hedge on Bybit UTA
-    nmr_hedge_mode: Literal["none", "static", "squeeze_graduated"] = "static"
+    # Layer 1: Direct NMRUSDT token-matched hedge on Bybit UTA (with optional funding-gated major proxy)
+    nmr_hedge_mode: Literal["none", "static", "squeeze_graduated", "funding_gated_proxy"] = "funding_gated_proxy"
     nmr_base_hedge_ratio: float = 0.75
     nmr_squeeze_min_ratio: float = 0.50
     nmr_squeeze_funding_apr_trigger: float = -80.0
     nmr_squeeze_ema_days: int = 20
+    nmr_funding_gate_min_apr_pct: float = 0.0
+    nmr_proxy_max_equity_mult: float = 0.75
+    nmr_proxy_rebalance_band_usd: float = 15.0
     nmr_rebalance_band_tokens: float = 5.0
     bybit_min_squeeze_headroom_mult: float = 3.0
     bybit_min_equity_floor_usd: float = 450.0
@@ -154,6 +157,9 @@ class NmrHedgeConfig:
     bear_cta_ema_fast: int = 50
     bear_cta_ema_slow: int = 100
     bear_cta_ret30_thresh: float = -0.10
+    bear_cta_min_breadth: int = 2
+    bear_cta_atr_days: int = 14
+    bear_cta_atr_trail_mult: float = 3.0
 
     forward_gate_days: int = 30
     cache_dir: Path = Path("data/paper/hl_nmr_hedge")
@@ -177,6 +183,12 @@ class NmrHedgeConfig:
             raise ValueError(f"nmr_base_hedge_ratio must be in [0, 1], got {self.nmr_base_hedge_ratio}")
         if not (0.0 <= self.nmr_squeeze_min_ratio <= self.nmr_base_hedge_ratio):
             raise ValueError("nmr_squeeze_min_ratio must be in [0, nmr_base_hedge_ratio]")
+        if not (0.0 < self.nmr_proxy_max_equity_mult <= 2.0):
+            raise ValueError(
+                f"nmr_proxy_max_equity_mult must be in (0, 2.0], got {self.nmr_proxy_max_equity_mult}"
+            )
+        if self.nmr_proxy_rebalance_band_usd < 0.0:
+            raise ValueError("nmr_proxy_rebalance_band_usd must be >= 0")
         if self.nmr_rebalance_band_tokens < 0.0:
             raise ValueError("nmr_rebalance_band_tokens must be >= 0")
         if self.nmr_squeeze_ema_days < 2:
@@ -201,5 +213,15 @@ class NmrHedgeConfig:
             raise ValueError("Bear CTA notionals must be >= 0")
         if self.bear_cta_ema_fast < 5 or self.bear_cta_ema_slow <= self.bear_cta_ema_fast:
             raise ValueError("Require 5 <= bear_cta_ema_fast < bear_cta_ema_slow")
+        if not (1 <= self.bear_cta_min_breadth <= len(MAJOR_ASSETS)):
+            raise ValueError(
+                f"bear_cta_min_breadth must be in [1, {len(MAJOR_ASSETS)}], got {self.bear_cta_min_breadth}"
+            )
+        if self.bear_cta_atr_days < 2:
+            raise ValueError(f"bear_cta_atr_days must be >= 2, got {self.bear_cta_atr_days}")
+        if self.bear_cta_atr_trail_mult < 0.0:
+            raise ValueError(
+                f"bear_cta_atr_trail_mult must be >= 0, got {self.bear_cta_atr_trail_mult}"
+            )
         if self.forward_gate_days < 1:
             raise ValueError("forward_gate_days must be >= 1")

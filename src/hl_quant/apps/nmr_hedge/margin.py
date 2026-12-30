@@ -127,6 +127,7 @@ def mark_venue_bar_4h(
     free_cash_earn_apr: float = 0.0,
     dt_years: float = 4.0 / (365.0 * 24.0),
     min_equity_floor_usd: float = 0.0,
+    conservative_intrabar_funding: bool = False,
 ) -> BarStepResult:
     """Apply funding settlement, intrabar risk checks, and close MTM before rebalancing."""
     one_way_fee = max(0.0, fee_rt_bps) * 0.5 * 1e-4
@@ -138,13 +139,19 @@ def mark_venue_bar_4h(
 
     # --- Step 0: Settle boundary funding on held q_{t-1} at prev_close BEFORE intrabar risk checks ---
     fn_pnl = 0.0
+    deferred_fn_pnl = 0.0
     held_coins = [c for c, q in account.positions_qty.items() if abs(q) > 0.0 and c in risk_specs]
     for c in held_coins:
         q = account.positions_qty[c]
         p_prev = float(prev_close.get(c, 0.0))
         if p_prev > 0.0:
             # Positive funding rate pays shorts (q < 0) and charges longs (q > 0).
-            fn_pnl += (-q) * p_prev * float(bar_funding.get(c, 0.0))
+            cf = (-q) * p_prev * float(bar_funding.get(c, 0.0))
+            if conservative_intrabar_funding and cf > 0.0:
+                # Defer positive intrabar funding credits until after Step A risk checks.
+                deferred_fn_pnl += cf
+            else:
+                fn_pnl += cf
     if fn_pnl != 0.0:
         account.equity_usd = max(0.0, account.equity_usd + fn_pnl)
         account.total_funding_usd += fn_pnl
@@ -274,7 +281,12 @@ def mark_venue_bar_4h(
     free_cash = max(0.0, account.equity_usd - active_notional)
     earn_usd = free_cash * free_cash_earn_apr * dt_years if free_cash_earn_apr > 0.0 else 0.0
 
-    account.equity_usd = max(0.0, account.equity_usd + px_pnl + earn_usd)
+    # Credit deferred positive intrabar funding ONLY if the position survived Step A without deleveraging.
+    post_fn_pnl = deferred_fn_pnl if (not deleveraged and deferred_fn_pnl > 0.0) else 0.0
+    if post_fn_pnl > 0.0:
+        account.total_funding_usd += post_fn_pnl
+
+    account.equity_usd = max(0.0, account.equity_usd + px_pnl + earn_usd + post_fn_pnl)
     account.total_price_pnl_usd += realized_delev_pnl + px_pnl
     account.total_earn_usd += earn_usd
     account.total_fees_usd += fee_usd
@@ -282,7 +294,7 @@ def mark_venue_bar_4h(
 
     return BarStepResult(
         price_pnl_usd=realized_delev_pnl + px_pnl,
-        funding_pnl_usd=fn_pnl,
+        funding_pnl_usd=fn_pnl + post_fn_pnl,
         fee_usd=fee_usd,
         earn_usd=earn_usd,
         bar_mmr_util_pct=bar_mmr_util_pct,
@@ -299,6 +311,7 @@ def rebalance_venue_bar_4h(
     *,
     fee_rt_bps: float,
     rebalance_band_qty: Mapping[str, float] | None = None,
+    rebalance_band_notional_usd: Mapping[str, float] | None = None,
     skip_rebalance: bool = False,
 ) -> float:
     """Execute end-of-bar target rebalance (deadband + lot step + one-way taker fee)."""
@@ -306,6 +319,7 @@ def rebalance_venue_bar_4h(
         return 0.0
     one_way_fee = max(0.0, fee_rt_bps) * 0.5 * 1e-4
     bands = rebalance_band_qty or {}
+    usd_bands = rebalance_band_notional_usd or {}
     # Stage proposed targets so we can enforce aggregate initial margin before committing increases.
     staged: dict[str, float] = {c: float(account.positions_qty.get(c, 0.0)) for c in risk_specs}
     staged_fees: dict[str, float] = {}
@@ -322,9 +336,13 @@ def rebalance_venue_bar_4h(
         sign = -1.0 if raw_tgt < 0.0 else (1.0 if raw_tgt > 0.0 else 0.0)
         tgt_q = sign * round_qty_step(abs(raw_tgt), spec.qty_step, spec.min_qty)
         band = float(bands.get(c, 0.0))
+        usd_band = float(usd_bands.get(c, 0.0))
         # Always honor fresh entries (cur_q == 0) and explicit flattens (tgt_q == 0); apply deadband only when adjusting.
-        if cur_q != 0.0 and tgt_q != 0.0 and abs(tgt_q - cur_q) + 1e-12 < band:
-            continue
+        if cur_q != 0.0 and tgt_q != 0.0:
+            if abs(tgt_q - cur_q) + 1e-12 < band:
+                continue
+            if usd_band > 0.0 and abs(tgt_q - cur_q) * p_cur + 1e-12 < usd_band:
+                continue
         delta_q = tgt_q - cur_q
         if abs(delta_q) <= 1e-12:
             continue
@@ -371,6 +389,7 @@ def step_venue_bar_4h(
     free_cash_earn_apr: float = 0.0,
     dt_years: float = 4.0 / (365.0 * 24.0),
     rebalance_band_qty: Mapping[str, float] | None = None,
+    rebalance_band_notional_usd: Mapping[str, float] | None = None,
     min_equity_floor_usd: float = 0.0,
 ) -> BarStepResult:
     """Advance one venue margin account across a 4h OHLC bar (mark -> optional rebalance)."""
@@ -395,6 +414,7 @@ def step_venue_bar_4h(
         risk_specs,
         fee_rt_bps=fee_rt_bps,
         rebalance_band_qty=rebalance_band_qty,
+        rebalance_band_notional_usd=rebalance_band_notional_usd,
         skip_rebalance=(mark.liquidated or mark.deleveraged),
     )
     if rebal_fee <= 0.0:
