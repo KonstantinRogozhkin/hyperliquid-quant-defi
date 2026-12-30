@@ -17,6 +17,7 @@ from hl_quant.diagnostics.health_sla import (
     _MARKET_NEUTRAL_SLEEVES,
     _f,
 )
+from hl_quant.diagnostics.standards import _make_check
 
 # Books tick at least hourly; the same 300 minutes as their artifact SLA in ``api.app.ARTIFACT_SLA_MINUTES``.
 BOOK_MAX_AGE_MIN = 300.0
@@ -87,6 +88,42 @@ def find_data_gaps(
 
 def describe_data_gaps(gaps: dict[str, str]) -> str:
     return "Not verified, no current data: " + ", ".join(f"{source} {gap}" for source, gap in gaps.items())
+
+
+def unverified_checks(data_gaps: dict[str, str], invariants: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """WARN rows for what the Doctor could not verify. Alerts watch ``checks``, not the status of an invariant."""
+    rows: list[dict[str, Any]] = []
+    if data_gaps:
+        rows.append(
+            _make_check(
+                "DATA_FRESHNESS",
+                category="data_quality",
+                status="WARN",
+                summary=describe_data_gaps(data_gaps),
+                metric_value=len(data_gaps),
+                threshold=0,
+                affected_strategies=sorted(data_gaps),
+                hint="Check the worker jobs that write these artifacts before trusting the other checks.",
+                evidence={"data_gaps": data_gaps},
+            )
+        )
+    failed = {inv["id"]: inv["evidence"]["check_error"] for inv in invariants if "check_error" in dict_or_empty(inv.get("evidence"))}
+    if failed:
+        # A violation this invariant used to report is silent now, and its own critical alert resolves itself.
+        rows.append(
+            _make_check(
+                "INVARIANT_CHECK_ERROR",
+                category="data_quality",
+                status="WARN",
+                summary="Not verified, the check itself failed: " + ", ".join(f"{i} {error}" for i, error in failed.items()),
+                metric_value=len(failed),
+                threshold=0,
+                affected_strategies=[],
+                hint="Check the hl-backend log for 'degraded diagnostics.invariants' and fix the record that breaks the check.",
+                evidence={"failed_checks": failed},
+            )
+        )
+    return rows
 
 
 def mark_unverified(invariants: list[dict[str, Any]], gaps: dict[str, str], *, testnet_enforced: bool) -> None:

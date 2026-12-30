@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from hl_quant.diagnostics.telemetry.metrics_bundle import build_metrics_diagnostics_bundle
+from hl_quant.metrics import render_prometheus_metrics
 from hl_quant.api.schemas import SystemInvariantModel
 from hl_quant.common.degradation import degradation_counts
 from hl_quant.diagnostics import doctor
@@ -165,3 +167,24 @@ def test_a_failed_check_is_named_as_the_healthy_one(tmp_path: Path) -> None:
     by_id, _, _ = _evaluate(tmp_path)
     named = {c.inv_id: {"code": c.code, "component": c.component, "formula": c.formula} for c in INVARIANT_CHECKS}
     assert named == {k: {f: inv[f] for f in ("code", "component", "formula")} for k, inv in by_id.items()}
+
+
+def test_a_failed_check_raises_the_doctor_warning_alert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The alert rules watch ``hl_doctor_check_status``; a crash used to surface as ``hl_metrics_render_errors``."""
+    row = 'hl_doctor_check_status{check_id="INVARIANT_CHECK_ERROR"}'
+
+    def exported() -> str:
+        return render_prometheus_metrics({}, diagnostics=build_metrics_diagnostics_bundle(tmp_path))
+
+    assert row not in exported()
+    checks = [replace(c, check=_raise) if c.inv_id in ("INV-02", "INV-08") else c for c in INVARIANT_CHECKS]
+    monkeypatch.setattr(doctor, "INVARIANT_CHECKS", tuple(checks))
+
+    payload = build_doctor_diagnostics_payload(tmp_path, window="itd", trades_payload={"trades": []}, overview={}, analytics={})
+
+    check = next(c for c in payload["checks"] if c["check_id"] == "INVARIANT_CHECK_ERROR")
+    assert (check["status"], check["metric_value"]) == ("WARN", 2)
+    assert check["summary"] == "Not verified, the check itself failed: INV-02 ValueError, INV-08 ValueError"
+    assert check["evidence"] == {"failed_checks": {"INV-02": "ValueError", "INV-08": "ValueError"}}
+    assert payload["overall_status"] != "OK"
+    assert f"{row} 1" in exported()
