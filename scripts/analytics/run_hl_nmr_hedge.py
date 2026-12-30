@@ -180,6 +180,7 @@ def advise(
 def paper_tick(
     cache_dir: Annotated[Path | None, typer.Option("--cache-dir")] = None,
     nmr_tokens: Annotated[float, typer.Option("--nmr-tokens")] = 112.16,
+    nmr_staked: Annotated[float | None, typer.Option("--nmr-staked")] = None,
     bybit_usdt: Annotated[float, typer.Option("--bybit-usdt")] = 1_500.0,
     hl_usdt: Annotated[float, typer.Option("--hl-usdt")] = 709.0,
     hedge_mode: Annotated[str, typer.Option("--hedge-mode")] = "static",
@@ -193,8 +194,10 @@ def paper_tick(
     b_mode: Literal["none", "structural_crisis", "legacy_v4_audit"] = (
         bear_mode if bear_mode in ("none", "structural_crisis", "legacy_v4_audit") else "none"
     )  # type: ignore[assignment]
+    resolved_staked = min(31.20, nmr_tokens) if nmr_staked is None else nmr_staked
     cfg = NmrHedgeConfig(
         nmr_total_tokens=nmr_tokens,
+        nmr_staked_tokens=resolved_staked,
         bybit_usdt_capital=bybit_usdt,
         hl_usdt_capital=hl_usdt,
         nmr_hedge_mode=h_mode,

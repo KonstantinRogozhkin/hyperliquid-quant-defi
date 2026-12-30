@@ -89,21 +89,27 @@ class MarketPanel:
             p.index = pd.to_datetime(p.index, unit="ms", utc=True)
             return p.reindex(columns=list(ALL_ASSETS))
 
-        o = _piv(ohlc_df, "open").ffill()
-        h = _piv(ohlc_df, "high").ffill()
-        lo = _piv(ohlc_df, "low").ffill()
-        c = _piv(ohlc_df, "close").ffill()
+        o = _piv(ohlc_df, "open")
+        h = _piv(ohlc_df, "high")
+        lo = _piv(ohlc_df, "low")
+        c = _piv(ohlc_df, "close")
         f = funding_df.pivot_table(index="open_ms", columns="asset", values="funding_rate", aggfunc="sum").sort_index()
         f.index = pd.to_datetime(f.index, unit="ms", utc=True)
-        # Keep only complete bars where NMR and all majors have valid positive close prices.
-        valid = c.notna().all(axis=1) & (c > 0.0).all(axis=1)
+        # Keep only timestamps where EVERY asset has observed OHLC bars (never forward-fill missing candles).
+        valid = (
+            o.notna().all(axis=1)
+            & h.notna().all(axis=1)
+            & lo.notna().all(axis=1)
+            & c.notna().all(axis=1)
+            & (c > 0.0).all(axis=1)
+        )
         idx = c.index[valid]
         return cls(
             dataset_name=dataset_name,
-            open_4h=o.reindex(idx).ffill(),
-            high_4h=h.reindex(idx).ffill(),
-            low_4h=lo.reindex(idx).ffill(),
-            close_4h=c.reindex(idx).ffill(),
+            open_4h=o.reindex(idx),
+            high_4h=h.reindex(idx),
+            low_4h=lo.reindex(idx),
+            close_4h=c.reindex(idx),
             funding_4h=f.reindex(idx).reindex(columns=list(ALL_ASSETS)).fillna(0.0),
             notes=notes,
         )
@@ -293,7 +299,7 @@ def fetch_binance_multiyear_panel(
     fund_path = cache_dir / "binance_6y_funding_4h.parquet"
     notes = (
         "Binance Perp 4h OHLC+funding for BTC/ETH/SOL (2020-09..present).",
-        "NMR uses Binance Spot 4h OHLC pre-2023-06-22 (funding=0 pre-perp-listing; macro Bear CTA stress only pre-2023-06-22).",
+        "NMR uses Binance Spot 4h OHLC pre-2023-06-22 (funding=0) and Binance Perp 4h OHLC+funding from 2023-06-22 onward.",
     )
     if not refresh and ohlc_path.is_file() and fund_path.is_file():
         return MarketPanel.from_frames("binance_6y", pd.read_parquet(ohlc_path), pd.read_parquet(fund_path), notes=notes)
@@ -314,8 +320,10 @@ def fetch_binance_multiyear_panel(
             f = _fetch_binance_funding_4h(http, sym, start_ms, now_ms)
             f["asset"] = asset
             fund_parts.append(f)
-        # NMR spot OHLC for full 6.3y + NMR perp funding where listed
-        k_nmr = _drop_open_bar(_fetch_binance_klines_4h(http, BINANCE_SPOT, "/api/v3/klines", "NMRUSDT", start_ms, now_ms), now_ms)
+        # NMR spot OHLC strictly pre-listing, spliced with NMR perpetual OHLC+funding from 2023-06-22 onward.
+        k_nmr_spot = _drop_open_bar(_fetch_binance_klines_4h(http, BINANCE_SPOT, "/api/v3/klines", "NMRUSDT", start_ms, min(now_ms, nmr_perp_start_ms - 1)), now_ms)
+        k_nmr_perp = _drop_open_bar(_fetch_binance_klines_4h(http, BINANCE_FAPI, "/fapi/v1/klines", "NMRUSDT", max(start_ms, nmr_perp_start_ms), now_ms), now_ms)
+        k_nmr = pd.concat([k_nmr_spot, k_nmr_perp], ignore_index=True).drop_duplicates(subset=["open_ms"], keep="last").sort_values("open_ms")
         k_nmr["asset"] = "NMR"
         ohlc_parts.append(k_nmr)
         f_nmr = _fetch_binance_funding_4h(http, "NMRUSDT", max(start_ms, nmr_perp_start_ms), now_ms)
