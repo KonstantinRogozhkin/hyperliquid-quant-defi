@@ -716,6 +716,7 @@ def train_topic_model(
         ridge_weight=cfg.ridge_weight,
         ridge_alpha=cfg.ridge_alpha,
         min_vol_floor=cfg.min_vol_floor,
+        cal_purge_steps=purge_steps,
     ).fit(Xs_v[:tr_end], Xm_v[:tr_end], y_v[:tr_end])
     val_pred = val_model.predict(Xs_v[split:], Xm_v[split:])
     oos_metrics = compute_vol_metrics(y_v[split:], val_pred)
@@ -726,6 +727,7 @@ def train_topic_model(
         ridge_weight=cfg.ridge_weight,
         ridge_alpha=cfg.ridge_alpha,
         min_vol_floor=cfg.min_vol_floor,
+        cal_purge_steps=purge_steps,
     ).fit(Xs_v, Xm_v, y_v)
     pkl_path, meta_path = _model_paths(cfg, spec)
     prod_model.save(pkl_path)
@@ -745,6 +747,8 @@ def train_topic_model(
         "has_oi_5m": not oi_5m.empty,
         "has_taker_5m": not taker_5m.empty,
         "nonlinear_backend": prod_model.nonlinear_backend_,
+        "cal_power": round(prod_model.cal_power_, 4),
+        "cal_scale": round(prod_model.cal_scale_, 4),
         "use_btc_spillover": spec.use_btc_spillover,
         "oos_metrics": oos_metrics,
         "model_path": str(pkl_path),
