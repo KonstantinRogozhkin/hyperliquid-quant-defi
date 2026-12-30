@@ -1,0 +1,29 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "test": "tests/test_audit_dec24_telemetry.py::test_doctor_stays_green_on_current_data",
+ "now_ms": 1798646043359,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "overview": null,
+  "analytics": null,
+  "window": "24h",
+  "build_sha": null,
+  "built_at": null,
+  "epoch_id": null
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"gross_equity_usd\": 250000.0, \"net_equity_usd\": 250000.0, \"starting_capital_usd\": 250000.0, \"last_tick_ms\": 1798646043287, \"sleeve_allocations_usd\": {\"xs_clv_pressure_paper\": 25000.0}}"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"observed_at_ms\": 1798646043287, \"equity_usd\": 900.0, \"net_delta_pct\": 0.1}"
+  },
+  "hl_xs_clv_pressure_paper/state.json": {
+   "__text__": "{\"equity_usd\": 25000.0, \"last_tick_ms\": 1798646043287, \"free_cash_usd\": 0.0, \"margin_locked_usd\": 25000.0}"
+  }
+ }
+}

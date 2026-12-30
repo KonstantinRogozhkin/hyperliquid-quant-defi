@@ -29,11 +29,13 @@ INPUTS_DIR = GOLDEN_DIR / "inputs"
 
 DOCTOR_CALL = "evaluate_system_invariants"
 GATES_CALL = "build_gates_diagnostics_payload"
-# The gates scenarios live with the other telemetry payloads (``test_telemetry_diagnostics_golden.py``);
-# the record / mutate tools replay both functions through this harness.
+ATTRIBUTION_CALL = "build_autopilot_attribution_payload"
+# The gates and attribution scenarios live with the other telemetry payloads
+# (``test_telemetry_diagnostics_golden.py``); the record / mutate tools replay all three through this harness.
 MODULES: dict[str, str] = {
     DOCTOR_CALL: "hl_quant.diagnostics.doctor",
     GATES_CALL: "hl_quant.diagnostics.telemetry.gates",
+    ATTRIBUTION_CALL: "hl_quant.diagnostics.telemetry.attribution",
 }
 
 

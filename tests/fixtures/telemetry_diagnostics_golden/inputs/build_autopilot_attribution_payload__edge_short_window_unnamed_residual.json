@@ -1,0 +1,244 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "now_ms": 1796760000000,
+ "args": [],
+ "kwargs": {
+  "window": "24h",
+  "now_ms": 1796760000000
+ },
+ "files": {
+  "hl_spot_perp_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "equity_usd": "float64"
+    },
+    "data": [
+     [
+      1796241600000,
+      25000.0
+     ],
+     [
+      1796328000000,
+      25100.0
+     ],
+     [
+      1796414400000,
+      25250.0
+     ],
+     [
+      1796500800000,
+      25200.0
+     ],
+     [
+      1796587200000,
+      25400.0
+     ],
+     [
+      1796673600000,
+      25600.0
+     ]
+    ]
+   }
+  },
+  "hl_hip3_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "equity_usd": "float64"
+    },
+    "data": [
+     [
+      1796414400000,
+      20000.0
+     ],
+     [
+      1796500800000,
+      20500.0
+     ],
+     [
+      1796587200000,
+      20300.0
+     ],
+     [
+      1796673600000,
+      20900.0
+     ]
+    ]
+   }
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"equity_usd\": 25600.0, \"margin_locked_usd\": 15000.0, \"last_tick_ms\": 1796742000000}"
+  },
+  "hl_stat_arb_paper/state.json": {
+   "__text__": "{\"equity_usd\": 25000.0, \"positions\": {}, \"last_tick_ms\": 1796756400000}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "gross_equity_usd",
+     "net_equity_usd",
+     "share_price",
+     "w_hlp_savings_reserve",
+     "rebalance_cost_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "gross_equity_usd": "float64",
+     "net_equity_usd": "float64",
+     "share_price": "float64",
+     "w_hlp_savings_reserve": "float64",
+     "rebalance_cost_usd": "float64"
+    },
+    "data": [
+     [
+      1796241600000,
+      100000.0,
+      100000.0,
+      1.0,
+      0.1,
+      0.0
+     ],
+     [
+      1796500800000,
+      100900.0,
+      100800.0,
+      1.008,
+      0.2,
+      9.0
+     ],
+     [
+      1796742000000,
+      101300.0,
+      101200.0,
+      1.012,
+      0.2,
+      3.0
+     ],
+     [
+      1796756400000,
+      101500.0,
+      101400.0,
+      1.014,
+      0.2,
+      0.1
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "reason",
+     "trigger_reason",
+     "before_weights_json",
+     "after_weights_json",
+     "cost_usd",
+     "turnover_usd",
+     "turnover_pct",
+     "gross_equity_usd",
+     "expected_7d_yield_uplift_usd",
+     "delta_expected_daily_net_carry_usd",
+     "optimizer_target_jump_pct",
+     "nav_drift_pct",
+     "hlp_locked_weight_before"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "reason": "object",
+     "trigger_reason": "object",
+     "before_weights_json": "object",
+     "after_weights_json": "object",
+     "cost_usd": "float64",
+     "turnover_usd": "float64",
+     "turnover_pct": "float64",
+     "gross_equity_usd": "float64",
+     "expected_7d_yield_uplift_usd": "float64",
+     "delta_expected_daily_net_carry_usd": "float64",
+     "optimizer_target_jump_pct": "float64",
+     "nav_drift_pct": "float64",
+     "hlp_locked_weight_before": "float64"
+    },
+    "data": [
+     [
+      1796245200000,
+      "manual rebalance",
+      null,
+      "{\"spot_perp_paper\": 0.3, \"hip3_paper\": 0.2, \"hlp_savings_reserve\": 0.1}",
+      "{\"spot_perp_paper\": 0.4, \"hip3_paper\": 0.1, \"hlp_savings_reserve\": 0.2}",
+      5.0,
+      null,
+      20.0,
+      100000.0,
+      14.0,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1796256000000,
+      "hard cap",
+      null,
+      "{\"spot_perp_paper\": 0.4, \"hip3_paper\": 0.1, \"tier0_lending_reserve\": 0.1}",
+      "{\"spot_perp_paper\": 0.3, \"hip3_paper\": 0.15, \"tier0_lending_reserve\": 0.15}",
+      4.0,
+      9000.0,
+      null,
+      null,
+      null,
+      2.0,
+      7.0,
+      null,
+      null
+     ],
+     [
+      1796673600000,
+      "weight_drift",
+      null,
+      "{\"spot_perp_paper\": 0.3, \"hip3_paper\": 0.15}",
+      "{\"spot_perp_paper\": 0.33, \"hip3_paper\": 0.12}",
+      3.0,
+      100.0,
+      null,
+      null,
+      null,
+      null,
+      9.0,
+      1.0,
+      0.1
+     ],
+     [
+      1796752800000,
+      "weight_drift",
+      "tail_sweep",
+      null,
+      null,
+      0.1,
+      5.0,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"gross_equity_usd\": 101500.0, \"net_equity_usd\": 101400.0, \"last_tick_ms\": 1796756400000, \"started_at_ms\": 1796241600000, \"cum_mgmt_fee_usd\": 12.0, \"cum_perf_fee_usd\": 30.0, \"accrued_perf_fee_usd\": 5.0, \"cum_tier0_lending_yield_usd\": 40.0, \"cum_hlp_savings_yield_usd\": 25.0, \"cta_state\": {\"cum_pnl_usd\": -7.0}, \"sleeve_cum_pnl_usd\": {\"spot_perp_paper\": 10.0, \"\": 5.0, \"old_book\": 3.0}, \"sleeve_allocations_usd\": {\"spot_perp_paper\": 33000.0, \"stat_arb_paper\": 9000.0}, \"rebalance_reasons\": {\"cap_breach\": 6, \"weight_drift\": 9}, \"sleeves\": [\"junk\", {\"name\": \"spot_perp_paper\", \"label\": \"Spot\", \"target_weight_pct\": 30.0, \"actual_weight_pct\": 33.0, \"allocation_usd\": 33000.0}, {\"name\": \"hlp_savings_reserve\", \"target_weight_pct\": 10.0, \"actual_weight_pct\": 20.0, \"allocation_usd\": 20000.0}, {\"name\": \"stat_arb_paper\", \"target_weight_pct\": 0.0, \"actual_weight_pct\": 9.0, \"allocation_usd\": 9000.0}, {\"name\": \"tier0_lending_reserve\", \"target_weight_pct\": 40.0, \"actual_weight_pct\": 30.0, \"allocation_usd\": 30000.0}], \"sleeve_pnl_backfill_v1\": true, \"sleeve_pnl_backfill_v2\": true, \"sleeve_pnl_backfill_v3\": true, \"weight_constraints_active\": [{\"sleeve\": \"x\", \"clamp_reason\": \"y\"}, \"junk\"]}"
+  }
+ }
+}

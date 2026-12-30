@@ -30,7 +30,7 @@ import sys
 import tempfile
 from typing import Any
 
-from tests.invariants.doctor_golden import GATES_CALL, INPUTS_DIR, MODULES, load_scenario, render_scenario
+from tests.invariants.doctor_golden import DOCTOR_CALL, GATES_CALL, INPUTS_DIR, MODULES, load_scenario, render_scenario
 
 H = 3_600_000
 PER_SCENARIO = int(os.environ.get("DOCTOR_MUTATE_N", "60"))
@@ -176,8 +176,9 @@ def mutate(base: dict[str, Any], rng: random.Random) -> dict[str, Any]:
 
 
 def bases(record_dir: Path | None) -> list[tuple[str, dict[str, Any]]]:
-    gates_dir = INPUTS_DIR.parents[1] / "telemetry_diagnostics_golden" / "inputs"
-    paths = [*sorted(INPUTS_DIR.glob("*.json")), *sorted(gates_dir.glob(f"{GATES_CALL}__*.json"))]
+    telemetry_dir = INPUTS_DIR.parents[1] / "telemetry_diagnostics_golden" / "inputs"
+    paths = sorted(INPUTS_DIR.glob("*.json"))
+    paths += [p for call in MODULES if call != DOCTOR_CALL for p in sorted(telemetry_dir.glob(f"{call}__*.json"))]
     paths += sorted(record_dir.glob("*.json")) if record_dir else []
     out: list[tuple[str, dict[str, Any]]] = []
     seen: set[str] = set()

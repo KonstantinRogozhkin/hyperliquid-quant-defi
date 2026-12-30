@@ -1,0 +1,140 @@
+{
+ "window": "since_deploy",
+ "deploy_epoch": {
+  "build_sha": "sha_m5",
+  "epoch_id": "sha_m5",
+  "started_at_utc": "2026-12-30 13:54:19 UTC",
+  "cutoff_ms": 1798638859682,
+  "source": "deploy_epoch",
+  "epoch_found": true
+ },
+ "master_net_pnl_itd_usd": 0.0,
+ "window_pnl_usd": -18.0,
+ "window_turnover_usd": 5000.0,
+ "window_rebalance_cost_usd": 20.5,
+ "cum_rebalance_cost_usd": 102.5,
+ "bootstrap_cost_usd": 0.0,
+ "ongoing_rebalance_cost_usd": 102.5,
+ "cum_fees_usd": 0.0,
+ "unattributed_pnl_usd": 102.5,
+ "unattributed_pnl_breakdown_usd": {
+  "timestamp_sync_skew_usd": null,
+  "unallocated_cash_lag_usd": null,
+  "fee_accrual_rounding_usd": null,
+  "unexplained_residual_usd": 102.5
+ },
+ "reconciliation": {
+  "sum_sleeve_pnl_usd": 0.0,
+  "rebalance_costs_usd": -102.5,
+  "mgmt_fee_usd": 0.0,
+  "mgmt_fee_on_passive_reserves_usd": 0.0,
+  "perf_fee_usd": 0.0,
+  "unattributed_pnl_usd": 102.5,
+  "unattributed_causes": {
+   "sleeve_epoch_reset_skew_usd": 0.0,
+   "tick_timestamp_asynchronicity_usd": 102.5,
+   "rounding_dust_usd": 0.0
+  },
+  "window": "since_deploy",
+  "window_pnl_usd": -18.0,
+  "window_sum_sleeve_pnl_usd": null,
+  "window_rebalance_costs_usd": -20.5,
+  "window_unattributed_pnl_usd": null
+ },
+ "weight_constraints_active": [
+  {
+   "sleeve": "spot_perp_paper",
+   "target_weight": 0.0,
+   "actual_weight": 1.0,
+   "clamp_reason": "zero_target_unwind_in_progress",
+   "blocked_destination_sleeve": null
+  }
+ ],
+ "cum_turnover_usd": 5000.0,
+ "target_jump_turnover_24h_pct": 48.0,
+ "max_sleeve_nav_move_24h_pct": 0.0,
+ "rebalance_reasons": {
+  "weight_drift": 1
+ },
+ "residual_dust_sleeves": [
+  {
+   "sleeve": "spot_perp_paper",
+   "strategy_id": "spot_perp_paper",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 100.0,
+   "allocation_usd": 100000.0
+  }
+ ],
+ "sleeves": [
+  {
+   "sleeve": "spot_perp_paper",
+   "strategy_id": "spot_perp_paper",
+   "mode": "paper",
+   "label": "spot_perp_paper",
+   "target_weight_pct": 0.0,
+   "actual_weight_pct": 100.0,
+   "allocation_usd": 100000.0,
+   "pnl_itd_usd": 0.0,
+   "pnl_window_usd": null
+  }
+ ],
+ "rebalances": [
+  {
+   "ts_ms": 1798642459682,
+   "date": "2026-12-30T14:54:19Z",
+   "reason": "weight_drift",
+   "reason_raw": "weight_drift",
+   "trigger_reason": "drift_band_breach",
+   "before_weights": null,
+   "after_weights": null,
+   "turnover_usd": 5000.0,
+   "cost_usd": 2.5,
+   "expected_daily_carry_uplift_usd": null,
+   "estimated_rebalance_payback_days": null,
+   "reverses_previous_rebalance_within_6h": false,
+   "hlp_lockup_remaining_hours": 0.0,
+   "counterfactual_no_rebal_delta_usd": 2.5,
+   "drift_breakdown": {
+    "market_nav_drift_pct": null,
+    "optimizer_target_jump_pct": 3.0,
+    "expected_7d_yield_uplift_usd": null,
+    "rebalance_cost_usd": 2.5,
+    "rebalance_payback_days": null,
+    "residual_dust_sleeves": [
+     "spot_perp_paper"
+    ]
+   }
+  }
+ ],
+ "netting_diagnostics": {
+  "sum_abs_sleeve_deltas_usd": 0.0,
+  "net_portfolio_deltas_usd": 0.0,
+  "matched_internal_volume_usd": 0.0,
+  "netting_efficiency_pct": 0.0,
+  "pretrade_netting_efficiency_pct": 0.0,
+  "pretrade_estimated_fee_savings_usd": 0.0,
+  "standing_freed_margin_usd": 0.0,
+  "standing_margin_recycle_apr_pct": 0.0,
+  "why_zero_reason": "no_overlapping_coin_exposures_across_sleeves"
+ },
+ "lookthrough": {
+  "lookthrough_idle_cash_pct": 0.0,
+  "lookthrough_hlp_pct": 0.0,
+  "lookthrough_tier0_pct": 0.0,
+  "lookthrough_hyperevm_pct": 0.0,
+  "expected_blended_net_apr_pct": -1.0,
+  "expected_blended_gross_apr_pct": 0.0,
+  "expected_fund_fees_apr_pct": 1.0,
+  "expected_apr_source": "lookthrough",
+  "net_btc_beta": 0.0
+ },
+ "lookthrough_idle_cash": {
+  "total_idle_cash_usd": 0,
+  "total_idle_cash_pct": 0.0,
+  "by_sleeve_usd": {},
+  "benchmark_tier0_apr_pct": 5.0,
+  "foregone_tier0_yield_usd_per_day": 0.0
+ },
+ "correlation_matrix": {},
+ "correlation_shrinkage_delta": null
+}

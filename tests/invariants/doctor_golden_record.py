@@ -33,6 +33,7 @@ from typing import Any
 from tests.invariants.analytics_golden import encode
 from tests.invariants.carry_golden import ROOT_TOKEN, SECRET_ENV_RE, Unencodable, capture_files
 from tests.invariants.doctor_golden import (
+    ATTRIBUTION_CALL,
     DOCTOR_CALL,
     GATES_CALL,
     INPUTS_DIR,
@@ -42,7 +43,7 @@ from tests.invariants.doctor_golden import (
     render_scenario,
 )
 
-GATES_INPUTS_DIR = INPUTS_DIR.parents[1] / "telemetry_diagnostics_golden" / "inputs"
+TELEMETRY_INPUTS_DIR = INPUTS_DIR.parents[1] / "telemetry_diagnostics_golden" / "inputs"
 MAX_ROOT_BYTES = 400_000
 RAISED = ("raised",)
 MAX_SCENARIO_BYTES = 60_000
@@ -122,6 +123,7 @@ def target_lines(call: str) -> dict[str, set[int]]:
     package = {
         DOCTOR_CALL: "hl_quant.diagnostics.invariants",
         GATES_CALL: "hl_quant.diagnostics.telemetry.gate_report",
+        ATTRIBUTION_CALL: "hl_quant.diagnostics.telemetry.attribution_report",
     }[call]
     try:
         root = importlib.import_module(package)
@@ -176,7 +178,7 @@ def scenario_hits(scenario: dict[str, Any], lines: dict[str, set[int]]) -> set[A
         keys.add(RAISED)
     elif scenario["call"] == DOCTOR_CALL:
         keys |= {(inv["id"], inv["status"], inv["severity"]) for inv in result[0]}
-    else:
+    elif scenario["call"] == GATES_CALL:
         keys |= {("scope", s, row["pass_rate_scope"]) for s, row in result["by_strategy"].items()}
     return keys
 
@@ -202,7 +204,7 @@ def report(call: str, covered: set[Any], lines: dict[str, set[int]]) -> None:
 
 
 def _committed(call: str) -> list[Path]:
-    pattern, folder = ("*.json", INPUTS_DIR) if call == DOCTOR_CALL else (f"{GATES_CALL}__*.json", GATES_INPUTS_DIR)
+    pattern, folder = ("*.json", INPUTS_DIR) if call == DOCTOR_CALL else (f"{call}__*.json", TELEMETRY_INPUTS_DIR)
     return sorted(folder.glob(pattern))
 
 
@@ -210,14 +212,15 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("record_dir", type=Path, nargs="?")
     ap.add_argument("--coverage", action="store_true")
+    ap.add_argument("--call", choices=sorted(MODULES), help="only this entrypoint (default: all)")
     ns = ap.parse_args()
-    for call in MODULES:
+    for call in [ns.call] if ns.call else MODULES:
         lines = target_lines(call)
         covered: set[Any] = set()
         keep = (
             _committed(call)
             if ns.coverage
-            else [p for p in _committed(call) if call == GATES_CALL or p.stem.startswith("edge_")]
+            else [p for p in _committed(call) if call != DOCTOR_CALL or p.stem.startswith("edge_")]
         )
         for path in keep:
             covered |= scenario_hits(load_scenario(path), lines)
@@ -248,7 +251,7 @@ def main() -> None:
         if call == DOCTOR_CALL:
             for old in INPUTS_DIR.glob("recorded_*.json"):
                 old.unlink()
-        n = len(_committed(call)) if call == GATES_CALL else 0
+        n = len(_committed(call)) if call != DOCTOR_CALL else 0
         while pool:
             best = max(pool, key=lambda c: (len(c[1] - covered) / (c[2] + 4000), -c[2]))
             if not best[1] - covered:
@@ -259,7 +262,7 @@ def main() -> None:
             out = (
                 INPUTS_DIR / f"recorded_{n:02d}.json"
                 if call == DOCTOR_CALL
-                else GATES_INPUTS_DIR / f"{call}__{n:02d}.json"
+                else TELEMETRY_INPUTS_DIR / f"{call}__{n:02d}.json"
             )
             out.write_text(json.dumps(best[0], ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         report(call, covered, lines)
