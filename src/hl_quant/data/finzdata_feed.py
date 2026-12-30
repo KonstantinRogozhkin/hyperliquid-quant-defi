@@ -543,9 +543,12 @@ def fetch_finzdata_daily_bars_for_yf_tickers(
                 close_v = _to_float(r.get("close"))
                 if not day_val or close_v is None or close_v <= 0.0:
                     continue
+                day_ts = pd.to_datetime(str(day_val)[:10], utc=True, errors="coerce")
+                if pd.isna(day_ts):
+                    continue
                 out_rows.append(
                     {
-                        "day": pd.Timestamp(str(day_val)[:10], tz="UTC"),
+                        "day": day_ts,
                         "ticker": raw_tk,
                         "open": _to_float(r.get("open")) or close_v,
                         "high": _to_float(r.get("high")) or close_v,

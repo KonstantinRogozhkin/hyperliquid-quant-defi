@@ -18,13 +18,13 @@ import logging
 import os
 from pathlib import Path
 import threading
-import time
 from typing import Any
 from urllib.parse import quote
 import uuid
 
 import pandas as pd
 
+from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import finzdata_api_key, finzdata_primary_market_feed
 from hl_quant.common.http import make_client
 from hl_quant.common.io import read_json_safe, write_json_atomic
@@ -253,22 +253,27 @@ def fetch_yf_daily_cached(
     finzdata_tickers_ok = 0
 
     fz_key = finzdata_api_key()
-    fetch_started = time.monotonic()
     budget_s = max(5.0, float(max_fetch_s))
+    remaining_s = budget_s
     if ordered and finzdata_primary_market_feed(False) and fz_key:
         now_day = pd.Timestamp(now_utc).tz_convert("UTC").floor("D")
         start_fz = (now_day - pd.Timedelta(days=760)).strftime("%Y-%m-%d")
         end_fz = now_day.strftime("%Y-%m-%d")
         oldest_fresh = now_day - pd.Timedelta(days=5)
         fz_budget = min(budget_s * 0.5, 25.0)
-        fz_df = fetch_finzdata_daily_bars_for_yf_tickers(
-            ordered,
-            start_date=start_fz,
-            end_date=end_fz,
-            api_key=fz_key,
-            timeout_s=min(timeout_s, fz_budget),
-            max_total_s=fz_budget,
-        )
+        remaining_s = max(5.0, budget_s - fz_budget)
+        try:
+            fz_df = fetch_finzdata_daily_bars_for_yf_tickers(
+                ordered,
+                start_date=start_fz,
+                end_date=end_fz,
+                api_key=fz_key,
+                timeout_s=min(timeout_s, fz_budget),
+                max_total_s=fz_budget,
+            )
+        except Exception as exc:
+            note_degraded(__name__, "fetch_finzdata_daily_bars", exc)
+            fz_df = pd.DataFrame(columns=_YF_COLS)
         if not fz_df.empty:
             fz_df = fz_df.copy()
             fz_df["day"] = pd.to_datetime(fz_df["day"], utc=True, errors="coerce").dt.floor("D")
@@ -293,7 +298,6 @@ def fetch_yf_daily_cached(
                 ok_n += finzdata_tickers_ok
                 ordered = [tk for tk in ordered if tk not in fz_covered]
 
-    remaining_s = max(5.0, budget_s - (time.monotonic() - fetch_started))
     with make_client(timeout=timeout_s, retries=1) as client:
         pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
         timed_out = False

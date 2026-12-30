@@ -432,6 +432,25 @@ def test_finzdata_market_feed_rejects_stale_truncation_and_respects_deadline(
     assert seen == ["SPY"]
     assert set(out["ticker"]) == {"SPY"}
 
+    # 3. Malformed bar dates are skipped instead of crashing Yahoo fallback.
+    def _bad_date_fetch(path: str, params: dict[str, Any]) -> Any:
+        return {
+            "rows": [
+                {"date": "2026-12-32", "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0},
+                {"date": "2026-12-29", "open": 2.0, "high": 2.0, "low": 2.0, "close": 2.0, "volume": 1.0},
+            ]
+        }
+
+    bad_out = fetch_finzdata_daily_bars_for_yf_tickers(
+        ["SPY"],
+        start_date="2026-12-01",
+        end_date="2026-12-30",
+        api_key="fz_test_key_1234567890",
+        endpoint_fetcher=_bad_date_fetch,
+    )
+    assert len(bad_out) == 1
+    assert bad_out["close"].iloc[0] == pytest.approx(2.0)
+
 
 def test_finzdata_scheduler_job_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HL_FINZDATA_FEED_ENABLED", raising=False)
