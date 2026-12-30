@@ -1002,15 +1002,9 @@ def paper_book_artifacts(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict
 def canonical_strategy_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
     """``diagnostics.standards.CANONICAL_STRATEGY_MAP`` core: every id and alias -> canonical id.
 
-    An experimental book without a legacy alias is left out: its id is canonical as it is, and the activity
-    log does not label its job with a strategy.
+    The activity log labels a scheduler job with a strategy when the job's name is in this map.
     """
-    return {
-        name: spec.id
-        for spec in registry
-        if spec.aliases or not spec.experimental
-        for name in (*spec.aliases, spec.id)
-    }
+    return {name: spec.id for spec in registry for name in (*spec.aliases, spec.id)}
 
 
 def telemetry_strategy_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:

@@ -13,8 +13,9 @@ from fastapi.testclient import TestClient
 import pandas as pd
 
 from hl_quant.api.app import _tail_jsonl_lines, create_app
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.hl_activity_log import MAX_LIMIT, MM_AUDIT_FILE, MM_LIVE_AUDIT_FILE, build_activity_log_payload
-from hl_quant.scheduler import WorkerScheduler
+from hl_quant.scheduler import WorkerScheduler, build_job_specs
 
 T0 = 1_796_400_000_000  # 2026-12-04 UTC
 
@@ -293,3 +294,16 @@ def test_worker_runs_ledger_is_serialized_by_a_cross_process_file_lock(tmp_path:
     t.join(timeout=5)
     assert not t.is_alive()
     assert json.loads(sched.runs_log_path.read_text(encoding="utf-8").strip())["job"] == "blocked"
+
+
+def test_a_job_named_after_a_book_belongs_to_that_book(tmp_path: Path) -> None:
+    books = {job.name: spec.id for job in build_job_specs() if (spec := STRATEGY_REGISTRY.resolve(job.name))}
+    shadow = {spec.id for spec in STRATEGY_REGISTRY if spec.experimental and spec.engine == "mm"} - {"mm_as"}
+    assert shadow <= set(books.values()) and len(shadow) == 6
+    names = [*books, "onchain_events"]
+    _write_jsonl(
+        tmp_path / "hl_worker_runs.jsonl",
+        [{"ts_ms": T0 + i, "job": name, "state": "ok", "exit_code": 0} for i, name in enumerate(names)],
+    )
+    events = build_activity_log_payload(tmp_path, tail_fn=_tail)["events"]
+    assert {e["context"]["job"]: e["strategy_id"] for e in events} == {**books, "onchain_events": None}

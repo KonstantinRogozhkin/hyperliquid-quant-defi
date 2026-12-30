@@ -127,6 +127,21 @@ describe("ActivityWorkspace", () => {
     expect(within(inspector).getByText(/dd_breach/, { selector: "pre" })).toBeInTheDocument();
   });
 
+  it.each([
+    ["en", "Strategy", "Trading against the crowd"],
+    ["ru", "Стратегия", "Сделки против толпы"],
+  ])("names the shadow book of a scheduler job (%s)", async (lang, facet, name) => {
+    window.localStorage.setItem("hl_desk_lang", lang);
+    const tick = { id: "Job crowding_fade_paper: ok", category: "scheduler", strategy_id: "crowding_fade_paper" } as const;
+    mockActivity(payload([ev({ ...tick, ts_ms: NOW - 1_000, level: "success" }), ...EVENTS]));
+    renderWs();
+    await screen.findAllByText(tick.id);
+    const facetBox = screen.getByRole("group", { name: facet });
+    await userEvent.setup().click(within(facetBox).getByRole("checkbox", { name: new RegExp(name) }));
+    expect(screen.getByText(lang === "ru" ? "1 из 5" : "1 of 5")).toBeInTheDocument();
+    expect(screen.getAllByText(new RegExp(name)).length).toBe(3); // facet, feed row, inspector
+  });
+
   it("does not cancel a slow request with the next refresh tick", async () => {
     vi.useFakeTimers();
     try {
