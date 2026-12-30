@@ -42,3 +42,8 @@ def _xs_meta_combiner_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
 def _crowdcent_ranking_daily_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
     """Daily idempotent multi-slot CrowdCent ``hyperliquid-ranking`` submission CLI argv."""
     return research.CROWDCENT_RANKING_DAILY.command_builder(sys.executable, {})(root, data_dir, tg)
+
+
+def _daily_portfolio_digest_cmd(root: Path, data_dir: Path, tg: bool) -> list[str]:
+    """Daily read-only 4-system Telegram digest CLI argv."""
+    return research.DAILY_PORTFOLIO_DIGEST.command_builder(sys.executable, {})(root, data_dir, tg)
