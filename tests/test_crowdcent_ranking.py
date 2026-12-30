@@ -950,3 +950,76 @@ def test_v6_grandmaster_and_max_unique_blends_and_fallbacks(monkeypatch: pytest.
     assert res_cr["n_crypto_cols"] == 0
     assert len(res_cr["10d"]) == 3
     assert np.all((res_cr["10d"] > 0.0) & (res_cr["10d"] < 1.0))
+
+
+def test_v4_ensemble_masks_nan_targets_for_lightgbm_with_recomputed_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    from hl_quant.apps.crowdcent import v4_ensemble
+
+    fit_shapes: list[tuple[str, int, list[int] | None]] = []
+
+    class _FakeReg:
+        def __init__(self, **_kw: object) -> None:
+            pass
+
+        def fit(self, X: np.ndarray, y: np.ndarray) -> None:
+            assert np.isfinite(y).all()
+            fit_shapes.append(("reg", len(y), None))
+
+        def predict(self, X: np.ndarray) -> np.ndarray:
+            return np.linspace(0.1, 0.9, len(X))
+
+    class _FakeRanker:
+        def __init__(self, **_kw: object) -> None:
+            pass
+
+        def fit(self, X: np.ndarray, y: np.ndarray, group: np.ndarray | None = None) -> None:
+            assert group is not None
+            assert int(np.sum(group)) == len(y) == len(X)
+            fit_shapes.append(("rank", len(y), [int(g) for g in group]))
+
+        def predict(self, X: np.ndarray) -> np.ndarray:
+            return np.linspace(0.2, 0.8, len(X))
+
+    fake_lgb = types.SimpleNamespace(LGBMRegressor=_FakeReg, LGBMRanker=_FakeRanker)
+    monkeypatch.setattr(v4_ensemble, "has_lightgbm", lambda: True)
+    import importlib
+
+    real_import = importlib.import_module
+    monkeypatch.setattr(
+        importlib,
+        "import_module",
+        lambda name, package=None: fake_lgb if name == "lightgbm" else real_import(name, package),
+    )
+
+    n_day = 22
+    dates = [pd.Timestamp("2026-01-01")] * n_day + [pd.Timestamp("2026-01-02")] * n_day
+    ids = [f"C{i}" for i in range(n_day)] * 2
+    t10 = list(np.linspace(0.05, 0.95, 2 * n_day))
+    t10[n_day + 3] = np.nan  # single NaN row on day 2
+    t30 = list(np.linspace(0.05, 0.95, 2 * n_day))
+    for i in range(n_day, 2 * n_day):
+        t30[i] = np.nan  # entire day 2 unresolved
+    tr = pd.DataFrame(
+        {
+            "id": ids,
+            "date": dates,
+            "f0": np.linspace(0.0, 1.0, len(ids)),
+            "f1": np.linspace(1.0, 0.0, len(ids)),
+            "target_10d": t10,
+            "target_30d": t30,
+        }
+    )
+    inf = tr.iloc[:4][["id", "date", "f0", "f1"]].copy()
+    cfg = CrowdCentConfig(hgb_max_iter=5, hgb_min_samples_leaf=2)
+
+    res = v4_ensemble.fit_predict_track_a_v4(tr, inf, ["f0", "f1"], cfg)
+    assert res["used_lightgbm"] is True
+    # 10d: 22 rows on day 1 + 21 rows on day 2; 30d: 22 rows on day 1 only.
+    assert ("reg", 43, None) in fit_shapes
+    assert ("rank", 43, [22, 21]) in fit_shapes
+    assert ("reg", 22, None) in fit_shapes
+    assert ("rank", 22, [22]) in fit_shapes

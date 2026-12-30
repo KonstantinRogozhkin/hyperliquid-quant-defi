@@ -575,6 +575,24 @@ def _run_single_vm_batch(
     raise last_exc
 
 
+def _maybe_mirror_slot5(cache_dir: Path, entry: dict[str, Any], inference_date: str) -> None:
+    if int(entry["slot"]) == 5:
+        mirror_crowdcent_forward_paper_feed(
+            cache_dir,
+            slot_entries=[entry],
+            inference_date=inference_date,
+        )
+
+
+def _refresh_local_meta_model(cache_dir: Path, client: CrowdCentClient) -> None:
+    local_meta_path = cache_dir / "meta_model.parquet"
+    if not local_meta_path.is_file() or (time.time() - local_meta_path.stat().st_mtime) > 72_000.0:
+        try:
+            client.download_meta_model(local_meta_path)
+        except Exception as exc:
+            note_degraded(__name__, "refresh_local_meta_model_colab", exc)
+
+
 def run_daily_multi_slot_colab(
     cfg: CrowdCentConfig,
     *,
@@ -662,6 +680,7 @@ def run_daily_multi_slot_colab(
                     if not is_exp or slot_num == primary_slot:
                         primary_ready = True
                     slot_results.append(entry)
+                    _maybe_mirror_slot5(cfg.cache_dir, entry, str(vr.get("inference_date") or ""))
                 except Exception as exc:
                     submit_errors.append(
                         {"batch_idx": vr["session_name"], "slots": [slot_num], "error": f"{type(exc).__name__}: {exc}"}
@@ -781,14 +800,6 @@ def run_daily_multi_slot_colab(
             "submitted_slots": slot_results,
             "failed_batches": batch_errors,
         }
-        def _refresh_local_meta_model() -> None:
-            local_meta_path = cfg.cache_dir / "meta_model.parquet"
-            if not local_meta_path.is_file() or (time.time() - local_meta_path.stat().st_mtime) > 86_400.0:
-                try:
-                    client.download_meta_model(local_meta_path)
-                except Exception as exc:
-                    note_degraded(__name__, "refresh_local_meta_model_colab", exc)
-
         if rt.fallback_local and colab_errors:
             colab_msg = "; ".join(f"batch {e['batch_idx']} (slots {e['slots']}): {e['error']}" for e in colab_errors)
             note_degraded(__name__, "colab_partial_fallback_local", RuntimeError(colab_msg))
@@ -825,7 +836,7 @@ def run_daily_multi_slot_colab(
                     f"Submitted completed slots {[int(s['slot']) for s in merged_slots]}, "
                     f"but failed batch(es): {sub_msg}"
                 )
-            _refresh_local_meta_model()
+            _refresh_local_meta_model(cfg.cache_dir, client)
             if not predict_only:
                 raise_if_late(merged_slots)
             mirror_crowdcent_forward_paper_feed(
@@ -840,7 +851,7 @@ def run_daily_multi_slot_colab(
                 f"Submitted completed slots {[int(s['slot']) for s in slot_results]}, "
                 f"but failed batch(es): {msg}"
             )
-        _refresh_local_meta_model()
+        _refresh_local_meta_model(cfg.cache_dir, client)
         if not predict_only:
             raise_if_late(slot_results)
         mirror_crowdcent_forward_paper_feed(
