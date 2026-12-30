@@ -221,7 +221,10 @@ def compute_nmr_hedge_exposure(state_doc: dict[str, Any]) -> tuple[float, float]
         q_abs = abs(_num(qty))
         if q_abs <= 1e-12:
             continue
-        mark = _implied_mark_px(str(coin), dec, "nmr_proxy_targets_short_qty", "nmr_proxy_targets_notional_usd")
+        c_str = str(coin)
+        mark = _implied_mark_px(c_str, dec, "nmr_proxy_targets_short_qty", "nmr_proxy_targets_notional_usd")
+        if mark is None and c_str != "NMR":
+            mark = _implied_mark_px(c_str, dec, "bear_targets_short_qty", "bear_targets_notional_usd")
         if mark is not None:
             short_usd += q_abs * mark
     for coin, qty in hl_pos.items():

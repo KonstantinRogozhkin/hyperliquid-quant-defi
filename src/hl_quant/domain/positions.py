@@ -425,6 +425,8 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
     bb_pos = _mapping(bb.get("positions_qty"))
     proxy_qty = _mapping(dec.get("nmr_proxy_targets_short_qty"))
     proxy_ntl = _mapping(dec.get("nmr_proxy_targets_notional_usd"))
+    bear_qty = _mapping(dec.get("bear_targets_short_qty"))
+    bear_ntl = _mapping(dec.get("bear_targets_notional_usd"))
     for coin in sorted(bb_pos.keys()):
         qty = _f(bb_pos.get(coin))
         if abs(qty) <= 1e-12:
@@ -437,6 +439,9 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
         else:
             t_qty = abs(_f(proxy_qty.get(c_str)))
             t_ntl = abs(_f(proxy_ntl.get(c_str)))
+            if t_qty <= 1e-12 or t_ntl <= 0.0:
+                t_qty = abs(_f(bear_qty.get(c_str)))
+                t_ntl = abs(_f(bear_ntl.get(c_str)))
             mark = (t_ntl / t_qty) if (t_qty > 1e-12 and t_ntl > 0.0) else None
             ntl = (abs(qty) * mark) if mark is not None else None
         signed = (ntl if qty > 0.0 else -ntl) if ntl is not None else None
@@ -456,8 +461,6 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
 
     hl = _mapping(doc.get("hyperliquid"))
     hl_pos = _mapping(hl.get("positions_qty"))
-    bear_qty = _mapping(dec.get("bear_targets_short_qty"))
-    bear_ntl = _mapping(dec.get("bear_targets_notional_usd"))
     for coin in sorted(hl_pos.keys()):
         qty = _f(hl_pos.get(coin))
         if abs(qty) <= 1e-12:

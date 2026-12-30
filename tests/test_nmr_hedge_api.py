@@ -356,3 +356,40 @@ def test_nmr_hedge_excluded_from_autopilot_capacity_and_values_held_qty(tmp_path
     # Implied market price = 1000 / 0.02 = 50000; held 0.01 BTC short = $500 (not $1000 target)
     assert btc["mark_px"] == 50000.0
     assert btc["notional_usd"] == 500.0
+
+
+def test_nmr_hedge_values_bybit_bear_cta_positions_from_bear_targets(tmp_path: Path) -> None:
+    """When ``bear_cta_venue='bybit'`` holds non-NMR shorts without proxy targets, fall back to bear target maps."""
+    from hl_quant.portfolio.nmr_hedge_desk import compute_nmr_hedge_exposure
+
+    folder = tmp_path / "hl_nmr_hedge"
+    folder.mkdir(parents=True)
+    state = {
+        "updated_at_utc": "2026-12-30T16:08:56Z",
+        "last_bar_ms": 1798632000000,
+        "last_bar_utc": "2026-12-30T12:00:00Z",
+        "nmr_total_tokens": 112.16,
+        "nmr_eq_usd": 1000.0,
+        "bybit": {"venue": "bybit", "equity_usd": 1500.0, "positions_qty": {"BTC": -0.01}},
+        "hyperliquid": {"venue": "hyperliquid", "equity_usd": 700.0, "positions_qty": {}},
+        "last_decision": {
+            "nmr_mark_price": 7.0,
+            "nmr_proxy_targets_short_qty": {},
+            "nmr_proxy_targets_notional_usd": {},
+            "bear_cta_venue": "bybit",
+            "bear_targets_short_qty": {"BTC": 0.02},
+            "bear_targets_notional_usd": {"BTC": 1000.0},
+        },
+    }
+    (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    _lev, net_pct = compute_nmr_hedge_exposure(state)
+    # (1000 - 500) / 3200 * 100 = 15.625 -> 15.62%
+    assert net_pct == pytest.approx(15.62, abs=0.01)
+
+    client = TestClient(create_app(data_root=tmp_path))
+    detail = client.get("/api/v1/strategies/nmr_hedge_paper").json()
+    btc = next(p for p in detail["positions"] if p["coin"] == "BTC")
+    assert btc["venue"] == "Bybit UTA"
+    assert btc["mark_px"] == 50000.0
+    assert btc["notional_usd"] == 500.0
