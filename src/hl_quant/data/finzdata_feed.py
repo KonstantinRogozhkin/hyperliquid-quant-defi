@@ -191,7 +191,7 @@ def _extract_model_summary(payload: Any, *, fallback_date: str) -> dict[str, Any
     if not isinstance(payload, Mapping):
         return {"as_of_date": fallback_date, "macro_quadrant": None, "market_stress_prob": None, "risk_off_count": None, "labels": {}, "nowcast": {}}
     raw_labels = payload.get("labels")
-    labels = dict(raw_labels) if isinstance(raw_labels, Mapping) else {}
+    labels: dict[str, Any] = dict(raw_labels) if isinstance(raw_labels, Mapping) else {}
     quad_entry = labels.get("macro_quadrant") or payload.get("macro_quadrant")
     quad = str(quad_entry.get("label") if isinstance(quad_entry, Mapping) else quad_entry) if quad_entry else None
     stress_prob = _parse_stress_prob(payload, labels)
@@ -202,7 +202,8 @@ def _extract_model_summary(payload: Any, *, fallback_date: str) -> dict[str, Any
     if risk_off is not None:
         risk_off = max(0, min(7, int(risk_off)))
     as_of = str(payload.get("as_of_date") or payload.get("asof") or payload.get("date") or fallback_date)[:10]
-    nowcast = dict(payload.get("nowcast")) if isinstance(payload.get("nowcast"), Mapping) else {}
+    raw_nowcast = payload.get("nowcast")
+    nowcast: dict[str, Any] = dict(raw_nowcast) if isinstance(raw_nowcast, Mapping) else {}
     return {
         "as_of_date": as_of,
         "macro_quadrant": quad,

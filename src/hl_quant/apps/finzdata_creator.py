@@ -270,10 +270,14 @@ def build_dated_spec(strategy: PublicCreatorStrategy, *, days: int = 175, now_ut
 
 def summarize_backtest_result(strategy: PublicCreatorStrategy, payload: Mapping[str, Any]) -> dict[str, Any]:
     ok = bool(payload.get("ok"))
-    res = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
-    err = payload.get("error") if isinstance(payload.get("error"), Mapping) else {}
-    stats = res.get("stats") if isinstance(res.get("stats"), Mapping) else res
-    overfit = res.get("overfitting") if isinstance(res.get("overfitting"), Mapping) else {}
+    raw_res = payload.get("result")
+    res: Mapping[str, Any] = raw_res if isinstance(raw_res, Mapping) else {}
+    raw_err = payload.get("error")
+    err: Mapping[str, Any] = raw_err if isinstance(raw_err, Mapping) else {}
+    raw_stats = res.get("stats")
+    stats: Mapping[str, Any] = raw_stats if isinstance(raw_stats, Mapping) else res
+    raw_overfit = res.get("overfitting")
+    overfit: Mapping[str, Any] = raw_overfit if isinstance(raw_overfit, Mapping) else {}
     return {
         "strategy_id": strategy.strategy_id,
         "title": strategy.title,

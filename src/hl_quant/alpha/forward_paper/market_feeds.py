@@ -264,7 +264,7 @@ def fetch_yf_daily_cached(
         )
         if not fz_df.empty:
             fz_covered = set(fz_df["ticker"].dropna().astype(str).unique())
-            new_rows.extend(fz_df.to_dict(orient="records"))
+            new_rows.extend({str(k): v for k, v in rec.items()} for rec in fz_df.to_dict(orient="records"))
             reloaded.update(fz_covered)
             finzdata_tickers_ok = len(fz_covered)
             ok_n += finzdata_tickers_ok
