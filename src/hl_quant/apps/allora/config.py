@@ -10,6 +10,11 @@ from hl_quant.common.env import data_dir, data_root, env_str
 ALLORA_API_KEY_ENV_VAR = "ALLORA_API_KEY"
 ALLORA_NETWORK_ENV_VAR = "HL_ALLORA_NETWORK"
 ALLORA_CACHE_DIR_ENV_VAR = "HL_ALLORA_CACHE_DIR"
+ALLORA_GRPC_URL_ENV_VAR = "HL_ALLORA_GRPC_URL"
+ALLORA_WEBSOCKET_URL_ENV_VAR = "HL_ALLORA_WEBSOCKET_URL"
+ALLORA_REST_URL_ENV_VAR = "HL_ALLORA_REST_URL"
+DEFAULT_TESTNET_REST_URL = "https://allora-api.testnet.allora.network"
+DEFAULT_MAINNET_REST_URL = "https://allora-api.mainnet.allora.network"
 VALID_NETWORKS: tuple[str, ...] = ("testnet", "mainnet")
 
 
@@ -116,6 +121,13 @@ class AlloraVolConfig:
     val_fraction: float = 0.20
     purge_minutes: int = 16
     polling_interval_secs: int = 15
+    grpc_url: str | None = None
+    websocket_url: str | None = None
+    rest_url: str | None = None
+    congestion_aware_fees: bool = True
+    submit_transient_max_retries: int = 6
+    submit_transient_retry_base_secs: float = 3.0
+    submit_transient_retry_max_secs: float = 18.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "network", _validate_network(self.network))
@@ -127,6 +139,25 @@ class AlloraVolConfig:
             raise ValueError(f"stride_minutes must be >= 1, got {self.stride_minutes}")
         if self.polling_interval_secs < 5:
             raise ValueError(f"polling_interval_secs must be >= 5, got {self.polling_interval_secs}")
+        if self.submit_transient_max_retries < 0:
+            raise ValueError(
+                f"submit_transient_max_retries must be >= 0, got {self.submit_transient_max_retries}"
+            )
+        if self.submit_transient_retry_base_secs <= 0.0:
+            raise ValueError(
+                f"submit_transient_retry_base_secs must be > 0, got {self.submit_transient_retry_base_secs}"
+            )
+        if self.submit_transient_retry_max_secs < self.submit_transient_retry_base_secs:
+            raise ValueError(
+                "submit_transient_retry_max_secs must be >= submit_transient_retry_base_secs, "
+                f"got {self.submit_transient_retry_max_secs} < {self.submit_transient_retry_base_secs}"
+            )
+
+    @property
+    def effective_rest_url(self) -> str:
+        if self.rest_url and self.rest_url.strip():
+            return self.rest_url.strip().rstrip("/")
+        return DEFAULT_TESTNET_REST_URL if self.network == "testnet" else DEFAULT_MAINNET_REST_URL
 
     @property
     def wallet_path(self) -> Path:
@@ -151,11 +182,17 @@ class AlloraVolConfig:
     ) -> AlloraVolConfig:
         resolved_net = _validate_network(network or env_str(ALLORA_NETWORK_ENV_VAR, "testnet"))
         resolved_cache = default_allora_cache_dir() if cache_dir is None else Path(cache_dir)
+        grpc_url = env_str(ALLORA_GRPC_URL_ENV_VAR, "").strip() or None
+        websocket_url = env_str(ALLORA_WEBSOCKET_URL_ENV_VAR, "").strip() or None
+        rest_url = env_str(ALLORA_REST_URL_ENV_VAR, "").strip() or None
         return cls(
             network=resolved_net,
             cache_dir=resolved_cache,
             lookback_days=lookback_days,
             retrain_hours=retrain_hours,
+            grpc_url=grpc_url,
+            websocket_url=websocket_url,
+            rest_url=rest_url,
         )
 
 

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import math
 import os
 from pathlib import Path
+import random
 import threading
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable, cast
+from urllib.parse import urlencode
 
 import httpx
 import numpy as np
@@ -27,6 +29,7 @@ from hl_quant.apps.allora.features import (
 from hl_quant.apps.allora.model import HybridVolModel, compute_vol_metrics
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import env_str
+from hl_quant.common.http import make_client
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 logger = logging.getLogger("hl_quant.apps.allora.worker")
@@ -136,13 +139,17 @@ def _update_state(cfg: AlloraVolConfig, spec: AlloraTopicSpec, entry: dict[str, 
         write_json_atomic(state_path, state)
 
 
-def _record_submission(
+def _record_submit_telemetry(
     cfg: AlloraVolConfig,
     spec: AlloraTopicSpec,
     *,
-    tx_hash: str | None,
-    nonce: int | None,
+    event: str,
+    tx_hash: str | None = None,
+    nonce: int | None = None,
+    reason: str | None = None,
+    error: str | None = None,
 ) -> None:
+    """Persist submission and transient-retry counters in ``state.json`` under ``_STATE_LOCK``."""
     state_path = cfg.cache_dir / "state.json"
     with _STATE_LOCK:
         existing = read_json_safe(state_path)
@@ -151,20 +158,352 @@ def _record_submission(
         topics_map: dict[str, Any] = topics if isinstance(topics, dict) else {}
         raw_entry = topics_map.get(spec.name)
         entry: dict[str, Any] = dict(raw_entry) if isinstance(raw_entry, dict) else {}
-        if tx_hash is not None:
-            entry["last_tx_hash"] = str(tx_hash)
-        if nonce is not None:
-            entry["last_nonce"] = int(nonce)
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        entry["last_submitted_at_utc"] = now_utc
-        entry["submissions_count"] = int(entry.get("submissions_count") or 0) + 1
-        raw_prev = topics_map.get(spec.name)
-        prev_entry: dict[str, Any] = dict(raw_prev) if isinstance(raw_prev, dict) else {}
-        topics_map[spec.name] = {**prev_entry, **entry}
+
+        if event == "submitted":
+            if tx_hash is not None:
+                entry["last_tx_hash"] = str(tx_hash)
+            if nonce is not None:
+                entry["last_nonce"] = int(nonce)
+            entry["last_submitted_at_utc"] = now_utc
+            entry["submissions_count"] = int(entry.get("submissions_count") or 0) + 1
+        elif event == "already_submitted":
+            if nonce is not None:
+                entry["last_nonce"] = int(nonce)
+            entry["last_already_submitted_at_utc"] = now_utc
+            entry["already_submitted_count"] = int(entry.get("already_submitted_count") or 0) + 1
+        elif event == "transient_retry":
+            entry["transient_retry_count"] = int(entry.get("transient_retry_count") or 0) + 1
+            if reason is not None:
+                entry["last_transient_reason"] = reason
+            entry["last_transient_at_utc"] = now_utc
+        elif event == "transient_recovered":
+            entry["transient_recovered_count"] = int(entry.get("transient_recovered_count") or 0) + 1
+            if reason is not None:
+                entry["last_transient_reason"] = reason
+        elif event == "transient_exhausted":
+            entry["transient_exhausted_count"] = int(entry.get("transient_exhausted_count") or 0) + 1
+            if reason is not None:
+                entry["last_transient_reason"] = reason
+            if error is not None:
+                entry["last_error"] = error
+        elif event == "error":
+            if error is not None:
+                entry["last_error"] = error
+            entry["error_count"] = int(entry.get("error_count") or 0) + 1
+            entry["last_error_at_utc"] = now_utc
+
+        topics_map[spec.name] = entry
         state["network"] = cfg.network
         state["updated_at_utc"] = now_utc
         state["topics"] = topics_map
         write_json_atomic(state_path, state)
+
+
+def _record_submission(
+    cfg: AlloraVolConfig,
+    spec: AlloraTopicSpec,
+    *,
+    tx_hash: str | None,
+    nonce: int | None,
+) -> None:
+    _record_submit_telemetry(cfg, spec, event="submitted", tx_hash=tx_hash, nonce=nonce)
+
+
+def _classify_transient_submit_error(result: Any) -> str | None:
+    """Return a transient retry reason for recoverable submit rejections, else ``None``."""
+    if not isinstance(result, Exception):
+        return None
+    exc_name = type(result).__name__
+    if exc_name in ("AlreadySubmittedError", "TxExpiredError"):
+        return None
+    code = getattr(result, "code", None)
+    codespace = getattr(result, "codespace", None)
+    msg = str(result).lower()
+    if (code == 20 and codespace in ("sdk", "", None)) or "mempool is full" in msg:
+        return "mempool_full"
+    if "unfulfilled nonce not found" in msg:
+        return "unfulfilled_nonce_lag"
+    return None
+
+
+def _wrap_use_case_transient_retry(
+    worker: Any,
+    spec: AlloraTopicSpec,
+    cfg: AlloraVolConfig,
+    *,
+    sleep_fn: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """Wrap ``worker.use_case.submit`` with bounded retry for transient node/mempool errors."""
+    use_case = getattr(worker, "use_case", None)
+    if use_case is None:
+        return
+    orig_submit_raw = getattr(use_case, "submit", None)
+    if not callable(orig_submit_raw):
+        return
+    if getattr(orig_submit_raw, "_hl_transient_retry_wrapped", False):
+        return
+    orig_submit = cast(Callable[..., Awaitable[Any]], orig_submit_raw)
+
+    topic_id = spec.topic_id_for(cfg.network)
+    use_jitter = sleep_fn is asyncio.sleep
+
+    async def _retrying_submit(nonce: Any, account_seq: Any = None) -> Any:
+        attempts = 0
+        last_reason: str | None = None
+        while True:
+            result = await orig_submit(nonce, account_seq)
+            reason = _classify_transient_submit_error(result)
+            if reason is None:
+                is_success = not isinstance(result, Exception) or type(result).__name__ == "AlreadySubmittedError"
+                if attempts > 0 and is_success:
+                    _record_submit_telemetry(cfg, spec, event="transient_recovered", nonce=nonce, reason=last_reason)
+                    logger.info(
+                        "Recovered transient submit error %s topic_id=%d nonce=%s after %d retry(ies) (reason=%s)",
+                        spec.name,
+                        topic_id,
+                        nonce,
+                        attempts,
+                        last_reason,
+                    )
+                return result
+
+            ctx = getattr(worker, "_ctx", None)
+            is_cancelled = getattr(ctx, "is_cancelled", None)
+            if callable(is_cancelled) and is_cancelled():
+                return result
+
+            if attempts >= cfg.submit_transient_max_retries:
+                _record_submit_telemetry(
+                    cfg,
+                    spec,
+                    event="transient_exhausted",
+                    nonce=nonce,
+                    reason=reason,
+                    error=str(result),
+                )
+                logger.warning(
+                    "Transient submit retries exhausted %s topic_id=%d nonce=%s reason=%s attempts=%d err=%s",
+                    spec.name,
+                    topic_id,
+                    nonce,
+                    reason,
+                    attempts,
+                    result,
+                )
+                return result
+
+            last_reason = reason
+            delay = min(
+                cfg.submit_transient_retry_max_secs,
+                cfg.submit_transient_retry_base_secs * (1.5**attempts),
+            )
+            if use_jitter:
+                delay += random.uniform(0.0, 0.75)
+            attempts += 1
+            _record_submit_telemetry(cfg, spec, event="transient_retry", nonce=nonce, reason=reason)
+            logger.warning(
+                "Transient submit error %s topic_id=%d nonce=%s reason=%s; retry %d/%d in %.2fs",
+                spec.name,
+                topic_id,
+                nonce,
+                reason,
+                attempts,
+                cfg.submit_transient_max_retries,
+                delay,
+            )
+            await sleep_fn(delay)
+
+    _retrying_submit._hl_transient_retry_wrapped = True  # type: ignore[attr-defined]
+    use_case.submit = _retrying_submit
+
+
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def query_onchain_submissions(
+    cfg: AlloraVolConfig,
+    specs: tuple[AlloraTopicSpec, ...],
+    *,
+    hours: float = 12.0,
+    client: httpx.Client | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Query Allora REST API for confirmed and failed on-chain worker submissions (read-only)."""
+    if hours <= 0.0:
+        raise ValueError(f"hours must be > 0, got {hours}")
+
+    now = now_utc or datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=hours)
+    state = read_json_safe(cfg.cache_dir / "state.json")
+    state_map = state if isinstance(state, dict) else {}
+    raw_addrs = state_map.get("worker_addresses")
+    addr_map: dict[str, Any] = raw_addrs if isinstance(raw_addrs, dict) else {}
+    primary_addr = state_map.get("worker_address") if isinstance(state_map.get("worker_address"), str) else None
+    rest_url = cfg.effective_rest_url
+
+    owns_client = client is None
+    http = client or make_client(timeout=15.0, retries=2)
+    topics_out: list[dict[str, Any]] = []
+    try:
+        for spec in specs:
+            topic_id = spec.topic_id_for(cfg.network)
+            addr = addr_map.get(spec.name)
+            if not isinstance(addr, str) or not addr.strip():
+                addr = primary_addr
+            if not addr:
+                topics_out.append(
+                    {
+                        "name": spec.name,
+                        "asset": spec.asset,
+                        "topic_id": topic_id,
+                        "worker_address": None,
+                        "confirmed_txs": 0,
+                        "failed_txs": 0,
+                        "confirmed_unique_nonces": 0,
+                        "latest_confirmed_nonce": None,
+                        "latest_confirmed_tx_hash": None,
+                        "latest_confirmed_at_utc": None,
+                        "confirmed_per_hour": 0.0,
+                    }
+                )
+                continue
+
+            confirmed_txs = 0
+            failed_txs = 0
+            unique_nonces: set[int] = set()
+            latest_nonce: int | None = None
+            latest_hash: str | None = None
+            latest_ts: datetime | None = None
+            query_error: str | None = None
+            truncated = False
+            page_limit = 100
+            max_pages = 5
+
+            for page in range(1, max_pages + 1):
+                params: dict[str, str] = {
+                    "query": f"message.sender='{addr}'",
+                    "limit": str(page_limit),
+                    "page": str(page),
+                    "order_by": "ORDER_BY_DESC",
+                }
+                url = f"{rest_url}/cosmos/tx/v1beta1/txs?{urlencode(params)}"
+                try:
+                    resp = http.get(url)
+                    resp.raise_for_status()
+                    payload = resp.json()
+                except (httpx.HTTPError, ValueError) as exc:
+                    note_degraded(__name__, f"onchain_query_{spec.name}", exc)
+                    query_error = str(exc)
+                    break
+
+                tx_responses = payload.get("tx_responses") if isinstance(payload, dict) else None
+                txs = payload.get("txs") if isinstance(payload, dict) else None
+                if not isinstance(tx_responses, list) or not tx_responses:
+                    break
+
+                try:
+                    total = int(payload.get("total") or 0) if isinstance(payload, dict) else 0
+                except (TypeError, ValueError):
+                    total = 0
+
+                hit_cutoff = False
+                for idx, tx_resp in enumerate(tx_responses):
+                    if not isinstance(tx_resp, dict):
+                        continue
+                    ts = _parse_iso_utc(tx_resp.get("timestamp"))
+                    if ts is not None and ts < cutoff:
+                        hit_cutoff = True
+                        break
+                    tx_body = txs[idx].get("body") if isinstance(txs, list) and idx < len(txs) and isinstance(txs[idx], dict) else None
+                    messages = tx_body.get("messages") if isinstance(tx_body, dict) else None
+                    matched_nonces: list[int] = []
+                    if isinstance(messages, list):
+                        for msg in messages:
+                            if not isinstance(msg, dict):
+                                continue
+                            msg_type = str(msg.get("@type") or "")
+                            if "InsertWorkerPayloadRequest" not in msg_type:
+                                continue
+                            raw_bundle = msg.get("worker_data_bundle")
+                            bundle: dict[str, Any] = raw_bundle if isinstance(raw_bundle, dict) else msg
+                            try:
+                                msg_topic = int(bundle.get("topic_id"))  # type: ignore[arg-type]
+                            except (TypeError, ValueError) as exc:
+                                note_degraded(__name__, f"onchain_topic_parse_{spec.name}", exc)
+                                continue
+                            if msg_topic != topic_id:
+                                continue
+                            nonce_obj = bundle.get("nonce")
+                            if isinstance(nonce_obj, dict):
+                                try:
+                                    matched_nonces.append(int(nonce_obj.get("block_height")))  # type: ignore[arg-type]
+                                except (TypeError, ValueError):
+                                    note_degraded(__name__, f"onchain_nonce_parse_{spec.name}", ValueError("invalid block_height"))
+                    if not matched_nonces:
+                        continue
+
+                    try:
+                        code = int(tx_resp.get("code") or 0)
+                    except (TypeError, ValueError):
+                        code = -1
+                    if code == 0:
+                        confirmed_txs += 1
+                        unique_nonces.update(matched_nonces)
+                        if latest_ts is None or (ts is not None and ts > latest_ts):
+                            latest_ts = ts
+                            latest_hash = str(tx_resp.get("txhash") or "") or None
+                            latest_nonce = max(matched_nonces)
+                    else:
+                        failed_txs += 1
+
+                if hit_cutoff:
+                    break
+                if total > 0 and page * page_limit >= total:
+                    break
+                if total == 0 and len(tx_responses) < page_limit:
+                    break
+                if page == max_pages:
+                    truncated = (total > max_pages * page_limit) or (len(tx_responses) == page_limit)
+
+            row: dict[str, Any] = {
+                "name": spec.name,
+                "asset": spec.asset,
+                "topic_id": topic_id,
+                "worker_address": addr,
+                "confirmed_txs": confirmed_txs,
+                "failed_txs": failed_txs,
+                "confirmed_unique_nonces": len(unique_nonces),
+                "latest_confirmed_nonce": latest_nonce,
+                "latest_confirmed_tx_hash": latest_hash,
+                "latest_confirmed_at_utc": latest_ts.strftime("%Y-%m-%dT%H:%M:%SZ") if latest_ts else None,
+                "confirmed_per_hour": round(len(unique_nonces) / hours, 2),
+                "truncated": truncated,
+            }
+            if query_error is not None:
+                row["query_error"] = query_error
+            topics_out.append(row)
+    finally:
+        if owns_client:
+            http.close()
+
+    return {
+        "network": cfg.network,
+        "rest_url": rest_url,
+        "window_hours": hours,
+        "queried_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "topics": topics_out,
+    }
 
 
 def _ensure_wallet_file(wallet_path: Path) -> str:
@@ -284,14 +623,18 @@ async def _fund_topic_wallets_if_needed(
         funded_names: list[str] = []
         for name, addr in secondary:
             resp = await client.bank.query.balance(QueryBalanceRequest(address=addr, denom="uallo"))
-            bal = int(resp.balance.amount) if getattr(resp, "balance", None) and resp.balance.amount else 0
+            bal_obj = getattr(resp, "balance", None)
+            bal_amount = getattr(bal_obj, "amount", None) if bal_obj is not None else None
+            bal = int(bal_amount) if bal_amount else 0
             if bal < _MIN_TOPIC_BALANCE_UALLO:
                 outputs.append(SendOutput(to_addr=addr, amount_uallo=str(_TOPIC_TOPUP_UALLO)))
                 funded_names.append(f"{name}:{addr}")
         if not outputs:
             return
         p_resp = await client.bank.query.balance(QueryBalanceRequest(address=primary_addr, denom="uallo"))
-        p_bal = int(p_resp.balance.amount) if getattr(p_resp, "balance", None) and p_resp.balance.amount else 0
+        p_bal_obj = getattr(p_resp, "balance", None)
+        p_bal_amount = getattr(p_bal_obj, "amount", None) if p_bal_obj is not None else None
+        p_bal = int(p_bal_amount) if p_bal_amount else 0
         needed = len(outputs) * _TOPIC_TOPUP_UALLO + _PRIMARY_RESERVE_UALLO
         if p_bal < needed:
             logger.warning(
@@ -545,7 +888,16 @@ async def _run_sdk_topic_worker(
     if start_delay_s > 0.0:
         await asyncio.sleep(start_delay_s)
 
-    network_cfg = AlloraNetworkConfig.testnet() if cfg.network == "testnet" else AlloraNetworkConfig.mainnet()
+    net_kwargs: dict[str, Any] = {"congestion_aware_fees": cfg.congestion_aware_fees}
+    if cfg.grpc_url:
+        net_kwargs["url"] = cfg.grpc_url
+    if cfg.websocket_url:
+        net_kwargs["websocket_url"] = cfg.websocket_url
+    network_cfg = (
+        AlloraNetworkConfig.testnet(**net_kwargs)
+        if cfg.network == "testnet"
+        else AlloraNetworkConfig.mainnet(**net_kwargs)
+    )
     wallet_cfg = AlloraWalletConfig(mnemonic_file=str(wallet_path))
     topic_id = spec.topic_id_for(cfg.network)
 
@@ -568,11 +920,23 @@ async def _run_sdk_topic_worker(
                 lock=submission_lock,
                 show_banner=(show_banner and attempts == 0),
             )
+            _wrap_use_case_transient_retry(worker, spec, cfg)
             logger.info("Starting Allora worker %s (network=%s topic_id=%d)", spec.name, cfg.network, topic_id)
             async for result in worker.run():
                 if isinstance(result, Exception):
-                    note_degraded(__name__, f"sdk_worker_{spec.name}", result)
-                    logger.warning("Allora worker error %s topic_id=%d: %s", spec.name, topic_id, result)
+                    if type(result).__name__ == "AlreadySubmittedError":
+                        nonce = getattr(result, "nonce", None)
+                        _record_submit_telemetry(cfg, spec, event="already_submitted", nonce=nonce)
+                        logger.info(
+                            "Already submitted on-chain %s topic_id=%d nonce=%s",
+                            spec.name,
+                            topic_id,
+                            nonce,
+                        )
+                    else:
+                        note_degraded(__name__, f"sdk_worker_{spec.name}", result)
+                        _record_submit_telemetry(cfg, spec, event="error", error=str(result))
+                        logger.warning("Allora worker error %s topic_id=%d: %s", spec.name, topic_id, result)
                 else:
                     tx_result = getattr(result, "tx_result", None)
                     tx_hash = getattr(result, "tx_hash", None) or getattr(tx_result, "txhash", None)
