@@ -178,7 +178,7 @@ def _mark_portfolio(
     )
     effective_prev_alloc_usd: dict[str, float] = {
         k: max(0.0, as_float(alloc_usd.get(k))) + prev_overlay_usd.get(k, 0.0)
-        for k in (set(alloc_usd) | set(prev_overlay_usd))
+        for k in sorted(set(alloc_usd) | set(prev_overlay_usd))
     }
     cap_eff_pre = compute_yield_collateral_layer(
         effective_prev_alloc_usd,
@@ -647,7 +647,7 @@ def _measure_holdings(
             0.5
             * sum(
                 abs(actual_weights.get(k, 0.0) - as_float(prev_actual_w_snap.get(k), 0.0))
-                for k in (set(actual_weights) | set(prev_actual_w_snap))
+                for k in sorted(set(actual_weights) | set(prev_actual_w_snap))
             )
             * 100.0,
             2,

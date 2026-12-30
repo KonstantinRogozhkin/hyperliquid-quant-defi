@@ -42,7 +42,7 @@ def _cosine_sim(wa: Mapping[str, float], wb: Mapping[str, float]) -> float:
     keys = set(wa) & set(wb)
     if not keys:
         return 0.0
-    dot = sum(float(wa[k]) * float(wb[k]) for k in keys)
+    dot = sum(float(wa[k]) * float(wb[k]) for k in sorted(keys))
     na = math.sqrt(sum(float(v) ** 2 for v in wa.values()))
     nb = math.sqrt(sum(float(v) ** 2 for v in wb.values()))
     if na <= _EPS or nb <= _EPS:
@@ -217,7 +217,7 @@ def cap_direction_shares(
         over = {d for d, t in totals.items() if t > dir_cap + 1e-9}
         if not over:
             break
-        excess = sum(totals[d] - dir_cap for d in over)
+        excess = sum(totals[d] - dir_cap for d in sorted(over))
         free = [pid for pid in out if fam[pid] not in over]
         free_sum = sum(out[pid] for pid in free)
         if not free or free_sum <= _EPS:

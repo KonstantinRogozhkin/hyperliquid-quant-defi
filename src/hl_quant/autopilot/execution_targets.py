@@ -62,7 +62,7 @@ def _execution_targets(
         # Scope non-emergency single-sleeve cap excesses or decoupled de-risking trims strictly
         # to the breaching/degraded sleeve(s) instead of snapping unrelated alpha sleeves.
         scoped = {
-            k: max(0.0, as_float(actual_weights.get(k), 0.0)) for k in set(exec_target_weights) | set(actual_weights)
+            k: max(0.0, as_float(actual_weights.get(k), 0.0)) for k in sorted(set(exec_target_weights) | set(actual_weights))
         }
         freed_w = 0.0
         if holdings.cta_cap_breach and scoped.get("crisis_cta", 0.0) > eff_cfg.max_directional_weight:

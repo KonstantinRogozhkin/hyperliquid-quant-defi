@@ -445,7 +445,7 @@ class AllocationBudget:
         """
         want = {
             key: proposed[key] - w[key]
-            for key in self.policy.freeze_swap_sleeves() & w.keys()
+            for key in sorted(self.policy.freeze_swap_sleeves() & w.keys())
             if proposed[key] > w[key] and key not in self.policy.quarantined_sleeves()
         }
         freed = sum(max(0.0, held.get(key, 0.0) - w.get(key, 0.0)) for key in (*RISK_ON, "crisis_cta"))

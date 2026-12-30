@@ -691,7 +691,7 @@ def resolve_held_mix(
     #    inside a group exits the whole held lot and enters the whole target lot.
     cost_frac = 0.0
     turnover = 0.0
-    for p in set(drifted) | set(target_fractions):
+    for p in sorted(set(drifted) | set(target_fractions)):
         h_f, t_f = drifted.get(p, 0.0), target_fractions.get(p, 0.0)
         h_lot, t_lot = lots.get(p), target_lots.get(p)
         same = bool(h_lot and t_lot and h_lot.get("instrument") == t_lot.get("instrument"))

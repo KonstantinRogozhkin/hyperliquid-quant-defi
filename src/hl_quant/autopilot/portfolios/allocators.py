@@ -655,7 +655,7 @@ class AiDecisionPolicy(PaperRiskPolicy):
         if self.bounded_tilt_max is not None and self.bounded_tilt_max >= 0.0:
             anchor = dict(self.base_weights) if self.base_weights else dict(base)
             tilt = float(self.bounded_tilt_max)
-            for key in set(clean) | set(anchor):
+            for key in sorted(set(clean) | set(anchor)):
                 a_v = max(0.0, float(anchor.get(key, 0.0)))
                 c_v = max(0.0, float(clean.get(key, 0.0)))
                 clean[key] = max(0.0, min(a_v + tilt, max(a_v - tilt, c_v)))

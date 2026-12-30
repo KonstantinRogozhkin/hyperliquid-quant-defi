@@ -41,7 +41,7 @@ def _restrict_cta_to_reductions(cta_snap: dict[str, Any], cta_prev_ref: dict[str
     cta_snap["weights"] = clamped_w
     cb_per_coin_turn = {
         c: round(abs(clamped_w.get(c, 0.0) - as_float(cta_prev_ref.get(c), 0.0)), 6)
-        for c in set(clamped_w) | set(cta_prev_ref)
+        for c in sorted(set(clamped_w) | set(cta_prev_ref))
         if abs(clamped_w.get(c, 0.0) - as_float(cta_prev_ref.get(c), 0.0)) > 1e-9
     }
     cta_snap["per_coin_turnover"] = cb_per_coin_turn
