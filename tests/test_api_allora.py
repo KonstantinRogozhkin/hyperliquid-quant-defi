@@ -220,3 +220,54 @@ def test_endpoint_route_serves_allora_status_and_no_store(
     assert body["available"] is True
     assert body["status"] == "degraded"
     assert all(t["query_error"] == "onchain_query_failed" for t in body["topics"])
+
+
+def test_single_flight_coalesces_concurrent_cold_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time as real_time
+
+    monkeypatch.setenv("HL_ALLORA_WATCH_ADDRESSES", "BTC=allo1btcworker00001")
+    monkeypatch.setenv("HL_ALLORA_CACHE_TTL_S", "60")
+
+    calls = 0
+    calls_lock = threading.Lock()
+    entered = threading.Event()
+
+    def _slow_query(cfg: Any, specs: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        entered.set()
+        real_time.sleep(0.15)
+        return {
+            "queried_at_utc": "2026-12-30T12:00:00Z",
+            "topics": [
+                {
+                    "name": "BTC_15M_VOL",
+                    "asset": "BTC",
+                    "topic_id": 79,
+                    "worker_address": "allo1btcworker00001",
+                    "confirmed_txs": 4,
+                    "failed_txs": 0,
+                    "confirmed_unique_nonces": 4,
+                    "confirmed_per_hour": 0.33,
+                    "truncated": False,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(allora_api, "query_onchain_submissions", _slow_query)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(allora_api.build_allora_status_payload, tmp_path, hours=12.0)
+            for _ in range(4)
+        ]
+        results = [f.result(timeout=5.0) for f in futures]
+
+    assert entered.is_set()
+    assert calls == 1
+    assert all(r["available"] is True and r["summary"]["confirmed_txs"] == 4 for r in results)

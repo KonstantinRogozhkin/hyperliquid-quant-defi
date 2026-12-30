@@ -52,12 +52,36 @@ class _CacheEntry:
 
 _CACHE_LOCK = threading.Lock()
 _STATUS_CACHE: dict[tuple[Any, ...], _CacheEntry] = {}
+_INFLIGHT: dict[tuple[Any, ...], threading.Event] = {}
 
 
 def clear_allora_status_cache() -> None:
     """Clear the in-process Allora status cache (used by tests)."""
     with _CACHE_LOCK:
         _STATUS_CACHE.clear()
+        _INFLIGHT.clear()
+
+
+def _read_cache_locked(
+    cache_key: tuple[Any, ...],
+    now_mono: float,
+    ttl_s: float,
+) -> tuple[dict[str, Any] | None, _CacheEntry | None]:
+    """Return ``(fresh_or_backoff_payload, stale_entry)`` while holding ``_CACHE_LOCK``."""
+    cached = _STATUS_CACHE.get(cache_key)
+    if cached is None:
+        return None, None
+    age = now_mono - cached.fetched_at_mono
+    if age < ttl_s:
+        return copy.deepcopy(cached.payload), None
+    if age < STALE_FALLBACK_TTL_S:
+        if cached.retry_after_mono > 0.0 and now_mono < cached.retry_after_mono:
+            fallback = copy.deepcopy(cached.payload)
+            fallback["status"] = "degraded"
+            fallback["stale"] = True
+            return fallback, None
+        return None, cached
+    return None, None
 
 
 def _as_float(raw: Any, default: float | None = None) -> float | None:
@@ -336,103 +360,117 @@ def build_allora_status_payload(
         tuple(sorted(env_per_topic.items())),
         env_default,
     )
-    now_mono = time.monotonic()
     stale_entry: _CacheEntry | None = None
-    with _CACHE_LOCK:
-        cached = _STATUS_CACHE.get(cache_key)
-        if cached is not None:
-            age = now_mono - cached.fetched_at_mono
-            if age < ttl_s:
-                return copy.deepcopy(cached.payload)
-            if age < STALE_FALLBACK_TTL_S:
-                if cached.retry_after_mono > 0.0 and now_mono < cached.retry_after_mono:
-                    fallback = copy.deepcopy(cached.payload)
-                    fallback["status"] = "degraded"
-                    fallback["stale"] = True
-                    return fallback
-                stale_entry = cached
+    my_event: threading.Event | None = None
+    for _attempt in range(2):
+        now_mono = time.monotonic()
+        with _CACHE_LOCK:
+            hit, stale_entry = _read_cache_locked(cache_key, now_mono, ttl_s)
+            if hit is not None:
+                return hit
+            inflight = _INFLIGHT.get(cache_key)
+            if inflight is None:
+                my_event = threading.Event()
+                _INFLIGHT[cache_key] = my_event
+                break
+        inflight.wait(timeout=DEFAULT_ONCHAIN_TIMEOUT_S * 3.0)
 
-    state, model_meta, has_state = _load_local_artifacts(Path(data_root), DEFAULT_VOL_TOPICS)
-    addr_map, default_addr = _merge_addresses(state, env_per_topic, env_default)
-    raw_topics_state = state.get("topics")
-    topics_state: dict[str, Any] = raw_topics_state if isinstance(raw_topics_state, dict) else {}
-    has_watch = bool(addr_map or default_addr)
-    queried_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if my_event is None:
+        now_mono = time.monotonic()
+        with _CACHE_LOCK:
+            hit, stale_entry = _read_cache_locked(cache_key, now_mono, ttl_s)
+            if hit is not None:
+                return hit
+            my_event = threading.Event()
+            _INFLIGHT[cache_key] = my_event
 
-    if not has_state and not has_watch:
-        payload = sanitize_json(_unconfigured_payload(network, eff_rest_url, eff_hours, queried_at))
+    try:
+        state, model_meta, has_state = _load_local_artifacts(Path(data_root), DEFAULT_VOL_TOPICS)
+        addr_map, default_addr = _merge_addresses(state, env_per_topic, env_default)
+        raw_topics_state = state.get("topics")
+        topics_state: dict[str, Any] = raw_topics_state if isinstance(raw_topics_state, dict) else {}
+        has_watch = bool(addr_map or default_addr)
+        queried_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        if not has_state and not has_watch:
+            payload = sanitize_json(_unconfigured_payload(network, eff_rest_url, eff_hours, queried_at))
+            with _CACHE_LOCK:
+                _STATUS_CACHE[cache_key] = _CacheEntry(fetched_at_mono=now_mono, payload=payload)
+            return copy.deepcopy(payload)
+
+        onchain_by_name: dict[str, dict[str, Any]] = {}
+        onchain_exception = False
+        if has_watch:
+            try:
+                onchain_res = query_onchain_submissions(
+                    cfg,
+                    DEFAULT_VOL_TOPICS,
+                    hours=eff_hours,
+                    worker_addresses=addr_map,
+                    default_address=default_addr,
+                    max_pages=DEFAULT_ONCHAIN_MAX_PAGES,
+                    timeout_s=DEFAULT_ONCHAIN_TIMEOUT_S,
+                    retries=DEFAULT_ONCHAIN_RETRIES,
+                )
+                queried_at = str(onchain_res.get("queried_at_utc") or queried_at)
+                for row in onchain_res.get("topics") or []:
+                    if isinstance(row, dict) and row.get("name"):
+                        onchain_by_name[str(row["name"])] = row
+            except Exception as exc:
+                onchain_exception = True
+                note_degraded("api.allora", "query_onchain_submissions", exc)
+
+        topics: list[dict[str, Any]] = []
+        for spec in DEFAULT_VOL_TOPICS:
+            resolved_addr = addr_map.get(spec.name) or default_addr
+            pred = topics_state.get(spec.name)
+            meta = model_meta.get(spec.name)
+            onchain_row = onchain_by_name.get(spec.name)
+            topics.append(_build_topic_row(spec, network, onchain_row, pred, meta, resolved_addr))
+
+        summary = _summarize_topics(topics, eff_hours)
+        all_watched_errored = (
+            summary["topics_watched"] > 0 and summary["topics_with_errors"] == summary["topics_watched"]
+        )
+        if (onchain_exception or all_watched_errored) and stale_entry is not None:
+            backoff_s = min(ttl_s, 60.0)
+            with _CACHE_LOCK:
+                _STATUS_CACHE[cache_key] = _CacheEntry(
+                    fetched_at_mono=stale_entry.fetched_at_mono,
+                    payload=stale_entry.payload,
+                    retry_after_mono=now_mono + backoff_s,
+                )
+            fallback = copy.deepcopy(stale_entry.payload)
+            fallback["status"] = "degraded"
+            fallback["stale"] = True
+            return fallback
+
+        if onchain_exception or summary["topics_with_errors"] > 0:
+            status = "degraded"
+        elif summary["topics_watched"] == 0 and has_state:
+            status = "local_only"
+        else:
+            status = "ok"
+
+        payload = sanitize_json(
+            {
+                "available": True,
+                "status": status,
+                "network": network,
+                "rest_url": eff_rest_url,
+                "window_hours": eff_hours,
+                "queried_at_utc": queried_at,
+                "stale": False,
+                "local_state_present": has_state,
+                "summary": summary,
+                "topics": topics,
+            }
+        )
         with _CACHE_LOCK:
             _STATUS_CACHE[cache_key] = _CacheEntry(fetched_at_mono=now_mono, payload=payload)
         return copy.deepcopy(payload)
-
-    onchain_by_name: dict[str, dict[str, Any]] = {}
-    onchain_exception = False
-    if has_watch:
-        try:
-            onchain_res = query_onchain_submissions(
-                cfg,
-                DEFAULT_VOL_TOPICS,
-                hours=eff_hours,
-                worker_addresses=addr_map,
-                default_address=default_addr,
-                max_pages=DEFAULT_ONCHAIN_MAX_PAGES,
-                timeout_s=DEFAULT_ONCHAIN_TIMEOUT_S,
-                retries=DEFAULT_ONCHAIN_RETRIES,
-            )
-            queried_at = str(onchain_res.get("queried_at_utc") or queried_at)
-            for row in onchain_res.get("topics") or []:
-                if isinstance(row, dict) and row.get("name"):
-                    onchain_by_name[str(row["name"])] = row
-        except Exception as exc:
-            onchain_exception = True
-            note_degraded("api.allora", "query_onchain_submissions", exc)
-
-    topics: list[dict[str, Any]] = []
-    for spec in DEFAULT_VOL_TOPICS:
-        resolved_addr = addr_map.get(spec.name) or default_addr
-        pred = topics_state.get(spec.name)
-        meta = model_meta.get(spec.name)
-        onchain_row = onchain_by_name.get(spec.name)
-        topics.append(_build_topic_row(spec, network, onchain_row, pred, meta, resolved_addr))
-
-    summary = _summarize_topics(topics, eff_hours)
-    all_watched_errored = (
-        summary["topics_watched"] > 0 and summary["topics_with_errors"] == summary["topics_watched"]
-    )
-    if (onchain_exception or all_watched_errored) and stale_entry is not None:
-        backoff_s = min(ttl_s, 60.0)
+    finally:
         with _CACHE_LOCK:
-            _STATUS_CACHE[cache_key] = _CacheEntry(
-                fetched_at_mono=stale_entry.fetched_at_mono,
-                payload=stale_entry.payload,
-                retry_after_mono=now_mono + backoff_s,
-            )
-        fallback = copy.deepcopy(stale_entry.payload)
-        fallback["status"] = "degraded"
-        fallback["stale"] = True
-        return fallback
-
-    if onchain_exception or summary["topics_with_errors"] > 0:
-        status = "degraded"
-    elif summary["topics_watched"] == 0 and has_state:
-        status = "local_only"
-    else:
-        status = "ok"
-
-    payload = sanitize_json(
-        {
-            "available": True,
-            "status": status,
-            "network": network,
-            "rest_url": eff_rest_url,
-            "window_hours": eff_hours,
-            "queried_at_utc": queried_at,
-            "stale": False,
-            "local_state_present": has_state,
-            "summary": summary,
-            "topics": topics,
-        }
-    )
-    with _CACHE_LOCK:
-        _STATUS_CACHE[cache_key] = _CacheEntry(fetched_at_mono=now_mono, payload=payload)
-    return copy.deepcopy(payload)
+            if _INFLIGHT.get(cache_key) is my_event:
+                _INFLIGHT.pop(cache_key, None)
+            my_event.set()
