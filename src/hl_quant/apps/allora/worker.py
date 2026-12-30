@@ -48,6 +48,7 @@ from hl_quant.apps.allora.submit_guard import (
     _record_submit_telemetry,
     _to_already_submitted_error as _to_already_submitted_error,
     _to_tx_expired_error as _to_tx_expired_error,
+    _wrap_tx_manager_wait_timeout,
     _wrap_use_case_transient_retry,
 )
 from hl_quant.common.degradation import note_degraded
@@ -723,6 +724,7 @@ async def _run_sdk_topic_worker(
                 show_banner=(show_banner and attempts == 0),
             )
             _wrap_use_case_transient_retry(worker, spec, cfg)
+            _wrap_tx_manager_wait_timeout(worker, cfg)
             logger.info(
                 "Starting Allora worker %s (network=%s topic_id=%d grpc=%s)",
                 spec.name, cfg.network, topic_id, active_grpc_url or "sdk-default",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import random
 import threading
@@ -291,6 +291,35 @@ async def _confirm_submission_onchain(
     return None
 
 
+def _wrap_tx_manager_wait_timeout(worker: Any, cfg: AlloraVolConfig) -> None:
+    """Ensure ``tx_manager.wait_for_tx`` waits at least ``cfg.tx_wait_min_timeout_secs``."""
+    tx_manager = getattr(getattr(worker, "client", None), "tx_manager", None)
+    if tx_manager is None:
+        return
+    orig_wait_raw = getattr(tx_manager, "wait_for_tx", None)
+    if not callable(orig_wait_raw) or getattr(orig_wait_raw, "_hl_wait_timeout_wrapped", False):
+        return
+    orig_wait = cast(Callable[..., Awaitable[Any]], orig_wait_raw)
+    min_secs = float(cfg.tx_wait_min_timeout_secs)
+
+    async def _wait_for_tx_clamped(
+        tx_hash: str,
+        timeout: int | float | timedelta | None = None,
+        poll_period: int | float | timedelta | None = None,
+    ) -> Any:
+        eff_timeout: int | float | timedelta
+        if timeout is None:
+            eff_timeout = timedelta(seconds=min_secs)
+        elif isinstance(timeout, timedelta):
+            eff_timeout = timeout if timeout.total_seconds() >= min_secs else timedelta(seconds=min_secs)
+        else:
+            eff_timeout = timeout if float(timeout) >= min_secs else timedelta(seconds=min_secs)
+        return await orig_wait(tx_hash, timeout=eff_timeout, poll_period=poll_period)
+
+    _wait_for_tx_clamped._hl_wait_timeout_wrapped = True  # type: ignore[attr-defined]
+    tx_manager.wait_for_tx = _wait_for_tx_clamped
+
+
 def _wrap_use_case_transient_retry(
     worker: Any,
     spec: AlloraTopicSpec,
@@ -324,6 +353,14 @@ def _wrap_use_case_transient_retry(
     confirm_onchain = confirm_onchain_fn or _default_confirm_onchain
     confirm_tx_hash = confirm_tx_hash_fn or _default_confirm_tx_hash
 
+    def _mark_submitted(nonce_int: int | None) -> None:
+        if nonce_int is None:
+            return
+        submitted_nonces = getattr(worker, "submitted_nonces", None)
+        add_fn = getattr(submitted_nonces, "add", None)
+        if callable(add_fn):
+            add_fn(nonce_int)
+
     def _mark_closed(nonce_int: int | None) -> None:
         if nonce_int is None:
             return
@@ -331,10 +368,7 @@ def _wrap_use_case_transient_retry(
         if len(closed_nonces) > 256:
             for old_nonce in sorted(closed_nonces)[: len(closed_nonces) - 256]:
                 closed_nonces.discard(old_nonce)
-        submitted_nonces = getattr(worker, "submitted_nonces", None)
-        add_fn = getattr(submitted_nonces, "add", None)
-        if callable(add_fn):
-            add_fn(nonce_int)
+        _mark_submitted(nonce_int)
 
     async def _retrying_submit(nonce: Any, account_seq: Any = None) -> Any:
         try:
@@ -355,13 +389,24 @@ def _wrap_use_case_transient_retry(
             _attach_submit_meta(result, nonce=nonce_int)
 
             if _is_already_submitted_error(result):
+                _mark_submitted(nonce_int)
                 if attempts > 0:
                     _record_submit_telemetry(cfg, spec, event="transient_recovered", nonce=nonce_int, reason=last_reason)
                     logger.info(
                         "Recovered transient submit error %s topic_id=%d nonce=%s after %d retry(ies) (reason=%s)",
                         spec.name, topic_id, nonce, attempts, last_reason,
                     )
-                return _to_already_submitted_error(cast(Exception, result), nonce=nonce_int)
+                confirmed_hash = await _confirm_submission_onchain(
+                    worker,
+                    cast(Exception, result),
+                    nonce_int,
+                    confirm_onchain_fn=confirm_onchain,
+                    confirm_tx_hash_fn=confirm_tx_hash,
+                    check_tx_hash=False,
+                )
+                return _to_already_submitted_error(
+                    cast(Exception, result), nonce=nonce_int, confirmed_tx_hash=confirmed_hash
+                )
 
             if _is_tx_timeout_error(result):
                 confirmed_hash = await _confirm_submission_onchain(
@@ -397,6 +442,8 @@ def _wrap_use_case_transient_retry(
 
             reason = _classify_transient_submit_error(result)
             if reason is None:
+                if not isinstance(result, Exception):
+                    _mark_submitted(nonce_int)
                 if attempts > 0 and not isinstance(result, Exception):
                     _record_submit_telemetry(cfg, spec, event="transient_recovered", nonce=nonce_int, reason=last_reason)
                     logger.info(

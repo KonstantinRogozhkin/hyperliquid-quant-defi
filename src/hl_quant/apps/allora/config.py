@@ -15,7 +15,11 @@ ALLORA_GRPC_URL_ENV_VAR = "HL_ALLORA_GRPC_URL"
 ALLORA_GRPC_URLS_ENV_VAR = "HL_ALLORA_GRPC_URLS"
 ALLORA_WEBSOCKET_URL_ENV_VAR = "HL_ALLORA_WEBSOCKET_URL"
 ALLORA_REST_URL_ENV_VAR = "HL_ALLORA_REST_URL"
-DEFAULT_TESTNET_REST_URL = "https://allora-api.testnet.allora.network"
+DEFAULT_TESTNET_REST_URL = "https://allora-testnet-api.polkachu.com"
+DEFAULT_TESTNET_REST_URLS: tuple[str, ...] = (
+    "https://allora-testnet-api.polkachu.com",
+    "https://allora-api.testnet.allora.network",
+)
 DEFAULT_MAINNET_REST_URL = "https://allora-api.mainnet.allora.network"
 DEFAULT_TESTNET_GRPC_URLS: tuple[str, ...] = (
     "grpc+http://allora-testnet-grpc.polkachu.com:26790",
@@ -140,6 +144,7 @@ class AlloraVolConfig:
     submit_transient_max_retries: int = 6
     submit_transient_retry_base_secs: float = 3.0
     submit_transient_retry_max_secs: float = 18.0
+    tx_wait_min_timeout_secs: float = 65.0
     account_sequence_retry_delay_secs: float = 1.5
     query_timeout_secs: int = 12
     gas_price_cache_ttl_secs: int = 60
@@ -183,6 +188,10 @@ class AlloraVolConfig:
                 "submit_transient_retry_max_secs must be >= submit_transient_retry_base_secs, "
                 f"got {self.submit_transient_retry_max_secs} < {self.submit_transient_retry_base_secs}"
             )
+        if not math.isfinite(self.tx_wait_min_timeout_secs) or self.tx_wait_min_timeout_secs < 10.0:
+            raise ValueError(
+                f"tx_wait_min_timeout_secs must be a finite value >= 10.0, got {self.tx_wait_min_timeout_secs}"
+            )
         if (
             not math.isfinite(self.account_sequence_retry_delay_secs)
             or self.account_sequence_retry_delay_secs < 0.0
@@ -206,10 +215,16 @@ class AlloraVolConfig:
         return DEFAULT_TESTNET_GRPC_URLS if self.network == "testnet" else ()
 
     @property
-    def effective_rest_url(self) -> str:
+    def effective_rest_urls(self) -> tuple[str, ...]:
         if self.rest_url and self.rest_url.strip():
-            return self.rest_url.strip().rstrip("/")
-        return DEFAULT_TESTNET_REST_URL if self.network == "testnet" else DEFAULT_MAINNET_REST_URL
+            return (self.rest_url.strip().rstrip("/"),)
+        if self.network == "testnet":
+            return DEFAULT_TESTNET_REST_URLS
+        return (DEFAULT_MAINNET_REST_URL,)
+
+    @property
+    def effective_rest_url(self) -> str:
+        return self.effective_rest_urls[0]
 
     @property
     def wallet_path(self) -> Path:

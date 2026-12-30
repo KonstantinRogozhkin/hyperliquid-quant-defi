@@ -78,16 +78,23 @@ def _lookup_confirmed_nonce_onchain(
         "limit": "10",
         "order_by": "ORDER_BY_DESC",
     }
-    url = f"{cfg.effective_rest_url}/cosmos/tx/v1beta1/txs?{urlencode(params)}"
+    query_str = urlencode(params)
     owns_client = client is None
     http = client or make_client(timeout=10.0, retries=1)
+    payload: Any = None
     try:
-        resp = http.get(url)
-        resp.raise_for_status()
-        payload = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        note_degraded(__name__, f"onchain_confirm_{spec.name}", exc)
-        return None
+        for base_url in cfg.effective_rest_urls:
+            url = f"{base_url}/cosmos/tx/v1beta1/txs?{query_str}"
+            try:
+                resp = http.get(url)
+                resp.raise_for_status()
+                payload = resp.json()
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                note_degraded(__name__, f"onchain_confirm_{spec.name}", exc)
+                continue
+        if payload is None:
+            return None
     finally:
         if owns_client:
             http.close()
@@ -125,16 +132,22 @@ def _lookup_tx_confirmed_by_hash(
     cleaned = tx_hash.strip()
     if not cleaned:
         return False
-    url = f"{cfg.effective_rest_url}/cosmos/tx/v1beta1/txs/{cleaned}"
     owns_client = client is None
     http = client or make_client(timeout=8.0, retries=1)
+    payload: Any = None
     try:
-        resp = http.get(url)
-        resp.raise_for_status()
-        payload = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        note_degraded(__name__, "onchain_confirm_tx_hash", exc)
-        return False
+        for base_url in cfg.effective_rest_urls:
+            url = f"{base_url}/cosmos/tx/v1beta1/txs/{cleaned}"
+            try:
+                resp = http.get(url)
+                resp.raise_for_status()
+                payload = resp.json()
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                note_degraded(__name__, "onchain_confirm_tx_hash", exc)
+                continue
+        if payload is None:
+            return False
     finally:
         if owns_client:
             http.close()
@@ -184,7 +197,9 @@ def query_onchain_submissions(
         if isinstance(default_address, str) and default_address.strip()
         else (state_map.get("worker_address") if isinstance(state_map.get("worker_address"), str) else None)
     )
-    rest_url = cfg.effective_rest_url
+    rest_urls = cfg.effective_rest_urls
+    rest_url = rest_urls[0]
+    active_rest_url = rest_url
 
     owns_client = client is None
     http = client or make_client(timeout=timeout_s, retries=retries)
@@ -204,17 +219,20 @@ def query_onchain_submissions(
                         "worker_address": None,
                         "confirmed_txs": 0,
                         "failed_txs": 0,
+                        "duplicate_txs": 0,
                         "confirmed_unique_nonces": 0,
                         "latest_confirmed_nonce": None,
                         "latest_confirmed_tx_hash": None,
                         "latest_confirmed_at_utc": None,
                         "confirmed_per_hour": 0.0,
+                        "span_delivery_pct": None,
                     }
                 )
                 continue
 
             confirmed_txs = 0
             failed_txs = 0
+            failed_entries: list[tuple[list[int], str]] = []
             unique_nonces: set[int] = set()
             latest_nonce: int | None = None
             latest_hash: str | None = None
@@ -230,14 +248,25 @@ def query_onchain_submissions(
                     "page": str(page),
                     "order_by": "ORDER_BY_DESC",
                 }
-                url = f"{rest_url}/cosmos/tx/v1beta1/txs?{urlencode(params)}"
-                try:
-                    resp = http.get(url)
-                    resp.raise_for_status()
-                    payload = resp.json()
-                except (httpx.HTTPError, ValueError) as exc:
-                    note_degraded(__name__, f"onchain_query_{spec.name}", exc)
-                    query_error = str(exc)
+                query_str = urlencode(params)
+                ordered_bases = (active_rest_url,) + tuple(u for u in rest_urls if u != active_rest_url)
+                payload: Any = None
+                last_exc: Exception | None = None
+                for base_url in ordered_bases:
+                    url = f"{base_url}/cosmos/tx/v1beta1/txs?{query_str}"
+                    try:
+                        resp = http.get(url)
+                        resp.raise_for_status()
+                        payload = resp.json()
+                        active_rest_url = base_url
+                        last_exc = None
+                        break
+                    except (httpx.HTTPError, ValueError) as exc:
+                        last_exc = exc
+                        note_degraded(__name__, f"onchain_query_{spec.name}", exc)
+                        continue
+                if last_exc is not None:
+                    query_error = str(last_exc)
                     break
 
                 tx_responses = payload.get("tx_responses") if isinstance(payload, dict) else None
@@ -276,6 +305,8 @@ def query_onchain_submissions(
                             latest_nonce = max(matched_nonces)
                     else:
                         failed_txs += 1
+                        raw_log = str(tx_resp.get("raw_log") or "").lower()
+                        failed_entries.append((matched_nonces, raw_log))
 
                 if hit_cutoff:
                     break
@@ -286,6 +317,22 @@ def query_onchain_submissions(
                 if page == max_pages:
                     truncated = (total > max_pages * page_limit) or (len(tx_responses) == page_limit)
 
+            duplicate_txs = sum(
+                1
+                for f_nonces, f_log in failed_entries
+                if "cannot update ema more than once per window" in f_log
+                or "already submitted" in f_log
+                or any(n in unique_nonces for n in f_nonces)
+            )
+            span_delivery_pct: float | None = None
+            if len(unique_nonces) >= 2:
+                sorted_nonces = sorted(unique_nonces)
+                deltas = [b - a for a, b in zip(sorted_nonces, sorted_nonces[1:], strict=False) if b > a]
+                epoch_blocks = min(deltas) if deltas else 0
+                if epoch_blocks > 0:
+                    expected_in_span = (sorted_nonces[-1] - sorted_nonces[0]) // epoch_blocks + 1
+                    span_delivery_pct = round(min(100.0, 100.0 * len(sorted_nonces) / expected_in_span), 1)
+
             row: dict[str, Any] = {
                 "name": spec.name,
                 "asset": spec.asset,
@@ -293,11 +340,13 @@ def query_onchain_submissions(
                 "worker_address": addr,
                 "confirmed_txs": confirmed_txs,
                 "failed_txs": failed_txs,
+                "duplicate_txs": duplicate_txs,
                 "confirmed_unique_nonces": len(unique_nonces),
                 "latest_confirmed_nonce": latest_nonce,
                 "latest_confirmed_tx_hash": latest_hash,
                 "latest_confirmed_at_utc": latest_ts.strftime("%Y-%m-%dT%H:%M:%SZ") if latest_ts else None,
                 "confirmed_per_hour": round(len(unique_nonces) / hours, 2),
+                "span_delivery_pct": span_delivery_pct,
                 "truncated": truncated,
             }
             if query_error is not None:
@@ -309,7 +358,7 @@ def query_onchain_submissions(
 
     return {
         "network": cfg.network,
-        "rest_url": rest_url,
+        "rest_url": active_rest_url,
         "window_hours": hours,
         "queried_at_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "topics": topics_out,
