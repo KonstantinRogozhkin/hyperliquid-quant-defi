@@ -329,7 +329,7 @@ async def _is_submission_window_closed(worker: Any, nonce: int) -> bool:
         if topic is None:
             cached_topic_fn = getattr(use_case, "_cached_topic", None)
             if callable(cached_topic_fn):
-                topic = await cached_topic_fn()
+                topic = await cast(Callable[[], Awaitable[Any]], cached_topic_fn)()
         window = int(getattr(topic, "worker_submission_window", 0) or 0) if topic is not None else 0
         if window <= 0:
             return False
@@ -347,7 +347,7 @@ async def _is_submission_window_closed(worker: Any, nonce: int) -> bool:
             GetLatestBlockRequest,
         )
 
-        resp = await get_latest_block(GetLatestBlockRequest())
+        resp = await cast(Callable[[Any], Awaitable[Any]], get_latest_block)(GetLatestBlockRequest())
         block = getattr(resp, "sdk_block", None) or getattr(resp, "block", None)
         header = getattr(block, "header", None)
         height = int(getattr(header, "height", 0) or 0)

@@ -1006,12 +1006,55 @@ def test_query_onchain_submissions_parses_confirmed_unique_nonces(tmp_path: Path
     assert res_trunc["topics"][0]["truncated"] is True
 
 
-def test_ema_once_per_window_treated_as_already_submitted(tmp_path: Path) -> None:
+def _install_allora_sdk_error_stubs(monkeypatch: pytest.MonkeyPatch) -> tuple[type, type]:
+    """Stub optional ``allora_sdk`` error types so tests run without the ``allora`` extra in CI."""
+    import sys
+    import types
+
+    class _TxErrorBase(Exception):
+        def __init__(
+            self,
+            codespace: str = "",
+            code: int = 0,
+            message: str = "",
+            tx_hash: str | None = None,
+        ) -> None:
+            super().__init__(message)
+            self.codespace = codespace
+            self.code = code
+            self.message = message
+            self.tx_hash = tx_hash
+
+    class AlreadySubmittedError(_TxErrorBase):
+        pass
+
+    class TxExpiredError(_TxErrorBase):
+        pass
+
+    sdk_mod = types.ModuleType("allora_sdk")
+    sdk_worker_mod = types.ModuleType("allora_sdk.worker")
+    sdk_types_mod = types.ModuleType("allora_sdk.worker.types")
+    sdk_rpc_mod = types.ModuleType("allora_sdk.rpc_client")
+    sdk_tx_mod = types.ModuleType("allora_sdk.rpc_client.tx_manager")
+    sdk_types_mod.AlreadySubmittedError = AlreadySubmittedError  # type: ignore[attr-defined]
+    sdk_tx_mod.TxExpiredError = TxExpiredError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "allora_sdk", sdk_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.worker", sdk_worker_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.worker.types", sdk_types_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client", sdk_rpc_mod)
+    monkeypatch.setitem(sys.modules, "allora_sdk.rpc_client.tx_manager", sdk_tx_mod)
+    return AlreadySubmittedError, TxExpiredError
+
+
+def test_ema_once_per_window_treated_as_already_submitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import asyncio
     from types import SimpleNamespace
 
-    from allora_sdk.worker.types import AlreadySubmittedError  # type: ignore[import-not-found]
     from hl_quant.common.io import read_json_safe
+
+    AlreadySubmittedError, _TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
 
     class _FakeTxError(Exception):
         def __init__(self, codespace: str, code: int, message: str) -> None:
@@ -1093,11 +1136,13 @@ def test_ema_once_per_window_treated_as_already_submitted(tmp_path: Path) -> Non
     assert entry["transient_recovered_count"] == 1
 
 
-def test_unfulfilled_nonce_on_closed_window_aborts_and_short_circuits(tmp_path: Path) -> None:
+def test_unfulfilled_nonce_on_closed_window_aborts_and_short_circuits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import asyncio
     from types import SimpleNamespace
 
-    from allora_sdk.rpc_client.tx_manager import TxExpiredError  # type: ignore[import-not-found]
+    _AlreadySubmittedError, TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
 
     class _LagError(Exception):
         codespace = "simulation"
@@ -1171,12 +1216,15 @@ def test_unfulfilled_nonce_on_closed_window_aborts_and_short_circuits(tmp_path: 
     assert calls2 == 1
 
 
-def test_account_sequence_mismatch_confirms_onchain_or_retries(tmp_path: Path) -> None:
+def test_account_sequence_mismatch_confirms_onchain_or_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import asyncio
     from types import SimpleNamespace
 
-    from allora_sdk.worker.types import AlreadySubmittedError  # type: ignore[import-not-found]
     from hl_quant.common.io import read_json_safe
+
+    AlreadySubmittedError, _TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
 
     class AccountSequenceMismatchError(Exception):
         pass
@@ -1316,7 +1364,7 @@ def test_sdk_worker_passes_seq_retry_delay_caches_pred_per_nonce_and_records_epo
     import sys
     import types
 
-    from allora_sdk.worker.types import AlreadySubmittedError  # type: ignore[import-not-found]
+    AlreadySubmittedError, _TxExpiredError = _install_allora_sdk_error_stubs(monkeypatch)
 
     for bad_delay in (-1.0, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="account_sequence_retry_delay_secs"):
