@@ -66,17 +66,24 @@ def _format_allora_section(sec: dict[str, Any]) -> str:
         return f"<li><b>⚡ Allora 15m Vol ({hours_lbl}):</b> ошибка запроса сети</li>"
     total = int(sec.get("confirmed_unique_nonces") or 0)
     failed = int(sec.get("failed_txs") or 0)
+    topic_rows = [row for row in (sec.get("topics") or []) if isinstance(row, dict)]
+    sec_truncated = bool(sec.get("truncated")) or any(bool(row.get("truncated")) for row in topic_rows)
     parts: list[str] = []
-    for row in sec.get("topics") or []:
-        if not isinstance(row, dict):
-            continue
+    for row in topic_rows:
         asset = html.escape(str(row.get("asset") or ""))
         cnt = int(row.get("confirmed_unique_nonces") or 0)
-        parts.append(f"{asset} {cnt}")
+        prefix = "≥" if row.get("truncated") else ""
+        parts.append(f"{asset} {prefix}{cnt}")
     breakdown = f" ({', '.join(parts)})" if parts else ""
-    suffix = " · деградация API" if st == "degraded" else ""
+    total_prefix = "≥" if sec_truncated else ""
+    suffix_parts: list[str] = []
+    if sec_truncated:
+        suffix_parts.append("неполная выборка")
+    if st == "degraded":
+        suffix_parts.append("деградация API")
+    suffix = f" · {' · '.join(suffix_parts)}" if suffix_parts else ""
     return (
-        f"<li><b>⚡ Allora 15m Vol ({hours_lbl}):</b> {total} подтв. нонсов{breakdown}, "
+        f"<li><b>⚡ Allora 15m Vol ({hours_lbl}):</b> {total_prefix}{total} подтв. нонсов{breakdown}, "
         f"ошибок tx: {failed}{suffix}</li>"
     )
 

@@ -9,10 +9,13 @@ Covers:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError, wait as futures_wait
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import re
+import time
 from typing import Any, Callable
 
 import httpx
@@ -183,7 +186,12 @@ def _parse_allora_watch(raw: str) -> tuple[dict[str, str], str | None]:
     return per_topic, default_addr
 
 
-def collect_allora_section(data_root: Path, *, window_hours: float = 24.0) -> dict[str, Any]:
+def collect_allora_section(
+    data_root: Path,
+    *,
+    window_hours: float = 24.0,
+    budget_s: float = 30.0,
+) -> dict[str, Any]:
     """Query public Allora Cosmos REST directly via ``apps.allora.onchain`` (zero ``api`` import)."""
     eff_hours = max(1.0, min(float(window_hours), 72.0))
     net = allora_network()
@@ -214,30 +222,49 @@ def collect_allora_section(data_root: Path, *, window_hours: float = 24.0) -> di
             "confirmed_unique_nonces": 0,
             "failed_txs": 0,
             "confirmed_per_hour": 0.0,
+            "truncated": False,
             "topics": [],
         }
 
     cfg = AlloraVolConfig(network=net, cache_dir=data_root / "hl_allora", rest_url=allora_rest_url().strip() or None)
+    max_pages = max(3, min(10, math.ceil(eff_hours / 8.0) + 1))
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(
+        query_onchain_submissions,
+        cfg,
+        DEFAULT_VOL_TOPICS,
+        hours=eff_hours,
+        worker_addresses=per_topic,
+        default_address=default_addr,
+        max_pages=max_pages,
+        timeout_s=5.0,
+        retries=0,
+    )
     try:
-        res = query_onchain_submissions(
-            cfg,
-            DEFAULT_VOL_TOPICS,
-            hours=eff_hours,
-            worker_addresses=per_topic,
-            default_address=default_addr,
-            max_pages=2,
-            timeout_s=6.0,
-            retries=0,
-        )
+        res = future.result(timeout=max(1.0, float(budget_s)))
+    except FutureTimeoutError as exc:
+        future.cancel()
+        note_degraded(__name__, "digest_allora_budget_exceeded", exc)
+        return {
+            "status": "degraded",
+            "network": net,
+            "window_hours": eff_hours,
+            "truncated": False,
+            "error": "collection_budget_exceeded",
+            "topics": [],
+        }
     except Exception as exc:  # noqa: BLE001
         note_degraded(__name__, "digest_allora", exc)
         return {
             "status": "degraded",
             "network": net,
             "window_hours": eff_hours,
+            "truncated": False,
             "error": str(exc)[:160],
             "topics": [],
         }
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     topics_out: list[dict[str, Any]] = []
     total_nonces = 0
@@ -268,7 +295,13 @@ def collect_allora_section(data_root: Path, *, window_hours: float = 24.0) -> di
                 "error": qerr,
             }
         )
-    status = "degraded" if topics_err > 0 else "ok"
+    any_truncated = any(bool(t.get("truncated")) for t in topics_out)
+    if topics_err > 0:
+        status = "degraded"
+    elif any_truncated:
+        status = "partial"
+    else:
+        status = "ok"
     return {
         "status": status,
         "network": net,
@@ -278,6 +311,7 @@ def collect_allora_section(data_root: Path, *, window_hours: float = 24.0) -> di
         "confirmed_unique_nonces": total_nonces,
         "failed_txs": total_failed,
         "confirmed_per_hour": round(total_nonces / eff_hours, 2),
+        "truncated": any_truncated,
         "topics": topics_out,
     }
 
@@ -291,7 +325,12 @@ def _extract_crowdcent_local(data_root: Path) -> dict[str, Any]:
         doc = read_json_safe(meta_path)
         if not isinstance(doc, dict):
             continue
-        rel = str(doc.get("release_date") or doc.get("inference_data_release_date") or "")[:10]
+        rel = str(
+            doc.get("release_date")
+            or doc.get("inference_data_release_date")
+            or doc.get("inference_date")
+            or ""
+        )[:10]
         if rel > latest_release:
             latest_release = rel
     if not latest_release:
@@ -312,7 +351,7 @@ def collect_crowdcent_section(
     cc: CrowdCentClient | None = client
     try:
         if cc is None:
-            cc = CrowdCentClient(timeout=20.0, max_retries=1)
+            cc = CrowdCentClient(timeout=15.0, max_retries=0)
         subs = cc.list_submissions()
     except CrowdCentAuthError:
         return _extract_crowdcent_local(data_root)
@@ -369,8 +408,18 @@ def collect_crowdcent_section(
 
     best_scored: dict[str, Any] | None = None
     if scored_rows:
-        latest_scored = max(scored_rows, key=lambda r: (str(r.get("release_date") or ""), str(r.get("submitted_at") or "")))
-        best_scored = {k: v for k, v in latest_scored.items() if k != "submitted_at"}
+        latest_rel = max(str(r.get("release_date") or "") for r in scored_rows)
+        latest_rows = [r for r in scored_rows if str(r.get("release_date") or "") == latest_rel]
+        best_row = max(
+            latest_rows,
+            key=lambda r: (
+                r["composite_percentile"] if r.get("composite_percentile") is not None else float("-inf"),
+                r["unique_composite_percentile"] if r.get("unique_composite_percentile") is not None else float("-inf"),
+                r["spearman_10d"] if r.get("spearman_10d") is not None else float("-inf"),
+                str(r.get("submitted_at") or ""),
+            ),
+        )
+        best_scored = {k: v for k, v in best_row.items() if k != "submitted_at"}
 
     return {
         "status": "ok",
@@ -443,48 +492,88 @@ def _fetch_numerai_model_summary(
     }
 
 
+def _numerai_error_row(name: str, tournament: int, status: str, error: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "tournament": tournament,
+        "status": status,
+        "active": False,
+        "staked_nmr": 0.0,
+        "error": error[:120],
+    }
+
+
+def _fetch_numerai_single(name: str, tournament: int) -> dict[str, Any]:
+    http = make_client(timeout=8.0, retries=0, user_agent="hl-quant-daily-digest/1.0")
+    try:
+        return _fetch_numerai_model_summary(http, name, tournament)
+    finally:
+        http.close()
+
+
 def collect_numerai_section(
     classic_models: tuple[str, ...],
     crypto_models: tuple[str, ...],
     *,
     http_client: httpx.Client | None = None,
+    budget_s: float = 30.0,
+    max_workers: int = 4,
 ) -> dict[str, Any]:
-    """Fetch public unauthenticated Numerai Classic & Crypto model statuses."""
+    """Fetch public unauthenticated Numerai Classic & Crypto model statuses within a deadline."""
     if not classic_models and not crypto_models:
         return {"status": "unconfigured", "classic": [], "crypto": [], "total_staked_nmr": 0.0}
 
-    owns = http_client is None
-    http = http_client or make_client(timeout=15.0, retries=1, user_agent="hl-quant-daily-digest/1.0")
-    classic_rows: list[dict[str, Any]] = []
-    crypto_rows: list[dict[str, Any]] = []
+    jobs: list[tuple[int, str]] = [(8, name) for name in classic_models] + [(12, name) for name in crypto_models]
+    deadline = time.monotonic() + max(0.01, float(budget_s))
+    results: list[dict[str, Any]] = []
     errors = 0
-    try:
-        for group_names, tournament, target in (
-            (classic_models, 8, classic_rows),
-            (crypto_models, 12, crypto_rows),
-        ):
-            for name in group_names:
+
+    if http_client is not None:
+        for tournament, name in jobs:
+            if time.monotonic() >= deadline:
+                errors += 1
+                results.append(_numerai_error_row(name, tournament, "timeout", "collection_budget_exceeded"))
+                continue
+            try:
+                results.append(_fetch_numerai_model_summary(http_client, name, tournament))
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                errors += 1
+                note_degraded(__name__, f"digest_numerai_{name}", exc)
+                results.append(_numerai_error_row(name, tournament, "error", str(exc)))
+    else:
+        worker_count = max(1, min(max_workers, len(jobs)))
+        executor = ThreadPoolExecutor(max_workers=worker_count)
+        fut_to_idx = {
+            executor.submit(_fetch_numerai_single, name, tournament): idx
+            for idx, (tournament, name) in enumerate(jobs)
+        }
+        try:
+            remaining = max(0.1, deadline - time.monotonic())
+            done, not_done = futures_wait(fut_to_idx.keys(), timeout=remaining)
+            ordered: list[dict[str, Any] | None] = [None] * len(jobs)
+            for fut in done:
+                idx = fut_to_idx[fut]
+                tournament, name = jobs[idx]
                 try:
-                    target.append(_fetch_numerai_model_summary(http, name, tournament))
+                    ordered[idx] = fut.result()
                 except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                     errors += 1
                     note_degraded(__name__, f"digest_numerai_{name}", exc)
-                    target.append(
-                        {
-                            "name": name,
-                            "tournament": tournament,
-                            "status": "error",
-                            "active": False,
-                            "staked_nmr": 0.0,
-                            "error": str(exc)[:120],
-                        }
-                    )
-    finally:
-        if owns:
-            http.close()
+                    ordered[idx] = _numerai_error_row(name, tournament, "error", str(exc))
+            for fut in not_done:
+                idx = fut_to_idx[fut]
+                tournament, name = jobs[idx]
+                fut.cancel()
+                errors += 1
+                ordered[idx] = _numerai_error_row(name, tournament, "timeout", "collection_budget_exceeded")
+            results = [r for r in ordered if r is not None]
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
-    total_staked = sum(float(r.get("staked_nmr") or 0.0) for r in (*classic_rows, *crypto_rows))
-    total_count = len(classic_rows) + len(crypto_rows)
+    classic_rows = [r for r in results if int(r.get("tournament") or 0) == 8]
+    crypto_rows = [r for r in results if int(r.get("tournament") or 0) == 12]
+    total_staked = sum(float(r.get("staked_nmr") or 0.0) for r in results)
+    total_count = len(results)
     if total_count > 0 and errors == total_count:
         status = "degraded"
     elif errors > 0:

@@ -246,3 +246,125 @@ def test_daily_digest_scheduler_opt_in_and_dokploy_compose(monkeypatch: pytest.M
         "HL_DIGEST_NUMERAI_CRYPTO_MODELS",
     ):
         assert key in worker_env
+    assert job.timeout_s == 180.0
+
+
+def test_daily_digest_allora_truncated_marked_as_lower_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hl_quant.apps.daily_digest import collector as digest_col
+
+    captured: dict[str, Any] = {}
+
+    def _fake_query(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {
+            "topics": [
+                {"asset": "BTC", "worker_address": "allo1btcwatch000000", "confirmed_unique_nonces": 35, "failed_txs": 0, "truncated": True},
+                {"asset": "ETH", "worker_address": "allo1ethwatch000000", "confirmed_unique_nonces": 32, "failed_txs": 0, "truncated": False},
+            ]
+        }
+
+    monkeypatch.setenv("HL_ALLORA_WATCH_ADDRESSES", "BTC=allo1btcwatch000000,ETH=allo1ethwatch000000")
+    monkeypatch.setattr(digest_col, "query_onchain_submissions", _fake_query)
+
+    sec = digest_col.collect_allora_section(tmp_path, window_hours=24.0)
+    assert captured["max_pages"] >= 4
+    assert sec["status"] == "partial"
+    assert sec["truncated"] is True
+
+    rendered = format_daily_digest_html({"generated_at_utc": "2026-12-30T11:17:00Z", "allora": sec})
+    assert "≥67 подтв. нонсов" in rendered
+    assert "BTC ≥35" in rendered
+    assert "неполная выборка" in rendered
+
+
+def test_daily_digest_crowdcent_picks_best_score_in_latest_release(tmp_path: Path) -> None:
+    from hl_quant.apps.daily_digest import collector as digest_col
+
+    cc_client = _FakeCrowdCentClient(
+        [
+            {
+                "username": "exploit",
+                "status": "pending",
+                "slot": 1,
+                "inference_data_release_date": "2026-12-29T14:00:00Z",
+                "submitted_at": "2026-12-29T14:15:00Z",
+                "score_details": {"spearman_10d": 0.12},
+                "percentile_details": {"composite_percentile": 99.9, "unique_composite_percentile": 99.9},
+            },
+            {
+                "username": "exploit",
+                "status": "pending",
+                "slot": 5,
+                "inference_data_release_date": "2026-12-30T14:00:00Z",
+                "submitted_at": "2026-12-30T14:10:00Z",
+                "score_details": {"spearman_10d": 0.08},
+                "percentile_details": {"composite_percentile": 99.0, "unique_composite_percentile": 95.0},
+            },
+            {
+                "username": "exploit",
+                "status": "pending",
+                "slot": 2,
+                "inference_data_release_date": "2026-12-30T14:00:00Z",
+                "submitted_at": "2026-12-30T14:12:00Z",
+                "score_details": {"spearman_10d": -0.05},
+                "percentile_details": {"composite_percentile": 10.0, "unique_composite_percentile": 12.0},
+            },
+        ]
+    )
+    sec = digest_col.collect_crowdcent_section(tmp_path, client=cc_client)  # type: ignore[arg-type]
+    assert sec["status"] == "ok"
+    assert sec["best_scored"]["release_date"] == "2026-12-30"
+    assert sec["best_scored"]["slot"] == 5
+    assert sec["best_scored"]["composite_percentile"] == 99.0
+
+
+def test_daily_digest_crowdcent_local_fallback_reads_inference_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CROWDCENT_API_KEY", raising=False)
+    write_json_atomic(tmp_path / "hl_crowdcent" / "slot5_meta.json", {"inference_date": "2026-12-30"})
+
+    from hl_quant.apps.daily_digest import collector as digest_col
+
+    sec = digest_col.collect_crowdcent_section(tmp_path)
+    assert sec["status"] == "local_only"
+    assert sec["latest_release_date"] == "2026-12-30"
+
+
+def test_daily_digest_numerai_budget_enforced(tmp_path: Path) -> None:
+    import time
+    from hl_quant.apps.daily_digest import collector as digest_col
+
+    calls = 0
+
+    def _slow_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        time.sleep(0.08)
+        body = json.loads(req.content.decode("utf-8"))
+        name = body["variables"]["modelName"]
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "v3UserProfile": {
+                        "username": name,
+                        "isActive": True,
+                        "roundModelPerformances": [
+                            {"roundNumber": 1431, "selectedStakeValue": "0.10", "roundResolved": False}
+                        ],
+                    }
+                }
+            },
+        )
+
+    models = tuple(f"m{i}" for i in range(10))
+    with httpx.Client(transport=httpx.MockTransport(_slow_handler)) as num_http:
+        sec = digest_col.collect_numerai_section(models, (), http_client=num_http, budget_s=0.05)
+
+    assert calls == 1
+    assert sec["status"] == "partial"
+    statuses = [r["status"] for r in sec["classic"]]
+    assert statuses[0] == "ok"
+    assert all(s == "timeout" for s in statuses[1:])
+    assert all(r["error"] == "collection_budget_exceeded" for r in sec["classic"][1:])
