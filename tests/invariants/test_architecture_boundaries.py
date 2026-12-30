@@ -751,6 +751,18 @@ def test_scheduling_package_stays_behind_facade_and_out_of_api_and_live_executio
     assert not violations, "Scheduling package boundary violations:\n" + "\n".join(violations)
 
 
+# --------------------------------------------------------------------------- Rule 17
+
+
+def test_execution_package_never_imports_the_executor_entry_point() -> None:
+    """Rule 17: ``execution/**`` holds the executor; ``hl_testnet_executor`` re-exports it and is never imported back."""
+    files = _iter_py_files(PKG_ROOT / "execution")
+    assert files, f"Expected execution modules under {PKG_ROOT / 'execution'}"
+
+    violations = _collect_import_violations(files, ("hl_quant.hl_testnet_executor", "hl_quant.execution_core"))
+    assert not violations, "execution/ depends on the flat entry point again:\n" + "\n".join(violations)
+
+
 # --------------------------------------------------------------------------- Rule 12
 
 # Package-level edges allowed to close a cycle, pinned to the only files that may carry them.

@@ -8,7 +8,7 @@ Provides the venue-agnostic execution surface wiring:
   deterministic 128-bit ``cloid`` generation, fill deduplication, and fail-closed
   ``reconcile_on_boot()``);
 - :mod:`~hl_quant.hl_portfolio_netting` (pre-trade cross-sleeve netting);
-- :mod:`~hl_quant.hl_testnet_executor` (verified kill-switch, circuit-breaker, STP, EXEC-10,
+- :mod:`~hl_quant.execution.testnet` (verified kill-switch, circuit-breaker, STP, EXEC-10,
   two-leg sequential ALO->IOC, and regulatory ``surveillance_meta`` pipeline).
 
 Security invariants:
@@ -38,8 +38,8 @@ from hl_quant.execution.envelopes import (
     _opt_finite_float as _opt_finite_float,
     make_hl_status_envelope as make_hl_status_envelope,
 )
+from hl_quant.execution.testnet.cycle.run import execute_rebalance_cycle
 from hl_quant.hl_portfolio_netting import SleeveOrderIntent, execute_pretrade_netted_batch
-from hl_quant.hl_testnet_executor import execute_rebalance_cycle
 from hl_quant.risk.precision import safe_int
 from hl_quant.risk.violations import AccountSnapshot, AssetSpec, PlannedOrder, RiskLimits
 from hl_quant.storage.order_ledger import (

@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import time
 
-from hl_quant.execution.testnet.parse import opt_float
+from hl_quant.execution.testnet.parse import opt_float_pair
 from hl_quant.risk.precision import (
     _orphan_close_px,
     _size_within_cap,
@@ -294,10 +294,10 @@ def plan_rebalance_orders(
         raw_bid, raw_ask, _ = bbo_entry
         if raw_bid is None or raw_ask is None or isinstance(raw_bid, bool) or isinstance(raw_ask, bool):
             continue
-        bid = opt_float(raw_bid)
-        ask = opt_float(raw_ask)
-        if bid is None or ask is None:
+        quote = opt_float_pair(raw_bid, raw_ask)
+        if quote is None:
             continue
+        bid, ask = quote
         mid = 0.5 * (bid + ask)
         if (
             not math.isfinite(bid)

@@ -12,7 +12,7 @@ import httpx
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import strict_float
 from hl_quant.execution.contracts import TESTNET_INFO_URL
-from hl_quant.execution.testnet.parse import opt_float
+from hl_quant.execution.testnet.parse import opt_float_pair
 from hl_quant.execution.testnet_account import IncompleteAccountError, _held_size
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.risk.precision import safe_int
@@ -86,10 +86,10 @@ def _top_n_depth_usd(side_levels: Any, n: int = 5) -> float:
     for lv in side_levels[: max(1, int(n))]:
         if not isinstance(lv, dict):
             continue
-        px = opt_float(lv.get("px", 0.0) or 0.0)
-        sz = opt_float(lv.get("sz", 0.0) or 0.0)
-        if px is None or sz is None:
+        level = opt_float_pair(lv.get("px", 0.0) or 0.0, lv.get("sz", 0.0) or 0.0)
+        if level is None:
             continue
+        px, sz = level
         if math.isfinite(px) and px > 0 and math.isfinite(sz) and sz > 0:
             total += px * sz
     return total
@@ -135,10 +135,10 @@ def strip_own_orders_from_l2_levels(
             continue
         raw_px = oo.get("limitPx", oo.get("px", oo.get("limit_px")))
         raw_sz = oo.get("sz", oo.get("origSz"))
-        px_val = opt_float(raw_px)
-        sz_val = opt_float(raw_sz)
-        if px_val is None or sz_val is None:
+        own = opt_float_pair(raw_px, raw_sz)
+        if own is None:
             continue
+        px_val, sz_val = own
         if math.isfinite(px_val) and px_val > 0 and math.isfinite(sz_val) and sz_val > 0:
             own_by_side[s_idx].append((px_val, sz_val))
 
@@ -152,10 +152,10 @@ def strip_own_orders_from_l2_levels(
             cleaned[s_idx] = side_levels
             continue
         for lv in side_levels:
-            lv_px = opt_float(lv.get("px"))
-            lv_sz = opt_float(lv.get("sz", 0.0) or 0.0)
-            if lv_px is None or lv_sz is None:
+            level = opt_float_pair(lv.get("px"), lv.get("sz", 0.0) or 0.0)
+            if level is None:
                 continue
+            lv_px, lv_sz = level
             if not (math.isfinite(lv_px) and lv_px > 0 and math.isfinite(lv_sz) and lv_sz > 0):
                 continue
             lv_n = safe_int(lv.get("n")) if "n" in lv else None

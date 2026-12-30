@@ -45,8 +45,8 @@ from hl_quant.execution.core import (
     _record_ledger_submitted as _record_ledger_submitted,
     make_hl_status_envelope,
 )
+from hl_quant.execution.testnet.cycle.run import execute_rebalance_cycle
 from hl_quant.hl_portfolio_netting import SleeveOrderIntent, execute_pretrade_netted_batch
-from hl_quant.hl_testnet_executor import execute_rebalance_cycle
 from hl_quant.instrument_registry import (
     EligibilityPolicy,
     FactorSnapshot,
