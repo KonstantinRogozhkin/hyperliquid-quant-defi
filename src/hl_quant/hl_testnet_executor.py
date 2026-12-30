@@ -47,6 +47,7 @@ from hl_quant.execution.testnet_telegram import (
     format_testnet_telegram_rich_html as format_testnet_telegram_rich_html,
 )
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.execution.composite_reference import combine_components
 from hl_quant.portfolio.neutrality import Neutrality
 from hl_quant.risk.xs_neutrality import check_account
 from hl_quant.risk.precision import (
@@ -4193,6 +4194,7 @@ def execute_rebalance_cycle(
     pair_controller: PairExecutionController | None = None,
     pair_controller_state_path: Path | None = None,
     xs_constraints: Neutrality | None = None,
+    execution_reference: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one complete Testnet rebalance cycle: kill-switch -> cancel stale -> place sliced ALO orders.
 
@@ -5255,7 +5257,20 @@ def execute_rebalance_cycle(
         from hl_quant.common.jsonl_log import EXECUTOR_AUDIT_LOG
 
         # flock-serialised, fsynced, rotated past HL_EXECUTOR_AUDIT_MAX_MB (64 MiB ~ a decade of cycles).
-        EXECUTOR_AUDIT_LOG.append(audit_log_path, [{"ts_ms": now_ms or int(time.time() * 1000), **summary}])
+        record = {"ts_ms": now_ms or int(time.time() * 1000), **summary}
+        if execution_reference and cycle_mode == "testnet_live" and not watchdog_reduce_only:
+            # Keep the immutable paper reference private. Never feed it back to the order planner.
+            record["execution_reference"] = {
+                **execution_reference,
+                "decision_ms": ts_now,
+                "post_risk_weights": dict(eff_target_weights),
+                "arrival_mids": {
+                    c: (bid + ask) / 2
+                    for c, (bid, ask, stamp) in bbo.items()
+                    if 0 < bid <= ask and 0 <= ts_now - stamp <= limits.max_stale_feed_sec * 1000
+                },
+            }
+        EXECUTOR_AUDIT_LOG.append(audit_log_path, [record])
     return summary
 
 
@@ -5471,6 +5486,7 @@ def xs_composite_core_to_target_weights(
     xs_funding_vr_state_json: Path | None = None,
     micro_alpha_state_json: Path | None = None,
     xs_meta_combiner_state_json: Path | None = None,
+    component_trace: dict[str, dict[str, float]] | None = None,
     allowed_coins: Iterable[str] | None = TOP15_LIQUID_TESTNET_WHITELIST,
     max_gross_leverage: float = 1.0,
 ) -> dict[str, float]:
@@ -5489,49 +5505,17 @@ def xs_composite_core_to_target_weights(
     if allow_upper is not None and ("*" in allow_upper or "ALL" in allow_upper):
         allow_upper = None
 
-    xs_components: list[dict[str, float]] = []
-    used_meta_combiner = False
-    if (
-        "xs_funding_shock" in tokens
-        and "xs_funding_vr" in tokens
-        and xs_meta_combiner_state_json is not None
-        and xs_meta_combiner_state_json.is_file()
-    ):
-        try:
-            mc_doc = json.loads(xs_meta_combiner_state_json.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            mc_doc = None
-        if isinstance(mc_doc, dict) and isinstance(mc_doc.get("active_core_target_weights"), dict):
-            mc_w = {
-                str(c).strip(): _safe_finite_float(v, 0.0)
-                for c, v in mc_doc["active_core_target_weights"].items()
-                if str(c).strip() and abs(_safe_finite_float(v, 0.0)) >= 1e-4
-            }
-            if mc_w:
-                xs_components.append(mc_w)
-                used_meta_combiner = True
-
-    if not used_meta_combiner:
-        if "xs_funding_shock" in tokens and xs_funding_shock_state_json is not None:
-            w_fshock = xs_funding_shock_state_to_target_weights(xs_funding_shock_state_json)
-            if w_fshock:
-                xs_components.append(w_fshock)
-        if "xs_funding_vr" in tokens and xs_funding_vr_state_json is not None:
-            w_fvr = xs_funding_vr_state_to_target_weights(xs_funding_vr_state_json)
-            if w_fvr:
-                xs_components.append(w_fvr)
-
-    combined: dict[str, float] = {}
-    if xs_components:
-        xs_scale = 1.0 / float(len(xs_components))
-        for comp in xs_components:
-            for coin, w in comp.items():
-                combined[coin] = combined.get(coin, 0.0) + w * xs_scale
-
-    if "micro_alpha" in tokens and micro_alpha_state_json is not None:
-        for coin, w in micro_alpha_state_to_target_weights(micro_alpha_state_json).items():
-            combined[coin] = combined.get(coin, 0.0) + w
-
+    combined = combine_components(
+        tokens,
+        xs_meta_combiner_state_json=xs_meta_combiner_state_json,
+        xs_funding_shock_state_json=xs_funding_shock_state_json,
+        xs_funding_vr_state_json=xs_funding_vr_state_json,
+        micro_alpha_state_json=micro_alpha_state_json,
+        xs_funding_shock_state_to_target_weights=xs_funding_shock_state_to_target_weights,
+        xs_funding_vr_state_to_target_weights=xs_funding_vr_state_to_target_weights,
+        micro_alpha_state_to_target_weights=micro_alpha_state_to_target_weights,
+        component_trace=component_trace,
+    )
     if allow_upper is not None:
         combined = {c: w for c, w in combined.items() if c.strip().upper() in allow_upper}
 
@@ -5595,6 +5579,7 @@ def resolve_executor_target_weights(
     xs_funding_vr_state_json: Path | None = None,
     micro_alpha_state_json: Path | None = None,
     xs_meta_combiner_state_json: Path | None = None,
+    component_trace: dict[str, dict[str, float]] | None = None,
     allowed_coins: Iterable[str] | None = None,
 ) -> dict[str, float]:
     """Resolve per-coin executor target weights from explicit CLI override, XS composite core, Spot-Perp/Stat-Arb, or Metamodel state."""
@@ -5662,6 +5647,7 @@ def resolve_executor_target_weights(
             micro_alpha_state_json=micro_alpha_state_json,
             xs_meta_combiner_state_json=xs_meta_combiner_state_json,
             allowed_coins=eff_allowed,
+            component_trace=component_trace,
         )
 
     if eff_src in {"stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}:

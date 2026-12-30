@@ -296,6 +296,8 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
             **({"xs_constraints": xs_constraints} if xs_constraints is not None else {}),
             **extra_kwargs,
         }
+        if getattr(plan, "execution_reference", None) and not watchdog_only:
+            common_kwargs["execution_reference"] = plan.execution_reference
         if adapter is None:
             raise RuntimeError("Missing execution adapter")
         if eff_use_execution_core:
