@@ -36,7 +36,7 @@ PT, PT_SHORT, FLOATING = "Pendle PT-sUSDx (Ethereum)", "Pendle PT-siUSD (Ethereu
 POLICY = YieldStackSwitchPolicy()
 
 
-def _quotes(now_ms: int, hour: int, extra: dict[str, float] | None = None) -> dict[str, InstrumentQuote]:
+def _quotes(now_ms: int, hour: float, extra: dict[str, float] | None = None) -> dict[str, InstrumentQuote]:
     """The market of one hour: yields wander, days to maturity run down."""
     wave = math.sin(hour / 5.0)
     rows = {
@@ -46,8 +46,8 @@ def _quotes(now_ms: int, hour: int, extra: dict[str, float] | None = None) -> di
     }
     rows |= {name: ("tori", apr, True, 45.0) for name, apr in (extra or {}).items()}
     passed = (now_ms - T0) / MS_PER_DAY
-    return {
-        name: InstrumentQuote(name, group, apr, fixed, "Ethereum", None if days is None else days - passed)
+    return {  # the scanner names whole days
+        name: InstrumentQuote(name, group, apr, fixed, "Ethereum", None if days is None else float(round(days - passed)))
         for name, (group, apr, fixed, days) in rows.items()
     }
 
@@ -63,23 +63,27 @@ class Fund:
         self.state: dict[str, Any] = {"sleeve_allocations_usd": {SLEEVE: usd}}
         self.ticks: list[dict[str, Any]] = []
         self.prev_ms = 0
-        self.hour = 0
+        self.now = T0
 
-    def tick(self, target: dict[str, float], *, flow_usd: float = 0.0, archive: bool = True, paused: bool = False, **kw: Any) -> YieldStackMix | None:
-        now = T0 + self.hour * HOUR_MS
+    def tick(self, target: dict[str, float], *, flow_usd: float = 0.0, archive: bool = True, paused: bool = False, minutes: int = 60, **kw: Any) -> YieldStackMix | None:
+        """One fund tick; the next one comes in ``minutes``."""
+        now = self.now
         quotes = kw.pop("quotes", None) or _quotes(now, self.hour)
         held = self.state.get("yield_stack_held_mix") or {}
         mix = None
         earned = 0.0
-        if not paused:
+        if paused:
+            self.state["risk_telemetry"] = {"yield_stack_mix": None}  # as ``fund_checkpoint`` writes it
+        else:
             aprs = {q.group: q.apr_pct for q in quotes.values()}
             mix = resolve_held_mix(
                 target_fractions=target, target_apr_pct=11.0, protocol_aprs=aprs, tier0_apr_pct=5.0,
-                protocol_cap=lambda _p: 1.0, alloc_weight=0.4, alloc_usd=self.usd, held_fractions=held, policy=POLICY,
+                protocol_cap=kw.pop("cap", lambda _p: 1.0), alloc_weight=0.4, alloc_usd=self.usd, held_fractions=held, policy=POLICY,
                 quotes=quotes, held_lots=self.state.get("yield_stack_held_lots"), now_ms=now, prev_ms=self.prev_ms,
                 accrual_hours=(now - self.prev_ms) / HOUR_MS if self.prev_ms else 0.0, **kw,
             )
             earned = self.usd * mix.period_return - mix.switch_cost_usd
+            self.state["cum_yield_stack_switch_cost_usd"] = self.state.get("cum_yield_stack_switch_cost_usd", 0.0) + mix.switch_cost_usd
             self.state |= {
                 "yield_stack_held_mix": dict(mix.fractions), "yield_stack_held_lots": {p: dict(v) for p, v in mix.lots.items()},
                 "risk_telemetry": {"yield_stack_mix": mix.diagnostics()},
@@ -99,8 +103,12 @@ class Fund:
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(snap) + "\n")
-        self.prev_ms, self.hour = now, self.hour + 1
+        self.prev_ms, self.now = now, now + minutes * 60_000
         return mix
+
+    @property
+    def hour(self) -> float:
+        return (self.now - T0) / HOUR_MS
 
     def journal(self) -> None:
         pd.DataFrame(self.ticks).to_parquet(self.dir / "ticks.parquet")
@@ -152,6 +160,31 @@ def test_the_archive_rebuilds_the_same_ledger_a_running_fund_keeps(tmp_path: Pat
     assert {g: e["opened_ms"] for g, e in seeded.items()} == dict.fromkeys(TARGET, T0)
     for group, entry in seeded.items():
         assert entry["pnl"] == pytest.approx(kept[group]["pnl"], abs=0.02), group
+
+
+def test_ticks_the_archive_missed_do_not_break_the_rebuild(tmp_path: Path) -> None:
+    """The live fund in December: the archive missed the purchase itself and 30 extra ticks between its runs."""
+    fund = Fund(tmp_path)
+    fund.tick({}, paused=True)  # money is in the stack, and the build of that hour wrote no mix
+    fund.tick(TARGET, archive=False, minutes=28)
+    bought = fund.prev_ms
+    for hour in range(40):
+        extra = hour % 5 == 0
+        fund.tick(TARGET, archive=not extra, minutes=20 if extra else 60, flow_usd=400.0 if extra else 0.0)
+    fund.ticks[2]["yield_stack_pnl_usd"] = None  # the journal had no such column yet
+    seeded = fund.seed()
+    assert {e["opened_ms"] for e in seeded.values()} == {bought} == {e["opened_ms"] for e in fund.lots.values()}
+    for group, entry in seeded.items():
+        assert entry["pnl"] == pytest.approx(fund.lots[group]["pnl"], abs=0.1), group
+
+
+def test_a_trade_the_archive_missed_leaves_the_past_unknown(tmp_path: Path) -> None:
+    fund = Fund(tmp_path)
+    for hour in range(30):
+        cap = (lambda p: 0.1 if p == "axis" else 1.0) if hour == 12 else (lambda _p: 1.0)
+        fund.tick(TARGET, cap=cap, archive=hour != 12, minutes=20 if hour == 12 else 60)
+    assert fund.lots["axis"]["pnl"][2] > 25.0
+    assert [e["pnl"] for e in fund.seed().values()] == [None] * 3
 
 
 def test_the_real_archive_line_has_what_the_rebuild_reads(tmp_path: Path) -> None:
@@ -207,7 +240,7 @@ def test_an_unknown_lot_stays_unknown_and_the_next_one_is_counted(tmp_path: Path
     fund.tick({"axis": 0.6, "liminal": 0.4}, archive=False)
     assert fund.lots["axis"]["pnl"] is None
     fund.state["yield_stack_held_mix"].pop("liminal")  # the lot is gone; its cash buys a new one
-    quotes = _quotes(T0 + fund.hour * HOUR_MS, fund.hour, {"Pendle PT-strUSD (Monad)": 14.0})
+    quotes = _quotes(fund.now, fund.hour, {"Pendle PT-strUSD (Monad)": 14.0})
     mix = fund.tick({"axis": 0.6, "tori": 0.4}, archive=False, quotes=quotes)
     assert mix is not None and mix.reason == "cash_entry(tori)"
     net, carry, cost = fund.lots["tori"]["pnl"]
@@ -220,7 +253,7 @@ def test_a_cap_trim_is_paid_by_the_lot_it_sells(tmp_path: Path) -> None:
     for _hour in range(3):
         fund.tick(TARGET)
     before = {g: list(e["pnl"]) for g, e in fund.lots.items()}
-    now = T0 + fund.hour * HOUR_MS
+    now = fund.now
     quotes = _quotes(now, fund.hour)
     held = dict(fund.state["yield_stack_held_mix"])
     mix = resolve_held_mix(
@@ -235,6 +268,46 @@ def test_a_cap_trim_is_paid_by_the_lot_it_sells(tmp_path: Path) -> None:
     assert [after[g]["pnl"][2] for g in ("infinifi", "liminal")] == [0.0, 0.0]
     earned = sum(after[g]["pnl"][0] - before[g][0] for g in before)
     assert earned == pytest.approx(fund.usd * mix.period_return - mix.switch_cost_usd, abs=1e-3)
+
+
+@pytest.mark.parametrize("trade_hour", [12, 29], ids=["earlier", "on_the_rebuilding_tick"])
+def test_the_rebuild_charges_a_lot_for_trades_after_its_purchase(tmp_path: Path, trade_hour: int) -> None:
+    """A lot trimmed at a cost before the upgrade: the archive must give the same net as a running ledger."""
+    fund = Fund(tmp_path)
+    for hour in range(30):
+        mix = fund.tick(TARGET, cap=(lambda p: 0.1 if p == "axis" else 1.0) if hour == trade_hour else (lambda _p: 1.0))
+        assert mix is not None and (mix.reason == "forced_cap(axis)") == (hour == trade_hour)
+    kept = fund.lots
+    assert kept["axis"]["pnl"][2] > 25.0 and kept["liminal"]["pnl"][2] == 0.0
+    for group, entry in fund.seed().items():
+        assert entry["opened_ms"] == T0 and entry["pnl"] == pytest.approx(kept[group]["pnl"], abs=0.05), group
+
+
+@pytest.mark.parametrize("paused_hour", [12, 28], ids=["earlier", "last_archived"])
+def test_a_pause_of_the_reserve_is_not_a_new_purchase(tmp_path: Path, paused_hour: int) -> None:
+    """The archive has no mix for a paused tick, but the lots stay: their past is unknown, not cut off there."""
+    fund = Fund(tmp_path)
+    for hour in range(30):
+        fund.tick(TARGET, paused=hour == paused_hour)
+    assert {e["opened_ms"] for e in fund.lots.values()} == {T0}
+    assert [(e["opened_ms"], e["pnl"]) for e in fund.seed().values()] == [(None, None)] * 3
+
+
+def test_a_stack_the_fund_had_left_is_a_new_purchase(tmp_path: Path) -> None:
+    """The opposite case: an archived tick without money in the stack does end the previous lots."""
+    fund = Fund(tmp_path)
+    for _hour in range(6):
+        fund.tick(TARGET)
+    fund.usd = 0.0
+    fund.state |= {"yield_stack_held_mix": {}, "yield_stack_held_lots": {}}
+    fund.tick(TARGET, paused=True)
+    fund.usd = 100_000.0
+    for _hour in range(10):
+        fund.tick(TARGET)
+    bought = {e["opened_ms"] for e in fund.lots.values()}
+    assert bought == {T0 + 7 * HOUR_MS}
+    for group, entry in fund.seed().items():
+        assert entry["opened_ms"] in bought and entry["pnl"] == pytest.approx(fund.lots[group]["pnl"], abs=0.02)
 
 
 def test_a_reserve_on_hold_earns_nothing_and_keeps_the_ledger(tmp_path: Path) -> None:
