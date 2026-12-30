@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import logging
 import math
 from pathlib import Path
@@ -40,8 +41,10 @@ from hl_quant.data.uw_feed import CRYPTO_PROXY_TICKERS, DEFAULT_HIP3_US_EQUITIES
 logger = logging.getLogger("hl_quant.data.finzdata_feed")
 
 FINZDATA_BASE_URL = "https://api.finzdata.com"
+FINZDATA_MCP_URL = "https://api.finzdata.com/mcp"
 FINZDATA_FEED_SCHEMA = "hl_finzdata_feed_v1"
 FINZDATA_FEED_DIR_NAME = "hl_finzdata_feed"
+DEFAULT_REQUEST_DELAY_S = 1.05
 
 DEFAULT_INDEX_SYMBOLS: tuple[str, ...] = ("VIX", "VIX3M", "VIX9D", "SKEW", "SPX", "NDX", "DXY")
 DEFAULT_FUTURES_ROOTS: tuple[str, ...] = ("ES", "NQ", "GC", "CL", "SI", "ZN", "BTC", "ETH")
@@ -90,10 +93,22 @@ def _classify_http_status(code: int) -> str:
     return "error"
 
 
-def _make_default_fetcher(api_key: str, *, client: Any) -> Callable[[str, dict[str, Any]], Any]:
+def _make_default_fetcher(
+    api_key: str,
+    *,
+    client: Any,
+    request_delay_s: float = DEFAULT_REQUEST_DELAY_S,
+) -> Callable[[str, dict[str, Any]], Any]:
     headers = {"X-API-Key": api_key, "Accept": "application/json"}
+    delay = max(0.0, min(5.0, float(request_delay_s)))
+    last_call: list[float] = []
 
     def _fetch(path: str, params: dict[str, Any]) -> Any:
+        if delay > 0.0 and last_call:
+            elapsed = time.monotonic() - last_call[0]
+            if elapsed < delay:
+                time.sleep(delay - elapsed)
+        last_call[:] = [time.monotonic()]
         url = f"{FINZDATA_BASE_URL}{path}"
         resp = client.get(url, params=params, headers=headers)
         if resp.status_code >= 400:
@@ -105,6 +120,48 @@ def _make_default_fetcher(api_key: str, *, client: Any) -> Callable[[str, dict[s
         return resp.json()
 
     return _fetch
+
+
+def _fetch_model_via_mcp(client: Any, api_key: str) -> dict[str, Any]:
+    """Fetch ``get_quant_model`` via FinzData MCP when REST ``/v1/model/latest`` returns HTTP 403."""
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": f"Bearer {api_key}",
+    }
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_quant_model", "arguments": {}},
+    }
+    resp = client.post(FINZDATA_MCP_URL, json=body, headers=headers)
+    if resp.status_code >= 400:
+        raise FinzDataApiError(
+            f"FinzData MCP HTTP {resp.status_code} calling get_quant_model",
+            status_code=int(resp.status_code),
+            kind=_classify_http_status(int(resp.status_code)),
+        )
+    rpc = resp.json()
+    result = rpc.get("result") if isinstance(rpc, Mapping) else None
+    contents = result.get("content") if isinstance(result, Mapping) else None
+    if isinstance(contents, list):
+        for item in reversed(contents):
+            if not isinstance(item, Mapping):
+                continue
+            text = str(item.get("text") or "").strip()
+            if not text.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(text)
+            except ValueError as exc:
+                note_degraded(__name__, "parse_mcp_model_block", exc)
+                continue
+            if isinstance(parsed, Mapping) and isinstance(parsed.get("result"), Mapping):
+                return dict(parsed["result"])
+            if isinstance(parsed, Mapping) and parsed.get("ok") is False:
+                raise FinzDataApiError(f"FinzData MCP get_quant_model error: {parsed.get('error')}")
+    raise FinzDataApiError("FinzData MCP get_quant_model returned no JSON payload")
 
 
 def _rows_from_payload(payload: Any) -> list[dict[str, Any]]:
@@ -136,9 +193,13 @@ def _to_float(val: Any) -> float | None:
     return out if math.isfinite(out) else None
 
 
-def _compute_risk_off_from_labels(labels: Mapping[str, Any]) -> int | None:
-    """Count canonical FinzData risk-off signals from published regime labels (0..7)."""
-    if not isinstance(labels, Mapping) or not labels:
+def _compute_risk_off_from_labels(
+    labels: Mapping[str, Any],
+    *,
+    stress_prob: float | None = None,
+) -> int | None:
+    """Count canonical FinzData risk-off signals from published regime labels and stress prob (0..7)."""
+    if (not isinstance(labels, Mapping) or not labels) and stress_prob is None:
         return None
     checks = {
         "fincond_direction": {"TIGHTENING"},
@@ -151,27 +212,42 @@ def _compute_risk_off_from_labels(labels: Mapping[str, Any]) -> int | None:
     }
     found = 0
     count = 0
+    has_stress_label = False
     for key, bad_vals in checks.items():
-        entry = labels.get(key)
+        entry = labels.get(key) if isinstance(labels, Mapping) else None
         raw = entry.get("label") if isinstance(entry, Mapping) else entry
         if raw is None:
             continue
         found += 1
+        if key == "market_stress":
+            has_stress_label = True
         if str(raw).strip().upper() in bad_vals:
+            count += 1
+    if not has_stress_label and stress_prob is not None:
+        found += 1
+        if stress_prob > 0.50:
             count += 1
     return count if found > 0 else None
 
 
 def _parse_stress_prob(payload: Mapping[str, Any], labels: Mapping[str, Any]) -> float | None:
-    """Extract normalized market stress probability in ``[0, 1]`` from ``/v1/model/latest``."""
+    """Extract normalized market stress probability in ``[0, 1]`` from ``/v1/model/latest`` or MCP."""
     candidates: list[Any] = [
         payload.get("market_stress_prob"),
         payload.get("stress_prob"),
+        payload.get("prob_stressed"),
         payload.get("p_high_vol"),
     ]
     stress_obj = payload.get("market_stress") or payload.get("stress")
     if isinstance(stress_obj, Mapping):
-        candidates.extend([stress_obj.get("probability"), stress_obj.get("prob"), stress_obj.get("value")])
+        candidates.extend(
+            [
+                stress_obj.get("prob_stressed"),
+                stress_obj.get("probability"),
+                stress_obj.get("prob"),
+                stress_obj.get("value"),
+            ]
+        )
     elif stress_obj is not None:
         candidates.append(stress_obj)
     lbl_entry = labels.get("market_stress")
@@ -199,10 +275,25 @@ def _extract_model_summary(payload: Any, *, fallback_date: str) -> dict[str, Any
     raw_scorecard = payload.get("risk_off_count")
     if raw_scorecard is None and isinstance(payload.get("risk_off_scorecard"), Mapping):
         raw_scorecard = payload["risk_off_scorecard"].get("count")
-    risk_off = int(raw_scorecard) if isinstance(raw_scorecard, (int, float)) and not isinstance(raw_scorecard, bool) else _compute_risk_off_from_labels(labels)
+    risk_off = (
+        int(raw_scorecard)
+        if isinstance(raw_scorecard, (int, float)) and not isinstance(raw_scorecard, bool)
+        else _compute_risk_off_from_labels(labels, stress_prob=stress_prob)
+    )
     if risk_off is not None:
         risk_off = max(0, min(7, int(risk_off)))
-    as_of = str(payload.get("as_of_date") or payload.get("asof") or payload.get("date") or fallback_date)[:10]
+    prov = payload.get("provenance")
+    prov_as_of = prov.get("as_of") if isinstance(prov, Mapping) else None
+    stress_obj = payload.get("stress")
+    stress_as_of = stress_obj.get("asof") if isinstance(stress_obj, Mapping) else None
+    as_of = str(
+        payload.get("as_of_date")
+        or payload.get("asof")
+        or payload.get("date")
+        or prov_as_of
+        or stress_as_of
+        or fallback_date
+    )[:10]
     raw_nowcast = payload.get("nowcast")
     nowcast: dict[str, Any] = dict(raw_nowcast) if isinstance(raw_nowcast, Mapping) else {}
     return {
@@ -295,7 +386,8 @@ def _summarize_short_interest(df: pd.DataFrame) -> dict[str, Any]:
     si_col = next((c for c in ("short_pct_float", "short_interest_pct", "days_to_cover") if c in df.columns), None)
     if tk_col and si_col:
         thr = 15.0 if "pct" in si_col else 5.0
-        latest = df.sort_values("date" if "date" in df.columns else df.columns[0]).groupby(tk_col)[si_col].last()
+        dcol = next((c for c in ("settlement_date", "date", "ts", "day") if c in df.columns), df.columns[0])
+        latest = df.sort_values(dcol).groupby(tk_col)[si_col].last()
         high = sorted(str(tk) for tk, val in latest.items() if (_to_float(val) or 0.0) >= thr)
     return {"rows": int(len(df)), "tickers_covered": len(tickers), "high_si_tickers": high[:20]}
 
@@ -344,6 +436,7 @@ def _run_sync_with_fetcher(
     now_utc: datetime,
     max_tickers: int,
     fetcher: Callable[[str, dict[str, Any]], Any],
+    mcp_model_fetcher: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     feed_dir = Path(data_root) / FINZDATA_FEED_DIR_NAME
     vintage_dir = feed_dir / "vintage"
@@ -379,8 +472,18 @@ def _run_sync_with_fetcher(
         vintage_written += int(_write_vintage_json(vintage_dir, "model_latest", day_str, model_summary, manifest))
         datasets_status["model_latest"] = {"status": "ok", "rows": 1, "error": None}
     except FinzDataApiError as exc:
-        datasets_status["model_latest"] = {"status": exc.kind, "rows": 0, "error": str(exc)}
-        errors_count += int(exc.kind not in ("plan_restricted", "rate_limited"))
+        if exc.kind == "plan_restricted" and mcp_model_fetcher is not None:
+            try:
+                model_summary = _extract_model_summary(mcp_model_fetcher(), fallback_date=day_str)
+                write_json_atomic(feed_dir / "model_latest.json", model_summary)
+                vintage_written += int(_write_vintage_json(vintage_dir, "model_latest", day_str, model_summary, manifest))
+                datasets_status["model_latest"] = {"status": "ok", "rows": 1, "error": None, "source": "mcp"}
+            except Exception as mcp_exc:
+                note_degraded(__name__, "fetch_model_latest_mcp_fallback", mcp_exc)
+                datasets_status["model_latest"] = {"status": exc.kind, "rows": 0, "error": str(exc)}
+        else:
+            datasets_status["model_latest"] = {"status": exc.kind, "rows": 0, "error": str(exc)}
+            errors_count += int(exc.kind not in ("plan_restricted", "rate_limited"))
     except Exception as exc:
         err = redact_secrets(f"{type(exc).__name__}: {exc}")
         datasets_status["model_latest"] = {"status": "error", "rows": 0, "error": err}
@@ -404,14 +507,14 @@ def _run_sync_with_fetcher(
         errors_count += 1
         note_degraded(__name__, "fetch_crypto_flows", exc)
 
-    # 3-8. Multi-symbol tabular datasets
+    # 3-8. Small datasets first so Free-tier per-minute budgets populate macro/index/COT/futures before wide scans.
     jobs: list[tuple[str, str, str, tuple[str, ...], dict[str, Any]]] = [
         ("index_daily", "/v1/index/bars", "symbol", DEFAULT_INDEX_SYMBOLS, {"interval": "1day", "start": start_180, "end": day_str}),
-        ("gex_daily", "/v1/gex/daily", "ticker", DEFAULT_GEX_TICKERS[:max_tickers], {"start": start_90, "end": day_str, "as_of": day_str}),
-        ("short_interest", "/v1/short_interest", "ticker", DEFAULT_SHORT_INTEREST_TICKERS[:max_tickers], {"start": start_180, "end": day_str}),
         ("cot_positioning", "/v1/cot", "market", DEFAULT_COT_MARKETS, {"start": start_365, "end": day_str}),
         ("futures_daily", "/v1/futures/bars", "root", DEFAULT_FUTURES_ROOTS, {"continuous": "true", "interval": "1day", "start": start_180, "end": day_str}),
         ("macro_vintages", "/v1/macro", "series", DEFAULT_MACRO_SERIES, {"start": start_365, "as_of": day_str}),
+        ("gex_daily", "/v1/gex/daily", "ticker", DEFAULT_GEX_TICKERS[:max_tickers], {"start": start_90, "end": day_str, "as_of": day_str}),
+        ("short_interest", "/v1/short_interest", "ticker", DEFAULT_SHORT_INTEREST_TICKERS[:max_tickers], {"start": start_180, "end": day_str}),
     ]
     frames: dict[str, pd.DataFrame] = {}
     for name, path, param, items, extra in jobs:
@@ -429,8 +532,8 @@ def _run_sync_with_fetcher(
     index_latest: dict[str, float] = {}
     idx_df = frames.get("index_daily", pd.DataFrame())
     if not idx_df.empty and "symbol" in idx_df.columns and "close" in idx_df.columns:
-        dcol = "date" if "date" in idx_df.columns else "day"
-        if dcol in idx_df.columns:
+        dcol = next((c for c in ("date", "ts", "day") if c in idx_df.columns), None)
+        if dcol is not None:
             for sym, grp in idx_df.sort_values(dcol).groupby("symbol"):
                 val = _to_float(grp["close"].dropna().iloc[-1]) if not grp["close"].dropna().empty else None
                 if val is not None:
@@ -469,8 +572,10 @@ def run_finzdata_feed_sync(
     now_utc: datetime | None = None,
     max_tickers: int = 40,
     endpoint_fetcher: Callable[[str, dict[str, Any]], Any] | None = None,
+    mcp_model_fetcher: Callable[[], Any] | None = None,
     environ: Mapping[str, str] | None = None,
     timeout_s: float = 20.0,
+    request_delay_s: float | None = None,
 ) -> dict[str, Any]:
     """Run one daily FinzData sync with immutable write-once vintage archive.
 
@@ -489,10 +594,24 @@ def run_finzdata_feed_sync(
         }
     cap = max(10, min(200, int(max_tickers)))
     if endpoint_fetcher is not None:
-        return _run_sync_with_fetcher(data_root, now_utc=now, max_tickers=cap, fetcher=endpoint_fetcher)
+        return _run_sync_with_fetcher(
+            data_root,
+            now_utc=now,
+            max_tickers=cap,
+            fetcher=endpoint_fetcher,
+            mcp_model_fetcher=mcp_model_fetcher,
+        )
+    delay = DEFAULT_REQUEST_DELAY_S if request_delay_s is None else float(request_delay_s)
     with make_client(timeout=timeout_s, retries=1) as client:
-        fetcher = _make_default_fetcher(api_key, client=client)
-        return _run_sync_with_fetcher(data_root, now_utc=now, max_tickers=cap, fetcher=fetcher)
+        fetcher = _make_default_fetcher(api_key, client=client, request_delay_s=delay)
+        mcp_fb = mcp_model_fetcher or (lambda: _fetch_model_via_mcp(client, api_key))
+        return _run_sync_with_fetcher(
+            data_root,
+            now_utc=now,
+            max_tickers=cap,
+            fetcher=fetcher,
+            mcp_model_fetcher=mcp_fb,
+        )
 
 
 def fetch_finzdata_daily_bars_for_yf_tickers(
@@ -539,7 +658,7 @@ def fetch_finzdata_daily_bars_for_yf_tickers(
                 note_degraded(__name__, f"finzdata_yf_bar_{raw_tk}", exc)
                 continue
             for r in rows:
-                day_val = r.get("date") or r.get("day")
+                day_val = r.get("date") or r.get("ts") or r.get("day")
                 close_v = _to_float(r.get("close"))
                 if not day_val or close_v is None or close_v <= 0.0:
                     continue
