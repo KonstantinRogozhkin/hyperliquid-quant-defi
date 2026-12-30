@@ -85,7 +85,7 @@ from hl_quant.apps.xsec.state import _load_or_init_state as _load_or_init_state
 from hl_quant.apps.xsec.state import build_summary as build_summary
 from hl_quant.apps.xsec.stops import evaluate_stops
 from hl_quant.apps.xsec.valuation import mark_portfolio
-from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+from hl_quant.common.build_info import compute_config_hash, current_build_sha
 from hl_quant.instrument_registry import compute_rolling_btc_betas as compute_rolling_btc_betas
 from hl_quant.storage.paper_ledger import checkpoint_version, paper_ledger_lock, serialized_tick
 

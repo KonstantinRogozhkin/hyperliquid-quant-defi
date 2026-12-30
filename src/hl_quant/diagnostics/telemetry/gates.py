@@ -13,7 +13,7 @@ from typing import Any
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.mm_universe import quoted_mm_universe
 from hl_quant.hl_boros_fixed_funding import DEFAULT_PERP_ROUND_TRIP_COST_BPS, compute_boros_ttm_lock_hurdle_apr
-from hl_quant.hl_diagnostics_doctor import (
+from hl_quant.diagnostics.standards import (
     canonical_strategy_id,
     resolve_deploy_epoch,
     resolve_tier0_benchmark_apr,

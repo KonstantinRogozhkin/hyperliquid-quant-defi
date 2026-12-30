@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
-from hl_quant.diagnostics.standards import open_trade_id_pair
-from hl_quant.hl_diagnostics_doctor import (
+from hl_quant.diagnostics.standards import (
     canonical_strategy_id,
+    open_trade_id_pair,
     resolve_deploy_epoch,
     resolve_tier0_benchmark_apr,
     resolve_window_cutoff_ms,

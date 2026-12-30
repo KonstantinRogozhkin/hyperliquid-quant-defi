@@ -1385,7 +1385,7 @@ def run_listing_short_paper_tick(
             "summary": summary,
         }
     )
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     build_sha = current_build_sha()
     cfg_hash = compute_config_hash(cfg)

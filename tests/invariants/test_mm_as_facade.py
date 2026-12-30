@@ -47,3 +47,11 @@ def test_package_never_places_orders_nor_imports_the_facade() -> None:
                 assert node.module != "hl_quant.hl_mm_avellaneda_stoikov", f"{path.name} imports the facade"
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 assert node.func.attr not in forbidden_attrs, f"{path.name}:{node.lineno} calls .{node.func.attr}()"
+
+
+def test_book_reader_is_pinned_to_testnet() -> None:
+    """The package reads the pin from the client module, not from the executor: both must be the Testnet URL."""
+    from hl_quant import hl_testnet_executor as executor
+    from hl_quant.apps.mm_as import books
+
+    assert books.TESTNET_INFO_URL == executor.TESTNET_INFO_URL == "https://api.hyperliquid-testnet.xyz/info"

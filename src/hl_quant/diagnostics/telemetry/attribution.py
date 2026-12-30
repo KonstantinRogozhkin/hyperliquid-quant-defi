@@ -18,7 +18,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.share_history import fund_ledger
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
-from hl_quant.hl_diagnostics_doctor import (
+from hl_quant.diagnostics.standards import (
     canonical_strategy_id,
     resolve_deploy_epoch,
     resolve_tier0_benchmark_apr,
@@ -40,13 +40,13 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
     _autopilot_allocation_map,
     _compute_lookthrough_metrics,
     _compute_sleeve_locked_usd,
-    _cta_idle_cash_and_swept_tier0,
     _detect_day0_bootstrap_cost_usd,
     _sleeve_daily_returns,
     _sleeve_intraday_nav_move_24h_pct,
 )
 from hl_quant.diagnostics.window_pnl import window_sleeve_pnl
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.cta_idle_cash import cta_idle_cash_and_swept_tier0 as _cta_idle_cash_and_swept_tier0
 from hl_quant.portfolio.sleeve_trades import TAIL_SWEEP_TRIGGER
 
 

@@ -2527,7 +2527,7 @@ async def run_mm_paper_ws_loop(
     eff_flush_sec = max(0.5, float(state_flush_sec))
     eff_parquet_flush_sec = max(eff_flush_sec, float(parquet_flush_sec))
     eff_max_tick_rows = max(1, int(max_tick_rows))
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     ws_build_sha = current_build_sha()
     ws_config_hash = compute_config_hash(eff_params)

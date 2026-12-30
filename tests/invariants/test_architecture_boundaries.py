@@ -793,24 +793,11 @@ _PENDING_SHIM_IMPORTS: dict[str, frozenset[str]] = {
             "src/hl_quant/analytics/desk_payload.py",
             "src/hl_quant/analytics/sleeve_rows.py",
             "src/hl_quant/api/app.py",
-            "src/hl_quant/apps/xsec/state.py",
-            "src/hl_quant/autopilot/fund_checkpoint.py",
-            "src/hl_quant/autopilot/rebalance_booking.py",
             "src/hl_quant/diagnostics/doctor.py",
-            "src/hl_quant/diagnostics/telemetry/_shared.py",
-            "src/hl_quant/diagnostics/telemetry/attribution.py",
-            "src/hl_quant/diagnostics/telemetry/deploy_epochs.py",
-            "src/hl_quant/diagnostics/telemetry/gates.py",
-            "src/hl_quant/diagnostics/telemetry/metrics_bundle.py",
-            "src/hl_quant/diagnostics/telemetry/open_trade_rows.py",
-            "src/hl_quant/diagnostics/telemetry/recording.py",
-            "src/hl_quant/diagnostics/telemetry/trade_extraction.py",
-            "src/hl_quant/diagnostics/telemetry/trades.py",
         }
     ),
     "hl_quant.hl_telemetry_diagnostics": frozenset(
         {
-            "src/hl_quant/analytics/lookthrough.py",
             "src/hl_quant/api/app.py",
             "src/hl_quant/api/routers/diagnostics.py",
             "src/hl_quant/apps/cex_dex/closing.py",
@@ -833,7 +820,6 @@ _PENDING_SHIM_IMPORTS: dict[str, frozenset[str]] = {
             "src/hl_quant/apps/xsec/valuation.py",
             "src/hl_quant/autopilot/tick_inputs.py",
             "src/hl_quant/diagnostics/doctor.py",
-            "src/hl_quant/diagnostics/reconciliation.py",
             "src/hl_quant/telemetry/collectors/diagnostics.py",
             "src/hl_quant/telemetry/collectors/execution.py",
         }

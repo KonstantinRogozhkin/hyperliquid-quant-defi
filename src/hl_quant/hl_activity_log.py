@@ -31,7 +31,7 @@ from hl_quant.diagnostics.activity_sources import (
     audit_tail, executor_status_level, leg_reconciliation_text, recent_trade_rows, tail_records,
 )
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
-from hl_quant.hl_diagnostics_doctor import CANONICAL_STRATEGY_MAP, canonical_strategy_id
+from hl_quant.diagnostics.standards import CANONICAL_STRATEGY_MAP, canonical_strategy_id
 from hl_quant.common.portfolio_store import portfolio_store
 
 LEVELS: tuple[str, ...] = ("error", "warn", "success", "info")

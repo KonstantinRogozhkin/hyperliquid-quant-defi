@@ -11,7 +11,7 @@ from typing import Any
 from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.frames import string_records
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
-from hl_quant.hl_diagnostics_doctor import canonical_strategy_id
+from hl_quant.diagnostics.standards import canonical_strategy_id, current_build_sha
 from hl_quant.diagnostics.telemetry._shared import (
     _STRATEGY_FOLDERS,
     _clean_str,
@@ -528,8 +528,6 @@ def compute_deploy_epoch_comparison(
     returns per-sleeve metrics plus a portfolio-level post-deploy cleanliness summary so
     operators never conflate legacy pre-fix P&L with post-deploy performance.
     """
-    from hl_quant import hl_diagnostics_doctor as _doctor_mod
-
     eff_min_hours = max(0.0, float(min_epoch_hours)) if math.isfinite(float(min_epoch_hours)) else 1.0
     api_sha = str(build_sha).strip() if (build_sha and str(build_sha).strip()) else None
     ep_doc = _read_json(data_root / "deploy_epoch.json") or {}
@@ -539,7 +537,7 @@ def compute_deploy_epoch_comparison(
     env_sha = env_build_sha("")
     # Align priority with resolve_deploy_epoch: worker/deploy_epoch SHA is authoritative for data ticks;
     # keep backend build_sha separately as api_build_sha.
-    cur_sha = doc_sha or worker_sha or api_sha or env_sha or _doctor_mod.current_build_sha() or "dev"
+    cur_sha = doc_sha or worker_sha or api_sha or env_sha or current_build_sha() or "dev"
     eff_api_sha = api_sha or (env_sha if env_sha else None)
 
     sleeves_out: dict[str, Any] = {}

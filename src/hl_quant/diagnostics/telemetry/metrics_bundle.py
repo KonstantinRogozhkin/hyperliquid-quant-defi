@@ -14,10 +14,12 @@ import pandas as pd
 from hl_quant.common.io import dict_or_empty
 from hl_quant.analytics._shared import is_dry_run_audit_rec
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
-from hl_quant.hl_diagnostics_doctor import (
+from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
+from hl_quant.diagnostics.reconciliation import (
     build_doctor_diagnostics_payload,
     build_live_reconciliation_bridge_payload,
-    build_mm_diagnostics_payload,
+)
+from hl_quant.diagnostics.standards import (
     canonical_strategy_id,
     compute_capital_efficiency,
     extract_position_nominal_apr,

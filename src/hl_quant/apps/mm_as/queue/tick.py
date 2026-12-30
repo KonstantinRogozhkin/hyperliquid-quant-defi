@@ -132,7 +132,7 @@ def run_mm_paper_queue_tick(
     persisted_monitors = load_alpha_decay_monitors(out_dir / "tkan_monitor_state.json")
     monitors_to_save: dict[str, RollingAlphaDecayMonitor] = {}
 
-    from hl_quant.diagnostics.standards import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     cur_build_sha = current_build_sha()
     tick_session_bucket = _classify_mm_session_bucket(ts_ms)

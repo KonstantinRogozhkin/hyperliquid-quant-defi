@@ -13,7 +13,7 @@ from hl_quant.apps.mm_as.books import _append_monotonic_mid
 from hl_quant.apps.mm_as.models import MMSessionSummary, _InventoryLedger, _compute_vw_markout, should_requote_side
 from hl_quant.common.num import strict_float
 from hl_quant.hl_lob_tkan import OnlineTKANEngine, RollingAlphaDecayMonitor, TemporalKANSplineForecaster
-from hl_quant.hl_testnet_executor import AssetSpec
+from hl_quant.risk.violations import AssetSpec
 
 
 def simulate_avellaneda_stoikov_on_l2(
