@@ -103,6 +103,57 @@ def test_every_fund_portfolio_page_validates(seeded_client: TestClient) -> None:
     assert overview.fund_portfolios is not None and overview.fund_portfolios.portfolios
 
 
+def _schema_violations(value: Any, schema: dict[str, Any], components: dict[str, Any], where: str = "$") -> list[str]:
+    """Required keys that ``value`` lacks and ``null``s that the OpenAPI schema does not declare (extra keys are fine)."""
+    if "$ref" in schema:
+        schema = components[schema["$ref"].rsplit("/", 1)[-1]]
+    options = schema.get("anyOf", [])
+    if value is None:
+        typed = "type" in schema or options
+        return [f"{where}: undeclared null"] if typed and {"type": "null"} not in [schema, *options] else []
+    if options:
+        return _schema_violations(value, options[0], components, where)
+    if isinstance(value, list) and "items" in schema:
+        return [e for i, v in enumerate(value) for e in _schema_violations(v, schema["items"], components, f"{where}[{i}]")]
+    if not isinstance(value, dict):
+        return []
+    found = [f"{where}: no required {key!r}" for key in schema.get("required", []) if key not in value]
+    extra = schema.get("additionalProperties")
+    for key, item in value.items():
+        sub = schema.get("properties", {}).get(key) or (extra if isinstance(extra, dict) else {})
+        found += _schema_violations(item, sub, components, f"{where}.{key}")
+    return found
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        *(p for p in DOCUMENTED_ROUTES if "{" not in p),
+        "/api/v1/portfolios/{portfolio_id}",
+        "/api/v1/diagnostics/doctor",
+        "/api/v1/live/reconciliation-bridge",
+        "/api/v1/mm/diagnostics",
+    ],
+)
+def test_real_payloads_keep_the_required_and_null_promises_of_openapi(seeded_client: TestClient, path: str) -> None:
+    """The SPA's types are generated from these promises (``frontend/src/types.generated.ts``)."""
+    document = seeded_client.app.openapi()  # type: ignore[attr-defined]
+    schema = document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    resp = seeded_client.get(path.replace("{portfolio_id}", "autopilot"))
+    assert resp.status_code == 200
+    assert _schema_violations(resp.json(), schema, document["components"]["schemas"]) == []
+
+
+def test_schema_only_hints_do_not_touch_validation_or_serialization() -> None:
+    """``_always_sent`` / ``_Omitted`` / ``_MetricValue`` describe the JSON; the served routes must behave as without them."""
+    epoch = schemas.DeployEpochModel.model_validate({"build_sha": "a", "epoch_id": "e"})  # "required" keys still default
+    assert epoch.model_dump() == {"build_sha": "a", "epoch_id": "e", "started_at_utc": None, "cutoff_ms": 0, "source": "none"}
+    check = {"check_id": "c", "category": "x", "status": "OK", "summary": "s", "metric_value": [1, {"a": 2}]}
+    assert schemas.DoctorCheckModel.model_validate(check).metric_value == [1, {"a": 2}]
+    flags = {"overall_status": "OK", "summary": {"total_checks": 0, "ok": 0, "warn": 0, "crit": 0}, "active_alerts": []}
+    assert schemas.SystemHealthFlagsModel.model_validate({**flags, "invariants_summary": None}).invariants_summary is None
+
+
 def test_policy_less_trial_portfolio_page_has_no_limits(seeded_client: TestClient) -> None:
     """``risk_profile: none`` (forward-trial arm A) has no risk policy; its page used to fail with a 500."""
     resp = seeded_client.get("/api/v1/portfolios/pf_trial_a")
