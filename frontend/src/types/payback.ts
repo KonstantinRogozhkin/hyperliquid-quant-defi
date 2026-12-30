@@ -79,9 +79,10 @@ export interface PaybackOpenPositionRow {
   notional_usd: number;
   hours_held: number | null;
   entry_plus_exit_cost_usd: number;
-  earned_carry_usd: number;
-  basis_mtm_usd: number;
-  net_pnl_usd: number;
+  /** P&L columns: `null` for a Crisis-CTA leg, whose P&L the fund books only for the whole sleeve. */
+  earned_carry_usd: number | null;
+  basis_mtm_usd: number | null;
+  net_pnl_usd: number | null;
   payback_pct: number;
   carry_payback_pct?: number;
   carry_per_day_usd: number;

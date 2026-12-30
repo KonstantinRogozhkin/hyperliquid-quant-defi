@@ -342,12 +342,6 @@ def _add_crisis_cta(inp: PaybackInputs, fund: _Fund, run: _Running, alloc_usd: f
             if isinstance(opened_ms_raw, (int, float)) and int(opened_ms_raw) > 0
             else None
         )
-        cta_leg_net_pnl = 0.0
-        cta_leg_status = (
-            "in_profit"
-            if cta_leg_net_pnl > 0.0
-            else ("flat" if leg_carry_apr >= 0.0 else "recovering")
-        )
         run.rows.append(
             {
                 "strategy_id": "autopilot",
@@ -358,14 +352,16 @@ def _add_crisis_cta(inp: PaybackInputs, fund: _Fund, run: _Running, alloc_usd: f
                 "notional_usd": round(leg_u, 2),
                 "hours_held": cta_held_h,
                 "entry_plus_exit_cost_usd": round(leg_u * 0.0009, 2),
-                "earned_carry_usd": 0.0,
-                "basis_mtm_usd": 0.0,
-                "net_pnl_usd": round(cta_leg_net_pnl, 2),
+                # The fund books the P&L of the CTA as a whole (``cta_state.cum_pnl_usd``). A leg has neither an entry
+                # price nor a ledger of its own (``portfolio.open_leg_pnl`` covers the paper books only): unknown.
+                "earned_carry_usd": None,
+                "basis_mtm_usd": None,
+                "net_pnl_usd": None,
                 "payback_pct": 0.0,
                 "carry_per_day_usd": round(leg_daily, 2),
                 "live_apr_pct": round(leg_carry_apr, 2),
                 "eta_breakeven_hours": None,
-                "status_code": cta_leg_status,
+                "status_code": "flat" if leg_carry_apr >= 0.0 else "recovering",
                 "status_en": "Crisis tail hedge",
                 "status_ru": "Защитный CTA-рукав",
             }
