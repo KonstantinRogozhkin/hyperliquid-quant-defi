@@ -18,7 +18,7 @@ from hl_quant.api.routers import overview as overview_router
 
 FRONTEND_SRC = Path(__file__).resolve().parents[1] / "frontend" / "src"
 # Type declarations and the prose of the release chronicle: neither reads a payload.
-_NOT_READERS = {"types.ts", "changelogData.ts"}
+_NOT_READERS = {"types.ts", "types.generated.ts", "changelogData.ts"}
 _BOT_TOKEN = "bot123456:" + "A" * 30
 
 _SLEEVES = (
@@ -206,7 +206,7 @@ def test_no_frontend_file_reads_an_omitted_name() -> None:
     files = [
         path
         for path in sorted(FRONTEND_SRC.rglob("*.ts*"))
-        if "__tests__" not in path.parts and path.name not in _NOT_READERS
+        if "__tests__" not in path.parts and path.name not in _NOT_READERS and path.parent != FRONTEND_SRC / "types"
     ]
     assert len(files) > 50
     readers = {
