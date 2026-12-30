@@ -1,7 +1,7 @@
 {
  "ActivityWorkspace.tsx": 540,
  "AnalyticsRiskTab.tsx": 1290,
- "ApiWorkspace.tsx": 669,
+ "ApiWorkspace.tsx": 658,
  "AutopilotTrialBoard.tsx": 120,
  "CapitalPaybackTab.tsx": 806,
  "ChangelogWorkspace.tsx": 1116,
@@ -33,6 +33,6 @@
  "StrategyPage.tsx": 435,
  "StrategyPipelineWorkspace.tsx": 73,
  "StrategyShowcase.tsx": 378,
- "SystemWorkspace.tsx": 235,
+ "SystemWorkspace.tsx": 233,
  "Tooltip.tsx": 219
 }

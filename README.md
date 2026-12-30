@@ -17,7 +17,7 @@
 A standalone full-stack Hyperliquid suite for quantitative DeFi research, market making, paper trading and Testnet execution. It does not depend on external monorepos, PyTorch or DuckDB.
 
 - **Python package `hl_quant`** (`src/hl_quant/`): strategies, microstructure, market making, the fund allocator, risk controls and diagnostics.
-- **44-route FastAPI backend**: read-only telemetry (`/api/v1/overview`, `/analytics`, `/portfolios`, `/trades`, `/payback`, `/diagnostics/doctor` with invariants `INV-01..INV-12`), OpenMetrics at `/metrics`, MetaMask **SIWE** sessions and revocable read-only `hlro_...` tokens.
+- **45-route FastAPI backend**: read-only telemetry (`/api/v1/overview`, `/analytics`, `/portfolios`, `/trades`, `/payback`, `/diagnostics/doctor` with invariants `INV-01..INV-12`), OpenMetrics at `/metrics`, MetaMask **SIWE** sessions and revocable read-only `hlro_...` tokens.
 - **React + TypeScript Live Desk**: EN/RU, a full **PRO** menu (the short **Simple** mode is switched off for now, see `frontend/src/uiMode.ts`), funding spreads across 17 venues, strategy catalog, portfolio comparison and AI Arena.
 - **48-job Docker `worker`** (`hl_quant.scheduler`): paper books, scanners, the fund tick, virtual portfolios, Testnet probes and Telegram alerts. A separate `market-data` daemon streams live prices.
 - **CI/CD**: protected `main`, required checks `tests` and `frontend`, immutable `:sha-<commit>` images in GHCR, deployment through Dokploy.
@@ -81,7 +81,7 @@ flowchart LR
 
     subgraph Web["Dokploy Stack (GHCR Immutable :sha-*)"]
         VOL[("Shared Volume<br/>/app/data (Atomic Parquet/JSON)")]
-        API["FastAPI Backend (:8000)<br/>44 Routes · SIWE · Bearer · /metrics (opt. Bearer)"]
+        API["FastAPI Backend (:8000)<br/>45 Routes · SIWE · Bearer · /metrics (opt. Bearer)"]
         SPA["React/TS Live Desk (:80)<br/>Fund · Markets · Strategies · Tools"]
     end
 

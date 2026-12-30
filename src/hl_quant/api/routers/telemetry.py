@@ -10,11 +10,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Query, Request, Response
 
+from hl_quant.api.allora import build_allora_status_payload
 from hl_quant.api.context import ApiContext
+from hl_quant.api.fanout_limits import FanoutRateLimiter
 from hl_quant.api.responses import prevalidated_json
-from hl_quant.api.schemas import PaybackResponse
+from hl_quant.api.schemas import AlloraStatusResponse, PaybackResponse
 
 
 def register_telemetry_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -24,6 +26,7 @@ def register_telemetry_routes(router: APIRouter, ctx: ApiContext) -> None:
     _cached_subroute = ctx.cached_subroute
     build_payload = ctx.build_payload
     resolved_data_root = ctx.data_root
+    allora_rate_limiter = FanoutRateLimiter()
 
     @router.get("/api/v1/payback", response_model=PaybackResponse)
     def payback_telemetry(response: Response) -> Response:
@@ -146,3 +149,15 @@ def register_telemetry_routes(router: APIRouter, ctx: ApiContext) -> None:
             freshness_bucket_s=30,
             include_worker_status=True,
         )
+
+    @router.get("/api/v1/allora/status", response_model=AlloraStatusResponse)
+    def allora_status(
+        request: Request,
+        response: Response,
+        hours: float = Query(12.0, ge=1.0, le=72.0),
+    ) -> Response:
+        """Read-only Allora Forge worker on-chain and model status (TTL-cached, rate-limited)."""
+        api._no_store(response)
+        allora_rate_limiter.enforce(request)
+        payload = build_allora_status_payload(resolved_data_root, hours=hours)
+        return prevalidated_json(payload, response)

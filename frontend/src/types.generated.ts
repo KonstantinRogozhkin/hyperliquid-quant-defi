@@ -40,6 +40,56 @@ import type {
   UwVintageAuditDataset,
 } from "./types";
 
+/** `/api/v1/allora/status`: read-only Allora Forge worker & on-chain submission status. */
+export interface AlloraStatusPayload {
+  available: boolean;
+  /** `ok`, `degraded`, `local_only`, or `unconfigured`. */
+  status: string;
+  network: string;
+  rest_url: string;
+  window_hours: number;
+  queried_at_utc: string;
+  stale: boolean;
+  local_state_present: boolean;
+  summary: AlloraSummary;
+  topics: AlloraTopicStatus[];
+}
+
+/** Aggregated on-chain counters across all tracked Allora topics. */
+export interface AlloraSummary {
+  topics_total: number;
+  topics_watched: number;
+  topics_active: number;
+  topics_with_errors: number;
+  confirmed_txs: number;
+  failed_txs: number;
+  confirmed_unique_nonces: number;
+  confirmed_per_hour: number;
+}
+
+/** Status snapshot for a single Allora 15m volatility topic. */
+export interface AlloraTopicStatus {
+  name: string;
+  asset: string;
+  topic_id: number;
+  network: string;
+  worker_address: string | null;
+  confirmed_txs: number;
+  failed_txs: number;
+  confirmed_unique_nonces: number;
+  confirmed_per_hour: number;
+  latest_confirmed_nonce: number | null;
+  latest_confirmed_at_utc: string | null;
+  truncated: boolean;
+  pred_15m_vol: number | null;
+  predicted_at_utc: string | null;
+  model_r2_oos: number | null;
+  model_qlike_oos: number | null;
+  model_composite_oos: number | null;
+  nonlinear_backend: string | null;
+  query_error: string | null;
+}
+
 export interface AnalyticsCorrelation {
   ids: string[];
   labels?: Record<string, string>;
