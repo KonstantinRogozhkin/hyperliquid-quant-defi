@@ -40,6 +40,7 @@ def leg_audit_record(
     sent = [a for a in actions if isinstance(a.get("order"), dict) and "response" in a]
     replies = [a["response"] for a in sent]
     accepted = sum(1 for r in replies if _order_record_succeeded(r))
+    unanswered = sum(1 for r in replies if isinstance(r, dict) and r.get("status_unknown") and not _order_record_succeeded(r))
     return {
         "ts_ms": now_ms,
         "event": LEG_RECONCILIATION_EVENT,
@@ -50,7 +51,8 @@ def leg_audit_record(
         "violations": [],
         "cancelled_count": sum(int(a.get("count") or 0) for a in actions if a.get("action") in _CANCEL_ACTIONS),
         "placed_count": accepted,
-        "rejected_count": len(replies) - accepted,
+        "rejected_count": len(replies) - accepted - unanswered,
+        "unanswered_count": unanswered,  # sent, no reply: the exchange may have filled it
         "total_notional_usd": _accepted_notional_usd([PlannedOrder(**a["order"]) for a in sent], replies),
         "leg_reconciliation": {k: legs[k] for k in ("status", "imbalance_usd", "error") if k in legs} if legs else None,
         "post_fill_neutrality": result.get("post_fill_neutrality"),

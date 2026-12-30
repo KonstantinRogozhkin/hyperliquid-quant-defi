@@ -49,6 +49,19 @@ describe("NmrHedgeCard", () => {
     });
   });
 
+  it("says that a book with a damaged state is stopped, not that it will fill itself", async () => {
+    mockFetch({ available: false, status: "malformed_state", bybit: null, hyperliquid: null, last_decision: null, history: [] });
+    render(
+      <LangProvider>
+        <NmrHedgeCard />
+      </LangProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Stopped: damaged state/i)).toBeTruthy();
+    });
+    expect(screen.queryByText(/Awaiting first tick|automatically/i)).toBeNull();
+  });
+
   it("renders KPI tiles, gate progress, and recent history", async () => {
     mockFetch({
       available: true,

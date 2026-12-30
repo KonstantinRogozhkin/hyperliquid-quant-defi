@@ -12,7 +12,7 @@ import pandas as pd
 
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import dict_or_empty
-from hl_quant.common.num import as_float
+from hl_quant.common.num import as_float, as_int
 
 
 def tail_records(tail_fn: Callable[[Path, int], list[str]], path: Path, limit: int) -> list[tuple[str, dict[str, Any]]]:
@@ -69,7 +69,10 @@ def leg_reconciliation_text(rec: dict[str, Any]) -> tuple[str, str, str, str]:
         f"{o.get('coin')} {signs.get(str(o.get('side')), '')}${as_float(o.get('notional_usd')):,.0f} · " for o in orders[:4]
     )
     if rec.get("status") == "aborted":
-        return "error", "Executor: the leg check was cut short", "Исполнитель: сверка ног прервана ошибкой", listed
+        unanswered = as_int(rec.get("unanswered_count"))
+        more_en = f", orders without an answer: {unanswered}" if unanswered else ""
+        more_ru = f", приказов без ответа биржи: {unanswered}" if unanswered else ""
+        return "error", f"Executor: the leg check was cut short{more_en}", f"Исполнитель: сверка ног прервана ошибкой{more_ru}", listed
     if rec.get("status") != "ok":
         return "warn", "Executor: positions are not hedged", "Исполнитель: позиции не уравновешены", listed
     return "warn", "Executor evened out the legs", "Исполнитель выровнял ноги пары", listed

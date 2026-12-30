@@ -10,7 +10,7 @@ from typing import Any
 from hl_quant.execution.contracts import ExchangeAdapter
 from hl_quant.execution.testnet.leg_reconcile.chase import chase_missing_leg
 from hl_quant.execution.testnet.leg_reconcile.checks import _eff_max_imbalance
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile, LegReconcileAborted
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcile, LegReconcileError
 from hl_quant.execution.testnet.leg_reconcile.fallback import hedge_residual_delta
 from hl_quant.execution.testnet.leg_reconcile.unwind import unwind_excess_leg
 from hl_quant.execution.testnet.leg_reconcile.wait import (
@@ -69,7 +69,7 @@ def reconcile_unhedged_leg_imbalance(
     reduce-only unwind, or residual beta fallback hedge uses a separate ``adapter.place_ioc_order(...)``
     call, while wide-spread unwinds fall back to passive oracle-collared ``adapter.place_alo_order(...)``.
 
-    When the exchange fails after the first account read, raises :class:`LegReconcileAborted` with the orders sent so
+    When the exchange fails after the first account read, raises :class:`LegReconcileError` with the orders sent so
     far, the unanswered one included. The caller must record them and stop.
     """
     eff_limits = limits or RiskLimits()
@@ -125,13 +125,14 @@ def reconcile_unhedged_leg_imbalance(
     except Exception as exc:
         # Intentional broad catch: whatever failed, no further order is sent and the ones already sent reach the caller.
         _logger.warning("leg_reconcile_aborted actions=%d: %s", len(rc.actions), safe_exc_summary(exc))
-        raise LegReconcileAborted(
+        raise LegReconcileError(
             {
                 "status": "aborted",
                 "error": type(exc).__name__,
                 "imbalance_usd": round(rc.imbalance_usd, 2),
                 "actions": rc.actions,
-            }
+            },
+            exc,
         ) from exc
 
 

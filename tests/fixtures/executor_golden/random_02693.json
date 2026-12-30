@@ -69,7 +69,7 @@
   "pair_controller_summary": {"pair_count": 1, "status_counts": {"closed": 0, "hedged": 0, "partial_unhedged": 1, "pending": 0, "ttl_expired_unwind": 0}, "action_counts": {"hold": 0, "chase_second_leg": 1, "ttl_unwind_first_leg": 0}, "total_unhedged_exposure_usd": 121.56, "pairs": [{"pair_id": "DOGE/BTC", "legs": ["DOGE", "BTC"], "target_notional_usd": 90.0, "target_notional_by_leg": {"DOGE": 120.0, "BTC": -60.0}, "filled_notional_by_leg": {"DOGE": 0.0, "BTC": -121.56}, "opened_ms": 1796000150000, "unhedged_since_ms": 1796000150000, "unhedged_ttl_s": 30.0, "max_residual_usd": 25.0, "status": "partial_unhedged", "residual_usd": -121.56, "unhedged_exposure_usd": 121.56, "unhedged_age_s": 0.0, "retired": false, "action": "chase_second_leg", "reason": "residual_exceeds_limit", "chase_coin": "DOGE", "chase_side": "buy", "chase_notional_usd": 120.0, "chase_spread_bps": 18.0, "unwind_coin": "BTC", "unwind_side": "buy", "unwind_notional_usd": 121.56, "unwind_legs": []}], "paired_universe_parity": {"orphan_coins": ["ETH", "SOL"], "unpaired_coins": ["BTC"], "paired_coverage_ratio": 0.0, "parity_ok": false, "active_live_coins": ["BTC", "ETH", "SOL"], "covered_paired_coins": [], "active_pair_ids": ["DOGE/BTC"]}}
  },
  "reconcile": {
-  "raised": "LegReconcileAborted: ConnectionError after 0 actions",
+  "raised": "LegReconcileError: ConnectionError: account read failed (after 0 actions)",
   "outcome": {"status": "aborted", "error": "ConnectionError", "imbalance_usd": -89.03, "actions": []}
  },
  "left_on_exchange": {

@@ -153,7 +153,9 @@ def build_nmr_hedge_payload(
     """Build sanitized read-only Counter-NMR forward-paper hedge payload from ``data_root``."""
     state_path = data_root / NMR_HEDGE_STATE_REL
     if not state_path.is_file():
-        return _empty_payload("awaiting_first_tick")
+        # A journal without its state: the book was running and its next tick refuses to start over.
+        lost = (data_root / NMR_HEDGE_LEDGER_REL).is_file()
+        return _empty_payload("malformed_state" if lost else "awaiting_first_tick")
 
     try:
         raw_state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -161,8 +163,8 @@ def build_nmr_hedge_payload(
         note_degraded("api.nmr_hedge", "read_state", exc)
         return _empty_payload("malformed_state")
 
-    if not isinstance(raw_state, dict):
-        note_degraded("api.nmr_hedge", "state_not_dict")
+    if not isinstance(raw_state, dict) or not raw_state.get("last_bar_ms"):
+        note_degraded("api.nmr_hedge", "state_invalid")
         return _empty_payload("malformed_state")
 
     eff_max = max(1, min(int(max_history), _MAX_HISTORY_CAP))

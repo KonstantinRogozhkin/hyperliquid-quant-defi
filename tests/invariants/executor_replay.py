@@ -28,7 +28,7 @@ import pytest
 
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileError
 from hl_quant.portfolio.neutrality import Neutrality
 from hl_quant.storage.order_ledger import OrderLedger
 
@@ -538,7 +538,7 @@ def run_spec(spec: Spec, root: Path, mp: pytest.MonkeyPatch, *, raw: bool = Fals
             out[name] = result = fn()
         except Exception as exc:  # noqa: BLE001 - what escapes the executor is part of its behaviour
             out[name] = {"raised": f"{type(exc).__name__}: {exc}"}
-            if isinstance(exc, LegReconcileAborted):
+            if isinstance(exc, LegReconcileError):
                 out[name]["outcome"] = exc.outcome
             return None
         return result

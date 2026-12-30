@@ -30,7 +30,7 @@ from hl_quant.apps.testnet_executor.core import (
 from hl_quant.apps.testnet_executor.leg_audit import write_leg_audit, write_watchdog_log
 from hl_quant.apps.testnet_executor.plan import ExecutorPlan
 from hl_quant.common.jsonl_log import append_jsonl
-from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileAborted
+from hl_quant.execution.testnet.leg_reconcile.context import LegReconcileError
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
 from hl_quant.risk.xs_neutrality import check_account
@@ -532,7 +532,7 @@ def execute_executor_plan(plan: ExecutorPlan) -> None:
                         blocked_entry_coins=set(result.get("entry_blocked_coins") or ()) or None,
                         expected_net_weight=expected_net_weight,
                     )
-            except LegReconcileAborted as aborted:
+            except LegReconcileError as aborted:
                 # Record the orders that went out, then stop with the error: nothing more is sent in this run.
                 if watchdog_only:
                     write_watchdog_log(eff_audit_log, aborted.outcome, residual_delta_pct_nav=residual_delta_pct_nav)

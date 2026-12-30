@@ -82,6 +82,7 @@ export function NmrHedgeCard() {
   }
 
   if (!payload.available) {
+    const stopped = payload.status === "malformed_state";
     return (
       <section className="card" data-testid="nmr-hedge-card">
         <div className="section-header">
@@ -94,13 +95,20 @@ export function NmrHedgeCard() {
               )}
             </div>
           </div>
-          <span className="badge badge-warn">{t("Awaiting first tick", "Ожидание первого тика")}</span>
+          <span className="badge badge-warn">
+            {stopped ? t("Stopped: damaged state", "Остановлен: состояние повреждено") : t("Awaiting first tick", "Ожидание первого тика")}
+          </span>
         </div>
         <div className="muted" style={{ fontSize: "0.85rem" }}>
-          {t(
-            "Scheduler job nmr_hedge_paper runs every 4 hours (UTC :07) and populates this card automatically.",
-            "Задача nmr_hedge_paper запускается каждые 4 часа (UTC :07) и автоматически заполнит эту карточку.",
-          )}
+          {stopped
+            ? t(
+                "The saved state of the book is missing or damaged. The job does not restart the book on its own: restore the file from a backup.",
+                "Файл состояния книги потерян или повреждён. Задача не начинает книгу заново сама: восстановите файл из резервной копии.",
+              )
+            : t(
+                "Scheduler job nmr_hedge_paper runs every 4 hours (UTC :07) and populates this card automatically.",
+                "Задача nmr_hedge_paper запускается каждые 4 часа (UTC :07) и автоматически заполнит эту карточку.",
+              )}
         </div>
       </section>
     );
