@@ -236,6 +236,8 @@ def run_paper_tick(
     last_ms = int(state.get("last_bar_ms") or 0)
     started_at_ms = int(state.get("started_at_ms") or 0)
     bars_processed = 0
+    collected_alerts: list[str] = []
+    running_prev_state: dict[str, Any] | None = prev_state
 
     latest_ts = idx[-1]
     latest_ms = int(latest_ts.timestamp() * 1000)
@@ -354,6 +356,7 @@ def run_paper_tick(
                 fee_rt_bps=cfg.fee_rt_bps,
                 max_mmr_util=cfg.hl_max_mmr_utilization,
                 free_cash_earn_apr=cfg.free_cash_earn_apr,
+                conservative_intrabar_funding=True,
             )
             decision = compute_live_target_positions(
                 sub_panel,
@@ -378,6 +381,15 @@ def run_paper_tick(
                 fee_rt_bps=cfg.fee_rt_bps,
                 skip_rebalance=(mark_hl.liquidated or mark_hl.deleveraged),
             )
+            step_state: dict[str, Any] = {
+                "bybit": _account_to_dict(bybit),
+                "hyperliquid": _account_to_dict(hl),
+                "last_decision": decision.to_dict(),
+            }
+            for reason in detect_paper_alerts(running_prev_state, step_state, cfg):
+                if reason not in collected_alerts:
+                    collected_alerts.append(reason)
+            running_prev_state = step_state
             bars_processed += 1
 
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -420,7 +432,11 @@ def run_paper_tick(
                 "liquidated_bars_total": bybit.liquidated_bars + hl.liquidated_bars,
             },
         )
-        alerts_triggered = detect_paper_alerts(prev_state, new_state, cfg)
+        alerts_triggered = (
+            list(collected_alerts)
+            if collected_alerts
+            else detect_paper_alerts(prev_state, new_state, cfg)
+        )
         if notify and alerts_triggered:
             rich_html = format_nmr_hedge_alert_html(new_state, alerts_triggered)
             try:

@@ -127,6 +127,7 @@ def mark_venue_bar_4h(
     free_cash_earn_apr: float = 0.0,
     dt_years: float = 4.0 / (365.0 * 24.0),
     min_equity_floor_usd: float = 0.0,
+    conservative_intrabar_funding: bool = False,
 ) -> BarStepResult:
     """Apply funding settlement, intrabar risk checks, and close MTM before rebalancing."""
     one_way_fee = max(0.0, fee_rt_bps) * 0.5 * 1e-4
@@ -138,13 +139,19 @@ def mark_venue_bar_4h(
 
     # --- Step 0: Settle boundary funding on held q_{t-1} at prev_close BEFORE intrabar risk checks ---
     fn_pnl = 0.0
+    deferred_fn_pnl = 0.0
     held_coins = [c for c, q in account.positions_qty.items() if abs(q) > 0.0 and c in risk_specs]
     for c in held_coins:
         q = account.positions_qty[c]
         p_prev = float(prev_close.get(c, 0.0))
         if p_prev > 0.0:
             # Positive funding rate pays shorts (q < 0) and charges longs (q > 0).
-            fn_pnl += (-q) * p_prev * float(bar_funding.get(c, 0.0))
+            cf = (-q) * p_prev * float(bar_funding.get(c, 0.0))
+            if conservative_intrabar_funding and cf > 0.0:
+                # Defer positive intrabar funding credits until after Step A risk checks.
+                deferred_fn_pnl += cf
+            else:
+                fn_pnl += cf
     if fn_pnl != 0.0:
         account.equity_usd = max(0.0, account.equity_usd + fn_pnl)
         account.total_funding_usd += fn_pnl
@@ -274,7 +281,12 @@ def mark_venue_bar_4h(
     free_cash = max(0.0, account.equity_usd - active_notional)
     earn_usd = free_cash * free_cash_earn_apr * dt_years if free_cash_earn_apr > 0.0 else 0.0
 
-    account.equity_usd = max(0.0, account.equity_usd + px_pnl + earn_usd)
+    # Credit deferred positive intrabar funding ONLY if the position survived Step A without deleveraging.
+    post_fn_pnl = deferred_fn_pnl if (not deleveraged and deferred_fn_pnl > 0.0) else 0.0
+    if post_fn_pnl > 0.0:
+        account.total_funding_usd += post_fn_pnl
+
+    account.equity_usd = max(0.0, account.equity_usd + px_pnl + earn_usd + post_fn_pnl)
     account.total_price_pnl_usd += realized_delev_pnl + px_pnl
     account.total_earn_usd += earn_usd
     account.total_fees_usd += fee_usd
@@ -282,7 +294,7 @@ def mark_venue_bar_4h(
 
     return BarStepResult(
         price_pnl_usd=realized_delev_pnl + px_pnl,
-        funding_pnl_usd=fn_pnl,
+        funding_pnl_usd=fn_pnl + post_fn_pnl,
         fee_usd=fee_usd,
         earn_usd=earn_usd,
         bar_mmr_util_pct=bar_mmr_util_pct,

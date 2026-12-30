@@ -123,7 +123,7 @@ class MarketPanel:
 
 
 def _pivot_hl_funding_4h(hl_fund_df: pd.DataFrame, idx: pd.DatetimeIndex) -> pd.DataFrame:
-    """Align actual Hyperliquid 4h funding while leaving pre-listing dates as NaN."""
+    """Align actual Hyperliquid 4h funding while leaving pre-listing and trailing missing dates as NaN."""
     piv = hl_fund_df.pivot_table(index="open_ms", columns="asset", values="funding_rate", aggfunc="sum").sort_index()
     piv.index = pd.to_datetime(piv.index, unit="ms", utc=True)
     aligned = piv.reindex(idx).reindex(columns=list(MAJOR_ASSETS)).astype(float)
@@ -131,9 +131,12 @@ def _pivot_hl_funding_4h(hl_fund_df: pd.DataFrame, idx: pd.DatetimeIndex) -> pd.
         col = aligned[coin]
         if col.notna().any():
             first_ts = col.first_valid_index()
-            if first_ts is not None:
-                after_mask = aligned.index >= first_ts
-                aligned.loc[after_mask, coin] = col.loc[after_mask].fillna(0.0)
+            last_ts = col.last_valid_index()
+            if first_ts is not None and last_ts is not None:
+                # Only fill zeros strictly inside the observed [first_ts, last_ts] span;
+                # never synthesize zeros past the last cached Hyperliquid timestamp.
+                inside_mask = (aligned.index >= first_ts) & (aligned.index <= last_ts)
+                aligned.loc[inside_mask, coin] = col.loc[inside_mask].fillna(0.0)
     return aligned
 
 
@@ -186,8 +189,15 @@ def _load_or_fetch_hl_funding_df(
     if not refresh and hl_fund_path is not None and hl_fund_path.is_file():
         try:
             cached = pd.read_parquet(hl_fund_path)
-            if not cached.empty:
-                return cached
+            if not cached.empty and "asset" in cached.columns and "open_ms" in cached.columns:
+                min_fresh_ms = int(end_ms) - 2 * FOUR_HOURS_MS
+                all_fresh = all(
+                    (not (sub := cached[cached["asset"] == a]).empty)
+                    and int(sub["open_ms"].max()) >= min_fresh_ms
+                    for a in MAJOR_ASSETS
+                )
+                if all_fresh:
+                    return cached
         except (OSError, ValueError) as exc:
             note_degraded(__name__, f"read_{hl_fund_path.name}", exc)
 

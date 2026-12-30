@@ -346,6 +346,7 @@ def run_backtest(
             fee_rt_bps=cfg.fee_rt_bps,
             max_mmr_util=cfg.hl_max_mmr_utilization,
             free_cash_earn_apr=cfg.free_cash_earn_apr,
+            conservative_intrabar_funding=True,
         )
         # 2. Size close-of-bar targets using UPDATED post-mark equities and held quantities.
         cur_nmr_short = abs(bybit.positions_qty.get("NMR", 0.0))

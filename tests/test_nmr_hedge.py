@@ -19,6 +19,7 @@ from hl_quant.apps.nmr_hedge import (
     compute_window_pnl,
     estimate_short_liquidation_price,
     load_paper_status,
+    mark_venue_bar_4h,
     max_safe_short_qty,
     run_backtest,
     run_paper_tick,
@@ -402,6 +403,24 @@ def test_boundary_funding_settles_before_intrabar_liquidation_and_entry_fee_incl
     assert math.isclose(step.funding_pnl_usd, 10.0, abs_tol=1e-9)
     assert math.isclose(acc.total_funding_usd, 10.0, abs_tol=1e-9)
 
+    # Conservative intrabar funding (summed hourly HL): positive credit must NOT rescue liquidation or accrue on liq bar.
+    acc_cons = VenueAccountState(venue="bybit", equity_usd=500.0, positions_qty={"NMR": -100.0})
+    step_cons = mark_venue_bar_4h(
+        acc_cons,
+        prev_close={"NMR": 10.0},
+        bar_high={"NMR": 14.85},  # would liquidate at $500 eq (liq ~ $14.78), would survive with +$50 funding
+        bar_low={"NMR": 9.8},
+        bar_close={"NMR": 10.0},
+        bar_funding={"NMR": 0.05},
+        risk_specs=BYBIT_RISK_SPECS,
+        fee_rt_bps=10.0,
+        max_mmr_util=0.50,
+        conservative_intrabar_funding=True,
+    )
+    assert step_cons.liquidated is True
+    assert math.isclose(step_cons.funding_pnl_usd, 0.0, abs_tol=1e-9)
+    assert math.isclose(acc_cons.total_funding_usd, 0.0, abs_tol=1e-9)
+
     # Flat prices across 24 bars -> total_pnl_usd & day-0 return MUST reflect the entry fee (~-$0.42).
     flat = _make_panel(24, nmr_prices=np.full(24, 10.0))
     cfg = NmrHedgeConfig(
@@ -557,14 +576,19 @@ def test_hyperliquid_actual_funding_pagination_and_settlement() -> None:
     assert res_full.summary["hyperliquid"]["funding_source"] == "hyperliquid_actual"
     assert res_full.summary["hyperliquid"]["total_funding_usd"] > 0.0
 
-    # Partial pre-listing coverage leaves NaN before first observed HL timestamp.
+    # Partial pre-listing and trailing gaps leave NaN outside observed [first_ts, last_ts]; interior gap fills 0.0.
     hl_part_df = pd.DataFrame(
-        [{"open_ms": int(idx[400].timestamp() * 1000), "asset": "BTC", "funding_rate": 0.0002}]
+        [
+            {"open_ms": int(idx[400].timestamp() * 1000), "asset": "BTC", "funding_rate": 0.0002},
+            {"open_ms": int(idx[402].timestamp() * 1000), "asset": "BTC", "funding_rate": 0.0003},
+        ]
     )
     piv_part = _pivot_hl_funding_4h(hl_part_df, pd.DatetimeIndex(idx))
     assert pd.isna(piv_part["BTC"].iloc[100])
     assert piv_part["BTC"].iloc[400] == pytest.approx(0.0002)
     assert piv_part["BTC"].iloc[401] == pytest.approx(0.0)
+    assert piv_part["BTC"].iloc[402] == pytest.approx(0.0003)
+    assert pd.isna(piv_part["BTC"].iloc[403])
 
 
 def test_paper_tick_telegram_alert_triggers_and_cooldown(tmp_path: Path) -> None:
@@ -600,3 +624,22 @@ def test_paper_tick_telegram_alert_triggers_and_cooldown(tmp_path: Path) -> None
     r3 = run_paper_tick(cfg, panel=panel_3, notify=True, alert_sender=sent.append)
     assert r3["alert_sent"] is False
     assert len(sent) == 1
+
+    # Catch-up replay across multiple bars captures intermediate transitions even if final bar recovers.
+    rec_f = np.concatenate([np.full(108, 0.00005), np.full(6, -0.00020), np.full(6, 0.00005)])
+    p_rec_1 = _make_panel(108, nmr_prices=np.full(108, 10.0), funding={"NMR": rec_f[:108]})
+    p_rec_2 = _make_panel(120, nmr_prices=np.full(120, 10.0), funding={"NMR": rec_f})
+    rec_sent: list[str] = []
+    cfg_rec = NmrHedgeConfig(
+        nmr_total_tokens=112.16,
+        bybit_usdt_capital=1_500.0,
+        hl_usdt_capital=709.0,
+        nmr_hedge_mode="funding_gated_proxy",
+        bear_cta_mode="none",
+        cache_dir=tmp_path / "catchup_ledger",
+    )
+    run_paper_tick(cfg_rec, panel=p_rec_1, notify=True, alert_sender=rec_sent.append)
+    r_catch = run_paper_tick(cfg_rec, panel=p_rec_2, notify=True, alert_sender=rec_sent.append)
+    assert r_catch["alert_sent"] is True
+    assert any("-20%" in s for s in r_catch["alerts_triggered"])
+    assert any("прокси" in s for s in r_catch["alerts_triggered"])
