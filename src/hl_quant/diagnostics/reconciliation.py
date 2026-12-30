@@ -706,7 +706,7 @@ def build_doctor_diagnostics_payload(
     # 9. ALLOCATOR_TARGET_CHURN
     ap_attr = autopilot_attr
     if not isinstance(ap_attr, dict):
-        from hl_quant.hl_telemetry_diagnostics import build_autopilot_attribution_payload
+        from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 
         ap_attr = build_autopilot_attribution_payload(
             data_root,
@@ -758,7 +758,7 @@ def build_doctor_diagnostics_payload(
     # 10. READINESS_FALLBACK_LOCK
     locked_strats: list[str] = []
     if isinstance(analytics, dict):
-        from hl_quant.hl_telemetry_diagnostics import _STRATEGY_FOLDERS
+        from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS
 
         lb_row_by_sid = {
             canonical_strategy_id(row.get("strategy_id") or row.get("id")): row
@@ -908,7 +908,7 @@ def build_doctor_diagnostics_payload(
     # the independent, full-history report of performance across deployments.
     deploy_epochs = None
     if include_deploy_epochs:
-        from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
+        from hl_quant.diagnostics.telemetry.deploy_epochs import compute_deploy_epoch_comparison
 
         deploy_epochs = compute_deploy_epoch_comparison(
             data_root,

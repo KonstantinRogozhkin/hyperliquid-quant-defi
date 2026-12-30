@@ -18,7 +18,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.share_history import fund_ledger
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
-from hl_quant.hl_diagnostics_doctor import (
+from hl_quant.diagnostics.standards import (
     canonical_strategy_id,
     resolve_deploy_epoch,
     resolve_tier0_benchmark_apr,

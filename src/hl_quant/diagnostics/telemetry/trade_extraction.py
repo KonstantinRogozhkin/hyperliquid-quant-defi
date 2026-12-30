@@ -23,7 +23,7 @@ from hl_quant.diagnostics.telemetry.open_trade_rows import (
     _entry_payback_hours,
     _open_trade_rows,
 )
-from hl_quant.hl_diagnostics_doctor import canonical_strategy_id, strategy_mode
+from hl_quant.diagnostics.standards import canonical_strategy_id, strategy_mode
 from hl_quant.diagnostics.telemetry._shared import (
     _STRATEGY_FOLDERS,
     _clean_str,

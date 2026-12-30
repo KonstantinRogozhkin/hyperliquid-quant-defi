@@ -13,7 +13,7 @@ from typing import Any
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
-from hl_quant.hl_diagnostics_doctor import canonical_strategy_id
+from hl_quant.diagnostics.standards import canonical_strategy_id
 from hl_quant.diagnostics.telemetry._shared import (
     _clean_str,
     _f,
@@ -494,7 +494,7 @@ def stamp_strategy_tick_artifacts(
     tick_rows: list[dict[str, Any]] | None = None,
 ) -> None:
     """Stamp ``build_sha`` & ``config_hash`` onto strategy state, positions, ticks, and trades, log OPEN passes, and append hourly timelines."""
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.diagnostics.standards import compute_config_hash, current_build_sha
     from hl_quant.hl_position_spread import extract_leg_marks
 
     sha = str(build_sha or current_build_sha()).strip() or "dev"
