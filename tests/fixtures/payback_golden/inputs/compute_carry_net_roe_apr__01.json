@@ -1,0 +1,18 @@
+{
+ "call": "compute_carry_net_roe_apr",
+ "test": "tests/test_yield_audit_p0_p2.py::test_cross_dex_maker_first_legging_and_blacklist",
+ "now_ms": 1798644271264,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [],
+ "kwargs": {
+  "spread_apr_pct": 143.8,
+  "leg_notional_usd": 1750.0,
+  "total_locked_capital_usd": 3500.0,
+  "rt_cost_bps": 6.0,
+  "amort_days": 14.0
+ },
+ "files": {}
+}

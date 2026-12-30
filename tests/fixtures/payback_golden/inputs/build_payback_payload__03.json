@@ -1,0 +1,79 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_paper_fund_risk_budget.py::test_negative_funding_and_turnover_are_not_hidden_by_price_gains",
+ "now_ms": 1798644264750,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "overview": {
+   "autopilot": {
+    "starting_capital_usd": 250000,
+    "net_equity_usd": 249800,
+    "gross_equity_usd": 249800,
+    "sleeves": [
+     {
+      "name": "xs_funding_shock_paper",
+      "allocation_usd": 50000,
+      "actual_weight_pct": 20
+     }
+    ]
+   }
+  }
+ },
+ "files": {
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "tick_costs_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "tick_costs_usd": "int64"
+    },
+    "data": [
+     [
+      1771203600000,
+      100
+     ],
+     [
+      1771376400000,
+      20
+     ]
+    ]
+   }
+  },
+  "hl_xs_funding_shock_paper/state.json": {
+   "__text__": "{\n  \"equity_usd\": 50000,\n  \"cum_price_pnl_usd\": 9000,\n  \"cum_funding_usd\": -70,\n  \"cum_costs_usd\": 120\n}"
+  },
+  "hl_xs_funding_shock_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "tick_costs_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "tick_costs_usd": "int64"
+    },
+    "data": [
+     [
+      1771203600000,
+      100
+     ],
+     [
+      1771376400000,
+      20
+     ]
+    ]
+   }
+  }
+ }
+}

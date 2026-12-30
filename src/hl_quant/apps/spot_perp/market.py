@@ -19,7 +19,7 @@ from hl_quant.alpha.carry.spot_perp.models import (
 )
 from hl_quant.common.num import as_float
 from hl_quant.data.market_data_bus import extract_mids_and_ctxs_from_bus, load_fresh_bus_snapshot
-from hl_quant.hl_payback import compute_tier0_lending_apr_from_snapshots
+from hl_quant.autopilot.reserve_yield import compute_tier0_lending_apr_from_snapshots
 
 
 def _load_yield_benchmarks(

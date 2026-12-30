@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr
+from hl_quant.autopilot.reserve_yield import resolve_live_reserve_benchmark_apr
 from hl_quant.persistence_clock import MIN_GAP_HOURS, MS_PER_HOUR
 
 

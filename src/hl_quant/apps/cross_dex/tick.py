@@ -25,7 +25,7 @@ from hl_quant.apps.cross_dex.state import (
 )
 from hl_quant.apps.cross_dex.valuation import apply_nav_guard, compute_venue_relief, mark_positions
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
+from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield
 from hl_quant.storage.paper_ledger import serialized_tick
 
 # Module-level default (one frozen instance, as the former inline default argument).

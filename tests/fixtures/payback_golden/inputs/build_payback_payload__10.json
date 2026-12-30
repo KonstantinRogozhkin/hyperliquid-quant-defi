@@ -1,0 +1,64 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_payback_cex_dex_and_stat_arb.py::test_payback_wires_cex_dex_and_stat_arb_and_preserves_legacy_six_when_absent",
+ "now_ms": 1798644294119,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "overview": {
+   "autopilot": {
+    "starting_capital_usd": 250000.0,
+    "net_equity_usd": 250010.0,
+    "sleeves": [
+     {
+      "name": "cex_dex_paper",
+      "allocation_usd": 15000.0,
+      "actual_weight_pct": 6.0
+     },
+     {
+      "name": "stat_arb_paper",
+      "allocation_usd": 30000.0,
+      "actual_weight_pct": 12.0
+     }
+    ]
+   },
+   "cex_dex_paper": {
+    "starting_capital_usd": 100000.0,
+    "equity_usd": 100000.0,
+    "cum_funding_usd": 0.0,
+    "cum_basis_mtm_usd": 0.0,
+    "cum_costs_usd": 0.0,
+    "positions": {}
+   },
+   "stat_arb_paper": {
+    "starting_capital_usd": 100000.0,
+    "equity_usd": 100054.36,
+    "cum_pair_pnl_usd": 78.36,
+    "cum_costs_usd": 24.0,
+    "positions": {
+     "HYPE/SOL": {
+      "pair": "HYPE/SOL",
+      "direction": "Short HYPE / Long SOL",
+      "notional_a_usd": 9638.13,
+      "notional_b_usd": 9707.57,
+      "cum_cost_usd": 8.0,
+      "cum_pair_pnl_usd": 69.44,
+      "net_pnl_usd": 61.44,
+      "opened_ms": 1795979640000
+     }
+    }
+   }
+  },
+  "now_utc": {
+   "__dt__": "2026-11-29T22:50:00+00:00"
+  }
+ },
+ "files": {}
+}

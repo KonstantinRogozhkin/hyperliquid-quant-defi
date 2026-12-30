@@ -1107,11 +1107,8 @@ def run_listing_short_paper_tick(
     tick_idle_yield_usd = 0.0
     if cfg.enable_idle_cash_sweep or "swept_treasury_usd" in st:
         from hl_quant.autopilot.reserve_guard import reserve_guard
-        from hl_quant.hl_payback import (
-            resolve_live_reserve_benchmark_apr,
-            accrue_idle_cash_reserve_yield,
-            apply_idle_cash_reserve_sweep_to_state,
-        )
+        from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield, resolve_live_reserve_benchmark_apr
+        from hl_quant.portfolio.reserve_sweep import apply_idle_cash_reserve_sweep_to_state
 
         # Fixed rates are for deterministic simulations. Scheduled runs require
         # fresh protocol and peg observations and never earn a default rate.

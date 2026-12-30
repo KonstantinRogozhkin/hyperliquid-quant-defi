@@ -1,0 +1,217 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_audit_9levers_statarb_micro.py::test_statarb_fetches_hip3_builder_contexts_and_payback_aggregates_partial_close",
+ "now_ms": 1798644276000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "paper"
+  }
+ ],
+ "kwargs": {},
+ "files": {
+  "paper/hl_stat_arb_paper/state.json": {
+   "__text__": "{\"starting_capital_usd\": 100000.0, \"equity_usd\": 100090.0, \"closed_pairs_count\": 1, \"payback_achieved_count\": 1}"
+  },
+  "paper/hl_stat_arb_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "action",
+     "pair",
+     "cost_usd",
+     "round_trip_cost_usd",
+     "final_net_pnl_usd",
+     "hours_held",
+     "reason"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "action": "str",
+     "pair": "str",
+     "cost_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "final_net_pnl_usd": "float64",
+     "hours_held": "float64",
+     "reason": "str"
+    },
+    "data": [
+     [
+      1000,
+      "OPEN",
+      "ETH/SOL",
+      3.0,
+      6.0,
+      null,
+      null,
+      null
+     ],
+     [
+      2000,
+      "PARTIAL_CLOSE",
+      "ETH/SOL",
+      1.5,
+      3.0,
+      80.0,
+      5.0,
+      null
+     ],
+     [
+      3000,
+      "CLOSE",
+      "ETH/SOL",
+      1.5,
+      3.0,
+      10.0,
+      10.0,
+      "mean_reverted"
+     ]
+    ]
+   }
+  },
+  "sa_builder/.ledger.lock": {
+   "__text__": ""
+  },
+  "sa_builder/snapshot.json": {
+   "__text__": "{\n  \"observed_at_ms\": 1796310000000,\n  \"observed_at_utc\": \"2026-12-03 15:00 UTC\",\n  \"signals\": [\n    {\n      \"pair\": \"xyz:NVDA/xyz:AVGO\",\n      \"coin_a\": \"xyz:NVDA\",\n      \"coin_b\": \"xyz:AVGO\",\n      \"cluster\": \"hip3_semis\",\n      \"px_a\": 150.0,\n      \"px_b\": 200.0,\n      \"zscore\": 28.154,\n      \"prev_zscore\": 0.975,\n      \"z_delta_abs\": 27.18,\n      \"half_life_hours\": 1.0,\n      \"half_life_change_24h\": 0.5,\n      \"btc_vol_regime\": 1.0,\n      \"hedge_beta\": 1.0,\n      \"adf_tstat\": -2.921,\n      \"hurst\": 0.064,\n      \"mean_log_ratio\": -0.356634,\n      \"std_log_ratio\": 0.002449,\n      \"spread_vol\": 0.002449,\n      \"spread_vol_14d\": 0.002449,\n      \"sigma_spread_24h\": 0.048668,\n      \"breakout_z_a\": 0.0,\n      \"breakout_z_b\": 0.0,\n      \"vol_jump_ratio\": 5.547,\n      \"drift_divergence_ann_pct\": 490.01,\n      \"drift_divergence_z\": 0.782\n    },\n    {\n      \"pair\": \"xyz:NVDA/xyz:MRVL\",\n      \"coin_a\": \"xyz:NVDA\",\n      \"coin_b\": \"xyz:MRVL\",\n      \"cluster\": \"hip3_semis\",\n      \"px_a\": 150.0,\n      \"px_b\": 0.0,\n      \"zscore\": null,\n      \"prev_zscore\": null,\n      \"z_delta_abs\": null,\n      \"half_life_hours\": null,\n      \"half_life_change_24h\": 0.5,\n      \"btc_vol_regime\": 1.0,\n      \"hedge_beta\": 1.0,\n      \"adf_tstat\": null,\n      \"hurst\": null,\n      \"mean_log_ratio\": 0.0,\n      \"std_log_ratio\": 0.0,\n      \"spread_vol\": 0.0,\n      \"spread_vol_14d\": 0.0,\n      \"sigma_spread_24h\": 0.0,\n      \"breakout_z_a\": 0.0,\n      \"breakout_z_b\": 0.0,\n      \"vol_jump_ratio\": 1.0,\n      \"drift_divergence_ann_pct\": null,\n      \"drift_divergence_z\": null\n    },\n    {\n      \"pair\": \"xyz:LRCX/xyz:INTC\",\n      \"coin_a\": \"xyz:LRCX\",\n      \"coin_b\": \"xyz:INTC\",\n      \"cluster\": \"hip3_semis\",\n      \"px_a\": 0.0,\n      \"px_b\": 0.0,\n      \"zscore\": null,\n      \"prev_zscore\": null,\n      \"z_delta_abs\": null,\n      \"half_life_hours\": null,\n      \"half_life_change_24h\": 0.5,\n      \"btc_vol_regime\": 1.0,\n      \"hedge_beta\": 1.0,\n      \"adf_tstat\": null,\n      \"hurst\": null,\n      \"mean_log_ratio\": 0.0,\n      \"std_log_ratio\": 0.0,\n      \"spread_vol\": 0.0,\n      \"spread_vol_14d\": 0.0,\n      \"sigma_spread_24h\": 0.0,\n      \"breakout_z_a\": 0.0,\n      \"breakout_z_b\": 0.0,\n      \"vol_jump_ratio\": 1.0,\n      \"drift_divergence_ann_pct\": null,\n      \"drift_divergence_z\": null\n    },\n    {\n      \"pair\": \"xyz:AVGO/xyz:MRVL\",\n      \"coin_a\": \"xyz:AVGO\",\n      \"coin_b\": \"xyz:MRVL\",\n      \"cluster\": \"hip3_semis\",\n      \"px_a\": 200.0,\n      \"px_b\": 0.0,\n      \"zscore\": null,\n      \"prev_zscore\": null,\n      \"z_delta_abs\": null,\n      \"half_life_hours\": null,\n      \"half_life_change_24h\": 0.5,\n      \"btc_vol_regime\": 1.0,\n      \"hedge_beta\": 1.0,\n      \"adf_tstat\": null,\n      \"hurst\": null,\n      \"mean_log_ratio\": 0.0,\n      \"std_log_ratio\": 0.0,\n      \"spread_vol\": 0.0,\n      \"spread_vol_14d\": 0.0,\n      \"sigma_spread_24h\": 0.0,\n      \"breakout_z_a\": 0.0,\n      \"breakout_z_b\": 0.0,\n      \"vol_jump_ratio\": 1.0,\n      \"drift_divergence_ann_pct\": null,\n      \"drift_divergence_z\": null\n    },\n    {\n      \"pair\": \"xyz:XYZ100/xyz:SP500\",\n      \"coin_a\": \"xyz:XYZ100\",\n      \"coin_b\": \"xyz:SP500\",\n      \"cluster\": \"hip3_indices\",\n      \"px_a\": 0.0,\n      \"px_b\": 0.0,\n      \"zscore\": null,\n      \"prev_zscore\": null,\n      \"z_delta_abs\": null,\n      \"half_life_hours\": null,\n      \"half_life_change_24h\": 0.5,\n      \"btc_vol_regime\": 1.0,\n      \"hedge_beta\": 1.0,\n      \"adf_tstat\": null,\n      \"hurst\": null,\n      \"mean_log_ratio\": 0.0,\n      \"std_log_ratio\": 0.0,\n      \"spread_vol\": 0.0,\n      \"spread_vol_14d\": 0.0,\n      \"sigma_spread_24h\": 0.0,\n      \"breakout_z_a\": 0.0,\n      \"breakout_z_b\": 0.0,\n      \"vol_jump_ratio\": 1.0,\n      \"drift_divergence_ann_pct\": null,\n      \"drift_divergence_z\": null\n    },\n    {\n      \"pair\": \"xyz:GOLD/xyz:SILVER\",\n      \"coin_a\": \"xyz:GOLD\",\n      \"coin_b\": \"xyz:SILVER\",\n      \"cluster\": \"hip3_commodities\",\n      \"px_a\": 0.0,\n      \"px_b\": 0.0,\n      \"zscore\": null,\n      \"prev_zscore\": null,\n      \"z_delta_abs\": null,\n      \"half_life_hours\": null,\n      \"half_life_change_24h\": 0.5,\n      \"btc_vol_regime\": 1.0,\n      \"hedge_beta\": 1.0,\n      \"adf_tstat\": null,\n      \"hurst\": null,\n      \"mean_log_ratio\": 0.0,\n      \"std_log_ratio\": 0.0,\n      \"spread_vol\": 0.0,\n      \"spread_vol_14d\": 0.0,\n      \"sigma_spread_24h\": 0.0,\n      \"breakout_z_a\": 0.0,\n      \"breakout_z_b\": 0.0,\n      \"vol_jump_ratio\": 1.0,\n      \"drift_divergence_ann_pct\": null,\n      \"drift_divergence_z\": null\n    }\n  ]\n}"
+  },
+  "sa_builder/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 99999.0,\n  \"free_cash_usd\": 9999.9,\n  \"swept_treasury_usd\": 79999.1,\n  \"swept_to_treasury_usd\": 79999.1,\n  \"pooled_treasury_usd\": 79999.1,\n  \"in_centralized_treasury\": false,\n  \"capital_pullback_on_signal\": false,\n  \"capital_pulled_back_usd\": 0.0,\n  \"cum_idle_yield_usd\": 0.0,\n  \"cum_tier0_lending_yield_usd\": 0.0,\n  \"reserve_yield_usd\": 0.0,\n  \"idle_cash_yield_usd\": 0.0,\n  \"tier0_reserve_usd\": 79999.1,\n  \"idle_cash_usd\": 9999.9,\n  \"reserve_apr_pct\": 5.5,\n  \"margin_locked_usd\": 10000.0,\n  \"positions\": {\n    \"xyz:NVDA/xyz:AVGO\": {\n      \"pair\": \"xyz:NVDA/xyz:AVGO\",\n      \"coin_a\": \"xyz:NVDA\",\n      \"coin_b\": \"xyz:AVGO\",\n      \"cluster\": \"hip3_semis\",\n      \"sign_a\": -1.0,\n      \"direction\": \"Short xyz:NVDA / Long xyz:AVGO\",\n      \"notional_a_usd\": 10000.0,\n      \"notional_b_usd\": 10000.0,\n      \"vol_scale\": 1.0,\n      \"entry_spread_vol\": 0.002449,\n      \"entry_diff_vol\": 0.0049,\n      \"entry_hedge_beta\": 1.0,\n      \"entry_hurst\": 0.064,\n      \"entry_adf_tstat\": -2.921,\n      \"entry_half_life_hours\": 1.0,\n      \"execution_mode\": \"ALO\",\n      \"tif\": \"Alo\",\n      \"entry_limit_px_a\": 150.041808,\n      \"entry_limit_px_b\": 199.947585,\n      \"used_l2_fallback\": false,\n      \"margin_locked_usd\": 10000.0,\n      \"entry_px_a\": 150.0,\n      \"entry_px_b\": 200.0,\n      \"last_px_a\": 150.0,\n      \"last_px_b\": 200.0,\n      \"entry_z\": 28.154,\n      \"entry_reversion_prob\": null,\n      \"entry_conf_scale\": 1.0,\n      \"effective_stop_z\": 3.1,\n      \"hook_extended_entry\": false,\n      \"z_hook_partial_probe\": false,\n      \"partial_probe_fraction\": 1.0,\n      \"cum_cost_usd\": 1.0,\n      \"cum_slippage_usd\": 0.0,\n      \"cum_funding_usd\": 0.0,\n      \"cum_pair_pnl_usd\": 0.0,\n      \"cum_price_pnl_usd\": 0.0,\n      \"net_pnl_usd\": -1.0,\n      \"hours_held\": 0.0,\n      \"opened_ms\": 1796310000000,\n      \"last_accrual_ms\": 1796310000000,\n      \"opened_at_utc\": \"2026-12-03 15:00 UTC\",\n      \"build_sha\": \"dev\",\n      \"config_hash\": \"0913c3314bce\",\n      \"timeline_snapshots\": [\n        {\n          \"t_plus_h\": 0.0,\n          \"ts_ms\": 1796310000000,\n          \"observed_at_utc\": \"2026-12-03T15:00:00Z\",\n          \"spot_1h_apr\": null,\n          \"ewma_24h_apr\": null,\n          \"fixed_yu_apr\": null,\n          \"cum_funding_usd\": 0.0,\n          \"cum_fees_usd\": -1.0,\n          \"net_pnl_usd\": -1.0,\n          \"px_long\": 200.0,\n          \"px_short\": 150.0,\n          \"event\": \"open\"\n        }\n      ]\n    }\n  },\n  \"pair_cooldowns_ms\": {},\n  \"cum_pair_pnl_usd\": 0.0,\n  \"cum_price_pnl_usd\": 0.0,\n  \"cum_funding_usd\": 0.0,\n  \"cum_costs_usd\": 1.0,\n  \"cum_slippage_usd\": 0.0,\n  \"closed_pairs_count\": 0,\n  \"payback_achieved_count\": 0,\n  \"nav_guard_triggers\": 0,\n  \"last_tick_ms\": 1796310000000,\n  \"gate_rejections\": {},\n  \"recent_gate_rejections\": [],\n  \"margin_buffer_usd\": 9999.9,\n  \"treasury_lending_apr_pct\": 5.5,\n  \"unallocated_cash_usd\": 89999.0,\n  \"tick_reserve_yield_usd\": 0.0,\n  \"blended_portfolio_apr_pct\": 4.4,\n  \"net_delta_pct\": 0.0,\n  \"ex_ante_beta_btc\": 0.0,\n  \"last_risk_check_ms\": 0,\n  \"last_idle_accrual_ms\": 1796310000000,\n  \"observed_at_utc\": \"2026-12-03 15:00 UTC\",\n  \"nav_guard_pending_ms\": null,\n  \"nav_guard_pending_ret_pct\": null,\n  \"last_clamped_ms\": 0,\n  \"summary\": {\n    \"strategy_id\": \"stat_arb_paper\",\n    \"equity_usd\": 99999.0,\n    \"starting_capital_usd\": 100000.0,\n    \"return_pct\": -0.001,\n    \"share_price\": 0.99999,\n    \"open_pairs\": 1,\n    \"gross_leverage\": 0.2,\n    \"net_delta_pct\": 0.0,\n    \"ex_ante_beta_btc\": 0.0,\n    \"cum_pair_pnl_usd\": 0.0,\n    \"cum_price_pnl_usd\": 0.0,\n    \"cum_funding_usd\": 0.0,\n    \"cum_costs_usd\": 1.0,\n    \"reserve_yield_usd\": 0.0,\n    \"last_tick_ms\": 1796310000000,\n    \"last_risk_check_ms\": 0,\n    \"observed_at_utc\": \"2026-12-03 15:00 UTC\",\n    \"exit_only\": false\n  },\n  \"risk_telemetry\": {\n    \"gross_leverage\": 0.2,\n    \"open_pairs\": 1,\n    \"max_open_pairs\": 6,\n    \"open_clusters\": [\n      \"hip3_semis\"\n    ],\n    \"idle_cash_usd\": 9999.9,\n    \"swept_treasury_usd\": 79999.1,\n    \"reserve_apr_pct\": 5.5,\n    \"reserve_yield_usd\": 0.0,\n    \"net_delta_pct\": 0.0,\n    \"ex_ante_beta_btc\": 0.0,\n    \"nav_guard_triggered\": false,\n    \"nav_guard_reason\": \"\"\n  },\n  \"build_sha\": \"dev\",\n  \"config_hash\": \"0913c3314bce\",\n  \"gate_hourly_buckets_since_ms\": 1,\n  \"signals_passed_count\": 1,\n  \"gate_hourly_buckets\": {\n    \"498975\": {\n      \"rejected\": 0,\n      \"passed\": 1\n    }\n  },\n  \"recent_gate_passes\": [\n    {\n      \"ts_ms\": 1796310000000,\n      \"symbol\": \"xyz:NVDA/xyz:AVGO\",\n      \"venue\": \"\",\n      \"apr_pct\": 0.0\n    }\n  ]\n}"
+  },
+  "sa_builder/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "observed_at_utc",
+     "equity_usd",
+     "free_cash_usd",
+     "swept_treasury_usd",
+     "tick_idle_yield_usd",
+     "open_pairs",
+     "gross_notional_usd",
+     "gross_leverage",
+     "tick_mtm_usd",
+     "tick_price_pnl_usd",
+     "tick_funding_usd",
+     "tick_costs_usd",
+     "exit_only",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "observed_at_utc": "str",
+     "equity_usd": "float64",
+     "free_cash_usd": "float64",
+     "swept_treasury_usd": "float64",
+     "tick_idle_yield_usd": "float64",
+     "open_pairs": "int64",
+     "gross_notional_usd": "float64",
+     "gross_leverage": "float64",
+     "tick_mtm_usd": "float64",
+     "tick_price_pnl_usd": "float64",
+     "tick_funding_usd": "float64",
+     "tick_costs_usd": "float64",
+     "exit_only": "bool",
+     "nav_guard_triggered": "bool",
+     "build_sha": "str",
+     "config_hash": "str"
+    },
+    "data": [
+     [
+      1796310000000,
+      "2026-12-03 15:00 UTC",
+      99999.0,
+      9999.9,
+      79999.1,
+      0.0,
+      1,
+      20000.0,
+      0.2,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      false,
+      false,
+      "dev",
+      "0913c3314bce"
+     ]
+    ]
+   }
+  },
+  "sa_builder/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "observed_at_utc",
+     "action",
+     "pair",
+     "notional_usd",
+     "vol_scale",
+     "cost_usd",
+     "slippage_usd",
+     "netted_fee_savings_usd",
+     "final_net_pnl_usd",
+     "paid_back",
+     "execution_mode",
+     "tif",
+     "entry_limit_px_a",
+     "entry_limit_px_b",
+     "used_l2_fallback",
+     "reason",
+     "build_sha",
+     "config_hash"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "observed_at_utc": "str",
+     "action": "str",
+     "pair": "str",
+     "notional_usd": "float64",
+     "vol_scale": "float64",
+     "cost_usd": "float64",
+     "slippage_usd": "float64",
+     "netted_fee_savings_usd": "float64",
+     "final_net_pnl_usd": "float64",
+     "paid_back": "bool",
+     "execution_mode": "str",
+     "tif": "str",
+     "entry_limit_px_a": "float64",
+     "entry_limit_px_b": "float64",
+     "used_l2_fallback": "bool",
+     "reason": "str",
+     "build_sha": "str",
+     "config_hash": "str"
+    },
+    "data": [
+     [
+      1796310000000,
+      "2026-12-03 15:00 UTC",
+      "OPEN",
+      "xyz:NVDA/xyz:AVGO",
+      10000.0,
+      1.0,
+      1.0,
+      0.0,
+      0.0,
+      -1.0,
+      false,
+      "ALO",
+      "Alo",
+      150.041808,
+      199.947585,
+      false,
+      "z=+28.15",
+      "dev",
+      "0913c3314bce"
+     ]
+    ]
+   }
+  }
+ }
+}

@@ -19,7 +19,7 @@ from hl_quant.apps.cex_dex.funding import (
     _resolve_discrete_coupon_sum,
 )
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
+from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield
 from hl_quant.hl_telemetry_diagnostics import update_position_excursion
 from hl_quant.portfolio.accounting import TickPnl
 

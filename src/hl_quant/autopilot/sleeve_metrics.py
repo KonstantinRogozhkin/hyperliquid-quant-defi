@@ -881,7 +881,7 @@ def collect_desk_sleeve_metrics(
     # HyperEVM Yield Stack health & net APR (gated by the hl_hyperevm_defi peg)
     evm_snap = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
     if not tier0_candidates and evm_snap:
-        # Fallback to hl_hyperevm_defi/snapshot.json (matching hl_payback.resolve_live_reserve_benchmark_apr)
+        # Fallback to hl_hyperevm_defi/snapshot.json (matching autopilot.reserve_yield.resolve_live_reserve_benchmark_apr)
         for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
             val = as_float(evm_snap.get(key))
             if val > 0.0:
