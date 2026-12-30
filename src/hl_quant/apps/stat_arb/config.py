@@ -220,7 +220,7 @@ class StatArbPaperConfig:
     # F4: Centralized Treasury / Tier-0 Lending auto-sweep
     enable_treasury_auto_sweep: bool = True
     treasury_margin_buffer_share: float = 0.10
-    idle_cash_lending_apr_pct: float | None = None  # None = resolve live via hl_payback.resolve_live_reserve_benchmark_apr (fallback 5.5%)
+    idle_cash_lending_apr_pct: float | None = None  # None = resolve live via autopilot.reserve_yield.resolve_live_reserve_benchmark_apr (fallback 5.5%)
     # F12: ALO Maker execution, cointegration/vol-jump exit, vol-scaled sizing, TP cost gate
     use_alo_maker: bool = True
     alo_urgency: float = 0.5

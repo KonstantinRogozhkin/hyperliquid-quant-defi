@@ -22,7 +22,7 @@ from hl_quant.apps.hip3.state import _load_or_init_state, _resolve_hip3_data_roo
 from hl_quant.apps.hip3.valuation import apply_nav_guard, mark_positions
 from hl_quant.common.http import make_client
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
+from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield
 from hl_quant.data.uw_feed import load_uw_snapshot
 from hl_quant.storage.paper_ledger import serialized_tick
 

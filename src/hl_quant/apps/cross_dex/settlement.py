@@ -8,7 +8,7 @@ from typing import Any
 from hl_quant.apps.cross_dex.context import CrossDexTick
 from hl_quant.apps.cross_dex.pricing import _pair_gross_notional_usd
 from hl_quant.common.num import as_float
-from hl_quant.hl_payback import apply_idle_cash_reserve_sweep_to_state
+from hl_quant.portfolio.reserve_sweep import apply_idle_cash_reserve_sweep_to_state
 from hl_quant.storage.paper_ledger import commit_paper_tick
 
 

@@ -15,7 +15,7 @@ from hl_quant.apps.cross_dex.pricing import (
     estimate_carry_half_life_hours,
 )
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
-from hl_quant.hl_payback import compute_carry_net_roe_apr
+from hl_quant.portfolio.carry_forecast import compute_carry_net_roe_apr
 
 
 def admit_entry(

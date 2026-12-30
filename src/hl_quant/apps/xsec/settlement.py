@@ -10,7 +10,7 @@ from hl_quant.apps.xsec.factor_limits import record_fill_exposures
 from hl_quant.apps.xsec.state import build_summary
 from hl_quant.apps.xsec.stop_validation import record_stop_forward
 from hl_quant.common.num import as_float
-from hl_quant.hl_payback import apply_idle_cash_reserve_sweep_to_state
+from hl_quant.portfolio.reserve_sweep import apply_idle_cash_reserve_sweep_to_state
 from hl_quant.hl_telemetry_diagnostics import stamp_strategy_tick_artifacts
 from hl_quant.portfolio.accounting import TickPnl
 from hl_quant.storage.paper_ledger import commit_paper_tick

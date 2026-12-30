@@ -17,8 +17,20 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.portfolio.payback_bridge import attribute_active_sleeve_pnl, attribute_remaining_autopilot_pnl, gate_fee_ratio, is_metamodel_disabled, metamodel_churn_row, observed_daily_income, paid_back_count, rebalance_pace, resolve_hlp_reserve_earned_usd
-from hl_quant.common.num import strict_float
-from hl_quant.portfolio.carry_forecast import projected_spread_apr
+from hl_quant.autopilot.reserve_yield import (
+    accrue_idle_cash_reserve_yield as accrue_idle_cash_reserve_yield,
+    compute_tier0_lending_apr_from_snapshots as compute_tier0_lending_apr_from_snapshots,
+    reserve_yield_blocked as reserve_yield_blocked,
+    resolve_live_reserve_benchmark_apr as resolve_live_reserve_benchmark_apr,
+)
+from hl_quant.common.num import lenient_float as _sf, strict_float
+from hl_quant.portfolio.carry_forecast import (
+    compute_carry_net_roe_apr as compute_carry_net_roe_apr,
+    projected_spread_apr,
+)
+from hl_quant.portfolio.reserve_sweep import (
+    apply_idle_cash_reserve_sweep_to_state as apply_idle_cash_reserve_sweep_to_state,
+)
 from hl_quant.portfolio.sleeve_ledger_costs import _TS_COL_CANDIDATES, _observed_rotation, _parse_utc_ms, _post_bootstrap_cost_usd, _sleeve_churn_cost_usd, _ticks_observed_days
 from hl_quant.portfolio.fund_positions import SleeveBook, build_fund_positions, is_resting_order, yield_stack_rows
 from hl_quant.portfolio.compare_equity import testnet_daily_equity
@@ -42,16 +54,6 @@ SANDBOX_PAPER_STRATEGY_IDS: frozenset[str] = frozenset(
 )
 
 
-def _sf(raw: Any, default: float = 0.0) -> float:
-    if raw is None or isinstance(raw, bool):
-        return default
-    try:
-        val = float(raw)
-    except (TypeError, ValueError, OverflowError):
-        return default
-    return val if math.isfinite(val) else default
-
-
 def estimate_concave_impact_bps(
     order_usd: float,
     top5_depth_usd: float,
@@ -67,147 +69,6 @@ def estimate_concave_impact_bps(
     eff_eta = min(0.85, max(0.35, _sf(eta, 0.5)))
     sig = max(0.0, _sf(sigma_bps, 15.0))
     return round(min(500.0, sig * ((q / d) ** eff_eta)), 3)
-
-
-_HYPEREVM_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
-    ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
-    ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-    ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-    ("morpho_feusdt0_apy_pct", "morpho_feusdt0_tvl_usd"),
-    ("hyperbeat_usdc_apy_pct", "hyperbeat_usdc_tvl_usd"),
-    ("felix_feusd_stability_apy_pct", "felix_feusd_stability_tvl_usd"),
-    ("hyperliquid_earn_usdc_apy_pct", "hyperliquid_earn_usdc_tvl_usd"),
-)
-
-_CROSS_CHAIN_TIER0_POOL_KEYS: tuple[tuple[str, str], ...] = (
-    ("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),
-)
-
-
-def compute_tier0_lending_apr_from_snapshots(
-    ys_doc: dict[str, Any] | None,
-    evm_doc: dict[str, Any] | None = None,
-    *,
-    default_tier0_apr_pct: float = 10.42,
-    min_tvl_usd: float = 1_000_000.0,
-) -> float | None:
-    """Resolve live Tier-0 lending APR across all 7 HyperEVM pools + cross-chain Tier-0 top-3 average."""
-    from hl_quant.hl_hyperevm_yield_stack import is_tier0_lending_pool_eligible
-
-    tier0_candidates: list[float] = []
-    cross_chain_tier0: list[float] = []
-    if isinstance(ys_doc, dict):
-        ys_in = ys_doc["inputs"] if isinstance(ys_doc.get("inputs"), dict) else ys_doc
-        for apy_key, tvl_key in _HYPEREVM_TIER0_POOL_KEYS:
-            if not is_tier0_lending_pool_eligible(ys_in, apy_key):
-                continue
-            apy_v = _sf(ys_in.get(apy_key), 0.0)
-            tvl_v = ys_in.get(tvl_key)
-            if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= min_tvl_usd):
-                tier0_candidates.append(min(25.0, apy_v))
-        for apy_key, tvl_key in _CROSS_CHAIN_TIER0_POOL_KEYS:
-            apy_v = _sf(ys_in.get(apy_key), 0.0)
-            tvl_v = ys_in.get(tvl_key)
-            if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= max(min_tvl_usd, 5_000_000.0)):
-                cross_chain_tier0.append(min(25.0, apy_v))
-
-    if not tier0_candidates and isinstance(evm_doc, dict):
-        for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
-            val = _sf(evm_doc.get(key), 0.0)
-            if val > 0.0:
-                tier0_candidates.append(min(25.0, val))
-        evm_in = evm_doc["inputs"] if isinstance(evm_doc.get("inputs"), dict) else evm_doc
-        for apy_key, tvl_key in _HYPEREVM_TIER0_POOL_KEYS:
-            if not is_tier0_lending_pool_eligible(evm_in, apy_key):
-                continue
-            apy_v = _sf(evm_in.get(apy_key), 0.0)
-            tvl_v = evm_in.get(tvl_key)
-            if apy_v > 0.0 and (tvl_v is None or _sf(tvl_v, 0.0) >= min_tvl_usd):
-                tier0_candidates.append(min(25.0, apy_v))
-
-    if cross_chain_tier0:
-        hevm_best = max(tier0_candidates) if tier0_candidates else float(default_tier0_apr_pct)
-        top_pools = sorted([hevm_best, *cross_chain_tier0], reverse=True)[:3]
-        return sum(top_pools) / len(top_pools)
-    if tier0_candidates:
-        return max(tier0_candidates)
-    return None
-
-
-def resolve_live_reserve_benchmark_apr(
-    data_root: Path | None,
-    *,
-    default_tier0_apr_pct: float = 10.42,
-    default_hlp_apr_pct: float = 11.0,
-) -> tuple[float, float, float]:
-    """Resolve live Tier-0 stable lending APR, HLP APR, and ``max(tier0_apr, hlp_apr)``."""
-    tier0_apr = float(default_tier0_apr_pct)
-    hlp_apr = float(default_hlp_apr_pct)
-    if data_root is None:
-        return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-
-    roots = [data_root]
-    paper_sub = data_root / "paper"
-    if paper_sub != data_root:
-        roots.append(paper_sub)
-
-    for root in roots:
-        ys_doc = read_json_safe(root / "hl_hyperevm_yield_stack" / "snapshot.json")
-        evm_doc = read_json_safe(root / "hl_hyperevm_defi" / "snapshot.json")
-        resolved_t0 = compute_tier0_lending_apr_from_snapshots(
-            ys_doc,
-            evm_doc,
-            default_tier0_apr_pct=float(default_tier0_apr_pct),
-        )
-        if resolved_t0 is not None:
-            tier0_apr = resolved_t0
-            break
-
-    for root in roots:
-        oc_doc = read_json_safe(root / "hl_onchain_events" / "latest_snapshot.json")
-        if oc_doc:
-            mm_pnl = dict_or_empty(oc_doc.get("hlp_mm_pnl"))
-            for cand in (oc_doc.get("hlp_apr_pct"), oc_doc.get("hlp_apr"), mm_pnl.get("hlp_apr_pct")):
-                val = _sf(cand, 0.0)
-                if val > 0.0:
-                    hlp_apr = val
-                    return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-        evm_doc = read_json_safe(root / "hl_hyperevm_defi" / "snapshot.json")
-        if evm_doc:
-            val = _sf(evm_doc.get("hlp_apr_pct"), 0.0)
-            if val > 0.0:
-                hlp_apr = val
-                return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-            for vault in (evm_doc.get("vaults") or []):
-                if isinstance(vault, dict) and "hlp" in str(vault.get("name") or "").lower():
-                    v_apr = _sf(vault.get("apr_pct"), 0.0)
-                    if v_apr > 0.0:
-                        hlp_apr = v_apr
-                        return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-        ys_doc = read_json_safe(root / "hl_hyperevm_yield_stack" / "snapshot.json")
-        if ys_doc:
-            ys_in = ys_doc["inputs"] if isinstance(ys_doc.get("inputs"), dict) else ys_doc
-            val = _sf(ys_in.get("hlp_apr_pct"), 0.0)
-            if val > 0.0:
-                hlp_apr = val
-                return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-
-    return tier0_apr, hlp_apr, max(tier0_apr, hlp_apr)
-
-
-def compute_carry_net_roe_apr(
-    *,
-    spread_apr_pct: float,
-    leg_notional_usd: float,
-    total_locked_capital_usd: float,
-    rt_cost_bps: float,
-    amort_days: float = 14.0,
-    collateral_yield_apr_pct: float = 0.0,
-) -> float:
-    """Compute Net ROE (%) on full locked capital across BOTH legs after amortized RT cost."""
-    gross_annual = float(leg_notional_usd) * ((float(spread_apr_pct) + float(collateral_yield_apr_pct)) / 100.0)
-    amort_cost_annual = float(leg_notional_usd) * (float(rt_cost_bps) / 1e4) * (365.0 / max(1.0, float(amort_days)))
-    return ((gross_annual - amort_cost_annual) / max(float(total_locked_capital_usd), 1e-9)) * 100.0
 
 
 def evaluate_carry_survival_ev(
@@ -256,158 +117,6 @@ def evaluate_carry_survival_ev(
         mean_reversion_decay_rate=mean_reversion_decay_rate,
         min_breakeven_survival_prob=min_breakeven_survival_prob,
     )
-
-
-def reserve_yield_blocked(data_root: Path | None, now_ms: int) -> bool:
-    """True while the fund's reserve guard refuses Tier-0 yield (USDT0 off peg, stale quote or protocol data).
-
-    The fund books 0 on its own reserve then, and it also takes the books' return, so their idle cash must
-    not keep earning a rate nobody observed. A data root without the worker's peg quote has no guard.
-    """
-    from hl_quant.autopilot.reserve_guard import QUOTE_FILE, reserve_guard
-
-    if data_root is None or not (data_root / QUOTE_FILE).is_file():
-        return False
-    return reserve_guard(data_root, now_ms).blocked
-
-
-def accrue_idle_cash_reserve_yield(
-    state: dict[str, Any],
-    *,
-    now_ms: int,
-    locked_capital_usd: float,
-    equity_usd: float,
-    reserve_apr_pct: float | None = None,
-    data_root: Path | None = None,
-    has_open_positions: bool = False,
-    margin_buffer_share: float = 0.05,
-    dt_cap_hours: float = 24.0,
-    prev_tick_ms: int | None = None,
-    enabled: bool = True,
-) -> dict[str, Any]:
-    """Compute idempotent Tier-0 reserve yield accrual on unallocated sleeve cash.
-
-    Resolves live Tier-0 stablecoin lending APR via ``resolve_live_reserve_benchmark_apr`` when
-    ``reserve_apr_pct`` is ``None``. A blocked reserve guard makes any rate 0, as in the fund: the CLIs pass a number.
-    Never double-accrues when ``now_ms <= last_idle_accrual_ms``.
-    """
-    if not enabled:
-        eff_apr = 0.0
-    elif reserve_yield_blocked(data_root, now_ms):
-        eff_apr = 0.0
-    elif reserve_apr_pct is not None:
-        eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0))
-    else:
-        eff_apr = max(0.0, resolve_live_reserve_benchmark_apr(data_root)[0])
-
-    last_ms = int(_sf(state.get("last_idle_accrual_ms"), 0.0))
-    cap_h = max(0.0, _sf(dt_cap_hours, 24.0))
-    if last_ms > 0:
-        dt_hours = 0.0 if now_ms <= last_ms else min(cap_h, (now_ms - last_ms) / 3_600_000.0)
-    elif prev_tick_ms is not None and prev_tick_ms > 0 and now_ms > prev_tick_ms:
-        dt_hours = min(cap_h, (now_ms - prev_tick_ms) / 3_600_000.0)
-    else:
-        dt_hours = 0.0
-
-    eq = max(0.0, _sf(equity_usd, 0.0))
-    locked = max(0.0, _sf(locked_capital_usd, 0.0))
-    unallocated = max(0.0, eq - locked)
-    buf_share = min(0.10, max(0.0, _sf(margin_buffer_share, 0.05)))
-    buf_usd = 0.0 if not has_open_positions else min(unallocated, eq * buf_share)
-    computed_swept = max(0.0, unallocated - buf_usd) if (enabled and eff_apr > 0.0) else 0.0
-    prev_swept_raw = state.get("swept_treasury_usd")
-    prev_swept = max(0.0, _sf(prev_swept_raw, 0.0)) if prev_swept_raw is not None else -1.0
-
-    if enabled and eff_apr > 0.0:
-        if prev_swept > 0.0:
-            accrual_base = min(prev_swept, unallocated) if unallocated > 0.0 else 0.0
-        else:
-            accrual_base = computed_swept
-        tick_yield = accrual_base * (eff_apr / 100.0) * (dt_hours / 8_760.0) if dt_hours > 0.0 else 0.0
-    else:
-        accrual_base = 0.0
-        tick_yield = 0.0
-
-    return {
-        "reserve_apr_pct": round(eff_apr, 4),
-        "dt_hours": round(dt_hours, 6),
-        "accrual_base_usd": round(accrual_base, 4),
-        "tick_reserve_yield_usd": round(tick_yield, 6),
-        "prev_swept_usd": round(max(0.0, prev_swept), 4) if prev_swept >= 0.0 else 0.0,
-        "last_idle_accrual_ms": last_ms,
-    }
-
-
-def apply_idle_cash_reserve_sweep_to_state(
-    state: dict[str, Any],
-    *,
-    now_ms: int,
-    locked_capital_usd: float,
-    equity_usd: float,
-    reserve_apr_pct: float,
-    tick_reserve_yield_usd: float,
-    has_open_positions: bool,
-    margin_buffer_share: float = 0.05,
-    prev_swept_usd: float = 0.0,
-    prev_last_idle_ms: int = 0,
-    signal_triggered: bool = False,
-    nav_guard_triggered: bool = False,
-    enabled: bool = True,
-) -> dict[str, Any]:
-    """Persist standardized Tier-0 idle-cash sweep & reserve yield telemetry onto a sleeve state."""
-    eq = max(0.0, _sf(equity_usd, 0.0))
-    locked = max(0.0, _sf(locked_capital_usd, 0.0))
-    unallocated = max(0.0, eq - locked)
-    eff_apr = max(0.0, _sf(reserve_apr_pct, 0.0)) if enabled else 0.0
-    buf_share = min(0.10, max(0.0, _sf(margin_buffer_share, 0.05)))
-    if enabled:
-        buf_usd = 0.0 if not has_open_positions else min(unallocated, eq * buf_share)
-        swept_usd = max(0.0, unallocated - buf_usd)
-        free_cash_usd = buf_usd
-    else:
-        buf_usd = 0.0
-        swept_usd = 0.0
-        free_cash_usd = unallocated
-
-    prev_sw = max(0.0, _sf(prev_swept_usd, 0.0))
-    pulled_back = max(0.0, prev_sw - swept_usd) if (enabled and prev_sw > swept_usd) else 0.0
-    in_treasury = bool(enabled and (not has_open_positions) and swept_usd > 0.0)
-    eff_tick_yield = 0.0 if nav_guard_triggered else max(0.0, _sf(tick_reserve_yield_usd, 0.0))
-
-    prev_cum = max(
-        0.0,
-        _sf(state.get("cum_idle_yield_usd"), _sf(state.get("reserve_yield_usd"), 0.0)),
-    )
-    new_cum = round(prev_cum + eff_tick_yield, 4)
-
-    state["idle_cash_usd"] = round(swept_usd if enabled else unallocated, 4)
-    state["free_cash_usd"] = round(free_cash_usd, 4)
-    state["margin_buffer_usd"] = round(buf_usd, 4)
-    state["swept_treasury_usd"] = round(swept_usd, 4)
-    state["swept_to_treasury_usd"] = round(swept_usd, 4)
-    state["pooled_treasury_usd"] = round(swept_usd, 4)
-    state["in_centralized_treasury"] = in_treasury
-    state["capital_pullback_on_signal"] = bool(signal_triggered and pulled_back > 0.0)
-    state["capital_pulled_back_usd"] = round(pulled_back, 4)
-    state["reserve_apr_pct"] = round(eff_apr, 4)
-    state["treasury_lending_apr_pct"] = round(eff_apr, 2)
-    state["tick_reserve_yield_usd"] = round(eff_tick_yield, 4)
-    state["tick_idle_yield_usd"] = round(eff_tick_yield, 4)
-    state["reserve_yield_usd"] = new_cum
-    state["idle_cash_yield_usd"] = new_cum
-    state["cum_idle_yield_usd"] = new_cum
-    state["cum_tier0_lending_yield_usd"] = round(
-        max(new_cum, _sf(state.get("cum_tier0_lending_yield_usd"), 0.0)), 4
-    )
-    state["last_idle_accrual_ms"] = int(prev_last_idle_ms) if nav_guard_triggered else int(now_ms)
-    return {
-        "idle_cash_usd": state["idle_cash_usd"],
-        "free_cash_usd": state["free_cash_usd"],
-        "swept_treasury_usd": state["swept_treasury_usd"],
-        "reserve_apr_pct": state["reserve_apr_pct"],
-        "tick_reserve_yield_usd": state["tick_reserve_yield_usd"],
-        "reserve_yield_usd": state["reserve_yield_usd"],
-    }
 
 
 def _fmt_cap_tag(cap: float) -> str:

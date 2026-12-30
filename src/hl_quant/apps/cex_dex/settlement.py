@@ -10,7 +10,7 @@ from hl_quant.apps.cex_dex.state import _compute_30d_leverage_stats
 from hl_quant.apps.cex_dex.valuation import PairBook
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.num import as_float
-from hl_quant.hl_payback import apply_idle_cash_reserve_sweep_to_state
+from hl_quant.portfolio.reserve_sweep import apply_idle_cash_reserve_sweep_to_state
 from hl_quant.storage.paper_ledger import commit_paper_tick
 
 
