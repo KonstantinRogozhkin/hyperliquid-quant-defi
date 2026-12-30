@@ -340,6 +340,10 @@ class FrozenEnv:
     def __exit__(self, *exc: object) -> None:
         for obj, attr, value in reversed(self._saved):
             setattr(obj, attr, value)
+        # The latency benchmark is cached per process for minutes: measured on the stopped clock, it would read 0 in
+        # the next test of this process.
+        if (tear_sheet := sys.modules.get("hl_quant.hl_tear_sheet")) is not None:
+            tear_sheet._latency_cache = None  # type: ignore[attr-defined]
         for k in [k for k in os.environ if k.startswith("HL_")]:
             del os.environ[k]
         os.environ.update(self._saved_env)
