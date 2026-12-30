@@ -167,6 +167,30 @@ REGISTRY: tuple[EnvVar, ...] = (
     EnvVar("HL_UW_FEED_ENABLED", "bool", "true", "Enable daily Unusual Whales REST sync job when token is set."),
     EnvVar("HL_UW_MAX_TICKERS", "int", "40", "Max US equity tickers synced daily by uw_feed_daily."),
     EnvVar(
+        "FINZDATA_API_KEY",
+        "str",
+        "",
+        "FinzData REST/MCP API key (fz_...) for daily finzdata_feed_daily sync and market data.",
+    ),
+    EnvVar(
+        "HL_FINZDATA_FEED_ENABLED",
+        "bool",
+        "false",
+        "Enable opt-in daily FinzData REST sync job (finzdata_feed_daily) when key is set.",
+    ),
+    EnvVar(
+        "HL_FINZDATA_MAX_TICKERS",
+        "int",
+        "40",
+        "Max equity/ETF tickers synced daily by finzdata_feed_daily.",
+    ),
+    EnvVar(
+        "HL_FINZDATA_PRIMARY_MARKET_FEED",
+        "bool",
+        "false",
+        "Prefer FinzData over Yahoo Finance for forward-paper daily bars when FINZDATA_API_KEY is set.",
+    ),
+    EnvVar(
         "HL_ENABLE_TESTNET_EXECUTION",
         "bool",
         "false",
@@ -367,6 +391,27 @@ def uw_max_tickers() -> int:
         return max(10, int(raw))
     except ValueError:
         return 40
+
+
+def finzdata_api_key(environ: Mapping[str, str] | None = None) -> str:
+    """``FINZDATA_API_KEY``: FinzData REST/MCP API key (never logged or serialized)."""
+    env = os.environ if environ is None else environ
+    return str(env.get("FINZDATA_API_KEY") or "").strip()
+
+
+def finzdata_feed_enabled(default: bool = False) -> bool:
+    """``HL_FINZDATA_FEED_ENABLED``: enable opt-in daily FinzData REST sync job."""
+    return env_bool("HL_FINZDATA_FEED_ENABLED", default)
+
+
+def finzdata_max_tickers(default: int = 40) -> int:
+    """``HL_FINZDATA_MAX_TICKERS``: cap on equity/ETF tickers synced daily by ``finzdata_feed_daily``."""
+    return env_int("HL_FINZDATA_MAX_TICKERS", default, min=10, max=200)
+
+
+def finzdata_primary_market_feed(default: bool = False) -> bool:
+    """``HL_FINZDATA_PRIMARY_MARKET_FEED``: prefer FinzData over Yahoo Finance for daily bars."""
+    return env_bool("HL_FINZDATA_PRIMARY_MARKET_FEED", default)
 
 
 def crowdcent_daily_enabled(default: bool = False) -> bool:

@@ -24,9 +24,11 @@ import uuid
 
 import pandas as pd
 
+from hl_quant.common.env import finzdata_api_key, finzdata_primary_market_feed
 from hl_quant.common.http import make_client
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.data.defillama import resolve_defillama_request
+from hl_quant.data.finzdata_feed import fetch_finzdata_daily_bars_for_yf_tickers
 
 logger = logging.getLogger("hl_quant.alpha.forward_paper.market_feeds")
 
@@ -247,6 +249,26 @@ def fetch_yf_daily_cached(
     ok_n = 0
     err_n = 0
     last_err: str | None = None
+    finzdata_tickers_ok = 0
+
+    fz_key = finzdata_api_key()
+    if ordered and finzdata_primary_market_feed(False) and fz_key:
+        start_fz = (pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=760)).strftime("%Y-%m-%d")
+        end_fz = pd.Timestamp(now_utc).tz_convert("UTC").floor("D").strftime("%Y-%m-%d")
+        fz_df = fetch_finzdata_daily_bars_for_yf_tickers(
+            ordered,
+            start_date=start_fz,
+            end_date=end_fz,
+            api_key=fz_key,
+            timeout_s=timeout_s,
+        )
+        if not fz_df.empty:
+            fz_covered = set(fz_df["ticker"].dropna().astype(str).unique())
+            new_rows.extend(fz_df.to_dict(orient="records"))
+            reloaded.update(fz_covered)
+            finzdata_tickers_ok = len(fz_covered)
+            ok_n += finzdata_tickers_ok
+            ordered = [tk for tk in ordered if tk not in fz_covered]
 
     with make_client(timeout=timeout_s, retries=1) as client:
         pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
@@ -300,22 +322,24 @@ def fetch_yf_daily_cached(
     total_ok = _fresh_symbols(combined, "ticker", wanted, now_utc, max_age_days=5)
     complete = bool(wanted) and not timed_out and (ok_n / len(wanted)) >= 0.85 and (total_ok / len(wanted)) >= 0.85
     if complete:
-        _write_meta(meta_path, now_utc, {"tickers_ok": total_ok, "tickers_total": len(wanted)})
+        meta_extra: dict[str, Any] = {"tickers_ok": total_ok, "tickers_total": len(wanted)}
+        if finzdata_tickers_ok > 0:
+            meta_extra["finzdata_tickers"] = finzdata_tickers_ok
+        _write_meta(meta_path, now_utc, meta_extra)
 
     status = "ok" if (wanted and total_ok / len(wanted) >= 0.80) else ("degraded" if total_ok > 0 else "down")
-    return (
-        combined,
-        _extract_yf_marks(combined),
-        {
-            "status": status,
-            "tickers_ok": total_ok,
-            "tickers_total": len(wanted),
-            "fetched": ok_n,
-            "errors": err_n,
-            "last_error": last_err,
-            "cached": False,
-        },
-    )
+    health: dict[str, Any] = {
+        "status": status,
+        "tickers_ok": total_ok,
+        "tickers_total": len(wanted),
+        "fetched": ok_n,
+        "errors": err_n,
+        "last_error": last_err,
+        "cached": False,
+    }
+    if finzdata_tickers_ok > 0:
+        health["finzdata_tickers"] = finzdata_tickers_ok
+    return (combined, _extract_yf_marks(combined), health)
 
 
 def _fetch_one_hl_candle(

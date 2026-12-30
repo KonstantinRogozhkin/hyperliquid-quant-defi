@@ -26,10 +26,15 @@ V5_ARMS = ("v5_study_control", "v5_study_half_xs", "v5_study_no_shock", "v5_stud
 # What the DVOL-VRP and Cboe SKEW filters add to the same V5 control. The arm without XS shows whether a filter beats
 # simply not holding what it scales down.
 V5_FILTER_ARMS = ("v5_study_control", "lab_v5_dvol_vrp", "lab_v5_cboe_skew", "v5_study_no_xs")
+V5_FINZDATA_ARMS = ("v5_study_control", "lab_v5_finzdata_macro", "v5_study_no_xs")
 V5_DEC30_ARMS = ("v5_dec30_control", "v5_dec30_no_shock", "v5_dec30_xs10", "v5_dec30_no_clv")
 STUDIES = {
     "v5_dec30_study": V5_DEC30_ARMS,
-    "funding_study": FUNDING_ARMS, "v5_study": V5_ARMS, "v5_filter_study": V5_FILTER_ARMS, "v6_study": V6_ARMS,
+    "funding_study": FUNDING_ARMS,
+    "v5_study": V5_ARMS,
+    "v5_filter_study": V5_FILTER_ARMS,
+    "v5_finzdata_study": V5_FINZDATA_ARMS,
+    "v6_study": V6_ARMS,
 }
 SLEEVES = tuple(dict.fromkeys([*(k for k, _ in V1_TARGETS), *XS]))
 

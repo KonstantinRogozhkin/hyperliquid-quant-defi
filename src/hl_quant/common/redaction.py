@@ -10,6 +10,8 @@ _SK_KEY_RE = re.compile(r"\bsk-(?:proj-|ant-[A-Za-z0-9_-]*-)?[A-Za-z0-9_-]{20,}\
 _AIZA_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}")
 _UW_KEY_RE = re.compile(r"(?i)\bUW_API_KEY\s*[:=]\s*['\"]?[A-Za-z0-9._~+/=-]{4,}['\"]?")
+_FINZDATA_KEY_RE = re.compile(r"(?i)\bFINZDATA_API_KEY\s*[:=]\s*['\"]?[A-Za-z0-9._~+/=-]{4,}['\"]?")
+_FZ_TOKEN_RE = re.compile(r"\bfz_[A-Za-z0-9._-]{8,}")
 _HLRO_TOKEN_RE = re.compile(r"\bhlro_[A-Za-z0-9._-]{8,}")
 _EVM40_RE = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
 
@@ -27,11 +29,15 @@ def redact_secrets(text: str) -> str:
         s = _AIZA_KEY_RE.sub("AIza[REDACTED]", s)
     if "hlro_" in s:
         s = _HLRO_TOKEN_RE.sub("hlro_[REDACTED]", s)
+    if "fz_" in s:
+        s = _FZ_TOKEN_RE.sub("fz_[REDACTED]", s)
     s_low = s.lower()
     if "bearer" in s_low:
         s = _BEARER_RE.sub("Bearer [REDACTED]", s)
     if "uw_api_key" in s_low:
         s = _UW_KEY_RE.sub("UW_API_KEY=[REDACTED]", s)
+    if "finzdata_api_key" in s_low:
+        s = _FINZDATA_KEY_RE.sub("FINZDATA_API_KEY=[REDACTED]", s)
     return s
 
 

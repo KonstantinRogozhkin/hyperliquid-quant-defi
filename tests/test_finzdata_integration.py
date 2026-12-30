@@ -1,0 +1,371 @@
+"""Unit & integration tests for FinzData feed, macro filter, Yahoo fallback, scheduler job & creator MCP client."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+
+from hl_quant.alpha.forward_paper.market_feeds import fetch_yf_daily_cached
+from hl_quant.apps.finzdata_creator import (
+    PUBLIC_CREATOR_STRATEGIES,
+    assert_ip_safe_strategy,
+    build_dated_spec,
+    format_creator_application_email,
+    parse_mcp_tool_payload,
+    summarize_backtest_result,
+)
+from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
+from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfolio_specs
+from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.redaction import redact_secrets
+from hl_quant.data.finzdata_feed import (
+    FinzDataApiError,
+    build_finzdata_feed_view,
+    fetch_finzdata_daily_bars_for_yf_tickers,
+    run_finzdata_feed_sync,
+)
+from hl_quant.common.job_schedule import JOB_SCHEDULE_BY_NAME
+from hl_quant.portfolio.finzdata_macro_filter import (
+    MAX_FINZDATA_MACRO_AGE_DAYS,
+    evaluate_finzdata_macro_scale,
+    read_latest_finzdata_macro,
+)
+from hl_quant.scheduler import build_job_specs
+from hl_quant.scheduling.common import _redact_worker_error
+from hl_quant.scheduling.specs import _apply_optional_v2_scheduler_jobs
+
+NOW = datetime(2026, 12, 30, 21, 50, tzinfo=timezone.utc)
+NOW_MS = int(NOW.timestamp() * 1000)
+DAY_MS = 86_400_000
+
+
+def test_finzdata_secret_redaction() -> None:
+    raw = "Error with FINZDATA_API_KEY=fz_supersecretvalue123456 and bare fz_anothersecret987654"
+    red = redact_secrets(raw)
+    assert "fz_supersecretvalue123456" not in red
+    assert "fz_anothersecret987654" not in red
+    assert "[REDACTED]" in red
+    wred = _redact_worker_error(raw)
+    assert "fz_supersecretvalue123456" not in wred
+    assert "fz_anothersecret987654" not in wred
+
+
+def test_finzdata_feed_skips_cleanly_without_key(tmp_path: Path) -> None:
+    res = run_finzdata_feed_sync(tmp_path, now_utc=NOW, environ={})
+    assert res["status"] == "skipped_no_key"
+    assert not (tmp_path / "hl_finzdata_feed" / "snapshot.json").exists()
+
+
+def _mock_finzdata_fetcher(version: int = 1):
+    def _fetch(path: str, params: dict[str, Any]) -> Any:
+        if path == "/v1/model/latest":
+            return {
+                "as_of_date": "2026-12-30",
+                "labels": {
+                    "macro_quadrant": {"label": "STAGFLATION" if version == 1 else "REFLATION"},
+                    "growth_level": {"label": "BELOW_TREND"},
+                    "inflation_direction": {"label": "RISING"},
+                    "market_stress": {"label": "STRESSED", "probability": 0.9932},
+                    "fincond_direction": {"label": "FLAT"},
+                    "credit_direction": {"label": "FLAT"},
+                    "liquidity_direction": {"label": "FLAT"},
+                    "credit_stress": {"label": "BENIGN"},
+                },
+                "nowcast": {"macro_quadrant": "REFLATION"},
+            }
+        if path == "/v1/crypto/flows":
+            return {
+                "rows": [
+                    {
+                        "date": "2026-12-29",
+                        "btc_etf_7d_usd_m": 449.3 * version,
+                        "eth_etf_7d_usd_m": 19.7,
+                        "stablecoin_supply_bn": 278.74,
+                        "stablecoin_7d_chg_bn": -0.15,
+                    }
+                ]
+            }
+        if path == "/v1/index/bars":
+            sym = params["symbol"]
+            return {"columns": ["symbol", "date", "open", "high", "low", "close"], "rows": [[sym, "2026-12-29", 15.5, 16.0, 15.4, 15.55]]}
+        if path == "/v1/gex/daily":
+            tk = params["ticker"]
+            return {"rows": [{"date": "2026-12-29", "ticker": tk, "net_gex_bn": -94.0 if tk == "SPX" else 1.2, "flip": 7600.0}]}
+        if path == "/v1/short_interest":
+            tk = params["ticker"]
+            return {"rows": [{"date": "2026-12-29", "ticker": tk, "short_pct_float": 18.5 if tk == "MSTR" else 3.2}]}
+        if path == "/v1/cot":
+            return {"rows": [{"date": "2026-12-22", "market": params["market"], "net": 12345}]}
+        if path == "/v1/futures/bars":
+            return {"rows": [{"date": "2026-12-29", "root": params["root"], "close": 5900.0}]}
+        if path == "/v1/macro":
+            return {"rows": [{"date": "2026-12-25", "series": params["series"], "value": 1.0}]}
+        raise AssertionError(f"Unexpected path {path}")
+
+    return _fetch
+
+
+def test_finzdata_feed_full_sync_and_immutable_vintage(tmp_path: Path) -> None:
+    snap1 = run_finzdata_feed_sync(
+        tmp_path,
+        now_utc=NOW,
+        max_tickers=10,
+        endpoint_fetcher=_mock_finzdata_fetcher(version=1),
+        environ={"FINZDATA_API_KEY": "fz_test_key_1234567890"},
+    )
+    assert snap1["status"] == "ok"
+    assert snap1["errors_count"] == 0
+    assert snap1["vintage_files_written"] == 8
+    assert snap1["macro_model"]["macro_quadrant"] == "STAGFLATION"
+    assert snap1["macro_model"]["risk_off_count"] == 3
+    assert snap1["macro_model"]["market_stress_prob"] == pytest.approx(0.9932)
+    assert snap1["gex_summary"]["spx_net_gex_bn"] == pytest.approx(-94.0)
+    assert "MSTR" in snap1["short_interest_summary"]["high_si_tickers"]
+    assert snap1["index_latest"]["VIX"] == pytest.approx(15.55)
+
+    v_model = tmp_path / "hl_finzdata_feed" / "vintage" / "model_latest" / "2026-12-30.json"
+    orig_bytes = v_model.read_bytes()
+    manifest_before = read_json_safe(tmp_path / "hl_finzdata_feed" / "vintage" / "manifest.json")
+    assert isinstance(manifest_before, dict)
+    assert "model_latest/2026-12-30.json" in manifest_before["files"]
+
+    # Second same-day sync updates live files but MUST NOT overwrite immutable vintage files.
+    snap2 = run_finzdata_feed_sync(
+        tmp_path,
+        now_utc=NOW,
+        max_tickers=10,
+        endpoint_fetcher=_mock_finzdata_fetcher(version=2),
+        environ={"FINZDATA_API_KEY": "fz_test_key_1234567890"},
+    )
+    assert snap2["vintage_files_written"] == 0
+    assert snap2["macro_model"]["macro_quadrant"] == "REFLATION"
+    assert v_model.read_bytes() == orig_bytes
+
+    view = build_finzdata_feed_view(tmp_path, now_utc=NOW + timedelta(hours=2))
+    assert view["status"] == "ok"
+    assert view["age_hours"] == pytest.approx(2.0)
+
+
+def test_finzdata_feed_handles_plan_restricted_and_rate_limit(tmp_path: Path) -> None:
+    def _partial_fetch(path: str, params: dict[str, Any]) -> Any:
+        if path == "/v1/gex/daily":
+            raise FinzDataApiError("HTTP 403 on /v1/gex/daily", status_code=403, kind="plan_restricted")
+        if path == "/v1/short_interest":
+            raise FinzDataApiError("HTTP 429 on /v1/short_interest", status_code=429, kind="rate_limited")
+        return _mock_finzdata_fetcher(version=1)(path, params)
+
+    snap = run_finzdata_feed_sync(
+        tmp_path,
+        now_utc=NOW,
+        max_tickers=10,
+        endpoint_fetcher=_partial_fetch,
+        environ={"FINZDATA_API_KEY": "fz_test_key_1234567890"},
+    )
+    assert snap["status"] == "partial"
+    assert snap["datasets_status"]["gex_daily"]["status"] == "plan_restricted"
+    assert snap["datasets_status"]["short_interest"]["status"] == "rate_limited"
+    assert snap["datasets_status"]["model_latest"]["status"] == "ok"
+
+
+def test_finzdata_macro_filter_logic_and_freshness(tmp_path: Path) -> None:
+    assert evaluate_finzdata_macro_scale(macro_snapshot=None)["reason"] == "missing_finzdata_macro"
+    assert evaluate_finzdata_macro_scale(macro_snapshot={"macro_quadrant": "CALM"})["scale"] == 1.0
+
+    calm = evaluate_finzdata_macro_scale(
+        macro_snapshot={"market_stress_prob": 0.20, "risk_off_count": 1, "macro_quadrant": "GOLDILOCKS"}
+    )
+    assert calm["triggered"] is False
+    assert calm["scale"] == 1.0
+
+    by_prob = evaluate_finzdata_macro_scale(
+        macro_snapshot={"market_stress_prob": 0.9932, "risk_off_count": 3, "macro_quadrant": "STAGFLATION"}
+    )
+    assert by_prob["triggered"] is True
+    assert by_prob["scale"] == pytest.approx(0.65)
+
+    by_score = evaluate_finzdata_macro_scale(
+        macro_snapshot={"market_stress_prob": 0.10, "risk_off_count": 5, "macro_quadrant": "SLOWDOWN"}
+    )
+    assert by_score["triggered"] is True
+    assert by_score["scale"] == pytest.approx(0.65)
+
+    fresh_day = (NOW - timedelta(days=MAX_FINZDATA_MACRO_AGE_DAYS)).strftime("%Y-%m-%d")
+    stale_day = (NOW - timedelta(days=MAX_FINZDATA_MACRO_AGE_DAYS + 1)).strftime("%Y-%m-%d")
+    snap_path = tmp_path / "hl_finzdata_feed" / "snapshot.json"
+    write_json_atomic(snap_path, {"as_of_date": fresh_day, "macro_model": {"as_of_date": fresh_day, "risk_off_count": 4}})
+    assert read_latest_finzdata_macro(tmp_path, now_ms=NOW_MS) is not None
+    write_json_atomic(snap_path, {"as_of_date": stale_day, "macro_model": {"as_of_date": stale_day, "risk_off_count": 4}})
+    assert read_latest_finzdata_macro(tmp_path, now_ms=NOW_MS) is None
+
+
+def test_lab_v5_finzdata_macro_portfolio_ticks_and_validation(tmp_path: Path) -> None:
+    specs = {s.id: s for s in load_portfolio_specs(Path("config"))}
+    assert "lab_v5_finzdata_macro" in specs
+    day_str = (NOW - timedelta(days=1)).strftime("%Y-%m-%d")
+    write_json_atomic(
+        tmp_path / "hl_finzdata_feed" / "snapshot.json",
+        {
+            "as_of_date": day_str,
+            "macro_model": {
+                "as_of_date": day_str,
+                "macro_quadrant": "STAGFLATION",
+                "market_stress_prob": 0.95,
+                "risk_off_count": 3,
+            },
+        },
+    )
+    market = {
+        "closes": {"BTC": [100.0 + i for i in range(75)], "ETH": [50.0 - i / 10 for i in range(75)]},
+        "mids": {"BTC": 175.0, "ETH": 42.0},
+        "funding": {"BTC": 10.0, "ETH": -5.0},
+    }
+    out = run_portfolio_ticks(tmp_path, AutopilotConfig(), market, [specs["lab_v5_finzdata_macro"]], now_ms=NOW_MS)
+    assert out["lab_v5_finzdata_macro"]["status"] == "ok"
+    state = read_json_safe(tmp_path / "hl_portfolios/lab_v5_finzdata_macro/state.json")
+    assert isinstance(state, dict)
+    seen = state["risk_telemetry"]["evidence_allocation"]["finzdata_macro_filter"]
+    assert seen["triggered"] is True
+    assert seen["scale"] == pytest.approx(0.65)
+    assert seen["reason"] == "macro_stress_derisk"
+
+    bad = tmp_path / "bad_cfg"
+    (bad / "portfolios").mkdir(parents=True)
+    (bad / "portfolios" / "bad.yaml").write_text(
+        """
+id: bad_fz
+name: Bad FZ
+runner: virtual
+allocator:
+  type: vol_target_sharpe
+  params:
+    enable_finzdata_macro_filter: true
+    finzdata_risk_off_threshold: 9
+    prior_weights:
+      xs_funding_shock_paper: 0.1
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(PortfolioConfigError, match="finzdata_risk_off_threshold"):
+        load_portfolio_specs(bad)
+
+
+def test_finzdata_daily_bars_mapper_and_market_feeds_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _mock_fetch(path: str, params: dict[str, Any]) -> Any:
+        if path == "/v1/index/bars" and params["symbol"] == "VIX":
+            return {"columns": ["symbol", "date", "open", "high", "low", "close"], "rows": [["VIX", "2026-12-29", 15.5, 16.0, 15.4, 15.55]]}
+        if path == "/v1/prices/daily" and params["symbol"] == "SPY":
+            return {"rows": [{"date": "2026-12-29", "open": 590.0, "high": 595.0, "low": 589.0, "close": 594.0, "volume": 1000000}]}
+        return {"rows": []}
+
+    df = fetch_finzdata_daily_bars_for_yf_tickers(
+        ["^VIX", "SPY", "EURUSD=X"],
+        start_date="2026-12-01",
+        end_date="2026-12-30",
+        api_key="fz_test_key_1234567890",
+        endpoint_fetcher=_mock_fetch,
+    )
+    assert set(df["ticker"]) == {"^VIX", "SPY"}
+    assert "EURUSD=X" not in set(df["ticker"])
+
+    # Verify fetch_yf_daily_cached routes mapped tickers to FinzData and falls back to Yahoo for the rest.
+    yahoo_called: list[str] = []
+
+    def _fake_fz_bars(tickers, **_kw):
+        return pd.DataFrame(
+            [
+                {
+                    "day": pd.Timestamp("2026-12-29", tz="UTC"),
+                    "ticker": "SPY",
+                    "open": 590.0,
+                    "high": 595.0,
+                    "low": 589.0,
+                    "close": 594.0,
+                    "volume": 100.0,
+                }
+            ]
+        )
+
+    def _fake_yf_consistent(_client, ticker, **_kw):
+        yahoo_called.append(ticker)
+        return (
+            [
+                {
+                    "day": pd.Timestamp("2026-12-29", tz="UTC"),
+                    "ticker": ticker,
+                    "open": 1.1,
+                    "high": 1.12,
+                    "low": 1.09,
+                    "close": 1.11,
+                    "volume": 10.0,
+                }
+            ],
+            False,
+        )
+
+    monkeypatch.setenv("HL_FINZDATA_PRIMARY_MARKET_FEED", "true")
+    monkeypatch.setenv("FINZDATA_API_KEY", "fz_test_key_1234567890")
+    monkeypatch.setattr("hl_quant.alpha.forward_paper.market_feeds.fetch_finzdata_daily_bars_for_yf_tickers", _fake_fz_bars)
+    monkeypatch.setattr("hl_quant.alpha.forward_paper.market_feeds._fetch_yf_consistent", _fake_yf_consistent)
+
+    combined, _marks, health = fetch_yf_daily_cached(tmp_path, ["SPY", "EURUSD=X"], now_utc=NOW)
+    assert "SPY" not in yahoo_called
+    assert "EURUSD=X" in yahoo_called
+    assert health.get("finzdata_tickers") == 1
+    assert set(combined["ticker"]) == {"SPY", "EURUSD=X"}
+
+
+def test_finzdata_creator_catalog_ip_safety_and_mcp_parsing() -> None:
+    for strat in PUBLIC_CREATOR_STRATEGIES:
+        assert_ip_safe_strategy(strat)
+        dated = build_dated_spec(strat, days=175, now_utc=NOW)
+        assert dated["start"] < dated["end"]
+
+    rpc = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "content": [
+                {"type": "text", "text": "FinzData access: AI preview notice"},
+                {"type": "text", "text": '{"ok": true, "result": {"valid": true, "stats": {"sharpe": 0.91, "cagr": 0.14}}}'},
+            ]
+        },
+    }
+    parsed = parse_mcp_tool_payload(rpc)
+    assert parsed["ok"] is True
+    summary = summarize_backtest_result(PUBLIC_CREATOR_STRATEGIES[0], parsed)
+    assert summary["sharpe"] == pytest.approx(0.91)
+    assert summary["annual_return"] == pytest.approx(0.14)
+
+    body = format_creator_application_email(
+        handle="@hlquant",
+        site_url="https://hl.rogozhkin.com/",
+        approach="Point-in-time DSR-gated research.",
+        name="Konstantin",
+    )
+    assert "@hlquant" in body and "https://hl.rogozhkin.com/" in body
+
+
+def test_finzdata_scheduler_job_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HL_FINZDATA_FEED_ENABLED", raising=False)
+    monkeypatch.delenv("FINZDATA_API_KEY", raising=False)
+    default_names = [s.name for s in build_job_specs()]
+    assert "finzdata_feed_daily" not in default_names
+
+    monkeypatch.setenv("HL_FINZDATA_FEED_ENABLED", "true")
+    monkeypatch.delenv("FINZDATA_API_KEY", raising=False)
+    opt_in = _apply_optional_v2_scheduler_jobs(build_job_specs())
+    fz = next(s for s in opt_in if s.name == "finzdata_feed_daily")
+    assert fz.readonly is True
+    assert fz.cron_expr == "50 21 * * *"
+    ok, reason = fz.is_enabled()
+    assert ok is False and "FINZDATA_API_KEY" in reason
+
+    monkeypatch.setenv("FINZDATA_API_KEY", "fz_test_key_1234567890")
+    ok2, reason2 = fz.is_enabled()
+    assert ok2 is True and reason2 == "active"
+    assert "finzdata_feed_daily" in JOB_SCHEDULE_BY_NAME

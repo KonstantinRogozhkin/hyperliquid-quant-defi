@@ -112,6 +112,15 @@ def test_copies_of_killed_runs_are_removed_and_a_running_council_keeps_its_own(t
     [
         ("lab_v5_dvol_vrp", {"enable_dvol_vrp_filter", "dvol_vrp_threshold_pct", "dvol_vrp_negative_scale"}),
         ("lab_v5_cboe_skew", {"enable_cboe_skew_filter", "cboe_skew_threshold", "cboe_skew_high_scale"}),
+        (
+            "lab_v5_finzdata_macro",
+            {
+                "enable_finzdata_macro_filter",
+                "finzdata_stress_prob_threshold",
+                "finzdata_risk_off_threshold",
+                "finzdata_macro_stressed_scale",
+            },
+        ),
     ],
 )
 def test_a_filter_lab_differs_from_its_control_only_by_the_filter(lab: str, own: set[str]) -> None:

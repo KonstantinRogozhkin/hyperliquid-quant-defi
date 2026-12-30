@@ -13,10 +13,14 @@ from hl_quant.diagnostics.health_sla import _parse_cron_expr_minutes_hours
 from hl_quant.scheduling.commands import JOB_MODULES
 from hl_quant.scheduling.jobs import SCHEDULED_JOBS
 from hl_quant.scheduling.jobs.definition import JobDef, schedule_from_cron
-from hl_quant.scheduling.jobs.research import CROWDCENT_RANKING_DAILY, DAILY_PORTFOLIO_DIGEST
+from hl_quant.scheduling.jobs.research import (
+    CROWDCENT_RANKING_DAILY,
+    DAILY_PORTFOLIO_DIGEST,
+    FINZDATA_FEED_DAILY,
+)
 from hl_quant.scheduling.jobs.xs import XS_META_COMBINER
 
-OPT_IN_JOBS = (XS_META_COMBINER, CROWDCENT_RANKING_DAILY, DAILY_PORTFOLIO_DIGEST)
+OPT_IN_JOBS = (XS_META_COMBINER, CROWDCENT_RANKING_DAILY, DAILY_PORTFOLIO_DIGEST, FINZDATA_FEED_DAILY)
 ALL_JOBS = (*SCHEDULED_JOBS, *OPT_IN_JOBS)
 
 

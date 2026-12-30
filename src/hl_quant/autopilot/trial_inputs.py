@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.portfolio.cboe_skew_filter import CBOE_SKEW_FILES
+from hl_quant.portfolio.finzdata_macro_filter import FINZDATA_MACRO_FILES
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.portfolio.pt_series import PT_SERIES_FILE
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
@@ -122,6 +123,7 @@ def _inventory(root: Path) -> dict[Path, tuple[int, int, int]]:
         Path(ISSUER_PRICE_FILE),
         Path(PT_SERIES_FILE),
         *(Path(name) for name in CBOE_SKEW_FILES),
+        *(Path(name) for name in FINZDATA_MACRO_FILES),
     }
     paths.update(
         Path(folder) / name
