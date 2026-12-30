@@ -54,8 +54,14 @@ from tests.invariants.payback_golden import (
     scenarios,
 )
 
-# The payload code: the monolith, or the package it was split into. The facade itself is one of these files.
-CODE_FILES: tuple[str, ...] = ("hl_payback.py", "analytics/payback/*.py")
+# The code under test: the pre-split monolith was all of it in ``hl_payback.py``, the facade now.
+CODE_FILES: tuple[str, ...] = (
+    "hl_payback.py",
+    "analytics/payback/*.py",
+    "autopilot/reserve_yield.py",
+    "portfolio/reserve_sweep.py",
+    "portfolio/carry_forecast.py",
+)
 
 _counter = itertools.count()
 _depth = 0
