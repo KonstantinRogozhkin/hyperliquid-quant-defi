@@ -530,3 +530,13 @@ def test_finzdata_live_schemas_and_mcp_model_fallback(tmp_path: Path) -> None:
     assert len(bars) == 1
     assert bars["ticker"].iloc[0] == "^VIX"
     assert bars["close"].iloc[0] == pytest.approx(15.57)
+
+    # Stress-prob-only payload (no regime labels) must preserve risk_off_count=None so filter still de-risks.
+    from hl_quant.data.finzdata_feed import _extract_model_summary
+
+    stress_only = _extract_model_summary({"stress_prob": 0.99}, fallback_date="2026-12-30")
+    assert stress_only["market_stress_prob"] == pytest.approx(0.99)
+    assert stress_only["risk_off_count"] is None
+    filt = evaluate_finzdata_macro_scale(macro_snapshot=stress_only)
+    assert filt["triggered"] is True
+    assert filt["scale"] == pytest.approx(0.65)

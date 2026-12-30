@@ -223,11 +223,13 @@ def _compute_risk_off_from_labels(
             has_stress_label = True
         if str(raw).strip().upper() in bad_vals:
             count += 1
+    if found == 0:
+        return None
     if not has_stress_label and stress_prob is not None:
         found += 1
         if stress_prob > 0.50:
             count += 1
-    return count if found > 0 else None
+    return count
 
 
 def _parse_stress_prob(payload: Mapping[str, Any], labels: Mapping[str, Any]) -> float | None:
