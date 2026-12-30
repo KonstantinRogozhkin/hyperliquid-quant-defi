@@ -16,18 +16,17 @@ from typing import Any
 
 import httpx
 
-from hl_quant.execution.envelopes import _CANCEL_GONE_MARKERS
-from hl_quant.execution.order_replies import extract_hl_order_statuses
-from hl_quant.hl_testnet_executor import (
+from hl_quant.execution.contracts import (
     TESTNET_INFO_URL,
     AssetSpec,
     ExchangeAdapter,
     PlannedOrder,
-    _ioc_cross_price,
-    fetch_testnet_book_tops,
-    two_sided_bbo,
+    extract_hl_order_statuses,
 )
+from hl_quant.execution.envelopes import _CANCEL_GONE_MARKERS
+from hl_quant.execution.testnet.info import fetch_testnet_book_tops, two_sided_bbo
 from hl_quant.log_safety import redact_log_text, safe_exc_summary
+from hl_quant.risk.precision import _ioc_cross_price
 
 logger = logging.getLogger(__name__)
 

@@ -12,7 +12,7 @@ import numpy as np
 from hl_quant.alpha.mm.quoting import ASParams, L2BookSnapshot, _hl_price_tick, compute_as_quotes
 from hl_quant.domain.instruments import HIP3_GROWTH_MAKER_FEE_BPS
 from hl_quant.hl_lob_tkan import RollingAlphaDecayMonitor, TemporalKANSplineForecaster
-from hl_quant.hl_testnet_executor import AssetSpec, round_hl_price, round_hl_size
+from hl_quant.execution.contracts import AssetSpec, round_hl_price, round_hl_size
 
 
 @dataclass(frozen=True, slots=True)

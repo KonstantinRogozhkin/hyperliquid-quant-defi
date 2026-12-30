@@ -11,11 +11,23 @@ This module re-exports every public and test-imported symbol for 100% backward c
 
 from __future__ import annotations
 
+from hl_quant.execution.adapters.dry_run import DryRunAdapter
 from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
+from hl_quant.execution.adapters.hl_testnet_sdk import HyperliquidTestnetSDKAdapter
 from hl_quant.execution.adapters.paper_l2 import (
     L2TopBook,
     PaperL2QueueAdapter,
     _PaperRestingOrder as _PaperRestingOrder,
+)
+from hl_quant.execution.contracts import (
+    TESTNET_API_URL,
+    AccountSnapshot,
+    AssetSpec,
+    PlannedOrder,
+    extract_hl_order_statuses,
+    round_hl_price,
+    round_hl_size,
+    safe_int,
 )
 from hl_quant.execution.core import (
     ALLOWED_EXECUTION_MODES,
@@ -34,26 +46,14 @@ from hl_quant.execution.core import (
     make_hl_status_envelope,
 )
 from hl_quant.hl_portfolio_netting import SleeveOrderIntent, execute_pretrade_netted_batch
-from hl_quant.hl_testnet_executor import (
-    AccountSnapshot,
-    AssetSpec,
-    DryRunAdapter,
-    HyperliquidTestnetSDKAdapter,
-    PlannedOrder,
-    RiskLimits,
-    TESTNET_API_URL,
-    execute_rebalance_cycle,
-    extract_hl_order_statuses,
-    round_hl_price,
-    round_hl_size,
-    safe_int,
-)
+from hl_quant.hl_testnet_executor import execute_rebalance_cycle
 from hl_quant.instrument_registry import (
     EligibilityPolicy,
     FactorSnapshot,
     FactorStore,
     InstrumentRegistry,
 )
+from hl_quant.risk.violations import RiskLimits
 from hl_quant.order_ledger import (
     BootReconciliationReport,
     OrderEventType,

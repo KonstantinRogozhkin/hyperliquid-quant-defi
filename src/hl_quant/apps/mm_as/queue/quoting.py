@@ -9,7 +9,7 @@ from hl_quant.alpha.mm.toxicity import evaluate_toxic_coin_eviction
 from hl_quant.apps.mm_as.paper_state import PRICE_DISCONTINUITY_REBASE_REASON
 from hl_quant.apps.mm_as.passive_quote import _paper_sz_decimals
 from hl_quant.apps.mm_as.queue.context import CoinQuote, Flow, QueueTick
-from hl_quant.hl_testnet_executor import AssetSpec
+from hl_quant.execution.contracts import AssetSpec
 from hl_quant.persistence_clock import settled_hours_between
 
 

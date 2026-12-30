@@ -92,18 +92,18 @@ from hl_quant.execution.mm_session import (
     is_address_rate_limited,
     unwrap_sdk_response as _unwrap_sdk_response,
 )
-from hl_quant.hl_testnet_executor import (
+from hl_quant.execution.adapters.dry_run import DryRunAdapter
+from hl_quant.execution.contracts import (
     TESTNET_API_URL as TESTNET_API_URL,
     TESTNET_INFO_URL,
     AssetSpec,
-    DryRunAdapter,
     ExchangeAdapter,
     PlannedOrder,
     extract_hl_order_statuses,
-    fetch_testnet_meta,
     round_hl_price,
     round_hl_size,
 )
+from hl_quant.execution.testnet.info import fetch_testnet_meta
 
 
 from hl_quant.domain.mm_universe import DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS as DEFAULT_LIQUID_HIP3_GROWTH_FALLBACKS
