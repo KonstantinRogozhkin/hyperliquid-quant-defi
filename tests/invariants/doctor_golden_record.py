@@ -1,9 +1,9 @@
-"""Record Doctor / gates calls of the regular test suite and pick golden scenarios (not collected by pytest).
+"""Record Doctor, gates and attribution calls of the regular test suite and pick golden scenarios (not collected by pytest).
 
     # 1. pytest plugin: save every call with its inputs
     rm -rf /tmp/doctor_rec && DOCTOR_GOLDEN_RECORD_DIR=/tmp/doctor_rec .venv/bin/pytest -q -n 2 \\
         -p tests.invariants.doctor_golden_record $(grep -rlE 'evaluate_system_invariants|build_gates_diagnostics|\\
-        build_doctor_diagnostics|/api/v1/diagnostics' tests --include='test_*.py')
+        build_doctor_diagnostics|build_autopilot_attribution|/api/v1/diagnostics' tests --include='test_*.py')
     # 2. greedy pick by executed lines and by (invariant, status); prints the uncovered lines
     .venv/bin/python -m tests.invariants.doctor_golden_record /tmp/doctor_rec
     DOCTOR_GOLDEN_UPDATE=1 .venv/bin/pytest -q -n 0 tests/invariants/test_doctor_golden.py

@@ -15,7 +15,7 @@ implementation lives in ``hl_quant.diagnostics.telemetry``:
 - ``trades``: ``build_trades_payload`` and ``build_trade_timeline_payload``;
 - ``gates``: ``build_gates_diagnostics_payload`` (parts in ``gate_report``, reason classes in ``gate_rules``);
 - ``lookthrough``: look-through exposure, venue and sleeve helpers;
-- ``attribution``: ``build_autopilot_attribution_payload``;
+- ``attribution``: ``build_autopilot_attribution_payload`` (``attribution_report``, ``legacy_attribution``);
 - ``risk_stress``: ``build_risk_stress_payload``;
 - ``metrics_bundle``: execution funnel / tracking error, excess ROE vs Tier-0 and
   ``build_metrics_diagnostics_bundle``;

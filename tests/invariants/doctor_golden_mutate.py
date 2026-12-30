@@ -1,4 +1,4 @@
-"""Differential check of the Doctor and the gates payload on mutated scenarios (old code vs new code).
+"""Differential check of the Doctor, gates and attribution payloads on mutated scenarios (old code vs new code).
 
 The committed golden set is small; before a structural refactor render thousands of mutations of its scenarios with
 the *old* code and compare them byte-for-byte with the *new* code. A mutation rewrites numbers, timestamps, strings
