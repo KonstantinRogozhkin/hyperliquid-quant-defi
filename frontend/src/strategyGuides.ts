@@ -880,6 +880,45 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Защита: проверка SHA256 каждого бандла, AST-фильтр и изолированный подпроцесс без секретов, авто-карантин отдельной модели (просадка -6%, деградация Sharpe или |BTC corr| > 0.28), кап 12% на монету и 0% вес в Автопилоте до прохождения Forward Judge.",
     },
   },
+  nmr_hedge_paper: {
+    group: "hedge",
+    tagline: {
+      en: "Protects a Numerai Spot NMR balance against token and crypto-market drawdowns using funding-gated Bybit UTA shorts plus a Hyperliquid BTC/ETH/SOL trend hedge.",
+      ru: "Защищает спотовый баланс Numerai NMR от падения токена и всего крипторынка: шорт NMR/прокси на Bybit UTA (с фильтром фандинга) плюс трендовая защита BTC/ETH/SOL на Hyperliquid.",
+    },
+    neutrality: {
+      en: "Tail-hedge book — stays outside Autopilot (0% weight) and tracks 112.16 NMR + Bybit UTA + Hyperliquid separately on paper.",
+      ru: "Защитный портфель — изолирован от Автопилота (0% веса) и считает 112,16 NMR + Bybit UTA + Hyperliquid раздельно на бумаге.",
+    },
+    howItWorks: {
+      en: "Every 4 hours the paper engine fetches closed Bybit/Hyperliquid bars and funding rates. On Bybit UTA it shorts NMR only when 24h funding is favorable (avoiding expensive squeezes), rotating to a BTC/ETH/SOL proxy when funding turns deeply negative. On Hyperliquid a separate structural Bear CTA activates shorts only during broad crypto downtrends. Margin, fees, funding, and liquidation thresholds are tracked independently on each venue.",
+      ru: "Каждые 4 часа бумажный движок читает закрытые бары и ставки фандинга Bybit и Hyperliquid. На Bybit UTA он шортит NMR только при комфортном 24ч фандинге (не попадая в дорогие сквизы) и переключается на прокси BTC/ETH/SOL, когда фандинг уходит глубоко в минус. На Hyperliquid отдельная нога Bear CTA включается только в устойчивом нисходящем тренде. Маржа, комиссии, фандинг и пороги ликвидации считаются независимо по каждой бирже.",
+    },
+    howItEarns: {
+      en: [
+        "Offsets NMR token drawdowns with a funding-gated short sized to actual token quantity (not a fixed dollar nominal).",
+        "Adds broad-market downside protection via the Hyperliquid BTC/ETH/SOL Bear CTA during multi-week sell-offs.",
+        "Tracks idle USDT collateral yield separately from directional PnL and funding payments.",
+      ],
+      ru: [
+        "Сглаживает падение токена NMR прямым шортом по количеству монет (а не по фиксированной долларовой сумме), только когда фандинг не сжигает доход.",
+        "Добавляет защиту от широкого обвала крипторынка через трендовую ногу Bear CTA (BTC/ETH/SOL) на Hyperliquid.",
+        "Учитывает процент на свободные стейблкоины отдельно от ценового PnL и выплат фандинга.",
+      ],
+    },
+    example: {
+      en: "When NMR funding is positive (+10% APR), Bybit holds a capped short against the Numerai NMR balance while Hyperliquid runs the Bear CTA in CRISIS_SHORT regime if breadth turns bearish.",
+      ru: "Когда фандинг NMR положительный (+10% годовых), Bybit держит ограниченный по марже шорт против баланса Numerai, а Hyperliquid включает Bear CTA в режиме CRISIS_SHORT, если рынок падает.",
+    },
+    whenItShines: {
+      en: "Sustained crypto bear markets and idiosyncratic NMR drawdowns where funding remains neutral or positive.",
+      ru: "Затяжные медвежьи рынки и просадки самого токена NMR при нейтральном или положительном фандинге.",
+    },
+    risksAndGuards: {
+      en: "Main risks are sudden NMR short squeezes, negative funding spikes, and cross-venue margin separation. Guarded by funding-gated proxy rotation, independent Bybit/HL intrabar liquidation tracking, Bybit equity floor stop-out, and a mandatory 30-day forward-paper gate before any real capital.",
+      ru: "Главные риски — резкие шорт-сквизы NMR, всплески отрицательного фандинга и раздельная маржа на двух биржах. Защита: отсечка по фандингу с переходом на прокси, независимый расчёт внутридневных ликвидаций Bybit и Hyperliquid, стоп-пол по балансу Bybit и обязательный 30-дневный бумажный прогон до любых реальных сделок.",
+    },
+  },
 };
 
 /** Full guides in the display order defined by `STRATEGY_GUIDE_META`. */

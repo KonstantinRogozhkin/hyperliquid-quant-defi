@@ -138,6 +138,15 @@ export const STRATEGY_GUIDE_META = [
     },
   },
   {
+    id: "nmr_hedge_paper",
+    aliases: ["nmr_hedge"],
+    hasDetailModal: true,
+    title: {
+      en: "Counter-NMR Hedge (Bybit UTA + HL Bear CTA)",
+      ru: "Хедж Counter-NMR (Bybit UTA + HL Bear CTA)",
+    },
+  },
+  {
     id: "hyperevm_yield_stack",
     hasDetailModal: false,
     title: {

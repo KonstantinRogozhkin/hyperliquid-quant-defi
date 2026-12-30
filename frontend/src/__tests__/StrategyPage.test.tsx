@@ -18,6 +18,8 @@ it("maps /strategies/<id> to a strategy page route and keeps the catalog sub-rou
   expect(routeToPath(route)).toBe("/strategies/cex_dex_paper");
   expect(pathToRoute("/strategies/table")).toEqual({ workspace: "strategies", sub: "table" });
   expect(pathToRoute("/strategies/guide")).toEqual({ workspace: "strategies", sub: "guide" });
+  expect(strategyPageId(pathToRoute("/strategies/nmr_hedge_paper"))).toBe("nmr_hedge_paper");
+  expect(routeToPath({ workspace: "strategies", sub: "strategy:nmr_hedge_paper" })).toBe("/strategies/nmr_hedge_paper");
   expect(strategyPageId(pathToRoute("/strategies/../../etc"))).toBeNull();
   expect(strategyPageId({ workspace: "strategies", sub: "strategy:Bad-Id" })).toBeNull();
 });

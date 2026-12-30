@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant import hl_analytics_risk as ar
+from hl_quant.portfolio.nmr_hedge_desk import build_nmr_hedge_updates
 from hl_quant.diagnostics.shadow_book import with_shadow_book
 from hl_quant.common.io import csv_safe_cell as _csv_cell
 from hl_quant.common.io import read_json_safe as _read_json
@@ -60,7 +61,6 @@ def build_strategy_updates_feed(
 ) -> list[dict[str, Any]]:
     """Aggregate chronological bilingual updates from circuit breaker, rebalances, and trades."""
     events: list[dict[str, Any]] = []
-
     selected = canonicalize_updates_strategy_id(strategy_id) if strategy_id else None
     include_fund = selected in (None, "autopilot")
     cb = _read_json(data_root / "circuit_breaker.json") if include_fund else None
@@ -176,6 +176,8 @@ def build_strategy_updates_feed(
             }
         )
 
+    if selected in (None, "nmr_hedge_paper"):
+        events.extend(build_nmr_hedge_updates(data_root, limit=limit))
     events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
     return events[: max(1, int(limit))]
 
@@ -253,9 +255,7 @@ def build_strategy_detail_payload(
     }
 
 
-def render_strategy_csv(
-    data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None
-) -> str | None:
+def render_strategy_csv(data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None) -> str | None:
     """Render RFC-4180 CSV of daily share prices and returns for a strategy."""
     strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
     if strategy_id not in ar.STRATEGY_NAMES:

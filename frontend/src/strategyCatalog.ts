@@ -103,6 +103,7 @@ export function canonicalCatalogId(rawId: string): string {
   if (rawId === "cross_dex_paper") return "cross_dex";
   if (rawId === "metamodel_paper") return "metamodel";
   if (rawId === "mm_as_sleeve") return "mm_paper_queue";
+  if (rawId === "nmr_hedge") return "nmr_hedge_paper";
   return rawId;
 }
 
@@ -449,7 +450,7 @@ export function buildCatalogRows(
       statusEn = "Observation";
       statusRu = "Наблюдение";
       statusRank = 2;
-    } else if ((openPositionsCount ?? 0) > 0) {
+    } else if ((openPositionsCount ?? 0) > 0 || (id === "nmr_hedge_paper" && (currentLeverage ?? 0) > 0.01)) {
       statusCode = "active_positions";
       statusCls = "badge-cyan";
       statusEn = "Active";

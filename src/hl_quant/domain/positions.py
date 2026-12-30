@@ -222,6 +222,17 @@ _ENGINE_SCHEMAS: dict[str, PositionSchema] = {
     "execution": PositionSchema(
         label="coin", coins=("coin",), qty="szi", notional="notional_usd", entry_px="entry_px", mark_px="mark_px"
     ),
+    # Counter-NMR forward-paper hedge (Numerai Spot NMR + Bybit UTA + HL Bear CTA).
+    "nmr_hedge": PositionSchema(
+        label="coin",
+        coins=("coin",),
+        side="side",
+        qty="qty",
+        notional="notional_usd",
+        signed_notional="signed_notional_usd",
+        mark_px="mark_px",
+        venue="venue",
+    ),
 }
 
 # Per-strategy schemas where the books of one engine are written by different code.
@@ -389,6 +400,85 @@ def _rows_event(doc: Mapping[str, Any]) -> list[Any]:
     return _keyed_rows(doc.get("positions")) + _keyed_rows(doc.get("settlement_positions"), ":settlement_00")
 
 
+def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
+    rows: list[dict[str, Any]] = []
+    dec = _mapping(doc.get("last_decision"))
+    nmr_tokens = _f(doc.get("nmr_total_tokens"))
+    nmr_eq = _f(doc.get("nmr_eq_usd"))
+    nmr_px = _f(dec.get("nmr_mark_price"), (nmr_eq / nmr_tokens) if nmr_tokens > 0.0 else 0.0)
+    if nmr_tokens > 0.0 or nmr_eq > 0.0:
+        rows.append(
+            {
+                "key": "NMR:numerai",
+                "coin": "NMR",
+                "side": "long",
+                "direction": "Spot Long · Numerai",
+                "qty": round(nmr_tokens, 4),
+                "mark_px": round(nmr_px, 4) if nmr_px > 0.0 else None,
+                "notional_usd": round(abs(nmr_eq), 2),
+                "signed_notional_usd": round(abs(nmr_eq), 2),
+                "venue": "Numerai",
+            }
+        )
+
+    bb = _mapping(doc.get("bybit"))
+    bb_pos = _mapping(bb.get("positions_qty"))
+    proxy_ntl = _mapping(dec.get("nmr_proxy_targets_notional_usd"))
+    for coin in sorted(bb_pos.keys()):
+        qty = _f(bb_pos.get(coin))
+        if abs(qty) <= 1e-12:
+            continue
+        c_str = str(coin)
+        side = "long" if qty > 0.0 else "short"
+        if c_str == "NMR":
+            mark = nmr_px if nmr_px > 0.0 else None
+            ntl = abs(qty) * nmr_px if nmr_px > 0.0 else abs(_f(dec.get("nmr_target_notional_usd")))
+        else:
+            ntl = abs(_f(proxy_ntl.get(c_str)))
+            mark = (ntl / abs(qty)) if (ntl > 0.0 and abs(qty) > 0.0) else None
+        signed = ntl if qty > 0.0 else -ntl
+        rows.append(
+            {
+                "key": f"{c_str}:bybit",
+                "coin": c_str,
+                "side": side,
+                "direction": f"{'Long' if qty > 0.0 else 'Short'} · Bybit UTA",
+                "qty": round(qty, 6),
+                "mark_px": round(mark, 4) if mark is not None else None,
+                "notional_usd": round(ntl, 2),
+                "signed_notional_usd": round(signed, 2),
+                "venue": "Bybit UTA",
+            }
+        )
+
+    hl = _mapping(doc.get("hyperliquid"))
+    hl_pos = _mapping(hl.get("positions_qty"))
+    bear_ntl = _mapping(dec.get("bear_targets_notional_usd"))
+    for coin in sorted(hl_pos.keys()):
+        qty = _f(hl_pos.get(coin))
+        if abs(qty) <= 1e-12:
+            continue
+        c_str = str(coin)
+        side = "long" if qty > 0.0 else "short"
+        ntl = abs(_f(bear_ntl.get(c_str)))
+        mark = (ntl / abs(qty)) if (ntl > 0.0 and abs(qty) > 0.0) else None
+        signed = ntl if qty > 0.0 else -ntl
+        rows.append(
+            {
+                "key": f"{c_str}:hyperliquid",
+                "coin": c_str,
+                "side": side,
+                "direction": f"{'Long' if qty > 0.0 else 'Short'} · Hyperliquid",
+                "qty": round(qty, 6),
+                "mark_px": round(mark, 4) if mark is not None else None,
+                "notional_usd": round(ntl, 2),
+                "signed_notional_usd": round(signed, 2),
+                "venue": "Hyperliquid",
+            }
+        )
+    return rows
+
+
 # Where each engine's writer keeps its rows; every other engine writes a ``positions`` map.
 _ROW_SOURCES: dict[str, Callable[[Mapping[str, Any]], list[Any]]] = {
     "allocator": _rows_allocator,
@@ -400,6 +490,7 @@ _ROW_SOURCES: dict[str, Callable[[Mapping[str, Any]], list[Any]]] = {
     ),
     "execution": _rows_execution,
     "event": _rows_event,
+    "nmr_hedge": _rows_nmr_hedge,
 }
 
 

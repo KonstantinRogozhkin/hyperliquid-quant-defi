@@ -19,7 +19,6 @@ import type { AnalyticsPayload, CoinAttributionRow, OverviewPayload, SettlementS
 import { AnalyticsRiskTab } from "./AnalyticsRiskTab";
 import { EquityCurveChart } from "./Charts";
 import { KappaCalibrationCards } from "./KappaCalibrationCards";
-import { NmrHedgeCard } from "./NmrHedgeCard";
 import { buildCatalogRows, StrategyCatalogTable } from "./StrategyCatalogTable";
 import { StrategyDetailModal, type ModalTab } from "./StrategyDetailModal";
 import { StrategyGuideSection } from "./StrategyGuidePanel";
@@ -336,7 +335,6 @@ export function StrategiesWorkspace({
       )}
 
       {/* 1. Strategy catalog: plain showcase (default) and the full metrics table */}
-      {section === "catalog" && (subView === "showcase" || subView === "table") && <NmrHedgeCard />}
       {subView === "showcase" && section === "catalog" && (
         <StrategyShowcase
           data={data}
