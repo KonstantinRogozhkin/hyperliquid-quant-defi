@@ -175,6 +175,11 @@ def run_paper_tick(
                 f"Forward-paper ledger stale panel: saved last_bar_ms={last_ms} exceeds panel end {latest_ms}; "
                 "refusing to rewind checkpoint."
             )
+        if last_ms not in {int(v) for v in idx_ms.tolist()}:
+            raise ValueError(
+                f"Forward-paper ledger missing checkpoint candle: saved last_bar_ms={last_ms} not found in panel; "
+                "refusing to replay without exact previous close."
+            )
         new_mask = idx_ms > last_ms
         new_positions = [i for i, flag in enumerate(new_mask) if flag]
         prev_expected = last_ms

@@ -146,6 +146,7 @@ def advise(
     hedge_ratio: Annotated[float, typer.Option("--hedge-ratio")] = 0.75,
     bear_mode: Annotated[str, typer.Option("--bear-mode")] = "none",
     headroom_mult: Annotated[float, typer.Option("--headroom-mult")] = 3.0,
+    current_nmr_short_qty: Annotated[float, typer.Option("--current-nmr-short-qty")] = 0.0,
 ) -> None:
     """Compute live exact token target ticket using the exact backtest signal engine."""
     h_mode: Literal["none", "static", "squeeze_graduated"] = (
@@ -171,6 +172,7 @@ def advise(
         cfg,
         bybit_equity_usd=bybit_usdt,
         hl_equity_usd=hl_usdt,
+        current_nmr_short_qty=current_nmr_short_qty,
     )
     tickers = fetch_live_bybit_tickers()
     typer.echo(json.dumps({"decision": decision.to_dict(), "live_tickers": tickers}, indent=2))
