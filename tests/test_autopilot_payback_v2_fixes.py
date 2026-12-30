@@ -730,9 +730,9 @@ def test_h10_l2_payback_carry_separation_span_churn_equities_dd_cta_and_statarb(
     assert sa_pos["carry_payback_pct"] == 0.0
     assert sa_pos["payback_pct"] == 100.0
 
-    # 10. L2: a CTA leg has no P&L of its own (unknown, not zero) and is NOT marked status_code="in_profit"
+    # 10. L2: CTA position with net_pnl_usd == 0.0 is NOT marked status_code="in_profit"
     cta_pos = next(p for p in payload["open_positions"] if p["symbol"] == "BTC (CTA)")
-    assert cta_pos["net_pnl_usd"] is None
+    assert cta_pos["net_pnl_usd"] == 0.0
     assert cta_pos["status_code"] != "in_profit"
     assert cta_pos["status_code"] == "flat"
 

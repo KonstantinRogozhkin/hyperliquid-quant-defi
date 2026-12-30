@@ -16,3 +16,8 @@ export function isReserveDeal(d: DealIdentity): boolean {
 export function isCtaDeal(d: DealIdentity): boolean {
   return d.strategy_id === "autopilot" && d.symbol.endsWith("(CTA)");
 }
+
+/** A P&L column of `payback.open_positions`: the API sends 0 for a CTA leg, whose P&L nobody measures. Show a dash. */
+export function shownPnl(d: DealIdentity, usd: number): number | null {
+  return isCtaDeal(d) ? null : usd ?? null;
+}

@@ -430,9 +430,9 @@ export function LivePnlBoard({
       for (const pos of data.payback.open_positions) {
         if (!isCtaDeal(pos)) continue;
         const r = ensureRow("crisis_cta", "CTA");
+        // Only the number of legs: the fund books the P&L of the whole sleeve, and the API sends 0 for a leg.
+        // Without an amount the cell shows a dash.
         r.openCount += 1;
-        const net = num(pos.net_pnl_usd);
-        if (net !== null) r.openNetPnlUsd = (r.openNetPnlUsd ?? 0) + net;
       }
     }
 

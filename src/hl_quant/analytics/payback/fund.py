@@ -352,11 +352,9 @@ def _add_crisis_cta(inp: PaybackInputs, fund: _Fund, run: _Running, alloc_usd: f
                 "notional_usd": round(leg_u, 2),
                 "hours_held": cta_held_h,
                 "entry_plus_exit_cost_usd": round(leg_u * 0.0009, 2),
-                # The fund books the P&L of the CTA as a whole (``cta_state.cum_pnl_usd``). A leg has neither an entry
-                # price nor a ledger of its own (``portfolio.open_leg_pnl`` covers the paper books only): unknown.
-                "earned_carry_usd": None,
-                "basis_mtm_usd": None,
-                "net_pnl_usd": None,
+                "earned_carry_usd": 0.0,
+                "basis_mtm_usd": 0.0,
+                "net_pnl_usd": 0.0,
                 "payback_pct": 0.0,
                 "carry_per_day_usd": round(leg_daily, 2),
                 "live_apr_pct": round(leg_carry_apr, 2),
@@ -366,8 +364,12 @@ def _add_crisis_cta(inp: PaybackInputs, fund: _Fund, run: _Running, alloc_usd: f
                 "status_ru": "Защитный CTA-рукав",
             }
         )
+        # The fund books the P&L of the CTA as a whole (``cta_state.cum_pnl_usd``). A leg has neither an entry price nor a
+        # ledger of its own (``portfolio.open_leg_pnl`` covers the paper books only), so its P&L is unknown. The rows of
+        # ``open_positions`` promise numbers to the clients of the API, so there it stays the zero it always was.
+        unknown = dict.fromkeys(("earned_carry_usd", "basis_mtm_usd", "net_pnl_usd", "payback_pct"))
         run.own_rows.setdefault("crisis_cta", []).append(
-            {**run.rows[-1], "category": "cta", "side": "long" if w_val > 0 else "short", "payback_pct": None}
+            {**run.rows[-1], "category": "cta", "side": "long" if w_val > 0 else "short", **unknown}
         )
     run.gross_daily += cta_collat_daily + cta_funding_daily
 

@@ -1,4 +1,8 @@
-"""Crisis-CTA legs of the payback report: the fund keeps no P&L per leg, so the report must not show one."""
+"""Crisis-CTA legs of the payback report: the fund keeps no P&L per leg.
+
+``fund_positions`` says so with ``null``. ``open_positions`` promises numbers to its clients and keeps its zeros; the
+screens show a dash for them (``isCtaDeal`` in ``frontend/src/components/dealKinds.ts``).
+"""
 
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ NOW_MS = 1_798_500_000_000
 HOUR_MS = 3_600_000
 
 
-def test_a_cta_leg_without_a_ledger_has_no_invented_pnl(tmp_path: Path) -> None:
+def test_the_pnl_of_a_cta_leg_is_unknown_in_the_positions_of_the_fund(tmp_path: Path) -> None:
     fund = {
         "starting_capital_usd": 250_000.0,
         "net_equity_usd": 250_500.0,
@@ -36,11 +40,11 @@ def test_a_cta_leg_without_a_ledger_has_no_invented_pnl(tmp_path: Path) -> None:
 
     payback = build_payback_payload(data_root=tmp_path, overview={"autopilot": fund})
 
-    for listed in ("open_positions", "fund_positions"):
+    for listed, pnl in (("open_positions", 0.0), ("fund_positions", None)):
         legs = {row["symbol"]: row for row in payback[listed] if "(CTA)" in row["symbol"]}
         assert set(legs) == {"BTC (CTA)", "SOL (CTA)"}, listed
         for leg in legs.values():
-            assert [leg[key] for key in ("earned_carry_usd", "basis_mtm_usd", "net_pnl_usd")] == [None] * 3, listed
+            assert [leg[key] for key in ("earned_carry_usd", "basis_mtm_usd", "net_pnl_usd")] == [pnl] * 3, listed
         # The status speaks of the funding the leg receives or pays, never of a profit nobody measured.
         assert {k: v["status_code"] for k, v in legs.items()} == {"BTC (CTA)": "flat", "SOL (CTA)": "recovering"}
         assert legs["BTC (CTA)"]["carry_per_day_usd"] > 0.0 > legs["SOL (CTA)"]["carry_per_day_usd"]

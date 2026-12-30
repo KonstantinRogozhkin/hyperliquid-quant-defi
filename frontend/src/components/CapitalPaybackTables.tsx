@@ -2,6 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { fmtCostUsd, fmtDuration, fmtPct, fmtSignedUsd, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
+import { shownPnl } from "./dealKinds";
 import type {
   PaybackBorosLockRow,
   PaybackClosedDealRow,
@@ -77,8 +78,8 @@ export function PaybackOpenDealsTable({
       direction: { value: (d) => d.direction, defaultDir: "asc" },
       notional: (d) => d.notional_usd ?? null,
       fee_budget: (d) => d.entry_plus_exit_cost_usd ?? null,
-      earned: (d) => d.earned_carry_usd ?? null,
-      basis: (d) => d.basis_mtm_usd ?? null,
+      earned: (d) => shownPnl(d, d.earned_carry_usd),
+      basis: (d) => shownPnl(d, d.basis_mtm_usd),
       progress: (d) => safeNum(d.payback_pct),
       velocity: (d) => d.carry_per_day_usd ?? null,
       status: { value: (d) => (isRu ? d.status_ru : d.status_en), defaultDir: "asc" },
