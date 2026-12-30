@@ -134,27 +134,42 @@ def _crash_episode_stats(
     }
 
 
-def _year_table(nmr_eq_d: pd.Series, hedge_eq_d: pd.Series, tot_eq_d: pd.Series) -> list[dict[str, Any]]:
+def _year_table(
+    nmr_eq_d: pd.Series,
+    hedge_eq_d: pd.Series,
+    tot_eq_d: pd.Series,
+    *,
+    start_nmr_usd: float | None = None,
+    start_hedge_usd: float | None = None,
+    start_tot_usd: float | None = None,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    if start_nmr_usd is not None and start_hedge_usd is not None and start_tot_usd is not None and len(tot_eq_d) > 0:
+        t_base = tot_eq_d.index[0] - pd.Timedelta(days=1)
+        nmr_base = pd.concat([pd.Series([start_nmr_usd], index=[t_base]), nmr_eq_d])
+        hedge_base = pd.concat([pd.Series([start_hedge_usd], index=[t_base]), hedge_eq_d])
+        tot_base = pd.concat([pd.Series([start_tot_usd], index=[t_base]), tot_eq_d])
+    else:
+        nmr_base, hedge_base, tot_base = nmr_eq_d, hedge_eq_d, tot_eq_d
     dt_idx = pd.DatetimeIndex(tot_eq_d.index)
     years = sorted(set(dt_idx.year.tolist()))
     for y in years:
         sub_t = tot_eq_d[dt_idx.year == y]
         if len(sub_t) < 2:
             continue
-        prev_idx = tot_eq_d.index.get_loc(sub_t.index[0])
-        base_i = prev_idx - 1 if isinstance(prev_idx, int) and prev_idx > 0 else prev_idx
-        t0 = tot_eq_d.index[base_i] if isinstance(base_i, int) else sub_t.index[0]
+        first_ts = sub_t.index[0]
+        base_pos = tot_base.index.get_loc(first_ts)
+        t0 = tot_base.index[base_pos - 1] if isinstance(base_pos, int) and base_pos > 0 else first_ts
         t1 = sub_t.index[-1]
-        sub_with_base = tot_eq_d.loc[t0:t1]
+        sub_with_base = tot_base.loc[t0:t1]
         dd_usd, _ = _max_dd(sub_with_base)
         rows.append(
             {
                 "year": int(y),
                 "days": int(len(sub_t)),
-                "nmr_pnl_usd": round(compute_window_pnl(nmr_eq_d, t0, t1), 1),
-                "hedge_pnl_usd": round(compute_window_pnl(hedge_eq_d, t0, t1), 1),
-                "total_pnl_usd": round(compute_window_pnl(tot_eq_d, t0, t1), 1),
+                "nmr_pnl_usd": round(compute_window_pnl(nmr_base, t0, t1), 1),
+                "hedge_pnl_usd": round(compute_window_pnl(hedge_base, t0, t1), 1),
+                "total_pnl_usd": round(compute_window_pnl(tot_base, t0, t1), 1),
                 "sharpe": round(_daily_sharpe(sub_with_base), 2),
                 "max_dd_usd": round(dd_usd, 1),
             }
@@ -423,7 +438,14 @@ def run_backtest(
         "worst_30d_nmr_crash": _worst_window_report(nmr_d, nmr_eq_d, hedge_eq_d, tot_eq_d, 30),
         "worst_60d_nmr_crash": _worst_window_report(nmr_d, nmr_eq_d, hedge_eq_d, tot_eq_d, 60),
         "nmr_7d_crash_analysis": _crash_episode_stats(nmr_d, maj_eq_d, nmr_eq_d, tot_eq_d),
-        "by_year": _year_table(nmr_eq_d, hedge_eq_d, tot_eq_d),
+        "by_year": _year_table(
+            nmr_eq_d,
+            hedge_eq_d,
+            tot_eq_d,
+            start_nmr_usd=start_nmr_usd,
+            start_hedge_usd=start_hedge_usd,
+            start_tot_usd=start_tot,
+        ),
         "numerai_stake_sensitivity_separate": _numerai_stake_sensitivity(cfg, float(final_px["NMR"])),
         "last_decision": last_decision.to_dict(),
     }
