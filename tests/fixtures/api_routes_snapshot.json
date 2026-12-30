@@ -596,6 +596,25 @@
       },
       {
         "dependencies": 0,
+        "endpoint": "nmr_hedge_status",
+        "endpoint_params": [
+          "response",
+          "max_history"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "nmr_hedge_status",
+        "operation_id": "nmr_hedge_status_api_v1_nmr_hedge_get",
+        "path": "/api/v1/nmr-hedge",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
         "endpoint": "strategy_detail",
         "endpoint_params": [
           "strategy_id",
@@ -1557,6 +1576,25 @@
         "name": "risk_stress",
         "operation_id": "risk_stress_api_v1_risk_stress_get",
         "path": "/api/v1/risk/stress",
+        "response_class": "JSONResponse",
+        "response_model": "dict[str, typing.Any]",
+        "status_code": null
+      },
+      {
+        "dependencies": 0,
+        "endpoint": "nmr_hedge_status",
+        "endpoint_params": [
+          "response",
+          "max_history"
+        ],
+        "include_in_schema": true,
+        "kind": "APIRoute",
+        "methods": [
+          "GET"
+        ],
+        "name": "nmr_hedge_status",
+        "operation_id": "nmr_hedge_status_api_v1_nmr_hedge_get",
+        "path": "/api/v1/nmr-hedge",
         "response_class": "JSONResponse",
         "response_model": "dict[str, typing.Any]",
         "status_code": null

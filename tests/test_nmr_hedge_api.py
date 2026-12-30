@@ -1,0 +1,153 @@
+"""Regression tests for read-only ``GET /api/v1/nmr-hedge``."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from hl_quant.api.app import create_app
+
+
+def test_nmr_hedge_missing_state_returns_awaiting_first_tick(tmp_path: Path) -> None:
+    app = create_app(data_root=tmp_path)
+    client = TestClient(app)
+
+    resp = client.get("/api/v1/nmr-hedge")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    body = resp.json()
+    assert body["available"] is False
+    assert body["status"] == "awaiting_first_tick"
+    assert body["forward_gate_days"] == 30
+    assert body["history"] == []
+    assert body["history_count"] == 0
+
+
+def test_nmr_hedge_valid_state_and_malformed_ledger_line(tmp_path: Path) -> None:
+    folder = tmp_path / "hl_nmr_hedge"
+    folder.mkdir(parents=True)
+    state = {
+        "updated_at_utc": "2026-12-30T16:08:56Z",
+        "config_fingerprint": "48e7938956339ee5",
+        "started_at_ms": 1798617600000,
+        "last_bar_ms": 1798632000000,
+        "last_bar_utc": "2026-12-30T12:00:00Z",
+        "days_tracked": 4.5,
+        "forward_gate_days": 30,
+        "gate_ready": False,
+        "nmr_total_tokens": 112.16,
+        "nmr_eq_usd": 782.43,
+        "bybit": {
+            "venue": "bybit",
+            "equity_usd": 1500.41,
+            "positions_qty": {"NMR": -84.1, "BTC": 0.0},
+            "liquidated_bars": 0,
+            "deleverage_events": 0,
+            "min_equity_usd": 1499.71,
+            "max_mmr_util_pct": 0.59,
+            "min_headroom_usd": 1485.97,
+            "total_fees_usd": 0.29,
+            "total_funding_usd": 0.03,
+            "total_price_pnl_usd": 0.67,
+            "total_earn_usd": 0.0,
+            "total_turnover_usd": 587.35,
+        },
+        "hyperliquid": {
+            "venue": "hyperliquid",
+            "equity_usd": 709.21,
+            "positions_qty": {"BTC": -0.0029, "SOL": -2.37},
+            "liquidated_bars": 0,
+            "deleverage_events": 0,
+            "min_equity_usd": 708.86,
+            "max_mmr_util_pct": 0.76,
+            "min_headroom_usd": 700.48,
+            "total_fees_usd": 0.14,
+            "total_funding_usd": 0.01,
+            "total_price_pnl_usd": 0.34,
+            "total_earn_usd": 0.0,
+            "total_turnover_usd": 286.08,
+        },
+        "last_decision": {
+            "as_of_ms": 1798632000000,
+            "as_of_utc": "2026-12-30T12:00:00Z",
+            "nmr_hedge_mode": "funding_gated_proxy",
+            "nmr_mark_price": 6.976,
+            "nmr_target_short_qty": 84.1,
+            "nmr_target_notional_usd": 586.68,
+            "nmr_target_ratio": 0.75,
+            "nmr_raw_ratio": 0.75,
+            "nmr_capped_by_headroom": False,
+            "nmr_squeeze_throttled": False,
+            "nmr_proxy_active": False,
+            "nmr_proxy_targets_short_qty": {"BTC": 0.0},
+            "nmr_proxy_targets_notional_usd": {"BTC": 0.0},
+            "nmr_funding_24h_apr_pct": 10.95,
+            "nmr_ema20": 7.924,
+            "nmr_liq_price_usd": 24.45,
+            "nmr_squeeze_mult_to_liq": 3.5,
+            "bear_cta_mode": "structural_crisis",
+            "bear_cta_venue": "hyperliquid",
+            "bear_regime": "CRISIS_SHORT",
+            "bear_breadth_count": 2,
+            "bear_rv30": 0.8209,
+            "bear_tsmom_avg": 0.3119,
+            "bear_targets_short_qty": {"BTC": 0.0029, "SOL": 2.37},
+            "bear_targets_notional_usd": {"BTC": 141.72, "SOL": 142.06},
+        },
+    }
+    (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (folder / "ledger.jsonl").write_text(
+        "\n".join(
+            [
+                "{not-valid-json",
+                json.dumps(
+                    {
+                        "bar_utc": "2026-12-30T12:00:00Z",
+                        "tick_utc": "2026-12-30T16:08:56Z",
+                        "nmr_eq_usd": 782.43,
+                        "bybit_eq_usd": 1500.41,
+                        "hl_eq_usd": 709.21,
+                        "nmr_short_qty": 84.1,
+                        "bybit_max_mmr_util_pct": 0.59,
+                        "liquidated_bars_total": 0,
+                        "bars_processed": 1,
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    client = TestClient(create_app(data_root=tmp_path))
+    resp = client.get("/api/v1/nmr-hedge?max_history=10")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+    assert body["status"] == "paper_tracking"
+    assert body["days_tracked"] == 4.5
+    assert body["total_equity_usd"] == 2992.05
+    assert body["history_count"] == 1
+    assert body["history"][0]["total_eq_usd"] == 2992.05
+    assert body["last_decision"]["bear_regime"] == "CRISIS_SHORT"
+
+
+def test_nmr_hedge_malformed_state_returns_degraded_payload(tmp_path: Path) -> None:
+    folder = tmp_path / "hl_nmr_hedge"
+    folder.mkdir(parents=True)
+    (folder / "state.json").write_text("{broken", encoding="utf-8")
+
+    client = TestClient(create_app(data_root=tmp_path))
+    resp = client.get("/api/v1/nmr-hedge")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is False
+    assert body["status"] == "malformed_state"
+
+
+def test_nmr_hedge_health_sla_mapping() -> None:
+    from hl_quant.diagnostics import health_sla
+
+    assert health_sla._JOB_ARTIFACT_KEY["nmr_hedge_paper"] == "nmr_hedge_paper"

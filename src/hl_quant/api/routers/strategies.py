@@ -26,6 +26,24 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
     resolved_data_root = ctx.data_root
     should_warmup = ctx.should_warmup
 
+    @router.get("/api/v1/nmr-hedge")
+    def nmr_hedge_status(response: Response, max_history: int = Query(default=180, ge=1)) -> dict[str, Any]:
+        """Read-only Counter-NMR forward-paper hedge state and ledger history."""
+        from hl_quant.api.nmr_hedge import build_nmr_hedge_payload
+
+        api._no_store(response)
+        eff_max = min(int(max_history), 500)
+        return _cached_subroute(
+            f"nmr_hedge:{eff_max}",
+            lambda: build_nmr_hedge_payload(
+                resolved_data_root,
+                tail_fn=lambda path, n: api._tail_jsonl_lines(path, max_lines=n),
+                sanitize_fn=api.sanitize_json,
+                max_history=eff_max,
+            ),
+            include_worker_status=False,
+        )
+
     @router.get("/api/v1/strategies/{strategy_id}")
     def strategy_detail(strategy_id: str, response: Response) -> dict[str, Any]:
         from hl_quant.hl_strategy_updates import (

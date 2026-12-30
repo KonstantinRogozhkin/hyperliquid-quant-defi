@@ -73,6 +73,7 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "testnet_risk_probe": "testnet_risk",
     "testnet_reconciliation": "reconciliation",
     "forward_paper_tracker": "forward_paper",
+    "nmr_hedge_paper": "nmr_hedge_paper",
     "uw_feed_daily": "uw_feed",
     "ai_council_tick": "ai_council_tick",
     "data_backup": "data_backup",

@@ -14,6 +14,7 @@ export type * from "./types/autopilot";
 export type * from "./types/diagnostics";
 export type * from "./types/live";
 export type * from "./types/marketMaking";
+export type * from "./types/nmrHedge";
 export type * from "./types/overview";
 export type * from "./types/payback";
 export type * from "./types/portfolio";
