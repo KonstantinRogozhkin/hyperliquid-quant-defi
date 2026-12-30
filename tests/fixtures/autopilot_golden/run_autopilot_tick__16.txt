@@ -290,7 +290,8 @@
        },
        "share": 0.61872286
       }
-     }
+     },
+     "yield_stack": {}
     },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": true,
@@ -1147,7 +1148,8 @@
       },
       "share": 0.61872286
      }
-    }
+    },
+    "yield_stack": {}
    },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": true,

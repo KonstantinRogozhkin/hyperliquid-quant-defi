@@ -112,7 +112,7 @@ export interface FundPositionRow {
   entry_plus_exit_cost_usd: number;
   earned_carry_usd: number | null;
   basis_mtm_usd: number | null;
-  /** What the fund earned on it since it last entered the sleeve; null when unknown and for Yield Stack lots. */
+  /** What the fund earned on it since it last entered the sleeve (a Yield Stack lot: since it was bought); null when unknown. */
   net_pnl_usd: number | null;
   payback_pct: number | null;
   carry_payback_pct: number | null;

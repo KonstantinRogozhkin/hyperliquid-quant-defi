@@ -272,6 +272,28 @@
        },
        "share": 0.4729427
       }
+     },
+     "yield_stack": {
+      "liminal": {
+       "instrument": "Liminal Basis (LIMUSD, Unlevered)",
+       "maturity_ms": null,
+       "opened_ms": 1796700000000,
+       "pnl": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "morpho_felix": {
+       "instrument": "Felix feUSD Stability",
+       "maturity_ms": null,
+       "opened_ms": 1796700000000,
+       "pnl": [
+        0.0,
+        0.0,
+        0.0
+       ]
+      }
      }
     },
     "perf_fee_crystallization": "quarter",
@@ -1373,6 +1395,28 @@
        ]
       },
       "share": 0.4729427
+     }
+    },
+    "yield_stack": {
+     "liminal": {
+      "instrument": "Liminal Basis (LIMUSD, Unlevered)",
+      "maturity_ms": null,
+      "opened_ms": 1796700000000,
+      "pnl": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "morpho_felix": {
+      "instrument": "Felix feUSD Stability",
+      "maturity_ms": null,
+      "opened_ms": 1796700000000,
+      "pnl": [
+       0.0,
+       0.0,
+       0.0
+      ]
      }
     }
    },

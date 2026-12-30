@@ -18,7 +18,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, opt_finite_float
 from hl_quant.domain.positions import PositionSnapshot, position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY, engine_of
-from hl_quant.portfolio.open_leg_pnl import IDLE_LEG, LegPnl, fund_leg_pnl, is_resting_order
+from hl_quant.portfolio.open_leg_pnl import IDLE_LEG, LegPnl, fund_leg_pnl, fund_lot_pnl, is_resting_order
 from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, any_cost_measured, lot_return
 
 __all__ = [
@@ -202,12 +202,14 @@ def yield_stack_rows(
     tier0_apr_pct: float,
     exit_cost_bps: float,
     blocked: bool,
+    now_ms: int = 0,
 ) -> list[dict[str, Any]]:
     """One row per lot the stack holds; the part no lot takes earns Tier-0 inside the sleeve.
 
     Each lot leaves at its own measured cost; ``exit_cost_bps`` is for a stack no lot of which was measured yet.
 
-    The fund books the stack's P&L per sleeve, not per lot, so a lot's P&L and payback stay unknown.
+    A lot's P&L is what the fund earned on it since it bought it (``portfolio.yield_lot_pnl``). It stays unknown for a
+    lot the ledger could not date, and for the cash part, which the fund books only inside the sleeve.
     """
     held = {
         str(p): as_float(f)
@@ -247,6 +249,10 @@ def yield_stack_rows(
         apr = as_float(lot.get("mark_apr_pct"), stack_apr_pct)
         name = str(lot.get("instrument") or protocol)
         row = _row(name, alloc_usd * fraction, apr, lot.get("maturity_ms"), policy.leg_cost_bps(lot))
+        opened_ms, earned = fund_lot_pnl(fund_state, protocol, lot)
+        row |= _own_pnl(earned)
+        if opened_ms is not None and now_ms > opened_ms:
+            row["hours_held"] = round((now_ms - opened_ms) / 3_600_000.0, 1)
         if not blocked:
             row["carry_per_day_usd"] = alloc_usd * fraction * lot_return(name, apr, 24.0)  # as the fund accrues it
         if lot.get("asset_px"):

@@ -235,7 +235,8 @@
     "observed_at_utc": "2026-11-27 17:20 UTC",
     "open_leg_pnl": {
      "as_of_ms": 1795800000000,
-     "sleeves": {}
+     "sleeves": {},
+     "yield_stack": {}
     },
     "perf_fee_crystallization": "quarter",
     "perf_fee_hurdle_tier0": false,
@@ -969,7 +970,8 @@
    "observed_at_utc": "2026-11-27 17:20 UTC",
    "open_leg_pnl": {
     "as_of_ms": 1795800000000,
-    "sleeves": {}
+    "sleeves": {},
+    "yield_stack": {}
    },
    "perf_fee_crystallization": "quarter",
    "perf_fee_hurdle_tier0": false,
