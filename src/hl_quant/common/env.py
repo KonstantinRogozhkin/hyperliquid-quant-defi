@@ -294,6 +294,16 @@ def testnet_execution_enabled() -> bool:
     return env_bool_strict("HL_ENABLE_TESTNET_EXECUTION", False)
 
 
+def autopilot_hourly() -> bool:
+    """``HL_AUTOPILOT_HOURLY``: the fund ticks every hour instead of every four (default off)."""
+    return env_bool("HL_AUTOPILOT_HOURLY", False)
+
+
+def stress_scanners_hourly() -> bool:
+    """``HL_STRESS_SCANNERS_HOURLY``: the HyperEVM and liquidation scans run every hour (default off)."""
+    return env_bool("HL_STRESS_SCANNERS_HOURLY", False)
+
+
 def ai_council_enabled() -> bool:
     """``HL_AI_COUNCIL_ENABLED``: enable async AI Council LLM decision worker job (default off)."""
     return env_bool("HL_AI_COUNCIL_ENABLED", False)
