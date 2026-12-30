@@ -16,6 +16,7 @@ from hl_quant.diagnostics.doctor import evaluate_system_invariants
 from hl_quant.diagnostics.invariants import INVARIANT_CHECKS, context
 from hl_quant.diagnostics.reconciliation import build_doctor_diagnostics_payload
 from hl_quant.diagnostics.telemetry.gates import build_gates_diagnostics_payload
+from hl_quant.hl_counterfactual import evaluate_counterfactuals
 
 NOW_MS = 1_798_500_000_000
 HOUR_MS = 3_600_000
@@ -48,6 +49,31 @@ def test_gate_report_skips_a_counterfactual_that_is_not_a_record(tmp_path: Path,
 
     assert [(item["symbol"], item["shadow_net_pnl_24h_bps"]) for item in scorecard["items"]] == [("ETH", 4.0)]
     assert scorecard["evaluated_count"] == 1
+
+
+@pytest.mark.parametrize("broken", [7, "text", ["a", 1], True])
+def test_the_writer_of_the_counterfactuals_drops_a_broken_record(tmp_path: Path, broken: Any) -> None:
+    """The file is cut to the newest 200 trades and 100 gates by time: one bad record stopped the job for good."""
+    trades = {f"t{i}": {"closed_at_ms": NOW_MS - i * HOUR_MS} for i in range(201)}
+    gates = {f"g{i}": {"ts_ms": NOW_MS - i * HOUR_MS} for i in range(101)}
+    latest = tmp_path / "hl_counterfactual" / "latest.json"
+    _write(latest, {"post_exit_trades": {"broken": broken, **trades}, "rejected_gates": {"broken": broken, **gates}})
+
+    evaluate_counterfactuals(tmp_path, now_ms=NOW_MS)
+
+    saved = json.loads(latest.read_text(encoding="utf-8"))
+    assert list(saved["post_exit_trades"]) == [f"t{i}" for i in range(200)]
+    assert list(saved["rejected_gates"]) == [f"g{i}" for i in range(100)]
+
+
+def test_the_writer_drops_a_broken_record_from_a_short_file_too(tmp_path: Path) -> None:
+    latest = tmp_path / "hl_counterfactual" / "latest.json"
+    good = {"ts_ms": NOW_MS, "shadow_net_pnl_24h_bps": 4.0}
+    _write(latest, {"post_exit_trades": [1, 2], "rejected_gates": {"broken": 7, "good": good}})
+
+    result = evaluate_counterfactuals(tmp_path, now_ms=NOW_MS)
+
+    assert (result["post_exit_trades"], result["rejected_gates"]) == ({}, {"good": good})
 
 
 # --------------------------------------------------------------------------- Doctor

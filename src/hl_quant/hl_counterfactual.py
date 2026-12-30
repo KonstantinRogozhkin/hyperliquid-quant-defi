@@ -560,8 +560,8 @@ def evaluate_counterfactuals(
 
     # Load previous evaluated entries and durable pending rejected-signal queue
     prev_latest = read_json_safe(latest_path) or {}
-    post_exit_trades: dict[str, dict[str, Any]] = dict(prev_latest.get("post_exit_trades") or {})
-    rejected_gates: dict[str, dict[str, Any]] = dict(prev_latest.get("rejected_gates") or {})
+    post_exit_trades = {k: v for k, v in dict_or_empty(prev_latest.get("post_exit_trades")).items() if isinstance(v, dict)}
+    rejected_gates = {k: v for k, v in dict_or_empty(prev_latest.get("rejected_gates")).items() if isinstance(v, dict)}
     pending_gates: dict[str, dict[str, Any]] = {
         str(k): dict(v)
         for k, v in (prev_latest.get("pending_gates") or {}).items()
