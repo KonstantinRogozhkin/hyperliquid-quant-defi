@@ -2290,19 +2290,15 @@ def test_onchain_rest_failover_duplicate_and_span_delivery_pct(tmp_path: Path) -
     ]
     txs_payload = [t for t, _ in entries]
     resps_payload = [r for _, r in entries]
-    topic_available = True
 
     def _handler(req: httpx.Request) -> httpx.Response:
         seen_hosts.append(f"{req.url.host}{req.url.path}")
         if req.url.host == "allora-testnet-api.polkachu.com":
             return httpx.Response(503, text="unavailable")
-        if req.url.path == "/emissions/v9/topic/79":
-            if not topic_available:
-                return httpx.Response(503, text="topic unavailable")
-            return httpx.Response(200, json={"topic": {"epoch_length": "60"}})
         return httpx.Response(200, json={"txs": txs_payload, "tx_responses": resps_payload, "total": str(len(entries))})
 
     spec = resolve_topic_specs(["BTC"])[0]
+    assert spec.epoch_length_blocks == 60
     with httpx.Client(transport=httpx.MockTransport(_handler)) as http:
         res = query_onchain_submissions(
             default_cfg,
@@ -2316,7 +2312,6 @@ def test_onchain_rest_failover_duplicate_and_span_delivery_pct(tmp_path: Path) -
     assert seen_hosts == [
         "allora-testnet-api.polkachu.com/cosmos/tx/v1beta1/txs",
         "allora-api.testnet.allora.network/cosmos/tx/v1beta1/txs",
-        "allora-api.testnet.allora.network/emissions/v9/topic/79",
     ]
     assert res["rest_url"] == "https://allora-api.testnet.allora.network"
     row = res["topics"][0]
@@ -2325,12 +2320,14 @@ def test_onchain_rest_failover_duplicate_and_span_delivery_pct(tmp_path: Path) -
     assert row["duplicate_txs"] == 1
     assert row["span_delivery_pct"] == 50.0
 
-    # When epoch_length cannot be queried, span_delivery_pct stays None instead of guessing.
-    topic_available = False
+    # When epoch_length_blocks is unknown on a custom topic spec, span_delivery_pct stays None.
+    from dataclasses import replace
+
+    spec_no_epoch = replace(spec, epoch_length_blocks=None)
     with httpx.Client(transport=httpx.MockTransport(_handler)) as http:
         res_unknown = query_onchain_submissions(
             default_cfg,
-            (spec,),
+            (spec_no_epoch,),
             hours=2.0,
             worker_addresses={"BTC_15M_VOL": "allo1btcworker"},
             client=http,

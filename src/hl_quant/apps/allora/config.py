@@ -41,6 +41,7 @@ class AlloraTopicSpec:
     binance_symbol: str
     loss_method: str = "mse"
     use_btc_spillover: bool = False
+    epoch_length_blocks: int | None = None
 
     def topic_id_for(self, network: str) -> int:
         if network == "testnet":
@@ -59,6 +60,7 @@ DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
         horizon_minutes=15,
         interval_minutes=1,
         binance_symbol="BTCUSDT",
+        epoch_length_blocks=60,
     ),
     AlloraTopicSpec(
         name="ETH_15M_VOL",
@@ -69,6 +71,7 @@ DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
         interval_minutes=1,
         binance_symbol="ETHUSDT",
         use_btc_spillover=True,
+        epoch_length_blocks=60,
     ),
     AlloraTopicSpec(
         name="XRP_15M_VOL",
@@ -79,6 +82,7 @@ DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
         interval_minutes=1,
         binance_symbol="XRPUSDT",
         use_btc_spillover=True,
+        epoch_length_blocks=60,
     ),
     AlloraTopicSpec(
         name="SOL_15M_VOL",
@@ -89,6 +93,7 @@ DEFAULT_VOL_TOPICS: tuple[AlloraTopicSpec, ...] = (
         interval_minutes=1,
         binance_symbol="SOLUSDT",
         use_btc_spillover=True,
+        epoch_length_blocks=60,
     ),
 )
 
