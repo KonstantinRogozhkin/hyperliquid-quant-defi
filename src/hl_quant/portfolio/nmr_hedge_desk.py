@@ -77,12 +77,28 @@ def _venue_net_pnl(venue: dict[str, Any]) -> float:
     )
 
 
-def _first_ledger_nmr_eq(rows: list[dict[str, Any]]) -> float | None:
+def _first_ledger_eq(rows: list[dict[str, Any]], key: str) -> float | None:
     for rec in rows:
-        val = _num(rec.get("nmr_eq_usd"))
+        val = _num(rec.get(key))
         if val > 0.0:
             return val
     return None
+
+
+def _infer_venue_start(venue: dict[str, Any], cur_eq: float, first_ledger_eq: float | None) -> float:
+    """Keep inception capital fixed when liquidation penalties occurred."""
+    if int(_num(venue.get("liquidated_bars"))) > 0 and first_ledger_eq is not None:
+        return first_ledger_eq
+    return cur_eq - _venue_net_pnl(venue)
+
+
+def _implied_mark_px(coin: str, dec: dict[str, Any], qty_key: str, ntl_key: str) -> float | None:
+    if coin == "NMR":
+        mark = _num(dec.get("nmr_mark_price"))
+        return mark if mark > 0.0 else None
+    t_qty = abs(_num(dict_or_empty(dec.get(qty_key)).get(coin)))
+    t_ntl = abs(_num(dict_or_empty(dec.get(ntl_key)).get(coin)))
+    return (t_ntl / t_qty) if (t_qty > 1e-12 and t_ntl > 0.0) else None
 
 
 def load_nmr_hedge_series(
@@ -119,11 +135,11 @@ def load_nmr_hedge_series(
     if not intra_pts:
         return [], [], [], [], round(cur_total, 2), st
 
-    nmr_start = _first_ledger_nmr_eq(rows)
+    nmr_start = _first_ledger_eq(rows, "nmr_eq_usd")
     if nmr_start is None:
         nmr_start = cur_nmr_eq
-    bb_start = cur_bb_eq - _venue_net_pnl(bb)
-    hl_start = cur_hl_eq - _venue_net_pnl(hl)
+    bb_start = _infer_venue_start(bb, cur_bb_eq, _first_ledger_eq(rows, "bybit_eq_usd"))
+    hl_start = _infer_venue_start(hl, cur_hl_eq, _first_ledger_eq(rows, "hl_eq_usd"))
     start_total = nmr_start + bb_start + hl_start
     base = start_total if start_total > 0.0 else intra_pts[0][2]
 
@@ -151,11 +167,17 @@ def compute_nmr_hedge_pnl_bridge(data_root: Path) -> dict[str, Any]:
 
     cur_nmr_eq = _num(st_dict.get("nmr_eq_usd"))
     rows = _read_ledger_rows(data_root / NMR_HEDGE_LEDGER_REL)
-    nmr_start = _first_ledger_nmr_eq(rows)
+    nmr_start = _first_ledger_eq(rows, "nmr_eq_usd")
     nmr_spot_mtm = (cur_nmr_eq - nmr_start) if nmr_start is not None else 0.0
+    bb_start = _infer_venue_start(bb, _num(bb.get("equity_usd")), _first_ledger_eq(rows, "bybit_eq_usd"))
+    hl_start = _infer_venue_start(hl, _num(hl.get("equity_usd")), _first_ledger_eq(rows, "hl_eq_usd"))
+    liq_residual = (
+        (_num(bb.get("equity_usd")) - (bb_start + _venue_net_pnl(bb)))
+        + (_num(hl.get("equity_usd")) - (hl_start + _venue_net_pnl(hl)))
+    )
 
     gross_funding = _num(bb.get("total_funding_usd")) + _num(hl.get("total_funding_usd"))
-    gross_price = _num(bb.get("total_price_pnl_usd")) + _num(hl.get("total_price_pnl_usd")) + nmr_spot_mtm
+    gross_price = _num(bb.get("total_price_pnl_usd")) + _num(hl.get("total_price_pnl_usd")) + nmr_spot_mtm + liq_residual
     idle_earn = _num(bb.get("total_earn_usd")) + _num(hl.get("total_earn_usd"))
     fees_abs = abs(_num(bb.get("total_fees_usd"))) + abs(_num(hl.get("total_fees_usd")))
 
@@ -194,20 +216,21 @@ def compute_nmr_hedge_exposure(state_doc: dict[str, Any]) -> tuple[float, float]
     short_usd = 0.0
     bb_pos = dict_or_empty(bb.get("positions_qty"))
     hl_pos = dict_or_empty(hl.get("positions_qty"))
-    proxy_ntl = dict_or_empty(dec.get("nmr_proxy_targets_notional_usd"))
-    bear_ntl = dict_or_empty(dec.get("bear_targets_notional_usd"))
 
-    if abs(_num(bb_pos.get("NMR"))) > 1e-12:
-        mark = _num(dec.get("nmr_mark_price"))
-        short_usd += abs(_num(bb_pos.get("NMR"))) * mark if mark > 0 else abs(_num(dec.get("nmr_target_notional_usd")))
     for coin, qty in bb_pos.items():
-        if coin == "NMR" or abs(_num(qty)) <= 1e-12:
+        q_abs = abs(_num(qty))
+        if q_abs <= 1e-12:
             continue
-        short_usd += abs(_num(proxy_ntl.get(coin)))
+        mark = _implied_mark_px(str(coin), dec, "nmr_proxy_targets_short_qty", "nmr_proxy_targets_notional_usd")
+        if mark is not None:
+            short_usd += q_abs * mark
     for coin, qty in hl_pos.items():
-        if abs(_num(qty)) <= 1e-12:
+        q_abs = abs(_num(qty))
+        if q_abs <= 1e-12:
             continue
-        short_usd += abs(_num(bear_ntl.get(coin)))
+        mark = _implied_mark_px(str(coin), dec, "bear_targets_short_qty", "bear_targets_notional_usd")
+        if mark is not None:
+            short_usd += q_abs * mark
 
     gross_lev = round((nmr_eq + short_usd) / total_eq, 3)
     net_pct = _clean_zero(round(((nmr_eq - short_usd) / total_eq) * 100.0, 2))

@@ -180,6 +180,8 @@ def test_canonical_strategy_map_matches_the_former_literal() -> None:
         "tier0_lending_reserve": "tier0_lending_reserve",
         "hlp_savings_reserve": "hlp_savings_reserve",
         "hyperevm_yield_stack": "hyperevm_yield_stack",
+        "nmr_hedge_paper": "nmr_hedge_paper",
+        "nmr_hedge": "nmr_hedge_paper",
     }
 
 
@@ -200,6 +202,7 @@ def test_updates_names_resolve_as_before() -> None:
         "testnet_alo": "testnet_alo_live",
         "testnet_executor": "testnet_alo_live",
         "autopilot_allocator": "autopilot",
+        "nmr_hedge": "nmr_hedge_paper",
     }
     # The route turns the later aliases into an analytics id before it asks for the feed.
     for name, sid in {**_LATER_ALIASES, "mm_testnet": "mm_paper_queue"}.items():

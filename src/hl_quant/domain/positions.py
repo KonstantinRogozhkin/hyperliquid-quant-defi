@@ -423,6 +423,7 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
 
     bb = _mapping(doc.get("bybit"))
     bb_pos = _mapping(bb.get("positions_qty"))
+    proxy_qty = _mapping(dec.get("nmr_proxy_targets_short_qty"))
     proxy_ntl = _mapping(dec.get("nmr_proxy_targets_notional_usd"))
     for coin in sorted(bb_pos.keys()):
         qty = _f(bb_pos.get(coin))
@@ -432,11 +433,13 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
         side = "long" if qty > 0.0 else "short"
         if c_str == "NMR":
             mark = nmr_px if nmr_px > 0.0 else None
-            ntl = abs(qty) * nmr_px if nmr_px > 0.0 else abs(_f(dec.get("nmr_target_notional_usd")))
+            ntl = (abs(qty) * nmr_px) if nmr_px > 0.0 else None
         else:
-            ntl = abs(_f(proxy_ntl.get(c_str)))
-            mark = (ntl / abs(qty)) if (ntl > 0.0 and abs(qty) > 0.0) else None
-        signed = ntl if qty > 0.0 else -ntl
+            t_qty = abs(_f(proxy_qty.get(c_str)))
+            t_ntl = abs(_f(proxy_ntl.get(c_str)))
+            mark = (t_ntl / t_qty) if (t_qty > 1e-12 and t_ntl > 0.0) else None
+            ntl = (abs(qty) * mark) if mark is not None else None
+        signed = (ntl if qty > 0.0 else -ntl) if ntl is not None else None
         rows.append(
             {
                 "key": f"{c_str}:bybit",
@@ -445,14 +448,15 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
                 "direction": f"{'Long' if qty > 0.0 else 'Short'} · Bybit UTA",
                 "qty": round(qty, 6),
                 "mark_px": round(mark, 4) if mark is not None else None,
-                "notional_usd": round(ntl, 2),
-                "signed_notional_usd": round(signed, 2),
+                "notional_usd": round(ntl, 2) if ntl is not None else None,
+                "signed_notional_usd": round(signed, 2) if signed is not None else None,
                 "venue": "Bybit UTA",
             }
         )
 
     hl = _mapping(doc.get("hyperliquid"))
     hl_pos = _mapping(hl.get("positions_qty"))
+    bear_qty = _mapping(dec.get("bear_targets_short_qty"))
     bear_ntl = _mapping(dec.get("bear_targets_notional_usd"))
     for coin in sorted(hl_pos.keys()):
         qty = _f(hl_pos.get(coin))
@@ -460,9 +464,11 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
             continue
         c_str = str(coin)
         side = "long" if qty > 0.0 else "short"
-        ntl = abs(_f(bear_ntl.get(c_str)))
-        mark = (ntl / abs(qty)) if (ntl > 0.0 and abs(qty) > 0.0) else None
-        signed = ntl if qty > 0.0 else -ntl
+        t_qty = abs(_f(bear_qty.get(c_str)))
+        t_ntl = abs(_f(bear_ntl.get(c_str)))
+        mark = (t_ntl / t_qty) if (t_qty > 1e-12 and t_ntl > 0.0) else None
+        ntl = (abs(qty) * mark) if mark is not None else None
+        signed = (ntl if qty > 0.0 else -ntl) if ntl is not None else None
         rows.append(
             {
                 "key": f"{c_str}:hyperliquid",
@@ -471,8 +477,8 @@ def _rows_nmr_hedge(doc: Mapping[str, Any]) -> list[Any]:
                 "direction": f"{'Long' if qty > 0.0 else 'Short'} · Hyperliquid",
                 "qty": round(qty, 6),
                 "mark_px": round(mark, 4) if mark is not None else None,
-                "notional_usd": round(ntl, 2),
-                "signed_notional_usd": round(signed, 2),
+                "notional_usd": round(ntl, 2) if ntl is not None else None,
+                "signed_notional_usd": round(signed, 2) if signed is not None else None,
                 "venue": "Hyperliquid",
             }
         )

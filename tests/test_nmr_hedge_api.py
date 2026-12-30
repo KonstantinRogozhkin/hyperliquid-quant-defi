@@ -283,3 +283,76 @@ def test_nmr_hedge_integrated_in_analytics_and_strategy_detail(tmp_path: Path) -
     csv_resp = client.get("/api/v1/strategies/nmr_hedge_paper/export.csv")
     assert csv_resp.status_code == 200
     assert "gross_share_price" in csv_resp.text
+
+
+def test_nmr_hedge_excluded_from_autopilot_capacity_and_values_held_qty(tmp_path: Path) -> None:
+    """Regression tests for PR #556 Codex P2 findings (capacity isolation, held qty valuation, liquidation capital)."""
+    ap_dir = tmp_path / "hl_autopilot"
+    ap_dir.mkdir(parents=True)
+    (ap_dir / "state.json").write_text(
+        json.dumps({"equity_usd": 250000.0, "starting_capital_usd": 250000.0, "sleeve_allocations_usd": {}}),
+        encoding="utf-8",
+    )
+
+    folder = tmp_path / "hl_nmr_hedge"
+    folder.mkdir(parents=True)
+    state = {
+        "updated_at_utc": "2026-12-30T16:08:56Z",
+        "started_at_ms": 1798545600000,
+        "last_bar_ms": 1798632000000,
+        "last_bar_utc": "2026-12-30T12:00:00Z",
+        "nmr_total_tokens": 112.16,
+        "nmr_eq_usd": 780.0,
+        "bybit": {
+            "venue": "bybit",
+            "equity_usd": 1400.0,
+            "positions_qty": {"NMR": -10.0},
+            "liquidated_bars": 1,
+            "total_fees_usd": 5.0,
+            "total_funding_usd": 0.0,
+            "total_price_pnl_usd": -50.0,
+            "total_earn_usd": 0.0,
+        },
+        "hyperliquid": {
+            "venue": "hyperliquid",
+            "equity_usd": 700.0,
+            "positions_qty": {"BTC": -0.01},
+            "liquidated_bars": 0,
+            "total_fees_usd": 0.0,
+            "total_funding_usd": 0.0,
+            "total_price_pnl_usd": 0.0,
+            "total_earn_usd": 0.0,
+        },
+        "last_decision": {
+            "nmr_mark_price": 7.0,
+            "bear_targets_short_qty": {"BTC": 0.02},
+            "bear_targets_notional_usd": {"BTC": 1000.0},
+        },
+    }
+    (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (folder / "ledger.jsonl").write_text(
+        json.dumps(
+            {
+                "bar_utc": "2026-12-29T12:00:00Z",
+                "nmr_eq_usd": 780.0,
+                "bybit_eq_usd": 1500.0,
+                "hl_eq_usd": 700.0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    client = TestClient(create_app(data_root=tmp_path))
+    an = client.get("/api/v1/analytics").json()
+    row = next(r for r in an["leaderboard"] if r["id"] == "nmr_hedge_paper")
+    # Excluded from Autopilot capacity allocation despite is_experimental=False
+    assert row["capacity"]["allocated_usd"] == 0.0
+    # Liquidation residual (-45 USD beyond recorded -50 price - 5 fees) preserved in PnL bridge
+    assert row["pnl_bridge"]["net_total_pnl_usd"] == -100.0
+
+    detail = client.get("/api/v1/strategies/nmr_hedge_paper").json()
+    btc = next(p for p in detail["positions"] if p["coin"] == "BTC")
+    # Implied market price = 1000 / 0.02 = 50000; held 0.01 BTC short = $500 (not $1000 target)
+    assert btc["mark_px"] == 50000.0
+    assert btc["notional_usd"] == 500.0

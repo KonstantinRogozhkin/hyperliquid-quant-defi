@@ -2543,6 +2543,10 @@
         "bear_targets_notional_usd": {
           "BTC": 141.72,
           "SOL": 142.06
+        },
+        "bear_targets_short_qty": {
+          "BTC": 0.0029,
+          "SOL": 2.37
         }
       }
     }
