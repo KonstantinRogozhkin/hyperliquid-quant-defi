@@ -146,3 +146,23 @@ def test_a_settlement_close_that_the_nav_guard_rolls_back_leaves_no_closed_timel
     exits = [s for s in trade["snapshots"] if str(s.get("event") or "").startswith("exit:")]
     row = next(r for r in closed["trades"] if r["action"] == "SETTLEMENT_CLOSE")
     assert [s["net_pnl_usd"] for s in exits] == [row["final_net_pnl_usd"]] and trade["saved_at_ms"] == t0 + 2 * HOUR_MS
+
+
+# --------------------------------------------------------------------------- micro-alpha: which open-interest floor let the coin in
+
+
+@pytest.mark.parametrize(
+    ("oi_usd", "cfg", "floor"),
+    [
+        (50e6, {}, "$10M"),
+        (50e6, {"settlement_tier2_min_oi_usd": 5e6, "enable_oi_scaled_clip_gate": True}, "$10M"),
+        (50e6, {"settlement_min_oi_usd": 25e6}, "$25M"),
+        (7e6, {"settlement_tier2_min_oi_usd": 5e6}, "$5M"),
+        (7e6, {"settlement_tier2_min_oi_usd": 5e6, "enable_oi_scaled_clip_gate": True}, "$5M"),
+        (3e6, {"settlement_tier2_min_oi_usd": 5e6, "enable_oi_scaled_clip_gate": True}, "$1.5M"),
+        (3e6, {"enable_oi_scaled_clip_gate": True}, "$1.5M"),
+    ],
+)
+def test_settlement_entry_names_the_open_interest_floor_it_passed(tmp_path: Path, oi_usd: float, cfg: dict[str, Any], floor: str) -> None:
+    out = _micro_tick(tmp_path, 1_700_000_000_000, 100.0, oi_usd=oi_usd, settlement_tier2_min_snr=0.0, **cfg)
+    assert [t["reason"] for t in out["trades"]] == [f"signal_oi>={floor}_hist5m(8.00bps)"]

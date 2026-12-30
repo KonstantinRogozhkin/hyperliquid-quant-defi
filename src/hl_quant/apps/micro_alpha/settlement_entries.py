@@ -144,6 +144,17 @@ def check_entry_margin(tk: MicroAlphaTick, cand: SettlementEntry, passed: tuple[
     return Flow.NEXT
 
 
+def _oi_floor_passed(tk: MicroAlphaTick, cand: SettlementEntry) -> str:
+    """The highest open-interest floor the coin clears: the main one, Tier-2 or the clip-scaled one (``$10M``)."""
+    cfg = tk.cfg
+    lower = [cfg.settlement_tier2_min_oi_usd]
+    if cfg.enable_oi_scaled_clip_gate:
+        lower.append(cfg.settlement_oi_scaled_min_oi_usd)
+    floors = [cfg.settlement_min_oi_usd, *(f for f in lower if 0.0 < f < cfg.settlement_min_oi_usd)]
+    oi_usd = tk.live_oi_map.get(cand.coin, as_float(cand.r.get("open_interest_usd")))
+    return f"${max((f for f in floors if oi_usd >= f), default=min(floors)) / 1e6:g}M"
+
+
 def book_entry(tk: MicroAlphaTick, cand: SettlementEntry, passed: tuple[Any, ...]) -> Flow:
     """Book the entry: position, dedup key, trade row."""
     cfg = tk.cfg
@@ -224,7 +235,7 @@ def book_entry(tk: MicroAlphaTick, cand: SettlementEntry, passed: tuple[Any, ...
             "execution_mode": exec_mode,
             "exit_horizon_min": cand.exit_horizon_min,
             "entry_lead_sec": cfg.settlement_entry_lead_sec,
-            "reason": f"signal_oi>=$10M_hist{cand.exit_horizon_min}m({cand.selected_cap:.2f}bps)",
+            "reason": f"signal_oi>={_oi_floor_passed(tk, cand)}_hist{cand.exit_horizon_min}m({cand.selected_cap:.2f}bps)",
         }
     )
     return Flow.NEXT

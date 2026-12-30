@@ -323,7 +323,7 @@
      "maker_alo",
      5,
      45,
-     "signal_oi>=$10M_hist5m(10.90bps)",
+     "signal_oi>=$5M_hist5m(10.90bps)",
      "dev",
      "750d8c0de082"
     ]
@@ -614,7 +614,7 @@
     "notional_usd": 1800.0,
     "opened_lag_sec": -210.0,
     "price": 0.2,
-    "reason": "signal_oi>=$10M_hist5m(10.90bps)",
+    "reason": "signal_oi>=$5M_hist5m(10.90bps)",
     "residual_vol_18m_bps": 35.0,
     "settle_hour_ms": 1796328000000,
     "side": "short",
