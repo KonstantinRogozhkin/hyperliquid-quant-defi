@@ -1,0 +1,19 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "test": "tests/test_fund_rotation_diagnostics.py::test_false_rejections_independent_of_table_limit_and_apr",
+ "now_ms": 1798644078695,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "itd",
+  "limit": 1
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_counterfactual/latest.json": {
+   "__text__": "{\"rejected_gates\": {\"0\": {\"strategy_id\": \"spot_perp\", \"venue\": \"hl\", \"symbol\": \"X\", \"ts_ms\": 1796000000000, \"evaluated_at_ms\": 1796086400000, \"entry_apr_pct\": 100, \"shadow_net_pnl_24h_bps\": 20}, \"1\": {\"strategy_id\": \"spot_perp\", \"venue\": \"hl\", \"symbol\": \"Y\", \"ts_ms\": 1796000000001, \"evaluated_at_ms\": 1796086400001, \"entry_apr_pct\": 99, \"shadow_net_pnl_24h_bps\": 1}, \"2\": {\"strategy_id\": \"spot_perp\", \"venue\": \"hl\", \"symbol\": \"Z\", \"ts_ms\": 1796000000002, \"evaluated_at_ms\": 1796086400002, \"entry_apr_pct\": 98, \"shadow_net_pnl_24h_bps\": 0}, \"3\": {\"strategy_id\": \"spot_perp\", \"venue\": \"hl\", \"symbol\": \"x\", \"ts_ms\": 1796000000003, \"evaluated_at_ms\": 1796086400003, \"entry_apr_pct\": 97, \"shadow_net_pnl_24h_bps\": -4}}}"
+  }
+ }
+}

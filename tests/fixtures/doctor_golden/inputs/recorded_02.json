@@ -1,0 +1,127 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_pr1_audit_p0_p1_invariants.py::test_inv01_autopilot_legacy_day0_bootstrap_and_authoritative_cta_reconciliation",
+ "now_ms": 1796308200000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "now_ms": 1796308200000
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "reason",
+     "turnover_usd",
+     "cost_usd",
+     "gross_equity_usd",
+     "before_weights_json",
+     "after_weights_json"
+    ],
+    "dtypes": {
+     "ts_ms": "int64",
+     "reason": "str",
+     "turnover_usd": "float64",
+     "cost_usd": "float64",
+     "gross_equity_usd": "float64",
+     "before_weights_json": "str",
+     "after_weights_json": "str"
+    },
+    "data": [
+     [
+      1795825800000,
+      "deadband_drift(6.4%)",
+      16043.32,
+      43.83,
+      249950.0,
+      null,
+      null
+     ],
+     [
+      1796221800000,
+      "deadband_drift(23.1%)",
+      76858.77,
+      5.41,
+      250020.0,
+      "{\"tier0_lending_reserve\": 0.5, \"stat_arb_paper\": 0.05, \"crisis_cta\": 0.05, \"spot_perp_paper\": 0.4}",
+      "{\"tier0_lending_reserve\": 0.75, \"stat_arb_paper\": 0.02, \"crisis_cta\": 0.05, \"spot_perp_paper\": 0.18}"
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 250088.52,\n  \"net_equity_usd\": 250046.39,\n  \"equity_usd\": 250088.52,\n  \"cum_mgmt_fee_usd\": 36.94,\n  \"cum_perf_fee_usd\": 0.0,\n  \"accrued_perf_fee_usd\": 5.15,\n  \"cum_rebalance_cost_usd\": 49.24,\n  \"bootstrap_cost_usd\": 0.0,\n  \"cum_tier0_lending_yield_usd\": 120.94,\n  \"cum_hlp_savings_yield_usd\": 3.93,\n  \"last_tick_ms\": 1796308200000,\n  \"sleeve_pnl_backfill_v1\": true,\n  \"sleeve_cum_pnl_usd\": {\n    \"crisis_cta\": 75.2,\n    \"tier0_lending_reserve\": 93.51,\n    \"hlp_savings_reserve\": 5.97,\n    \"stat_arb_paper\": 24.67,\n    \"spot_perp_paper\": -2.31,\n    \"hyperevm_yield_stack\": 7.77\n  },\n  \"cta_state\": {\n    \"weights\": {},\n    \"cum_pnl_usd\": 37.63,\n    \"cum_cost_usd\": 8.35,\n    \"cum_collateral_yield_usd\": 3.34,\n    \"collateral_yield_enabled\": true,\n    \"idle_collateral_swept_share\": 0.9\n  },\n  \"sleeve_allocations_usd\": {\n    \"tier0_lending_reserve\": 188421.24,\n    \"hlp_savings_reserve\": 19101.53,\n    \"crisis_cta\": 12562.01,\n    \"stat_arb_paper\": 5006.52,\n    \"spot_perp_paper\": 24997.22\n  },\n  \"sleeves\": [\n    {\n      \"name\": \"tier0_lending_reserve\",\n      \"target_weight_pct\": 66.17,\n      \"actual_weight_pct\": 75.34,\n      \"allocation_usd\": 188421.24\n    },\n    {\n      \"name\": \"hlp_savings_reserve\",\n      \"target_weight_pct\": 4.98,\n      \"actual_weight_pct\": 7.64,\n      \"allocation_usd\": 19101.53\n    },\n    {\n      \"name\": \"crisis_cta\",\n      \"target_weight_pct\": 0.0,\n      \"actual_weight_pct\": 5.02,\n      \"allocation_usd\": 12562.01\n    },\n    {\n      \"name\": \"stat_arb_paper\",\n      \"target_weight_pct\": 15.56,\n      \"actual_weight_pct\": 2.0,\n      \"allocation_usd\": 5006.52\n    },\n    {\n      \"name\": \"spot_perp_paper\",\n      \"target_weight_pct\": 8.66,\n      \"actual_weight_pct\": 10.0,\n      \"allocation_usd\": 24997.22\n    }\n  ],\n  \"risk_telemetry\": {\n    \"tier0_lending_apr_pct\": 12.69,\n    \"hlp_reserve_apr_pct\": 11.73,\n    \"rebalance_skip_reason\": \"cooldown_active\"\n  }\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "gross_equity_usd",
+     "equity_usd",
+     "rebalanced",
+     "rebalance_cost_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "gross_equity_usd": "float64",
+     "equity_usd": "float64",
+     "rebalanced": "bool",
+     "rebalance_cost_usd": "float64"
+    },
+    "data": [
+     [
+      1795789800000,
+      249943.0,
+      249943.0,
+      true,
+      0.0
+     ],
+     [
+      1796221800000,
+      250020.0,
+      250020.0,
+      true,
+      49.24
+     ],
+     [
+      1796308200000,
+      250088.52,
+      250088.52,
+      false,
+      0.0
+     ]
+    ]
+   }
+  },
+  "hl_stat_arb_paper/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "equity_usd": "float64"
+    },
+    "data": [
+     [
+      1795789800000,
+      100000.0
+     ],
+     [
+      1796221800000,
+      100180.0
+     ],
+     [
+      1796308200000,
+      100518.0
+     ]
+    ]
+   }
+  }
+ }
+}
