@@ -13,7 +13,8 @@ the funding of the injected quotes, and a second tick replays the files the firs
 
 ``<record_dir>`` comes from ``carry_golden_record.py``. ``CARRY_MUTATE_FOCUS=entry`` mutates the
 entry side instead (streak / EWMA / history maps, entry config fields, freed slots), for refactors of
-the entry gates. ``baseline`` also stores, per mutation, the
+the entry gates. The MM queue and micro-alpha ticks bring their own mutations
+(``mm_golden_mutations.py``, ``micro_alpha_golden_mutations.py``). ``baseline`` also stores, per mutation, the
 tick-function lines it executed (``coverage.json``); the ``__mNN`` golden scenarios were picked
 from it greedily for exit-rule lines the recorded scenarios miss.
 """
@@ -37,7 +38,7 @@ from typing import Any
 
 from tests.invariants.carry_golden import ROOT_TOKEN, capture_files, first_mismatch, render_scenario
 from tests.invariants.carry_golden_select import _block_network, _covered, _tick_ranges
-from tests.invariants import mm_golden_mutations
+from tests.invariants import micro_alpha_golden_mutations, mm_golden_mutations
 
 H = 3_600_000
 CFG_RE = re.compile(
@@ -162,6 +163,8 @@ def mutate_quotes(obj: object, rng: random.Random, factor: dict) -> None:
 def mutate(base: dict, rng: random.Random) -> dict:
     if base["call"] == mm_golden_mutations.CALL:
         return mm_golden_mutations.mutate(base, rng)
+    if base["call"] == micro_alpha_golden_mutations.CALL:
+        return micro_alpha_golden_mutations.mutate(base, rng)
     sc = copy.deepcopy(base)
     now = int(sc["now_ms"]) + rng.choice([0, 1, 4, 4, 9, 25]) * H
     sc["now_ms"] = now

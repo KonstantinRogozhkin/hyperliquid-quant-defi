@@ -1,0 +1,530 @@
+{
+ "bad": [
+  {
+   "exit_code": 2,
+   "stderr": "Usage: main [OPTIONS] Try 'main --help' for help. Error No such option: --no-such-flag",
+   "stdout": ""
+  },
+  {
+   "exit_code": 2,
+   "stderr": "Usage: main [OPTIONS] Try 'main --help' for help. Error Invalid value for '--max-slots': Input should be a valid integer, unable to parse string as an integer",
+   "stdout": ""
+  }
+ ],
+ "files": {},
+ "http": [],
+ "params": [
+  {
+   "default": "<REPO>/data/paper/hl_micro_alpha_paper",
+   "help": "Append-only paper ledger directory",
+   "name": "state_dir",
+   "off": [],
+   "opts": [
+    "--state-dir"
+   ]
+  },
+  {
+   "default": "None",
+   "help": "Optional hl_liq_funding/latest.json or snapshot.json path",
+   "name": "snapshot_path",
+   "off": [],
+   "opts": [
+    "--snapshot-path"
+   ]
+  },
+  {
+   "default": "6",
+   "help": "Max concurrent H2 bounce orders / settlement slots",
+   "name": "max_slots",
+   "off": [],
+   "opts": [
+    "--max-slots"
+   ]
+  },
+  {
+   "default": "4000.0",
+   "help": "Per-slot notional USD for :00 settlement capture",
+   "name": "settlement_slot_notional_usd",
+   "off": [],
+   "opts": [
+    "--settlement-slot-notional-usd"
+   ]
+  },
+  {
+   "default": "10000000.0",
+   "help": "Min OI ($) for :00 settlement capture",
+   "name": "settlement_min_oi_usd",
+   "off": [],
+   "opts": [
+    "--settlement-min-oi-usd"
+   ]
+  },
+  {
+   "default": "0.0",
+   "help": "Min 1m net capture (bps) for :00 settlement",
+   "name": "settlement_min_capture_1m_bps",
+   "off": [],
+   "opts": [
+    "--settlement-min-capture-1m-bps"
+   ]
+  },
+  {
+   "default": "1.0",
+   "help": "Min 5m net capture (bps) for :00 settlement",
+   "name": "settlement_min_capture_5m_bps",
+   "off": [],
+   "opts": [
+    "--settlement-min-capture-5m-bps"
+   ]
+  },
+  {
+   "default": "50.0",
+   "help": "Min |funding APR| (%) for Maker ALO pre-settlement capture",
+   "name": "settlement_min_abs_apr_pct",
+   "off": [],
+   "opts": [
+    "--settlement-min-abs-apr-pct"
+   ]
+  },
+  {
+   "default": "0.0",
+   "help": "Asymmetric lower min positive funding APR (%) for short-perp :00 capture (0 = use settlement_min_abs_apr_pct)",
+   "name": "settlement_min_pos_apr_pct",
+   "off": [],
+   "opts": [
+    "--settlement-min-pos-apr-pct"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Use Maker ALO limit entry assumption for :00 settlement",
+   "name": "settlement_use_maker_alo",
+   "off": [
+    "--taker"
+   ],
+   "opts": [
+    "--maker-alo"
+   ]
+  },
+  {
+   "default": "25000000.0",
+   "help": "Min liquidation wall ($) within max distance of mark",
+   "name": "h2_min_wall_usd",
+   "off": [],
+   "opts": [
+    "--h2-min-wall-usd"
+   ]
+  },
+  {
+   "default": "5.0",
+   "help": "Max liquidation wall distance (% of mark) for H2 bounce",
+   "name": "h2_max_wall_dist_pct",
+   "off": [],
+   "opts": [
+    "--h2-max-wall-dist-pct"
+   ]
+  },
+  {
+   "default": "None",
+   "help": "Optional hl_onchain_events/latest_snapshot.json path for fresh 15m H2 walls",
+   "name": "onchain_snapshot_path",
+   "off": [],
+   "opts": [
+    "--onchain-snapshot-path"
+   ]
+  },
+  {
+   "default": "25.0",
+   "help": "Hard timeout (<=30m) for :00 settlement holds (:56:30 -> :15:00)",
+   "name": "settlement_max_hold_minutes",
+   "off": [],
+   "opts": [
+    "--settlement-max-hold-minutes"
+   ]
+  },
+  {
+   "default": "20.0",
+   "help": "Max post-:00 minutes (10-20m) allowed before mandatory settlement exit",
+   "name": "settlement_post_hour_max_minutes",
+   "off": [],
+   "opts": [
+    "--settlement-post-hour-max-minutes"
+   ]
+  },
+  {
+   "default": "10.0",
+   "help": "Min post-:00 minutes before auto-closing :00 settlement position",
+   "name": "settlement_min_post_hour_close_minutes",
+   "off": [],
+   "opts": [
+    "--settlement-min-post-hour-close-minutes"
+   ]
+  },
+  {
+   "default": "120000",
+   "help": "Minimum sub-hourly spacing (ms) between :56:30 entry and :15:00 exit ticks",
+   "name": "min_tick_interval_ms",
+   "off": [],
+   "opts": [
+    "--min-tick-interval-ms"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Restrict :00 settlement opens strictly to pre-settlement UTC :54:00..:59:45",
+   "name": "enforce_settlement_entry_window",
+   "off": [
+    "--no-enforce-entry-window"
+   ],
+   "opts": [
+    "--enforce-entry-window"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Hedge :00 settlement directional beta via BTC/ETH perp (fail-closed)",
+   "name": "settlement_beta_hedge",
+   "off": [
+    "--no-beta-hedge"
+   ],
+   "opts": [
+    "--beta-hedge"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Scale :00 settlement notional inversely to 18m hedged residual volatility vs BTC/ETH",
+   "name": "settlement_enable_residual_vol_sizing",
+   "off": [
+    "--no-residual-vol-sizing"
+   ],
+   "opts": [
+    "--residual-vol-sizing"
+   ]
+  },
+  {
+   "default": "35.0",
+   "help": "Target 18m hedged residual volatility (bps) receiving 1.0x settlement slot size",
+   "name": "settlement_target_residual_vol_18m_bps",
+   "off": [],
+   "opts": [
+    "--settlement-target-residual-vol-18m-bps"
+   ]
+  },
+  {
+   "default": "0.25",
+   "help": "Lower clamp for inverse residual-vol settlement sizing",
+   "name": "settlement_min_vol_scale",
+   "off": [],
+   "opts": [
+    "--settlement-min-vol-scale"
+   ]
+  },
+  {
+   "default": "1.0",
+   "help": "Upper clamp for inverse residual-vol settlement sizing",
+   "name": "settlement_max_vol_scale",
+   "off": [],
+   "opts": [
+    "--settlement-max-vol-scale"
+   ]
+  },
+  {
+   "default": "0.15",
+   "help": "Minimum SNR (expected_net_capture_bps / residual_vol_18m_bps) required to open :00 settlement",
+   "name": "settlement_min_snr",
+   "off": [],
+   "opts": [
+    "--settlement-min-snr"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Reject :00 settlement entries lacking 24h empirical residual volatility when SNR gate is active",
+   "name": "settlement_fail_closed_missing_residual_vol",
+   "off": [
+    "--allow-missing-rvol"
+   ],
+   "opts": [
+    "--fail-closed-missing-rvol"
+   ]
+  },
+  {
+   "default": "None",
+   "help": "Override Tier-0 USDC reserve sweep APR (%) on idle cash (None = resolve live benchmark)",
+   "name": "idle_cash_lending_apr_pct",
+   "off": [],
+   "opts": [
+    "--idle-cash-lending-apr-pct"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Sweep unallocated cash into Tier-0 reserve yield every tick",
+   "name": "reserve_sweep_enabled",
+   "off": [
+    "--no-reserve-sweep"
+   ],
+   "opts": [
+    "--reserve-sweep"
+   ]
+  },
+  {
+   "default": "0.04",
+   "help": "Operational hot-cash margin buffer share retained before Tier-0 sweep",
+   "name": "margin_buffer_share",
+   "off": [],
+   "opts": [
+    "--margin-buffer-share"
+   ]
+  },
+  {
+   "default": "5000000.0",
+   "help": "Tier-2 mid-cap OI floor ($) sized at reduced slot scale & stricter SNR",
+   "name": "settlement_tier2_min_oi_usd",
+   "off": [],
+   "opts": [
+    "--settlement-tier2-min-oi-usd"
+   ]
+  },
+  {
+   "default": "0.45",
+   "help": "Slot notional scale for Tier-2 ($5M-$10M OI) settlement trades",
+   "name": "settlement_tier2_slot_scale",
+   "off": [],
+   "opts": [
+    "--settlement-tier2-slot-scale"
+   ]
+  },
+  {
+   "default": "0.18",
+   "help": "Minimum SNR required for Tier-2 mid-cap settlement trades",
+   "name": "settlement_tier2_min_snr",
+   "off": [],
+   "opts": [
+    "--settlement-tier2-min-snr"
+   ]
+  },
+  {
+   "default": "10.0",
+   "help": "Max impact/BBO spread (bps) for Tier-2 mid-cap settlement trades",
+   "name": "settlement_tier2_max_spread_bps",
+   "off": [],
+   "opts": [
+    "--settlement-tier2-max-spread-bps"
+   ]
+  },
+  {
+   "default": "False",
+   "help": "Opt-in: lower :00 settlement OI floor to $1.5M, cap clip <= 0.25% OI, and enforce BBO/L2 slip <= 5 bps",
+   "name": "enable_oi_scaled_clip_gate",
+   "off": [
+    "--no-oi-scaled-clip-gate"
+   ],
+   "opts": [
+    "--oi-scaled-clip-gate"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Dynamically scale :00 settlement clip to max notional under 5.0 bps L2 VWAP slippage",
+   "name": "enable_adaptive_l2_clip",
+   "off": [
+    "--no-adaptive-l2-clip"
+   ],
+   "opts": [
+    "--adaptive-l2-clip"
+   ]
+  },
+  {
+   "default": "500.0",
+   "help": "Minimum USD notional floor ($500) for adaptive L2 clip downsizing",
+   "name": "min_adaptive_clip_usd",
+   "off": [],
+   "opts": [
+    "--min-adaptive-clip-usd"
+   ]
+  },
+  {
+   "default": "0.08",
+   "help": "Minimum fraction of full slot clip for adaptive L2 downsizing",
+   "name": "min_adaptive_clip_scale",
+   "off": [],
+   "opts": [
+    "--min-adaptive-clip-scale"
+   ]
+  },
+  {
+   "default": "1500000.0",
+   "help": "Min OI ($) when clip-scaled OI gate is enabled",
+   "name": "settlement_oi_scaled_min_oi_usd",
+   "off": [],
+   "opts": [
+    "--settlement-oi-scaled-min-oi-usd"
+   ]
+  },
+  {
+   "default": "0.0025",
+   "help": "Max clip notional as share of coin OI when clip-scaled OI gate is enabled",
+   "name": "settlement_max_clip_oi_share",
+   "off": [],
+   "opts": [
+    "--settlement-max-clip-oi-share"
+   ]
+  },
+  {
+   "default": "5.0",
+   "help": "Max BBO/L2 slippage (bps) when clip-scaled OI gate is enabled",
+   "name": "settlement_oi_scaled_max_slippage_bps",
+   "off": [],
+   "opts": [
+    "--settlement-oi-scaled-max-slippage-bps"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Enforce universal BBO/impact spread cap & EV hurdle (|funding| >= mult*(spread + RT cost)) on both Tier-1 and Tier-2",
+   "name": "enable_economic_spread_gate",
+   "off": [
+    "--no-economic-spread-gate"
+   ],
+   "opts": [
+    "--economic-spread-gate"
+   ]
+  },
+  {
+   "default": "25.0",
+   "help": "Hard upper BBO/impact spread cap (bps) under universal economic spread gate",
+   "name": "settlement_max_spread_bps",
+   "off": [],
+   "opts": [
+    "--settlement-max-spread-bps"
+   ]
+  },
+  {
+   "default": "2.0",
+   "help": "Required |hourly funding| / (spread + RT cost) EV multiple under economic spread gate",
+   "name": "settlement_spread_ev_mult",
+   "off": [],
+   "opts": [
+    "--settlement-spread-ev-mult"
+   ]
+  },
+  {
+   "default": "10.0",
+   "help": "Scale slot size when live spread exceeds N bps",
+   "name": "settlement_wide_spread_scale_bps",
+   "off": [],
+   "opts": [
+    "--settlement-wide-spread-scale-bps"
+   ]
+  },
+  {
+   "default": "0.5",
+   "help": "Slot scale factor for wide-spread (10..25 bps) entries",
+   "name": "settlement_wide_spread_slot_scale",
+   "off": [],
+   "opts": [
+    "--settlement-wide-spread-slot-scale"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Run causal live hourly :00 settlement microstructure scan on top HyperCore coins during pre-settlement window",
+   "name": "enable_live_settlement_scan",
+   "off": [
+    "--no-live-settlement-scan"
+   ],
+   "opts": [
+    "--live-settlement-scan"
+   ]
+  },
+  {
+   "default": "0.0",
+   "help": "Maker ALO round-trip cost bps (e.g. 1.75)",
+   "name": "settlement_alo_rt_cost_bps",
+   "off": [],
+   "opts": [
+    "--settlement-alo-rt-cost-bps"
+   ]
+  },
+  {
+   "default": "0.0",
+   "help": "Min net funding bps above RT cost for :00 settlement",
+   "name": "settlement_min_net_funding_bps",
+   "off": [],
+   "opts": [
+    "--settlement-min-net-funding-bps"
+   ]
+  },
+  {
+   "default": "0.0",
+   "help": "Dynamic stop-loss multiplier on 18m residual vol",
+   "name": "settlement_stop_loss_rvol_mult",
+   "off": [],
+   "opts": [
+    "--settlement-stop-loss-rvol-mult"
+   ]
+  },
+  {
+   "default": "4.0",
+   "help": "Per-coin cooldown (hours) after a losing :00 settlement close",
+   "name": "losing_coin_cooldown_hours",
+   "off": [],
+   "opts": [
+    "--losing-coin-cooldown-hours"
+   ]
+  },
+  {
+   "default": "False",
+   "help": "Restrict :00 settlement entries strictly to SHORT on positive funding (eliminates negative-expectancy LONG drag)",
+   "name": "settlement_short_positive_funding_only",
+   "off": [
+    "--allow-negative-funding-settlement"
+   ],
+   "opts": [
+    "--settlement-short-positive-funding-only"
+   ]
+  },
+  {
+   "default": "True",
+   "help": "Enable placing new H2 liquidation-wall passive bounce limit orders (disable to keep H2 strictly as MM shield)",
+   "name": "h2_bounce_enabled",
+   "off": [
+    "--no-h2-bounce-enabled"
+   ],
+   "opts": [
+    "--h2-bounce-enabled"
+   ]
+  },
+  {
+   "default": "False",
+   "help": "Manage open orders/positions without new entries",
+   "name": "exit_only",
+   "off": [],
+   "opts": [
+    "--exit-only"
+   ]
+  },
+  {
+   "default": "None",
+   "help": "Optional markdown report path",
+   "name": "report_path",
+   "off": [],
+   "opts": [
+    "--report-path"
+   ]
+  },
+  {
+   "default": "False",
+   "help": "Send Rich HTML summary to Telegram",
+   "name": "telegram",
+   "off": [
+    "--no-telegram"
+   ],
+   "opts": [
+    "--telegram"
+   ]
+  }
+ ]
+}

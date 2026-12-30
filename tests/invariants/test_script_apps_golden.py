@@ -1,5 +1,5 @@
-"""Golden snapshots of the four heavy CLI scripts (testnet executor, low-latency runner, MM paper
-tick, MM calibration), pinned before their logic moved into ``src/hl_quant/apps/``.
+"""Golden snapshots of the heavy CLI scripts (testnet executor, low-latency runner, MM paper tick, MM
+calibration, micro-alpha paper tick), pinned before their logic moved into ``src/hl_quant/apps/``.
 
 Every scenario in ``script_apps_golden.SCENARIOS`` runs the real CLI offline (see that module for
 which seams are faked) and is compared with ``tests/fixtures/script_apps_golden/<name>.json``:

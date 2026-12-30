@@ -2,14 +2,15 @@
 
 A scenario is one recorded call of a carry paper tick (``run_cex_dex_paper_tick``,
 ``run_spot_perp_paper_tick``, ``run_cross_dex_paper_tick``, ``run_hip3_paper_tick``,
-``run_stat_arb_paper_tick``) or of the MM queue tick (``run_mm_paper_queue_tick``): its tagged
-arguments (configs and quotes are dataclasses, ``book_fetcher`` / ``settled_funding_fetcher`` are
-replaced by the table of calls they answered), the ``HL_*`` environment, a fixed ``now_ms`` and every
-file under the scenario root (``state_dir`` and its siblings) before the call. ``render_scenario``
-replays it and serializes the return value plus every file left under the root.
+``run_stat_arb_paper_tick``), of the MM queue tick (``run_mm_paper_queue_tick``) or of the micro-alpha
+tick (``run_micro_alpha_paper_tick``): its tagged arguments (configs and quotes are dataclasses,
+``book_fetcher`` / ``settled_funding_fetcher`` are replaced by the table of calls they answered), the
+``HL_*`` environment, a fixed ``now_ms`` and every file under the scenario root (``state_dir`` and its
+siblings) before the call. ``render_scenario`` replays it and serializes the return value plus every
+file left under the root.
 
 Scenarios are recorded from the regular test suite by ``carry_golden_record.py`` and picked greedily
-for line coverage of the four tick functions; see that module for the regeneration recipe.
+for line coverage of the tick functions; see that module for the regeneration recipe.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
 import enum
+import hashlib
 import importlib
 import json
 import math
@@ -42,6 +44,7 @@ ENTRYPOINTS: dict[str, str] = {
     "run_hip3_paper_tick": "hl_quant.hl_hip3_paper",
     "run_stat_arb_paper_tick": "hl_quant.hl_stat_arb_paper",
     "run_mm_paper_queue_tick": "hl_quant.hl_mm_avellaneda_stoikov",
+    "run_micro_alpha_paper_tick": "hl_quant.hl_micro_alpha_paper",
 }
 # Line coverage (scenario selection) of entrypoints that only wrap the real tick in a lock.
 COVERAGE_FUNCTIONS: dict[str, str] = {"run_stat_arb_paper_tick": "_run_stat_arb_paper_tick_locked"}
@@ -243,10 +246,14 @@ def capture_files(root: Path, *, max_bytes: int = 2_000_000) -> dict[str, Any]:
 
 
 def materialize_files(root: Path, files: dict[str, Any]) -> None:
-    for rel, content in sorted(files.items()):
+    """Write the scenario files. ``{"__commit__": [names]}`` is a ledger commit record: digests of its neighbours."""
+    for rel, content in sorted(files.items(), key=lambda item: ("__commit__" in item[1], item[0])):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        if "__parquet__" in content:
+        if "__commit__" in content:
+            digests = {name: hashlib.sha256((path.parent / name).read_bytes()).hexdigest() for name in content["__commit__"]}
+            path.write_text(json.dumps(digests), encoding="utf-8")
+        elif "__parquet__" in content:
             spec = content["__parquet__"]
             df = pd.DataFrame(spec["data"], columns=spec["columns"])
             for col, dtype in spec["dtypes"].items():

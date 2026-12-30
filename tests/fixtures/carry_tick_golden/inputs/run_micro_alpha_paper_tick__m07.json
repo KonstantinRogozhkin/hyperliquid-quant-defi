@@ -1,0 +1,690 @@
+{
+ "args": [],
+ "call": "run_micro_alpha_paper_tick",
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "files": {
+  "bad_close_15_00/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 25000.0,\n  \"equity_usd\": 25000.0,\n  \"hwm_equity_usd\": 25000.0,\n  \"max_dd_pct\": 0.0,\n  \"current_dd_pct\": 0.0,\n  \"cum_funding_usd\": 0.0,\n  \"cum_settlement_price_pnl_usd\": 0.0,\n  \"cum_settlement_capture_usd\": 0.0,\n  \"cum_hedge_pnl_usd\": 0.0,\n  \"cum_bounce_pnl_usd\": 0.0,\n  \"cum_costs_usd\": 0.0,\n  \"cum_idle_yield_usd\": 0.0,\n  \"cum_tier0_lending_yield_usd\": 0.0,\n  \"reserve_yield_usd\": 0.0,\n  \"idle_cash_yield_usd\": 0.0,\n  \"reserve_apr_pct\": 10.42,\n  \"reserve_sweep_enabled\": true,\n  \"swept_treasury_usd\": 25000.0,\n  \"pooled_treasury_usd\": 25000.0,\n  \"idle_cash_usd\": 25000.0,\n  \"free_cash_usd\": 0.0,\n  \"margin_locked_usd\": 0.0,\n  \"avg_unhedged_beta_usd\": 0.0,\n  \"unhedged_beta_sum_usd\": 0.0,\n  \"unhedged_beta_samples\": 0,\n  \"last_tick_ms\": 1796217300000,\n  \"last_idle_accrual_ms\": 1796217300000,\n  \"last_clamped_ms\": 0,\n  \"last_trade_ms\": 0,\n  \"snapshot_observed_at_ms\": 1796217300000,\n  \"positions\": {},\n  \"settlement_positions\": {},\n  \"seen_settlement_keys\": [],\n  \"coin_loss_cooldown_until_ms\": {},\n  \"settlement_trades_count\": 0,\n  \"bounce_trades_count\": 0,\n  \"signals_passed_count\": 0,\n  \"gate_rejections\": {\n    \"timing_gate\": 1\n  },\n  \"recent_gate_rejections\": [\n    {\n      \"ts_ms\": 1796217300000,\n      \"symbol\": \"ALL\",\n      \"venue\": \"hyperliquid\",\n      \"apr_pct\": 0.0,\n      \"reason\": \"timing_gate\",\n      \"reason_raw\": \"post_settlement_window\",\n      \"detail\": \"utc=13:15:00 outside :54:00..:59:45\",\n      \"failed_gates\": [\n        \"timing_gate\"\n      ]\n    }\n  ],\n  \"nav_guard_triggers\": 0,\n  \"nav_guard_triggered\": false,\n  \"nav_guard_reason\": \"\",\n  \"nav_guard_pending_ms\": null,\n  \"nav_guard_pending_ret_pct\": null,\n  \"gate_hourly_buckets_since_ms\": 1,\n  \"gate_breakdown\": {\n    \"timing_gate\": {\n      \"failed_total\": 1,\n      \"sole_blocker_count\": 1\n    }\n  },\n  \"gate_hourly_buckets\": {\n    \"498949\": {\n      \"rejected\": 1,\n      \"passed\": 0\n    }\n  },\n  \"closed_trade_returns_bps\": [],\n  \"closed_trades_count\": 0,\n  \"sharpe_ex_outliers\": 0.0,\n  \"open_unhedged_beta_usd\": 0.0,\n  \"margin_buffer_usd\": 0.0,\n  \"swept_to_treasury_usd\": 25000.0,\n  \"in_centralized_treasury\": true,\n  \"capital_pullback_on_signal\": false,\n  \"capital_pulled_back_usd\": 0.0,\n  \"treasury_lending_apr_pct\": 10.42,\n  \"gross_notional_usd\": 0,\n  \"gross_leverage\": 0.0,\n  \"summary\": {\n    \"equity_usd\": 25000.0,\n    \"starting_capital_usd\": 25000.0,\n    \"return_pct\": 0.0,\n    \"net_pnl_usd\": 0.0,\n    \"funding_pnl_usd\": 0.0,\n    \"settlement_price_pnl_usd\": 0.0,\n    \"bounce_pnl_usd\": 0.0,\n    \"settlement_capture_usd\": 0.0,\n    \"hedge_pnl_usd\": 0.0,\n    \"avg_unhedged_beta_usd\": 0.0,\n    \"costs_usd\": 0.0,\n    \"idle_cash_usd\": 25000.0,\n    \"reserve_yield_usd\": 0.0,\n    \"idle_cash_yield_usd\": 0.0,\n    \"reserve_apr_pct\": 10.42,\n    \"reserve_sweep_enabled\": true,\n    \"open_positions\": 0,\n    \"leverage\": 0.0,\n    \"max_dd_pct\": 0.0,\n    \"current_dd_pct\": 0.0,\n    \"share_price\": 1.0,\n    \"nav_guard_active\": false,\n    \"closed_trades_count\": 0,\n    \"sharpe_ex_outliers\": 0.0\n  },\n  \"build_sha\": \"dev\",\n  \"config_hash\": \"1ffb55d1a43f\"\n}"
+  },
+  "bad_close_15_00/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "dt_hours",
+     "equity_usd",
+     "open_positions",
+     "gross_notional_usd",
+     "tick_funding_usd",
+     "tick_settlement_price_pnl_usd",
+     "tick_settlement_capture_usd",
+     "tick_hedge_pnl_usd",
+     "tick_bounce_pnl_usd",
+     "tick_reserve_yield_usd",
+     "tick_costs_usd",
+     "tick_net_pnl_usd",
+     "idle_cash_usd",
+     "reserve_apr_pct",
+     "settlement_trades",
+     "bounce_opened",
+     "bounce_closed",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796217300000,
+      0.0,
+      25000.0,
+      0,
+      0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      25000.0,
+      10.42,
+      0,
+      0,
+      0,
+      false,
+      "dev",
+      "1ffb55d1a43f"
+     ]
+    ],
+    "dtypes": {
+     "bounce_closed": "int64",
+     "bounce_opened": "int64",
+     "build_sha": "str",
+     "config_hash": "str",
+     "dt_hours": "float64",
+     "equity_usd": "float64",
+     "gross_notional_usd": "int64",
+     "idle_cash_usd": "float64",
+     "nav_guard_triggered": "bool",
+     "open_positions": "int64",
+     "reserve_apr_pct": "float64",
+     "settlement_trades": "int64",
+     "tick_bounce_pnl_usd": "float64",
+     "tick_costs_usd": "float64",
+     "tick_funding_usd": "float64",
+     "tick_hedge_pnl_usd": "float64",
+     "tick_net_pnl_usd": "float64",
+     "tick_reserve_yield_usd": "float64",
+     "tick_settlement_capture_usd": "float64",
+     "tick_settlement_price_pnl_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "bad_exact_00/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 25000.0,\n  \"equity_usd\": 25000.0,\n  \"hwm_equity_usd\": 25000.0,\n  \"max_dd_pct\": 0.0,\n  \"current_dd_pct\": 0.0,\n  \"cum_funding_usd\": 0.0,\n  \"cum_settlement_price_pnl_usd\": 0.0,\n  \"cum_settlement_capture_usd\": 0.0,\n  \"cum_hedge_pnl_usd\": 0.0,\n  \"cum_bounce_pnl_usd\": 0.0,\n  \"cum_costs_usd\": 0.0,\n  \"cum_idle_yield_usd\": 0.0,\n  \"cum_tier0_lending_yield_usd\": 0.0,\n  \"reserve_yield_usd\": 0.0,\n  \"idle_cash_yield_usd\": 0.0,\n  \"reserve_apr_pct\": 10.42,\n  \"reserve_sweep_enabled\": true,\n  \"swept_treasury_usd\": 25000.0,\n  \"pooled_treasury_usd\": 25000.0,\n  \"idle_cash_usd\": 25000.0,\n  \"free_cash_usd\": 0.0,\n  \"margin_locked_usd\": 0.0,\n  \"avg_unhedged_beta_usd\": 0.0,\n  \"unhedged_beta_sum_usd\": 0.0,\n  \"unhedged_beta_samples\": 0,\n  \"last_tick_ms\": 1796216400000,\n  \"last_idle_accrual_ms\": 1796216400000,\n  \"last_clamped_ms\": 0,\n  \"last_trade_ms\": 0,\n  \"snapshot_observed_at_ms\": 1796216400000,\n  \"positions\": {},\n  \"settlement_positions\": {},\n  \"seen_settlement_keys\": [],\n  \"coin_loss_cooldown_until_ms\": {},\n  \"settlement_trades_count\": 0,\n  \"bounce_trades_count\": 0,\n  \"signals_passed_count\": 0,\n  \"gate_rejections\": {\n    \"timing_gate\": 1\n  },\n  \"recent_gate_rejections\": [\n    {\n      \"ts_ms\": 1796216400000,\n      \"symbol\": \"ALL\",\n      \"venue\": \"hyperliquid\",\n      \"apr_pct\": 0.0,\n      \"reason\": \"timing_gate\",\n      \"reason_raw\": \"post_settlement_window\",\n      \"detail\": \"utc=13:00:00 outside :54:00..:59:45\",\n      \"failed_gates\": [\n        \"timing_gate\"\n      ]\n    }\n  ],\n  \"nav_guard_triggers\": 0,\n  \"nav_guard_triggered\": false,\n  \"nav_guard_reason\": \"\",\n  \"nav_guard_pending_ms\": null,\n  \"nav_guard_pending_ret_pct\": null,\n  \"gate_hourly_buckets_since_ms\": 1,\n  \"gate_breakdown\": {\n    \"timing_gate\": {\n      \"failed_total\": 1,\n      \"sole_blocker_count\": 1\n    }\n  },\n  \"gate_hourly_buckets\": {\n    \"498949\": {\n      \"rejected\": 1,\n      \"passed\": 0\n    }\n  },\n  \"closed_trade_returns_bps\": [],\n  \"closed_trades_count\": 0,\n  \"sharpe_ex_outliers\": 0.0,\n  \"open_unhedged_beta_usd\": 0.0,\n  \"margin_buffer_usd\": 0.0,\n  \"swept_to_treasury_usd\": 25000.0,\n  \"in_centralized_treasury\": true,\n  \"capital_pullback_on_signal\": false,\n  \"capital_pulled_back_usd\": 0.0,\n  \"treasury_lending_apr_pct\": 10.42,\n  \"gross_notional_usd\": 0,\n  \"gross_leverage\": 0.0,\n  \"summary\": {\n    \"equity_usd\": 25000.0,\n    \"starting_capital_usd\": 25000.0,\n    \"return_pct\": 0.0,\n    \"net_pnl_usd\": 0.0,\n    \"funding_pnl_usd\": 0.0,\n    \"settlement_price_pnl_usd\": 0.0,\n    \"bounce_pnl_usd\": 0.0,\n    \"settlement_capture_usd\": 0.0,\n    \"hedge_pnl_usd\": 0.0,\n    \"avg_unhedged_beta_usd\": 0.0,\n    \"costs_usd\": 0.0,\n    \"idle_cash_usd\": 25000.0,\n    \"reserve_yield_usd\": 0.0,\n    \"idle_cash_yield_usd\": 0.0,\n    \"reserve_apr_pct\": 10.42,\n    \"reserve_sweep_enabled\": true,\n    \"open_positions\": 0,\n    \"leverage\": 0.0,\n    \"max_dd_pct\": 0.0,\n    \"current_dd_pct\": 0.0,\n    \"share_price\": 1.0,\n    \"nav_guard_active\": false,\n    \"closed_trades_count\": 0,\n    \"sharpe_ex_outliers\": 0.0\n  },\n  \"build_sha\": \"dev\",\n  \"config_hash\": \"1ffb55d1a43f\"\n}"
+  },
+  "bad_exact_00/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "dt_hours",
+     "equity_usd",
+     "open_positions",
+     "gross_notional_usd",
+     "tick_funding_usd",
+     "tick_settlement_price_pnl_usd",
+     "tick_settlement_capture_usd",
+     "tick_hedge_pnl_usd",
+     "tick_bounce_pnl_usd",
+     "tick_reserve_yield_usd",
+     "tick_costs_usd",
+     "tick_net_pnl_usd",
+     "idle_cash_usd",
+     "reserve_apr_pct",
+     "settlement_trades",
+     "bounce_opened",
+     "bounce_closed",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796216400000,
+      0.0,
+      25000.0,
+      0,
+      0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      25000.0,
+      10.42,
+      0,
+      0,
+      0,
+      false,
+      "dev",
+      "1ffb55d1a43f"
+     ]
+    ],
+    "dtypes": {
+     "bounce_closed": "int64",
+     "bounce_opened": "int64",
+     "build_sha": "str",
+     "config_hash": "str",
+     "dt_hours": "float64",
+     "equity_usd": "float64",
+     "gross_notional_usd": "int64",
+     "idle_cash_usd": "float64",
+     "nav_guard_triggered": "bool",
+     "open_positions": "int64",
+     "reserve_apr_pct": "float64",
+     "settlement_trades": "int64",
+     "tick_bounce_pnl_usd": "float64",
+     "tick_costs_usd": "float64",
+     "tick_funding_usd": "float64",
+     "tick_hedge_pnl_usd": "float64",
+     "tick_net_pnl_usd": "float64",
+     "tick_reserve_yield_usd": "float64",
+     "tick_settlement_capture_usd": "float64",
+     "tick_settlement_price_pnl_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "bad_lag_03_10/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 25000.0,\n  \"equity_usd\": 25000.0,\n  \"hwm_equity_usd\": 25000.0,\n  \"max_dd_pct\": 0.0,\n  \"current_dd_pct\": 0.0,\n  \"cum_funding_usd\": 0.0,\n  \"cum_settlement_price_pnl_usd\": 0.0,\n  \"cum_settlement_capture_usd\": 0.0,\n  \"cum_hedge_pnl_usd\": 0.0,\n  \"cum_bounce_pnl_usd\": 0.0,\n  \"cum_costs_usd\": 0.0,\n  \"cum_idle_yield_usd\": 0.0,\n  \"cum_tier0_lending_yield_usd\": 0.0,\n  \"reserve_yield_usd\": 0.0,\n  \"idle_cash_yield_usd\": 0.0,\n  \"reserve_apr_pct\": 10.42,\n  \"reserve_sweep_enabled\": true,\n  \"swept_treasury_usd\": 25000.0,\n  \"pooled_treasury_usd\": 25000.0,\n  \"idle_cash_usd\": 25000.0,\n  \"free_cash_usd\": 0.0,\n  \"margin_locked_usd\": 0.0,\n  \"avg_unhedged_beta_usd\": 0.0,\n  \"unhedged_beta_sum_usd\": 0.0,\n  \"unhedged_beta_samples\": 0,\n  \"last_tick_ms\": 1796216590000,\n  \"last_idle_accrual_ms\": 1796216590000,\n  \"last_clamped_ms\": 0,\n  \"last_trade_ms\": 0,\n  \"snapshot_observed_at_ms\": 1796216590000,\n  \"positions\": {},\n  \"settlement_positions\": {},\n  \"seen_settlement_keys\": [],\n  \"coin_loss_cooldown_until_ms\": {},\n  \"settlement_trades_count\": 0,\n  \"bounce_trades_count\": 0,\n  \"signals_passed_count\": 0,\n  \"gate_rejections\": {\n    \"timing_gate\": 1\n  },\n  \"recent_gate_rejections\": [\n    {\n      \"ts_ms\": 1796216590000,\n      \"symbol\": \"ALL\",\n      \"venue\": \"hyperliquid\",\n      \"apr_pct\": 0.0,\n      \"reason\": \"timing_gate\",\n      \"reason_raw\": \"post_settlement_window\",\n      \"detail\": \"utc=13:03:10 outside :54:00..:59:45\",\n      \"failed_gates\": [\n        \"timing_gate\"\n      ]\n    }\n  ],\n  \"nav_guard_triggers\": 0,\n  \"nav_guard_triggered\": false,\n  \"nav_guard_reason\": \"\",\n  \"nav_guard_pending_ms\": null,\n  \"nav_guard_pending_ret_pct\": null,\n  \"gate_hourly_buckets_since_ms\": 1,\n  \"gate_breakdown\": {\n    \"timing_gate\": {\n      \"failed_total\": 1,\n      \"sole_blocker_count\": 1\n    }\n  },\n  \"gate_hourly_buckets\": {\n    \"498949\": {\n      \"rejected\": 1,\n      \"passed\": 0\n    }\n  },\n  \"closed_trade_returns_bps\": [],\n  \"closed_trades_count\": 0,\n  \"sharpe_ex_outliers\": 0.0,\n  \"open_unhedged_beta_usd\": 0.0,\n  \"margin_buffer_usd\": 0.0,\n  \"swept_to_treasury_usd\": 25000.0,\n  \"in_centralized_treasury\": true,\n  \"capital_pullback_on_signal\": false,\n  \"capital_pulled_back_usd\": 0.0,\n  \"treasury_lending_apr_pct\": 10.42,\n  \"gross_notional_usd\": 0,\n  \"gross_leverage\": 0.0,\n  \"summary\": {\n    \"equity_usd\": 25000.0,\n    \"starting_capital_usd\": 25000.0,\n    \"return_pct\": 0.0,\n    \"net_pnl_usd\": 0.0,\n    \"funding_pnl_usd\": 0.0,\n    \"settlement_price_pnl_usd\": 0.0,\n    \"bounce_pnl_usd\": 0.0,\n    \"settlement_capture_usd\": 0.0,\n    \"hedge_pnl_usd\": 0.0,\n    \"avg_unhedged_beta_usd\": 0.0,\n    \"costs_usd\": 0.0,\n    \"idle_cash_usd\": 25000.0,\n    \"reserve_yield_usd\": 0.0,\n    \"idle_cash_yield_usd\": 0.0,\n    \"reserve_apr_pct\": 10.42,\n    \"reserve_sweep_enabled\": true,\n    \"open_positions\": 0,\n    \"leverage\": 0.0,\n    \"max_dd_pct\": 0.0,\n    \"current_dd_pct\": 0.0,\n    \"share_price\": 1.0,\n    \"nav_guard_active\": false,\n    \"closed_trades_count\": 0,\n    \"sharpe_ex_outliers\": 0.0\n  },\n  \"build_sha\": \"dev\",\n  \"config_hash\": \"1ffb55d1a43f\"\n}"
+  },
+  "bad_lag_03_10/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "dt_hours",
+     "equity_usd",
+     "open_positions",
+     "gross_notional_usd",
+     "tick_funding_usd",
+     "tick_settlement_price_pnl_usd",
+     "tick_settlement_capture_usd",
+     "tick_hedge_pnl_usd",
+     "tick_bounce_pnl_usd",
+     "tick_reserve_yield_usd",
+     "tick_costs_usd",
+     "tick_net_pnl_usd",
+     "idle_cash_usd",
+     "reserve_apr_pct",
+     "settlement_trades",
+     "bounce_opened",
+     "bounce_closed",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796216590000,
+      0.0,
+      25000.0,
+      0,
+      0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      25000.0,
+      10.42,
+      0,
+      0,
+      0,
+      false,
+      "dev",
+      "1ffb55d1a43f"
+     ]
+    ],
+    "dtypes": {
+     "bounce_closed": "int64",
+     "bounce_opened": "int64",
+     "build_sha": "str",
+     "config_hash": "str",
+     "dt_hours": "float64",
+     "equity_usd": "float64",
+     "gross_notional_usd": "int64",
+     "idle_cash_usd": "float64",
+     "nav_guard_triggered": "bool",
+     "open_positions": "int64",
+     "reserve_apr_pct": "float64",
+     "settlement_trades": "int64",
+     "tick_bounce_pnl_usd": "float64",
+     "tick_costs_usd": "float64",
+     "tick_funding_usd": "float64",
+     "tick_hedge_pnl_usd": "float64",
+     "tick_net_pnl_usd": "float64",
+     "tick_reserve_yield_usd": "float64",
+     "tick_settlement_capture_usd": "float64",
+     "tick_settlement_price_pnl_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "bad_lag_16_38/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 25000.0,\n  \"equity_usd\": 25000.0,\n  \"hwm_equity_usd\": 25000.0,\n  \"max_dd_pct\": 0.0,\n  \"current_dd_pct\": 0.0,\n  \"cum_funding_usd\": 0.0,\n  \"cum_settlement_price_pnl_usd\": 0.0,\n  \"cum_settlement_capture_usd\": 0.0,\n  \"cum_hedge_pnl_usd\": 0.0,\n  \"cum_bounce_pnl_usd\": 0.0,\n  \"cum_costs_usd\": 0.0,\n  \"cum_idle_yield_usd\": 0.0,\n  \"cum_tier0_lending_yield_usd\": 0.0,\n  \"reserve_yield_usd\": 0.0,\n  \"idle_cash_yield_usd\": 0.0,\n  \"reserve_apr_pct\": 10.42,\n  \"reserve_sweep_enabled\": true,\n  \"swept_treasury_usd\": 25000.0,\n  \"pooled_treasury_usd\": 25000.0,\n  \"idle_cash_usd\": 25000.0,\n  \"free_cash_usd\": 0.0,\n  \"margin_locked_usd\": 0.0,\n  \"avg_unhedged_beta_usd\": 0.0,\n  \"unhedged_beta_sum_usd\": 0.0,\n  \"unhedged_beta_samples\": 0,\n  \"last_tick_ms\": 1796217398000,\n  \"last_idle_accrual_ms\": 1796217398000,\n  \"last_clamped_ms\": 0,\n  \"last_trade_ms\": 0,\n  \"snapshot_observed_at_ms\": 1796217398000,\n  \"positions\": {},\n  \"settlement_positions\": {},\n  \"seen_settlement_keys\": [],\n  \"coin_loss_cooldown_until_ms\": {},\n  \"settlement_trades_count\": 0,\n  \"bounce_trades_count\": 0,\n  \"signals_passed_count\": 0,\n  \"gate_rejections\": {\n    \"timing_gate\": 1\n  },\n  \"recent_gate_rejections\": [\n    {\n      \"ts_ms\": 1796217398000,\n      \"symbol\": \"ALL\",\n      \"venue\": \"hyperliquid\",\n      \"apr_pct\": 0.0,\n      \"reason\": \"timing_gate\",\n      \"reason_raw\": \"post_settlement_window\",\n      \"detail\": \"utc=13:16:38 outside :54:00..:59:45\",\n      \"failed_gates\": [\n        \"timing_gate\"\n      ]\n    }\n  ],\n  \"nav_guard_triggers\": 0,\n  \"nav_guard_triggered\": false,\n  \"nav_guard_reason\": \"\",\n  \"nav_guard_pending_ms\": null,\n  \"nav_guard_pending_ret_pct\": null,\n  \"gate_hourly_buckets_since_ms\": 1,\n  \"gate_breakdown\": {\n    \"timing_gate\": {\n      \"failed_total\": 1,\n      \"sole_blocker_count\": 1\n    }\n  },\n  \"gate_hourly_buckets\": {\n    \"498949\": {\n      \"rejected\": 1,\n      \"passed\": 0\n    }\n  },\n  \"closed_trade_returns_bps\": [],\n  \"closed_trades_count\": 0,\n  \"sharpe_ex_outliers\": 0.0,\n  \"open_unhedged_beta_usd\": 0.0,\n  \"margin_buffer_usd\": 0.0,\n  \"swept_to_treasury_usd\": 25000.0,\n  \"in_centralized_treasury\": true,\n  \"capital_pullback_on_signal\": false,\n  \"capital_pulled_back_usd\": 0.0,\n  \"treasury_lending_apr_pct\": 10.42,\n  \"gross_notional_usd\": 0,\n  \"gross_leverage\": 0.0,\n  \"summary\": {\n    \"equity_usd\": 25000.0,\n    \"starting_capital_usd\": 25000.0,\n    \"return_pct\": 0.0,\n    \"net_pnl_usd\": 0.0,\n    \"funding_pnl_usd\": 0.0,\n    \"settlement_price_pnl_usd\": 0.0,\n    \"bounce_pnl_usd\": 0.0,\n    \"settlement_capture_usd\": 0.0,\n    \"hedge_pnl_usd\": 0.0,\n    \"avg_unhedged_beta_usd\": 0.0,\n    \"costs_usd\": 0.0,\n    \"idle_cash_usd\": 25000.0,\n    \"reserve_yield_usd\": 0.0,\n    \"idle_cash_yield_usd\": 0.0,\n    \"reserve_apr_pct\": 10.42,\n    \"reserve_sweep_enabled\": true,\n    \"open_positions\": 0,\n    \"leverage\": 0.0,\n    \"max_dd_pct\": 0.0,\n    \"current_dd_pct\": 0.0,\n    \"share_price\": 1.0,\n    \"nav_guard_active\": false,\n    \"closed_trades_count\": 0,\n    \"sharpe_ex_outliers\": 0.0\n  },\n  \"build_sha\": \"dev\",\n  \"config_hash\": \"1ffb55d1a43f\"\n}"
+  },
+  "bad_lag_16_38/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "dt_hours",
+     "equity_usd",
+     "open_positions",
+     "gross_notional_usd",
+     "tick_funding_usd",
+     "tick_settlement_price_pnl_usd",
+     "tick_settlement_capture_usd",
+     "tick_hedge_pnl_usd",
+     "tick_bounce_pnl_usd",
+     "tick_reserve_yield_usd",
+     "tick_costs_usd",
+     "tick_net_pnl_usd",
+     "idle_cash_usd",
+     "reserve_apr_pct",
+     "settlement_trades",
+     "bounce_opened",
+     "bounce_closed",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796217398000,
+      0.0,
+      25000.0,
+      0,
+      0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      25000.0,
+      10.42,
+      0,
+      0,
+      0,
+      false,
+      "dev",
+      "1ffb55d1a43f"
+     ]
+    ],
+    "dtypes": {
+     "bounce_closed": "int64",
+     "bounce_opened": "int64",
+     "build_sha": "str",
+     "config_hash": "str",
+     "dt_hours": "float64",
+     "equity_usd": "float64",
+     "gross_notional_usd": "int64",
+     "idle_cash_usd": "float64",
+     "nav_guard_triggered": "bool",
+     "open_positions": "int64",
+     "reserve_apr_pct": "float64",
+     "settlement_trades": "int64",
+     "tick_bounce_pnl_usd": "float64",
+     "tick_costs_usd": "float64",
+     "tick_funding_usd": "float64",
+     "tick_hedge_pnl_usd": "float64",
+     "tick_net_pnl_usd": "float64",
+     "tick_reserve_yield_usd": "float64",
+     "tick_settlement_capture_usd": "float64",
+     "tick_settlement_price_pnl_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  },
+  "bad_too_close_59_50/state.json": {
+   "__text__": "{\"starting_capital_usd\": 25000.0, \"equity_usd\": 25000.0, \"hwm_equity_usd\": 25000.0, \"max_dd_pct\": 0.0, \"current_dd_pct\": 0.0, \"cum_funding_usd\": 0.0, \"cum_settlement_price_pnl_usd\": 0.0, \"cum_settlement_capture_usd\": 0.0, \"cum_hedge_pnl_usd\": 0.0, \"cum_bounce_pnl_usd\": 0.0, \"cum_costs_usd\": 0.0, \"cum_idle_yield_usd\": 0.0, \"cum_tier0_lending_yield_usd\": 0.0, \"reserve_yield_usd\": 0.0, \"idle_cash_yield_usd\": 0.0, \"reserve_apr_pct\": 10.42, \"reserve_sweep_enabled\": true, \"swept_treasury_usd\": 25000.0, \"pooled_treasury_usd\": 25000.0, \"idle_cash_usd\": 25000.0, \"free_cash_usd\": 0.0, \"margin_locked_usd\": 0.0, \"avg_unhedged_beta_usd\": 0.0, \"unhedged_beta_sum_usd\": 0.0, \"unhedged_beta_samples\": 0, \"last_tick_ms\": 1796226990000, \"last_idle_accrual_ms\": 1796216390000, \"last_clamped_ms\": 1796223390000, \"last_trade_ms\": 0, \"snapshot_observed_at_ms\": 1796234190000, \"positions\": {\"BTC\": {\"coin\": \"BTC\", \"sleeve\": \"h2_bounce\", \"status\": \"resting_alo\", \"side\": \"long\", \"notional_usd\": 3500.0, \"wall_usd\": 40000000.0, \"wall_dist_pct\": 1.5, \"bounce_offset_pct\": 2.0, \"limit_px\": 86400.0, \"tp_px\": 86788.79999999999, \"sl_px\": 86097.6, \"opened_ms\": 1796086590000, \"hours_held\": 40.0, \"cum_pnl_usd\": 0.0, \"cum_cost_usd\": 0.0, \"net_pnl_usd\": 0.0, \"margin_locked_usd\": 875.0}}, \"settlement_positions\": {\"KPEPE\": {\"coin\": \"KPEPE\", \"side\": \"long\", \"notional_usd\": 90000.0, \"entry_mark_px\": 0.00999, \"funding_hourly_bps\": -8.0, \"entry_fee_usd\": 13.5, \"opened_ms\": 1796227890000, \"opened_snap_ms\": 1796227830000, \"settlement_hour_ms\": 1796230800000, \"exit_horizon_min\": 5, \"entry_lead_sec\": 45, \"beta_hedged\": true, \"vol_scale\": 1.0, \"execution_mode\": \"maker_alo\", \"beta_value\": 0.5, \"hedge_coin\": \"BTC\", \"hedge_entry_px\": 90000.0, \"hedge_notional_usd\": 45000.0, \"hedge_funding_hourly_bps\": -0.5, \"unhedged_beta_usd\": 1.0, \"margin_locked_usd\": 22500.0}}, \"seen_settlement_keys\": [], \"coin_loss_cooldown_until_ms\": {}, \"settlement_trades_count\": 0, \"bounce_trades_count\": 0, \"signals_passed_count\": 0, \"gate_rejections\": {\"timing_gate\": 1}, \"recent_gate_rejections\": [{\"ts_ms\": 1796216390000, \"symbol\": \"ALL\", \"venue\": \"hyperliquid\", \"apr_pct\": 0.0, \"reason\": \"timing_gate\", \"reason_raw\": \"outside_entry_window\", \"detail\": \"utc=12:59:50 outside :54:00..:59:45\", \"failed_gates\": [\"timing_gate\"]}], \"nav_guard_triggers\": 0, \"nav_guard_triggered\": false, \"nav_guard_reason\": \"\", \"nav_guard_pending_ms\": 1796229990000, \"nav_guard_pending_ret_pct\": -0.2, \"gate_hourly_buckets_since_ms\": 1, \"gate_breakdown\": {\"timing_gate\": {\"failed_total\": 1, \"sole_blocker_count\": 1}}, \"gate_hourly_buckets\": {\"498948\": {\"rejected\": 1, \"passed\": 0}}, \"closed_trade_returns_bps\": [-15.923189834531344, -3.807921040091287], \"closed_trades_count\": 0, \"sharpe_ex_outliers\": 0.0, \"open_unhedged_beta_usd\": 0.0, \"margin_buffer_usd\": 0.0, \"swept_to_treasury_usd\": 25000.0, \"in_centralized_treasury\": true, \"capital_pullback_on_signal\": false, \"capital_pulled_back_usd\": 0.0, \"treasury_lending_apr_pct\": 10.42, \"gross_notional_usd\": 0, \"gross_leverage\": 0.0, \"summary\": {\"equity_usd\": 25000.0, \"starting_capital_usd\": 25000.0, \"return_pct\": 0.0, \"net_pnl_usd\": 0.0, \"funding_pnl_usd\": 0.0, \"settlement_price_pnl_usd\": 0.0, \"bounce_pnl_usd\": 0.0, \"settlement_capture_usd\": 0.0, \"hedge_pnl_usd\": 0.0, \"avg_unhedged_beta_usd\": 0.0, \"costs_usd\": 0.0, \"idle_cash_usd\": 25000.0, \"reserve_yield_usd\": 0.0, \"idle_cash_yield_usd\": 0.0, \"reserve_apr_pct\": 10.42, \"reserve_sweep_enabled\": true, \"open_positions\": 0, \"leverage\": 0.0, \"max_dd_pct\": 0.0, \"current_dd_pct\": 0.0, \"share_price\": 1.0, \"nav_guard_active\": false, \"closed_trades_count\": 0, \"sharpe_ex_outliers\": 0.0}, \"build_sha\": \"dev\", \"config_hash\": \"1ffb55d1a43f\"}"
+  },
+  "bad_too_close_59_50/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "ts_ms",
+     "dt_hours",
+     "equity_usd",
+     "open_positions",
+     "gross_notional_usd",
+     "tick_funding_usd",
+     "tick_settlement_price_pnl_usd",
+     "tick_settlement_capture_usd",
+     "tick_hedge_pnl_usd",
+     "tick_bounce_pnl_usd",
+     "tick_reserve_yield_usd",
+     "tick_costs_usd",
+     "tick_net_pnl_usd",
+     "idle_cash_usd",
+     "reserve_apr_pct",
+     "settlement_trades",
+     "bounce_opened",
+     "bounce_closed",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "data": [
+     [
+      1796216390000,
+      0.0,
+      25000.0,
+      0,
+      0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      25000.0,
+      10.42,
+      0,
+      0,
+      0,
+      false,
+      "dev",
+      "1ffb55d1a43f"
+     ]
+    ],
+    "dtypes": {
+     "bounce_closed": "int64",
+     "bounce_opened": "int64",
+     "build_sha": "str",
+     "config_hash": "str",
+     "dt_hours": "float64",
+     "equity_usd": "float64",
+     "gross_notional_usd": "int64",
+     "idle_cash_usd": "float64",
+     "nav_guard_triggered": "bool",
+     "open_positions": "int64",
+     "reserve_apr_pct": "float64",
+     "settlement_trades": "int64",
+     "tick_bounce_pnl_usd": "float64",
+     "tick_costs_usd": "float64",
+     "tick_funding_usd": "float64",
+     "tick_hedge_pnl_usd": "float64",
+     "tick_net_pnl_usd": "float64",
+     "tick_reserve_yield_usd": "float64",
+     "tick_settlement_capture_usd": "float64",
+     "tick_settlement_price_pnl_usd": "float64",
+     "ts_ms": "int64"
+    }
+   }
+  }
+ },
+ "kwargs": {
+  "cfg": {
+   "__dc__": "hl_quant.hl_micro_alpha_paper:MicroAlphaPaperConfig",
+   "f": {
+    "allow_long_negative_funding": false,
+    "bounce_margin_ratio": null,
+    "bounce_slot_notional_usd": 3500.0,
+    "enable_adaptive_l2_clip": true,
+    "enable_economic_spread_gate": true,
+    "enable_oi_scaled_clip_gate": true,
+    "enforce_settlement_entry_window": true,
+    "fail_closed_missing_bbo_spread": true,
+    "h2_bounce_enabled": true,
+    "h2_bounce_offset_max_pct": 3.5,
+    "h2_bounce_offset_min_pct": 1.5,
+    "h2_default_offset_pct": 2.0,
+    "h2_max_hold_hours": 2.0,
+    "h2_max_wall_dist_pct": 5.0,
+    "h2_min_asymmetry_ratio": 1.5,
+    "h2_min_wall_usd": 5000000.0,
+    "h2_stop_loss_bps": 35.0,
+    "h2_take_profit_bps": 45.0,
+    "idle_cash_lending_apr_pct": 0.0,
+    "losing_coin_cooldown_hours": 0.0,
+    "maker_fee_bps": 1.5,
+    "margin_buffer_share": 0.04,
+    "max_funding_age_minutes": 75.0,
+    "max_slots": 6,
+    "max_snapshot_age_hours": 6.0,
+    "max_tick_nav_jump_pct": 8.0,
+    "min_adaptive_clip_scale": 0.08,
+    "min_adaptive_clip_usd": 500.0,
+    "min_free_cash_share": 0.05,
+    "min_tick_interval_ms": 120000,
+    "reserve_sweep_enabled": true,
+    "settlement_alo_rt_cost_bps": 0.0,
+    "settlement_beta_hedge": true,
+    "settlement_blocked_coins": {
+     "__tuple__": []
+    },
+    "settlement_default_beta": 1.0,
+    "settlement_enable_residual_vol_sizing": true,
+    "settlement_entry_lead_sec": 45,
+    "settlement_entry_window_end_sec": 3585,
+    "settlement_entry_window_start_sec": 3240,
+    "settlement_fail_closed_missing_residual_vol": true,
+    "settlement_hedge_coin": "BTC",
+    "settlement_liquid_1m_coins": {
+     "__tuple__": [
+      "BTC",
+      "ETH",
+      "SOL",
+      "kPEPE",
+      "HYPE"
+     ]
+    },
+    "settlement_maker_impact_fallback_scale": 0.25,
+    "settlement_maker_l1_queue_slip_fraction": 0.5,
+    "settlement_margin_ratio": 0.25,
+    "settlement_max_clip_oi_share": 0.0025,
+    "settlement_max_hold_minutes": 25.0,
+    "settlement_max_spread_bps": 25.0,
+    "settlement_max_vol_scale": 1.0,
+    "settlement_min_abs_apr_pct": 50.0,
+    "settlement_min_capture_1m_bps": 5.0,
+    "settlement_min_capture_5m_bps": 1.0,
+    "settlement_min_net_funding_bps": 0.0,
+    "settlement_min_oi_usd": 10000000.0,
+    "settlement_min_pos_apr_pct": 0.0,
+    "settlement_min_post_hour_close_minutes": 10.0,
+    "settlement_min_snr": 0.15,
+    "settlement_min_vol_scale": 0.25,
+    "settlement_oi_scaled_max_slippage_bps": 5.0,
+    "settlement_oi_scaled_min_oi_usd": 1500000.0,
+    "settlement_post_hour_max_minutes": 20.0,
+    "settlement_short_positive_funding_only": false,
+    "settlement_slot_notional_usd": 4000.0,
+    "settlement_spread_ev_mult": 2.0,
+    "settlement_stop_loss_bps": 0.0,
+    "settlement_stop_loss_rvol_mult": 2.0,
+    "settlement_target_residual_vol_18m_bps": 35.0,
+    "settlement_tier2_max_spread_bps": 10.0,
+    "settlement_tier2_min_oi_usd": 5000000.0,
+    "settlement_tier2_min_snr": 0.18,
+    "settlement_tier2_slot_scale": 0.45,
+    "settlement_use_maker_alo": true,
+    "settlement_wide_spread_scale_bps": 10.0,
+    "settlement_wide_spread_slot_scale": 0.5,
+    "starting_capital_usd": 25000.0,
+    "taker_fee_bps": 4.5,
+    "use_live_reserve_benchmark": false
+   }
+  },
+  "live_bbo_source_by_coin": {
+   "BTC": "market_data_bus",
+   "KPEPE": "impact_fallback"
+  },
+  "live_betas": {
+   "BTC": 4.0,
+   "KPEPE": 1.4
+  },
+  "live_candle_ranges": {
+   "BTC": {
+    "__tuple__": [
+     90000.0,
+     45000.0
+    ]
+   },
+   "KPEPE": [
+    0.0097,
+    0.0103
+   ]
+  },
+  "live_funding_hourly_bps": {
+   "BTC": 1.0,
+   "KPEPE": 10.0
+  },
+  "live_l2_books": {
+   "BTC": {
+    "levels": [
+     [
+      {
+       "px": "89998.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "89728.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "89458.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "89188.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "88918.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "88648.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "88378.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "88108.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "87838.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "87568.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "87298.2",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "87028.2",
+       "sz": "2.2222222222222223"
+      }
+     ],
+     [
+      {
+       "px": "90001.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "90271.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "90541.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "90811.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "91081.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "91351.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "91621.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "91891.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "92161.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "92431.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "92701.8",
+       "sz": "2.2222222222222223"
+      },
+      {
+       "px": "92971.8",
+       "sz": "2.2222222222222223"
+      }
+     ]
+    ]
+   },
+   "KPEPE": {
+    "__tuple__": [
+     [
+      [
+       0.009980000000000001,
+       70000.0
+      ],
+      [
+       0.00995,
+       70000.0
+      ],
+      [
+       0.009920000000000002,
+       70000.0
+      ],
+      [
+       0.009890000000000001,
+       70000.0
+      ]
+     ],
+     [
+      [
+       0.01002,
+       70000.0
+      ],
+      [
+       0.01005,
+       70000.0
+      ],
+      [
+       0.010079999999999999,
+       70000.0
+      ],
+      [
+       0.01011,
+       70000.0
+      ]
+     ]
+    ]
+   }
+  },
+  "live_marks": {
+   "BTC": 54000.0,
+   "KPEPE": 0.009995
+  },
+  "now_ms": 1796230590000,
+  "snapshot": {
+   "clusters": [],
+   "funding_micro": [
+    {
+     "beta_btc": 1.5,
+     "coin": "KPEPE",
+     "funding_hourly_bps": 3.0,
+     "mark_px": 0.01,
+     "net_capture_1m_bps": 9.0,
+     "net_capture_5m_bps": 4.0,
+     "open_interest_usd": 60000000.0,
+     "receiver_side": "short"
+    }
+   ],
+   "observed_at_ms": 1796230560000
+  },
+  "state_dir": {
+   "__path__": "bad_too_close_59_50"
+  }
+ },
+ "now_ms": 1796230590000,
+ "test": "mutation of a recorded scenario (exits, gates, breaker, ledger recovery)"
+}
