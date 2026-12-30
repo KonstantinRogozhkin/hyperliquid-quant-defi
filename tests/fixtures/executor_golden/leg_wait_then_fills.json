@@ -1,0 +1,32 @@
+{
+ "spec": {"kind": "reconcile", "adapter": "exchange", "account": {"equity_usd": 10000.0, "free_margin_usd": 8000.0, "positions": {"BTC": 0.008}, "open_orders": [{"coin": "SOL", "oid": 41, "side": "A", "limitPx": "150.03", "sz": "10", "reduceOnly": false}]}, "targets": {"BTC": 0.08, "SOL": -0.08}, "book": {"BTC": [99990.0, 100010.0, 0], "ETH": [2499.5, 2500.5, 0], "SOL": [149.97, 150.03, 0], "HYPE": [39.99, 40.01, 0], "DOGE": [0.19995, 0.20005, 0]}, "reference_px": {"BTC": 100000.0, "ETH": 2500.0, "SOL": 150.0, "HYPE": 40.0, "DOGE": 0.2, "ISO": 12.0, "WLFI": 0.15}, "depth": {"BTC": [90000.0, 80000.0], "ETH": [90000.0, 80000.0], "SOL": [90000.0, 80000.0], "HYPE": [90000.0, 80000.0], "DOGE": [90000.0, 80000.0]}, "limits": {"two_leg_sequential_mode": true, "two_leg_first_leg_timeout_s": 3.0, "max_single_coin_weight": 0.5}, "cycle": {"fetchers": true, "high_water_mark_usd": 10050.0, "oracle_equity_usd": 9990.0}, "reconcile": {"leg_chase_timeout_s": 4.0, "max_residual_delta_pct_nav": 1.5, "enable_beta_hedge_fallback": true, "with_initial_bbo": true}, "venue": {"alo_default": "fill", "cancel": ["race"]}},
+ "calls": [
+  ["reconcile"],
+  ["fetch_account", 0],
+  ["sleep", 2.0],
+  ["fetch_account", 1],
+  ["fetch_bbo", 0, ["BTC", "SOL"]],
+  ["sleep", 2.0],
+  ["fetch_account", 2],
+  ["fetch_bbo", 1, ["BTC", "SOL"]],
+  ["cancel_all_open_orders", [{"coin": "SOL", "oid": 41, "side": "A", "limitPx": "150.03", "sz": "10", "reduceOnly": false}], {"fast": true}],
+  ["fetch_account", 3],
+  ["fetch_bbo", 2, ["BTC", "ETH", "SOL"]],
+  ["fetch_reference_px", 0],
+  ["fetch_book_depth", 0, ["BTC", "ETH", "SOL"]],
+  ["place_ioc_order", {"coin": "SOL", "side": "buy", "limit_px": 150.11, "sz": 4.66, "notional_usd": 699.51, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}],
+  ["fetch_account", 4]
+ ],
+ "reconcile": {
+  "status": "chased_ioc",
+  "imbalance_usd": -1.0,
+  "actions": [{"action": "chase_ioc", "order": {"coin": "SOL", "side": "buy", "limit_px": 150.11, "sz": 4.66, "notional_usd": 699.51, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"mode": "testnet_live", "order": {"coin": "SOL", "side": "buy", "limit_px": 150.11, "sz": 4.66, "notional_usd": 699.51, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"oid": 9001, "totalSz": "4.66", "avgPx": "150.11"}}]}}}}}]
+ },
+ "left_on_exchange": {
+  "positions": {"BTC": 0.008, "SOL": -5.34},
+  "open_orders": []
+ },
+ "logs": [],
+ "files": {},
+ "ledger": []
+}

@@ -1,0 +1,63 @@
+{
+ "spec": {"kind": "cycle", "adapter": "exchange", "account": {"equity_usd": 9000.0, "free_margin_usd": 8000.0, "positions": {"BTC": 0.01, "SOL": -6.0, "ETH": 0.2}, "upnl": {"SOL": -400.0}, "open_orders": [{"coin": "BTC", "oid": 61, "side": "A", "limitPx": "101000", "sz": "bad", "reduceOnly": true}, {"coin": "ETH", "oid": 62, "side": "A", "limitPx": "2600", "sz": "0.05", "reduceOnly": true}, {"coin": "SOL", "oid": 63, "side": "?", "limitPx": "150", "sz": "1", "reduceOnly": true}]}, "targets": {"BTC": 0.1, "SOL": -0.1, "ETH": 0.1, "HYPE": -0.1}, "book": {"BTC": [99990.0, 100010.0, 0], "ETH": [2499.5, 2500.5, 0], "SOL": [149.97, 150.03, 0], "HYPE": [39.99, 40.01, 0], "DOGE": [0.19995, 0.20005, 0]}, "reference_px": {"BTC": 100000.0, "ETH": 2500.0, "SOL": 150.0, "HYPE": 40.0, "DOGE": 0.2, "ISO": 12.0, "WLFI": 0.15}, "depth": {"BTC": [90000.0, 80000.0], "ETH": [90000.0, 80000.0], "SOL": [90000.0, 80000.0], "HYPE": [90000.0, 80000.0], "DOGE": [90000.0, 80000.0]}, "limits": {"two_leg_sequential_mode": true, "two_leg_first_leg_timeout_s": 3.0, "max_single_coin_weight": 0.5}, "cycle": {"fetchers": true, "high_water_mark_usd": 10050.0, "oracle_equity_usd": 9990.0, "foreign_coins": ["DOGE"], "pair_groups": ["BTC/SOL", {"BTC": 0.1, "SOL": -0.1, "DOGE": 0.1, "HYPE": 0.0}, {"SOL": -0.1, "WLFI": 0.1}, {"ETH": 0.1, "DOGE": -0.1}]}, "reconcile": {"leg_chase_timeout_s": 4.0, "max_residual_delta_pct_nav": 1.5, "enable_beta_hedge_fallback": true, "with_initial_bbo": true}, "venue": {"alo_default": "fill", "cancel": ["raise"]}, "breaker": true},
+ "calls": [
+  ["cycle"],
+  ["cancel_all_open_orders", [{"coin": "BTC", "oid": 61, "side": "A", "limitPx": "101000", "sz": "bad", "reduceOnly": true}, {"coin": "ETH", "oid": 62, "side": "A", "limitPx": "2600", "sz": "0.05", "reduceOnly": true}, {"coin": "SOL", "oid": 63, "side": "?", "limitPx": "150", "sz": "1", "reduceOnly": true}], {"fast": false}],
+  ["place_bulk_alo_orders", [{"coin": "ETH", "side": "sell", "limit_px": 2500.5, "sz": 0.2, "notional_usd": 500.1, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, {"coin": "SOL", "side": "buy", "limit_px": 149.97, "sz": 6.0, "notional_usd": 899.82, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}]]
+ ],
+ "cycle": {
+  "mode": "testnet_live",
+  "status": "kill_switch_triggered",
+  "violations": ["drawdown_limit:10.45%>=5.00%"],
+  "derisk_mode": "flatten",
+  "stp_conflicts": [],
+  "cancelled_count": 0,
+  "placed_count": 2,
+  "rejected_count": 0,
+  "total_notional_usd": 1399.92,
+  "orphan_unwind_count": 0,
+  "cancel_failed_coins": ["BTC", "ETH", "SOL"],
+  "oracle_band_blocked_coins": [],
+  "thin_book_blocked_coins": [],
+  "universe_mismatch_coins": [],
+  "universe_parity_ok": true,
+  "paper_universe_count": 0,
+  "paper_dropped_coins": [],
+  "l2_liquidity_rejections": {},
+  "allowlist_blocked_coins": [],
+  "rejection_reasons": {},
+  "toxic_asset_blocked_coins": [],
+  "coin_stop_loss_triggered": ["SOL"],
+  "coin_stop_loss_cooldown_coins": ["SOL"],
+  "high_water_mark_usd": 10050.0,
+  "skipped_unquoted_coins": [],
+  "orphan_positions": {},
+  "foreign_coins": ["DOGE"],
+  "equity_usd": 9000.0,
+  "perps_equity_usd": 9000.0,
+  "spot_usdc_usd": 0.0,
+  "available_spot_usdc_usd": 0.0,
+  "spot_to_perp_transfer_needed": false,
+  "free_margin_usd": 8000.0,
+  "drawdown_pct": 10.4478,
+  "orphan_notional_usd": 0,
+  "positions_sz": {"BTC": 0.01, "ETH": 0.2, "SOL": -6.0},
+  "target_weights": {"ETH": 0.1, "HYPE": -0.1},
+  "orders": [{"mode": "testnet_live", "order": {"coin": "ETH", "side": "sell", "limit_px": 2500.5, "sz": 0.2, "notional_usd": 500.1, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"resting": {"oid": 9001}}]}}}}, {"mode": "testnet_live", "order": {"coin": "SOL", "side": "buy", "limit_px": 149.97, "sz": 6.0, "notional_usd": 899.82, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"resting": {"oid": 9002}}]}}}}],
+  "surveillance_meta": {"algo_id": "hl_testnet_alo_executor", "code_version": "golden", "decision_reason": "flatten", "risk_snapshot_sha256": "111b3b6ddcd8380a", "pre_trade_bbo": {"BTC": {"bid": 99990.0, "ask": 100010.0, "spread_bps": 2.0}, "ETH": {"bid": 2499.5, "ask": 2500.5, "spread_bps": 4.0}, "HYPE": {"bid": 39.99, "ask": 40.01, "spread_bps": 5.0}, "SOL": {"bid": 149.97, "ask": 150.03, "spread_bps": 4.0}}, "stp_prevented_coins": []},
+  "pair_controller_summary": {"pair_count": 2, "status_counts": {"closed": 0, "hedged": 0, "partial_unhedged": 1, "pending": 0, "ttl_expired_unwind": 1}, "action_counts": {"hold": 0, "chase_second_leg": 1, "ttl_unwind_first_leg": 1}, "total_unhedged_exposure_usd": 1000.0, "pairs": [{"pair_id": "BTC/SOL", "legs": ["BTC", "SOL"], "target_notional_usd": 900.0, "target_notional_by_leg": {"BTC": 900.0, "SOL": -900.0}, "filled_notional_by_leg": {"BTC": 1000.0, "SOL": -450.0}, "opened_ms": 1796000000000, "unhedged_since_ms": 1796000000000, "unhedged_ttl_s": 30.0, "max_residual_usd": 25.0, "status": "partial_unhedged", "residual_usd": 550.0, "unhedged_exposure_usd": 550.0, "unhedged_age_s": 0.0, "retired": false, "action": "chase_second_leg", "reason": "residual_exceeds_limit", "chase_coin": "SOL", "chase_side": "sell", "chase_notional_usd": 450.0, "chase_spread_bps": 4.0, "unwind_coin": "BTC", "unwind_side": "sell", "unwind_notional_usd": 550.0, "unwind_legs": []}, {"pair_id": "WLFI/SOL", "legs": ["WLFI", "SOL"], "target_notional_usd": 900.0, "target_notional_by_leg": {"WLFI": 900.0, "SOL": -900.0}, "filled_notional_by_leg": {"WLFI": 0.0, "SOL": -450.0}, "opened_ms": 1796000000000, "unhedged_since_ms": 1796000000000, "unhedged_ttl_s": 30.0, "max_residual_usd": 25.0, "status": "ttl_expired_unwind", "residual_usd": -450.0, "unhedged_exposure_usd": 450.0, "unhedged_age_s": 0.0, "retired": false, "action": "ttl_unwind_first_leg", "reason": "second_leg_unquoted", "chase_coin": "WLFI", "chase_side": "buy", "chase_notional_usd": 450.0, "chase_spread_bps": null, "unwind_coin": "SOL", "unwind_side": "buy", "unwind_notional_usd": 450.0, "unwind_legs": [{"coin": "SOL", "side": "buy", "notional_usd": 450.0}]}], "paired_universe_parity": {"orphan_coins": ["ETH"], "unpaired_coins": [], "paired_coverage_ratio": 0.6667, "parity_ok": false, "active_live_coins": ["BTC", "ETH", "SOL"], "covered_paired_coins": ["BTC", "SOL"], "active_pair_ids": ["BTC/SOL", "WLFI/SOL"]}}
+ },
+ "left_on_exchange": {
+  "positions": {"BTC": 0.01, "SOL": 0.0, "ETH": 0.0},
+  "open_orders": [{"coin": "BTC", "oid": 61, "side": "A", "limitPx": "101000", "sz": "bad", "reduceOnly": true}, {"coin": "ETH", "oid": 62, "side": "A", "limitPx": "2600", "sz": "0.05", "reduceOnly": true}, {"coin": "SOL", "oid": 63, "side": "?", "limitPx": "150", "sz": "1", "reduceOnly": true}]
+ },
+ "logs": [],
+ "files": {
+  ".hl_testnet_coin_sl_cooldowns.json.lock": "",
+  "hl_testnet_audit.jsonl": [{"ts_ms": 1796000000000, "mode": "testnet_live", "status": "kill_switch_triggered", "violations": ["drawdown_limit:10.45%>=5.00%"], "derisk_mode": "flatten", "stp_conflicts": [], "cancelled_count": 0, "placed_count": 2, "rejected_count": 0, "total_notional_usd": 1399.92, "orphan_unwind_count": 0, "cancel_failed_coins": ["BTC", "ETH", "SOL"], "oracle_band_blocked_coins": [], "thin_book_blocked_coins": [], "universe_mismatch_coins": [], "universe_parity_ok": true, "paper_universe_count": 0, "paper_dropped_coins": [], "l2_liquidity_rejections": {}, "allowlist_blocked_coins": [], "rejection_reasons": {}, "toxic_asset_blocked_coins": [], "coin_stop_loss_triggered": ["SOL"], "coin_stop_loss_cooldown_coins": ["SOL"], "high_water_mark_usd": 10050.0, "skipped_unquoted_coins": [], "orphan_positions": {}, "foreign_coins": ["DOGE"], "equity_usd": 9000.0, "perps_equity_usd": 9000.0, "spot_usdc_usd": 0.0, "available_spot_usdc_usd": 0.0, "spot_to_perp_transfer_needed": false, "free_margin_usd": 8000.0, "drawdown_pct": 10.4478, "orphan_notional_usd": 0, "positions_sz": {"BTC": 0.01, "ETH": 0.2, "SOL": -6.0}, "target_weights": {"ETH": 0.1, "HYPE": -0.1}, "orders": [{"mode": "testnet_live", "order": {"coin": "ETH", "side": "sell", "limit_px": 2500.5, "sz": 0.2, "notional_usd": 500.1, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"resting": {"oid": 9001}}]}}}}, {"mode": "testnet_live", "order": {"coin": "SOL", "side": "buy", "limit_px": 149.97, "sz": 6.0, "notional_usd": 899.82, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"resting": {"oid": 9002}}]}}}}], "surveillance_meta": {"algo_id": "hl_testnet_alo_executor", "code_version": "golden", "decision_reason": "flatten", "risk_snapshot_sha256": "111b3b6ddcd8380a", "pre_trade_bbo": {"BTC": {"bid": 99990.0, "ask": 100010.0, "spread_bps": 2.0}, "ETH": {"bid": 2499.5, "ask": 2500.5, "spread_bps": 4.0}, "HYPE": {"bid": 39.99, "ask": 40.01, "spread_bps": 5.0}, "SOL": {"bid": 149.97, "ask": 150.03, "spread_bps": 4.0}}, "stp_prevented_coins": []}, "pair_controller_summary": {"pair_count": 2, "status_counts": {"closed": 0, "hedged": 0, "partial_unhedged": 1, "pending": 0, "ttl_expired_unwind": 1}, "action_counts": {"hold": 0, "chase_second_leg": 1, "ttl_unwind_first_leg": 1}, "total_unhedged_exposure_usd": 1000.0, "pairs": [{"pair_id": "BTC/SOL", "legs": ["BTC", "SOL"], "target_notional_usd": 900.0, "target_notional_by_leg": {"BTC": 900.0, "SOL": -900.0}, "filled_notional_by_leg": {"BTC": 1000.0, "SOL": -450.0}, "opened_ms": 1796000000000, "unhedged_since_ms": 1796000000000, "unhedged_ttl_s": 30.0, "max_residual_usd": 25.0, "status": "partial_unhedged", "residual_usd": 550.0, "unhedged_exposure_usd": 550.0, "unhedged_age_s": 0.0, "retired": false, "action": "chase_second_leg", "reason": "residual_exceeds_limit", "chase_coin": "SOL", "chase_side": "sell", "chase_notional_usd": 450.0, "chase_spread_bps": 4.0, "unwind_coin": "BTC", "unwind_side": "sell", "unwind_notional_usd": 550.0, "unwind_legs": []}, {"pair_id": "WLFI/SOL", "legs": ["WLFI", "SOL"], "target_notional_usd": 900.0, "target_notional_by_leg": {"WLFI": 900.0, "SOL": -900.0}, "filled_notional_by_leg": {"WLFI": 0.0, "SOL": -450.0}, "opened_ms": 1796000000000, "unhedged_since_ms": 1796000000000, "unhedged_ttl_s": 30.0, "max_residual_usd": 25.0, "status": "ttl_expired_unwind", "residual_usd": -450.0, "unhedged_exposure_usd": 450.0, "unhedged_age_s": 0.0, "retired": false, "action": "ttl_unwind_first_leg", "reason": "second_leg_unquoted", "chase_coin": "WLFI", "chase_side": "buy", "chase_notional_usd": 450.0, "chase_spread_bps": null, "unwind_coin": "SOL", "unwind_side": "buy", "unwind_notional_usd": 450.0, "unwind_legs": [{"coin": "SOL", "side": "buy", "notional_usd": 450.0}]}], "paired_universe_parity": {"orphan_coins": ["ETH"], "unpaired_coins": [], "paired_coverage_ratio": 0.6667, "parity_ok": false, "active_live_coins": ["BTC", "ETH", "SOL"], "covered_paired_coins": ["BTC", "SOL"], "active_pair_ids": ["BTC/SOL", "WLFI/SOL"]}}}],
+  "hl_testnet_audit.jsonl.lock": "",
+  "hl_testnet_coin_sl_cooldowns.json": {"SOL": 1796086400000},
+  "pair_controller_state.json": {"default_unhedged_ttl_s": 30.0, "default_max_residual_usd": 25.0, "max_chase_spread_bps": null, "pairs": {"BTC/SOL": {"pair_id": "BTC/SOL", "legs": ["BTC", "SOL"], "target_notional_usd": 900.0, "target_notional_by_leg": {"BTC": 900.0, "SOL": -900.0}, "filled_notional_by_leg": {"BTC": 1000.0, "SOL": -450.0}, "opened_ms": 1796000000000, "unhedged_since_ms": 1796000000000, "unhedged_ttl_s": 30.0, "max_residual_usd": 25.0, "status": "partial_unhedged", "residual_usd": 550.0, "unhedged_exposure_usd": 550.0, "unhedged_age_s": 0.0, "retired": false}, "WLFI/SOL": {"pair_id": "WLFI/SOL", "legs": ["WLFI", "SOL"], "target_notional_usd": 900.0, "target_notional_by_leg": {"WLFI": 900.0, "SOL": -900.0}, "filled_notional_by_leg": {"WLFI": 0.0, "SOL": -450.0}, "opened_ms": 1796000000000, "unhedged_since_ms": 1796000000000, "unhedged_ttl_s": 30.0, "max_residual_usd": 25.0, "status": "ttl_expired_unwind", "residual_usd": -450.0, "unhedged_exposure_usd": 450.0, "unhedged_age_s": 0.0, "retired": false}}}
+ },
+ "ledger": []
+}
