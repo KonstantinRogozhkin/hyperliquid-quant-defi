@@ -1,0 +1,31 @@
+{
+ "spec": {"kind": "reconcile", "adapter": "exchange", "account": {"equity_usd": 10000.0, "free_margin_usd": 8000.0, "positions": {"DOGE": 5000.0}}, "targets": {"DOGE": 0.1, "SOL": -0.1}, "book": {"BTC": [99990.0, 100010.0, 0], "ETH": [2499.5, 2500.5, 0], "SOL": [147.0, 153.0, 0], "HYPE": [39.99, 40.01, 0], "DOGE": [0.196, 0.204, 0]}, "reference_px": {"BTC": 100000.0, "ETH": 2500.0, "SOL": 150.0, "HYPE": 40.0, "DOGE": 0.2, "ISO": 12.0, "WLFI": 0.15}, "depth": {"BTC": [90000.0, 80000.0], "ETH": [90000.0, 80000.0], "SOL": [90000.0, 80000.0], "HYPE": [90000.0, 80000.0], "DOGE": [90000.0, 80000.0]}, "limits": {"two_leg_sequential_mode": true, "two_leg_first_leg_timeout_s": 3.0, "max_single_coin_weight": 0.5, "max_child_usd": 600.0}, "cycle": {"fetchers": true, "high_water_mark_usd": 10050.0, "oracle_equity_usd": 9990.0}, "reconcile": {"leg_chase_timeout_s": 4.0, "max_residual_delta_pct_nav": 1.5, "enable_beta_hedge_fallback": true, "with_initial_bbo": true}, "venue": {"alo_default": "rest"}},
+ "calls": [
+  ["reconcile"],
+  ["fetch_account", 0],
+  ["fetch_bbo", 0, ["BTC", "DOGE", "ETH", "SOL"]],
+  ["fetch_reference_px", 0],
+  ["fetch_book_depth", 0, ["BTC", "DOGE", "ETH", "SOL"]],
+  ["place_alo_order", {"coin": "DOGE", "side": "sell", "limit_px": 0.204, "sz": 5000.0, "notional_usd": 1020.0, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}],
+  ["fetch_account", 1],
+  ["cancel_all_open_orders", [{"coin": "DOGE", "oid": 9001, "side": "A", "limitPx": "0.204", "sz": "5000.0", "reduceOnly": true}], {"fast": true}],
+  ["fetch_account", 2],
+  ["set_leverage", "BTC", 3, {"is_cross": true}],
+  ["place_ioc_order", {"coin": "BTC", "side": "sell", "limit_px": 99940.0, "sz": 0.006, "notional_usd": 599.64, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}],
+  ["fetch_account", 3],
+  ["place_ioc_order", {"coin": "BTC", "side": "sell", "limit_px": 99940.0, "sz": 0.004, "notional_usd": 399.76, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}],
+  ["fetch_account", 4]
+ ],
+ "reconcile": {
+  "status": "hedged_fallback_ioc",
+  "imbalance_usd": 0.0,
+  "actions": [{"action": "unwind_alo", "order": {"coin": "DOGE", "side": "sell", "limit_px": 0.204, "sz": 5000.0, "notional_usd": 1020.0, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"mode": "testnet_live", "order": {"coin": "DOGE", "side": "sell", "limit_px": 0.204, "sz": 5000.0, "notional_usd": 1020.0, "tif": "Alo", "reduce_only": true, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"resting": {"oid": 9001}}]}}}}}, {"action": "cancel_unwind_alo", "count": 1}, {"action": "fallback_hedge_ioc", "order": {"coin": "BTC", "side": "sell", "limit_px": 99940.0, "sz": 0.006, "notional_usd": 599.64, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"mode": "testnet_live", "order": {"coin": "BTC", "side": "sell", "limit_px": 99940.0, "sz": 0.006, "notional_usd": 599.64, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"oid": 9002, "totalSz": "0.006", "avgPx": "99940.0"}}]}}}}}, {"action": "fallback_hedge_ioc", "order": {"coin": "BTC", "side": "sell", "limit_px": 99940.0, "sz": 0.004, "notional_usd": 399.76, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"mode": "testnet_live", "order": {"coin": "BTC", "side": "sell", "limit_px": 99940.0, "sz": 0.004, "notional_usd": 399.76, "tif": "Ioc", "reduce_only": false, "child_index": 0, "recommended_pause_sec": 0.0, "est_concave_impact_bps": 0.0}, "response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"oid": 9003, "totalSz": "0.004", "avgPx": "99940.0"}}]}}}}}]
+ },
+ "left_on_exchange": {
+  "positions": {"DOGE": 5000.0, "BTC": -0.01},
+  "open_orders": []
+ },
+ "logs": [],
+ "files": {},
+ "ledger": []
+}

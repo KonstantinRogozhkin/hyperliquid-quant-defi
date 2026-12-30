@@ -8,7 +8,7 @@ from typing import Any
 
 from hl_quant.apps.micro_alpha.config import MicroAlphaPaperConfig
 from hl_quant.common.num import as_float, opt_finite_float
-from hl_quant.hl_payback import reserve_yield_blocked, resolve_live_reserve_benchmark_apr
+from hl_quant.autopilot.reserve_yield import reserve_yield_blocked, resolve_live_reserve_benchmark_apr
 
 
 # Legacy private aliases kept for backward-compatible external access

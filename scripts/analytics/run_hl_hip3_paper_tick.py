@@ -16,7 +16,7 @@ if str(SRC) not in sys.path:
 
 from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant import hl_hip3_paper as hp  # noqa: E402
-from hl_quant.hl_payback import resolve_live_reserve_benchmark_apr  # noqa: E402
+from hl_quant.autopilot.reserve_yield import resolve_live_reserve_benchmark_apr  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)

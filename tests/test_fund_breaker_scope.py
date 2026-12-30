@@ -19,6 +19,8 @@ from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner
 from hl_quant.apps.testnet_executor import cycle
 from hl_quant.execution.breaker_freshness import MAX_EVALUATION_AGE_MS
 from hl_quant.execution.fund_halt import TESTNET_ACCOUNT_CODES, fund_entry_halt
+from hl_quant.execution.testnet.cycle import rebalance
+from hl_quant.execution.testnet.two_leg import first_leg
 from hl_quant.risk import violations
 
 T0 = 1_798_128_000_000
@@ -175,6 +177,9 @@ def test_the_fund_tick_ignores_the_testnet_account_only(tmp_path: Path, code: st
 
 
 def test_testnet_executor_still_reads_the_whole_latch() -> None:
-    for module in (ex, cycle):
+    for module in (rebalance, first_leg, cycle):  # every place of the executor that asks the breaker
         source = inspect.getsource(module)
         assert "is_entries_halted(" in source and "fund=True" not in source
+    for module in (ex, *ex._IMPLEMENTATION_MODULES):
+        source = inspect.getsource(module)
+        assert "fund=True" not in source and "fund_entry_halt" not in source, module.__name__

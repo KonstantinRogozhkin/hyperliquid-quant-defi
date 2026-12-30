@@ -445,17 +445,26 @@ def test_stat_arb_vol_scaled_sizing_and_tp_2x_cost_gate(tmp_path: Path) -> None:
 
 def test_testnet_no_circular_import_and_security_invariants() -> None:
     root = Path(__file__).resolve().parents[1]
-    exec_src = (root / "src/hl_quant/hl_testnet_executor.py").read_text(encoding="utf-8")
-    tree = ast.parse(exec_src)
-    top_level_imports = []
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            top_level_imports.extend(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            top_level_imports.append(node.module or "")
-    assert not any("hl_mm_avellaneda_stoikov" in m for m in top_level_imports)
+    execution = root / "src/hl_quant/execution"
+    # The entry point and the package its code moved to.
+    paths = [
+        root / "src/hl_quant/hl_testnet_executor.py",
+        execution / "contracts.py",
+        *sorted((execution / "adapters").glob("*.py")),
+        *sorted((execution / "testnet").rglob("*.py")),
+    ]
+    assert len(paths) > 10
+    for path in paths:
+        exec_src = path.read_text(encoding="utf-8")
+        top_level_imports = []
+        for node in ast.parse(exec_src).body:
+            if isinstance(node, ast.Import):
+                top_level_imports.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                top_level_imports.append(node.module or "")
+        assert not any("hl_mm_avellaneda_stoikov" in m for m in top_level_imports), path
+        assert "api.hyperliquid.xyz" not in exec_src, path
     assert ex.TESTNET_API_URL == "https://api.hyperliquid-testnet.xyz"
-    assert "api.hyperliquid.xyz" not in exec_src
 
     cli_mod = _load_script("scripts/analytics/run_hl_testnet_executor.py", "run_hl_testnet_executor_sec")
     cli_sig = inspect.signature(cli_mod.main)

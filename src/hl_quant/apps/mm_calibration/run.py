@@ -18,7 +18,6 @@ import pandas as pd
 import typer
 from hl_quant import hl_microstructure as ms
 from hl_quant import hl_mm_avellaneda_stoikov as mm
-from hl_quant import hl_testnet_executor as ex
 from hl_quant.apps.mm_calibration.capture import (
     load_fresh_bus_books,
     prefilter_candidates_by_live_bbo,
@@ -32,6 +31,7 @@ from hl_quant.apps.mm_calibration.fitting import (
     _fit_coin_tkan_model,
     _infer_sz_decimals,
 )
+from hl_quant.execution.contracts import AssetSpec
 
 
 def run_mm_calibration(
@@ -244,7 +244,7 @@ def run_mm_calibration(
         )
 
         med_mid = float((pd.to_numeric(l2_c["best_bid"], errors="coerce") + pd.to_numeric(l2_c["best_ask"], errors="coerce")).median() * 0.5)
-        spec = ex.AssetSpec(coin=coin, sz_decimals=_infer_sz_decimals(coin, med_mid), max_leverage=25)
+        spec = AssetSpec(coin=coin, sz_decimals=_infer_sz_decimals(coin, med_mid), max_leverage=25)
         k_grid = tuple(sorted({round(cal.kappa_per_bp, 3), round(cal.kappa_per_bp * 0.5, 3), round(cal.kappa_per_bp * 1.5, 3), 0.35}))
         base_p = mm.ASParams(
             horizon_sec=horizon_sec,

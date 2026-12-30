@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 
 from hl_quant.alpha.mm.quoting import L2BookSnapshot
-from hl_quant.hyperliquid import TESTNET_INFO_URL
+from hl_quant.execution.contracts import TESTNET_INFO_URL
 
 
 def parse_l2_snapshot(coin: str, book: dict[str, Any], *, now_ms: int | None = None) -> L2BookSnapshot | None:

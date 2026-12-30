@@ -36,7 +36,7 @@ from hl_quant.execution.mm_ledger_helpers import (
     read_latch_for_update,
     read_ledger_halted as _read_ledger_halted,
 )
-from hl_quant.hl_testnet_executor import TESTNET_INFO_URL
+from hl_quant.execution.contracts import TESTNET_INFO_URL
 
 LEDGER_FILE = "ledger.json"
 TICKS_FILE = "ticks.parquet"
