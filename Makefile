@@ -1,4 +1,4 @@
-.PHONY: lint typecheck test check-portfolio test-invariants test-v2 check-api-types api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
+.PHONY: lint typecheck test check-portfolio test-invariants test-v2 check-api-types update-api-types api frontend-dev frontend-test frontend-build docker-up dashboard scan-hip3 scan-spot-perp run-autopilot scan-boros scan-evm bench-mm
 
 PYTHON := .venv/bin/python
 PYTEST := .venv/bin/pytest
@@ -26,6 +26,10 @@ test-v2:
 
 check-api-types:
 	$(PYTHON) scripts/ops/check_openapi_ts_contract.py
+
+# Rewrites frontend/src/types.generated.ts from the Pydantic response models (src/hl_quant/api/schemas.py).
+update-api-types:
+	$(PYTHON) scripts/ops/generate_ts_types.py
 
 api:
 	PYTHONPATH=src $(UVICORN) hl_quant.api.app:app --reload --host 127.0.0.1 --port 8000
