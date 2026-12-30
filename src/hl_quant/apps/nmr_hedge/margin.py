@@ -1,0 +1,312 @@
+"""Per-venue 4h intraday margin, liquidation, and exact-token-quantity accounting."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from typing import Mapping
+
+from hl_quant.apps.nmr_hedge.config import VenueRiskSpec
+
+
+def round_qty_step(qty: float, step: float, min_qty: float) -> float:
+    """Floor a non-negative token quantity to the venue lot step (0 when below min_qty)."""
+    if qty <= 0.0 or step <= 0.0 or not math.isfinite(qty):
+        return 0.0
+    rounded = math.floor((qty + 1e-12) / step) * step
+    # Avoid floating-point artifacts like 84.10000000000001
+    decimals = max(0, -int(math.floor(math.log10(step)))) if step < 1.0 else 0
+    rounded = round(rounded, decimals)
+    if rounded + 1e-12 < min_qty:
+        return 0.0
+    return rounded
+
+
+def estimate_short_liquidation_price(
+    venue_equity_usd: float,
+    short_qty: float,
+    mark_px: float,
+    mmr: float,
+) -> float | None:
+    """Approximate single-asset short liquidation price for an isolated/UTA venue account.
+
+    At liquidation price ``P_liq``:
+        ``equity + q * (mark_px - P_liq) == q * P_liq * mmr``
+        ``=> P_liq = (equity + q * mark_px) / (q * (1 + mmr))``
+    """
+    if short_qty <= 0.0 or mark_px <= 0.0 or venue_equity_usd <= 0.0:
+        return None
+    return (venue_equity_usd + short_qty * mark_px) / (short_qty * (1.0 + mmr))
+
+
+def max_safe_short_qty(
+    venue_equity_usd: float,
+    mark_px: float,
+    mmr: float,
+    headroom_mult: float,
+    qty_step: float,
+    min_qty: float,
+) -> float:
+    """Maximum short token quantity such that ``P_liq >= headroom_mult * mark_px``."""
+    if venue_equity_usd <= 0.0 or mark_px <= 0.0 or headroom_mult <= 1.0:
+        return 0.0
+    denom = mark_px * ((headroom_mult - 1.0) + headroom_mult * mmr)
+    if denom <= 0.0:
+        return 0.0
+    return round_qty_step(venue_equity_usd / denom, qty_step, min_qty)
+
+
+@dataclass
+class VenueAccountState:
+    """Mutable state of a single venue margin account (Bybit UTA or Hyperliquid)."""
+
+    venue: str
+    equity_usd: float
+    positions_qty: dict[str, float] = field(default_factory=dict)  # signed: < 0 for short
+    liquidated_bars: int = 0
+    deleverage_events: int = 0
+    min_equity_usd: float = 0.0
+    max_mmr_util_pct: float = 0.0
+    min_headroom_usd: float = 0.0
+    total_fees_usd: float = 0.0
+    total_funding_usd: float = 0.0
+    total_price_pnl_usd: float = 0.0
+    total_earn_usd: float = 0.0
+    total_turnover_usd: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.min_equity_usd == 0.0:
+            self.min_equity_usd = self.equity_usd
+        if self.min_headroom_usd == 0.0:
+            self.min_headroom_usd = self.equity_usd
+
+    def active_notional(self, prices: Mapping[str, float]) -> float:
+        return sum(abs(q) * float(prices.get(c, 0.0)) for c, q in self.positions_qty.items() if q != 0.0)
+
+    def to_summary(self) -> dict[str, float | int | str]:
+        return {
+            "venue": self.venue,
+            "final_equity_usd": round(self.equity_usd, 2),
+            "min_equity_usd": round(self.min_equity_usd, 2),
+            "max_mmr_util_pct": round(self.max_mmr_util_pct, 2),
+            "min_headroom_usd": round(self.min_headroom_usd, 2),
+            "liquidated_bars": int(self.liquidated_bars),
+            "deleverage_events": int(self.deleverage_events),
+            "total_price_pnl_usd": round(self.total_price_pnl_usd, 2),
+            "total_funding_usd": round(self.total_funding_usd, 2),
+            "total_fees_usd": round(self.total_fees_usd, 2),
+            "total_earn_usd": round(self.total_earn_usd, 2),
+            "total_turnover_usd": round(self.total_turnover_usd, 2),
+        }
+
+
+@dataclass(frozen=True)
+class BarStepResult:
+    """Accounting breakdown of one 4h bar on a single venue account."""
+
+    price_pnl_usd: float
+    funding_pnl_usd: float
+    fee_usd: float
+    earn_usd: float
+    bar_mmr_util_pct: float
+    liquidated: bool
+    deleveraged: bool
+
+
+def step_venue_bar_4h(
+    account: VenueAccountState,
+    prev_close: Mapping[str, float],
+    bar_high: Mapping[str, float],
+    bar_low: Mapping[str, float],
+    bar_close: Mapping[str, float],
+    bar_funding: Mapping[str, float],
+    target_qty: Mapping[str, float],
+    risk_specs: Mapping[str, VenueRiskSpec],
+    *,
+    fee_rt_bps: float,
+    max_mmr_util: float,
+    free_cash_earn_apr: float = 0.0,
+    dt_years: float = 4.0 / (365.0 * 24.0),
+    rebalance_band_qty: Mapping[str, float] | None = None,
+    min_equity_floor_usd: float = 0.0,
+) -> BarStepResult:
+    """Advance one venue margin account across a 4h OHLC bar with intraday liquidation checks.
+
+    Order of operations:
+      A. Worst-case intraday adverse check on held ``q_{t-1}`` using ``high`` for shorts and ``low``
+         for longs against venue Tier-1 MMR.
+      B. Bar-close MTM price PnL (exact token qty), settled funding, and unencumbered free-cash yield.
+      C. End-of-bar target rebalance (deadband + lot step + one-way taker fee).
+    """
+    one_way_fee = max(0.0, fee_rt_bps) * 0.5 * 1e-4
+    liquidated = False
+    deleveraged = False
+    bar_mmr_util_pct = 0.0
+    realized_delev_pnl = 0.0
+    fee_usd = 0.0
+
+    # --- Step A: Intraday worst-case adverse liquidation / deleverage check ---
+    held_coins = [c for c, q in account.positions_qty.items() if abs(q) > 0.0 and c in risk_specs]
+    if held_coins:
+        adverse_upnl = 0.0
+        adverse_mmr = 0.0
+        for c in held_coins:
+            q = account.positions_qty[c]
+            p_prev = float(prev_close.get(c, 0.0))
+            p_adv = float(bar_high.get(c, p_prev)) if q < 0.0 else float(bar_low.get(c, p_prev))
+            if p_prev <= 0.0 or p_adv <= 0.0:
+                continue
+            adverse_upnl += q * (p_adv - p_prev)
+            adverse_mmr += abs(q) * p_adv * risk_specs[c].mmr
+
+        intraday_eq = account.equity_usd + adverse_upnl
+        headroom = intraday_eq - adverse_mmr
+        account.min_headroom_usd = min(account.min_headroom_usd, headroom)
+        if adverse_mmr > 0.0:
+            util = (adverse_mmr / intraday_eq) if intraday_eq > 0.0 else 10.0
+            bar_mmr_util_pct = util * 100.0
+            account.max_mmr_util_pct = max(account.max_mmr_util_pct, bar_mmr_util_pct)
+            if min_equity_floor_usd > 0.0 and intraday_eq <= min_equity_floor_usd:
+                # Hard equity-floor stop-loss triggers before the liquidation barrier during parabolic spikes.
+                deleveraged = True
+                account.deleverage_events += 1
+                loss_limit = max(0.0, account.equity_usd - min_equity_floor_usd)
+                stop_frac = max(0.0, min(1.0, loss_limit / max(1e-12, -adverse_upnl))) if adverse_upnl < 0.0 else 0.0
+                stop_fee = 0.0
+                for c in held_coins:
+                    q = account.positions_qty[c]
+                    p_prev = float(prev_close.get(c, 0.0))
+                    p_adv = float(bar_high.get(c, p_prev)) if q < 0.0 else float(bar_low.get(c, p_prev))
+                    p_stop = p_prev + stop_frac * (p_adv - p_prev)
+                    stop_fee += abs(q) * p_stop * one_way_fee
+                    account.total_turnover_usd += abs(q) * p_stop
+                realized_delev_pnl = -loss_limit
+                fee_usd += stop_fee
+                account.total_price_pnl_usd += realized_delev_pnl
+                account.total_fees_usd += stop_fee
+                account.equity_usd = max(0.0, account.equity_usd + realized_delev_pnl - stop_fee)
+                account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
+                account.positions_qty = {c: 0.0 for c in account.positions_qty}
+                return BarStepResult(
+                    price_pnl_usd=realized_delev_pnl,
+                    funding_pnl_usd=0.0,
+                    fee_usd=fee_usd,
+                    earn_usd=0.0,
+                    bar_mmr_util_pct=bar_mmr_util_pct,
+                    liquidated=False,
+                    deleveraged=True,
+                )
+            if intraday_eq <= adverse_mmr:
+                # Venue liquidates all positions at the adverse barrier.
+                liquidated = True
+                account.liquidated_bars += 1
+                liq_fee = sum(
+                    abs(account.positions_qty[c])
+                    * (float(bar_high.get(c, prev_close.get(c, 0.0))) if account.positions_qty[c] < 0 else float(bar_low.get(c, prev_close.get(c, 0.0))))
+                    * one_way_fee
+                    for c in held_coins
+                )
+                fee_usd += liq_fee
+                realized_delev_pnl = adverse_upnl
+                account.total_price_pnl_usd += adverse_upnl
+                account.total_fees_usd += liq_fee
+                account.equity_usd = max(0.0, intraday_eq - liq_fee - adverse_mmr * 0.5)
+                account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
+                account.positions_qty = {c: 0.0 for c in account.positions_qty}
+                return BarStepResult(
+                    price_pnl_usd=realized_delev_pnl,
+                    funding_pnl_usd=0.0,
+                    fee_usd=fee_usd,
+                    earn_usd=0.0,
+                    bar_mmr_util_pct=bar_mmr_util_pct,
+                    liquidated=True,
+                    deleveraged=False,
+                )
+            if util > max_mmr_util:
+                # Safety deleverage before hitting liquidation barrier.
+                deleveraged = True
+                account.deleverage_events += 1
+                keep_ratio = max(0.0, min(1.0, (max_mmr_util * 0.70) / util))
+                cut_ratio = 1.0 - keep_ratio
+                for c in held_coins:
+                    q = account.positions_qty[c]
+                    p_prev = float(prev_close.get(c, 0.0))
+                    p_adv = float(bar_high.get(c, p_prev)) if q < 0.0 else float(bar_low.get(c, p_prev))
+                    cut_q = q * cut_ratio
+                    pnl_cut = cut_q * (p_adv - p_prev)
+                    fee_cut = abs(cut_q) * p_adv * one_way_fee
+                    realized_delev_pnl += pnl_cut
+                    fee_usd += fee_cut
+                    account.total_turnover_usd += abs(cut_q) * p_adv
+                    account.positions_qty[c] = q * keep_ratio
+                account.equity_usd = max(0.0, account.equity_usd + realized_delev_pnl - fee_usd)
+
+    # --- Step B: Bar-close MTM (exact token qty), funding, and strictly unencumbered cash yield ---
+    px_pnl = 0.0
+    fn_pnl = 0.0
+    active_notional = 0.0
+    for c, q in list(account.positions_qty.items()):
+        if abs(q) == 0.0:
+            continue
+        p_prev = float(prev_close.get(c, 0.0))
+        p_cur = float(bar_close.get(c, p_prev))
+        if p_prev <= 0.0 or p_cur <= 0.0:
+            continue
+        px_pnl += q * (p_cur - p_prev)
+        # Positive funding rate pays shorts (q < 0) and charges longs (q > 0).
+        fn_pnl += (-q) * p_cur * float(bar_funding.get(c, 0.0))
+        active_notional += abs(q) * p_cur
+
+    # Strictly unencumbered cash only: NEVER double-count yield on margin backing active shorts.
+    free_cash = max(0.0, account.equity_usd - active_notional)
+    earn_usd = free_cash * free_cash_earn_apr * dt_years if free_cash_earn_apr > 0.0 else 0.0
+
+    account.equity_usd = max(0.0, account.equity_usd + px_pnl + fn_pnl + earn_usd)
+    account.total_price_pnl_usd += realized_delev_pnl + px_pnl
+    account.total_funding_usd += fn_pnl
+    account.total_earn_usd += earn_usd
+    account.total_fees_usd += fee_usd
+    account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
+
+    # --- Step C: End-of-bar target rebalance (deadband + lot step + taker fee) ---
+    bands = rebalance_band_qty or {}
+    rebal_fee = 0.0
+    for c, spec in risk_specs.items():
+        if account.equity_usd <= 0.0:
+            account.positions_qty[c] = 0.0
+            continue
+        p_cur = float(bar_close.get(c, 0.0))
+        if p_cur <= 0.0 or not math.isfinite(p_cur):
+            continue
+        cur_q = float(account.positions_qty.get(c, 0.0))
+        raw_tgt = float(target_qty.get(c, 0.0))
+        sign = -1.0 if raw_tgt < 0.0 else (1.0 if raw_tgt > 0.0 else 0.0)
+        tgt_q = sign * round_qty_step(abs(raw_tgt), spec.qty_step, spec.min_qty)
+        band = float(bands.get(c, 0.0))
+        # Always honor an explicit flatten to 0.0 or change larger than the deadband.
+        if tgt_q != 0.0 and abs(tgt_q - cur_q) + 1e-12 < band:
+            continue
+        delta_q = tgt_q - cur_q
+        if abs(delta_q) <= 1e-12:
+            continue
+        notional_chg = abs(delta_q) * p_cur
+        fee_c = notional_chg * one_way_fee
+        rebal_fee += fee_c
+        account.total_turnover_usd += notional_chg
+        account.positions_qty[c] = tgt_q
+
+    if rebal_fee > 0.0:
+        account.equity_usd = max(0.0, account.equity_usd - rebal_fee)
+        account.total_fees_usd += rebal_fee
+        account.min_equity_usd = min(account.min_equity_usd, account.equity_usd)
+        fee_usd += rebal_fee
+
+    return BarStepResult(
+        price_pnl_usd=realized_delev_pnl + px_pnl,
+        funding_pnl_usd=fn_pnl,
+        fee_usd=fee_usd,
+        earn_usd=earn_usd,
+        bar_mmr_util_pct=bar_mmr_util_pct,
+        liquidated=liquidated,
+        deleveraged=deleveraged,
+    )
