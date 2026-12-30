@@ -1,0 +1,474 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_fee_churn_remediation_2026_11_30.py::test_metamodel_entry_filters_and_payback_rolling_window_and_spot_perp_fallback",
+ "now_ms": 1798644284044,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "overview": {
+   "spot_perp_paper": {
+    "starting_capital_usd": 100000.0,
+    "equity_usd": 100100.0,
+    "positions": {}
+   }
+  },
+  "now_utc": {
+   "__dt__": "2026-11-30T12:00:00+00:00"
+  }
+ },
+ "files": {
+  "hl_spot_perp_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "action",
+     "base_symbol",
+     "cost_usd",
+     "paid_back",
+     "final_net_pnl_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "action": "str",
+     "base_symbol": "str",
+     "cost_usd": "float64",
+     "paid_back": "bool",
+     "final_net_pnl_usd": "float64"
+    },
+    "data": [
+     [
+      1795000000000,
+      "CLOSE",
+      "OLD0",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795003600000,
+      "CLOSE",
+      "OLD1",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795007200000,
+      "CLOSE",
+      "OLD2",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795010800000,
+      "CLOSE",
+      "OLD3",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795014400000,
+      "CLOSE",
+      "OLD4",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795018000000,
+      "CLOSE",
+      "OLD5",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795021600000,
+      "CLOSE",
+      "OLD6",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795025200000,
+      "CLOSE",
+      "OLD7",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795028800000,
+      "CLOSE",
+      "OLD8",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795032400000,
+      "CLOSE",
+      "OLD9",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795036000000,
+      "CLOSE",
+      "OLD10",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795039600000,
+      "CLOSE",
+      "OLD11",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795043200000,
+      "CLOSE",
+      "OLD12",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795046800000,
+      "CLOSE",
+      "OLD13",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795050400000,
+      "CLOSE",
+      "OLD14",
+      5.0,
+      false,
+      null
+     ],
+     [
+      1795432000000,
+      "CLOSE",
+      "NEW0",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795435600000,
+      "CLOSE",
+      "NEW1",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795439200000,
+      "CLOSE",
+      "NEW2",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795442800000,
+      "CLOSE",
+      "NEW3",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795446400000,
+      "CLOSE",
+      "NEW4",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795450000000,
+      "CLOSE",
+      "NEW5",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795453600000,
+      "CLOSE",
+      "NEW6",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795457200000,
+      "CLOSE",
+      "NEW7",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795460800000,
+      "CLOSE",
+      "NEW8",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795464400000,
+      "CLOSE",
+      "NEW9",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795468000000,
+      "CLOSE",
+      "NEW10",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795471600000,
+      "CLOSE",
+      "NEW11",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795475200000,
+      "CLOSE",
+      "NEW12",
+      5.0,
+      true,
+      12.0
+     ],
+     [
+      1795478800000,
+      "CLOSE",
+      "NEW13",
+      5.0,
+      false,
+      -2.0
+     ],
+     [
+      1795482400000,
+      "CLOSE",
+      "NEW14",
+      5.0,
+      false,
+      -2.0
+     ],
+     [
+      1795486000000,
+      "CLOSE",
+      "NEW15",
+      5.0,
+      false,
+      -2.0
+     ],
+     [
+      1795489600000,
+      "CLOSE",
+      "NEW16",
+      5.0,
+      false,
+      -2.0
+     ],
+     [
+      1795493200000,
+      "CLOSE",
+      "NEW17",
+      5.0,
+      false,
+      -2.0
+     ],
+     [
+      1795496800000,
+      "CLOSE",
+      "NEW18",
+      5.0,
+      false,
+      -2.0
+     ],
+     [
+      1795500400000,
+      "CLOSE",
+      "NEW19",
+      5.0,
+      false,
+      -2.0
+     ]
+    ]
+   }
+  },
+  "legacy_sp/hl_spot_perp_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "action",
+     "base_symbol",
+     "cost_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "action": "str",
+     "base_symbol": "str",
+     "cost_usd": "float64"
+    },
+    "data": [
+     [
+      1795000000000,
+      "CLOSE",
+      "SOL",
+      6.0
+     ]
+    ]
+   }
+  },
+  "mm/state.json": {
+   "__text__": "{\n  \"build_sha\": \"dev\",\n  \"config_hash\": \"5883611f0c77\",\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 99999.0,\n  \"cum_funding_usd\": 0.0,\n  \"cum_price_pnl_usd\": 0.0,\n  \"cum_costs_usd\": 1.0,\n  \"cum_adverse_markout_usd\": 0.0,\n  \"last_tick_hour_ms\": 1796104400000,\n  \"last_clamped_tick_hour_ms\": null,\n  \"tick_count\": 1,\n  \"nav_guard_triggers\": 0,\n  \"nav_guard_triggered\": false,\n  \"nav_guard_reason\": \"\",\n  \"nav_guard_pending_tick_hour_ms\": null,\n  \"nav_guard_pending_ret_pct\": null,\n  \"last_forced_stale_exits\": [],\n  \"stale_excluded_coins\": [],\n  \"sleeve_hl_weights\": {},\n  \"positions\": {\n    \"GOOD\": {\n      \"hl_weight\": -0.04,\n      \"cex_legs\": {},\n      \"cex_weight\": 0.0,\n      \"cex_venue\": \"\",\n      \"hl_qty\": -39.9996,\n      \"cex_qty_by_venue\": {},\n      \"last_hl_px\": 100.0,\n      \"last_cex_px_by_venue\": {},\n      \"last_cex_px\": null,\n      \"l2_spread_bps\": 2.0,\n      \"adverse_markout_bps\": 0.0,\n      \"adverse_markout_usd\": 0.0,\n      \"cum_pnl_usd\": -1.0\n    }\n  },\n  \"sleeves\": [\n    {\n      \"name\": \"carry_best_cex_L168_in5\",\n      \"weight\": 0.4\n    },\n    {\n      \"name\": \"xs_rev_L24_r12\",\n      \"weight\": 0.379\n    },\n    {\n      \"name\": \"xs_mom_L72_r24\",\n      \"weight\": 0.221\n    }\n  ]\n}"
+  },
+  "mm/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_hour_ms",
+     "equity_usd",
+     "net_pnl_usd",
+     "price_pnl_usd",
+     "fund_pnl_usd",
+     "cost_pnl_usd",
+     "adverse_markout_usd",
+     "turnover",
+     "gross_hl",
+     "gross_cex",
+     "net_exposure",
+     "active_coins",
+     "median_l2_spread_bps",
+     "nav_guard_triggered",
+     "build_sha",
+     "config_hash"
+    ],
+    "dtypes": {
+     "tick_hour_ms": "int64",
+     "equity_usd": "float64",
+     "net_pnl_usd": "float64",
+     "price_pnl_usd": "float64",
+     "fund_pnl_usd": "float64",
+     "cost_pnl_usd": "float64",
+     "adverse_markout_usd": "float64",
+     "turnover": "float64",
+     "gross_hl": "float64",
+     "gross_cex": "int64",
+     "net_exposure": "float64",
+     "active_coins": "int64",
+     "median_l2_spread_bps": "float64",
+     "nav_guard_triggered": "bool",
+     "build_sha": "str",
+     "config_hash": "str"
+    },
+    "data": [
+     [
+      1796104400000,
+      99999.0,
+      -1.0,
+      0.0,
+      0.0,
+      -1.0,
+      0.0,
+      0.04,
+      0.04,
+      0,
+      -0.04,
+      1,
+      2.0,
+      false,
+      "dev",
+      "5883611f0c77"
+     ]
+    ]
+   }
+  },
+  "mm/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_hour_ms",
+     "coin",
+     "action",
+     "old_hl_w",
+     "new_hl_w",
+     "old_cex_w",
+     "new_cex_w",
+     "l2_spread_bps",
+     "l2_top5_bid_usd",
+     "l2_top5_ask_usd",
+     "adverse_markout_bps",
+     "adverse_markout_usd",
+     "trade_cost_usd",
+     "build_sha",
+     "config_hash"
+    ],
+    "dtypes": {
+     "tick_hour_ms": "int64",
+     "coin": "str",
+     "action": "str",
+     "old_hl_w": "float64",
+     "new_hl_w": "float64",
+     "old_cex_w": "int64",
+     "new_cex_w": "int64",
+     "l2_spread_bps": "float64",
+     "l2_top5_bid_usd": "float64",
+     "l2_top5_ask_usd": "float64",
+     "adverse_markout_bps": "float64",
+     "adverse_markout_usd": "float64",
+     "trade_cost_usd": "float64",
+     "build_sha": "str",
+     "config_hash": "str"
+    },
+    "data": [
+     [
+      1796104400000,
+      "GOOD",
+      "OPEN",
+      0.0,
+      -0.04,
+      0,
+      0,
+      2.0,
+      50000.0,
+      50000.0,
+      0.0,
+      0.0,
+      -1.0,
+      "dev",
+      "5883611f0c77"
+     ]
+    ]
+   }
+  }
+ }
+}

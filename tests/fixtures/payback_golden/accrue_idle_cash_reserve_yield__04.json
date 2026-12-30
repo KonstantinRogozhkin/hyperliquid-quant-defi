@@ -1,0 +1,64 @@
+{
+ "result": {
+  "reserve_apr_pct": 5.5,
+  "dt_hours": 0.0,
+  "accrual_base_usd": 50000.0,
+  "tick_reserve_yield_usd": 0.0,
+  "prev_swept_usd": 50000.0,
+  "last_idle_accrual_ms": 0
+ },
+ "args_after": [
+  [
+   {
+    "starting_capital_usd": 50000.0,
+    "equity_usd": 50000.0,
+    "free_cash_usd": 0.0,
+    "margin_buffer_usd": 0.0,
+    "swept_treasury_usd": 50000.0,
+    "swept_to_treasury_usd": 50000.0,
+    "pooled_treasury_usd": 50000.0,
+    "in_centralized_treasury": true,
+    "capital_pullback_on_signal": false,
+    "capital_pulled_back_usd": 0.0,
+    "treasury_lending_apr_pct": 5.5,
+    "cum_funding_usd": 0.0,
+    "cum_basis_mtm_usd": 0.0,
+    "cum_costs_usd": 0.0,
+    "cum_idle_yield_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "last_tick_ms": 0,
+    "last_risk_check_ms": 0,
+    "last_clamped_ms": 0,
+    "last_idle_accrual_ms": 0,
+    "positions": {},
+    "spread_streaks": {},
+    "combo_streaks": {},
+    "ewma_apr_by_key": {},
+    "spread_history_by_key": {},
+    "closed_pairs_count": 0,
+    "payback_achieved_count": 0,
+    "nav_guard_triggers": 0,
+    "nav_guard_triggered": false,
+    "nav_guard_reason": "",
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "gate_rejections": {},
+    "recent_gate_rejections": []
+   }
+  ],
+  {
+   "now_ms": 1700000100000,
+   "locked_capital_usd": 0,
+   "equity_usd": 50000.0,
+   "reserve_apr_pct": 5.5,
+   "data_root": {
+    "__path__": "<ROOT>/data/paper"
+   },
+   "has_open_positions": false,
+   "margin_buffer_share": 0.1,
+   "dt_cap_hours": 24.0,
+   "prev_tick_ms": 0,
+   "enabled": true
+  }
+ ]
+}

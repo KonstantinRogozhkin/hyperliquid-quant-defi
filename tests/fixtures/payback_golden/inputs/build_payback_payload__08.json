@@ -1,0 +1,31 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_audit_dec25_numbers.py::test_testnet_curves_do_not_invent_a_loss_where_the_capital_base_is_missing",
+ "now_ms": 1798644265076,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "overview": {},
+  "now_utc": {
+   "__dt__": "2026-12-25T12:00:00+00:00"
+  }
+ },
+ "files": {
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\"deposited_capital_usd\": 1150.0, \"net_external_flow_usd\": 649.0, \"equity_usd\": 587.0, \"observed_at_ms\": 1798200000000}"
+  },
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{\"ts_ms\": 1797768000000, \"equity_usd\": 988.0}\n{\"ts_ms\": 1797811200000, \"equity_usd\": 950.0}\n{\"ts_ms\": 1797854400000, \"equity_usd\": 948.0, \"capital_base_usd\": 1000.0}\n{\"ts_ms\": 1798027200000, \"equity_usd\": 1090.0, \"capital_base_usd\": 1150.0}\n{\"ts_ms\": 1798113600000, \"equity_usd\": 587.0, \"capital_base_usd\": 649.0}"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"observed_at_ms\": 1798200000000, \"equity_usd\": 587.0, \"capital_base_usd\": 649.0}"
+  }
+ }
+}

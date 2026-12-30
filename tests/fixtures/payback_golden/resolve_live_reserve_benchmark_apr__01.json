@@ -1,0 +1,20 @@
+{
+ "result": {
+  "__tuple__": [
+   11.24,
+   11.9,
+   11.9
+  ]
+ },
+ "args_after": [
+  [
+   {
+    "__path__": "<ROOT>"
+   }
+  ],
+  {
+   "default_tier0_apr_pct": 11.24,
+   "default_hlp_apr_pct": 12.0
+  }
+ ]
+}

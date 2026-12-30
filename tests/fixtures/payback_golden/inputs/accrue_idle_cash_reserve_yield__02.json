@@ -1,0 +1,35 @@
+{
+ "call": "accrue_idle_cash_reserve_yield",
+ "test": "tests/test_audit_dec24_payback.py::test_books_stop_accruing_idle_cash_while_the_reserve_is_blocked[1797854400000-3.0-0.0]",
+ "now_ms": 1798644265576,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "last_idle_accrual_ms": 1798110000000,
+   "swept_treasury_usd": 40000.0
+  }
+ ],
+ "kwargs": {
+  "now_ms": 1798113600000,
+  "locked_capital_usd": 8000.0,
+  "equity_usd": 50000.0,
+  "data_root": {
+   "__path__": "."
+  },
+  "has_open_positions": true
+ },
+ "files": {
+  "hl_autopilot/reserve_peg.json": {
+   "__text__": "{\"observed_ms\": 1798113600000, \"deviation_bps\": 3.0}"
+  },
+  "hl_hyperevm_defi/snapshot.json": {
+   "__text__": "{\"observed_at_ms\": 1797854400000, \"peg_healthy\": true}"
+  },
+  "hl_hyperevm_yield_stack/snapshot.json": {
+   "__text__": "{\"inputs\": {\"observed_at_ms\": 1797854400000, \"morpho_feusd_apy_pct\": 5.91, \"morpho_feusd_tvl_usd\": 13000000.0}, \"strategies\": []}"
+  }
+ }
+}

@@ -1,0 +1,4478 @@
+{
+ "result": {
+  "generated_at_utc": "2026-12-20 09:30 UTC",
+  "primary_strategy_id": "autopilot",
+  "strategies": [
+   {
+    "strategy_id": "autopilot",
+    "label_en": "Capital Autopilot ($250k)",
+    "label_ru": "Автопилот капитала ($250k)",
+    "category": "Multi-Strategy",
+    "is_live": false,
+    "is_experimental": false,
+    "starting_capital_usd": 250000.0,
+    "current_equity_usd": 252367.0,
+    "net_delta_usd": 2367.0,
+    "net_delta_pct": 0.9468,
+    "gap_to_start_usd": 0.0,
+    "profit_above_start_usd": 2309.57,
+    "sunk_entry_fees_usd": 605.6,
+    "est_exit_cost_usd": 57.43,
+    "total_fee_budget_usd": 663.03,
+    "breakeven_required_usd": 0.0,
+    "earned_carry_usd": 789.91,
+    "basis_mtm_usd": 2307.29,
+    "fees_recovered_pct": 100.0,
+    "raw_fees_recovered_pct": 119.1,
+    "gross_carry_per_day_usd": 51.25,
+    "mgmt_fee_per_day_usd": 6.91,
+    "ongoing_fee_burn_per_day_usd": 7.63,
+    "net_carry_per_day_usd": 36.71,
+    "net_carry_per_month_usd": 1101.21,
+    "current_net_apr_pct": 5.31,
+    "target_working_apr_pct": 10.0,
+    "conservative_apr_pct": 5.0,
+    "open_positions_count": 25,
+    "active_notional_usd": 45675.2,
+    "reserve_notional_usd": 143850.0,
+    "days_observed": 34.0,
+    "eta_breakeven_days": 0.0,
+    "eta_breakeven_date_utc": "2026-12-20",
+    "eta_target_mode_days": 0.0,
+    "status_code": "in_profit",
+    "status_en": "In net profit (+$2,309.57)",
+    "status_ru": "В чистом плюсе (+$2,309.57)",
+    "history": [
+     {
+      "date": "2026-11-15",
+      "equity_usd": 250000.0
+     },
+     {
+      "date": "2026-11-16",
+      "equity_usd": 249742.65
+     },
+     {
+      "date": "2026-11-17",
+      "equity_usd": 249827.94
+     },
+     {
+      "date": "2026-11-18",
+      "equity_usd": 249913.24
+     },
+     {
+      "date": "2026-11-19",
+      "equity_usd": 249998.53
+     },
+     {
+      "date": "2026-11-20",
+      "equity_usd": 250083.82
+     },
+     {
+      "date": "2026-11-21",
+      "equity_usd": 250169.12
+     },
+     {
+      "date": "2026-11-22",
+      "equity_usd": 250254.41
+     },
+     {
+      "date": "2026-11-23",
+      "equity_usd": 250339.71
+     },
+     {
+      "date": "2026-11-24",
+      "equity_usd": 250425.0
+     },
+     {
+      "date": "2026-11-25",
+      "equity_usd": 250510.29
+     },
+     {
+      "date": "2026-11-26",
+      "equity_usd": 250595.59
+     },
+     {
+      "date": "2026-11-27",
+      "equity_usd": 250680.88
+     },
+     {
+      "date": "2026-11-28",
+      "equity_usd": 250766.18
+     },
+     {
+      "date": "2026-11-29",
+      "equity_usd": 250851.47
+     },
+     {
+      "date": "2026-11-30",
+      "equity_usd": 250936.76
+     },
+     {
+      "date": "2026-12-01",
+      "equity_usd": 251022.06
+     },
+     {
+      "date": "2026-12-02",
+      "equity_usd": 251107.35
+     },
+     {
+      "date": "2026-12-03",
+      "equity_usd": 251192.65
+     },
+     {
+      "date": "2026-12-04",
+      "equity_usd": 251277.94
+     },
+     {
+      "date": "2026-12-05",
+      "equity_usd": 251363.24
+     },
+     {
+      "date": "2026-12-06",
+      "equity_usd": 251448.53
+     },
+     {
+      "date": "2026-12-07",
+      "equity_usd": 251533.82
+     },
+     {
+      "date": "2026-12-08",
+      "equity_usd": 251619.12
+     },
+     {
+      "date": "2026-12-09",
+      "equity_usd": 251704.41
+     },
+     {
+      "date": "2026-12-10",
+      "equity_usd": 251789.71
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 251875.0
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 251960.29
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 252045.59
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 252130.88
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 252216.18
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 252301.47
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 252386.76
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 252472.06
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 252557.35
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 252367.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 252367.0,
+      "target_mode_usd": 252367.0,
+      "conservative_usd": 252367.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 252550.53,
+      "target_mode_usd": 252709.47,
+      "conservative_usd": 252448.49
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 252734.07,
+      "target_mode_usd": 253051.93,
+      "conservative_usd": 252529.99
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 252917.6,
+      "target_mode_usd": 253394.4,
+      "conservative_usd": 252611.48
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 253101.14,
+      "target_mode_usd": 253736.86,
+      "conservative_usd": 252692.97
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 253284.67,
+      "target_mode_usd": 254079.33,
+      "conservative_usd": 252774.47
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 253468.21,
+      "target_mode_usd": 254421.79,
+      "conservative_usd": 252855.96
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 252367.0,
+      "target_mode_usd": 252367.0,
+      "conservative_usd": 252367.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 252734.07,
+      "target_mode_usd": 253051.93,
+      "conservative_usd": 252529.99
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 253101.14,
+      "target_mode_usd": 253736.86,
+      "conservative_usd": 252692.97
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 253468.21,
+      "target_mode_usd": 254421.79,
+      "conservative_usd": 252855.96
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 253835.28,
+      "target_mode_usd": 255106.73,
+      "conservative_usd": 253018.95
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 254202.35,
+      "target_mode_usd": 255791.66,
+      "conservative_usd": 253181.93
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 254569.42,
+      "target_mode_usd": 256476.59,
+      "conservative_usd": 253344.92
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 254936.49,
+      "target_mode_usd": 257161.52,
+      "conservative_usd": 253507.91
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 255303.55,
+      "target_mode_usd": 257846.45,
+      "conservative_usd": 253670.89
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 255670.62,
+      "target_mode_usd": 258531.38,
+      "conservative_usd": 253833.88
+     }
+    ],
+    "spot_net_carry_per_day_usd": 37.59,
+    "largest_cex_dex_coin": "DOGE",
+    "net_carry_without_top_cex_dex_per_day_usd": 34.31,
+    "gross_equity_usd": 252367.0,
+    "net_equity_usd": 252367.0,
+    "reference_tier0_apr_pct": 8.4,
+    "sleeve_rotation_per_day_usd": 4.71,
+    "rebalance_one_off_cost_14d_usd": 0,
+    "observed_net_apr_pct": 10.16,
+    "observed_net_pnl_per_day_usd": 69.62,
+    "alpha_price_pnl_usd": -124.6,
+    "alpha_price_pnl_by_sleeve_usd": {
+     "micro_alpha_paper": 2.4,
+     "stat_arb_paper": -140.0,
+     "xs_funding_shock_paper": -25.0,
+     "xsec_alpha_paper": 38.0
+    }
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "label_en": "Spot + Perp ($100k)",
+    "label_ru": "Спот + Перп ($100k)",
+    "category": "Market Neutral",
+    "is_live": false,
+    "is_experimental": false,
+    "starting_capital_usd": 100000.0,
+    "current_equity_usd": 100000.0,
+    "net_delta_usd": 0.0,
+    "net_delta_pct": 0.0,
+    "gap_to_start_usd": 0.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 96.0,
+    "est_exit_cost_usd": 18.81,
+    "total_fee_budget_usd": 114.81,
+    "breakeven_required_usd": 18.81,
+    "earned_carry_usd": 216.0,
+    "basis_mtm_usd": 0.0,
+    "fees_recovered_pct": 100.0,
+    "raw_fees_recovered_pct": 188.1,
+    "gross_carry_per_day_usd": 12.32,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 1.7,
+    "net_carry_per_day_usd": 10.61,
+    "net_carry_per_month_usd": 318.41,
+    "current_net_apr_pct": 3.87,
+    "target_working_apr_pct": 11.5,
+    "conservative_apr_pct": 6.5,
+    "open_positions_count": 4,
+    "active_notional_usd": 39900.0,
+    "reserve_notional_usd": 42000.0,
+    "days_observed": 33.0,
+    "eta_breakeven_days": 1.8,
+    "eta_breakeven_date_utc": "2026-12-22",
+    "eta_target_mode_days": 0.6,
+    "status_code": "recovering",
+    "status_en": "~1.8d to breakeven (2026-12-22)",
+    "status_ru": "~1.8 дн. до нуля (2026-12-22)",
+    "history": [
+     {
+      "date": "2026-11-16",
+      "equity_usd": 100000.0
+     },
+     {
+      "date": "2026-11-17",
+      "equity_usd": 100003.94
+     },
+     {
+      "date": "2026-11-18",
+      "equity_usd": 100011.82
+     },
+     {
+      "date": "2026-11-19",
+      "equity_usd": 100019.7
+     },
+     {
+      "date": "2026-11-20",
+      "equity_usd": 100027.58
+     },
+     {
+      "date": "2026-11-21",
+      "equity_usd": 100035.45
+     },
+     {
+      "date": "2026-11-22",
+      "equity_usd": 100043.33
+     },
+     {
+      "date": "2026-11-23",
+      "equity_usd": 100051.21
+     },
+     {
+      "date": "2026-11-24",
+      "equity_usd": 100059.09
+     },
+     {
+      "date": "2026-11-25",
+      "equity_usd": 100066.97
+     },
+     {
+      "date": "2026-11-26",
+      "equity_usd": 100074.85
+     },
+     {
+      "date": "2026-11-27",
+      "equity_usd": 100082.73
+     },
+     {
+      "date": "2026-11-28",
+      "equity_usd": 100090.61
+     },
+     {
+      "date": "2026-11-29",
+      "equity_usd": 100098.48
+     },
+     {
+      "date": "2026-11-30",
+      "equity_usd": 100106.36
+     },
+     {
+      "date": "2026-12-01",
+      "equity_usd": 100114.24
+     },
+     {
+      "date": "2026-12-02",
+      "equity_usd": 100122.12
+     },
+     {
+      "date": "2026-12-03",
+      "equity_usd": 98930.0
+     },
+     {
+      "date": "2026-12-04",
+      "equity_usd": 100137.88
+     },
+     {
+      "date": "2026-12-05",
+      "equity_usd": 100145.76
+     },
+     {
+      "date": "2026-12-06",
+      "equity_usd": 100153.64
+     },
+     {
+      "date": "2026-12-07",
+      "equity_usd": 100161.52
+     },
+     {
+      "date": "2026-12-08",
+      "equity_usd": 100169.39
+     },
+     {
+      "date": "2026-12-09",
+      "equity_usd": 100177.27
+     },
+     {
+      "date": "2026-12-10",
+      "equity_usd": 100185.15
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 100193.03
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 100200.91
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 100208.79
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 100216.67
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 100224.55
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 100232.42
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 100240.3
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 100248.18
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 100256.06
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 100000.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 100053.07,
+      "target_mode_usd": 100157.53,
+      "conservative_usd": 100040.41
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 100106.14,
+      "target_mode_usd": 100315.07,
+      "conservative_usd": 100080.82
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 100159.2,
+      "target_mode_usd": 100472.6,
+      "conservative_usd": 100121.23
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 100212.27,
+      "target_mode_usd": 100630.14,
+      "conservative_usd": 100161.64
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 100265.34,
+      "target_mode_usd": 100787.67,
+      "conservative_usd": 100202.05
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 100318.41,
+      "target_mode_usd": 100945.21,
+      "conservative_usd": 100242.47
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 100106.14,
+      "target_mode_usd": 100315.07,
+      "conservative_usd": 100080.82
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 100212.27,
+      "target_mode_usd": 100630.14,
+      "conservative_usd": 100161.64
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 100318.41,
+      "target_mode_usd": 100945.21,
+      "conservative_usd": 100242.47
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 100424.54,
+      "target_mode_usd": 101260.27,
+      "conservative_usd": 100323.29
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 100530.68,
+      "target_mode_usd": 101575.34,
+      "conservative_usd": 100404.11
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 100636.81,
+      "target_mode_usd": 101890.41,
+      "conservative_usd": 100484.93
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 100742.95,
+      "target_mode_usd": 102205.48,
+      "conservative_usd": 100565.75
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 100849.08,
+      "target_mode_usd": 102520.55,
+      "conservative_usd": 100646.58
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 100955.22,
+      "target_mode_usd": 102835.62,
+      "conservative_usd": 100727.4
+     }
+    ]
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "label_en": "Cross-DEX HL×Lighter×Ext ($50k)",
+    "label_ru": "Кросс-DEX HL×Lighter×Ext ($50k)",
+    "category": "Market Neutral",
+    "is_live": false,
+    "is_experimental": false,
+    "starting_capital_usd": 50000.0,
+    "current_equity_usd": 50000.0,
+    "net_delta_usd": 0.0,
+    "net_delta_pct": 0.0,
+    "gap_to_start_usd": 0.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 96.0,
+    "est_exit_cost_usd": 7.25,
+    "total_fee_budget_usd": 103.25,
+    "breakeven_required_usd": 7.25,
+    "earned_carry_usd": 210.0,
+    "basis_mtm_usd": 0.0,
+    "fees_recovered_pct": 100.0,
+    "raw_fees_recovered_pct": 203.4,
+    "gross_carry_per_day_usd": 5.84,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 3.62,
+    "net_carry_per_day_usd": 2.22,
+    "net_carry_per_month_usd": 66.47,
+    "current_net_apr_pct": 1.62,
+    "target_working_apr_pct": 9.0,
+    "conservative_apr_pct": 4.5,
+    "open_positions_count": 3,
+    "active_notional_usd": 10000.0,
+    "reserve_notional_usd": 15000.0,
+    "days_observed": 30.0,
+    "eta_breakeven_days": 3.3,
+    "eta_breakeven_date_utc": "2026-12-23",
+    "eta_target_mode_days": 0.6,
+    "status_code": "recovering",
+    "status_en": "~3.3d to breakeven (2026-12-23)",
+    "status_ru": "~3.3 дн. до нуля (2026-12-23)",
+    "history": [
+     {
+      "date": "2026-11-19",
+      "equity_usd": 50000.0
+     },
+     {
+      "date": "2026-11-20",
+      "equity_usd": 50002.0
+     },
+     {
+      "date": "2026-11-21",
+      "equity_usd": 50006.0
+     },
+     {
+      "date": "2026-11-22",
+      "equity_usd": 50010.0
+     },
+     {
+      "date": "2026-11-23",
+      "equity_usd": 50014.0
+     },
+     {
+      "date": "2026-11-24",
+      "equity_usd": 50018.0
+     },
+     {
+      "date": "2026-11-25",
+      "equity_usd": 50022.0
+     },
+     {
+      "date": "2026-11-26",
+      "equity_usd": 50026.0
+     },
+     {
+      "date": "2026-11-27",
+      "equity_usd": 50030.0
+     },
+     {
+      "date": "2026-11-28",
+      "equity_usd": 50034.0
+     },
+     {
+      "date": "2026-11-29",
+      "equity_usd": 50038.0
+     },
+     {
+      "date": "2026-11-30",
+      "equity_usd": 50042.0
+     },
+     {
+      "date": "2026-12-01",
+      "equity_usd": 50046.0
+     },
+     {
+      "date": "2026-12-02",
+      "equity_usd": 50050.0
+     },
+     {
+      "date": "2026-12-03",
+      "equity_usd": 50054.0
+     },
+     {
+      "date": "2026-12-04",
+      "equity_usd": 50058.0
+     },
+     {
+      "date": "2026-12-05",
+      "equity_usd": 50062.0
+     },
+     {
+      "date": "2026-12-06",
+      "equity_usd": 50066.0
+     },
+     {
+      "date": "2026-12-07",
+      "equity_usd": 50070.0
+     },
+     {
+      "date": "2026-12-08",
+      "equity_usd": 50074.0
+     },
+     {
+      "date": "2026-12-09",
+      "equity_usd": 50078.0
+     },
+     {
+      "date": "2026-12-10",
+      "equity_usd": 50082.0
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 50086.0
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 50090.0
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 50094.0
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 50098.0
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 50102.0
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 50106.0
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 50110.0
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 50114.0
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 50118.0
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 50000.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 50000.0,
+      "target_mode_usd": 50000.0,
+      "conservative_usd": 50000.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 50011.08,
+      "target_mode_usd": 50061.64,
+      "conservative_usd": 50011.08
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 50022.16,
+      "target_mode_usd": 50123.29,
+      "conservative_usd": 50022.16
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 50033.23,
+      "target_mode_usd": 50184.93,
+      "conservative_usd": 50033.23
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 50044.31,
+      "target_mode_usd": 50246.58,
+      "conservative_usd": 50044.31
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 50055.39,
+      "target_mode_usd": 50308.22,
+      "conservative_usd": 50055.39
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 50066.47,
+      "target_mode_usd": 50369.86,
+      "conservative_usd": 50066.47
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 50000.0,
+      "target_mode_usd": 50000.0,
+      "conservative_usd": 50000.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 50022.16,
+      "target_mode_usd": 50123.29,
+      "conservative_usd": 50022.16
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 50044.31,
+      "target_mode_usd": 50246.58,
+      "conservative_usd": 50044.31
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 50066.47,
+      "target_mode_usd": 50369.86,
+      "conservative_usd": 50066.47
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 50088.62,
+      "target_mode_usd": 50493.15,
+      "conservative_usd": 50088.62
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 50110.78,
+      "target_mode_usd": 50616.44,
+      "conservative_usd": 50110.78
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 50132.94,
+      "target_mode_usd": 50739.73,
+      "conservative_usd": 50132.94
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 50155.09,
+      "target_mode_usd": 50863.01,
+      "conservative_usd": 50155.09
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 50177.25,
+      "target_mode_usd": 50986.3,
+      "conservative_usd": 50177.25
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 50199.41,
+      "target_mode_usd": 51109.59,
+      "conservative_usd": 50199.41
+     }
+    ]
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "label_en": "HIP-3 Cross-Builder ($50k)",
+    "label_ru": "HIP-3 Меж-площадочный ($50k)",
+    "category": "Market Neutral",
+    "is_live": false,
+    "is_experimental": false,
+    "starting_capital_usd": 50000.0,
+    "current_equity_usd": 50000.0,
+    "net_delta_usd": 0.0,
+    "net_delta_pct": 0.0,
+    "gap_to_start_usd": 0.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 96.0,
+    "est_exit_cost_usd": 4.05,
+    "total_fee_budget_usd": 100.05,
+    "breakeven_required_usd": 4.05,
+    "earned_carry_usd": 210.0,
+    "basis_mtm_usd": 0.0,
+    "fees_recovered_pct": 100.0,
+    "raw_fees_recovered_pct": 209.9,
+    "gross_carry_per_day_usd": 5.47,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 0.99,
+    "net_carry_per_day_usd": 4.48,
+    "net_carry_per_month_usd": 134.27,
+    "current_net_apr_pct": 3.27,
+    "target_working_apr_pct": 8.5,
+    "conservative_apr_pct": 4.0,
+    "open_positions_count": 3,
+    "active_notional_usd": 9000.0,
+    "reserve_notional_usd": 15000.0,
+    "days_observed": 28.0,
+    "eta_breakeven_days": 0.9,
+    "eta_breakeven_date_utc": "2026-12-21",
+    "eta_target_mode_days": 0.3,
+    "status_code": "recovering",
+    "status_en": "~0.9d to breakeven (2026-12-21)",
+    "status_ru": "~0.9 дн. до нуля (2026-12-21)",
+    "history": [
+     {
+      "date": "2026-11-21",
+      "equity_usd": 50000.0
+     },
+     {
+      "date": "2026-11-22",
+      "equity_usd": 49998.04
+     },
+     {
+      "date": "2026-11-23",
+      "equity_usd": 49994.11
+     },
+     {
+      "date": "2026-11-24",
+      "equity_usd": 49990.18
+     },
+     {
+      "date": "2026-11-25",
+      "equity_usd": 49986.25
+     },
+     {
+      "date": "2026-11-26",
+      "equity_usd": 49982.32
+     },
+     {
+      "date": "2026-11-27",
+      "equity_usd": 49978.39
+     },
+     {
+      "date": "2026-11-28",
+      "equity_usd": 49974.46
+     },
+     {
+      "date": "2026-11-29",
+      "equity_usd": 49970.54
+     },
+     {
+      "date": "2026-11-30",
+      "equity_usd": 49966.61
+     },
+     {
+      "date": "2026-12-01",
+      "equity_usd": 49962.68
+     },
+     {
+      "date": "2026-12-02",
+      "equity_usd": 49958.75
+     },
+     {
+      "date": "2026-12-03",
+      "equity_usd": 49954.82
+     },
+     {
+      "date": "2026-12-04",
+      "equity_usd": 49950.89
+     },
+     {
+      "date": "2026-12-05",
+      "equity_usd": 49946.96
+     },
+     {
+      "date": "2026-12-06",
+      "equity_usd": 49943.04
+     },
+     {
+      "date": "2026-12-07",
+      "equity_usd": 49939.11
+     },
+     {
+      "date": "2026-12-08",
+      "equity_usd": 49935.18
+     },
+     {
+      "date": "2026-12-09",
+      "equity_usd": 49931.25
+     },
+     {
+      "date": "2026-12-10",
+      "equity_usd": 49927.32
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 49923.39
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 49919.46
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 49915.54
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 49911.61
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 49907.68
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 49903.75
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 49899.82
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 49895.89
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 49891.96
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 50000.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 50000.0,
+      "target_mode_usd": 50000.0,
+      "conservative_usd": 50000.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 50022.38,
+      "target_mode_usd": 50058.22,
+      "conservative_usd": 50011.64
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 50044.76,
+      "target_mode_usd": 50116.44,
+      "conservative_usd": 50023.29
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 50067.14,
+      "target_mode_usd": 50174.66,
+      "conservative_usd": 50034.93
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 50089.52,
+      "target_mode_usd": 50232.88,
+      "conservative_usd": 50046.58
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 50111.89,
+      "target_mode_usd": 50291.1,
+      "conservative_usd": 50058.22
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 50134.27,
+      "target_mode_usd": 50349.32,
+      "conservative_usd": 50069.86
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 50000.0,
+      "target_mode_usd": 50000.0,
+      "conservative_usd": 50000.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 50044.76,
+      "target_mode_usd": 50116.44,
+      "conservative_usd": 50023.29
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 50089.52,
+      "target_mode_usd": 50232.88,
+      "conservative_usd": 50046.58
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 50134.27,
+      "target_mode_usd": 50349.32,
+      "conservative_usd": 50069.86
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 50179.03,
+      "target_mode_usd": 50465.75,
+      "conservative_usd": 50093.15
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 50223.79,
+      "target_mode_usd": 50582.19,
+      "conservative_usd": 50116.44
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 50268.55,
+      "target_mode_usd": 50698.63,
+      "conservative_usd": 50139.73
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 50313.3,
+      "target_mode_usd": 50815.07,
+      "conservative_usd": 50163.01
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 50358.06,
+      "target_mode_usd": 50931.51,
+      "conservative_usd": 50186.3
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 50402.82,
+      "target_mode_usd": 51047.95,
+      "conservative_usd": 50209.59
+     }
+    ]
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "label_en": "CEX×DEX HL×OKX/Bybit/Bin ($100k)",
+    "label_ru": "CEX×DEX HL×OKX/Bybit/Bin ($100k)",
+    "category": "Market Neutral",
+    "is_live": false,
+    "is_experimental": false,
+    "starting_capital_usd": 100000.0,
+    "current_equity_usd": 100000.0,
+    "net_delta_usd": 0.0,
+    "net_delta_pct": 0.0,
+    "gap_to_start_usd": 0.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 96.0,
+    "est_exit_cost_usd": 16.11,
+    "total_fee_budget_usd": 112.11,
+    "breakeven_required_usd": 16.11,
+    "earned_carry_usd": 230.0,
+    "basis_mtm_usd": 0.0,
+    "fees_recovered_pct": 100.0,
+    "raw_fees_recovered_pct": 205.2,
+    "gross_carry_per_day_usd": 16.28,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 2.01,
+    "net_carry_per_day_usd": 14.27,
+    "net_carry_per_month_usd": 428.13,
+    "current_net_apr_pct": 5.21,
+    "target_working_apr_pct": 10.0,
+    "conservative_apr_pct": 5.0,
+    "open_positions_count": 3,
+    "active_notional_usd": 46020.0,
+    "reserve_notional_usd": 30000.0,
+    "days_observed": 20.0,
+    "eta_breakeven_days": 1.1,
+    "eta_breakeven_date_utc": "2026-12-21",
+    "eta_target_mode_days": 0.6,
+    "status_code": "recovering",
+    "status_en": "~1.1d to breakeven (2026-12-21)",
+    "status_ru": "~1.1 дн. до нуля (2026-12-21)",
+    "history": [
+     {
+      "date": "2026-11-29",
+      "equity_usd": 100000.0
+     },
+     {
+      "date": "2026-11-30",
+      "equity_usd": 100012.0
+     },
+     {
+      "date": "2026-12-01",
+      "equity_usd": 100036.0
+     },
+     {
+      "date": "2026-12-02",
+      "equity_usd": 100060.0
+     },
+     {
+      "date": "2026-12-03",
+      "equity_usd": 100084.0
+     },
+     {
+      "date": "2026-12-04",
+      "equity_usd": 100108.0
+     },
+     {
+      "date": "2026-12-05",
+      "equity_usd": 100132.0
+     },
+     {
+      "date": "2026-12-06",
+      "equity_usd": 100156.0
+     },
+     {
+      "date": "2026-12-07",
+      "equity_usd": 100180.0
+     },
+     {
+      "date": "2026-12-08",
+      "equity_usd": 100204.0
+     },
+     {
+      "date": "2026-12-09",
+      "equity_usd": 100228.0
+     },
+     {
+      "date": "2026-12-10",
+      "equity_usd": 100252.0
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 100276.0
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 100300.0
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 100324.0
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 100348.0
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 100372.0
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 100396.0
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 100420.0
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 100444.0
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 100468.0
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 100000.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 100071.36,
+      "target_mode_usd": 100136.99,
+      "conservative_usd": 100031.57
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 100142.71,
+      "target_mode_usd": 100273.97,
+      "conservative_usd": 100063.14
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 100214.07,
+      "target_mode_usd": 100410.96,
+      "conservative_usd": 100094.7
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 100285.42,
+      "target_mode_usd": 100547.95,
+      "conservative_usd": 100126.27
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 100356.78,
+      "target_mode_usd": 100684.93,
+      "conservative_usd": 100157.84
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 100428.13,
+      "target_mode_usd": 100821.92,
+      "conservative_usd": 100189.41
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 100142.71,
+      "target_mode_usd": 100273.97,
+      "conservative_usd": 100063.14
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 100285.42,
+      "target_mode_usd": 100547.95,
+      "conservative_usd": 100126.27
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 100428.13,
+      "target_mode_usd": 100821.92,
+      "conservative_usd": 100189.41
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 100570.84,
+      "target_mode_usd": 101095.89,
+      "conservative_usd": 100252.55
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 100713.55,
+      "target_mode_usd": 101369.86,
+      "conservative_usd": 100315.68
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 100856.27,
+      "target_mode_usd": 101643.84,
+      "conservative_usd": 100378.82
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 100998.98,
+      "target_mode_usd": 101917.81,
+      "conservative_usd": 100441.95
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 101141.69,
+      "target_mode_usd": 102191.78,
+      "conservative_usd": 100505.09
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 101284.4,
+      "target_mode_usd": 102465.75,
+      "conservative_usd": 100568.23
+     }
+    ]
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "label_en": "Stat-Arb Pairs ($100k)",
+    "label_ru": "Стат-арбитраж пар ($100k)",
+    "category": "Market Neutral",
+    "is_live": false,
+    "is_experimental": false,
+    "starting_capital_usd": 100000.0,
+    "current_equity_usd": 100000.0,
+    "net_delta_usd": 0.0,
+    "net_delta_pct": 0.0,
+    "gap_to_start_usd": 0.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 96.0,
+    "est_exit_cost_usd": 8.84,
+    "total_fee_budget_usd": 104.84,
+    "breakeven_required_usd": 8.84,
+    "earned_carry_usd": 210.0,
+    "basis_mtm_usd": 0.0,
+    "fees_recovered_pct": 100.0,
+    "raw_fees_recovered_pct": 200.3,
+    "gross_carry_per_day_usd": 18.41,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 3.84,
+    "net_carry_per_day_usd": 14.57,
+    "net_carry_per_month_usd": 437.13,
+    "current_net_apr_pct": 5.32,
+    "target_working_apr_pct": 12.0,
+    "conservative_apr_pct": 6.0,
+    "open_positions_count": 2,
+    "active_notional_usd": 12100.0,
+    "reserve_notional_usd": 30000.0,
+    "days_observed": 18.0,
+    "eta_breakeven_days": 0.6,
+    "eta_breakeven_date_utc": "2026-12-21",
+    "eta_target_mode_days": 0.3,
+    "status_code": "recovering",
+    "status_en": "~0.6d to breakeven (2026-12-21)",
+    "status_ru": "~0.6 дн. до нуля (2026-12-21)",
+    "history": [
+     {
+      "date": "2026-12-01",
+      "equity_usd": 100000.0
+     },
+     {
+      "date": "2026-12-02",
+      "equity_usd": 99991.67
+     },
+     {
+      "date": "2026-12-03",
+      "equity_usd": 99975.0
+     },
+     {
+      "date": "2026-12-04",
+      "equity_usd": 99958.33
+     },
+     {
+      "date": "2026-12-05",
+      "equity_usd": 99941.67
+     },
+     {
+      "date": "2026-12-06",
+      "equity_usd": 99925.0
+     },
+     {
+      "date": "2026-12-07",
+      "equity_usd": 99908.33
+     },
+     {
+      "date": "2026-12-08",
+      "equity_usd": 99891.67
+     },
+     {
+      "date": "2026-12-09",
+      "equity_usd": 99875.0
+     },
+     {
+      "date": "2026-12-10",
+      "equity_usd": 99858.33
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 99841.67
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 99825.0
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 99808.33
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 99791.67
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 99775.0
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 99758.33
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 99741.67
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 99725.0
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 99708.33
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 100000.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 100072.85,
+      "target_mode_usd": 100164.38,
+      "conservative_usd": 100036.99
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 100145.71,
+      "target_mode_usd": 100328.77,
+      "conservative_usd": 100073.97
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 100218.56,
+      "target_mode_usd": 100493.15,
+      "conservative_usd": 100110.96
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 100291.42,
+      "target_mode_usd": 100657.53,
+      "conservative_usd": 100147.95
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 100364.27,
+      "target_mode_usd": 100821.92,
+      "conservative_usd": 100184.93
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 100437.13,
+      "target_mode_usd": 100986.3,
+      "conservative_usd": 100221.92
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 100145.71,
+      "target_mode_usd": 100328.77,
+      "conservative_usd": 100073.97
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 100291.42,
+      "target_mode_usd": 100657.53,
+      "conservative_usd": 100147.95
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 100437.13,
+      "target_mode_usd": 100986.3,
+      "conservative_usd": 100221.92
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 100582.83,
+      "target_mode_usd": 101315.07,
+      "conservative_usd": 100295.89
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 100728.54,
+      "target_mode_usd": 101643.84,
+      "conservative_usd": 100369.86
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 100874.25,
+      "target_mode_usd": 101972.6,
+      "conservative_usd": 100443.84
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 101019.96,
+      "target_mode_usd": 102301.37,
+      "conservative_usd": 100517.81
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 101165.67,
+      "target_mode_usd": 102630.14,
+      "conservative_usd": 100591.78
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 101311.38,
+      "target_mode_usd": 102958.9,
+      "conservative_usd": 100665.75
+     }
+    ],
+    "alpha_price_pnl_usd": -270.0
+   },
+   {
+    "strategy_id": "metamodel_paper",
+    "label_en": "Paper Metamodel HL+CEX ($100k)",
+    "label_ru": "Метамодель HL+CEX ($100k)",
+    "category": "Multi-Factor",
+    "is_live": false,
+    "is_experimental": false,
+    "starting_capital_usd": 100000.0,
+    "current_equity_usd": 100000.0,
+    "net_delta_usd": 0.0,
+    "net_delta_pct": 0.0,
+    "gap_to_start_usd": 0.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 248.0,
+    "est_exit_cost_usd": 2.8,
+    "total_fee_budget_usd": 250.8,
+    "breakeven_required_usd": 2.8,
+    "earned_carry_usd": 136.4,
+    "basis_mtm_usd": 111.6,
+    "fees_recovered_pct": 54.4,
+    "raw_fees_recovered_pct": 54.4,
+    "gross_carry_per_day_usd": 5.46,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 9.6,
+    "net_carry_per_day_usd": -4.14,
+    "net_carry_per_month_usd": -124.32,
+    "current_net_apr_pct": -1.51,
+    "target_working_apr_pct": 12.0,
+    "conservative_apr_pct": 6.0,
+    "open_positions_count": 2,
+    "active_notional_usd": 8000.0,
+    "reserve_notional_usd": 0.0,
+    "days_observed": 25.0,
+    "eta_breakeven_days": null,
+    "eta_breakeven_date_utc": null,
+    "eta_target_mode_days": 0.1,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Fee / thin-book drag > live carry",
+    "status_ru": "Комиссии / стакан выше текущего кэри",
+    "history": [
+     {
+      "date": "2026-11-24",
+      "equity_usd": 100000.0
+     },
+     {
+      "date": "2026-11-25",
+      "equity_usd": 99982.0
+     },
+     {
+      "date": "2026-11-26",
+      "equity_usd": 99946.0
+     },
+     {
+      "date": "2026-11-27",
+      "equity_usd": 99910.0
+     },
+     {
+      "date": "2026-11-28",
+      "equity_usd": 99874.0
+     },
+     {
+      "date": "2026-11-29",
+      "equity_usd": 99838.0
+     },
+     {
+      "date": "2026-11-30",
+      "equity_usd": 99802.0
+     },
+     {
+      "date": "2026-12-01",
+      "equity_usd": 99766.0
+     },
+     {
+      "date": "2026-12-02",
+      "equity_usd": 99730.0
+     },
+     {
+      "date": "2026-12-03",
+      "equity_usd": 99694.0
+     },
+     {
+      "date": "2026-12-04",
+      "equity_usd": 99658.0
+     },
+     {
+      "date": "2026-12-05",
+      "equity_usd": 99622.0
+     },
+     {
+      "date": "2026-12-06",
+      "equity_usd": 99586.0
+     },
+     {
+      "date": "2026-12-07",
+      "equity_usd": 98350.0
+     },
+     {
+      "date": "2026-12-08",
+      "equity_usd": 99514.0
+     },
+     {
+      "date": "2026-12-09",
+      "equity_usd": 99478.0
+     },
+     {
+      "date": "2026-12-10",
+      "equity_usd": 99442.0
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 99406.0
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 99370.0
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 99334.0
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 99298.0
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 99262.0
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 99226.0
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 99190.0
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 99154.0
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 99118.0
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 100000.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 99979.28,
+      "target_mode_usd": 100164.38,
+      "conservative_usd": 99979.28
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 99958.56,
+      "target_mode_usd": 100328.77,
+      "conservative_usd": 99958.56
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 99937.84,
+      "target_mode_usd": 100493.15,
+      "conservative_usd": 99937.84
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 99917.12,
+      "target_mode_usd": 100657.53,
+      "conservative_usd": 99917.12
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 99896.4,
+      "target_mode_usd": 100821.92,
+      "conservative_usd": 99896.4
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 99875.68,
+      "target_mode_usd": 100986.3,
+      "conservative_usd": 99875.68
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 100000.0,
+      "target_mode_usd": 100000.0,
+      "conservative_usd": 100000.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 99958.56,
+      "target_mode_usd": 100328.77,
+      "conservative_usd": 99958.56
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 99917.12,
+      "target_mode_usd": 100657.53,
+      "conservative_usd": 99917.12
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 99875.68,
+      "target_mode_usd": 100986.3,
+      "conservative_usd": 99875.68
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 99834.24,
+      "target_mode_usd": 101315.07,
+      "conservative_usd": 99834.24
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 99792.8,
+      "target_mode_usd": 101643.84,
+      "conservative_usd": 99792.8
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 99751.36,
+      "target_mode_usd": 101972.6,
+      "conservative_usd": 99751.36
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 99709.92,
+      "target_mode_usd": 102301.37,
+      "conservative_usd": 99709.92
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 99668.48,
+      "target_mode_usd": 102630.14,
+      "conservative_usd": 99668.48
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 99627.04,
+      "target_mode_usd": 102958.9,
+      "conservative_usd": 99627.04
+     }
+    ]
+   },
+   {
+    "strategy_id": "testnet_alo_live",
+    "label_en": "Live Testnet ALO ($1k)",
+    "label_ru": "Живой Testnet ALO ($1k)",
+    "category": "Execution Validation",
+    "is_live": true,
+    "is_experimental": true,
+    "starting_capital_usd": 1000.0,
+    "current_equity_usd": 938.0,
+    "net_delta_usd": -62.0,
+    "net_delta_pct": -6.2,
+    "gap_to_start_usd": 62.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 4.5,
+    "est_exit_cost_usd": 0.05,
+    "total_fee_budget_usd": 4.55,
+    "breakeven_required_usd": 62.05,
+    "earned_carry_usd": 3.0,
+    "basis_mtm_usd": -58.5,
+    "fees_recovered_pct": 65.9,
+    "raw_fees_recovered_pct": 65.9,
+    "gross_carry_per_day_usd": 0.5,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 0.75,
+    "net_carry_per_day_usd": -0.25,
+    "net_carry_per_month_usd": -7.5,
+    "current_net_apr_pct": -9.12,
+    "target_working_apr_pct": 15.0,
+    "conservative_apr_pct": 8.0,
+    "open_positions_count": 2,
+    "active_notional_usd": 332.0,
+    "reserve_notional_usd": 0.0,
+    "days_observed": 6.0,
+    "eta_breakeven_days": null,
+    "eta_breakeven_date_utc": null,
+    "eta_target_mode_days": 151.0,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Fee / thin-book drag > live carry",
+    "status_ru": "Комиссии / стакан выше текущего кэри",
+    "history": [
+     {
+      "date": "2026-12-13",
+      "equity_usd": 1000.0
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 1000.0
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 970.0
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 938.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 938.0,
+      "target_mode_usd": 938.0,
+      "conservative_usd": 938.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 937.21,
+      "target_mode_usd": 940.05,
+      "conservative_usd": 937.21
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 936.92,
+      "target_mode_usd": 942.11,
+      "conservative_usd": 936.92
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 936.81,
+      "target_mode_usd": 944.16,
+      "conservative_usd": 936.81
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 936.77,
+      "target_mode_usd": 946.22,
+      "conservative_usd": 936.77
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 936.76,
+      "target_mode_usd": 948.27,
+      "conservative_usd": 936.76
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 950.33,
+      "conservative_usd": 936.75
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 938.0,
+      "target_mode_usd": 938.0,
+      "conservative_usd": 938.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 936.92,
+      "target_mode_usd": 942.11,
+      "conservative_usd": 936.92
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 936.77,
+      "target_mode_usd": 946.22,
+      "conservative_usd": 936.77
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 950.33,
+      "conservative_usd": 936.75
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 954.44,
+      "conservative_usd": 936.75
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 958.55,
+      "conservative_usd": 936.75
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 962.66,
+      "conservative_usd": 936.75
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 966.77,
+      "conservative_usd": 936.75
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 970.88,
+      "conservative_usd": 936.75
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 936.75,
+      "target_mode_usd": 974.99,
+      "conservative_usd": 936.75
+     }
+    ]
+   },
+   {
+    "strategy_id": "mm_paper_queue",
+    "label_en": "Paper MM Queue ($10k)",
+    "label_ru": "Paper MM стакан ($10k)",
+    "category": "Experiments (0% Weight)",
+    "is_live": false,
+    "is_experimental": true,
+    "starting_capital_usd": 10000.0,
+    "current_equity_usd": 9964.0,
+    "net_delta_usd": -36.0,
+    "net_delta_pct": -0.36,
+    "gap_to_start_usd": 36.0,
+    "profit_above_start_usd": 0.0,
+    "sunk_entry_fees_usd": 0.0,
+    "est_exit_cost_usd": 0.0,
+    "total_fee_budget_usd": 0.0,
+    "breakeven_required_usd": 36.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": -36.0,
+    "fees_recovered_pct": 0.0,
+    "raw_fees_recovered_pct": 0.0,
+    "gross_carry_per_day_usd": 0.0,
+    "mgmt_fee_per_day_usd": 0.0,
+    "ongoing_fee_burn_per_day_usd": 4.0,
+    "net_carry_per_day_usd": -4.0,
+    "net_carry_per_month_usd": -120.0,
+    "current_net_apr_pct": -14.6,
+    "target_working_apr_pct": 12.0,
+    "conservative_apr_pct": 5.0,
+    "open_positions_count": 2,
+    "active_notional_usd": 530.0,
+    "reserve_notional_usd": 0.0,
+    "days_observed": 9.0,
+    "eta_breakeven_days": null,
+    "eta_breakeven_date_utc": null,
+    "eta_target_mode_days": 11.0,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Fee / thin-book drag > live carry",
+    "status_ru": "Комиссии / стакан выше текущего кэри",
+    "history": [
+     {
+      "date": "2026-12-10",
+      "equity_usd": 10000.0
+     },
+     {
+      "date": "2026-12-11",
+      "equity_usd": 9998.0
+     },
+     {
+      "date": "2026-12-12",
+      "equity_usd": 9994.0
+     },
+     {
+      "date": "2026-12-13",
+      "equity_usd": 9990.0
+     },
+     {
+      "date": "2026-12-14",
+      "equity_usd": 9986.0
+     },
+     {
+      "date": "2026-12-15",
+      "equity_usd": 9862.0
+     },
+     {
+      "date": "2026-12-16",
+      "equity_usd": 9978.0
+     },
+     {
+      "date": "2026-12-17",
+      "equity_usd": 9974.0
+     },
+     {
+      "date": "2026-12-18",
+      "equity_usd": 9970.0
+     },
+     {
+      "date": "2026-12-19",
+      "equity_usd": 9966.0
+     },
+     {
+      "date": "2026-12-20",
+      "equity_usd": 9964.0
+     }
+    ],
+    "forecast_30d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 9964.0,
+      "target_mode_usd": 9964.0,
+      "conservative_usd": 9964.0
+     },
+     {
+      "day_offset": 5,
+      "date": "2026-12-25",
+      "current_pace_usd": 9951.36,
+      "target_mode_usd": 9980.44,
+      "conservative_usd": 9951.36
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 9946.71,
+      "target_mode_usd": 9996.88,
+      "conservative_usd": 9946.71
+     },
+     {
+      "day_offset": 15,
+      "date": "2027-01-04",
+      "current_pace_usd": 9945.0,
+      "target_mode_usd": 10013.32,
+      "conservative_usd": 9945.0
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 9944.37,
+      "target_mode_usd": 10029.75,
+      "conservative_usd": 9944.37
+     },
+     {
+      "day_offset": 25,
+      "date": "2027-01-14",
+      "current_pace_usd": 9944.13,
+      "target_mode_usd": 10046.19,
+      "conservative_usd": 9944.13
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 9944.05,
+      "target_mode_usd": 10062.63,
+      "conservative_usd": 9944.05
+     }
+    ],
+    "forecast_90d": [
+     {
+      "day_offset": 0,
+      "date": "2026-12-20",
+      "current_pace_usd": 9964.0,
+      "target_mode_usd": 9964.0,
+      "conservative_usd": 9964.0
+     },
+     {
+      "day_offset": 10,
+      "date": "2026-12-30",
+      "current_pace_usd": 9946.71,
+      "target_mode_usd": 9996.88,
+      "conservative_usd": 9946.71
+     },
+     {
+      "day_offset": 20,
+      "date": "2027-01-09",
+      "current_pace_usd": 9944.37,
+      "target_mode_usd": 10029.75,
+      "conservative_usd": 9944.37
+     },
+     {
+      "day_offset": 30,
+      "date": "2027-01-19",
+      "current_pace_usd": 9944.05,
+      "target_mode_usd": 10062.63,
+      "conservative_usd": 9944.05
+     },
+     {
+      "day_offset": 40,
+      "date": "2027-01-29",
+      "current_pace_usd": 9944.01,
+      "target_mode_usd": 10095.51,
+      "conservative_usd": 9944.01
+     },
+     {
+      "day_offset": 50,
+      "date": "2027-02-08",
+      "current_pace_usd": 9944.0,
+      "target_mode_usd": 10128.38,
+      "conservative_usd": 9944.0
+     },
+     {
+      "day_offset": 60,
+      "date": "2027-02-18",
+      "current_pace_usd": 9944.0,
+      "target_mode_usd": 10161.26,
+      "conservative_usd": 9944.0
+     },
+     {
+      "day_offset": 70,
+      "date": "2027-02-28",
+      "current_pace_usd": 9944.0,
+      "target_mode_usd": 10194.14,
+      "conservative_usd": 9944.0
+     },
+     {
+      "day_offset": 80,
+      "date": "2027-03-10",
+      "current_pace_usd": 9944.0,
+      "target_mode_usd": 10227.01,
+      "conservative_usd": 9944.0
+     },
+     {
+      "day_offset": 90,
+      "date": "2027-03-20",
+      "current_pace_usd": 9944.0,
+      "target_mode_usd": 10259.89,
+      "conservative_usd": 9944.0
+     }
+    ]
+   }
+  ],
+  "open_positions": [
+   {
+    "strategy_id": "autopilot",
+    "strategy_label_en": "Capital Autopilot",
+    "strategy_label_ru": "Автопилот капитала",
+    "symbol": "HLP Savings (7.9%)",
+    "direction": "Direct HLP Vault Reserve",
+    "notional_usd": 20000.0,
+    "hours_held": 816.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 75.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 75.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 7.23,
+    "live_apr_pct": 13.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee vault yield",
+    "status_ru": "Доход хранилища без комиссий",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "autopilot",
+    "strategy_label_en": "Capital Autopilot",
+    "strategy_label_ru": "Автопилот капитала",
+    "symbol": "Tier-0 Lending (15.8%)",
+    "direction": "HyperEVM Stable Lending Reserve",
+    "notional_usd": 40000.0,
+    "hours_held": 720.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 160.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 160.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 9.21,
+    "live_apr_pct": 8.4,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "PAXG",
+    "direction": "Long XAUT0/USDC (@182) / Short Perp",
+    "notional_usd": 9050.0,
+    "hours_held": 200.0,
+    "entry_plus_exit_cost_usd": 21.0,
+    "earned_carry_usd": 3.0,
+    "basis_mtm_usd": 1.0,
+    "net_pnl_usd": -8.0,
+    "payback_pct": 19.0,
+    "carry_payback_pct": 14.3,
+    "carry_per_day_usd": 0.5,
+    "live_apr_pct": 2.0,
+    "eta_breakeven_hours": 822.8,
+    "status_code": "recovering",
+    "status_en": "~823h left",
+    "status_ru": "~823 ч до нуля",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "HYPE",
+    "direction": "Long HYPE/USDC / Short Perp",
+    "notional_usd": 6900.0,
+    "hours_held": 26.0,
+    "entry_plus_exit_cost_usd": 17.21,
+    "earned_carry_usd": 4.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": -7.0,
+    "payback_pct": 23.2,
+    "carry_payback_pct": 23.2,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Negative funding",
+    "status_ru": "Отриц. фандинг",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "BTC",
+    "direction": "Long BTC/USDC / Short Perp",
+    "notional_usd": 0.0,
+    "hours_held": 12.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 7.5,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Paid back",
+    "status_ru": "Окупилась",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "ETH",
+    "direction": "Long ETH/USDC / Short Perp",
+    "notional_usd": 4000.0,
+    "hours_held": 0.0,
+    "entry_plus_exit_cost_usd": 8.6,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": -5.0,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Negative funding",
+    "status_ru": "Отриц. фандинг",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "HLP Vault",
+    "direction": "Idle USDC Reserve",
+    "notional_usd": 12000.0,
+    "hours_held": 792.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 4.34,
+    "live_apr_pct": 13.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee vault yield",
+    "status_ru": "Доход хранилища без комиссий",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "notional_usd": 30000.0,
+    "hours_held": 792.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 7.48,
+    "live_apr_pct": 9.1,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX HL×Lighter×Ext",
+    "strategy_label_ru": "Кросс-DEX HL×Lighter×Ext",
+    "symbol": "BNB",
+    "direction": "Long HL / Short lighter",
+    "notional_usd": 0.0,
+    "hours_held": 60.0,
+    "entry_plus_exit_cost_usd": 12.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 2.0,
+    "net_pnl_usd": -6.0,
+    "payback_pct": 16.7,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 31.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Spread flipped",
+    "status_ru": "Спред сжался",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX HL×Lighter×Ext",
+    "strategy_label_ru": "Кросс-DEX HL×Lighter×Ext",
+    "symbol": "LTC",
+    "direction": "HL vs Lighter",
+    "notional_usd": 5000.0,
+    "hours_held": 9.0,
+    "entry_plus_exit_cost_usd": 10.25,
+    "earned_carry_usd": 1.0,
+    "basis_mtm_usd": -3.0,
+    "net_pnl_usd": -9.0,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 9.8,
+    "carry_per_day_usd": 2.47,
+    "live_apr_pct": 18.0,
+    "eta_breakeven_hours": 119.2,
+    "status_code": "recovering",
+    "status_en": "~119h left",
+    "status_ru": "~119 ч до нуля",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX HL×Lighter×Ext",
+    "strategy_label_ru": "Кросс-DEX HL×Lighter×Ext",
+    "symbol": "XRP",
+    "direction": "HL vs Lighter",
+    "notional_usd": 0.0,
+    "hours_held": 20.0,
+    "entry_plus_exit_cost_usd": 6.0,
+    "earned_carry_usd": 0.5,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": -5.5,
+    "payback_pct": 8.3,
+    "carry_payback_pct": 8.3,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 24.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Spread flipped",
+    "status_ru": "Спред сжался",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "strategy_label_en": "HIP-3 Cross-Builder",
+    "strategy_label_ru": "HIP-3 Меж-площадочный",
+    "symbol": "GOLD",
+    "direction": "Short xyz:GOLD / Long flx:GOLD",
+    "notional_usd": 0.0,
+    "hours_held": 70.0,
+    "entry_plus_exit_cost_usd": 9.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 1.0,
+    "net_pnl_usd": -8.0,
+    "payback_pct": 11.1,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 22.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Weekend / flat spread",
+    "status_ru": "Выходные / узкий спред",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "strategy_label_en": "HIP-3 Cross-Builder",
+    "strategy_label_ru": "HIP-3 Меж-площадочный",
+    "symbol": "TSLA",
+    "direction": "HIP-3 Pair",
+    "notional_usd": 4500.0,
+    "hours_held": 5.0,
+    "entry_plus_exit_cost_usd": 13.05,
+    "earned_carry_usd": 0.8,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": -8.2,
+    "payback_pct": 6.1,
+    "carry_payback_pct": 6.1,
+    "carry_per_day_usd": 2.1,
+    "live_apr_pct": 17.0,
+    "eta_breakeven_hours": 140.3,
+    "status_code": "recovering",
+    "status_en": "~140h left",
+    "status_ru": "~140 ч до нуля",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "strategy_label_en": "HIP-3 Cross-Builder",
+    "strategy_label_ru": "HIP-3 Меж-площадочный",
+    "symbol": "NVDA",
+    "direction": "Short xyz / Long km",
+    "notional_usd": 0.0,
+    "hours_held": 15.0,
+    "entry_plus_exit_cost_usd": 8.0,
+    "earned_carry_usd": 0.2,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": -7.8,
+    "payback_pct": 2.5,
+    "carry_payback_pct": 2.5,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 24.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Weekend / flat spread",
+    "status_ru": "Выходные / узкий спред",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX HL×OKX/Bybit/Bin",
+    "strategy_label_ru": "CEX×DEX HL×OKX/Bybit/Bin",
+    "symbol": "DOGE",
+    "direction": "HL vs CEX",
+    "notional_usd": 9010.0,
+    "hours_held": 80.0,
+    "entry_plus_exit_cost_usd": 16.31,
+    "earned_carry_usd": 35.0,
+    "basis_mtm_usd": 3.0,
+    "net_pnl_usd": 28.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 6.42,
+    "live_apr_pct": 26.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Paid back",
+    "status_ru": "Окупилась",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX HL×OKX/Bybit/Bin",
+    "strategy_label_ru": "CEX×DEX HL×OKX/Bybit/Bin",
+    "symbol": "AVAX",
+    "direction": "Short HL / Long okx",
+    "notional_usd": 8000.0,
+    "hours_held": 11.0,
+    "entry_plus_exit_cost_usd": 14.6,
+    "earned_carry_usd": 2.0,
+    "basis_mtm_usd": -4.0,
+    "net_pnl_usd": -11.0,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 13.7,
+    "carry_per_day_usd": 4.6,
+    "live_apr_pct": 21.0,
+    "eta_breakeven_hours": 86.6,
+    "status_code": "recovering",
+    "status_en": "~87h left",
+    "status_ru": "~87 ч до нуля",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX HL×OKX/Bybit/Bin",
+    "strategy_label_ru": "CEX×DEX HL×OKX/Bybit/Bin",
+    "symbol": "WIF",
+    "direction": "HL vs CEX",
+    "notional_usd": 6000.0,
+    "hours_held": 16.0,
+    "entry_plus_exit_cost_usd": 12.2,
+    "earned_carry_usd": 0.4,
+    "basis_mtm_usd": -2.0,
+    "net_pnl_usd": -9.6,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 3.3,
+    "carry_per_day_usd": -1.48,
+    "live_apr_pct": -9.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Spread flipped",
+    "status_ru": "Спред сжался",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs",
+    "strategy_label_ru": "Стат-арбитраж пар",
+    "symbol": "BTC-ETH",
+    "direction": "Long BTC / Short ETH",
+    "notional_usd": 6050.0,
+    "hours_held": 40.0,
+    "entry_plus_exit_cost_usd": 4.84,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 22.0,
+    "net_pnl_usd": 22.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Paid back",
+    "status_ru": "Окупилась",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs",
+    "strategy_label_ru": "Стат-арбитраж пар",
+    "symbol": "SOL-AVAX",
+    "direction": "SOL-AVAX",
+    "notional_usd": 5000.0,
+    "hours_held": 4.0,
+    "entry_plus_exit_cost_usd": 4.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Mean-reverting pair",
+    "status_ru": "В возврате к среднему",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "metamodel_paper",
+    "strategy_label_en": "Paper Metamodel HL+CEX",
+    "strategy_label_ru": "Метамодель HL+CEX",
+    "symbol": "BTC",
+    "direction": "Short HL (XS)",
+    "notional_usd": 5000.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 4.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 12.5,
+    "net_pnl_usd": 12.5,
+    "payback_pct": 100.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Net positive",
+    "status_ru": "В плюсе",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "metamodel_paper",
+    "strategy_label_en": "Paper Metamodel HL+CEX",
+    "strategy_label_ru": "Метамодель HL+CEX",
+    "symbol": "SOL",
+    "direction": "Short BYBIT",
+    "notional_usd": 3000.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 2.4,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": 100.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Net positive",
+    "status_ru": "В плюсе",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "autopilot",
+    "strategy_label_en": "Capital Autopilot",
+    "strategy_label_ru": "Автопилот капитала",
+    "symbol": "BTC (CTA)",
+    "direction": "Short Perp TSMOM",
+    "notional_usd": 3750.0,
+    "hours_held": 50.0,
+    "entry_plus_exit_cost_usd": 3.38,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": 0.0,
+    "carry_per_day_usd": 0.92,
+    "live_apr_pct": 9.0,
+    "eta_breakeven_hours": null,
+    "status_code": "flat",
+    "status_en": "Crisis tail hedge",
+    "status_ru": "Защитный CTA-рукав",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "autopilot",
+    "strategy_label_en": "Capital Autopilot",
+    "strategy_label_ru": "Автопилот капитала",
+    "symbol": "NOFUNDING (CTA)",
+    "direction": "Long Perp TSMOM",
+    "notional_usd": 625.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.56,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": 0.0,
+    "carry_per_day_usd": -0.17,
+    "live_apr_pct": -10.0,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Crisis tail hedge",
+    "status_ru": "Защитный CTA-рукав",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "testnet_alo_live",
+    "strategy_label_en": "Live Testnet ALO",
+    "strategy_label_ru": "Живой Testnet ALO",
+    "symbol": "BTC",
+    "direction": "Long Perp (cross)",
+    "notional_usd": 181.0,
+    "hours_held": 90.0,
+    "entry_plus_exit_cost_usd": 0.07,
+    "earned_carry_usd": 0.9,
+    "basis_mtm_usd": 4.2,
+    "net_pnl_usd": 5.06,
+    "payback_pct": 100.0,
+    "carry_per_day_usd": -0.05,
+    "live_apr_pct": -10.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Net positive",
+    "status_ru": "В плюсе",
+    "is_experimental": true
+   },
+   {
+    "strategy_id": "testnet_alo_live",
+    "strategy_label_en": "Live Testnet ALO",
+    "strategy_label_ru": "Живой Testnet ALO",
+    "symbol": "kPEPE",
+    "direction": "Short Perp (isolated)",
+    "notional_usd": 91.0,
+    "hours_held": 60.0,
+    "entry_plus_exit_cost_usd": 0.04,
+    "earned_carry_usd": -0.2,
+    "basis_mtm_usd": -7.1,
+    "net_pnl_usd": -7.33,
+    "payback_pct": 0.0,
+    "carry_per_day_usd": 0.05,
+    "live_apr_pct": 21.0,
+    "eta_breakeven_hours": 3366.3,
+    "status_code": "recovering",
+    "status_en": "~3366h left",
+    "status_ru": "~3366 ч до нуля",
+    "is_experimental": true
+   },
+   {
+    "strategy_id": "testnet_alo_live",
+    "strategy_label_en": "Live Testnet ALO",
+    "strategy_label_ru": "Живой Testnet ALO",
+    "symbol": "ETH",
+    "direction": "Short Perp (cross)",
+    "notional_usd": 60.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.01,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": -0.01,
+    "net_pnl_usd": -0.01,
+    "payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Directional / Testnet book",
+    "status_ru": "Перекос стакана Testnet",
+    "is_experimental": true
+   },
+   {
+    "strategy_id": "mm_paper_queue",
+    "strategy_label_en": "Paper MM Queue (AS)",
+    "strategy_label_ru": "Paper MM (AS стакан)",
+    "symbol": "HYPE",
+    "direction": "AS Queue (40 fills · +0.6 bps 5s)",
+    "notional_usd": 320.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 3.0,
+    "net_pnl_usd": 3.0,
+    "payback_pct": 100.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Positive markout",
+    "status_ru": "Плюсовой маркаут",
+    "is_experimental": true
+   },
+   {
+    "strategy_id": "mm_paper_queue",
+    "strategy_label_en": "Paper MM Queue (AS)",
+    "strategy_label_ru": "Paper MM (AS стакан)",
+    "symbol": "BTC",
+    "direction": "AS Queue (25 fills · -1.9 bps 5s)",
+    "notional_usd": 210.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": -39.0,
+    "net_pnl_usd": -39.0,
+    "payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Adverse markout",
+    "status_ru": "Отриц. маркаут",
+    "is_experimental": true
+   }
+  ],
+  "fund_positions": [
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "strategy_label_ru": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "symbol": "DOGE",
+    "direction": "HL vs CEX",
+    "notional_usd": 4595.1,
+    "hours_held": 80.0,
+    "entry_plus_exit_cost_usd": 8.32,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 3.27,
+    "live_apr_pct": 26.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Paid back",
+    "status_ru": "Окупилась",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 18.0,
+    "sleeve_allocation_usd": 45000.0,
+    "fund_scale": 0.51
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "strategy_label_ru": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "symbol": "AVAX",
+    "direction": "Short HL / Long okx",
+    "notional_usd": 4080.0,
+    "hours_held": 11.0,
+    "entry_plus_exit_cost_usd": 7.45,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 13.7,
+    "carry_per_day_usd": 2.35,
+    "live_apr_pct": 21.0,
+    "eta_breakeven_hours": 86.6,
+    "status_code": "recovering",
+    "status_en": "~87h left",
+    "status_ru": "~87 ч до нуля",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 18.0,
+    "sleeve_allocation_usd": 45000.0,
+    "fund_scale": 0.51
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "strategy_label_ru": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "symbol": "WIF",
+    "direction": "HL vs CEX",
+    "notional_usd": 3060.0,
+    "hours_held": 16.0,
+    "entry_plus_exit_cost_usd": 6.22,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 3.3,
+    "carry_per_day_usd": -0.75,
+    "live_apr_pct": -9.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Spread flipped",
+    "status_ru": "Спред сжался",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 18.0,
+    "sleeve_allocation_usd": 45000.0,
+    "fund_scale": 0.51
+   },
+   {
+    "category": "reserve",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "side": null,
+    "notional_usd": 13500.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 3.03,
+    "live_apr_pct": 8.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "strategy_label_ru": "CEX×DEX Multi-Venue (HL×OKX/Bybit/Bin)",
+    "sleeve_weight_pct": 18.0,
+    "sleeve_allocation_usd": 45000.0,
+    "fund_scale": 0.51
+   },
+   {
+    "side": null,
+    "category": "reserve",
+    "strategy_id": "tier0_lending_reserve",
+    "strategy_label_en": "Tier-0 Lending Reserve",
+    "strategy_label_ru": "Резерв Tier-0 лендинга",
+    "symbol": "Tier-0 Lending (15.8%)",
+    "direction": "HyperEVM Stable Lending Reserve",
+    "notional_usd": 40000.0,
+    "hours_held": 720.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 160.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 160.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 9.21,
+    "live_apr_pct": 8.4,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "sleeve_weight_pct": 16.0,
+    "sleeve_allocation_usd": 40000.0,
+    "fund_scale": 1.0
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "HyperCore Spot+Perp (+HLP Sweep)",
+    "strategy_label_ru": "HyperCore Spot+Perp (+HLP Sweep)",
+    "symbol": "PAXG",
+    "direction": "Long XAUT0/USDC (@182) / Short Perp",
+    "notional_usd": 2715.0,
+    "hours_held": 200.0,
+    "entry_plus_exit_cost_usd": 6.3,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 19.0,
+    "carry_payback_pct": 14.3,
+    "carry_per_day_usd": 0.15,
+    "live_apr_pct": 2.0,
+    "eta_breakeven_hours": 822.8,
+    "status_code": "recovering",
+    "status_en": "~823h left",
+    "status_ru": "~823 ч до нуля",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 12.0,
+    "sleeve_allocation_usd": 30000.0,
+    "fund_scale": 0.3
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "HyperCore Spot+Perp (+HLP Sweep)",
+    "strategy_label_ru": "HyperCore Spot+Perp (+HLP Sweep)",
+    "symbol": "HYPE",
+    "direction": "Long HYPE/USDC / Short Perp",
+    "notional_usd": 2070.0,
+    "hours_held": 26.0,
+    "entry_plus_exit_cost_usd": 5.16,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 23.2,
+    "carry_payback_pct": 23.2,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Negative funding",
+    "status_ru": "Отриц. фандинг",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 12.0,
+    "sleeve_allocation_usd": 30000.0,
+    "fund_scale": 0.3
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "HyperCore Spot+Perp (+HLP Sweep)",
+    "strategy_label_ru": "HyperCore Spot+Perp (+HLP Sweep)",
+    "symbol": "ETH",
+    "direction": "Long ETH/USDC / Short Perp",
+    "notional_usd": 1200.0,
+    "hours_held": 0.0,
+    "entry_plus_exit_cost_usd": 2.58,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Negative funding",
+    "status_ru": "Отриц. фандинг",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 12.0,
+    "sleeve_allocation_usd": 30000.0,
+    "fund_scale": 0.3
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "HyperCore Spot+Perp (+HLP Sweep)",
+    "strategy_label_ru": "HyperCore Spot+Perp (+HLP Sweep)",
+    "symbol": "BTC",
+    "direction": "Long BTC/USDC / Short Perp",
+    "notional_usd": 0.0,
+    "hours_held": 12.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 7.5,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Paid back",
+    "status_ru": "Окупилась",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 12.0,
+    "sleeve_allocation_usd": 30000.0,
+    "fund_scale": 0.3
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "HyperCore Spot+Perp (+HLP Sweep)",
+    "strategy_label_ru": "HyperCore Spot+Perp (+HLP Sweep)",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "notional_usd": 9000.0,
+    "hours_held": 792.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 2.24,
+    "live_apr_pct": 9.1,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "category": "reserve",
+    "side": null,
+    "sleeve_weight_pct": 12.0,
+    "sleeve_allocation_usd": 30000.0,
+    "fund_scale": 0.3
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "HyperCore Spot+Perp (+HLP Sweep)",
+    "strategy_label_ru": "HyperCore Spot+Perp (+HLP Sweep)",
+    "symbol": "HLP Vault",
+    "direction": "Idle USDC Reserve",
+    "notional_usd": 3600.0,
+    "hours_held": 792.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 1.3,
+    "live_apr_pct": 13.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee vault yield",
+    "status_ru": "Доход хранилища без комиссий",
+    "category": "reserve",
+    "side": null,
+    "sleeve_weight_pct": 12.0,
+    "sleeve_allocation_usd": 30000.0,
+    "fund_scale": 0.3
+   },
+   {
+    "side": null,
+    "category": "reserve",
+    "symbol": "Tier-0 Lending",
+    "direction": "HyperEVM Yield Stack Reserve",
+    "notional_usd": 18750.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 28.12,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": null,
+    "carry_payback_pct": null,
+    "carry_per_day_usd": 4.32,
+    "live_apr_pct": 8.4,
+    "eta_breakeven_hours": null,
+    "status_code": "flat",
+    "status_en": "Yield Stack lot",
+    "status_ru": "Лот Yield Stack",
+    "maturity_ms": null,
+    "strategy_id": "hyperevm_yield_stack",
+    "strategy_label_en": "HyperEVM Yield Stack",
+    "strategy_label_ru": "HyperEVM Yield Stack",
+    "sleeve_weight_pct": 10.0,
+    "sleeve_allocation_usd": 25000.0,
+    "fund_scale": 1.0
+   },
+   {
+    "side": null,
+    "category": "reserve",
+    "symbol": "morpho_loop",
+    "direction": "HyperEVM Yield Stack Reserve",
+    "notional_usd": 6250.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 9.38,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": null,
+    "carry_payback_pct": null,
+    "carry_per_day_usd": 1.85,
+    "live_apr_pct": 11.4,
+    "eta_breakeven_hours": null,
+    "status_code": "flat",
+    "status_en": "Yield Stack lot",
+    "status_ru": "Лот Yield Stack",
+    "maturity_ms": null,
+    "strategy_id": "hyperevm_yield_stack",
+    "strategy_label_en": "HyperEVM Yield Stack",
+    "strategy_label_ru": "HyperEVM Yield Stack",
+    "sleeve_weight_pct": 10.0,
+    "sleeve_allocation_usd": 25000.0,
+    "fund_scale": 1.0
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX (HL×Lighter×Ext)",
+    "strategy_label_ru": "Cross-DEX (HL×Lighter×Ext)",
+    "symbol": "LTC",
+    "direction": "HL vs Lighter",
+    "notional_usd": 2000.0,
+    "hours_held": 9.0,
+    "entry_plus_exit_cost_usd": 4.1,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 9.8,
+    "carry_per_day_usd": 0.99,
+    "live_apr_pct": 18.0,
+    "eta_breakeven_hours": 119.2,
+    "status_code": "recovering",
+    "status_en": "~119h left",
+    "status_ru": "~119 ч до нуля",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 8.0,
+    "sleeve_allocation_usd": 20000.0,
+    "fund_scale": 0.4
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX (HL×Lighter×Ext)",
+    "strategy_label_ru": "Cross-DEX (HL×Lighter×Ext)",
+    "symbol": "BNB",
+    "direction": "Long HL / Short lighter",
+    "notional_usd": 0.0,
+    "hours_held": 60.0,
+    "entry_plus_exit_cost_usd": 4.8,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 16.7,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 31.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Spread flipped",
+    "status_ru": "Спред сжался",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 8.0,
+    "sleeve_allocation_usd": 20000.0,
+    "fund_scale": 0.4
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX (HL×Lighter×Ext)",
+    "strategy_label_ru": "Cross-DEX (HL×Lighter×Ext)",
+    "symbol": "XRP",
+    "direction": "HL vs Lighter",
+    "notional_usd": 0.0,
+    "hours_held": 20.0,
+    "entry_plus_exit_cost_usd": 2.4,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 8.3,
+    "carry_payback_pct": 8.3,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 24.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Spread flipped",
+    "status_ru": "Спред сжался",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 8.0,
+    "sleeve_allocation_usd": 20000.0,
+    "fund_scale": 0.4
+   },
+   {
+    "category": "reserve",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "side": null,
+    "notional_usd": 6000.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 1.35,
+    "live_apr_pct": 8.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX (HL×Lighter×Ext)",
+    "strategy_label_ru": "Cross-DEX (HL×Lighter×Ext)",
+    "sleeve_weight_pct": 8.0,
+    "sleeve_allocation_usd": 20000.0,
+    "fund_scale": 0.4
+   },
+   {
+    "side": null,
+    "category": "reserve",
+    "strategy_id": "hlp_savings_reserve",
+    "strategy_label_en": "HLP Savings Reserve",
+    "strategy_label_ru": "Резерв HLP",
+    "symbol": "HLP Savings (7.9%)",
+    "direction": "Direct HLP Vault Reserve",
+    "notional_usd": 20000.0,
+    "hours_held": 816.0,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": 75.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 75.0,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 7.23,
+    "live_apr_pct": 13.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee vault yield",
+    "status_ru": "Доход хранилища без комиссий",
+    "sleeve_weight_pct": 8.0,
+    "sleeve_allocation_usd": 20000.0,
+    "fund_scale": 1.0
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs (Zero-Beta)",
+    "strategy_label_ru": "Stat-Arb Pairs (Zero-Beta)",
+    "symbol": "BTC-ETH",
+    "direction": "Long BTC / Short ETH",
+    "notional_usd": 907.5,
+    "hours_held": 40.0,
+    "entry_plus_exit_cost_usd": 0.73,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Paid back",
+    "status_ru": "Окупилась",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 6.0,
+    "sleeve_allocation_usd": 15000.0,
+    "fund_scale": 0.15
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs (Zero-Beta)",
+    "strategy_label_ru": "Stat-Arb Pairs (Zero-Beta)",
+    "symbol": "SOL-AVAX",
+    "direction": "SOL-AVAX",
+    "notional_usd": 750.0,
+    "hours_held": 4.0,
+    "entry_plus_exit_cost_usd": 0.6,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 0.0,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Mean-reverting pair",
+    "status_ru": "В возврате к среднему",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 6.0,
+    "sleeve_allocation_usd": 15000.0,
+    "fund_scale": 0.15
+   },
+   {
+    "category": "reserve",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "side": null,
+    "notional_usd": 4500.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 1.01,
+    "live_apr_pct": 8.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs (Zero-Beta)",
+    "strategy_label_ru": "Stat-Arb Pairs (Zero-Beta)",
+    "sleeve_weight_pct": 6.0,
+    "sleeve_allocation_usd": 15000.0,
+    "fund_scale": 0.15
+   },
+   {
+    "side": "short",
+    "category": "cta",
+    "strategy_id": "crisis_cta",
+    "strategy_label_en": "Crisis CTA",
+    "strategy_label_ru": "Защитный CTA",
+    "symbol": "BTC (CTA)",
+    "direction": "Short Perp TSMOM",
+    "notional_usd": 3750.0,
+    "hours_held": 50.0,
+    "entry_plus_exit_cost_usd": 3.38,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": null,
+    "carry_per_day_usd": 0.92,
+    "live_apr_pct": 9.0,
+    "eta_breakeven_hours": null,
+    "status_code": "flat",
+    "status_en": "Crisis tail hedge",
+    "status_ru": "Защитный CTA-рукав",
+    "sleeve_weight_pct": 5.0,
+    "sleeve_allocation_usd": 12500.0,
+    "fund_scale": 1.0
+   },
+   {
+    "side": "long",
+    "category": "cta",
+    "strategy_id": "crisis_cta",
+    "strategy_label_en": "Crisis CTA",
+    "strategy_label_ru": "Защитный CTA",
+    "symbol": "NOFUNDING (CTA)",
+    "direction": "Long Perp TSMOM",
+    "notional_usd": 625.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.56,
+    "earned_carry_usd": 0.0,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": 0.0,
+    "payback_pct": null,
+    "carry_per_day_usd": -0.17,
+    "live_apr_pct": -10.0,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Crisis tail hedge",
+    "status_ru": "Защитный CTA-рукав",
+    "sleeve_weight_pct": 5.0,
+    "sleeve_allocation_usd": 12500.0,
+    "fund_scale": 1.0
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "strategy_label_en": "HIP-3 Growth Split-Margin",
+    "strategy_label_ru": "HIP-3 Growth Split-Margin",
+    "symbol": "TSLA",
+    "direction": "HIP-3 Pair",
+    "notional_usd": 900.0,
+    "hours_held": 5.0,
+    "entry_plus_exit_cost_usd": 2.61,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 6.1,
+    "carry_payback_pct": 6.1,
+    "carry_per_day_usd": 0.42,
+    "live_apr_pct": 17.0,
+    "eta_breakeven_hours": 140.3,
+    "status_code": "recovering",
+    "status_en": "~140h left",
+    "status_ru": "~140 ч до нуля",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 4.0,
+    "sleeve_allocation_usd": 10000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "strategy_label_en": "HIP-3 Growth Split-Margin",
+    "strategy_label_ru": "HIP-3 Growth Split-Margin",
+    "symbol": "GOLD",
+    "direction": "Short xyz:GOLD / Long flx:GOLD",
+    "notional_usd": 0.0,
+    "hours_held": 70.0,
+    "entry_plus_exit_cost_usd": 1.8,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 11.1,
+    "carry_payback_pct": 0.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 22.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Weekend / flat spread",
+    "status_ru": "Выходные / узкий спред",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 4.0,
+    "sleeve_allocation_usd": 10000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "strategy_label_en": "HIP-3 Growth Split-Margin",
+    "strategy_label_ru": "HIP-3 Growth Split-Margin",
+    "symbol": "NVDA",
+    "direction": "Short xyz / Long km",
+    "notional_usd": 0.0,
+    "hours_held": 15.0,
+    "entry_plus_exit_cost_usd": 1.6,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 2.5,
+    "carry_payback_pct": 2.5,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 24.0,
+    "eta_breakeven_hours": null,
+    "status_code": "churn_exceeds_carry",
+    "status_en": "Weekend / flat spread",
+    "status_ru": "Выходные / узкий спред",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 4.0,
+    "sleeve_allocation_usd": 10000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "category": "reserve",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "side": null,
+    "notional_usd": 3000.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 0.67,
+    "live_apr_pct": 8.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "strategy_id": "hip3_paper",
+    "strategy_label_en": "HIP-3 Growth Split-Margin",
+    "strategy_label_ru": "HIP-3 Growth Split-Margin",
+    "sleeve_weight_pct": 4.0,
+    "sleeve_allocation_usd": 10000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "category": "leg",
+    "symbol": "BTC",
+    "direction": "Long Perp",
+    "side": "long",
+    "notional_usd": 600.0,
+    "hours_held": 30.0,
+    "entry_plus_exit_cost_usd": 0.15,
+    "payback_pct": null,
+    "carry_payback_pct": null,
+    "carry_per_day_usd": null,
+    "live_apr_pct": null,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Basket leg",
+    "status_ru": "Нога корзины",
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "strategy_id": "xsec_alpha_paper",
+    "strategy_label_en": "Cross-Sectional 24h Reversal (HyperCore)",
+    "strategy_label_ru": "Cross-Sectional 24h Reversal (HyperCore)",
+    "sleeve_weight_pct": 4.0,
+    "sleeve_allocation_usd": 10000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "category": "reserve",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "side": null,
+    "notional_usd": 3000.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 0.67,
+    "live_apr_pct": 8.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "strategy_id": "xsec_alpha_paper",
+    "strategy_label_en": "Cross-Sectional 24h Reversal (HyperCore)",
+    "strategy_label_ru": "Cross-Sectional 24h Reversal (HyperCore)",
+    "sleeve_weight_pct": 4.0,
+    "sleeve_allocation_usd": 10000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "category": "reserve",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "side": null,
+    "notional_usd": 2250.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 0.51,
+    "live_apr_pct": 8.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "strategy_id": "boros_paper",
+    "strategy_label_en": "Pendle Boros YU Paper",
+    "strategy_label_ru": "Pendle Boros YU Paper",
+    "sleeve_weight_pct": 3.0,
+    "sleeve_allocation_usd": 7500.0,
+    "fund_scale": 0.15
+   },
+   {
+    "category": "leg",
+    "symbol": "ETH",
+    "direction": "ETH",
+    "side": null,
+    "notional_usd": 300.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.2,
+    "payback_pct": null,
+    "carry_payback_pct": null,
+    "carry_per_day_usd": null,
+    "live_apr_pct": null,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Basket leg",
+    "status_ru": "Нога корзины",
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "strategy_id": "micro_alpha_paper",
+    "strategy_label_en": "Micro-Alpha (:00 + H2)",
+    "strategy_label_ru": "Micro-Alpha (:00 + H2)",
+    "sleeve_weight_pct": 2.0,
+    "sleeve_allocation_usd": 5000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "category": "leg",
+    "symbol": "SOL",
+    "direction": "SOL",
+    "side": null,
+    "notional_usd": 180.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.06,
+    "payback_pct": null,
+    "carry_payback_pct": null,
+    "carry_per_day_usd": null,
+    "live_apr_pct": null,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Basket leg",
+    "status_ru": "Нога корзины",
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "strategy_id": "micro_alpha_paper",
+    "strategy_label_en": "Micro-Alpha (:00 + H2)",
+    "strategy_label_ru": "Micro-Alpha (:00 + H2)",
+    "sleeve_weight_pct": 2.0,
+    "sleeve_allocation_usd": 5000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "category": "leg",
+    "symbol": "BTC",
+    "direction": "BTC",
+    "side": null,
+    "notional_usd": 140.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.05,
+    "payback_pct": null,
+    "carry_payback_pct": null,
+    "carry_per_day_usd": null,
+    "live_apr_pct": null,
+    "eta_breakeven_hours": null,
+    "status_code": "recovering",
+    "status_en": "Basket leg",
+    "status_ru": "Нога корзины",
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "strategy_id": "micro_alpha_paper",
+    "strategy_label_en": "Micro-Alpha (:00 + H2)",
+    "strategy_label_ru": "Micro-Alpha (:00 + H2)",
+    "sleeve_weight_pct": 2.0,
+    "sleeve_allocation_usd": 5000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "category": "reserve",
+    "symbol": "Tier-0 Treasury Sweep",
+    "direction": "HyperEVM Lending Reserve",
+    "side": null,
+    "notional_usd": 1500.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.0,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": 0.0,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_payback_pct": 100.0,
+    "carry_per_day_usd": 0.34,
+    "live_apr_pct": 8.2,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Zero-fee lending reserve",
+    "status_ru": "Резерв лендинга (0% комиссий)",
+    "strategy_id": "micro_alpha_paper",
+    "strategy_label_en": "Micro-Alpha (:00 + H2)",
+    "strategy_label_ru": "Micro-Alpha (:00 + H2)",
+    "sleeve_weight_pct": 2.0,
+    "sleeve_allocation_usd": 5000.0,
+    "fund_scale": 0.2
+   },
+   {
+    "strategy_id": "metamodel_paper",
+    "strategy_label_en": "6-Family Metamodel (Obs)",
+    "strategy_label_ru": "6-Family Metamodel (Obs)",
+    "symbol": "BTC",
+    "direction": "Short HL (XS)",
+    "notional_usd": 125.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.1,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Net positive",
+    "status_ru": "В плюсе",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 1.0,
+    "sleeve_allocation_usd": 2500.0,
+    "fund_scale": 0.025
+   },
+   {
+    "strategy_id": "metamodel_paper",
+    "strategy_label_en": "6-Family Metamodel (Obs)",
+    "strategy_label_ru": "6-Family Metamodel (Obs)",
+    "symbol": "SOL",
+    "direction": "Short BYBIT",
+    "notional_usd": 75.0,
+    "hours_held": null,
+    "entry_plus_exit_cost_usd": 0.06,
+    "earned_carry_usd": null,
+    "basis_mtm_usd": null,
+    "net_pnl_usd": null,
+    "payback_pct": 100.0,
+    "carry_per_day_usd": 0.0,
+    "live_apr_pct": 0.0,
+    "eta_breakeven_hours": 0.0,
+    "status_code": "in_profit",
+    "status_en": "Net positive",
+    "status_ru": "В плюсе",
+    "category": "spread",
+    "side": null,
+    "sleeve_weight_pct": 1.0,
+    "sleeve_allocation_usd": 2500.0,
+    "fund_scale": 0.025
+   }
+  ],
+  "churn_detectors": [
+   {
+    "strategy_id": "autopilot",
+    "label_en": "Capital Autopilot ($250k)",
+    "label_ru": "Автопилот капитала ($250k)",
+    "days_observed": 34.0,
+    "daily_carry_usd": 51.25,
+    "daily_fee_burn_usd": 14.54,
+    "daily_fee_burn_all_costs_usd": 14.54,
+    "fee_to_carry_ratio": 0.28,
+    "verdict": "healthy_carry",
+    "note_en": "HLP + active sleeves earn +$51.25/day vs -$14.54/day management, rebalancing and sleeve turnover.",
+    "note_ru": "Резерв HLP и активные рукава дают +$51.25/день против -$14.54/день управления, ребаланса и ротации позиций.",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "label_en": "Spot + Perp ($100k)",
+    "label_ru": "Спот + Перп ($100k)",
+    "days_observed": 33.0,
+    "daily_carry_usd": 12.32,
+    "daily_fee_burn_usd": 1.7,
+    "fee_to_carry_ratio": 0.14,
+    "verdict": "healthy_carry",
+    "note_en": "Live funding + HLP reserve (+$12.32/d) outpaces closed-slot rotation fees (-$1.70/d).",
+    "note_ru": "Доход пар и HLP (+$12.32/дн) перекрывает комиссии ротации (-$1.70/дн).",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "label_en": "Cross-DEX HL×Lighter×Ext ($50k)",
+    "label_ru": "Кросс-DEX HL×Lighter×Ext ($50k)",
+    "days_observed": 30.0,
+    "daily_carry_usd": 5.84,
+    "daily_fee_burn_usd": 3.62,
+    "fee_to_carry_ratio": 0.62,
+    "verdict": "watch_carry",
+    "note_en": "Elevated fee-to-carry watch: rotation fees (-$3.62/d) consume >=50% of carry (+$5.84/d).",
+    "note_ru": "Зона наблюдения: комиссии ротации (-$3.62/дн) составляют >=50% от кэри (+$5.84/дн).",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "label_en": "HIP-3 Cross-Builder ($50k)",
+    "label_ru": "HIP-3 Меж-площадочный ($50k)",
+    "days_observed": 28.0,
+    "daily_carry_usd": 5.47,
+    "daily_fee_burn_usd": 0.99,
+    "fee_to_carry_ratio": 0.18,
+    "verdict": "healthy_carry",
+    "note_en": "Active HIP-3 builder spread & reserve carry (+$5.47/d) exceeds rotation fee burn (-$0.99/d).",
+    "note_ru": "Спред HIP-3 пар и резерва (+$5.47/дн) перекрывает комиссии ротации (-$0.99/дн).",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "metamodel_paper",
+    "label_en": "Paper Metamodel HL+CEX ($100k)",
+    "label_ru": "Метамодель HL+CEX ($100k)",
+    "days_observed": 25.0,
+    "daily_carry_usd": 5.46,
+    "daily_fee_burn_usd": 9.6,
+    "fee_to_carry_ratio": 1.76,
+    "verdict": "fee_churn_warning",
+    "note_en": "Fee burn (-$9.60/d) > funding carry (+$5.46/d) — inter-boundary XS freeze, 0.35x XS scale & 2.5% deadband active.",
+    "note_ru": "Комиссии ребаланса (-$9.60/дн) выше фандинга (+$5.46/дн) — включены заморозка XS между ребалансами, масштаб 0.35x и порог 2.5%.",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "testnet_alo_live",
+    "label_en": "Live Testnet ALO ($1k)",
+    "label_ru": "Живой Testnet ALO ($1k)",
+    "days_observed": 6.0,
+    "daily_carry_usd": 0.5,
+    "daily_fee_burn_usd": 0.75,
+    "fee_to_carry_ratio": 1.5,
+    "verdict": "thin_book_outlier",
+    "note_en": "kPEPE caused 84% of drawdown (-$52.00) on thin Testnet book (vs BTC +$4.50). 4 thin-book guards active: <=45bps spread, >=$250/5x L2 depth, <=1% oracle band, <=8% alt cap & 3% exit collar.",
+    "note_ru": "Монета kPEPE дала 84% просадки (-$52.00) на пустом стакане Testnet (тогда как BTC принёс +$4.50). Включены 4 защиты: спред <=45 б.п., глубина L2 >=$250 / 5x ордера, коридор оракула <=1%, лимит альткоина <=8% и 3% коридор выхода.",
+    "worst_coin": "kPEPE",
+    "worst_coin_pnl_usd": -52.0,
+    "worst_coin_share_pct": 83.9,
+    "best_coin": "BTC",
+    "best_coin_pnl_usd": 4.5,
+    "recovery_days_at_15pct_apr": 151.0,
+    "thin_book_guards_active": true,
+    "thin_book_guards": {
+     "max_entry_spread_bps": 45.0,
+     "min_entry_top5_depth_usd": 250.0,
+     "min_entry_depth_order_mult": 5.0,
+     "max_entry_oracle_dev_pct": 1.0,
+     "max_alt_coin_weight_pct": 8.0,
+     "max_exit_oracle_collar_pct": 3.0,
+     "concave_impact_eta": 0.5,
+     "concave_impact_at_min_depth_bps": 6.708
+    },
+    "recent_blocked_coins": [],
+    "is_experimental": true
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "label_en": "CEX×DEX HL×OKX/Bybit/Bin ($100k)",
+    "label_ru": "CEX×DEX HL×OKX/Bybit/Bin ($100k)",
+    "days_observed": 20.0,
+    "daily_carry_usd": 16.28,
+    "daily_fee_burn_usd": 2.01,
+    "fee_to_carry_ratio": 0.12,
+    "verdict": "healthy_carry",
+    "note_en": "Active CEX×DEX spread & reserve carry (+$16.28/d) vs rotation fees (-$2.01/d).",
+    "note_ru": "Кэри CEX×DEX и резерва (+$16.28/дн) против комиссий (-$2.01/дн).",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "label_en": "Stat-Arb Pairs ($100k)",
+    "label_ru": "Стат-арбитраж пар ($100k)",
+    "days_observed": 18.0,
+    "daily_carry_usd": 18.41,
+    "daily_fee_burn_usd": 3.84,
+    "fee_to_carry_ratio": null,
+    "verdict": "non_carry_sleeve",
+    "note_en": "Cointegrated mean-reversion pairs & reserve pace (+$18.41/d) vs closed-pair fees (-$3.84/d).",
+    "note_ru": "Темп стат-арбитражных пар и резерва (+$18.41/дн) против комиссий закрытых кругов (-$3.84/дн).",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "mm_paper_queue",
+    "label_en": "Paper MM Queue ($10k)",
+    "label_ru": "Paper MM стакан ($10k)",
+    "days_observed": 9.0,
+    "daily_carry_usd": 0.0,
+    "daily_fee_burn_usd": 4.0,
+    "fee_to_carry_ratio": null,
+    "verdict": "fee_churn_warning",
+    "note_en": "Avellaneda-Stoikov queue simulator (68 fills, 5s markout -0.35 bps) · 0% Autopilot weight.",
+    "note_ru": "Симулятор очереди Avellaneda-Stoikov (68 сделок, 5с маркаут -0.35 б.п.) · 0% вес в Автопилоте.",
+    "worst_coin": null,
+    "worst_coin_pnl_usd": null,
+    "worst_coin_share_pct": null,
+    "best_coin": null,
+    "best_coin_pnl_usd": null,
+    "recovery_days_at_15pct_apr": null,
+    "thin_book_guards_active": false,
+    "recent_blocked_coins": [],
+    "is_experimental": true
+   }
+  ],
+  "closed_summary": [
+   {
+    "strategy_id": "spot_perp_paper",
+    "label_en": "Spot + Perp ($100k)",
+    "label_ru": "Спот + Перп ($100k)",
+    "closed_count": 5,
+    "paid_back_count": 3,
+    "payback_hit_rate_pct": 60.0,
+    "avg_hold_hours": 30.0,
+    "realized_net_pnl_usd": 9.0,
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "label_en": "Cross-DEX HL×Lighter×Ext ($50k)",
+    "label_ru": "Кросс-DEX HL×Lighter×Ext ($50k)",
+    "closed_count": 6,
+    "paid_back_count": 4,
+    "payback_hit_rate_pct": 66.7,
+    "avg_hold_hours": 30.0,
+    "realized_net_pnl_usd": 9.8,
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "hip3_paper",
+    "label_en": "HIP-3 Cross-Builder ($50k)",
+    "label_ru": "HIP-3 Меж-площадочный ($50k)",
+    "closed_count": 0,
+    "paid_back_count": 0,
+    "payback_hit_rate_pct": null,
+    "avg_hold_hours": null,
+    "realized_net_pnl_usd": null,
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "label_en": "CEX×DEX HL×OKX/Bybit/Bin ($100k)",
+    "label_ru": "CEX×DEX HL×OKX/Bybit/Bin ($100k)",
+    "closed_count": 4,
+    "paid_back_count": 3,
+    "payback_hit_rate_pct": 75.0,
+    "avg_hold_hours": 30.0,
+    "realized_net_pnl_usd": 9.8,
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "label_en": "Stat-Arb Pairs ($100k)",
+    "label_ru": "Стат-арбитраж пар ($100k)",
+    "closed_count": 4,
+    "paid_back_count": 3,
+    "payback_hit_rate_pct": 75.0,
+    "avg_hold_hours": 30.0,
+    "realized_net_pnl_usd": 9.8,
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "testnet_alo_live",
+    "label_en": "Live Testnet ALO ($1k)",
+    "label_ru": "Живой Testnet ALO ($1k)",
+    "closed_count": 1,
+    "paid_back_count": 0,
+    "payback_hit_rate_pct": 0.0,
+    "avg_hold_hours": null,
+    "realized_net_pnl_usd": -6.0,
+    "is_experimental": true
+   }
+  ],
+  "recent_closed_deals": [
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "SUI",
+    "closed_at_utc": "2026-12-18 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": 1.5,
+    "paid_back": true,
+    "reason": "take_profit",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX HL×Lighter×Ext",
+    "strategy_label_ru": "Кросс-DEX HL×Lighter×Ext",
+    "symbol": "SUI",
+    "closed_at_utc": "2026-12-18 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": 1.5,
+    "paid_back": true,
+    "reason": "take_profit",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX HL×OKX/Bybit/Bin",
+    "strategy_label_ru": "CEX×DEX HL×OKX/Bybit/Bin",
+    "symbol": "SUI",
+    "closed_at_utc": "2026-12-18 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": 1.5,
+    "paid_back": true,
+    "reason": "take_profit",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs",
+    "strategy_label_ru": "Стат-арбитраж пар",
+    "symbol": "SUI",
+    "closed_at_utc": "2026-12-18 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": 1.5,
+    "paid_back": true,
+    "reason": "take_profit",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX HL×Lighter×Ext",
+    "strategy_label_ru": "Кросс-DEX HL×Lighter×Ext",
+    "symbol": "ZEC",
+    "closed_at_utc": "2026-12-16 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 6.5,
+    "net_pnl_usd": 3.8,
+    "paid_back": true,
+    "reason": "flip",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX HL×OKX/Bybit/Bin",
+    "strategy_label_ru": "CEX×DEX HL×OKX/Bybit/Bin",
+    "symbol": "ZEC",
+    "closed_at_utc": "2026-12-16 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 6.5,
+    "net_pnl_usd": 3.8,
+    "paid_back": true,
+    "reason": "flip",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs",
+    "strategy_label_ru": "Стат-арбитраж пар",
+    "symbol": "ZEC",
+    "closed_at_utc": "2026-12-16 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 6.5,
+    "net_pnl_usd": 3.8,
+    "paid_back": true,
+    "reason": "flip",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "ZEC",
+    "closed_at_utc": "2026-12-16 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.5,
+    "net_pnl_usd": 3.0,
+    "paid_back": true,
+    "reason": "flip",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "spot_perp_paper",
+    "strategy_label_en": "Spot + Perp",
+    "strategy_label_ru": "Спот + Перп",
+    "symbol": "ENA",
+    "closed_at_utc": "2026-12-14 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": -7.5,
+    "paid_back": false,
+    "reason": "exit",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cross_dex_paper",
+    "strategy_label_en": "Cross-DEX HL×Lighter×Ext",
+    "strategy_label_ru": "Кросс-DEX HL×Lighter×Ext",
+    "symbol": "ENA",
+    "closed_at_utc": "2026-12-14 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": -7.5,
+    "paid_back": false,
+    "reason": "apr_decay",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "cex_dex_paper",
+    "strategy_label_en": "CEX×DEX HL×OKX/Bybit/Bin",
+    "strategy_label_ru": "CEX×DEX HL×OKX/Bybit/Bin",
+    "symbol": "ENA",
+    "closed_at_utc": "2026-12-14 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": -7.5,
+    "paid_back": false,
+    "reason": "apr_decay",
+    "is_experimental": false
+   },
+   {
+    "strategy_id": "stat_arb_paper",
+    "strategy_label_en": "Stat-Arb Pairs",
+    "strategy_label_ru": "Стат-арбитраж пар",
+    "symbol": "ENA",
+    "closed_at_utc": "2026-12-14 15:30 UTC",
+    "hours_held": 30.0,
+    "round_trip_cost_usd": 5.4,
+    "net_pnl_usd": -7.5,
+    "paid_back": false,
+    "reason": "apr_decay",
+    "is_experimental": false
+   }
+  ],
+  "boros_locks": [],
+  "go_live_gate": {
+   "ready_for_mainnet": false,
+   "passed_count": 4,
+   "total_count": 9,
+   "readiness_pct": 44.4,
+   "summary_en": "4/9 gates passed — keep accumulating paper & Testnet evidence before Mainnet.",
+   "summary_ru": "Пройдено 4 из 9 критериев — продолжаем набор статистики на Paper и Testnet.",
+   "criteria": [
+    {
+     "id": "observation_days",
+     "label_en": "Continuous Observation Window",
+     "label_ru": "Непрерывное наблюдение",
+     "target_en": ">= 14 days",
+     "target_ru": ">= 14 дней",
+     "actual_en": "34.0 days",
+     "actual_ru": "34.0 дн.",
+     "passed": true,
+     "progress_pct": 100.0
+    },
+    {
+     "id": "closed_hit_rate",
+     "label_en": "Closed-Deal Payback Hit-Rate (14d / last 20)",
+     "label_ru": "Окупаемость закрытых сделок (14 дн. / посл. 20)",
+     "target_en": ">= 60% (>= 5 deals)",
+     "target_ru": ">= 60% (>= 5 сделок)",
+     "actual_en": "12/16 (75%) [all: 13/19]",
+     "actual_ru": "12/16 (75%) [всего: 13/19]",
+     "all_time_closed": 19,
+     "all_time_paid": 13,
+     "window_closed": 16,
+     "window_paid": 12,
+     "passed": true,
+     "progress_pct": 100.0
+    },
+    {
+     "id": "autopilot_surplus_dd",
+     "label_en": "Autopilot Net Surplus & MaxDD",
+     "label_ru": "Плюс Автопилота и просадка",
+     "target_en": ">= $250,000 & DD < 3%",
+     "target_ru": ">= $250,000 и DD < 3%",
+     "actual_en": "$252,367.00 (+0.95%, MaxDD 1.19%)",
+     "actual_ru": "$252,367.00 (+0.95%, MaxDD 1.19%)",
+     "max_drawdown_pct": 1.19,
+     "passed": true,
+     "progress_pct": 100.0
+    },
+    {
+     "id": "fee_to_carry",
+     "label_en": "Fee Churn vs Carry Ratio",
+     "label_ru": "Комиссии к доходу кэри",
+     "target_en": "<= 0.50x & +carry",
+     "target_ru": "<= 0.50x и +кэри",
+     "actual_en": "0.28x (+$36.71/d)",
+     "actual_ru": "0.28x (+$36.71/дн)",
+     "passed": true,
+     "progress_pct": 100.0
+    },
+    {
+     "id": "testnet_alo_quality",
+     "label_en": "Testnet ALO Fill Quality & Risk Hygiene",
+     "label_ru": "Качество ALO и гигиена риска Testnet",
+     "target_en": ">= 85% (>= 20 fills), DD < 5%, 0 orphans",
+     "target_ru": ">= 85% (>= 20 сделок), DD < 5%, 0 сирот",
+     "actual_en": "0.0% (0 fills) · DD 6.4% · 1 orphan(s)",
+     "actual_ru": "0.0% (0 филл.) · DD 6.4% · 1 сирот",
+     "testnet_risk_telemetry_present": true,
+     "testnet_drawdown_pct": 6.4,
+     "testnet_capital_loss_pct": 6.2,
+     "testnet_unmanaged_orphans": 1,
+     "passed": false,
+     "progress_pct": 0.0
+    },
+    {
+     "id": "worker_reliability",
+     "label_en": "Worker & Pipeline Reliability",
+     "label_ru": "Стабильность воркера",
+     "target_en": "0 failed jobs",
+     "target_ru": "0 упавших задач",
+     "actual_en": "No worker telemetry",
+     "actual_ru": "Нет телеметрии воркера",
+     "passed": false,
+     "progress_pct": 0.0
+    },
+    {
+     "id": "agent_wallet_verified",
+     "label_en": "Trade-Only Agent Wallet",
+     "label_ru": "Торговый Agent-кошелёк",
+     "target_en": "is_agent_wallet == true",
+     "target_ru": "is_agent_wallet == true",
+     "actual_en": "Not verified yet",
+     "actual_ru": "Не подтверждён",
+     "passed": false,
+     "progress_pct": 0.0
+    },
+    {
+     "id": "global_circuit_breaker_clear",
+     "label_en": "Global Circuit Breaker Clear",
+     "label_ru": "Глобальный стоп-кран снят",
+     "target_en": "tripped == false",
+     "target_ru": "tripped == false",
+     "actual_en": "No telemetry",
+     "actual_ru": "Нет данных",
+     "passed": false,
+     "progress_pct": 0.0
+    },
+    {
+     "id": "reconciliation_clean",
+     "label_en": "Exchange Reconciliation Clean",
+     "label_ru": "Сверка с биржей без расхождений",
+     "target_en": "ok == true & |bridge diff| <= 250 bps",
+     "target_ru": "ok == true и |мост| <= 250 б.п.",
+     "actual_en": "No telemetry",
+     "actual_ru": "Нет данных",
+     "bridge_tracking_diff_bps": 0.0,
+     "bridge_universe_mismatch_bps": 0.0,
+     "passed": false,
+     "progress_pct": 0.0
+    }
+   ]
+  }
+ },
+ "digest": [
+  "<h1>💰 Окупаемость и капитал · 2026-12-20 09:30 UTC</h1>",
+  "<p><b>Автопилот ($250,000):</b> <b>$252,367.00</b> · плюс <b>+$2,309.57</b><br><b>Чистая скорость:</b> <b>+$36.71/день</b> · В чистом плюсе (+$2,309.57)<br><b>Резервы:</b> $143,850 · <b>Окупаемость закрытых пар:</b> 13/19 (68%)</p>",
+  "<table bordered striped><tr><th align='left'>Портфель</th><th align='right'>Баланс</th><th align='right'>Ход $/дн</th><th align='left'>Статус</th></tr><tr><td align='left'><b>Автопилот капитала ($250k)</b></td><td align='right'>$252,367.00</td><td align='right'>+$36.71</td><td align='left'>В чистом плюсе (+$2,309.57)</td></tr><tr><td align='left'><b>Спот + Перп ($100k)</b></td><td align='right'>$100,000.00</td><td align='right'>+$10.61</td><td align='left'>~1.8 дн. до нуля (2026-12-22)</td></tr><tr><td align='left'><b>Кросс-DEX HL×Lighter×Ext ($50k)</b></td><td align='right'>$50,000.00</td><td align='right'>+$2.22</td><td align='left'>~3.3 дн. до нуля (2026-12-23)</td></tr><tr><td align='left'><b>HIP-3 Меж-площадочный ($50k)</b></td><td align='right'>$50,000.00</td><td align='right'>+$4.48</td><td align='left'>~0.9 дн. до нуля (2026-12-21)</td></tr><tr><td align='left'><b>CEX×DEX HL×OKX/Bybit/Bin ($100k)</b></td><td align='right'>$100,000.00</td><td align='right'>+$14.27</td><td align='left'>~1.1 дн. до нуля (2026-12-21)</td></tr><tr><td align='left'><b>Стат-арбитраж пар ($100k)</b></td><td align='right'>$100,000.00</td><td align='right'>+$14.57</td><td align='left'>~0.6 дн. до нуля (2026-12-21)</td></tr><tr><td align='left'><b>Метамодель HL+CEX ($100k)</b></td><td align='right'>$100,000.00</td><td align='right'>-$4.14</td><td align='left'>Комиссии / стакан выше текущего кэри</td></tr><tr><td align='left'><b>Живой Testnet ALO ($1k)</b></td><td align='right'>$938.00</td><td align='right'>-$0.25</td><td align='left'>Комиссии / стакан выше текущего кэри</td></tr><tr><td align='left'><b>Paper MM стакан ($10k)</b></td><td align='right'>$9,964.00</td><td align='right'>-$4.00</td><td align='left'>Комиссии / стакан выше текущего кэри</td></tr></table>"
+ ]
+}

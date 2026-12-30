@@ -1,0 +1,88 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_wave4_pr2_xs_clv_funding_vr_dvol_portable_alpha.py::test_p0_go_live_gate_true_max_dd_rejects_plus20_to_minus15_and_fail_closed_telemetry",
+ "now_ms": 1798644270243,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "overview": {
+   "autopilot": {
+    "starting_capital_usd": 250000.0,
+    "gross_equity_usd": 255000.0,
+    "net_equity_usd": 255000.0,
+    "equity_usd": 255000.0,
+    "hwm_net_share_price": 1.2,
+    "net_share_price": 1.02
+   },
+   "attribution": {
+    "real_alo_fill_rate_pct": 92.0,
+    "total_fills": 40
+   },
+   "worker_status": {
+    "jobs": [
+     {
+      "name": "autopilot_allocator",
+      "state": "ok"
+     }
+    ]
+   },
+   "testnet_audit_recent": [
+    {
+     "mode": "testnet_live",
+     "is_agent_wallet": true
+    }
+   ],
+   "circuit_breaker": {
+    "tripped": false
+   },
+   "reconciliation": {
+    "ok": true
+   },
+   "testnet_risk": {
+    "drawdown_from_peak_pct": 1.5,
+    "capital_loss_pct": 1.0,
+    "unmanaged_orphan_positions": 0
+   }
+  }
+ },
+ "files": {
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd",
+     "net_equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "equity_usd": "float64",
+     "net_equity_usd": "float64"
+    },
+    "data": [
+     [
+      1796000000000,
+      250000.0,
+      250000.0
+     ],
+     [
+      1796604800000,
+      300000.0,
+      300000.0
+     ],
+     [
+      1797296000000,
+      255000.0,
+      255000.0
+     ]
+    ]
+   }
+  }
+ }
+}
