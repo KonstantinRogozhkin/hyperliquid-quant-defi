@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 
 from hl_quant.common.env import data_dir, data_root, env_str
@@ -128,6 +129,7 @@ class AlloraVolConfig:
     submit_transient_max_retries: int = 6
     submit_transient_retry_base_secs: float = 3.0
     submit_transient_retry_max_secs: float = 18.0
+    account_sequence_retry_delay_secs: float = 3.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "network", _validate_network(self.network))
@@ -151,6 +153,14 @@ class AlloraVolConfig:
             raise ValueError(
                 "submit_transient_retry_max_secs must be >= submit_transient_retry_base_secs, "
                 f"got {self.submit_transient_retry_max_secs} < {self.submit_transient_retry_base_secs}"
+            )
+        if (
+            not math.isfinite(self.account_sequence_retry_delay_secs)
+            or self.account_sequence_retry_delay_secs < 0.0
+        ):
+            raise ValueError(
+                "account_sequence_retry_delay_secs must be a finite value >= 0, "
+                f"got {self.account_sequence_retry_delay_secs}"
             )
 
     @property
