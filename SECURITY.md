@@ -35,7 +35,7 @@ For system topology, assets, entry points, trust boundaries, and threat scenario
 Reviewers (automated and human) must verify that changes do **not** violate any invariant below.
 
 ### 1. Execution Hard-Pinning & Fail-Closed Financial Risk Gates
-- **Testnet hard-pin:** `src/hl_quant/hl_testnet_executor.py` (`TESTNET_API_URL`, `SubAccountRegistry`, `HyperliquidTestnetSDKAdapter`) and `scripts/analytics/run_hl_mm_testnet.py` **must remain hard-pinned** to `https://api.hyperliquid-testnet.xyz` and default to dry-run. Never parameterize or fallback execution URLs to Hyperliquid Mainnet.
+- **Testnet hard-pin:** `src/hl_quant/execution/contracts.py` (the only `TESTNET_API_URL` literal), `src/hl_quant/execution/adapters/` (`HyperliquidTestnetSDKAdapter`), `src/hl_quant/execution/testnet/` (the rebalance cycle), `src/hl_quant/hl_testnet_executor.py` (their entry point, `SubAccountRegistry`) and `scripts/analytics/run_hl_mm_testnet.py` **must remain hard-pinned** to `https://api.hyperliquid-testnet.xyz` and default to dry-run. Never parameterize or fallback execution URLs to Hyperliquid Mainnet.
 - **Worker opt-in gating:** `src/hl_quant/scheduler.py` and `docker-compose.dokploy.yml` must keep `HL_ENABLE_TESTNET_EXECUTION=false` by default and require explicit opt-in plus both `HL_TESTNET_PRIVATE_KEY` and `HL_TESTNET_ACCOUNT_ADDRESS`.
 - **Mainnet micro-execution fail-closed guard:** `src/hl_quant/cross_usdc_micro_execution.py` must preserve `require_mainnet_execution_opt_in()` (`HL_ALLOW_MAINNET_MICRO_EXECUTION=I_UNDERSTAND_REAL_MONEY`), immutable `MicroExecutionContract.validate()` caps, `round_to_step` conservative rounding, and `FORBIDDEN_ARTIFACT_KEYS` filtering on persisted evidence.
 - **Pre-trade risk & circuit-breaker integrity:** Never weaken or bypass `HARD_DATA_VIOLATIONS`, `ACCOUNT_RISK_VIOLATIONS`, `FLATTEN_VIOLATIONS`, `require_agent_wallet` (master-key rejection), `max_child_usd`, `max_capital_loss_pct`, `hl_circuit_breaker.py` manual-acknowledgement latching (`manual_ack_required`), or the single-executor guard in `scripts/ops/cutover_local_crons_to_dokploy.py`.
@@ -120,6 +120,7 @@ Changes to the following paths require heightened scrutiny (recommended path-bas
 
 - **Execution, signing & risk gates:**
   - `src/hl_quant/hl_testnet_executor.py`
+  - `src/hl_quant/execution/contracts.py`, `src/hl_quant/execution/adapters/`, `src/hl_quant/execution/testnet/`
   - `src/hl_quant/cross_usdc_micro_execution.py`
   - `src/hl_quant/hl_circuit_breaker.py`
   - `src/hl_quant/hl_mm_avellaneda_stoikov.py` (Testnet sessions; shared helpers in `src/hl_quant/apps/mm_as/`)

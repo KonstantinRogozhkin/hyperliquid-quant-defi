@@ -1055,7 +1055,6 @@ def collect_desk_sleeve_metrics(
             "returns_dt_hours": _sh_dts,
             "venue": _venue,
         }
-    basis_carry_sleeves = carry_sleeve_ids()
     for s_name, t_path in _ticks_by_sleeve.items():
         if s_name not in out:
             continue
@@ -1118,7 +1117,7 @@ def collect_desk_sleeve_metrics(
             out[s_name].setdefault("full_returns_dt_hours", full_dts)
             out[s_name].setdefault("full_returns_end_ms", full_ends)
         if (
-            s_name in basis_carry_sleeves
+            s_name in carry_sleeve_ids()
             and isinstance(s_doc, dict)
             and t_path.is_file()
         ):
