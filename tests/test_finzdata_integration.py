@@ -16,6 +16,7 @@ from hl_quant.apps.finzdata_creator import (
     build_dated_spec,
     format_creator_application_email,
     parse_mcp_tool_payload,
+    record_json_entry,
     summarize_backtest_result,
 )
 from hl_quant.autopilot.config import AutopilotConfig
@@ -348,6 +349,88 @@ def test_finzdata_creator_catalog_ip_safety_and_mcp_parsing() -> None:
         name="Konstantin",
     )
     assert "@hlquant" in body and "https://hl.rogozhkin.com/" in body
+
+
+def test_finzdata_creator_preserves_zero_metrics_and_list_records(tmp_path: Path) -> None:
+    payload = {
+        "ok": True,
+        "result": {
+            "valid": True,
+            "stats": {"cagr": 0.0, "return": 0.5, "sharpe": 0.0, "max_drawdown": 0.0, "max_dd": -0.2},
+            "overfitting": {"deflated_sharpe": 0.0},
+        },
+    }
+    summary = summarize_backtest_result(PUBLIC_CREATOR_STRATEGIES[0], payload)
+    assert summary["annual_return"] == 0.0
+    assert summary["sharpe"] == 0.0
+    assert summary["dsr"] == 0.0
+    assert summary["max_dd"] == 0.0
+
+    rec_path = tmp_path / "published_strategies.json"
+    record_json_entry(rec_path, {"strategy_id": "s1", "slug": "one"}, key_field="strategy_id")
+    items = record_json_entry(rec_path, {"strategy_id": "s2", "slug": "two"}, key_field="strategy_id")
+    assert [i["strategy_id"] for i in items] == ["s1", "s2"]
+    updated = record_json_entry(rec_path, {"strategy_id": "s1", "slug": "one-v2"}, key_field="strategy_id")
+    assert len(updated) == 2
+    assert {i["strategy_id"]: i["slug"] for i in updated} == {"s1": "one-v2", "s2": "two"}
+
+
+def test_finzdata_market_feed_rejects_stale_truncation_and_respects_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Existing healthy 2-bar cache must not be replaced by a 1-bar truncated FinzData response.
+    cache_path = tmp_path / "yf_daily_cache.parquet"
+    pd.DataFrame(
+        [
+            {"day": pd.Timestamp("2026-12-28", tz="UTC"), "ticker": "SPY", "open": 588.0, "high": 590.0, "low": 587.0, "close": 589.0, "volume": 100.0},
+            {"day": pd.Timestamp("2026-12-29", tz="UTC"), "ticker": "SPY", "open": 589.0, "high": 591.0, "low": 588.0, "close": 590.0, "volume": 100.0},
+        ]
+    ).to_parquet(cache_path, index=False)
+    yahoo_called: list[str] = []
+
+    def _truncated_fz(_tickers, **_kw):
+        return pd.DataFrame(
+            [{"day": pd.Timestamp("2026-12-29", tz="UTC"), "ticker": "SPY", "open": 589.0, "high": 591.0, "low": 588.0, "close": 590.0, "volume": 100.0}]
+        )
+
+    def _yf_fallback(_client, ticker, **_kw):
+        yahoo_called.append(ticker)
+        return (
+            [
+                {"day": pd.Timestamp("2026-12-28", tz="UTC"), "ticker": ticker, "open": 588.0, "high": 590.0, "low": 587.0, "close": 589.0, "volume": 100.0},
+                {"day": pd.Timestamp("2026-12-29", tz="UTC"), "ticker": ticker, "open": 589.0, "high": 591.0, "low": 588.0, "close": 590.0, "volume": 100.0},
+            ],
+            False,
+        )
+
+    monkeypatch.setenv("HL_FINZDATA_PRIMARY_MARKET_FEED", "true")
+    monkeypatch.setenv("FINZDATA_API_KEY", "fz_test_key_1234567890")
+    monkeypatch.setattr("hl_quant.alpha.forward_paper.market_feeds.fetch_finzdata_daily_bars_for_yf_tickers", _truncated_fz)
+    monkeypatch.setattr("hl_quant.alpha.forward_paper.market_feeds._fetch_yf_consistent", _yf_fallback)
+    combined, _marks, health = fetch_yf_daily_cached(tmp_path, ["SPY"], now_utc=NOW)
+    assert yahoo_called == ["SPY"]
+    assert "finzdata_tickers" not in health
+    assert len(combined[combined["ticker"] == "SPY"]) == 2
+
+    # 2. Deadline stops FinzData ticker loop immediately when budget is exhausted.
+    seen: list[str] = []
+
+    def _slow_fetch(path: str, params: dict[str, Any]) -> Any:
+        seen.append(str(params.get("symbol")))
+        return {"rows": [{"date": "2026-12-29", "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0}]}
+
+    clock = iter([100.0, 100.1, 200.0, 200.0])
+    monkeypatch.setattr("hl_quant.data.finzdata_feed.time.monotonic", lambda: next(clock))
+    out = fetch_finzdata_daily_bars_for_yf_tickers(
+        ["SPY", "QQQ", "IWM"],
+        start_date="2026-12-01",
+        end_date="2026-12-30",
+        api_key="fz_test_key_1234567890",
+        endpoint_fetcher=_slow_fetch,
+        max_total_s=1.0,
+    )
+    assert seen == ["SPY"]
+    assert set(out["ticker"]) == {"SPY"}
 
 
 def test_finzdata_scheduler_job_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:

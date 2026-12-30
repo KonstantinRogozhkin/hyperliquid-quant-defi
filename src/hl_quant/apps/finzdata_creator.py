@@ -20,7 +20,7 @@ from typing import Any
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.env import finzdata_api_key
 from hl_quant.common.http import make_client
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import write_json_atomic
 from hl_quant.common.redaction import redact_secrets
 
 FINZDATA_MCP_URL = "https://api.finzdata.com/mcp"
@@ -268,6 +268,14 @@ def build_dated_spec(strategy: PublicCreatorStrategy, *, days: int = 175, now_ut
     }
 
 
+def _first_present(*values: Any) -> Any:
+    """Return the first value that is not ``None`` (preserving legitimate ``0`` / ``0.0`` metrics)."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
 def summarize_backtest_result(strategy: PublicCreatorStrategy, payload: Mapping[str, Any]) -> dict[str, Any]:
     ok = bool(payload.get("ok"))
     raw_res = payload.get("result")
@@ -283,20 +291,28 @@ def summarize_backtest_result(strategy: PublicCreatorStrategy, payload: Mapping[
         "title": strategy.title,
         "ok": ok,
         "valid": res.get("valid"),
-        "annual_return": stats.get("cagr") or stats.get("ann_return") or stats.get("annual_return") or stats.get("return"),
+        "annual_return": _first_present(
+            stats.get("cagr"), stats.get("ann_return"), stats.get("annual_return"), stats.get("return")
+        ),
         "sharpe": stats.get("sharpe"),
-        "dsr": overfit.get("deflated_sharpe") or stats.get("deflated_sharpe") or stats.get("dsr"),
-        "max_dd": stats.get("max_drawdown") or stats.get("max_dd"),
+        "dsr": _first_present(overfit.get("deflated_sharpe"), stats.get("deflated_sharpe"), stats.get("dsr")),
+        "max_dd": _first_present(stats.get("max_drawdown"), stats.get("max_dd")),
         "benchmark_sharpe": stats.get("benchmark_sharpe"),
         "error": redact_secrets(str(err.get("message") or res.get("problems") or "")) or None,
     }
 
 
 def record_json_entry(path: Path, entry: dict[str, Any], *, key_field: str) -> list[dict[str, Any]]:
-    existing = read_json_safe(path)
-    items: list[dict[str, Any]] = existing if isinstance(existing, list) else []
+    items: list[dict[str, Any]] = []
+    if path.is_file():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(existing, list):
+                items = [r for r in existing if isinstance(r, dict)]
+        except (OSError, ValueError) as exc:
+            note_degraded(__name__, "read_creator_records_list", exc)
     key_val = entry.get(key_field)
-    items = [r for r in items if isinstance(r, dict) and r.get(key_field) != key_val]
+    items = [r for r in items if r.get(key_field) != key_val]
     items.append(entry)
     write_json_atomic(path, items)
     return items

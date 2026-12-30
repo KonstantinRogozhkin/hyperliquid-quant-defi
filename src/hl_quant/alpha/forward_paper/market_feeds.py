@@ -18,6 +18,7 @@ import logging
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any
 from urllib.parse import quote
 import uuid
@@ -252,24 +253,47 @@ def fetch_yf_daily_cached(
     finzdata_tickers_ok = 0
 
     fz_key = finzdata_api_key()
+    fetch_started = time.monotonic()
+    budget_s = max(5.0, float(max_fetch_s))
     if ordered and finzdata_primary_market_feed(False) and fz_key:
-        start_fz = (pd.Timestamp(now_utc).tz_convert("UTC").floor("D") - pd.Timedelta(days=760)).strftime("%Y-%m-%d")
-        end_fz = pd.Timestamp(now_utc).tz_convert("UTC").floor("D").strftime("%Y-%m-%d")
+        now_day = pd.Timestamp(now_utc).tz_convert("UTC").floor("D")
+        start_fz = (now_day - pd.Timedelta(days=760)).strftime("%Y-%m-%d")
+        end_fz = now_day.strftime("%Y-%m-%d")
+        oldest_fresh = now_day - pd.Timedelta(days=5)
+        fz_budget = min(budget_s * 0.5, 25.0)
         fz_df = fetch_finzdata_daily_bars_for_yf_tickers(
             ordered,
             start_date=start_fz,
             end_date=end_fz,
             api_key=fz_key,
-            timeout_s=timeout_s,
+            timeout_s=min(timeout_s, fz_budget),
+            max_total_s=fz_budget,
         )
         if not fz_df.empty:
-            fz_covered = set(fz_df["ticker"].dropna().astype(str).unique())
-            new_rows.extend({str(k): v for k, v in rec.items()} for rec in fz_df.to_dict(orient="records"))
-            reloaded.update(fz_covered)
-            finzdata_tickers_ok = len(fz_covered)
-            ok_n += finzdata_tickers_ok
-            ordered = [tk for tk in ordered if tk not in fz_covered]
+            fz_df = fz_df.copy()
+            fz_df["day"] = pd.to_datetime(fz_df["day"], utc=True, errors="coerce").dt.floor("D")
+            fz_covered: set[str] = set()
+            for tk, grp in fz_df.dropna(subset=["day"]).groupby("ticker"):
+                tk_s = str(tk)
+                max_day = grp["day"].max()
+                n_days = int(grp["day"].nunique())
+                cached_days = int(counts.get(tk_s, 0))
+                if max_day < oldest_fresh:
+                    continue
+                if cached_days >= 120 and n_days < min(120, cached_days):
+                    continue
+                if cached_days > 0 and n_days < cached_days:
+                    continue
+                fz_covered.add(tk_s)
+            if fz_covered:
+                accepted = fz_df[fz_df["ticker"].astype(str).isin(fz_covered)]
+                new_rows.extend({str(k): v for k, v in rec.items()} for rec in accepted.to_dict(orient="records"))
+                reloaded.update(fz_covered)
+                finzdata_tickers_ok = len(fz_covered)
+                ok_n += finzdata_tickers_ok
+                ordered = [tk for tk in ordered if tk not in fz_covered]
 
+    remaining_s = max(5.0, budget_s - (time.monotonic() - fetch_started))
     with make_client(timeout=timeout_s, retries=1) as client:
         pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)))
         timed_out = False
@@ -278,7 +302,7 @@ def fetch_yf_daily_cached(
             for tk in ordered
         }
         try:
-            for fut in as_completed(futs, timeout=max(5.0, float(max_fetch_s))):
+            for fut in as_completed(futs, timeout=remaining_s):
                 tk = futs[fut]
                 try:
                     rows, full_history = fut.result()

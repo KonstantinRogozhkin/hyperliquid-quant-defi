@@ -24,6 +24,7 @@ import hashlib
 import logging
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 import pandas as pd
@@ -503,19 +504,24 @@ def fetch_finzdata_daily_bars_for_yf_tickers(
     client: Any | None = None,
     endpoint_fetcher: Callable[[str, dict[str, Any]], Any] | None = None,
     timeout_s: float = 15.0,
+    max_total_s: float | None = None,
 ) -> pd.DataFrame:
     """Fetch daily OHLCV bars from FinzData keyed by the original Yahoo Finance ticker names.
 
     Supports mapped indices (``^VIX``, ``^VIX3M``, ``^VIX9D``, ``^SKEW``, ``^GSPC``, ``^NDX``,
     ``DX-Y.NYB``) and plain US equity/ETF tickers. Unsupported tickers (FX ``=X``, futures ``=F``)
-    are skipped so callers fall back seamlessly to Yahoo Finance.
+    or tickers remaining after ``max_total_s`` are skipped so callers fall back seamlessly to Yahoo Finance.
     """
     if not api_key and endpoint_fetcher is None:
         return pd.DataFrame(columns=_YF_COLS)
 
+    deadline = (time.monotonic() + max(0.1, float(max_total_s))) if max_total_s is not None else None
+
     def _collect(fetcher: Callable[[str, dict[str, Any]], Any]) -> pd.DataFrame:
         out_rows: list[dict[str, Any]] = []
         for tk in tickers:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             raw_tk = str(tk or "").strip()
             if not raw_tk:
                 continue
