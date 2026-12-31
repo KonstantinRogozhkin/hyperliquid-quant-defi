@@ -291,7 +291,10 @@ def test_runbook_command_prepares_a_rollback_to_a_build_without_compression(tmp_
     [command] = re.findall(r"python - <<'PY'\n(.*?)\nPY\n", runbook, flags=re.S)
     assert command.count("/app/data/paper") == 1
     for _again in range(2):
-        done = subprocess.run([sys.executable, "-"], input=command.replace("/app/data/paper", str(tmp_path)), text=True, check=False)
+        done = subprocess.run(
+            [sys.executable, "-"], input=command.replace("/app/data/paper", str(tmp_path)), text=True, check=False,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},  # CI runs without the package installed
+        )
         assert done.returncode == 0
     plain = {n for n in _names(tmp_path) if n.endswith(".jsonl")}
     assert plain == {f"{SNAPSHOTS}/{day}" for day in days[-31:]}  # as far back as any build reads
