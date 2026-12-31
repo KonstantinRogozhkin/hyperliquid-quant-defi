@@ -3632,6 +3632,14 @@
               "title": "Mode",
               "type": "string"
             },
+            "not_measured_components": {
+              "description": "Keys of ``bridge_components_bps`` that are 0 because nobody measures them, not because they are 0.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Not Measured Components",
+              "type": "array"
+            },
             "paper_return_bps": {
               "title": "Paper Return Bps",
               "type": "number"
@@ -3699,6 +3707,7 @@
             "live_return_bps",
             "total_tracking_diff_bps",
             "bridge_components_bps",
+            "not_measured_components",
             "worst_offenders",
             "data_completeness"
           ],
@@ -10196,6 +10205,14 @@
               "title": "Mode",
               "type": "string"
             },
+            "not_measured_components": {
+              "description": "Keys of ``bridge_components_bps`` that are 0 because nobody measures them, not because they are 0.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Not Measured Components",
+              "type": "array"
+            },
             "paper_return_bps": {
               "title": "Paper Return Bps",
               "type": "number"
@@ -10263,6 +10280,7 @@
             "live_return_bps",
             "total_tracking_diff_bps",
             "bridge_components_bps",
+            "not_measured_components",
             "worst_offenders",
             "data_completeness"
           ],

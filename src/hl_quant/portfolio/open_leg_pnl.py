@@ -24,7 +24,7 @@ from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.parquet import read_parquet_cached
-from hl_quant.domain.positions import position_rows, position_schema, to_snapshot
+from hl_quant.domain.positions import is_resting_order, position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.portfolio.yield_lot_pnl import STACK_KEY, accrue_lot_pnl, retry_unknown, seed_lot_pnl
@@ -62,11 +62,6 @@ class LegPnl(NamedTuple):
     def plus(self, now: LegPnl, before: LegPnl, share: float) -> LegPnl:
         """This P&L after an interval in which the book's leg went from ``before`` to ``now``."""
         return LegPnl(*(a + share * (b - c) for a, b, c in zip(self, now, before, strict=True)))
-
-
-def is_resting_order(row: Mapping[str, Any]) -> bool:
-    """True for a Micro-Alpha ALO order that has not been filled: a quote, not a position."""
-    return str(row.get("status") or "") == "resting_alo"
 
 
 def book_legs(sleeve: str, book: Mapping[str, Any] | None, marks: Mapping[str, Any] | None = None) -> dict[str, tuple[int, LegPnl]]:

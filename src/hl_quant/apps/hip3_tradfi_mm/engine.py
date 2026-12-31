@@ -139,7 +139,7 @@ def _fetch_hip3_snapshots(
             if r_book.status_code == 200:
                 row["book"] = r_book.json()
         except Exception as exc:
-            note_degraded(__name__, f"hip3_l2.{row['symbol']}", exc)
+            note_degraded(__name__, f"hip3_l2:{row['symbol']}", exc)
             row["book"] = None
     return selected
 

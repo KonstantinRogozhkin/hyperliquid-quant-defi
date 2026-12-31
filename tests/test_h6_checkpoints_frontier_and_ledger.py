@@ -5,7 +5,7 @@
    with deterministic output ordering and strict sequential execution when an explicit `client`
    is supplied.
 3. `scripts/ops/run_hl_low_latency_runner.py` opt-in shadow `OrderLedger` telemetry recording
-   (`--record-shadow-ledger` / `HL_LL_RECORD_SHADOW_LEDGER`) populating `hl_order_ledger/summary.json`
+   (`--record-shadow-ledger` / `HL_LL_RECORD_SHADOW_LEDGER`) populating `hl_order_ledger/shadow_summary.json`
    with `total_events > 0` and live SLO metrics while staying 100% dry-run / zero network calls.
 """
 
@@ -613,9 +613,9 @@ def test_low_latency_runner_shadow_ledger_populates_summary_and_slo_metrics_offl
     )
     assert res_default["status"] == "ok"
     assert res_default["dry_run"] is True
-    assert not (data_root / "hl_order_ledger" / "summary.json").exists()
+    assert not (data_root / "hl_order_ledger" / "shadow_summary.json").exists()
 
-    # 2. Opt-in record_shadow_ledger=True in dry_run=True mode populates OrderLedger + summary.json
+    # 2. Opt-in record_shadow_ledger=True in dry_run=True mode populates OrderLedger + shadow_summary.json
     res_shadow = ll_cli.run_low_latency_once(
         data_root,
         coins=["xyz:NVDA"],
@@ -629,7 +629,7 @@ def test_low_latency_runner_shadow_ledger_populates_summary_and_slo_metrics_offl
     assert res_shadow["orders_submitted"] == 0  # still strictly dry_run on runner!
 
     db_path = default_order_ledger_path(data_root)
-    summary_path = data_root / "hl_order_ledger" / "summary.json"
+    summary_path = data_root / "hl_order_ledger" / "shadow_summary.json"
     assert db_path.is_file()
     assert summary_path.is_file()
 
@@ -693,7 +693,7 @@ def test_low_latency_cli_shadow_ledger_flag_and_env_var_records_cancels_on_shutd
     assert doc["dry_run"] is True
     assert doc["ticks_executed"] >= 1
 
-    summary_path = data_root / "hl_order_ledger" / "summary.json"
+    summary_path = data_root / "hl_order_ledger" / "shadow_summary.json"
     assert summary_path.is_file()
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     # Initial quote submission + shutdown cancellation both recorded in OrderLedger!
@@ -723,4 +723,4 @@ def test_low_latency_cli_shadow_ledger_flag_and_env_var_records_cancels_on_shutd
         ],
     )
     assert res_off.exit_code == 0, res_off.output
-    assert not (data_root_off / "hl_order_ledger" / "summary.json").exists()
+    assert not (data_root_off / "hl_order_ledger" / "shadow_summary.json").exists()

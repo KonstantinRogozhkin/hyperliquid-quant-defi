@@ -420,7 +420,7 @@ def _fetch_multi_rows(
         except Exception as exc:
             statuses.append("error")
             last_err = redact_secrets(f"{type(exc).__name__}: {exc}")
-            note_degraded(__name__, f"fetch_{path}_{item}", exc)
+            note_degraded(__name__, f"fetch_{path}:{item}", exc)
     df = pd.DataFrame(rows) if rows else pd.DataFrame()
     if rows and all(s == "ok" for s in statuses):
         return df, "ok", None
@@ -657,7 +657,7 @@ def fetch_finzdata_daily_bars_for_yf_tickers(
             try:
                 rows = _rows_from_payload(fetcher(path, params))
             except Exception as exc:
-                note_degraded(__name__, f"finzdata_yf_bar_{raw_tk}", exc)
+                note_degraded(__name__, f"finzdata_yf_bar:{raw_tk}", exc)
                 continue
             for r in rows:
                 day_val = r.get("date") or r.get("ts") or r.get("day")

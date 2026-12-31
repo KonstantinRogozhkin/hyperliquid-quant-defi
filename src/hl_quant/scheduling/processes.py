@@ -10,8 +10,10 @@ import tempfile
 import time
 from typing import Any
 
+from hl_quant.common.degradation import REPORT_ENV
 from hl_quant.scheduling.base import SchedulerBase
 from hl_quant.scheduling.common import _extract_meaningful_stderr, _redact_worker_error
+from hl_quant.scheduling.degradations import new_report_file, take_report
 
 # From SIGTERM to SIGKILL, on a worker shutdown and on a job timeout alike: the Testnet MM session cancels its
 # orders and closes its inventory in this time (``execution/mm_session.py``).
@@ -23,8 +25,7 @@ class ProcessMixin(SchedulerBase):
 
     @staticmethod
     def _signal_process_group(proc: subprocess.Popen[Any], sig: int) -> None:
-        if proc.poll() is not None:
-            return
+        """Signal the job and its children. The job may be gone: a group keeps its number while it has a member."""
         try:
             if hasattr(os, "killpg"):
                 os.killpg(proc.pid, sig)
@@ -38,6 +39,34 @@ class ProcessMixin(SchedulerBase):
             except OSError:
                 pass
 
+    @staticmethod
+    def _group_has_members(proc: subprocess.Popen[Any]) -> bool:
+        try:
+            os.killpg(proc.pid, 0)
+        except (AttributeError, OSError):
+            return False
+        return True
+
+    def _end_process_group(self, proc: subprocess.Popen[Any], deadline: float) -> int:
+        """After a SIGTERM: leave the job and its children until ``deadline``, then SIGKILL whoever is still there.
+
+        A job can exit at once while its child ignores SIGTERM, so the exit of the job alone is not the end.
+        """
+        rc: int | None = None
+        try:
+            rc = int(proc.wait(timeout=max(0.0, deadline - time.monotonic())))
+            while self._group_has_members(proc) and time.monotonic() < deadline:
+                time.sleep(0.1)
+        except subprocess.TimeoutExpired:
+            pass
+        self._signal_process_group(proc, signal.SIGKILL)
+        if rc is None:
+            try:
+                rc = int(proc.wait(timeout=2.0))
+            except subprocess.TimeoutExpired:
+                rc = 137
+        return rc
+
     def terminate_active_children(self, *, grace_sec: float = _TERM_GRACE_S) -> None:
         """Forward SIGTERM to every running child process group and wait cleanly before SIGKILL."""
         with self._procs_lock:
@@ -48,23 +77,18 @@ class ProcessMixin(SchedulerBase):
             self._signal_process_group(proc, signal.SIGTERM)
         deadline = time.monotonic() + max(0.5, grace_sec)
         for proc in procs:
-            remaining = max(0.0, deadline - time.monotonic())
-            try:
-                proc.wait(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                self._signal_process_group(proc, signal.SIGKILL)
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    pass
+            self._end_process_group(proc, deadline)
 
     def _subprocess_runner(self, cmd: list[str], env: dict[str, str], timeout_s: float) -> int:
         self._thread_local.last_stderr = None
         err_file = tempfile.TemporaryFile(mode="w+b")
+        report = new_report_file()
         try:
-            proc = subprocess.Popen(cmd, env=env, stderr=err_file, start_new_session=True)
+            job_env = {**env, REPORT_ENV: report} if report else env
+            proc = subprocess.Popen(cmd, env=job_env, stderr=err_file, start_new_session=True)
         except Exception as exc:
             err_file.close()
+            take_report(report)
             red = _redact_worker_error(str(exc))
             self._thread_local.last_stderr = f"spawn_failed: {red}"[:240]
             print(f"[hl-worker] job failed to spawn: {red}", flush=True)
@@ -81,26 +105,12 @@ class ProcessMixin(SchedulerBase):
                     break
                 if self._stop_event.is_set():
                     self._signal_process_group(proc, signal.SIGTERM)
-                    try:
-                        rc_final = int(proc.wait(timeout=_TERM_GRACE_S))
-                    except subprocess.TimeoutExpired:
-                        self._signal_process_group(proc, signal.SIGKILL)
-                        try:
-                            rc_final = int(proc.wait(timeout=2.0))
-                        except subprocess.TimeoutExpired:
-                            rc_final = 137
+                    rc_final = self._end_process_group(proc, time.monotonic() + _TERM_GRACE_S)
                     break
                 if time.monotonic() >= deadline:
                     print(f"[hl-worker] job timed out after {timeout_s}s: {' '.join(cmd[:3])}", flush=True)
                     self._signal_process_group(proc, signal.SIGTERM)
-                    try:
-                        proc.wait(timeout=_TERM_GRACE_S)
-                    except subprocess.TimeoutExpired:
-                        self._signal_process_group(proc, signal.SIGKILL)
-                        try:
-                            proc.wait(timeout=2.0)
-                        except subprocess.TimeoutExpired:
-                            pass
+                    self._end_process_group(proc, time.monotonic() + _TERM_GRACE_S)
                     rc_final = 124
                     self._thread_local.last_stderr = f"timed out after {timeout_s}s"
                     break
@@ -108,6 +118,7 @@ class ProcessMixin(SchedulerBase):
         finally:
             with self._procs_lock:
                 self._active_procs.discard(proc)
+            self._thread_local.last_degradations = take_report(report)
             try:
                 err_file.seek(0)
                 raw_err = err_file.read().decode("utf-8", errors="replace")

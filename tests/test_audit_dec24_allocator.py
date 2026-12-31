@@ -47,6 +47,7 @@ from hl_quant.portfolio.yield_stack_mix import (
 )
 from hl_quant.scheduler import JobSpec, WorkerScheduler, build_job_specs
 from tests.live_fund import dec30_policy, live_fund_config, xs_leg
+from tests.writer_documents import session_vol_book
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_MS = 60_000
@@ -608,8 +609,12 @@ def test_local_dvol_from_a_stopped_writer_is_not_used(tmp_path: Path) -> None:
     assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) == 70
     write(30.0)
     assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) is None
-    write_json_atomic(tmp_path / "hl_xs_session_vol_paper/state.json", {"last_btc_dvol": 65, "last_tick_ms": T0 - HOUR_MS})
-    assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) == 65
+    session_vol_book(tmp_path, now_ms=T0 - 7 * HOUR_MS, btc_dvol=65.0)
+    # The book measures DVOL only when it rebalances. A stops-only hour keeps its clock running over an old level.
+    assert session_vol_book(tmp_path, now_ms=T0 - 6 * HOUR_MS, btc_dvol=80.0, exit_only=True)["last_tick_ms"] == T0 - 6 * HOUR_MS
+    assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) is None
+    session_vol_book(tmp_path, now_ms=T0 - HOUR_MS, btc_dvol=66.0)
+    assert _resolve_tick_dvol(tmp_path, client=None, now_ms=T0) == 66
 
 
 def test_overlay_noise_inside_the_tolerance_is_left_to_the_hourly_tick() -> None:
