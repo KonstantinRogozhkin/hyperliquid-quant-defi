@@ -540,7 +540,7 @@ def collect_numerai_section(
                 results.append(_fetch_numerai_model_summary(http_client, name, tournament))
             except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                 errors += 1
-                note_degraded(__name__, f"digest_numerai_{name}", exc)
+                note_degraded(__name__, f"digest_numerai:{name}", exc)
                 results.append(_numerai_error_row(name, tournament, "error", str(exc)))
     else:
         worker_count = max(1, min(max_workers, len(jobs)))
@@ -560,7 +560,7 @@ def collect_numerai_section(
                     ordered[idx] = fut.result()
                 except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
                     errors += 1
-                    note_degraded(__name__, f"digest_numerai_{name}", exc)
+                    note_degraded(__name__, f"digest_numerai:{name}", exc)
                     ordered[idx] = _numerai_error_row(name, tournament, "error", str(exc))
             for fut in not_done:
                 idx = fut_to_idx[fut]

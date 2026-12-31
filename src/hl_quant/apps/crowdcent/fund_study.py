@@ -166,13 +166,13 @@ def _load_cached_hypercore_panel(
             try:
                 candles_by_coin[p.stem] = pd.read_parquet(p)
             except Exception as exc:
-                note_degraded(__name__, f"read_candle_cache_{p.stem}", exc)
+                note_degraded(__name__, f"read_candle_cache:{p.stem}", exc)
     if f_dir.is_dir():
         for p in sorted(f_dir.glob("*.parquet")):
             try:
                 funding_by_coin[p.stem] = pd.read_parquet(p)
             except Exception as exc:
-                note_degraded(__name__, f"read_funding_cache_{p.stem}", exc)
+                note_degraded(__name__, f"read_funding_cache:{p.stem}", exc)
 
     close_cols: dict[str, pd.Series] = {}
     for coin, c_df in candles_by_coin.items():

@@ -5,7 +5,8 @@ Jobs here are real child processes of the real ``WorkerScheduler``; metrics come
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import ast
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -20,6 +21,7 @@ import time
 from typing import Any
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 import yaml
 
@@ -176,7 +178,7 @@ def test_only_names_leave_the_process(tmp_path: Path) -> None:
     part = key[:16]  # names are cut to 64 characters, so a leak would not be the whole key
     assert public_name(f"fetch_regime:https://x.test/?api_key={key}") == "fetch_regime"
     assert public_name("parse_ledger_line_4711") == "parse_ledger_line"
-    assert public_name("hip3_l2.xyz:NVDA") == "hip3_l2.xyz"
+    assert public_name("hip3_l2:xyz:NVDA") == "hip3_l2"
     assert part not in public_name(f"read_{key}") and len(public_name("x" * 500)) == 64
     job = _job("j", f"{NOTE}note('m', 'read_0x{key}', RuntimeError('token {key}'))")
     _worker(tmp_path, job).run_job(job)
@@ -185,6 +187,55 @@ def test_only_names_leave_the_process(tmp_path: Path) -> None:
     report.write_text(f'[1, "m", "read_{key}", 2]\nnot json\n[1]\n[2, "m", null, 1]\n[3, "m", "ok", "x"]\n', encoding="utf-8")
     found = read_report(report)
     assert part not in str(found) and list(found.values()) == [2]
+
+
+# What may stand in an ``op`` before the colon: numbers and names that are constants of the code. ``:`` is cut off.
+_CONSTANTS_IN_OPS = frozenset(
+    {
+        # venues, HIP-3 dexes and the four assets of the NMR hedge
+        "venue", "leg.venue", "dex", "sym", "currency",
+        # endpoints and file names the code itself chose
+        "path", "path.parent.name", "path.name", "path.stem", "fname", "hl_fund_path.name",
+        "idx", "batch_idx", "attempt", "'_'.join(missing)",
+    }
+)
+_ALLORA_TOPIC_PARTS = frozenset({"spec_name", "spec.name", "spec.binance_symbol", "symbol", "ccy", "dvol_ccy", "p.name"})
+
+
+def _parts_before_the_colon(op: ast.JoinedStr) -> Iterator[str]:
+    for part in op.values:
+        if isinstance(part, ast.FormattedValue):
+            yield ast.unparse(part.value)
+        elif isinstance(part, ast.Constant) and ":" in str(part.value):
+            return
+
+
+def test_an_op_name_never_carries_a_name_out_of_the_data() -> None:
+    """``op`` is a public label. A model name, a ticker or an address goes after ``:``, where the export cuts it."""
+    seen, wrong = 0, []
+    for path in sorted((ROOT / "src").rglob("*.py")):
+        allowed = _CONSTANTS_IN_OPS | (_ALLORA_TOPIC_PARTS if path.parent.name == "allora" else set())
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            func = getattr(node, "func", None)
+            if isinstance(node, ast.Call) and getattr(func, "id", getattr(func, "attr", "")) in {"note_degraded", "warn_degraded"}:
+                op = node.args[1] if len(node.args) > 1 else None
+                if isinstance(op, ast.JoinedStr):
+                    seen += 1
+                    wrong += [f"{path.name}:{node.lineno} {p}" for p in _parts_before_the_colon(op) if p not in allowed]
+    assert seen > 30 and wrong == []
+
+
+def test_the_digest_does_not_publish_the_names_of_the_models() -> None:
+    from hl_quant.apps.daily_digest.collector import collect_numerai_section
+    from hl_quant.common.degradation import public_degradation_counts
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("off")
+
+    before = public_degradation_counts()
+    with httpx.Client(transport=httpx.MockTransport(refuse)) as client:
+        collect_numerai_section(["my_secret_model"], [], http_client=client)
+    assert dict(public_degradation_counts() - before) == {("apps.daily_digest.collector", "digest_numerai"): 1}
 
 
 T0 = datetime(2026, 12, 30, tzinfo=timezone.utc)
