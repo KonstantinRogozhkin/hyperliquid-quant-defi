@@ -656,9 +656,9 @@ def build_fund_state_packet(
             or "active_models" in info
         ):
             grad_stage = str(_evaluate_promoted_pool_for_autopilot(dict(info), cfg).get("stage") or "") or None
-        lockup_h = max(0.0, as_float(info.get("lockup_hours_remaining")))
-        if name == "hlp_savings_reserve" and lockup_h <= 0.0:
-            lockup_h = max(0.0, as_float(state.get("hlp_lockup_hours_remaining")))
+        # HLP is the only vault with a lockup, and the fund tick is the only one that measures it.
+        hlp_lockup_h = as_float(dict_or_empty(state.get("risk_telemetry")).get("hlp_lockup_remaining_hours"))
+        lockup_h = max(0.0, hlp_lockup_h) if name == HLP_RESERVE else 0.0
         coin_exp = (sleeve_exposures or {}).get(name) or info.get("coin_exposures")
         parsed_coin_exp = (
             {str(c): round(as_float(v), 6) for c, v in coin_exp.items()}
