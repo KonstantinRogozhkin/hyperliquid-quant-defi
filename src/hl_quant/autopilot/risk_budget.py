@@ -302,16 +302,22 @@ def loss_budget(
     prev_net: float,
     marked_net: float,
     policy: PaperRiskPolicy | None = None,
+    accepted: bool = True,
 ) -> dict[str, Any]:
-    """Latch breaches through UTC midnight, including across retries and worker restarts."""
+    """Latch breaches through UTC midnight, including across retries and worker restarts.
+
+    ``accepted=False`` marks the minute watch's estimate, which no NAV guard has checked. A fall in it tightens the
+    mode at once, but it never raises the peak: nothing lowers the peak, so one false price would keep the fund
+    defensive for good.
+    """
     limits = policy or PaperRiskPolicy()
     day = now_ms // DAY_MS
     same_day = as_int(previous.get("day_utc"), -1) == day
     opening = as_float(previous.get("opening_net_usd"), prev_net) if same_day else prev_net
     opening = max(1.0, opening)
-    peak = max(prev_net, marked_net, as_float(previous.get("peak_net_usd")))
+    peak = max(prev_net, as_float(previous.get("peak_net_usd")), marked_net if accepted else 0.0)
     intraday = (opening - marked_net) / opening
-    drawdown = (peak - marked_net) / max(peak, 1.0)
+    drawdown = max(0.0, peak - marked_net) / max(peak, 1.0)
     level = (
         2
         if intraday >= limits.defensive_loss or drawdown >= limits.defensive_drawdown
@@ -758,7 +764,7 @@ def check_paper_book(
 
         policy = primary_policy()
     seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net, policy)
-    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy)
+    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy, accepted=False)
     held = {k: v / max(1.0, gross + change) for k, v in marked_alloc.items()}
     guard = reserve_guard(root, now_ms)
     last_guard = (state.get("risk_telemetry") or {}).get("reserve_guard") or {}

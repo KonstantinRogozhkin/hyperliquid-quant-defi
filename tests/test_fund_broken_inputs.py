@@ -1,0 +1,146 @@
+"""What the fund does when a price or a book it holds is wrong, missing or old.
+
+The CEX x DEX book and the Funding Shock basket are written by their own ticks, the live fund by ``run_autopilot_tick``
+under ``config/portfolios/autopilot.yaml`` with the reserve guard on, and the virtual portfolios by their runner.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
+from hl_quant.autopilot.portfolios.spec import PortfolioSpec, load_portfolio_specs, primary_policy
+from hl_quant.autopilot.risk_budget import check_paper_book
+from hl_quant.autopilot.tick import run_autopilot_tick
+from hl_quant.common.io import read_json_safe
+from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
+from hl_quant.hl_xs_funding_shock_paper import run_xs_funding_shock_paper_tick
+from tests.test_audit_dec24_allocator import CFG, HOUR_MS, MIN_MS, NAV, ROOT, _reserve_inputs
+from tests.test_cex_dex_paper import _deep_book, _q
+from tests.test_hl_xsec_alpha_paper import _make_synthetic_market
+
+T0 = 1_796_256_000_000  # 2026-12-03 00:00 UTC
+CEX, SHOCK = "cex_dex_paper", "xs_funding_shock_paper"
+XS_MARKET = _make_synthetic_market(
+    now_ms=T0,
+    shock_last_24h={"SOL": 0.18, "HYPE": 0.14, "SUI": -0.16, "NEAR": -0.12},
+    funding_shock_last_8h={"SOL": 1e-4, "HYPE": 8e-5, "SUI": -1e-4, "NEAR": -8e-5},
+)
+MIDS = {coin: row["mark_px"] for coin, row in XS_MARKET[0].items()}
+VIRTUAL = "v5_dec30_control"
+
+
+class Desk:
+    """Two books and the funds that hold them. Hour ``h``: the books tick at :00, the funds at :01."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.specs = {spec.id: spec for spec in load_portfolio_specs(ROOT / "config")}
+
+    def cex_ledger(self) -> Path:
+        return self.root / "hl_cex_dex_paper/state.json"
+
+    def write_cex(self, h: int) -> None:
+        eth = {"ETH": _q("okx", "ETH", "ETH-USDT-SWAP", 2500.0, 0.0)}
+        run_cex_dex_paper_tick(
+            state_dir=self.root / "hl_cex_dex_paper", now_ms=T0 + h * HOUR_MS,
+            cfg=CexDexPaperConfig(min_persistence_ticks=1, use_ewma_entry_gate=False, min_half_life_to_breakeven_ratio=0.0, max_payback_hours=72),
+            hl_quotes={"ETH": _q("hyperliquid", "ETH", "ETH", 2500.0, 48.0)},
+            cex_quotes_by_venue={"okx": eth, "bybit": {}, "binance": {}}, book_fetcher=lambda *_a: _deep_book(2500.0),
+        )
+
+    def write_books(self, h: int) -> None:
+        self.write_cex(h)
+        ctxs, candles, funding = XS_MARKET
+        run_xs_funding_shock_paper_tick(
+            state_dir=self.root / "hl_xs_funding_shock_paper", now_ms=T0 + h * HOUR_MS,
+            live_ctxs=ctxs, candles_by_coin=candles, funding_by_coin=funding,
+        )
+
+    def market(self) -> dict[str, Any]:
+        return {"closes": {"BTC": [100.0] * 75}, "mids": dict(MIDS), "funding": {}, "btc_dvol": 50.0}
+
+    def tick_fund(self, h: int) -> dict[str, Any]:
+        now = T0 + h * HOUR_MS + MIN_MS
+        _reserve_inputs(self.root, now)
+        return run_autopilot_tick(
+            data_root=self.root, cfg=CFG, now_ms=now, risk_policy=primary_policy(ROOT / "config"), market_snapshot=self.market()
+        )["state"]
+
+    def tick_virtual(self, h: int, *ids: str) -> dict[str, Any]:
+        now = T0 + h * HOUR_MS + MIN_MS
+        _reserve_inputs(self.root, now)
+        specs: list[PortfolioSpec] = [self.specs[pid] for pid in ids]
+        return run_portfolio_ticks(self.root, CFG, self.market(), specs, now_ms=now)
+
+    def tick(self, pid: str, h: int) -> dict[str, Any]:
+        if pid == "autopilot":
+            return self.tick_fund(h)
+        assert self.tick_virtual(h, pid)[pid]["status"] == "ok"
+        return self.state(pid)
+
+    def state(self, pid: str = "autopilot") -> dict[str, Any]:
+        return read_json_safe(portfolio_store(self.root, pid).state) or {}
+
+    def watch(self, pid: str, h: float, **mids: float) -> dict[str, Any]:
+        """One pass of the minute risk watch; ``mids`` replace the true prices."""
+        now = T0 + int(h * HOUR_MS)
+        _reserve_inputs(self.root, now)
+        check_paper_book(self.root, now_ms=now, mids={**MIDS, **mids}, portfolio_id=pid, policy=self.specs[pid].policy)
+        return json.loads(portfolio_store(self.root, pid).risk_watch.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def desk(tmp_path: Path) -> Desk:
+    return Desk(tmp_path)
+
+
+def _weight(state: dict[str, Any], name: str) -> float:
+    alloc = state["sleeve_allocations_usd"]
+    return float(alloc.get(name, 0.0)) / sum(alloc.values())
+
+
+# --------------------------------------------------------------------------- the peak NAV
+
+
+@pytest.mark.parametrize("pid", ["autopilot", VIRTUAL])
+def test_one_false_minute_does_not_lock_the_fund_in_defensive(desk: Desk, pid: str) -> None:
+    desk.write_books(0)
+    before = desk.tick(pid, 0)
+    assert _weight(before, SHOCK) > 0.02 and _weight(before, CEX) > 0.05
+    false = desk.watch(pid, 0.5, HYPE=MIDS["HYPE"] * 20)  # the basket is long HYPE
+    assert false["estimated_net_usd"] > 1.03 * NAV and false["budget"]["mode"] == "normal"
+    assert false["budget"]["peak_net_usd"] < 1.0001 * NAV and false["budget"]["drawdown_pct"] == 0.0
+    true = desk.watch(pid, 0.6)
+    assert true["budget"]["mode"] == "normal" and true["budget"]["peak_net_usd"] == false["budget"]["peak_net_usd"]
+    for h in (1, 2, 25):  # the peak outlives midnight, so a false one would too
+        desk.write_books(h)
+        budget = desk.tick(pid, h)["risk_telemetry"]["loss_budget"]
+        assert budget["mode"] == "normal" and budget["peak_net_usd"] < 1.0005 * NAV, h
+    assert _weight(desk.state(pid), SHOCK) == pytest.approx(_weight(before, SHOCK), abs=0.002)
+
+
+@pytest.mark.parametrize("pid", ["autopilot", VIRTUAL])
+def test_a_real_fall_still_turns_the_watch_defensive_in_the_same_minute(desk: Desk, pid: str) -> None:
+    desk.write_books(0)
+    desk.tick(pid, 0)
+    fall = desk.watch(pid, 0.5, HYPE=0.0, BNB=1e-6, NEAR=1e-6, SUI=1e-6, XRP=1e-6)  # every long leg but HYPE to zero
+    policy = desk.specs[pid].policy
+    assert policy is not None
+    assert fall["budget"]["daily_pnl_usd"] < -policy.defensive_loss * NAV and fall["budget"]["mode"] == "defensive"
+    assert desk.watch(pid, 0.6)["budget"]["mode"] == "defensive"  # latched until midnight, prices back or not
+
+
+def test_drawdown_from_an_accepted_peak_binds_in_the_watch(desk: Desk) -> None:
+    desk.write_books(0)
+    state = desk.tick_fund(0)
+    state["risk_telemetry"]["loss_budget"]["peak_net_usd"] = NAV * 1.0248  # a peak of earlier days
+    portfolio_store(desk.root).state.write_text(json.dumps(state), encoding="utf-8")
+    assert desk.watch("autopilot", 0.5)["budget"]["mode"] == "normal"
+    fall = desk.watch("autopilot", 0.6, HYPE=MIDS["HYPE"] * 0.5)["budget"]
+    assert fall["mode"] == "defensive" and fall["daily_pnl_usd"] > -0.004 * NAV and fall["drawdown_pct"] > 2.5
