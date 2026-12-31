@@ -385,7 +385,7 @@ from hl_quant.autopilot.fund_valuation import (
 )
 from hl_quant.autopilot.overlay_settlement import (
     GrossSettlement as GrossSettlement,
-    _around_frozen as _around_frozen, _settle_overlay as _settle_overlay,
+    _around_frozen as _around_frozen, _settle_overlay as _settle_overlay, _state_overlay as _state_overlay,
 )
 from hl_quant.autopilot.rebalance_booking import (
     BookedTransfers as BookedTransfers,

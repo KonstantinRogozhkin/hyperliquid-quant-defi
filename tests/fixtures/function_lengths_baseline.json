@@ -82,7 +82,7 @@
  "src/hl_quant/autopilot/fee_accounting.py::_settle_fees": 201,
  "src/hl_quant/autopilot/fund_checkpoint.py::_record_portfolio": 278,
  "src/hl_quant/autopilot/fund_valuation.py::_mark_portfolio": 523,
- "src/hl_quant/autopilot/overlay_settlement.py::_settle_overlay": 277,
+ "src/hl_quant/autopilot/overlay_settlement.py::_settle_overlay": 276,
  "src/hl_quant/autopilot/portable_alpha.py::compute_portable_alpha_overlay": 406,
  "src/hl_quant/autopilot/rebalance_booking.py::_book_rebalance": 233,
  "src/hl_quant/autopilot/rebalance_booking.py::_book_residuals": 222,

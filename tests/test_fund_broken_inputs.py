@@ -465,6 +465,10 @@ def test_the_overlay_on_a_lost_book_stays_as_it_was(tmp_path: Path, pid: str) ->
                 overlay = state["portable_alpha_overlay_usd"][CEX]
                 assert overlay > 0.01 * NAV
             assert not gone or (_frozen(state).keys() == {CEX} and state["portable_alpha_overlay_usd"][CEX] == overlay)
+            held, shown = state["portable_alpha_overlay_usd"], state["risk_telemetry"]["portable_alpha"]
+            assert shown["active"] and shown["overlay_usd"] == held and shown["overlay_total_usd"] == pytest.approx(sum(held.values()), abs=0.01)
+            assert shown["overlay_total_weight_pct"] == pytest.approx(100.0 * sum(held.values()) / state["gross_equity_usd"], abs=0.02)
+            assert shown["per_sleeve_overlay_margin_usd"].keys() == held.keys() and shown["per_sleeve_overlay_margin_usd"][CEX] > 0.0
         final[name] = state
     whole, lossy = final["whole"], final["lossy"]
     # Four hours read as one interval compound a little differently on an overlay of a fixed size.

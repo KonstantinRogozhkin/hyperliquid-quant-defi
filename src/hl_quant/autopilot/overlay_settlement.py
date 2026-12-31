@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,6 +42,24 @@ class GrossSettlement:
     post_l1_drift_pct: float
 
 
+def _state_overlay(telemetry: dict[str, Any], overlay_usd: dict[str, float], gross_usd: float, margin_fracs: Mapping[str, float]) -> None:
+    """Put the overlay the fund really holds into ``telemetry``: the desk reads its size, its margin and whether there is one.
+
+    ``margin_fracs``: margin per dollar of overlay for the books that ``telemetry`` was made without.
+    """
+    was_usd, was_margin = dict_or_empty(telemetry.get("overlay_usd")), dict_or_empty(telemetry.get("per_sleeve_overlay_margin_usd"))
+    fracs = {**margin_fracs, **{k: as_float(m) / as_float(was_usd[k]) for k, m in was_margin.items() if as_float(was_usd.get(k)) > 0.0}}
+    gross, total = max(gross_usd, 1.0), sum(overlay_usd.values())
+    telemetry |= {
+        "active": total / gross > 1e-4,
+        "overlay_usd": overlay_usd,
+        "overlay_total_usd": round(total, 2),
+        "overlay_total_weight_pct": round(total / gross * 100.0, 2),
+        "overlay_weights": {k: round(v / gross, 6) for k, v in overlay_usd.items() if v / gross > 1e-5},
+        "per_sleeve_overlay_margin_usd": {k: round(v * fracs.get(k, 0.0), 2) for k, v in overlay_usd.items()},
+    }
+
+
 def _around_frozen(target: dict[str, float], held: dict[str, float], frozen: Collection[str], *, cap_usd: float) -> dict[str, float]:
     """``target`` with the overlay of every frozen book left as it is: the others share what that leaves of the cap."""
     kept = {k: v for k, v in held.items() if k in frozen}
@@ -69,6 +87,7 @@ def _settle_overlay(
     start_cap = ctx.start_cap
     eff_cfg = allocation.model.eff_cfg
     prev_overlay_usd = book.prev_overlay_usd
+    frozen_fracs = {k: as_float(info.get("deployed_frac")) for k, info in ctx.frozen_books.items()}
     # Compute post-tick Portable Alpha Overlay BEFORE finalizing NAV & fee accounting so
     # entry, governor-driven resizing, and exit costs are priced and deducted from NAV and churn.
     pre_ov_gross = max(sum(alloc_usd.values()), 1.0)
@@ -108,11 +127,7 @@ def _settle_overlay(
             cusum_budget_scales=allocation.breaches.cusum_budget_scales_tick,
             tier0_apr_pct=cta.tier0_apr_cta,
         )
-        pa_telemetry["overlay_usd"] = pa_post_overlay_usd
-        pa_telemetry["overlay_total_usd"] = round(sum(pa_post_overlay_usd.values()), 2)
-        pa_telemetry["overlay_total_weight_pct"] = round(
-            sum(pa_post_overlay_usd.values()) / max(pre_ov_gross, 1.0) * 100.0, 2
-        )
+        _state_overlay(pa_telemetry, pa_post_overlay_usd, pre_ov_gross, frozen_fracs)
         pa_telemetry["reason"] = "nav_guard_preserved" if book.nav_guard_triggered else "stale_prices_preserved"
     else:
         pa_telemetry = compute_portable_alpha_overlay(
@@ -217,6 +232,8 @@ def _settle_overlay(
                 pa_telemetry.update(limited_metrics)
                 pa_telemetry["risk_limit_mult"] = round(overlay_scale, 4)
         pa_post_overlay_usd = _around_frozen(pa_post_overlay_usd, prev_overlay_usd, ctx.frozen_books, cap_usd=_max_ov_cap_eff * pre_ov_gross)
+        if not frozen_fracs.keys().isdisjoint(prev_overlay_usd):
+            _state_overlay(pa_telemetry, pa_post_overlay_usd, pre_ov_gross, frozen_fracs)
     pa_telemetry["realized_port_vol_pct"] = realized_port_vol_pct
 
     overlay_rebal_cost_usd = 0.0
