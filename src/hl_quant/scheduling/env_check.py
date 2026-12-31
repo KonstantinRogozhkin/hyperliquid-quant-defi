@@ -9,7 +9,8 @@ What happens to such a value depends on the setting:
   (``risk.testnet_limits``), the watchdog goes on reducing.
 
 The worker checks its settings once, when it starts, and names the bad ones with the consequence in the log and in
-its status file (``env_unreadable``). It starts anyway, because a typo in the digest must not stop the fund.
+its status file (``env_unreadable``; the public API shows only how many there are, ``env_unreadable_count``). It
+starts anyway, because a typo in the digest must not stop the fund.
 
 Only names are reported, never values: a value in the wrong field may be a secret. Every ``HL_*`` name and key of
 the worker in the compose file is listed here exactly once (``tests/test_worker_env_check.py``).
@@ -199,11 +200,14 @@ def _consequence(name: str) -> str:
 
 
 def report_env_status(status: dict[str, list[str]]) -> None:
-    """Log the settings of :func:`env_status` once, each with what happens instead, and count them."""
+    """Log the settings of :func:`env_status` once, each with what happens instead, and count them.
+
+    The counter names none of them: it becomes a public metric.
+    """
     by_consequence: dict[str, list[str]] = {}
     for name in status.get("env_unreadable", []):
         by_consequence.setdefault(_consequence(name), []).append(name)
-        warn_degraded(__name__, name)
+        warn_degraded(__name__, "unreadable_setting")
     for consequence, names in by_consequence.items():
         print(f"[hl-worker] cannot read {', '.join(names)}: {consequence}", file=sys.stderr, flush=True)
 

@@ -10,10 +10,12 @@ import re
 import sys
 from typing import Any
 
+from fastapi.testclient import TestClient
 import pytest
 import typer
 import yaml
 
+from hl_quant.api.app import create_app
 from hl_quant.common.degradation import degradation_counts, reset_degradations
 from hl_quant.common.env import TRUTHY, FALSY
 from hl_quant.live_stop_watch import live_stop_watch_enabled
@@ -94,8 +96,27 @@ def test_unreadable_values_are_named_in_the_log_the_status_and_the_counter(
     err = capsys.readouterr().err
     assert all(name in err for name in bad)
     assert not any(value in err for value in ("ture", "35.5", "10 GB", "mainet", "never-printed"))
-    counted = {op for module, op in degradation_counts() if module == "scheduling.env_check"}
-    assert counted == set(bad)
+    counted = {op: n for (module, op), n in degradation_counts().items() if module == "scheduling.env_check"}
+    assert counted == {"unreadable_setting": len(bad)}  # it becomes a public metric: no names
+
+
+def test_the_public_api_shows_how_many_settings_are_unreadable_and_never_which(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = ["HL_LIVE_STOP_WATCH", "HL_MM_TESTNET_MAX_DD_PCT", "HL_TESTNET_MAX_CAPITAL_LOSS_PCT"]
+    for name in names:
+        monkeypatch.setenv(name, "ture")
+    assert _start(tmp_path)["env_unreadable"] == names  # the file on the server keeps them
+    for name in names:
+        monkeypatch.delenv(name)
+    client = TestClient(create_app(data_root=tmp_path / "paper", warmup=False))
+    assert client.get("/api/v1/scheduler/status").json()["worker_status"]["env_unreadable_count"] == 3
+    assert client.get("/api/v1/overview").json()["worker_status"]["env_unreadable_count"] == 3
+    # Every route that reads the status file.
+    for path in ("scheduler/status", "overview", "updates", "activity", "diagnostics/doctor", "metrics"):
+        response = client.get(f"/api/v1/{path}")
+        assert response.status_code == 200, path
+        assert '"env_unreadable"' not in response.text and not [n for n in names if n in response.text], path
 
 
 # ----------------------------------------------------------------- what an unreadable number does to a job
