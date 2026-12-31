@@ -49,6 +49,7 @@ XS_MARKET = _make_synthetic_market(
 )
 MIDS = {coin: row["mark_px"] for coin, row in XS_MARKET[0].items()}
 VIRTUAL = "v5_dec30_control"
+FOLDERS = allocator_tick_dirs()
 
 
 class Desk:
@@ -312,6 +313,26 @@ def test_an_unfunded_book_without_equity_is_left_out_and_a_new_one_waits(desk: D
     shutil.rmtree(ledger.parent)  # the book starts again from its first tick
     desk.write_books(13)
     assert desk.tick_fund(13)["target_weights"][CEX] == pytest.approx(0.05)  # the incubation weight
+
+
+@pytest.mark.parametrize("name", ["crowding_fade_paper", "options_vrp_paper", CEX])
+def test_a_ruined_book_is_a_loss_not_a_lost_file(desk: Desk, name: str) -> None:
+    """Zero is a legal equity: the fund books the loss of its share and leaves the book."""
+    folder = desk.root / FOLDERS[name]
+    write_json_atomic(folder / "state.json", {"equity_usd": 0.0, "last_tick_ms": T0, "positions": [] if name != CEX else {}})
+    record = collect_desk_sleeve_metrics(desk.root)[name]
+    assert record["equity_usd"] <= 1.0 and record["active"] is (name == CEX)
+    if name != CEX:
+        desk.write_books(0)
+    held = {name: 5_000.0, RESERVE: NAV - 5_000.0}
+    write_json_atomic(portfolio_store(desk.root, "v4_ortho_2x").state, {
+        "starting_capital_usd": NAV, "gross_equity_usd": NAV, "net_equity_usd": NAV, "last_tick_ms": T0 - HOUR_MS, "last_rebalance_ms": T0,
+        "sleeve_allocations_usd": held, "last_sleeve_equities": {name: 50_000.0}, "target_weights": {}, "actual_weights": {},
+    })
+    state = desk.tick("v4_ortho_2x", 0)
+    assert not _frozen(state) and state["sleeve_allocations_usd"][name] < 1.0
+    assert state["sleeve_cum_pnl_usd"][name] == pytest.approx(-5_000.0, abs=1.0)
+    assert state["net_equity_usd"] == pytest.approx(NAV - 5_000.0, abs=30.0)
 
 
 @pytest.mark.parametrize("lost", [CEX, "micro_alpha_paper"])  # defensive closes Micro-Alpha, but a lost book cannot be sold

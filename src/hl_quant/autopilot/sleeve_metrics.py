@@ -988,9 +988,9 @@ def collect_desk_sleeve_metrics(
         ("crowding_fade_paper", "hl_crowding_fade_paper", "HyperCore Perps"),
         ("hlp_flow_liq_paper", "hl_hlp_flow_liq_paper", "HyperCore HLP/Liq"),
     ):
-        _st_doc = _read_book(data_root / _folder)
-        if not _st_doc or not (_eq := as_float(_st_doc.get("equity_usd"))):
+        if (_st_doc := _read_book(data_root / _folder)) is None:
             continue
+        _eq = as_float(_st_doc.get("equity_usd"))
         _pos_obj = _st_doc.get("positions")
         _pos_list = list(_pos_obj.values()) if isinstance(_pos_obj, dict) else (list(_pos_obj) if isinstance(_pos_obj, list) else [])
         _gross_ntl = sum(
@@ -999,7 +999,7 @@ def collect_desk_sleeve_metrics(
             if isinstance(p, dict)
         )
         _lev = round(_gross_ntl / max(_eq, 1.0), 4) if _eq > 0.0 else 0.0
-        _halted = bool(_st_doc.get("dd_stop_halted"))
+        _halted = bool(_st_doc.get("dd_stop_halted")) or _eq <= 0.0  # a ruined book: its loss is real, and it takes no money
         _sh_rets, _sh_dts = _read_sleeve_tick_returns_with_dt(data_root / _folder / "ticks.parquet")
         _state_docs_by_sleeve[_sid] = _st_doc
         out[_sid] = {
