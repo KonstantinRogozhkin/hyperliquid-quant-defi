@@ -170,6 +170,7 @@ class WorkerScheduler(
         self._queued_or_running: dict[str, int] = {}
         # Last live-stop exit-only start per book (ms), so one breach starts at most one tick per cooldown.
         self._live_stop_last_ms: dict[str, int] = {}
+        self._live_stop_watch: dict[str, Any] | None = None
         # Jobs the startup bootstrap still has to seed. Dependents keep waiting on them (so they
         # never run on a missing upstream artifact), but a reservation is dropped as soon as any
         # healthy run of that job finishes, so a pool run does not leave dependents stuck until

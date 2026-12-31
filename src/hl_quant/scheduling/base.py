@@ -52,6 +52,7 @@ class SchedulerBase:
     _alerted_failed_jobs: set[str]
     _queued_or_running: dict[str, int]
     _live_stop_last_ms: dict[str, int]
+    _live_stop_watch: dict[str, Any] | None
     _bootstrap_reserved: set[str]
     _thread_local: threading.local
     _runner: Callable[[list[str], dict[str, str], float], int]
@@ -90,6 +91,9 @@ class SchedulerBase:
         def _record_degradations(
             self, entry: dict[str, Any], *, at_utc: str, healthy: bool, interrupted: bool
         ) -> int: ...
+
+        # watchers.WatchersMixin
+        def live_stop_jobs(self) -> dict[str, tuple[JobSpec, JobSpec]]: ...
 
         # locking.LockingMixin
         def _acquire_status_file_lock(self) -> int: ...

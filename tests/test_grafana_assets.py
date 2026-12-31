@@ -27,6 +27,7 @@ def _sample_full_metrics_names() -> set[str]:
             "heartbeat_utc": "2026-11-27 14:00:00 UTC",
             "telegram_enabled": True,
             "testnet_execution_enabled": True,
+            "live_stop_watch": {"last_ok_utc": "2026-11-27 13:59:50 UTC", "failed_passes": 0, "last_error": None},
             "jobs": [
                 {
                     "name": "spot_perp_paper",
@@ -351,7 +352,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
     assert len(crit_rules) == 19
-    assert len(warn_rules) == 34
+    assert len(warn_rules) == 35
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -360,7 +361,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
     assert len(graf["groups"][0]["rules"]) == 19
-    assert len(graf["groups"][1]["rules"]) == 34
+    assert len(graf["groups"][1]["rules"]) == 35
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"

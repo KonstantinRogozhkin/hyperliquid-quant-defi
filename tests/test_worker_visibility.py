@@ -324,3 +324,98 @@ def test_no_artifact_is_stale_between_two_runs_of_its_job() -> None:
             assert ARTIFACT_SLA_MINUTES.get(key, 300) >= gap + min(15.0, timeouts[job] / 60), (key, job, gap)
             checked += 1
     assert checked >= len(ARTIFACT_FILES) - 2
+
+
+# --------------------------------------------------------------------------- 3. the live stop watch
+
+
+def _live_stop_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[WorkerScheduler, list[str], int]:
+    """Two held XS books whose SOL short is far through its stop, and live prices that show it."""
+    from tests.test_live_stop_watch import _snapshot_doc, _state, _write_state
+
+    ticked: list[str] = []
+
+    def runner(cmd: list[str], env: dict[str, str], timeout_s: float) -> int:
+        ticked.append(next(book for book in books if f"hl_{book}" in " ".join(cmd)))
+        return 0
+
+    books = ("xs_funding_shock_paper", "xs_funding_vr_paper")
+    now_ms = int(datetime(2027, 1, 5, 10, 33, tzinfo=timezone.utc).timestamp() * 1000)
+    worker = _worker(tmp_path, *(j for j in build_job_specs() if j.name in books), runner=runner)
+    for book in books:
+        state = _state(last_tick_ms=now_ms - 30 * 60_000)
+        for position in state["positions"].values():
+            position["opened_ms"] = now_ms - 2 * 3_600_000
+        _write_state(worker.paper_dir, f"hl_{book}", state)
+    _write_state(worker.paper_dir, "hl_live_marks", {})
+    prices = _snapshot_doc(now_ms, {"SOL": 195.0, "BTC": 100_000.0})
+    (worker.paper_dir / "hl_live_marks" / "snapshot.json").write_text(json.dumps(prices), encoding="utf-8")
+    monkeypatch.setattr(WorkerScheduler, "_exchange_marks", lambda *_a: None)
+    return worker, ticked, now_ms
+
+
+def _run_watch(worker: WorkerScheduler, monkeypatch: pytest.MonkeyPatch, now_ms: int, passes: int) -> None:
+    """The real watch loop for ``passes`` passes."""
+    import hl_quant.scheduling.watchers as watchers
+
+    left = [passes]
+
+    def wait(_timeout: float) -> bool:
+        left[0] -= 1
+        if left[0] == 0:
+            worker._stop_event.set()
+        return True
+
+    monkeypatch.setattr(worker._stop_event, "wait", wait)
+    monkeypatch.setattr(watchers.time, "time", lambda: now_ms / 1000)
+    worker._watch_live_stops()
+    worker._stop_event.clear()
+
+
+def test_a_watch_that_fails_on_every_pass_is_seen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hl_quant.live_stop_watch as lsw
+
+    worker, ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
+    assert "live_stop_watch" not in worker.publish_status()  # switched off: nothing to alert on
+    real, broken = lsw.book_config, {"xs_funding_shock_paper"}
+
+    def config(name: str) -> Any:
+        if name in broken:
+            raise AttributeError(name)
+        return real(name)
+
+    monkeypatch.setattr(lsw, "book_config", config)
+    _run_watch(worker, monkeypatch, now_ms, passes=3)
+    assert ticked == ["xs_funding_vr_paper"]  # the broken book does not take the other one's stop with it
+    later = datetime.now(tz=timezone.utc) + timedelta(minutes=10)
+    status = worker.publish_status(later)
+    assert status["live_stop_watch"]["last_error"] == "xs_funding_shock_paper: AttributeError"
+    got = _worker_samples(status)
+    assert got["hl_live_stop_watch_failed_passes"] == 3.0
+    assert 590.0 <= got["hl_live_stop_watch_ok_age_seconds"] <= 660.0
+
+    broken.clear()
+    _run_watch(worker, monkeypatch, now_ms, passes=1)
+    assert ticked == ["xs_funding_vr_paper", "xs_funding_shock_paper"]
+    got = _worker_samples(worker.publish_status())
+    assert got["hl_live_stop_watch_failed_passes"] == 0.0 and got["hl_live_stop_watch_ok_age_seconds"] <= 2.0
+
+
+def test_another_plane_keeps_what_the_stop_watch_said(tmp_path: Path) -> None:
+    books = [j for j in build_job_specs() if j.name == "xs_funding_shock_paper"]
+    batch = _worker(tmp_path, *books, plane="batch")
+    batch._note_live_stop_pass("KeyError")
+    batch.publish_status()
+    assert _worker(tmp_path, plane="execution").publish_status()["live_stop_watch"]["failed_passes"] == 1
+    # The plane that owns the books and runs without the watch takes the record away.
+    assert "live_stop_watch" not in _worker(tmp_path, *books, plane="batch").publish_status()
+
+
+def test_the_stop_watch_has_an_alert() -> None:
+    prom, graf = _alert_rules()
+    p, g = prom["HLLiveStopWatchFailing"], graf["hl-warn-live-stop-watch"]
+    assert p["expr"] == "hl_live_stop_watch_failed_passes > 0 or hl_live_stop_watch_ok_age_seconds > 1800"
+    assert g["data"][0]["model"]["expr"].replace("> bool", ">") == (
+        "(hl_live_stop_watch_failed_passes > 0) + (hl_live_stop_watch_ok_age_seconds > 1800)"
+    )
+    assert p["for"] == g["for"] == "5m"

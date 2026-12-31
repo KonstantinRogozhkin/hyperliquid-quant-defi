@@ -47,6 +47,26 @@ def _emit_degradations(b: _PromBuilder, rows: Any, labels: dict[str, str], *, ac
         )
 
 
+def _emit_live_stop_watch(b: _PromBuilder, ws: dict[str, Any]) -> None:
+    """The thread that checks paper stops between ticks. No samples while it is switched off."""
+    watch = ws.get("live_stop_watch")
+    if not isinstance(watch, dict):
+        return
+    b.emit(
+        "hl_live_stop_watch_failed_passes",
+        watch.get("failed_passes"),
+        help_text="Passes of the live stop watch in a row that could not check every book (one pass every 15 seconds)",
+    )
+    last_ok, heartbeat = _parse_utc_timestamp(watch.get("last_ok_utc")), _parse_utc_timestamp(ws.get("heartbeat_utc"))
+    if last_ok is not None and heartbeat is not None:
+        # Against the heartbeat, not the clock: a stopped worker has its own alert.
+        b.emit(
+            "hl_live_stop_watch_ok_age_seconds",
+            max(0.0, (heartbeat - last_ok).total_seconds()),
+            help_text="Seconds from the last pass of the live stop watch that checked every book to the worker heartbeat",
+        )
+
+
 def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
     """1. Worker scheduler health & jobs: plane heartbeats, job states, flock skips and cron phase lag."""
     overview = ctx.overview
@@ -237,6 +257,7 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
                     help_text="Worker job execution phase lag in seconds relative to its target market cron window",
                     labels=lbl,
                 )
+        _emit_live_stop_watch(b, ws)
         own = ws.get("worker_degradations")
         for plane, rows in sorted(own.items()) if isinstance(own, dict) else ():
             _emit_degradations(b, rows, {"worker_job": "hl-worker" if plane == "all" else f"hl-worker-{plane}"})

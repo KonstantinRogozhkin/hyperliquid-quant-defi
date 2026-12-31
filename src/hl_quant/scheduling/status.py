@@ -198,6 +198,11 @@ class StatusMixin(SchedulerBase):
             degraded[self.plane] = own
         if degraded:
             facts["worker_degradations"] = degraded
+        watch = self._live_stop_watch
+        if watch is None and disk_doc is not None and self.plane != "all" and not self.live_stop_jobs():
+            watch = disk_doc.get("live_stop_watch")
+        if watch:
+            facts["live_stop_watch"] = watch
         return facts
 
     def _record_degradations(self, entry: dict[str, Any], *, at_utc: str, healthy: bool, interrupted: bool) -> int:
