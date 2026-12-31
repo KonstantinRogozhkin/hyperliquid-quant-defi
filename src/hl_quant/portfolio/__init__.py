@@ -1,13 +1,10 @@
-"""Portfolio math shared by the Autopilot and the paper books: projection, regimes, Bayes/CUSUM, capacity."""
+"""Portfolio math shared by the Autopilot and the paper books: projection, regimes, CUSUM, capacity."""
 
 from __future__ import annotations
 
 from hl_quant.portfolio.bayes_cusum import (
     CusumDecayConfig,
     CusumDecayState,
-    EmpiricalBayesConfig,
-    EmpiricalBayesEstimate,
-    compute_empirical_bayes_sharpe,
     evaluate_cusum_alpha_decay,
 )
 from hl_quant.portfolio.capacity_shortfall import (
@@ -49,9 +46,6 @@ __all__ = [
     "classify_market_regime",
     "blend_regime_covariance",
     "blend_regime_alpha",
-    "EmpiricalBayesConfig",
-    "EmpiricalBayesEstimate",
-    "compute_empirical_bayes_sharpe",
     "CusumDecayConfig",
     "CusumDecayState",
     "evaluate_cusum_alpha_decay",

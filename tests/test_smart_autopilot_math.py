@@ -4,8 +4,7 @@ Covers:
 1. ``hl_quant.portfolio.regimes``: 4-regime soft classification, exact probability
    normalization, monotonicity across stress/funding axes, temperature scaling,
    regime-blended covariance PSD guarantee + correlation inflation, and alpha blending.
-2. ``hl_quant.portfolio.bayes_cusum``: Empirical Bayes small-sample vs large-sample
-   Sharpe shrinkage, confidence bounds, and Page CUSUM healthy -> warn -> quarantine
+2. ``hl_quant.portfolio.bayes_cusum``: Page CUSUM healthy -> warn -> quarantine
    progression with continuous cliff-free budget scaling.
 3. ``hl_quant.portfolio.capacity_shortfall``: concave square-root marginal capacity
    (exact 1.5x marginal-to-average impact ratio), non-sign-flipping shortfall haircut,
@@ -27,14 +26,12 @@ from hl_quant.portfolio import (
     SLEEVE_FAMILIES,
     CapacityShortfallConfig,
     CusumDecayConfig,
-    EmpiricalBayesConfig,
     RegimeFeatures,
     apply_shortfall_haircut_bps,
     blend_regime_alpha,
     blend_regime_covariance,
     classify_market_regime,
     compute_dynamic_idle_floor_release,
-    compute_empirical_bayes_sharpe,
     compute_marginal_capacity_apr_pct,
     compute_rosm_hurdle_adjusted_alpha_bps,
     evaluate_cusum_alpha_decay,
@@ -206,33 +203,10 @@ class TestRegimes:
         assert math.isclose(blended["custom_family"], 7.5, abs_tol=1e-12)
 
 
-# --------------------------------------------------------------------------- 2. Bayes & CUSUM
+# --------------------------------------------------------------------------- 2. CUSUM
 
 
-class TestEmpiricalBayesAndCusum:
-    def test_empirical_bayes_shrinkage_small_vs_large_sample(self) -> None:
-        cfg = EmpiricalBayesConfig(prior_sharpe=0.6, prior_strength_n_eff=20.0)
-        small = compute_empirical_bayes_sharpe("new_sleeve", raw_sharpe=3.0, n_eff_trades=2.0, config=cfg)
-        medium = compute_empirical_bayes_sharpe("mid_sleeve", raw_sharpe=3.0, n_eff_trades=20.0, config=cfg)
-        large = compute_empirical_bayes_sharpe("mature_sleeve", raw_sharpe=3.0, n_eff_trades=200.0, config=cfg)
-
-        assert math.isclose(small.shrinkage_weight, 2.0 / 22.0, rel_tol=1e-12)
-        assert math.isclose(medium.shrinkage_weight, 0.5, rel_tol=1e-12)
-        assert math.isclose(large.shrinkage_weight, 200.0 / 220.0, rel_tol=1e-12)
-
-        assert cfg.prior_sharpe < small.posterior_sharpe < medium.posterior_sharpe < large.posterior_sharpe < 3.0
-        assert 0.25 <= small.confidence_scale <= medium.confidence_scale <= large.confidence_scale <= 1.25
-
-        zero_obs = compute_empirical_bayes_sharpe("empty", raw_sharpe=5.0, n_eff_trades=0.0, config=cfg)
-        assert math.isclose(zero_obs.posterior_sharpe, cfg.prior_sharpe, abs_tol=1e-12)
-        assert math.isclose(zero_obs.confidence_scale, 1.0, abs_tol=1e-12)
-
-        # Clipping & lower confidence floor on extreme negative Sharpe.
-        bad = compute_empirical_bayes_sharpe("bad", raw_sharpe=-10.0, n_eff_trades=1000.0, config=cfg)
-        assert math.isclose(bad.posterior_sharpe, cfg.min_shrunk_sharpe, abs_tol=1e-12)
-        assert math.isclose(bad.confidence_scale, 0.25, abs_tol=1e-12)
-        assert bad.to_dict()["sleeve_id"] == "bad"
-
+class TestCusum:
     def test_cusum_progression_healthy_warn_quarantine_and_continuity(self) -> None:
         cfg = CusumDecayConfig(
             reference_drift_k=0.25,
