@@ -14,8 +14,25 @@ from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.jsonl_log import has_torn_tail
 from hl_quant.common.run_triggers import RUN_TRIGGERS
 from hl_quant.scheduling.base import SchedulerBase
+from hl_quant.scheduling.degradations import degradation_rows, merge_degradations, own_degradation_rows
 from hl_quant.scheduling.specs import JobSpec, _canonical_job_order, _testnet_exec_enabled
-from hl_quant.common.degradation import warn_degraded
+from hl_quant.common.degradation import public_degradation_counts, warn_degraded
+
+# What a ``--run-once`` process may have written about a finished run that this worker did not see.
+_EXTERNAL_RUN_FIELDS = (
+    "state",
+    "last_started_at_utc",
+    "last_finished_at_utc",
+    "last_exit_code",
+    "last_duration_s",
+    "last_error",
+    "last_trigger",
+    "runs_ok",
+    "runs_failed",
+    "alerted_failed",
+    "last_failure_alert_utc",
+    "degradations",
+)
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -153,6 +170,9 @@ class StatusMixin(SchedulerBase):
             if job.name == "autopilot_allocator" and prev.get("deferred_for"):
                 self._state[job.name]["deferred_for"] = prev["deferred_for"]
 
+            if degraded := degradation_rows(prev.get("degradations")):
+                self._state[job.name]["degradations"] = degraded
+
             prev_partial = prev.get("partial_runs")
             if isinstance(prev_partial, dict):
                 self._state[job.name]["partial_runs"] = prev_partial
@@ -167,6 +187,27 @@ class StatusMixin(SchedulerBase):
             return entry
         runs = entry.setdefault("partial_runs", {})
         return runs.setdefault(job.partial, {"runs_ok": 0, "runs_failed": 0, "alerted_failed": False})
+
+    def _own_facts(self, disk_doc: dict[str, Any] | None) -> dict[str, Any]:
+        """Top-level status fields about this worker process itself. Absent when there is nothing to say."""
+        facts: dict[str, Any] = {}
+        # Another plane writes the same file: keep what it said about itself.
+        others = disk_doc.get("worker_degradations") if disk_doc is not None and self.plane != "all" else None
+        degraded = {k: v for k, v in others.items() if k != self.plane} if isinstance(others, dict) else {}
+        if own := own_degradation_rows(public_degradation_counts() - self._degradations_at_start):
+            degraded[self.plane] = own
+        if degraded:
+            facts["worker_degradations"] = degraded
+        return facts
+
+    def _record_degradations(self, entry: dict[str, Any], *, at_utc: str, healthy: bool, interrupted: bool) -> int:
+        """Keep what the job process just reported (``_status_lock`` held). Returns the number of fallbacks."""
+        found = self._thread_local.__dict__.pop("last_degradations", {})
+        if interrupted:
+            return 0
+        if rows := merge_degradations(entry.get("degradations"), found, at_utc=at_utc, healthy=healthy):
+            entry["degradations"] = rows
+        return sum(found.values())
 
     RUNS_LOG_MAX_BYTES = 2_000_000
     RUNS_LOG_KEEP_LINES = 5_000
@@ -311,19 +352,7 @@ class StatusMixin(SchedulerBase):
                                 disk_total = int(ditem.get("runs_ok", 0)) + int(ditem.get("runs_failed", 0))
                                 mem_total = int(mem_entry.get("runs_ok", 0)) + int(mem_entry.get("runs_failed", 0))
                                 if disk_total > mem_total:
-                                    for k in (
-                                        "state",
-                                        "last_started_at_utc",
-                                        "last_finished_at_utc",
-                                        "last_exit_code",
-                                        "last_duration_s",
-                                        "last_error",
-                                        "last_trigger",
-                                        "runs_ok",
-                                        "runs_failed",
-                                        "alerted_failed",
-                                        "last_failure_alert_utc",
-                                    ):
+                                    for k in _EXTERNAL_RUN_FIELDS:
                                         if k in ditem:
                                             mem_entry[k] = ditem[k]
                                     d_started = _parse_status_utc(ditem.get("last_started_at_utc"))
@@ -438,6 +467,7 @@ class StatusMixin(SchedulerBase):
                         "flock_skips_total": total_flock_skips,
                         "jobs": merged_jobs_out,
                     }
+                    payload.update(self._own_facts(disk_doc))
                     if planes_meta:
                         payload["planes"] = planes_meta
                     if self.env_profile_name is not None:

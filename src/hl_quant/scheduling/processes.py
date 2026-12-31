@@ -10,8 +10,10 @@ import tempfile
 import time
 from typing import Any
 
+from hl_quant.common.degradation import REPORT_ENV
 from hl_quant.scheduling.base import SchedulerBase
 from hl_quant.scheduling.common import _extract_meaningful_stderr, _redact_worker_error
+from hl_quant.scheduling.degradations import new_report_file, take_report
 
 # From SIGTERM to SIGKILL, on a worker shutdown and on a job timeout alike: the Testnet MM session cancels its
 # orders and closes its inventory in this time (``execution/mm_session.py``).
@@ -61,10 +63,13 @@ class ProcessMixin(SchedulerBase):
     def _subprocess_runner(self, cmd: list[str], env: dict[str, str], timeout_s: float) -> int:
         self._thread_local.last_stderr = None
         err_file = tempfile.TemporaryFile(mode="w+b")
+        report = new_report_file()
         try:
-            proc = subprocess.Popen(cmd, env=env, stderr=err_file, start_new_session=True)
+            job_env = {**env, REPORT_ENV: report} if report else env
+            proc = subprocess.Popen(cmd, env=job_env, stderr=err_file, start_new_session=True)
         except Exception as exc:
             err_file.close()
+            take_report(report)
             red = _redact_worker_error(str(exc))
             self._thread_local.last_stderr = f"spawn_failed: {red}"[:240]
             print(f"[hl-worker] job failed to spawn: {red}", flush=True)
@@ -108,6 +113,7 @@ class ProcessMixin(SchedulerBase):
         finally:
             with self._procs_lock:
                 self._active_procs.discard(proc)
+            self._thread_local.last_degradations = take_report(report)
             try:
                 err_file.seek(0)
                 raw_err = err_file.read().decode("utf-8", errors="replace")

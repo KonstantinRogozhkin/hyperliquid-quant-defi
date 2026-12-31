@@ -573,3 +573,13 @@ groups:
         annotations:
           summary: "Yield Stack stablecoin prices are over an hour old or missing"
           description: "The worker reads them every ten minutes. Past an hour the fund stops buying Pendle PTs and the depeg stop does not work. Check the hl-worker log for 'issuer prices failed' and the age of the Yield Stack snapshot."
+
+      - alert: HLJobSourceDegraded
+        expr: hl_degradation_streak_seconds > 21600
+        for: 30m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Every run of {{ $labels.worker_job }} for {{ $value | humanizeDuration }} fell back in {{ $labels.module }}.{{ $labels.op }}"
+          description: "The job exits with 0 and rewrites its artifact, but this read gives it an empty or default value each time: to the job a dead source looks like no signal. The labels name the read. A source that is missing on purpose can be silenced by its op label; hl_degradations_total has every fallback, also the rare ones."

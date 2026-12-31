@@ -1,0 +1,257 @@
+"""What the worker can no longer hide: blind jobs, stale artifacts, a dead live-stop watch, stray processes.
+
+Jobs here are real child processes of the real ``WorkerScheduler``; metrics come from the real status file.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+from fastapi.testclient import TestClient
+import pytest
+import yaml
+
+from hl_quant.api.app import create_app
+from hl_quant.common.degradation import REPORT_ENV, public_name, read_report
+from hl_quant.metrics import render_worker_health_metrics
+from hl_quant.scheduler import JobSpec, WorkerScheduler, build_job_specs
+from hl_quant.scheduling.degradations import MAX_ROWS, merge_degradations
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTE = "from hl_quant.common.degradation import note_degraded as note\n"
+
+
+def _job(name: str, code: str, **kw: Any) -> JobSpec:
+    spec: dict[str, Any] = {
+        "description": name,
+        "cron_expr": "* * * * *",
+        "minutes": tuple(range(60)),
+        "hours": None,
+        "timeout_s": 20.0,
+        "readonly": True,
+        "bootstrap_eligible": False,
+        "build_command": lambda _root, _data, _tg: [sys.executable, "-c", code],
+        "is_enabled": lambda: (True, "active"),
+        "has_required_credentials": lambda: (True, "ok"),
+        "retries": 0,
+        **kw,
+    }
+    return JobSpec(name=name, **spec)
+
+
+def _worker(data_dir: Path, *jobs: JobSpec, **kw: Any) -> WorkerScheduler:
+    return WorkerScheduler(data_dir=data_dir, jobs=list(jobs), telegram_enabled=False, dependency_wait_s={}, **kw)
+
+
+def _status(data_dir: Path) -> dict[str, Any]:
+    return json.loads((data_dir / "paper" / "hl_worker_status.json").read_text(encoding="utf-8"))
+
+
+def _entry(data_dir: Path, name: str) -> dict[str, Any]:
+    return next(j for j in _status(data_dir)["jobs"] if j["name"] == name)
+
+
+def _samples(text: str) -> dict[str, float]:
+    rows = (line.rsplit(" ", 1) for line in text.splitlines() if line and not line.startswith("#"))
+    return {name: float(value) for name, value in rows}
+
+
+def _worker_samples(status: dict[str, Any], freshness: dict[str, Any] | None = None, **kw: Any) -> dict[str, float]:
+    return _samples(render_worker_health_metrics(status, freshness, **kw))
+
+
+def _alert_rules() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    prom = yaml.safe_load((ROOT / "docs/grafana/prometheus_alerts.yml").read_text(encoding="utf-8"))
+    graf = yaml.safe_load((ROOT / "docs/grafana/grafana_alert_rules.yml").read_text(encoding="utf-8"))
+    return (
+        {r["alert"]: r for g in prom["groups"] for r in g["rules"]},
+        {r["uid"]: r for g in graf["groups"] for r in g["rules"]},
+    )
+
+
+# --------------------------------------------------------------------------- 1. swallowed failures of a job's sources
+
+
+def _no_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every connection of a child Python process fails at once, whatever HTTP client it uses."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "import socket\n"
+        "def _refuse(*_a, **_k):\n"
+        "    raise OSError('network is off')\n"
+        "socket.getaddrinfo = socket.create_connection = socket.socket.connect = _refuse\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(site))
+
+
+def test_a_book_without_its_source_is_green_everywhere_except_in_the_new_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_network(tmp_path, monkeypatch)
+    monkeypatch.setenv("HL_DISABLE_DOTENV", "1")
+    book = next(j for j in build_job_specs() if j.name == "crowding_fade_paper")
+    data = tmp_path / "data"
+    assert _worker(data, book).run_job(book) == 0
+    entry = _entry(data, book.name)
+    assert (entry["state"], entry["last_error"]) == ("ok", None)
+    assert (data / "paper" / "hl_crowding_fade_paper" / "state.json").is_file()
+    assert [(r["module"], r["op"], r["total"]) for r in entry["degradations"]] == [
+        ("apps.crowding_fade.engine", "fetch_hl_positioning_universe", 1)
+    ]
+    run = json.loads((data / "paper" / "hl_worker_runs.jsonl").read_text(encoding="utf-8"))
+    assert run["state"] == "ok" and run["degraded"] == 1
+
+    got = _samples(TestClient(create_app(data_root=data / "paper", warmup=False)).get("/api/v1/metrics").text)
+    labels = '{worker_job="crowding_fade_paper",module="apps.crowding_fade.engine",op="fetch_hl_positioning_universe"}'
+    assert got[f"hl_degradations_total{labels}"] == 1.0
+    assert got[f"hl_degradation_streak_seconds{labels}"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("ending", "exit_code", "count"),
+    [
+        ("", 0, 3),
+        ("raise RuntimeError('boom')", 1, 3),
+        ("import sys; sys.exit(4)", 4, 3),
+        # Killed without a chance to report the totals: the pair is known, its count is not.
+        ("import os; os._exit(5)", 5, 1),
+        ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", -9, 1),
+    ],
+)
+def test_counters_survive_every_way_a_job_can_end(tmp_path: Path, ending: str, exit_code: int, count: int) -> None:
+    job = _job("j", f"{NOTE}for _ in range(3): note('hl_quant.apps.x', 'read')\n{ending}")
+    assert _worker(tmp_path, job).run_job(job) == exit_code
+    rows = _entry(tmp_path, "j")["degradations"]
+    assert [(r["module"], r["op"], r["last_count"]) for r in rows] == [("apps.x", "read", count)]
+
+
+def test_a_child_of_the_job_counts_and_the_report_file_is_gone_afterwards(tmp_path: Path) -> None:
+    child = f"{NOTE}note('m', 'read')"
+    code = f"{NOTE}import os, subprocess, sys\nnote('m', 'read')\nsubprocess.run([sys.executable, '-c', {child!r}])\nsys.stderr.write(os.environ[{REPORT_ENV!r}])\nsys.exit(1)"
+    job = _job("j", code)
+    _worker(tmp_path, job).run_job(job)
+    entry = _entry(tmp_path, "j")
+    assert entry["degradations"][0]["total"] == 2
+    assert "hl-degraded-" in entry["last_error"] and not Path(entry["last_error"]).exists()
+
+
+def test_a_process_outside_the_worker_only_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k != REPORT_ENV} | {"PYTHONPATH": str(ROOT / "src")}
+    code = f"{NOTE}from hl_quant.common.degradation import degradation_counts\nnote('m', 'read'); print(degradation_counts())"
+    run = subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert run.stdout.strip() == "{('m', 'read'): 1}" and run.stderr == ""
+    # A child that outlives its job must not bring the removed file back.
+    gone = tmp_path / "gone"
+    subprocess.run([sys.executable, "-c", code], env={**env, REPORT_ENV: str(gone)}, cwd=tmp_path, capture_output=True, check=True)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_only_names_leave_the_process(tmp_path: Path) -> None:
+    key = "ab12" * 16
+    part = key[:16]  # names are cut to 64 characters, so a leak would not be the whole key
+    assert public_name(f"fetch_regime:https://x.test/?api_key={key}") == "fetch_regime"
+    assert public_name("parse_ledger_line_4711") == "parse_ledger_line"
+    assert public_name("hip3_l2.xyz:NVDA") == "hip3_l2.xyz"
+    assert part not in public_name(f"read_{key}") and len(public_name("x" * 500)) == 64
+    job = _job("j", f"{NOTE}note('m', 'read_0x{key}', RuntimeError('token {key}'))")
+    _worker(tmp_path, job).run_job(job)
+    assert part not in (tmp_path / "paper" / "hl_worker_status.json").read_text(encoding="utf-8")
+    report = tmp_path / "report"
+    report.write_text(f'[1, "m", "read_{key}", 2]\nnot json\n[1]\n[2, "m", null, 1]\n[3, "m", "ok", "x"]\n', encoding="utf-8")
+    found = read_report(report)
+    assert part not in str(found) and list(found.values()) == [2]
+
+
+T0 = datetime(2026, 12, 30, tzinfo=timezone.utc)
+
+
+def _utc(hours: float) -> str:
+    return (T0 + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _streaks(rows: list[dict[str, Any]], **job: Any) -> dict[str, float]:
+    status = {"jobs": [{"name": "j", "enabled": True, "state": "ok", "degradations": rows, **job}]}
+    prefix = "hl_degradation_streak_seconds"
+    return {k.split('op="')[1].rstrip('"}'): v for k, v in _worker_samples(status).items() if k.startswith(prefix)}
+
+
+def test_a_series_lasts_until_a_healthy_run_without_the_fallback() -> None:
+    rows: list[dict[str, Any]] = []
+    for hour in range(8):
+        rows = merge_degradations(rows, {("m", "a"): 2, ("m", "b"): 1}, at_utc=_utc(hour), healthy=True)
+    assert _streaks(rows) == {"a": 7 * 3600.0, "b": 7 * 3600.0}
+    assert _streaks(rows, enabled=False) == {}  # a job switched off is not failing
+    # A run that failed before the read says nothing about it; a healthy one without it ends the series.
+    rows = merge_degradations(rows, {("m", "a"): 1}, at_utc=_utc(8), healthy=False)
+    assert _streaks(rows) == {"a": 8 * 3600.0, "b": 7 * 3600.0}
+    rows = merge_degradations(rows, {("m", "a"): 1}, at_utc=_utc(9), healthy=True)
+    assert _streaks(rows) == {"a": 9 * 3600.0, "b": 0.0}
+    assert {r["op"]: r["total"] for r in rows} == {"a": 18, "b": 8}  # counters never go back
+
+
+def test_the_table_of_one_job_is_bounded_and_keeps_its_pairs() -> None:
+    found = {("m", f"op{i:03d}"): 1 for i in range(200)}
+    first = merge_degradations([], found, at_utc=_utc(0), healthy=True)
+    assert len(first) == MAX_ROWS and sum(r["total"] for r in first) == 200
+    louder = {pair: (50 if pair == ("m", "op150") else n) for pair, n in found.items()}
+    second = merge_degradations(first, louder, at_utc=_utc(1), healthy=True)
+    assert {r["op"] for r in second} == {r["op"] for r in first}
+
+
+def test_the_table_survives_a_restart_and_a_status_file_of_another_build(tmp_path: Path) -> None:
+    job = _job("j", f"{NOTE}note('m', 'read')")
+    _worker(tmp_path, job).run_job(job)
+    restarted = _worker(tmp_path, job)
+    restarted.run_job(job)
+    assert _entry(tmp_path, "j")["degradations"][0]["total"] == 2
+    path = tmp_path / "paper" / "hl_worker_status.json"
+    for old in (None, "x", [1, {"module": "m"}, {"module": "m", "op": "read", "total": None}]):
+        doc = _status(tmp_path)
+        doc["jobs"][0]["degradations"] = old
+        if old is None:
+            del doc["jobs"][0]["degradations"]
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        assert _worker(tmp_path, job).run_job(job) == 0
+        assert _entry(tmp_path, "j")["degradations"][0]["total"] == 1
+
+
+def test_fallbacks_of_the_worker_itself_are_exported(tmp_path: Path) -> None:
+    from hl_quant.common.degradation import note_degraded
+
+    worker = _worker(tmp_path)
+    assert "worker_degradations" not in worker.publish_status()
+    note_degraded("hl_quant.portfolio.issuer_peg", "quote:usdai")
+    got = _worker_samples(worker.publish_status())
+    assert got['hl_degradations_total{worker_job="hl-worker",module="portfolio.issuer_peg",op="quote"}'] == 1.0
+    assert "worker_degradations" not in _worker(tmp_path).publish_status()  # a new process starts from zero
+
+
+def test_an_interrupted_run_leaves_the_table_alone(tmp_path: Path) -> None:
+    job = _job("j", f"{NOTE}note('m', 'read')")
+
+    def runner(cmd: list[str], env: dict[str, str], timeout_s: float) -> int:
+        worker._stop_event.set()
+        worker._thread_local.last_degradations = {("m", "read"): 1}
+        return -15
+
+    worker = _worker(tmp_path, job, runner=runner)
+    worker.run_job(job)
+    assert _entry(tmp_path, "j")["state"] == "interrupted" and "degradations" not in _entry(tmp_path, "j")
+
+
+def test_a_long_series_has_a_soft_alert() -> None:
+    prom, graf = _alert_rules()
+    p, g = prom["HLJobSourceDegraded"], graf["hl-warn-job-source-degraded"]
+    assert p["expr"] == "hl_degradation_streak_seconds > 21600"
+    assert g["data"][0]["model"]["expr"] == "hl_degradation_streak_seconds"
+    assert g["data"][1]["model"]["conditions"][0]["evaluator"] == {"type": "gt", "params": [21600]}
+    assert p["labels"]["severity"] == g["labels"]["severity"] == "warning" and p["for"] == g["for"]

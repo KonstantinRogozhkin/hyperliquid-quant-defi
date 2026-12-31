@@ -1068,3 +1068,23 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [3600] } }], refId: C }
+
+      - uid: hl-warn-job-source-degraded
+        title: "WARNING: Job Works without One of Its Sources (> 6h)"
+        condition: C
+        for: 30m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Job {{ $labels.worker_job }} has fallen back in {{ $labels.module }}.{{ $labels.op }} in every run for more than 6 hours"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'hl_degradation_streak_seconds', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [21600] } }], refId: C }

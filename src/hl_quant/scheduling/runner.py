@@ -36,7 +36,7 @@ from hl_quant.scheduling.specs import (
 )
 from hl_quant.scheduling.status import StatusMixin
 from hl_quant.scheduling.watchers import WatchersMixin
-from hl_quant.common.degradation import note_degraded, warn_degraded
+from hl_quant.common.degradation import note_degraded, public_degradation_counts, warn_degraded
 
 
 class WorkerScheduler(
@@ -207,6 +207,7 @@ class WorkerScheduler(
         self._last_slot_run: dict[str, str] = {}
         self._last_checked_minute: datetime | None = None
         self._flock_skips_total: int = 0
+        self._degradations_at_start = public_degradation_counts()
         self._counterfactual_lock = threading.Lock()
         self._counterfactual_evaluator = counterfactual_evaluator
         self.inprocess_fast_jobs_enabled = (
@@ -479,12 +480,11 @@ class WorkerScheduler(
                     if not self.telegram_enabled:
                         self._alerted_failed_jobs.discard(job.run_key)
                         entry["alerted_failed"] = False
-                elif not interrupted:
-                    entry["runs_failed"] = int(entry["runs_failed"]) + 1
-                    entry["alerted_failed"] = job.run_key in self._alerted_failed_jobs
                 else:
+                    entry["runs_failed"] = int(entry["runs_failed"]) + (0 if interrupted else 1)
                     # Preserve prior failure-alert memory across a shutdown interruption.
                     entry["alerted_failed"] = job.run_key in self._alerted_failed_jobs
+                degraded = self._record_degradations(entry, at_utc=end_utc_str, healthy=healthy_finish, interrupted=interrupted)
                 final_err = entry["last_error"]
             print(f"[hl-worker] finished {job.name} rc={exit_code} in {duration:.1f}s", flush=True)
             self._append_run_record(
@@ -497,6 +497,7 @@ class WorkerScheduler(
                     "exit_code": exit_code,
                     "duration_s": duration,
                     "attempts": attempts_used,
+                    **({"degraded": degraded} if degraded else {}),
                     "last_error": final_err,
                 }
             )

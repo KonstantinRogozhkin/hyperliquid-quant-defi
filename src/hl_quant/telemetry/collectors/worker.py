@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from hl_quant.telemetry.core import MetricsContext, _num, _parse_utc_timestamp, _PromBuilder
 
 
@@ -18,6 +20,30 @@ def collect_build_info(b: _PromBuilder, ctx: MetricsContext) -> None:
                 "service": build.get("service", "hl-backend"),
                 "sha": str(build.get("sha", "dev"))[:12],
             },
+        )
+
+
+def _emit_degradations(b: _PromBuilder, rows: Any, labels: dict[str, str], *, active_job: bool = False) -> None:
+    """One table of ``hl_quant.scheduling.degradations``: totals and, for a job on a schedule, how long the series lasts."""
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or not row.get("module") or not row.get("op"):
+            continue
+        lbl = {**labels, "module": str(row["module"]), "op": str(row["op"])}
+        b.emit(
+            "hl_degradations_total",
+            row.get("total"),
+            metric_type="counter",
+            help_text="Best-effort reads that fell back to an empty or default value, per worker job, module and operation",
+            labels=lbl,
+        )
+        if not active_job:
+            continue
+        since, last = _parse_utc_timestamp(row.get("since_utc")), _parse_utc_timestamp(row.get("last_utc"))
+        b.emit(
+            "hl_degradation_streak_seconds",
+            max(0.0, (last - since).total_seconds()) if since is not None and last is not None else 0.0,
+            help_text="Time between the first and the last run of an unbroken series of runs with this fallback (0 after a clean run)",
+            labels=lbl,
         )
 
 
@@ -177,6 +203,8 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
                         help_text="1 if the last off-schedule run of one part of the job (a book's stops, one portfolio) failed",
                         labels={**lbl, "partial": str(partial)},
                     )
+                    _emit_degradations(b, run.get("degradations"), {**lbl, "partial": str(partial)})
+            _emit_degradations(b, job.get("degradations"), lbl, active_job=bool(job.get("enabled")))
             b.emit(
                 "hl_worker_job_runs_ok_total",
                 job.get("runs_ok"),
@@ -209,6 +237,9 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
                     help_text="Worker job execution phase lag in seconds relative to its target market cron window",
                     labels=lbl,
                 )
+        own = ws.get("worker_degradations")
+        for plane, rows in sorted(own.items()) if isinstance(own, dict) else ():
+            _emit_degradations(b, rows, {"worker_job": "hl-worker" if plane == "all" else f"hl-worker-{plane}"})
     ctx.ws = ws
     ctx.testnet_frozen_disabled = testnet_frozen_disabled
     ctx.job_enabled_map = job_enabled_map
