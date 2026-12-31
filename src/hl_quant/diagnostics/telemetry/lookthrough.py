@@ -216,7 +216,7 @@ def _extract_ex_ante_sleeve_btc_beta(sname: str, s_doc: dict[str, Any] | None) -
     rt = dict_or_empty(s_doc.get("risk_telemetry"))
     for cand in (
         s_doc.get("net_btc_beta"),
-        s_doc.get("ex_ante_btc_beta"),
+        s_doc.get("ex_ante_beta_btc"),
         s_doc.get("beta_btc"),
         rt.get("net_btc_beta"),
     ):
