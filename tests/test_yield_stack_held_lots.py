@@ -434,8 +434,11 @@ def test_lots_closed_to_new_money_are_kept(tmp_path: Path, monkeypatch: pytest.M
         assert "missing" not in _stack(state)["reason"]
     before, after = _issuer_usd(bought), _issuer_usd(state)
     assert {"axis", "tori"} <= set(after) and after == {p: pytest.approx(usd, rel=0.003) for p, usd in before.items()}
-    # They go on earning their own yield.
-    assert after["axis"] / before["axis"] - 1.0 == pytest.approx(1.126 ** (11 / 8760) - 1.0, rel=0.2)
+    # They go on earning their own yield. Read from the ledger of the lots: the rebalance at 11 rounds weights to four
+    # digits, which moves a few dollars between the stack and Tier-0, and those are not income.
+    lots = state["open_leg_pnl"]["yield_stack"]
+    for issuer, apr in (("axis", 1.126), ("tori", 1.112)):
+        assert lots[issuer]["pnl"][0] / before[issuer] == pytest.approx(apr ** (11 / 8760) - 1.0, rel=0.005), issuer
 
 
 def test_a_larger_stack_puts_nothing_into_the_closed_lots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
