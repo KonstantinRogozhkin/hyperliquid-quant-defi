@@ -30,6 +30,7 @@ import math
 import re
 from typing import Any, NamedTuple
 
+from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import opt_finite_float
 from hl_quant.portfolio.issuer_peg import IssuerPegs, peg_factor
 from hl_quant.portfolio.pt_loop import PT_LOOP_FRICTION_PCT
@@ -43,7 +44,7 @@ _PT_DAYS_RE = re.compile(r",?\s*(\d+(?:\.\d+)?)d\)")
 _PT_LOOP_RE = re.compile(r"\s+Loop\s+(\d+(?:\.\d+)?)x")
 _ANY_LOOP_RE = re.compile(r"\bloop\s+(\d+(?:\.\d+)?)x", re.IGNORECASE)
 # A lot's maturity comes from whole days in the row name; two series of one PT are at least a week apart.
-_PT_SERIES_TOLERANCE_MS = 3 * MS_PER_DAY
+PT_SERIES_TOLERANCE_MS = 3 * MS_PER_DAY
 # A dearer quote is an empty pool or a broken route (PT-sUSDe on Monad: 44% on $10k in a $15M pool). It closes a
 # series to new money, but nobody would sell a held lot at it.
 MAX_EXIT_SWAP_BPS = 1_000.0
@@ -160,13 +161,23 @@ def mark_only_quotes(rows: Iterable[Any]) -> list[InstrumentQuote]:
     ]
 
 
+def lot_mark(lot: Mapping[str, Any], pt_yield_pct: float) -> PtMark:
+    """A mark of the very PT a lot holds, at a yield of the caller's."""
+    return PtMark(split_pt_loop(str(lot.get("instrument") or ""))[0], pt_yield_pct, int(lot["maturity_ms"]))
+
+
+def in_series(days: float | None, maturity_ms: int, now_ms: int) -> bool:
+    """Whether a quote with ``days`` to maturity is of the series that matures at ``maturity_ms``."""
+    return days is None or abs(now_ms + days * MS_PER_DAY - maturity_ms) <= PT_SERIES_TOLERANCE_MS
+
+
 def series_mark(marks: Iterable[PtMark], lot: Mapping[str, Any]) -> PtMark | None:
     """The live mark of the very series a fixed lot holds, matched by name and maturity."""
     maturity = lot.get("maturity_ms")
     if not lot.get("fixed") or not maturity:
         return None
     base, _ = split_pt_loop(str(lot.get("instrument") or ""))
-    near = [m for m in marks if m.instrument_id == base and abs(m.maturity_ms - int(maturity)) <= _PT_SERIES_TOLERANCE_MS]
+    near = [m for m in marks if m.instrument_id == base and abs(m.maturity_ms - int(maturity)) <= PT_SERIES_TOLERANCE_MS]
     return min(near, key=lambda m: abs(m.maturity_ms - int(maturity))) if near else None
 
 
@@ -337,6 +348,30 @@ def lot_interval_return(before: Mapping[str, Any], after: Mapping[str, Any], hou
         ret = carry = lot_return(instrument, y_now, hours)
     px_prev, px_now = float(before.get("asset_px") or 1.0), float(after.get("asset_px") or 1.0)
     return (1.0 + ret) * peg_factor(1.0, px_prev, px_now) - 1.0, carry
+
+
+def _agreed_jump_return(before: Mapping[str, Any], lot: Mapping[str, Any], now_ms: int) -> float:
+    """Return of a PT whose jump is booked this tick, as far as two snapshots agree on it (``portfolio.pt_series``).
+
+    That part had its second look, so the NAV guard need not hold the fund for another hour; it judges the rest.
+    """
+    jump = dict_or_empty(lot.get("pt_jump"))
+    leverage = split_pt_loop(str(lot.get("instrument") or ""))[1]
+    last, agreed = before.get("pt_yield_pct" if leverage > 1.0 else "mark_apr_pct"), jump.get("agreed_apr_pct")
+    if agreed is None or last is None or last != jump.get("from_apr_pct") or not lot.get("maturity_ms"):
+        return 0.0
+    years = (int(lot["maturity_ms"]) - now_ms) / MS_PER_YEAR
+    return leverage * (pt_price(float(agreed), years) / pt_price(float(last), years) - 1.0)
+
+
+def _untraded_reason(unquoted: list[str], weak: list[str], pegs: IssuerPegs) -> str:
+    """Why the mix is not re-optimized: a price jump that waits for a second look, no quote, or a weak issuer."""
+    waiting = sorted(pegs.waiting & {*unquoted, *weak})
+    if waiting:
+        return f"held_unconfirmed_mark({','.join(waiting)})"
+    if unquoted:
+        return f"held_unquoted({','.join(unquoted)})"
+    return f"{'held_pt_discount' if pegs.discounted.issuperset(weak) else 'held_weak_peg'}({','.join(weak)})"
 
 
 def _with_swap_cost(lot: dict[str, Any], own: PtMark | None, limit_bps: float = math.inf) -> None:
@@ -655,6 +690,8 @@ def _accrue_lots(
         lots[p] = lot
     settled_ret = 0.0
     for p, lot in lots.items():
+        if held_lots and "pt_jump" in lot:
+            settled_ret += held[p] * _agreed_jump_return(held_lots[p], lot, now_ms)
         px_prev = float(lot.get("asset_px") or 1.0)
         px_now = pegs.marks.get(p, px_prev)
         if px_now != px_prev:
@@ -719,7 +756,7 @@ def resolve_held_mix(
         _with_swap_cost(new_lot, series_mark(marks, new_lot))
         if pegs.marks.get(p, 1.0) < 1.0:
             new_lot["asset_px"] = round(pegs.marks[p], 6)
-    if not protocol_aprs or alloc_usd <= 0.0:
+    if alloc_usd <= 0.0 or not (protocol_aprs or any(series_mark(marks, lot) for lot in (held_lots or {}).values())):
         # No quotes to price the held mix: keep it for the next tick and accrue the fallback rate.
         frac = dict(target_fractions) if adopts_target else held
         lots = target_lots if adopts_target else {p: dict(v) for p, v in (held_lots or {}).items() if p in frac}
@@ -885,7 +922,7 @@ def resolve_held_mix(
                 continue
             if lot is not None and (
                 lot.get("instrument") != new["instrument"]
-                or abs(int(lot.get("maturity_ms") or 0) - int(new.get("maturity_ms") or 0)) > _PT_SERIES_TOLERANCE_MS
+                or abs(int(lot.get("maturity_ms") or 0) - int(new.get("maturity_ms") or 0)) > PT_SERIES_TOLERANCE_MS
             ):
                 continue
             cap = protocol_cap(p) / alloc_weight if alloc_weight > 0.0 else 0.0
@@ -923,10 +960,8 @@ def resolve_held_mix(
         else (
             "matured"
             if matured
-            else f"held_unquoted({','.join(unquoted)})"
-            if unquoted
-            else f"{'held_pt_discount' if pegs.discounted.issuperset(weak) else 'held_weak_peg'}({','.join(weak)})"
-            if weak
+            else _untraded_reason(unquoted, weak, pegs)
+            if unquoted or weak
             else "held"
         )
     )

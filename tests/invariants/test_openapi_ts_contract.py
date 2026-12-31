@@ -21,6 +21,20 @@ from scripts.lib.ts_type_sources import load_ts_types
 FRONTEND_SRC = contract_checker.DEFAULT_TYPES_TS.parent
 
 
+@pytest.fixture(scope="module")
+def seeded_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """What the check seeds before it reads the portfolio payloads: three fund ticks and every enabled portfolio."""
+    root = tmp_path_factory.mktemp("seeded")
+    contract_checker.seed_contract_data_root(root)
+    return root
+
+
+@pytest.fixture(autouse=True)
+def seed_once(seeded_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Five tests run the whole check. Each gets its own copy of the seeded files instead of 40 ticks of its own."""
+    monkeypatch.setattr(contract_checker, "seed_contract_data_root", lambda root: shutil.copytree(seeded_root, root, dirs_exist_ok=True))
+
+
 def _copy_types(tmp_path: Path, mutations: dict[str, list[tuple[str, str]]] | None = None) -> Path:
     """A copy of the SPA's type files with ``{file: [(old, new), ...]}`` replaced; returns the copied ``types.ts``."""
     tmp_path.mkdir(exist_ok=True)

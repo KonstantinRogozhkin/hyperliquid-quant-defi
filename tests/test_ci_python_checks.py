@@ -45,9 +45,34 @@ def test_parts_hold_every_test_file_exactly_once(parts: int, pytestconfig: pytes
     files = shard.test_files()
     expected = {p.relative_to(ROOT) for p in (ROOT / "tests").rglob("*.py") if p.name.startswith("test_") or p.stem.endswith("_test")}
     assert set(files) == expected and len(files) > 400
-    split = shard.split({p: (ROOT / p).stat().st_size for p in files}, parts)
+    split = shard.split(shard.weights(files, shard.read_durations()), parts)
     assert len(split) == parts and all(split)
     assert sorted(p for part in split for p in part) == sorted(files)
+
+
+def test_parts_carry_the_same_work(tmp_path: Path) -> None:
+    """By size one part had two and a half times the work of the others: its slowest file is not its largest."""
+    shard = _script("ci_test_shard")
+    files, recorded = shard.test_files(), shard.read_durations()
+    gone = sorted(set(recorded) - {p.as_posix() for p in files})
+    assert recorded and not gone, f"renamed or deleted: fix these lines of tests/fixtures/test_durations.json: {gone}"
+    load = [sum(shard.weights(part, recorded).values()) for part in shard.split(shard.weights(files, recorded), 3)]
+    assert max(load) < 1.05 * min(load)
+    # A new file is a quick one until it is recorded, and a broken record still deals out every file.
+    assert shard.weights([Path("tests/test_new.py")], recorded) == {Path("tests/test_new.py"): shard.QUICK_FILE_S}
+    broken = tmp_path / "durations.json"
+    for text in ("{", "[1]", '{"tests/test_a.py": "slow"}'):
+        broken.write_text(text, encoding="utf-8")
+        assert shard.read_durations(broken) == {}
+    assert shard.read_durations(tmp_path / "missing.json") == {}
+
+
+def test_a_partial_recording_keeps_the_other_files() -> None:
+    recorder = importlib.import_module("scripts.lib.record_test_durations")
+    here, other = "tests/test_ci_python_checks.py", "tests/test_common_io_num.py"
+    old = {here: 9.0, other: 4.0, "tests/test_deleted.py": 7.0}
+    assert recorder.merged(old, {here: 2.04}) == {here: 2.0, other: 4.0}
+    assert recorder.merged(old, {here: 0.4}) == {other: 4.0}  # quick now, so it needs no record
 
 
 def test_a_part_out_of_range_or_empty_fails(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

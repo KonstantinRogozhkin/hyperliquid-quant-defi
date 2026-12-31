@@ -48,7 +48,7 @@ _BASELINE: dict[str, int] = {
     "diagnostics/invariants/__init__.py": 1,
     "hl_counterfactual.py": 1,
     "hl_portfolio_dashboard.py": 1,
-    "hl_portfolio_netting.py": 2,
+    "hl_portfolio_netting.py": 1,
     "hl_testnet_executor.py": 2,
     "hl_xs_meta_combiner.py": 1,
     "portfolio/shadow_sleeve_exposures.py": 1,
