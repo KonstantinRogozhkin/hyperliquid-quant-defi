@@ -12,6 +12,7 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.order_ledger_files import read_order_timing
 from hl_quant.analytics._shared import is_dry_run_audit_rec
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
@@ -49,7 +50,7 @@ def compute_execution_funnel_and_te(
 ) -> dict[str, Any]:
     """Compute execution order funnel, ACK/fill latencies, and tracking-error decomposition.
 
-    Falls back to ``hl_order_ledger/summary.json`` tagged ``venue="hl_shadow_ledger"``
+    Falls back to the daemon's ``hl_order_ledger`` summary tagged ``venue="hl_shadow_ledger"``
     whenever live/testnet order logs are absent or contain zero orders so execution
     telemetry panels never render empty/NO DATA.
     """
@@ -132,7 +133,7 @@ def compute_execution_funnel_and_te(
         ledger_sum = (
             ov["order_ledger_summary"]
             if isinstance(ov.get("order_ledger_summary"), dict)
-            else _read_json(data_root / "hl_order_ledger" / "summary.json")
+            else read_order_timing(data_root)
         )
         if isinstance(ledger_sum, dict) and ledger_sum:
             st_counts = (

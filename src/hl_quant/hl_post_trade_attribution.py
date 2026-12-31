@@ -21,9 +21,11 @@ import pandas as pd
 
 from hl_quant.risk.beta_helpers import estimate_coin_btc_beta as _estimate_coin_btc_beta
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.parquet import read_parquet_cached
 from hl_quant.domain.instruments import canonicalize_coin, is_hip3_growth_market
 from hl_quant.execution.alo_fill_rate import count_audit_alo_fills
 from hl_quant.execution.contracts import TESTNET_INFO_URL as TESTNET_INFO_URL, extract_hl_order_statuses
+from hl_quant.execution.paper_window import paper_window
 from hl_quant.execution.testnet.audit_ids import load_logged_order_oids
 
 
@@ -1588,12 +1590,8 @@ def compute_post_trade_attribution(
             pass
     eq_hist_pts.sort(key=lambda x: x[0])
 
-    paper_ticks_df: pd.DataFrame | None = None
-    if paper_dir is not None and (paper_dir / "ticks.parquet").is_file():
-        try:
-            paper_ticks_df = pd.read_parquet(paper_dir / "ticks.parquet")
-        except Exception:
-            paper_ticks_df = None
+    paper_ticks_df = read_parquet_cached(paper_dir / "ticks.parquet") if paper_dir is not None else None
+    paper_trades_df = read_parquet_cached(paper_dir / "trades.parquet") if paper_dir is not None else None
     has_non_usdc_spot_bal = any(
         isinstance(b, dict)
         and str(b.get("coin") or "").strip().upper() not in {"", "USDC"}
@@ -1678,7 +1676,7 @@ def compute_post_trade_attribution(
                 best_dist = dist
                 base_pt = pt_e
         mtm_boundary_available = False
-        w_live_ret_pct: float | None = None
+        w_live_ret_pct = w_base_eq = None  # the return and the equity it is measured on
         ledger_complete_flag = bool(snapshot.get("ledger_complete", ledger_rows is not None))
         if base_pt is not None and base_pt[1] > 0.0:
             b_ts, b_eq, b_flow = base_pt
@@ -1697,7 +1695,7 @@ def compute_post_trade_attribution(
                 flow_known = True
             if flow_known:
                 mtm_pnl = (total_eq - b_eq) - win_ext_flow
-                w_live_ret_pct = round((mtm_pnl / b_eq) * 100.0, 4)
+                w_live_ret_pct, w_base_eq = round((mtm_pnl / b_eq) * 100.0, 4), round(b_eq, 4)
                 w_net_pnl = mtm_pnl
                 mtm_boundary_available = True
         elif (
@@ -1718,36 +1716,11 @@ def compute_post_trade_attribution(
             win_flow_fb = float(net_external_usdc_flow_usd(win_ledger_fb, acct_addr_str) or 0.0)
             start_eq_fb = total_eq - w_net_pnl - win_flow_fb
             if start_eq_fb > 1.0:
-                w_live_ret_pct = round((w_net_pnl / start_eq_fb) * 100.0, 4)
+                w_live_ret_pct, w_base_eq = round((w_net_pnl / start_eq_fb) * 100.0, 4), round(start_eq_fb, 4)
                 mtm_boundary_available = True
-        w_paper_ret_pct: float | None = None
-        if paper_ticks_df is not None and not paper_ticks_df.empty and "equity_usd" in paper_ticks_df.columns:
-            ts_col_w = "tick_ms" if "tick_ms" in paper_ticks_df.columns else ("ts_ms" if "ts_ms" in paper_ticks_df.columns else None)
-            if ts_col_w:
-                df_p_sorted = paper_ticks_df.sort_values(ts_col_w)
-                p_ts_arr = df_p_sorted[ts_col_w].astype(float).tolist()
-                p_eq_arr = df_p_sorted["equity_usd"].astype(float).tolist()
-                # Find paper start & end ticks tightly aligned within +/- max_align_ms of w_cut and obs_ms_eff
-                p0_idx: int | None = None
-                p0_best_dist: int | None = None
-                p1_idx: int | None = None
-                p1_best_dist: int | None = None
-                for idx_p, pt_ms in enumerate(p_ts_arr):
-                    pt_i = int(pt_ms)
-                    if pt_i < obs_ms_eff:
-                        dist_p0 = abs(pt_i - w_cut)
-                        if dist_p0 <= max_align_ms and (p0_best_dist is None or dist_p0 < p0_best_dist):
-                            p0_best_dist = dist_p0
-                            p0_idx = idx_p
-                    dist_p1 = abs(pt_i - obs_ms_eff)
-                    if pt_i <= obs_ms_eff + max_align_ms and dist_p1 <= max_align_ms and (p1_best_dist is None or dist_p1 < p1_best_dist):
-                        p1_best_dist = dist_p1
-                        p1_idx = idx_p
-                if p0_idx is not None and p1_idx is not None and p1_idx > p0_idx:
-                    p0 = _f(p_eq_arr[p0_idx])
-                    p1 = _f(p_eq_arr[p1_idx])
-                    if p0 > 0.0 and p_ts_arr[p1_idx] > p_ts_arr[p0_idx]:
-                        w_paper_ret_pct = round((p1 / p0 - 1.0) * 100.0, 4)
+        paper = paper_window(
+            paper_ticks_df, paper_trades_df, start_ms=w_cut, end_ms=obs_ms_eff, max_align_ms=max_align_ms
+        )
         w_per_coin = [
             {
                 "coin": ck,
@@ -1770,8 +1743,8 @@ def compute_post_trade_attribution(
             "funding_pnl_usd": round(w_fund_tot, 4),
             "fees_usd": round(-w_fees, 4),
             "net_pnl_usd": round(w_net_pnl, 4),
-            "testnet_return_pct": w_live_ret_pct,
-            "paper_return_pct": w_paper_ret_pct,
+            "testnet_return_pct": w_live_ret_pct, "testnet_start_equity_usd": w_base_eq,
+            **paper,
             "vw_markout_bps": round(w_mk_num / w_mk_den, 2) if w_mk_den > 0 else None,
             "vw_deconfounded_markout_bps": round(w_dmk_num / w_dmk_den, 2) if w_dmk_den > 0 else None,
             "per_coin": w_per_coin,

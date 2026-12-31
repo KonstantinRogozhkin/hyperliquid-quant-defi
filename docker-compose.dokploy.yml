@@ -58,6 +58,8 @@ services:
 
   worker:
     image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-konstantinrogozhkin}/hl-worker:sha-${DEPLOY_SHA:?set DEPLOY_SHA}
+    # PID 1 has to reap the orphans a job leaves behind; the scheduler waits only for its own children.
+    init: true
     environment:
       HL_DATA_DIR: /app/data
       HL_DATA_ROOT: /app/data/paper

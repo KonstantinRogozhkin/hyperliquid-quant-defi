@@ -185,6 +185,9 @@ class SleeveStateRow(BaseModel):
     is_xs_cluster: bool = False
     is_passive: bool = False
     lockup_hours_remaining: float = 0.0
+    # The part of ``current_weight`` the vault does not pay out yet. 0 in a packet recorded without it: the executor
+    # holds the locked part back by itself, so an unknown lock is no reason to reject a decision.
+    locked_weight: float = 0.0
     rebalance_cost_bps_oneway: float = 0.0
     # Notional the executor trades (and pays ``rebalance_cost_bps_oneway`` on) per $1 moved into / out of the sleeve.
     traded_notional_buy: float | None = None
@@ -536,6 +539,27 @@ def _execution_rules(
     )
 
 
+def _hlp_lockup(state: Mapping[str, Any], cfg: AutopilotConfig, *, nav: float, ts_ms: int) -> tuple[float, float]:
+    """``(hours left, weight)`` of the HLP deposits still inside the lockup, the only vault that has one.
+
+    Counted as the executor does before it sells (``FundHoldings.locked_hlp_weight``): each deposit is free on its own
+    date, and a lock below its dust limit holds nothing back.
+    """
+    at = ts_ms if ts_ms > 0 else as_int(state.get("last_tick_ms"))
+    weight = max(0.0, as_float(dict_or_empty(state.get("actual_weights")).get(HLP_RESERVE)))
+    gross = as_float(state.get("gross_equity_usd"), nav)
+    deposits = [(as_int(t.get("ts_ms")), as_float(t.get("amount_usd"))) for t in state.get("hlp_tranches") or [] if isinstance(t, Mapping)]
+    if not deposits:
+        deposits = [(as_int(state.get("hlp_last_deposit_ts_ms")), weight * gross)]
+    lockup_ms = max(0.0, cfg.hlp_lockup_hours) * 3_600_000.0
+    locked = {ms: usd for ms, usd in deposits if ms > 0 and usd > 0.0 and at - ms < lockup_ms}
+    total = sum(max(0.0, usd) for _ms, usd in deposits)
+    share = sum(usd for ms, usd in deposits if ms in locked) / total if total > 0.0 else 0.0
+    if share * weight * gross < max(10.0, 0.0005 * gross):
+        return 0.0, 0.0
+    return min(lockup_ms, lockup_ms - (at - max(locked))) / 3_600_000.0, share * weight
+
+
 def build_fund_state_packet(
     *,
     sleeves: Mapping[str, Mapping[str, Any]],
@@ -658,9 +682,7 @@ def build_fund_state_packet(
             or "active_models" in info
         ):
             grad_stage = str(_evaluate_promoted_pool_for_autopilot(dict(info), cfg).get("stage") or "") or None
-        lockup_h = max(0.0, as_float(info.get("lockup_hours_remaining")))
-        if name == "hlp_savings_reserve" and lockup_h <= 0.0:
-            lockup_h = max(0.0, as_float(state.get("hlp_lockup_hours_remaining")))
+        lockup_h, locked_w = _hlp_lockup(state, cfg, nav=nav, ts_ms=ts_ms) if name == HLP_RESERVE else (0.0, 0.0)
         coin_exp = (sleeve_exposures or {}).get(name) or info.get("coin_exposures")
         parsed_coin_exp = (
             {str(c): round(as_float(v), 6) for c, v in coin_exp.items()}
@@ -705,6 +727,7 @@ def build_fund_state_packet(
                 is_xs_cluster=name in XS,
                 is_passive=name in passive_set,
                 lockup_hours_remaining=round(lockup_h, 2),
+                locked_weight=round(locked_w, 6),
                 rebalance_cost_bps_oneway=round(max(0.0, reb_bps), 3),
                 traded_notional_buy=1.0
                 if name in passive_set

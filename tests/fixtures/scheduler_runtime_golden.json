@@ -110,6 +110,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:45 UTC"
     },
     {
@@ -131,6 +132,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -152,6 +154,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:05 UTC"
     },
     {
@@ -173,6 +176,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:10 UTC"
     },
     {
@@ -194,6 +198,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:52 UTC"
     },
     {
@@ -215,6 +220,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:53 UTC"
     },
     {
@@ -236,6 +242,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:49 UTC"
     },
     {
@@ -257,6 +264,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:52 UTC"
     },
     {
@@ -278,6 +286,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -299,6 +308,7 @@
      "runs_failed": 1,
      "alerted_failed": true,
      "last_failure_alert_utc": "<UTC>",
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:54 UTC"
     },
     {
@@ -320,6 +330,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
@@ -341,6 +352,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:57 UTC"
     },
     {
@@ -362,6 +374,7 @@
      "runs_failed": 2,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:29 UTC"
     },
     {
@@ -383,6 +396,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:44 UTC"
     },
     {
@@ -404,6 +418,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:31 UTC"
     },
     {
@@ -425,6 +440,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:56 UTC"
     },
     {
@@ -446,6 +462,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:32 UTC"
     },
     {
@@ -467,6 +484,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:35 UTC"
     },
     {
@@ -488,6 +506,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:42 UTC"
     },
     {
@@ -509,6 +528,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:40 UTC"
     },
     {
@@ -530,6 +550,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
@@ -551,6 +572,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
@@ -572,6 +594,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 14:18 UTC"
     },
     {
@@ -593,6 +616,7 @@
      "runs_failed": 1,
      "alerted_failed": true,
      "last_failure_alert_utc": "<UTC>",
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:23 UTC"
     },
     {
@@ -614,6 +638,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:56:30 UTC"
     },
     {
@@ -635,6 +660,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:34 UTC"
     },
     {
@@ -656,6 +682,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:03 UTC"
     },
     {
@@ -677,6 +704,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:11 UTC"
     },
     {
@@ -698,6 +726,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:06 UTC"
     },
     {
@@ -719,6 +748,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:16 UTC"
     },
     {
@@ -740,6 +770,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:38 UTC"
     },
     {
@@ -761,6 +792,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:12 UTC"
     },
     {
@@ -782,6 +814,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-02 05:34 UTC"
     },
     {
@@ -803,6 +836,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:22 UTC"
     },
     {
@@ -824,6 +858,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:47 UTC"
     },
     {
@@ -845,6 +880,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:54 UTC"
     },
     {
@@ -866,6 +902,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:46 UTC"
     },
     {
@@ -887,6 +924,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:21 UTC"
     },
     {
@@ -908,6 +946,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:28 UTC"
     },
     {
@@ -929,6 +968,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:33 UTC"
     },
     {
@@ -950,6 +990,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:36 UTC"
     },
     {
@@ -971,6 +1012,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:51 UTC"
     },
     {
@@ -992,6 +1034,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:43 UTC"
     },
     {
@@ -1013,6 +1056,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
@@ -1034,6 +1078,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -1055,6 +1100,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:07 UTC"
     },
     {
@@ -1076,6 +1122,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 21:45 UTC"
     },
     {
@@ -1097,9 +1144,11 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-02 10:58 UTC"
     }
-   ]
+   ],
+   "data_disk_free_bytes": "<NUM>"
   },
   "runs": [
    {
@@ -2002,6 +2051,7 @@
    "runs_failed": 0,
    "alerted_failed": false,
    "last_failure_alert_utc": null,
+   "enabled_since_utc": "<UTC>",
    "next_run_utc": "2026-12-01 13:23 UTC",
    "flock_skips": 1
   },
@@ -2024,6 +2074,7 @@
    "runs_failed": 0,
    "alerted_failed": false,
    "last_failure_alert_utc": null,
+   "enabled_since_utc": "<UTC>",
    "next_run_utc": "2026-12-01 12:44 UTC"
   },
   "lock_files": [
@@ -2114,6 +2165,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:45 UTC"
     },
     {
@@ -2135,6 +2187,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -2156,6 +2209,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:05 UTC"
     },
     {
@@ -2177,6 +2231,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:10 UTC"
     },
     {
@@ -2198,6 +2253,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:52 UTC"
     },
     {
@@ -2219,6 +2275,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:53 UTC"
     },
     {
@@ -2240,6 +2297,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:49 UTC"
     },
     {
@@ -2261,6 +2319,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:52 UTC"
     },
     {
@@ -2282,6 +2341,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -2303,6 +2363,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:54 UTC"
     },
     {
@@ -2324,6 +2385,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
@@ -2345,6 +2407,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:57 UTC"
     },
     {
@@ -2366,6 +2429,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:29 UTC"
     },
     {
@@ -2387,6 +2451,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:44 UTC"
     },
     {
@@ -2408,6 +2473,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:31 UTC"
     },
     {
@@ -2429,6 +2495,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:56 UTC"
     },
     {
@@ -2450,6 +2517,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:32 UTC"
     },
     {
@@ -2471,6 +2539,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:35 UTC"
     },
     {
@@ -2492,6 +2561,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:42 UTC"
     },
     {
@@ -2513,6 +2583,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:40 UTC"
     },
     {
@@ -2534,6 +2605,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
@@ -2555,6 +2627,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
@@ -2576,6 +2649,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 14:18 UTC"
     },
     {
@@ -2597,6 +2671,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:23 UTC"
     },
     {
@@ -2618,6 +2693,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:56:30 UTC"
     },
     {
@@ -2639,6 +2715,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:34 UTC"
     },
     {
@@ -2660,6 +2737,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:03 UTC"
     },
     {
@@ -2681,6 +2759,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:11 UTC"
     },
     {
@@ -2702,6 +2781,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:06 UTC"
     },
     {
@@ -2723,6 +2803,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:16 UTC"
     },
     {
@@ -2744,6 +2825,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:38 UTC"
     },
     {
@@ -2765,6 +2847,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:12 UTC"
     },
     {
@@ -2786,6 +2869,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-02 05:34 UTC"
     },
     {
@@ -2807,6 +2891,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:22 UTC"
     },
     {
@@ -2828,6 +2913,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:47 UTC"
     },
     {
@@ -2849,6 +2935,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:54 UTC"
     },
     {
@@ -2870,6 +2957,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:46 UTC"
     },
     {
@@ -2891,6 +2979,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:21 UTC"
     },
     {
@@ -2912,6 +3001,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:28 UTC"
     },
     {
@@ -2933,6 +3023,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:33 UTC"
     },
     {
@@ -2954,6 +3045,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:36 UTC"
     },
     {
@@ -2975,6 +3067,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:51 UTC"
     },
     {
@@ -2996,6 +3089,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:43 UTC"
     },
     {
@@ -3017,6 +3111,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
@@ -3038,6 +3133,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -3059,6 +3155,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:07 UTC"
     },
     {
@@ -3080,6 +3177,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 21:45 UTC"
     },
     {
@@ -3101,9 +3199,11 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-02 10:58 UTC"
     }
    ],
+   "data_disk_free_bytes": "<NUM>",
    "planes": {
     "execution": {
      "started_at_utc": "<UTC>",
@@ -3150,6 +3250,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:45 UTC"
     },
     {
@@ -3171,6 +3272,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -3192,6 +3294,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:05 UTC"
     },
     {
@@ -3213,6 +3316,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:49 UTC"
     },
     {
@@ -3234,6 +3338,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:52 UTC"
     },
     {
@@ -3255,6 +3360,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -3276,6 +3382,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:54 UTC"
     },
     {
@@ -3297,6 +3404,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
@@ -3318,6 +3426,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:57 UTC"
     },
     {
@@ -3339,6 +3448,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:29 UTC"
     },
     {
@@ -3360,6 +3470,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:31 UTC"
     },
     {
@@ -3381,6 +3492,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:32 UTC"
     },
     {
@@ -3402,6 +3514,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:35 UTC"
     },
     {
@@ -3423,6 +3536,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:40 UTC"
     },
     {
@@ -3444,6 +3558,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:55 UTC"
     },
     {
@@ -3465,6 +3580,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
@@ -3486,6 +3602,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 14:18 UTC"
     },
     {
@@ -3507,6 +3624,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:23 UTC"
     },
     {
@@ -3528,6 +3646,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:34 UTC"
     },
     {
@@ -3549,6 +3668,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:03 UTC"
     },
     {
@@ -3570,6 +3690,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:11 UTC"
     },
     {
@@ -3591,6 +3712,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:06 UTC"
     },
     {
@@ -3612,6 +3734,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:16 UTC"
     },
     {
@@ -3633,6 +3756,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:38 UTC"
     },
     {
@@ -3654,6 +3778,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:12 UTC"
     },
     {
@@ -3675,6 +3800,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-02 05:34 UTC"
     },
     {
@@ -3696,6 +3822,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:22 UTC"
     },
     {
@@ -3717,6 +3844,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:46 UTC"
     },
     {
@@ -3738,6 +3866,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:21 UTC"
     },
     {
@@ -3759,6 +3888,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:28 UTC"
     },
     {
@@ -3780,6 +3910,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:33 UTC"
     },
     {
@@ -3801,6 +3932,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 13:36 UTC"
     },
     {
@@ -3822,6 +3954,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:51 UTC"
     },
     {
@@ -3843,6 +3976,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:43 UTC"
     },
     {
@@ -3864,6 +3998,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:48 UTC"
     },
     {
@@ -3885,6 +4020,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
@@ -3906,6 +4042,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 16:07 UTC"
     },
     {
@@ -3927,6 +4064,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 21:45 UTC"
     },
     {
@@ -3948,6 +4086,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-02 10:58 UTC"
     },
     {
@@ -3969,6 +4108,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 16:10 UTC"
     },
     {
@@ -3990,6 +4130,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:52 UTC"
     },
     {
@@ -4011,6 +4152,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:53 UTC"
     },
     {
@@ -4032,6 +4174,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:44 UTC"
     },
     {
@@ -4053,6 +4196,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:56 UTC"
     },
     {
@@ -4074,6 +4218,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:42 UTC"
     },
     {
@@ -4095,6 +4240,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": "<UTC>",
      "next_run_utc": "2026-12-01 12:56:30 UTC"
     },
     {
@@ -4116,6 +4262,7 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:47 UTC"
     },
     {
@@ -4137,9 +4284,11 @@
      "runs_failed": 0,
      "alerted_failed": false,
      "last_failure_alert_utc": null,
+     "enabled_since_utc": null,
      "next_run_utc": "2026-12-01 12:54 UTC"
     }
    ],
+   "data_disk_free_bytes": "<NUM>",
    "planes": {
     "execution": {
      "started_at_utc": "<UTC>",

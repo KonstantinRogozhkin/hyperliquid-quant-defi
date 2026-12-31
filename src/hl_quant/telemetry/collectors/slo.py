@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.order_ledger_files import read_order_timing
 from hl_quant.telemetry.core import (
     _first_num,
     _num,
@@ -156,7 +157,7 @@ def _emit_silent_degradation_slo_metrics(
     Strictly read-only JSON/JSONL reads when ``data_root`` is supplied (zero sqlite3 imports).
     """
     root = Path(data_root) if data_root is not None else None
-    ledger_doc = _read_optional_json(root / "hl_order_ledger" / "summary.json") if root is not None else None
+    ledger_doc = read_order_timing(root) if root is not None else None
     ll_doc = _read_optional_json(root / "hl_low_latency_runner" / "state.json") if root is not None else None
     exec_doc: dict[str, Any] | None = None
     if root is not None:

@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.order_ledger_files import ORDER_LEDGER_SUMMARY, SHADOW_LEDGER_SUMMARY
 from hl_quant.telemetry.core import _int_opt, _num, _read_optional_json
 
 
 V2_ARCHITECTURE_ARTIFACT_PATHS: dict[str, str] = {
-    "order_ledger": "hl_order_ledger/summary.json",
+    "order_ledger": ORDER_LEDGER_SUMMARY,
     "market_data_bus": "hl_market_data_bus/snapshot.json",
     "low_latency_runner": "hl_low_latency_runner/state.json",
 }
@@ -39,8 +40,10 @@ def read_v2_architecture_summary(
     reader = json_reader or _read_optional_json
     now = now_utc or datetime.now(tz=timezone.utc)
 
-    # 1. OrderLedger atomic JSON summary (never open .sqlite3!)
-    ledger_doc = reader(root / V2_ARCHITECTURE_ARTIFACT_PATHS["order_ledger"])
+    # 1. OrderLedger atomic JSON summary (never open .sqlite3!): the executor and the daemon write one ledger,
+    # each to its own file. The later export knows more of it.
+    ledger_docs = [reader(root / rel) for rel in (ORDER_LEDGER_SUMMARY, SHADOW_LEDGER_SUMMARY)]
+    ledger_doc = max((d for d in ledger_docs if isinstance(d, dict)), key=lambda d: _snapshot_ts_ms(d) or 0, default=None)
     if isinstance(ledger_doc, dict):
         open_orders_cnt = _int_opt(ledger_doc.get("open_orders_count"))
         if open_orders_cnt is None:

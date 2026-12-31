@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from hl_quant.telemetry.core import MetricsContext, _num, _parse_utc_timestamp, _PromBuilder
 
 
@@ -19,6 +21,63 @@ def collect_build_info(b: _PromBuilder, ctx: MetricsContext) -> None:
                 "sha": str(build.get("sha", "dev"))[:12],
             },
         )
+
+
+def _emit_degradations(b: _PromBuilder, rows: Any, labels: dict[str, str], *, active_job: bool = False) -> None:
+    """One table of ``hl_quant.scheduling.degradations``: totals and, for a job on a schedule, how long the series lasts."""
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or not row.get("module") or not row.get("op"):
+            continue
+        lbl = {**labels, "module": str(row["module"]), "op": str(row["op"])}
+        b.emit(
+            "hl_degradations_total",
+            row.get("total"),
+            metric_type="counter",
+            help_text="Best-effort reads that fell back to an empty or default value, per worker job, module and operation",
+            labels=lbl,
+        )
+        if not active_job:
+            continue
+        since, last = _parse_utc_timestamp(row.get("since_utc")), _parse_utc_timestamp(row.get("last_utc"))
+        b.emit(
+            "hl_degradation_streak_seconds",
+            max(0.0, (last - since).total_seconds()) if since is not None and last is not None else 0.0,
+            help_text="Time between the first and the last run of an unbroken series of runs with this fallback (0 after a clean run)",
+            labels=lbl,
+        )
+
+
+def _emit_live_stop_watch(b: _PromBuilder, ws: dict[str, Any]) -> None:
+    """The thread that checks paper stops between ticks. No samples while it is switched off."""
+    watch = ws.get("live_stop_watch")
+    if not isinstance(watch, dict):
+        return
+    b.emit(
+        "hl_live_stop_watch_failed_passes",
+        watch.get("failed_passes"),
+        help_text="Passes of the live stop watch in a row that could not check every book (one pass every 15 seconds)",
+    )
+    last_ok, heartbeat = _parse_utc_timestamp(watch.get("last_ok_utc")), _parse_utc_timestamp(ws.get("heartbeat_utc"))
+    if last_ok is not None and heartbeat is not None:
+        # Against the heartbeat, not the clock: a stopped worker has its own alert.
+        b.emit(
+            "hl_live_stop_watch_ok_age_seconds",
+            max(0.0, (heartbeat - last_ok).total_seconds()),
+            help_text="Seconds from the last pass of the live stop watch that checked every book to the worker heartbeat",
+        )
+
+
+def _emit_worker_process(b: _PromBuilder, ws: dict[str, Any]) -> None:
+    """What the worker says about its own process, next to its jobs."""
+    _emit_live_stop_watch(b, ws)
+    b.emit(
+        "hl_data_disk_free_bytes",
+        ws.get("data_disk_free_bytes"),
+        help_text="Free space on the disk of the paper ledgers, in bytes",
+    )
+    own = ws.get("worker_degradations")
+    for plane, rows in sorted(own.items()) if isinstance(own, dict) else ():
+        _emit_degradations(b, rows, {"worker_job": "hl-worker" if plane == "all" else f"hl-worker-{plane}"})
 
 
 def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
@@ -177,6 +236,8 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
                         help_text="1 if the last off-schedule run of one part of the job (a book's stops, one portfolio) failed",
                         labels={**lbl, "partial": str(partial)},
                     )
+                    _emit_degradations(b, run.get("degradations"), {**lbl, "partial": str(partial)})
+            _emit_degradations(b, job.get("degradations"), lbl, active_job=bool(job.get("enabled")))
             b.emit(
                 "hl_worker_job_runs_ok_total",
                 job.get("runs_ok"),
@@ -209,6 +270,7 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
                     help_text="Worker job execution phase lag in seconds relative to its target market cron window",
                     labels=lbl,
                 )
+        _emit_worker_process(b, ws)
     ctx.ws = ws
     ctx.testnet_frozen_disabled = testnet_frozen_disabled
     ctx.job_enabled_map = job_enabled_map
@@ -244,6 +306,12 @@ def collect_artifact_freshness(b: _PromBuilder, ctx: MetricsContext) -> None:
                 art_enabled = True
             b.emit("hl_artifact_exists", bool(info.get("exists")), help_text="1 if telemetry artifact exists", labels=lbl)
             b.emit("hl_artifact_age_minutes", info.get("age_minutes"), help_text="Artifact age in minutes", labels=lbl)
+            b.emit(
+                "hl_artifact_sla_minutes",
+                info.get("expected_sla_minutes"),
+                help_text="Age in minutes past which this artifact counts as stale",
+                labels=lbl,
+            )
             b.emit(
                 "hl_artifact_enabled",
                 1.0 if art_enabled else 0.0,

@@ -62,7 +62,7 @@ def fetch_traded_range(
         resp = client.post(info_url, json={"type": "candleSnapshot", "req": req}, timeout=8.0)
         rows = resp.json() if resp.status_code == 200 else None
     except (httpx.HTTPError, ValueError) as exc:
-        note_degraded(__name__, f"candles.{coin}", exc)
+        note_degraded(__name__, f"candles:{coin}", exc)
         return None
     if not isinstance(rows, list):
         return None

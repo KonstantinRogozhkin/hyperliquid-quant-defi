@@ -50,6 +50,8 @@ services:
 
   worker:
     profiles: ["worker"]
+    # PID 1 has to reap the orphans a job leaves behind; the scheduler waits only for its own children.
+    init: true
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
@@ -138,6 +140,7 @@ services:
 
   worker-exec:
     profiles: ["v2-planes"]
+    init: true
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
@@ -165,6 +168,7 @@ services:
 
   worker-batch:
     profiles: ["v2-planes"]
+    init: true
     build:
       context: .
       dockerfile: docker/backend.Dockerfile

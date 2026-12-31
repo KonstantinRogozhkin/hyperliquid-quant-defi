@@ -764,9 +764,11 @@ def compute_job_phase_sla(
 
     # The phase check only sees the last run, so a job that stopped starting looks on time for ever.
     now = now_utc or datetime.now(tz=timezone.utc)
+    # A job that has never started, or was off for a while, is due from the moment it was switched on.
     overdue_sec: float | None = None
-    if enabled and ref_dt is not None and process_status != "running":
-        overdue_sec = _missed_run_overdue_sec(ref_dt, now, eff_mins, eff_hours, _slot_second)
+    due_from = max((dt for dt in (ref_dt, _parse_utc_dt(job.get("enabled_since_utc"))) if dt is not None), default=None)
+    if enabled and due_from is not None and process_status != "running":
+        overdue_sec = _missed_run_overdue_sec(due_from, now, eff_mins, eff_hours, _slot_second)
     if overdue_sec is not None:
         phase_lag_sec = overdue_sec
         phase_exempt = False
