@@ -14,9 +14,10 @@ import time
 
 import typer
 
-from hl_quant.common.env import data_dir as env_data_dir, data_root as env_data_root, env_bool_strict
+from hl_quant.common.env import data_dir as env_data_dir, data_root as env_data_root, env_bool_strict, env_str
 from hl_quant import hl_testnet_executor as ex
 from hl_quant.execution.breaker_freshness import h6_feed_gap
+from hl_quant.risk.testnet_limits import TESTNET_LIMIT_BOUNDS, UnreadableLimitError, bounded_limit, number_or_nan
 
 # Repository root (four levels above this file), the same directory the CLI script resolves as ``ROOT``.
 ROOT = Path(__file__).resolve().parents[4]
@@ -42,6 +43,28 @@ def _env_float(name: str, fallback: float) -> float:
         return val if math.isfinite(val) else fallback
     except ValueError:
         return fallback
+
+
+def env_testnet_limit(name: str, given: float | None, unset: float, *, opens_positions: bool) -> float:
+    """The limit ``name``: the CLI value ``given``, else the env var, else ``unset``, within its ceiling in code.
+
+    An unreadable value refuses the run (exit code 2, so the job is reported as failed) when it ``opens_positions``.
+    A run that only reduces or reports goes on with the fallback in code: it must not stop because of a typo.
+    """
+    raw: float | str = given if given is not None else env_str(name)
+    if raw == "":
+        return unset
+    try:
+        limit = bounded_limit(name, raw)
+    except UnreadableLimitError as exc:
+        if opens_positions:
+            raise typer.BadParameter(str(exc)) from exc
+        limit = TESTNET_LIMIT_BOUNDS[name].fallback
+        typer.echo(f"testnet_limit: {exc}; {limit:g} applies", err=True)
+        return limit
+    if limit != number_or_nan(raw):
+        typer.echo(f"testnet_limit: {name} is outside its range in code; {limit:g} applies", err=True)
+    return limit
 
 
 def _liquidity_ctx_source() -> str:

@@ -28,6 +28,7 @@ from hl_quant.apps.testnet_executor.config import (
     _liquidity_ctx_source,
     _load_h6_stressed_coins,
     _load_targets,
+    env_testnet_limit,
 )
 from hl_quant.common.env import env_bool
 from hl_quant.risk.xs_neutrality import Neutrality, load_constraints
@@ -311,11 +312,11 @@ def build_executor_plan(
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
 
-    eff_max_child_usd = max_child_usd if max_child_usd is not None else _env_float("HL_TESTNET_MAX_CHILD_USD", 1_000.0)
-    eff_cap_loss_pct = (
-        max_capital_loss_pct
-        if max_capital_loss_pct is not None
-        else _env_float("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", 10.0)
+    eff_max_child_usd = env_testnet_limit(
+        "HL_TESTNET_MAX_CHILD_USD", max_child_usd, 1_000.0, opens_positions=not watchdog_only
+    )
+    eff_cap_loss_pct = env_testnet_limit(
+        "HL_TESTNET_MAX_CAPITAL_LOSS_PCT", max_capital_loss_pct, 10.0, opens_positions=not watchdog_only
     )
     eff_spread_bps = (
         max_entry_spread_bps

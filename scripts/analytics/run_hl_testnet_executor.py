@@ -58,6 +58,7 @@ from hl_quant.apps.testnet_executor.core import (  # noqa: E402, F401
 from hl_quant.apps.testnet_executor.cycle import execute_executor_plan  # noqa: E402
 from hl_quant.apps.testnet_executor.plan import build_executor_plan  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
+from hl_quant.risk.testnet_limits import number_or_nan  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -108,13 +109,12 @@ def main(
     targets: str | None = typer.Option(None, help="Optional override, e.g. BTC=0.10,ETH=-0.10"),
     execute_testnet: bool = typer.Option(False, help="Submit live orders to Hyperliquid TESTNET (requires env keys)"),
     simulated_equity_usd: float = typer.Option(10_000.0, help="Equity used in dry-run when no Testnet account is set"),
-    max_child_usd: float | None = typer.Option(None, help="Max USD per sliced ALO child order (default: HL_TESTNET_MAX_CHILD_USD or 1000)"),
+    max_child_usd: float | None = typer.Option(None, parser=number_or_nan, help="Max USD per sliced ALO child order, at most 1000 (default: HL_TESTNET_MAX_CHILD_USD or 1000)"),
     allow_only_isolated: bool = typer.Option(False, help="Allow opening exchange onlyIsolated/strictIsolated coins"),
     default_isolated_leverage: int = typer.Option(2, help="Safe leverage cap for isolated-only coins when enabled"),
     default_cross_leverage: int = typer.Option(3, help="Default cross-margin leverage applied before new entries"),
     max_capital_loss_pct: float | None = typer.Option(
-        None,
-        help="Flatten and stay halted once equity is this % below net deposited capital (default: HL_TESTNET_MAX_CAPITAL_LOSS_PCT or 10.0; 0 disables)",
+        None, parser=number_or_nan, help="Flatten and stay halted once equity is this % below net deposited capital, at most 20 (default: HL_TESTNET_MAX_CAPITAL_LOSS_PCT or 10.0)",
     ),
     max_entry_spread_bps: float | None = typer.Option(
         None,

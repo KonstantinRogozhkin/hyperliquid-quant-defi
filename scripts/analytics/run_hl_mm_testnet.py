@@ -32,6 +32,7 @@ from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant.execution.mm_testnet_halted import halted_status_payload, refresh_ledger  # noqa: E402
 from hl_quant import mm_testnet_ledger as mtl  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
+from hl_quant.apps.testnet_executor.config import env_testnet_limit  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -139,10 +140,8 @@ def main(
         help="With --execute-testnet: read the MM sub-account from Testnet after the session and update ledger.json/ticks.parquet",
     ),
     max_drawdown_pct: float = typer.Option(
-        mtl.DEFAULT_MAX_DRAWDOWN_PCT,
-        "--max-drawdown-pct",
-        envvar="HL_MM_TESTNET_MAX_DD_PCT",
-        help="Latch the live MM halt when P&L falls this far (% of net flows) below its peak",
+        mtl.DEFAULT_MAX_DRAWDOWN_PCT, "--max-drawdown-pct", envvar="HL_MM_TESTNET_MAX_DD_PCT",
+        help="Latch the live MM halt when P&L falls this far (% of net flows) below its peak, at most 20",
     ),
 ) -> None:
     if benchmark_latency:
@@ -151,6 +150,7 @@ def main(
         return
 
     _load_dotenv(ROOT / ".env")
+    max_drawdown_pct = env_testnet_limit("HL_MM_TESTNET_MAX_DD_PCT", max_drawdown_pct, mtl.DEFAULT_MAX_DRAWDOWN_PCT, opens_positions=False)
     params = mm.ASParams(
         gamma=gamma,
         kappa=kappa,
