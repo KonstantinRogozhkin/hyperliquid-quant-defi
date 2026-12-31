@@ -607,3 +607,16 @@ def test_inv12_testnet_small_equity_depth_scaling_and_honest_doctor_status(
     inv12_blk = next(inv for inv in invs_blk if inv["id"] == "INV-12")
     assert inv12_blk["status"] == "WARN"
     assert inv12_blk["evidence"]["idle_reason"] == "testnet_book_or_oracle_blocked_24h"
+
+
+def test_dry_run_cycles_are_not_counted_as_testnet_trading(tmp_path: Path) -> None:
+    now_ms = int(datetime(2026, 12, 3, 18, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    _write_json(tmp_path / "hl_worker_status.json", {"testnet_execution_enabled": True, "jobs": [{"name": "testnet_executor", "enabled": True}]})
+    _write_json(tmp_path / "hl_testnet_risk" / "latest.json", {"perps_equity_usd": 900.0, "equity_usd": 900.0, "free_margin_usd": 900.0})
+    cycle = {"ts_ms": now_ms - 3_600_000, "status": "ok", "placed_count": 3, "target_weights": {"BTC": 0.1}}
+    (tmp_path / "hl_testnet_audit.jsonl").write_text(json.dumps({**cycle, "mode": "dry_run"}) + "\n", encoding="utf-8")
+    dry = build_testnet_alo_diagnostics(tmp_path, now_ms=now_ms)
+    assert (dry["orders_24h"], dry["live_cycles_24h"], dry["idle_reason"]) == (0, 0, "no_orders_placed_24h")
+    (tmp_path / "hl_testnet_audit.jsonl").write_text(json.dumps({**cycle, "mode": "testnet_live"}) + "\n", encoding="utf-8")
+    live = build_testnet_alo_diagnostics(tmp_path, now_ms=now_ms)
+    assert (live["orders_24h"], live["live_cycles_24h"], live["idle_reason"]) == (3, 1, None)

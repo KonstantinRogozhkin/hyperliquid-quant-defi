@@ -27,6 +27,7 @@ from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, parse_portf
 from hl_quant.autopilot.portfolios.summary import fund_portfolios_summary
 from hl_quant.metrics import render_prometheus_metrics
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
+from tests.live_fund import live_fund_config
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
 T0 = 20500 * DAY_MS + 3_600_000
@@ -332,7 +333,7 @@ def _specs(tmp_path: Path) -> list:
 def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "paper"
     _seed(root)
-    cfg = AutopilotConfig(enforce_readiness_caps=True)
+    cfg = live_fund_config()
     specs = _specs(tmp_path)
     for hour in range(3):
         now = T0 + hour * 3_600_000
@@ -395,7 +396,7 @@ def test_portfolios_tick_in_their_own_ledgers_on_the_fund_snapshot(tmp_path: Pat
 def test_one_failing_portfolio_does_not_stop_the_others(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "paper"
     _seed(root)
-    cfg = AutopilotConfig(enforce_readiness_caps=True)
+    cfg = live_fund_config()
     specs = _specs(tmp_path)
     from hl_quant.autopilot.portfolios import runner
 
@@ -460,7 +461,7 @@ def test_broken_portfolio_config_hides_only_the_virtual_portfolios(tmp_path: Pat
 def _ticked_root(tmp_path: Path) -> tuple[Path, list]:
     root = tmp_path / "paper"
     _seed(root)
-    cfg = AutopilotConfig(enforce_readiness_caps=True)
+    cfg = live_fund_config()
     specs = _specs(tmp_path)
     for hour in range(3):
         now = T0 + hour * 3_600_000

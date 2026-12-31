@@ -12,7 +12,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import signed_shown
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.data_backup import data_backup_checks
-from hl_quant.diagnostics.data_gaps import find_data_gaps, unverified_checks
+from hl_quant.diagnostics.data_gaps import find_data_gaps, frozen_book_checks, unverified_checks
 from hl_quant.diagnostics.finzdata_health import append_finzdata_health_check
 from hl_quant.diagnostics.issuer_peg import issuer_peg_checks
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
@@ -855,7 +855,7 @@ def build_doctor_diagnostics_payload(
     )
 
     # The checks above read an absent or old artifact as "nothing wrong": say so instead of staying green.
-    checks.extend(unverified_checks(data_gaps, invariants))
+    checks.extend([*unverified_checks(data_gaps, invariants), *frozen_book_checks(data_root, overview, now_ms=now_ms)])
 
     # Conditional UW vintage check (omitted when absent to keep baseline snapshots byte-identical).
     if (data_root / "hl_uw_feed" / "snapshot.json").is_file():

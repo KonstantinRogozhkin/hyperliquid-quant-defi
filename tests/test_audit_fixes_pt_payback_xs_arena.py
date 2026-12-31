@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -20,7 +22,8 @@ from hl_quant.autopilot.expected_returns import compute_rebalance_expected_daily
 from hl_quant.autopilot.portfolios.cohort import AI_ARENA_COHORT, trial_summary
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs
 from hl_quant.common.config_loader import default_config_root
-from hl_quant.autopilot.rebalance_costs import RebalanceCosts, _price_rotation
+from hl_quant.autopilot import rebalance_costs
+from hl_quant.autopilot.rebalance_costs import RebalanceCosts, RotationQuote, _price_rotation
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.hl_payback import compute_tier0_lending_apr_from_snapshots
@@ -141,63 +144,84 @@ def test_held_unverified_pt_loop_delevers_to_plain_pt_without_fake_churn_or_stre
     assert loop_depeg_scenarios({"axis": 1.0}, mix.lots, 100_000.0) == []
 
 
-def test_payback_gate_respects_config_without_hardcoded_3_5_day_override(tmp_path: Path) -> None:
-    from types import SimpleNamespace
-
-    # Tier-0 (7.15%) -> Yield Stack (14.50%): 10% move on $250k = $25k at 15 bps cost ($37.50)
-    # Daily uplift = $25k * 7.35% / 365 = $5.03/d -> payback = 7.45 days (> 3.5d, < 14d).
-    sleeves = {
+def _price(
+    tmp_path: Path, actual: dict[str, float], planned: dict[str, float], *, stack_apr: float = 14.50, sleeves: dict[str, Any] | None = None,
+    floors: dict[str, float] | None = None, quarantined: set[str] | None = None, emergency: bool = False, **cfg_kw: Any,
+) -> RotationQuote:
+    """Price one rotation of a $250k fund whose Tier-0 pays 7.15%."""
+    all_sleeves: dict[str, Any] = {
         "tier0_lending_reserve": {
-            "apr_pct": 7.15,
-            "yield_stack_healthy": True,
-            "yield_stack_apr_pct": 14.50,
-            "yield_stack_protocols": {"axis": 14.50},
+            "apr_pct": 7.15, "yield_stack_healthy": True, "yield_stack_apr_pct": stack_apr, "yield_stack_protocols": {"axis": stack_apr},
         },
-        "hyperevm_yield_stack": {"apr_pct": 14.50, "observed_at_ms": T0},
-    }
-    actual = {"tier0_lending_reserve": 0.50, "hyperevm_yield_stack": 0.50}
-    planned = {"tier0_lending_reserve": 0.40, "hyperevm_yield_stack": 0.60}
+        "hyperevm_yield_stack": {"apr_pct": stack_apr, "observed_at_ms": T0},
+        **(sleeves or {}),
+    }  # fmt: skip
+    cfg = AutopilotConfig(**{
+        "max_rebalance_payback_days": 14.0, "min_rebalance_gain_to_cost_ratio": 0.0, "enable_uncertainty_adjusted_payback": False,
+        "yield_stack_rebalance_cost_bps": 15.0, "enable_policy_floor_fast_path": False, **cfg_kw,
+    })  # fmt: skip
     allocation = SimpleNamespace(
         cta=SimpleNamespace(tier0_apr_cta=7.15, cta_snap={"weights": {}}, cta_state={}),
-        model=SimpleNamespace(post_ewma_floors={}),
+        model=SimpleNamespace(post_ewma_floors=floors or {}),
         breaches=SimpleNamespace(
-            risk_emergency_breach=False,
-            hard_breach=False,
-            quarantined_sleeves_set=set(),
-            cusum_budget_scales_tick={},
+            risk_emergency_breach=emergency, hard_breach=emergency, quarantined_sleeves_set=quarantined or set(), cusum_budget_scales_tick={},
         ),
-        book=SimpleNamespace(is_initial=False, alloc_usd={"tier0_lending_reserve": 125_000.0, "hyperevm_yield_stack": 125_000.0}),
-        holdings=SimpleNamespace(gross_before_rebal=250_000.0),
+        book=SimpleNamespace(is_initial=False, alloc_usd={k: 250_000.0 * w for k, w in actual.items()}),
+        holdings=SimpleNamespace(gross_before_rebal=250_000.0, cta_active_now=False),
         limits=SimpleNamespace(actual_weights=actual),
-    )
+    )  # fmt: skip
     bands = SimpleNamespace(
-        deadband_triggered=True,
-        is_reserve_to_alpha=False,
-        rebal_cooldown_ok=True,
-        effective_deadband_pct=2.0,
-        eff_jitter_h=0.0,
-        last_rebal_ms=0,
-        max_drift_pct=10.0,
-    )
-    plan = SimpleNamespace(planned_exec_weights=planned)
+        deadband_triggered=True, is_reserve_to_alpha=False, rebal_cooldown_ok=True, effective_deadband_pct=2.0,
+        eff_jitter_h=0.0, last_rebal_ms=0, max_drift_pct=10.0,
+    )  # fmt: skip
+    ctx = SimpleNamespace(cfg=cfg, sleeves=all_sleeves, data_root=tmp_path, ts_ms=T0)
+    costs = RebalanceCosts(cfg=cfg, sleeves=all_sleeves, gross_before_rebal=250_000.0)
+    return _price_rotation(ctx, allocation, bands, SimpleNamespace(planned_exec_weights=planned), costs)  # type: ignore[arg-type]
 
-    def _run(max_pb_days: float):
-        cfg = AutopilotConfig(
-            max_rebalance_payback_days=max_pb_days,
-            min_rebalance_gain_to_cost_ratio=0.0,
-            enable_uncertainty_adjusted_payback=False,
-            yield_stack_rebalance_cost_bps=15.0,
-            enable_policy_floor_fast_path=False,
-        )
-        ctx = SimpleNamespace(cfg=cfg, sleeves=sleeves, data_root=tmp_path, ts_ms=T0)
-        return _price_rotation(ctx, allocation, bands, plan, RebalanceCosts(cfg=cfg, sleeves=sleeves, gross_before_rebal=250_000.0))  # type: ignore[arg-type]
 
-    res_14 = _run(14.0)
+def test_payback_gate_respects_config_without_hardcoded_3_5_day_override(tmp_path: Path) -> None:
+    # Tier-0 (7.15%) -> Yield Stack (14.50%): 10% move on $250k = $25k at 15 bps cost ($37.50)
+    # Daily uplift = $25k * 7.35% / 365 = $5.03/d -> payback = 7.45 days (> 3.5d, < 14d).
+    actual = {"tier0_lending_reserve": 0.50, "hyperevm_yield_stack": 0.50}
+    planned = {"tier0_lending_reserve": 0.40, "hyperevm_yield_stack": 0.60}
+    res_14 = _price(tmp_path, actual, planned)
     assert res_14.rebalance_payback_days_est is not None and 7.0 < res_14.rebalance_payback_days_est < 8.0
     assert res_14.rebal_payback_ok is True
+    assert _price(tmp_path, actual, planned, max_rebalance_payback_days=7.0).rebal_payback_ok is False
+    # A sale the risk limits force is not asked to pay back.
+    assert _price(tmp_path, planned, actual).rebal_payback_ok is False
+    assert _price(tmp_path, planned, actual, emergency=True).rebal_payback_ok is True
 
-    res_7 = _run(7.0)
-    assert res_7.rebal_payback_ok is False
+
+@pytest.mark.parametrize(("stack_apr", "days", "allowed"), [(4.0, 17.4, True), (6.0, 47.6, False)])
+def test_a_paid_exit_from_the_stack_repays_within_28_days(tmp_path: Path, stack_apr: float, days: float, allowed: bool) -> None:
+    """A fixed-weight portfolio turns the general gate off; leaving the stack for a slightly better rate still has to pay."""
+    actual = {"tier0_lending_reserve": 0.50, "hyperevm_yield_stack": 0.50}
+    planned = {"tier0_lending_reserve": 0.60, "hyperevm_yield_stack": 0.40}
+    quote = _price(tmp_path, actual, planned, stack_apr=stack_apr, max_rebalance_payback_days=0.0, max_yield_stack_weight=0.55)
+    assert quote.rebalance_payback_days_est == pytest.approx(days, abs=0.1)
+    assert quote.rebal_payback_ok is allowed
+
+
+def test_a_free_move_may_not_lower_the_carry(tmp_path: Path) -> None:
+    more_cash = _price(tmp_path, {"tier0_lending_reserve": 1.0}, {"tier0_lending_reserve": 0.9, "uninvested_cash": 0.1})
+    assert more_cash.est_rebal_cost_usd == 0.0 and more_cash.delta_expected_daily_net_carry_usd < 0.0
+    assert more_cash.rebal_payback_ok is False
+    assert _price(tmp_path, {"tier0_lending_reserve": 0.9, "uninvested_cash": 0.1}, {"tier0_lending_reserve": 1.0}).rebal_payback_ok is True
+
+
+@pytest.mark.parametrize("quarantined", [False, True])
+def test_a_quarantined_sleeve_gets_no_cold_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quarantined: bool) -> None:
+    """A sleeve under its policy floor may enter on the point estimate alone, unless it was closed on purpose."""
+    vr = "xs_funding_vr_paper"
+    monkeypatch.setattr(rebalance_costs, "compute_rebalance_expected_daily_carry_usd", lambda *_a, **_k: (-1.0, {"point_delta_daily_usd": 10.0}))
+    book = {"active": True, "equity_usd": 100_000.0, "starting_capital_usd": 100_000.0, "positions_count": 5, "trailing_dd_pct": 0.0}
+    quote = _price(
+        tmp_path, {"tier0_lending_reserve": 1.0}, {"tier0_lending_reserve": 0.94, vr: 0.06}, sleeves={vr: book}, floors={vr: 0.06},
+        quarantined={vr} if quarantined else set(), enable_policy_floor_fast_path=True, enable_uncertainty_adjusted_payback=True,
+    )  # fmt: skip
+    assert quote.est_rebal_cost_usd > 0.01
+    assert quote.policy_floor_cold_start_payback_override is quote.rebal_payback_ok is not quarantined
 
 
 def test_xs_rotation_uses_uncapped_shrunk_apr_while_tier0_entry_stays_capped() -> None:

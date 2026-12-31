@@ -27,6 +27,7 @@ from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.scheduler import RUN_TRIGGER_CHAINED, RUN_TRIGGER_RISK_WATCH, WorkerScheduler, build_job_specs
+from tests.live_fund import live_fund_config
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO_CONFIG = ROOT / "config"
@@ -79,7 +80,7 @@ def test_snapshot_round_trips_the_fund_config_and_expires(tmp_path: Path) -> Non
 def test_job_ticks_every_portfolio_on_the_snapshot_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "paper"
     _seed(root)
-    cfg = AutopilotConfig(enforce_readiness_caps=True)
+    cfg = live_fund_config()
     specs = _specs(tmp_path)
     mod = _load_script()
     monkeypatch.setattr(mod, "load_portfolio_specs", lambda _root: specs)

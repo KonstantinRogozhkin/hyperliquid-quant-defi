@@ -197,6 +197,16 @@ def test_fetch_testnet_account_unified_vs_standard_equity():
     # Standard Account: Spot USDC ($600) cannot margin Perps without usdClassTransfer -> free_margin == 400 - 100 = 300.
     assert snap_std.free_margin_usd == pytest.approx(300.0)
 
+    # The same margin is in use when the spot wallet holds no USDC at all.
+    def no_spot_handler(req: httpx.Request) -> httpx.Response:
+        if json.loads(req.content)["type"] == "spotClearinghouseState":
+            return httpx.Response(200, json={"balances": []})
+        return standard_handler(req)
+
+    with httpx.Client(transport=httpx.MockTransport(no_spot_handler)) as client:
+        snap_perps = ex.fetch_testnet_account(client, "0xSTD")
+    assert (snap_perps.equity_usd, snap_perps.free_margin_usd) == pytest.approx((400.0, 300.0))
+
 
 def test_only_isolated_coins_are_skipped_for_entry_and_unwound_if_held():
     now = 1_700_000_000_000

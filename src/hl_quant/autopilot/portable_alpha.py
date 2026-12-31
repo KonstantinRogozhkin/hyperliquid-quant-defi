@@ -497,8 +497,8 @@ def compute_portable_alpha_overlay(
         w_p = phys_w.get(s_name, 0.0)
         if w_p <= 0.005:
             continue
-        s_info = sleeves.get(s_name) or {}
-        if not s_info.get("active", True):
+        # No record, no judgement: an empty one would read as a healthy sleeve.
+        if not (s_info := sleeves.get(s_name)) or not s_info.get("active", True):
             continue
         dd_s = as_float(s_info.get("trailing_dd_pct"), 0.0)
         eq_s = as_float(s_info.get("equity_usd"), 1.0)

@@ -252,8 +252,8 @@ def accrue_open_leg_pnl(
             for key, (opened_ms, now) in legs.items():
                 was = before["legs"].get(key)
                 leg_share = as_float(before["idle_share" if key == IDLE_LEG else "share"])
-                if was is None or as_int(was[0]) != opened_ms:
-                    fund[key] = LegPnl().plus(now, LegPnl(), leg_share)  # opened by the book during the interval
+                if was is None or as_int(was[0]) != opened_ms or (key == IDLE_LEG and now.net < was[1][0] - 0.01):
+                    fund[key] = LegPnl().plus(now, LegPnl(), leg_share)  # opened by the book during the interval, or a book that started again
                 else:
                     fund[key] = None if was[2] is None else LegPnl(*was[2]).plus(now, LegPnl(*was[1]), leg_share)
         sleeves[sleeve] = {

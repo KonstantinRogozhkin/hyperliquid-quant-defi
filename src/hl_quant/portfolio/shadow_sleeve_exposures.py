@@ -65,7 +65,7 @@ def extract_shadow_sleeve_exposures(
                     continue
                 qty = as_float(pos.get("qty"))
                 delta = as_float(pos.get("delta"))
-                spot = as_float(pos.get("underlying_price"), as_float(pos.get("spot_px")))
+                spot = as_float(pos.get("last_spot_px"))
                 if spot <= 0.0:
                     spot = as_float((st.get("perp_hedges") or {}).get(cn, {}).get("mark_px"))
                 if spot > 0.0:

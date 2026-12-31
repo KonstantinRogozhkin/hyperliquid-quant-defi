@@ -7,6 +7,7 @@ run exited 0. Off-slot runs by design now carry ``last_trigger`` and are not pha
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -145,6 +146,40 @@ def test_bootstrap_seed_runs_are_tagged_bootstrap(tmp_path: Path, monkeypatch: p
     assert {trigger for _name, trigger in seen} == {RUN_TRIGGER_BOOTSTRAP}
 
 
+def test_after_a_gap_a_job_runs_once_for_its_latest_slot_and_after_its_inputs(tmp_path: Path) -> None:
+    specs = {j.name: j for j in build_job_specs()}
+    hourly = [replace(specs[name], minutes=(40,), hours=None) for name in ("autopilot_allocator", "cex_dex_paper")]
+    worker = WorkerScheduler(data_dir=tmp_path, jobs=hourly, runner=lambda *_a: 0, telegram_enabled=False)
+    worker._last_checked_minute = datetime(2026, 12, 17, 12, 39, tzinfo=timezone.utc)
+    due = worker.collect_due_jobs(datetime(2026, 12, 17, 14, 41, tzinfo=timezone.utc), max_catchup_minutes=180)
+    # The fund reads the books, so of one minute's jobs it comes last.
+    assert [(job.name, slot) for job, slot in due] == [("cex_dex_paper", "2026-12-17 14:40"), ("autopilot_allocator", "2026-12-17 14:40")]
+
+
+def test_a_job_runs_under_its_own_timeout(tmp_path: Path) -> None:
+    limits: list[float] = []
+
+    def runner(_cmd: list[str], _env: dict[str, str], timeout: float) -> int:
+        limits.append(timeout)
+        return 0
+
+    allocator = next(j for j in build_job_specs() if j.name == "autopilot_allocator")
+    worker = WorkerScheduler(data_dir=tmp_path, jobs=[allocator], runner=runner, telegram_enabled=False, dependency_wait_s={})
+    assert worker.run_job(worker.jobs[0]) == 0
+    assert limits == [180.0]  # a hung tick must not hold the fund's lock until the next hour
+
+
+def test_a_forced_run_still_needs_the_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HL_ENABLE_TESTNET_EXECUTION", "HL_TESTNET_PRIVATE_KEY", "HL_TESTNET_ACCOUNT_ADDRESS"):
+        monkeypatch.delenv(name, raising=False)
+    calls: list[str] = []
+    executor = next(j for j in build_job_specs() if j.name == "testnet_executor")
+    worker = WorkerScheduler(
+        data_dir=tmp_path, jobs=[executor], runner=lambda cmd, _env, _t: calls.append(cmd[1]) or 0, telegram_enabled=False, dependency_wait_s={}
+    )
+    assert worker.run_job(executor, force=True) == 2 and calls == []
+
+
 def test_trigger_vocabulary_is_stable() -> None:
     assert RUN_TRIGGERS == {
         RUN_TRIGGER_CRON,
@@ -186,14 +221,15 @@ def test_cron_or_legacy_off_slot_run_is_still_violated(trigger: str | None) -> N
 
 
 def test_event_trigger_does_not_hide_failure_or_stale_artifact() -> None:
-    failed = compute_job_phase_sla(_allocator_job(last_trigger=RUN_TRIGGER_RISK_WATCH, state="failed"))
-    assert failed["domain_sla_status"] == "violated"
+    # Right after the run: with today's clock the job is weeks overdue and "violated" whatever else holds.
+    def status(*, state: str = "ok", stale: bool = False) -> str:
+        job = _allocator_job(last_trigger=RUN_TRIGGER_RISK_WATCH, state=state)
+        return compute_job_phase_sla(job, freshness={"autopilot": {"is_stale": stale}}, now_utc=SOON_AFTER_START)["domain_sla_status"]
 
-    stale = compute_job_phase_sla(
-        _allocator_job(last_trigger=RUN_TRIGGER_RISK_WATCH),
-        freshness={"autopilot": {"is_stale": True}},
-    )
-    assert stale["domain_sla_status"] == "violated"
+    assert status() == "ok"
+    assert status(state="failed") == "violated"
+    assert status(state="interrupted") == "violated"
+    assert status(stale=True) == "violated"
 
 
 def test_scheduler_status_api_and_metrics_skip_exempt_phase_lag(tmp_path: Path) -> None:
