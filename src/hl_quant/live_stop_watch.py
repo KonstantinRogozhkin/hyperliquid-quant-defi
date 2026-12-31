@@ -23,8 +23,8 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from hl_quant.common.io import read_json_safe
 from hl_quant.common.num import as_float
+from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.hl_live_marks import LiveMarks
 
@@ -161,8 +161,8 @@ def scan_books(
         subdir = LIVE_STOP_BOOKS.get(name)
         if subdir is None or is_running(name):
             continue
-        state = read_json_safe(Path(paper_dir) / subdir / "state.json")
-        if not isinstance(state, dict):
+        state = read_state(Path(paper_dir) / subdir / "state.json")  # raises on a broken file: it may hold positions
+        if state is None:
             continue
         try:
             cfg = book_config(name)

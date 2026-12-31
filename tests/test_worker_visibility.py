@@ -5,7 +5,8 @@ Jobs here are real child processes of the real ``WorkerScheduler``; metrics come
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import ast
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -20,6 +21,7 @@ import time
 from typing import Any
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 import yaml
 
@@ -160,6 +162,36 @@ def test_a_child_of_the_job_counts_and_the_report_file_is_gone_afterwards(tmp_pa
     assert "hl-degraded-" in entry["last_error"] and not Path(entry["last_error"]).exists()
 
 
+def test_a_forked_child_counts_from_zero(tmp_path: Path) -> None:
+    """It used to report what its parent had counted before the fork a second time."""
+    code = (
+        f"{NOTE}import os, sys\n"
+        "for _ in range(5): note('m', 'read')\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    note('m', 'in_child')\n"
+        "    sys.exit(0)\n"
+        "os.waitpid(pid, 0)\n"
+    )
+    job = _job("j", code)
+    assert _worker(tmp_path, job).run_job(job) == 0
+    assert {r["op"]: r["total"] for r in _entry(tmp_path, "j")["degradations"]} == {"read": 5, "in_child": 1}
+
+
+def test_a_fork_while_another_thread_counts_does_not_block_the_child(tmp_path: Path) -> None:
+    code = (
+        "import os, sys, hl_quant.common.degradation as d\n"
+        "with d._LOCK:\n"
+        "    pid = os.fork()\n"
+        "    if pid == 0:\n"
+        "        d.note_degraded('m', 'in_child')\n"
+        "        os._exit(0)\n"
+        "assert os.waitpid(pid, 0)[1] == 0\n"
+    )
+    job = _job("j", code, timeout_s=8.0)
+    assert _worker(tmp_path, job).run_job(job) == 0
+
+
 def test_a_process_outside_the_worker_only_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env = {k: v for k, v in os.environ.items() if k != REPORT_ENV} | {"PYTHONPATH": str(ROOT / "src")}
     code = f"{NOTE}from hl_quant.common.degradation import degradation_counts\nnote('m', 'read'); print(degradation_counts())"
@@ -176,7 +208,7 @@ def test_only_names_leave_the_process(tmp_path: Path) -> None:
     part = key[:16]  # names are cut to 64 characters, so a leak would not be the whole key
     assert public_name(f"fetch_regime:https://x.test/?api_key={key}") == "fetch_regime"
     assert public_name("parse_ledger_line_4711") == "parse_ledger_line"
-    assert public_name("hip3_l2.xyz:NVDA") == "hip3_l2.xyz"
+    assert public_name("hip3_l2:xyz:NVDA") == "hip3_l2"
     assert part not in public_name(f"read_{key}") and len(public_name("x" * 500)) == 64
     job = _job("j", f"{NOTE}note('m', 'read_0x{key}', RuntimeError('token {key}'))")
     _worker(tmp_path, job).run_job(job)
@@ -185,6 +217,55 @@ def test_only_names_leave_the_process(tmp_path: Path) -> None:
     report.write_text(f'[1, "m", "read_{key}", 2]\nnot json\n[1]\n[2, "m", null, 1]\n[3, "m", "ok", "x"]\n', encoding="utf-8")
     found = read_report(report)
     assert part not in str(found) and list(found.values()) == [2]
+
+
+# What may stand in an ``op`` before the colon: numbers and names that are constants of the code. ``:`` is cut off.
+_CONSTANTS_IN_OPS = frozenset(
+    {
+        # venues, HIP-3 dexes and the four assets of the NMR hedge
+        "venue", "leg.venue", "dex", "sym", "currency",
+        # endpoints and file names the code itself chose
+        "path", "path.parent.name", "path.name", "path.stem", "fname", "hl_fund_path.name",
+        "idx", "batch_idx", "attempt", "'_'.join(missing)",
+    }
+)
+_ALLORA_TOPIC_PARTS = frozenset({"spec_name", "spec.name", "spec.binance_symbol", "symbol", "ccy", "dvol_ccy", "p.name"})
+
+
+def _parts_before_the_colon(op: ast.JoinedStr) -> Iterator[str]:
+    for part in op.values:
+        if isinstance(part, ast.FormattedValue):
+            yield ast.unparse(part.value)
+        elif isinstance(part, ast.Constant) and ":" in str(part.value):
+            return
+
+
+def test_an_op_name_never_carries_a_name_out_of_the_data() -> None:
+    """``op`` is a public label. A model name, a ticker or an address goes after ``:``, where the export cuts it."""
+    seen, wrong = 0, []
+    for path in sorted((ROOT / "src").rglob("*.py")):
+        allowed = _CONSTANTS_IN_OPS | (_ALLORA_TOPIC_PARTS if path.parent.name == "allora" else set())
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            func = getattr(node, "func", None)
+            if isinstance(node, ast.Call) and getattr(func, "id", getattr(func, "attr", "")) in {"note_degraded", "warn_degraded"}:
+                op = node.args[1] if len(node.args) > 1 else None
+                if isinstance(op, ast.JoinedStr):
+                    seen += 1
+                    wrong += [f"{path.name}:{node.lineno} {p}" for p in _parts_before_the_colon(op) if p not in allowed]
+    assert seen > 30 and wrong == []
+
+
+def test_the_digest_does_not_publish_the_names_of_the_models() -> None:
+    from hl_quant.apps.daily_digest.collector import collect_numerai_section
+    from hl_quant.common.degradation import public_degradation_counts
+
+    def refuse(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("off")
+
+    before = public_degradation_counts()
+    with httpx.Client(transport=httpx.MockTransport(refuse)) as client:
+        collect_numerai_section(["my_secret_model"], [], http_client=client)
+    assert dict(public_degradation_counts() - before) == {("apps.daily_digest.collector", "digest_numerai"): 1}
 
 
 T0 = datetime(2026, 12, 30, tzinfo=timezone.utc)
@@ -408,6 +489,25 @@ def test_a_watch_that_fails_on_every_pass_is_seen(tmp_path: Path, monkeypatch: p
     assert got["hl_live_stop_watch_failed_passes"] == 0.0 and got["hl_live_stop_watch_ok_age_seconds"] <= 2.0
 
 
+@pytest.mark.parametrize("torn", ['{"equity_usd": 50000.0, "positions": {"SOL"', "", "[]", "{}"])
+def test_a_book_that_cannot_be_read_is_not_a_checked_book(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, torn: str) -> None:
+    worker, ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
+    (worker.paper_dir / "hl_xs_funding_shock_paper" / "state.json").write_text(torn, encoding="utf-8")
+    _run_watch(worker, monkeypatch, now_ms, passes=2)
+    status = worker.publish_status()
+    assert status["live_stop_watch"]["last_error"].startswith("xs_funding_shock_paper: ")
+    assert _worker_samples(status)["hl_live_stop_watch_failed_passes"] == 2.0
+    assert ticked == ["xs_funding_vr_paper"]
+
+
+def test_a_book_that_does_not_exist_yet_is_no_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker, ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
+    shutil.rmtree(worker.paper_dir / "hl_xs_funding_shock_paper")
+    _run_watch(worker, monkeypatch, now_ms, passes=1)
+    assert _worker_samples(worker.publish_status())["hl_live_stop_watch_failed_passes"] == 0.0
+    assert ticked == ["xs_funding_vr_paper"]
+
+
 def test_another_plane_keeps_what_the_stop_watch_said(tmp_path: Path) -> None:
     books = [j for j in build_job_specs() if j.name == "xs_funding_shock_paper"]
     batch = _worker(tmp_path, *books, plane="batch")
@@ -553,9 +653,13 @@ def test_a_child_gets_the_rest_of_the_grace_after_its_job_has_exited(tmp_path: P
     assert done.read_text() == "ok"
 
 
-def test_pid_1_of_the_worker_container_reaps_orphans() -> None:
-    compose = yaml.safe_load((ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))
-    assert compose["services"]["worker"]["init"] is True
+@pytest.mark.parametrize(
+    ("name", "schedulers"),
+    [("docker-compose.dokploy.yml", {"worker"}), ("docker-compose.yml", {"worker", "worker-exec", "worker-batch"})],
+)
+def test_pid_1_of_the_worker_container_reaps_orphans(name: str, schedulers: set[str]) -> None:
+    services = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["services"]
+    assert {service for service, spec in services.items() if spec.get("init") is True} == schedulers
 
 
 def _lag(status: dict[str, Any], hours: float, name: str = "j") -> float | None:
