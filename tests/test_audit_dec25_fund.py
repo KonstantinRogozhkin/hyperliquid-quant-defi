@@ -31,6 +31,7 @@ from hl_quant.common.io import write_json_atomic
 from hl_quant.diagnostics.telemetry._shared import normalize_rebalance_reason
 from hl_quant.portfolio.coin_risk import CoinRisk
 from hl_quant.portfolio.sleeve_trades import funded_intervals
+from tests.live_fund import live_fund_config, xs_leg
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_MS = 60_000
@@ -41,15 +42,7 @@ RESERVE, STACK, CASH = "tier0_lending_reserve", "hyperevm_yield_stack", "uninves
 SHOCK, VR, CLV = XS_BOOKS = ("xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper")
 CEX, MICRO = "cex_dex_paper", "micro_alpha_paper"
 NAV = 250_000.0
-# The live fund's flags that matter here (config/strategies/autopilot.yaml).
-CFG = AutopilotConfig(
-    min_rebalance_interval_hours=12, rebalance_deadband_pct=5, rebalance_l1_deadband_pct=10,
-    max_rebalance_step_weight=0.12, max_yield_stack_weight=0.55, max_single_protocol_yield_stack_weight=0.2,
-    min_tier0_reserve_weight=0.05, min_lookthrough_tier0_weight=0.05, max_tier0_reserve_weight=0.08,
-    use_sleeve_maker_rebalance_costs=True, sweep_all_idle_cash=True, reserve_to_alpha_cooldown_hours=4,
-    reserve_to_alpha_deadband_pct=3, enable_scoped_cap_remediation=True, dust_unwind_full_threshold_weight=0.08,
-    target_hlp_reserve_weight=0.0, enable_yield_stack_priority_sweep=True,
-)
+CFG = live_fund_config()
 WEIGHTS = {CEX: 0.29, MICRO: 0.10, SHOCK: 0.045, VR: 0.045, CLV: 0.045, STACK: 0.40, RESERVE: 0.075}
 
 
@@ -102,7 +95,7 @@ class Fund:
 
     def write_books(self, leg: float = 0.01, ts_ms: int = T0) -> None:
         for i, name in enumerate(XS_BOOKS):
-            legs = {f"C{i}{j}": {"coin": f"C{i}{j}", "signed_notional_usd": (1 if j % 2 else -1) * 100_000.0 * leg} for j in range(10)}
+            legs = {f"C{i}{j}": xs_leg(f"C{i}{j}", (1 if j % 2 else -1) * 100_000.0 * leg) for j in range(10)}
             write_json_atomic(self.root / f"hl_{name}/state.json", {"equity_usd": 100_000.0, "last_tick_ms": ts_ms - MIN_MS, "positions": legs})
 
     def tick(self, hour: float, sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig = CFG, closes: Any = None) -> dict[str, Any]:
@@ -344,7 +337,11 @@ def test_rate_history_reaches_the_live_fund_and_the_frozen_portfolios(tmp_path: 
 
 # --------------------------------------------------------------------------- booking-4 and the cost of the CTA's capital
 
-FALLING = {"BTC": [100.0 * 0.99**i for i in range(75)], "ETH": [50.0 * 0.985**i for i in range(75)]}
+# Down a percent a day with daily swings of 2-3%: the live config shorts nothing that moves less than 35% a year.
+FALLING = {
+    coin: [px * drift**i * (1.0 + swing * (-1) ** i) for i in range(75)]
+    for coin, px, drift, swing in (("BTC", 100.0, 0.99, 0.01), ("ETH", 50.0, 0.985, 0.015))
+}
 
 
 def test_unfunded_cta_pays_nothing_and_adds_no_history(tmp_path: Path) -> None:
