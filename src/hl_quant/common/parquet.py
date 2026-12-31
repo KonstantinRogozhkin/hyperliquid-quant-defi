@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import os
 from pathlib import Path
 import stat
@@ -9,6 +10,7 @@ import threading
 from typing import Any
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 DEFAULT_PARQUET_MAX_AGE_DAYS = 30.0
 DEFAULT_PARQUET_MAX_ROWS = 50_000
@@ -34,6 +36,30 @@ def read_parquet_file(path: Path) -> pd.DataFrame:
     """
     with path.open("rb") as stream:
         return pd.read_parquet(stream)
+
+
+def first_tick_ms(path: Path) -> int:
+    """Time of the first row of a tick ledger from the footer alone; 0 when there is none to read.
+
+    The minute risk watch asks for it on every pass, so one version of a file is opened once.
+    """
+    try:
+        return _first_tick_ms(path, _parquet_version(path))
+    except (OSError, ValueError):  # ``ArrowInvalid`` is a ``ValueError``
+        return 0
+
+
+@lru_cache(maxsize=256)
+def _first_tick_ms(path: Path, _version: tuple[int, int, int, int]) -> int:
+    with path.open("rb") as stream:
+        footer = pq.ParquetFile(stream).metadata
+        clock = next((c for c in ("tick_ms", "ts_ms", "tick_hour_ms") if c in footer.schema.names), None)
+        if clock is None:
+            return 0
+        column = footer.schema.names.index(clock)
+        stats = [footer.row_group(i).column(column).statistics for i in range(footer.num_row_groups)]
+        firsts = [s.min for s in stats if s is not None and s.has_min_max]
+    return int(min(firsts, default=0))
 
 
 def read_parquet_cached(

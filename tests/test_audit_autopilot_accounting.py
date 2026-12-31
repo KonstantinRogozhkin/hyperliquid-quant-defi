@@ -565,7 +565,7 @@ def test_execution_targets_exempts_promoted_pool_cap_breach() -> None:
     )
     actual_w = {RESERVE: 0.70, "promoted_alpha_pool_paper": 0.30}
     target_w = {RESERVE: 0.90, "promoted_alpha_pool_paper": 0.10}
-    limits = SimpleNamespace(actual_weights=actual_w, budget=None, budget_breach=False, held=actual_w)
+    limits = SimpleNamespace(actual_weights=actual_w, budget=None, budget_breach=False, held=actual_w, clip=lambda w: w)
     allocation = SimpleNamespace(
         book=book,
         holdings=holdings,

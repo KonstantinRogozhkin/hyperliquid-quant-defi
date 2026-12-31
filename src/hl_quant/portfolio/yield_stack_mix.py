@@ -48,8 +48,6 @@ PT_SERIES_TOLERANCE_MS = 3 * MS_PER_DAY
 # A dearer quote is an empty pool or a broken route (PT-sUSDe on Monad: 44% on $10k in a $15M pool). It closes a
 # series to new money, but nobody would sell a held lot at it.
 MAX_EXIT_SWAP_BPS = 1_000.0
-# A jump of a held PT's price is booked once this many snapshots in a row have shown it (``portfolio.pt_series``).
-JUMP_CONFIRM_SNAPSHOTS = 2
 
 
 def instrument_leverage(instrument: object) -> float:
@@ -161,6 +159,16 @@ def mark_only_quotes(rows: Iterable[Any]) -> list[InstrumentQuote]:
         for r in rows
         if isinstance(r, Mapping) and "benchmark" not in f"{r.get('name')} {r.get('rate_type')}".lower()
     ]
+
+
+def lot_mark(lot: Mapping[str, Any], pt_yield_pct: float) -> PtMark:
+    """A mark of the very PT a lot holds, at a yield of the caller's."""
+    return PtMark(split_pt_loop(str(lot.get("instrument") or ""))[0], pt_yield_pct, int(lot["maturity_ms"]))
+
+
+def in_series(days: float | None, maturity_ms: int, now_ms: int) -> bool:
+    """Whether a quote with ``days`` to maturity is of the series that matures at ``maturity_ms``."""
+    return days is None or abs(now_ms + days * MS_PER_DAY - maturity_ms) <= PT_SERIES_TOLERANCE_MS
 
 
 def series_mark(marks: Iterable[PtMark], lot: Mapping[str, Any]) -> PtMark | None:
@@ -342,13 +350,8 @@ def lot_interval_return(before: Mapping[str, Any], after: Mapping[str, Any], hou
     return (1.0 + ret) * peg_factor(1.0, px_prev, px_now) - 1.0, carry
 
 
-def jump_snapshots(lot: Mapping[str, Any] | None) -> int:
-    """How many snapshots in a row have shown the jump of a held PT's price; 0 without one."""
-    return int(dict_or_empty((lot or {}).get("pt_jump")).get("snapshots") or 0)
-
-
 def _agreed_jump_return(before: Mapping[str, Any], lot: Mapping[str, Any], now_ms: int) -> float:
-    """Return of a lot whose jump is booked this tick, as far as two snapshots agree on it.
+    """Return of a PT whose jump is booked this tick, as far as two snapshots agree on it (``portfolio.pt_series``).
 
     That part had its second look, so the NAV guard need not hold the fund for another hour; it judges the rest.
     """
@@ -361,10 +364,14 @@ def _agreed_jump_return(before: Mapping[str, Any], lot: Mapping[str, Any], now_m
     return leverage * (pt_price(float(agreed), years) / pt_price(float(last), years) - 1.0)
 
 
-def _unquoted_reason(unquoted: Iterable[str], lots: Mapping[str, Mapping[str, Any]]) -> str:
-    """Why lots stay at their last mark: a price jump seen once, or no quote at all."""
-    waiting = [p for p in unquoted if 0 < jump_snapshots(lots.get(p)) < JUMP_CONFIRM_SNAPSHOTS]
-    return f"held_unconfirmed_mark({','.join(waiting)})" if waiting else f"held_unquoted({','.join(unquoted)})"
+def _untraded_reason(unquoted: list[str], weak: list[str], pegs: IssuerPegs) -> str:
+    """Why the mix is not re-optimized: a price jump that waits for a second look, no quote, or a weak issuer."""
+    waiting = sorted(pegs.waiting & {*unquoted, *weak})
+    if waiting:
+        return f"held_unconfirmed_mark({','.join(waiting)})"
+    if unquoted:
+        return f"held_unquoted({','.join(unquoted)})"
+    return f"{'held_pt_discount' if pegs.discounted.issuperset(weak) else 'held_weak_peg'}({','.join(weak)})"
 
 
 def _with_swap_cost(lot: dict[str, Any], own: PtMark | None, limit_bps: float = math.inf) -> None:
@@ -683,7 +690,7 @@ def _accrue_lots(
         lots[p] = lot
     settled_ret = 0.0
     for p, lot in lots.items():
-        if jump_snapshots(lot) >= JUMP_CONFIRM_SNAPSHOTS and held_lots:
+        if held_lots and "pt_jump" in lot:
             settled_ret += held[p] * _agreed_jump_return(held_lots[p], lot, now_ms)
         px_prev = float(lot.get("asset_px") or 1.0)
         px_now = pegs.marks.get(p, px_prev)
@@ -953,10 +960,8 @@ def resolve_held_mix(
         else (
             "matured"
             if matured
-            else _unquoted_reason(unquoted, lots)
-            if unquoted
-            else f"{'held_pt_discount' if pegs.discounted.issuperset(weak) else 'held_weak_peg'}({','.join(weak)})"
-            if weak
+            else _untraded_reason(unquoted, weak, pegs)
+            if unquoted or weak
             else "held"
         )
     )

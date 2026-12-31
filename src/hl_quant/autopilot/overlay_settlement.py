@@ -206,10 +206,10 @@ def _settle_overlay(
                 pa_telemetry.update(limited_metrics)
                 pa_telemetry["risk_limit_mult"] = round(overlay_scale, 4)
     pa_telemetry["realized_port_vol_pct"] = realized_port_vol_pct
+    pa_post_overlay_usd |= {k_f: v_f for k_f, v_f in prev_overlay_usd.items() if k_f in ctx.frozen_books}
 
     overlay_rebal_cost_usd = 0.0
-    overlay_turnover_usd = 0.0
-    overlay_exec_notional_usd = 0.0
+    overlay_turnover_usd = overlay_exec_notional_usd = 0.0
     if not book.nav_guard_triggered and (pa_post_overlay_usd or prev_overlay_usd):
         ov_keys = sorted(set(pa_post_overlay_usd) | set(prev_overlay_usd))
         ov_deltas = {k: pa_post_overlay_usd.get(k, 0.0) - prev_overlay_usd.get(k, 0.0) for k in ov_keys}

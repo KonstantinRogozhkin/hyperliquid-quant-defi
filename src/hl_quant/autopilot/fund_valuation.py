@@ -19,6 +19,7 @@ from hl_quant.autopilot.expected_returns import estimate_sleeve_expected_apr_pct
 from hl_quant.autopilot.risk_budget import (
     AllocationBudget,
     loss_budget,
+    started_again,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap
@@ -26,12 +27,12 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers
 from hl_quant.portfolio.projection import _apply_hlp_lockup_constraint
+from hl_quant.portfolio.pt_series import resolve_priced_mix
 from hl_quant.portfolio.yield_stack_feed import held_pt_marks
 from hl_quant.portfolio.yield_stack_mix import (
     InstrumentQuote,
     YieldStackMix,
     YieldStackSwitchPolicy,
-    resolve_held_mix,
     target_mix,
 )
 
@@ -262,7 +263,7 @@ def _mark_portfolio(
                     ys_single_cap = max(
                         0.0, min(ys_cfg.max_yield_stack_weight, ys_cfg.max_single_protocol_yield_stack_weight)
                     )
-                    staged_ys_mix = resolve_held_mix(
+                    staged_ys_mix = resolve_priced_mix(
                         target_fractions=ys_frac,
                         target_apr_pct=ys_apr,
                         protocol_aprs={
@@ -317,7 +318,8 @@ def _mark_portfolio(
                 prev_src = str(last_sleeve_sources.get(name) or "").strip()
                 cur_idle_y = max(0.0, as_float(sleeves[name].get("cum_idle_yield_usd"), 0.0))
                 prev_idle_y = last_sleeve_idle_yield_usd.get(name)
-                source_changed = bool(
+                new_ms, capital = as_int(sleeves[name].get("ledger_start_ms")), as_float(sleeves[name].get("starting_capital_usd"))
+                source_changed = started_again(prev_s_eq, capital, first_ms=new_ms, fund_ms=ctx.prev_ms) or bool(
                     cur_src
                     and (
                         (prev_src and cur_src != prev_src)
@@ -336,8 +338,7 @@ def _mark_portfolio(
                     # Use the same entering capital and denominator as this interval's P&L.
                     attributed_cost += (costs[name] - prior_cost) * (cur_alloc + ov_prev_u) / prev_s_eq
                 if source_changed or prev_s_eq <= 0.0:
-                    # Rebase equity baseline on ledger source migration (e.g. hl_mm_testnet -> hl_mm_paper_queue)
-                    # so cross-portfolio equity differences are never booked as phantom returns.
+                    # Rebase on a new ledger source or a new start: a difference between two books is not a return.
                     prev_s_eq = cur_eq
                     r = 0.0
                 else:
