@@ -250,6 +250,29 @@ def test_secret_inside_a_compressed_day_stays_out(data: Path, tmp_path: Path, mo
     assert report["history_files"] == 12
 
 
+@pytest.mark.parametrize("name", [SNAPSHOT, VINTAGE])
+def test_secret_this_process_learns_later_is_found_in_stored_history(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    dest, key = tmp_path / "backups", "ab3d" * 16
+    if name == SNAPSHOT:
+        (data / name.format(11)).write_bytes(lzma.compress(b"x" * 50_000 + key.encode()))
+    else:
+        pd.DataFrame({"note": [key]}).to_parquet(data / name.format(11), compression=None)
+    first = _backup(data, dest)
+    assert first["status"] == "ok" and first["history_files"] == 12  # nobody told the worker that this is a key
+    held = db._shared_files(dest / first["archive"])[name.format(11)]["sha256"]
+    monkeypatch.setenv("HL_TESTNET_PRIVATE_KEY", f"0x{key}")
+    for day in range(1, 40):
+        report = _backup(data, dest, days=day)
+        assert report["status"] == "partial" and report["history_files"] == 11
+        assert report["problems"] == [f"kept out, contains a secret of the worker: {name.format(11)}"]
+    # The complete copy of the first day is kept as the last good one, and so is what it lists.
+    assert db.newest_archive(dest).name == first["archive"] and held in _stored(dest)
+    monkeypatch.delenv("HL_TESTNET_PRIVATE_KEY")
+    assert _backup(data, dest, days=40)["status"] == "ok"
+
+
 @pytest.mark.parametrize("name", [EPISODE, MARKET])
 def test_unreadable_live_file_is_reported_every_day_and_never_shared(data: Path, tmp_path: Path, name: str) -> None:
     dest = tmp_path / "backups"

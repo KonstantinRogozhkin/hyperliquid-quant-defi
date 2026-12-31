@@ -14,8 +14,8 @@ loss of the server or of its disk.
 - **Disk.** The copy stops before it would leave less than the free-space reserve: a full disk stops the fund.
 - **Lost history.** Once the fund's data is gone or shorter than in a kept copy, every later copy stays ``partial``
   and that kept copy is never rotated out, until the history is restored or an operator accepts the loss.
-- **Secrets.** Key files and files that contain the value of a secret environment variable stay out. A history file is
-  searched when it enters ``history/``.
+- **Secrets.** Key files and files that contain the value of a secret environment variable stay out. Every run searches
+  all of the history again, because a key can be new to this process while the file is old. A year of it takes minutes.
 """
 
 from __future__ import annotations
@@ -245,10 +245,12 @@ def _require_size(archive: Path, copy: _Copy, max_bytes: int) -> None:
         )
 
 
-def _copy_directory(root: Path, directory: Path, stage: Path, out: _Copy, *, history: Path, min_free_bytes: int) -> list[Path]:
+def _copy_directory(
+    root: Path, directory: Path, stage: Path, out: _Copy, *, history: Path, min_free_bytes: int
+) -> tuple[list[Path], dict[Path, dict[str, Any]]]:
     """Copy one ledger directory to ``stage`` as of one moment. Returns the copied files.
 
-    Those the ``history`` store already has are not copied: they go straight to ``out``.
+    Those the ``history`` store already has are not copied: they are the second result, with size and checksum.
     """
     for attempt in range(1, _SETTLE_ATTEMPTS + 1):
         last = attempt == _SETTLE_ATTEMPTS
@@ -280,9 +282,7 @@ def _copy_directory(root: Path, directory: Path, stage: Path, out: _Copy, *, his
                     out.skipped.extend(skipped)
                     if not settled:
                         out.unsettled.append(directory.as_posix())
-                    out.files.update({rel.as_posix(): info for rel, info in stored.items()})
-                    out.shared.extend(rel.as_posix() for rel in stored)
-                    return copied
+                    return copied, stored
         time.sleep(_SETTLE_PAUSE_S)
     raise AssertionError("unreachable")
 
@@ -298,24 +298,25 @@ def _secret_values() -> list[bytes]:
     return sorted(values)
 
 
-def _open_content(path: Path) -> IO[bytes]:
-    return lzma.open(path, "rb") if path.suffix == SEALED_SUFFIX else path.open("rb")
+def _open_content(path: Path, name: str) -> IO[bytes]:
+    """What is in the file ``name``, kept at ``path``: a file of the history store has no suffix of its own."""
+    return lzma.open(path, "rb") if name.endswith(SEALED_SUFFIX) else path.open("rb")
 
 
-def _contains_any(path: Path, needles: list[bytes]) -> bool:
+def _contains_any(path: Path, name: str, needles: list[bytes]) -> bool:
     if not needles:
         return False
     overlap = max(map(len, needles)) - 1
     tail = b""
     try:
-        with _open_content(path) as stream:
+        with _open_content(path, name) as stream:
             while chunk := stream.read(_CHUNK):
                 block = tail + chunk
                 if any(needle in block for needle in needles):
                     return True
                 tail = block[-overlap:]
     except (lzma.LZMAError, EOFError) as exc:  # nothing more can be read of it, now or later
-        logger.warning("backup found a damaged file %s: %s", path.name, exc)
+        logger.warning("backup found a damaged file %s: %s", name, exc)
     return False
 
 
@@ -364,15 +365,22 @@ def _write_archive(root: Path, archive: Path, *, history: Path, max_bytes: int, 
             busy: list[Path] = []
             for directory in waiting:
                 try:
-                    copied = _copy_directory(root, directory, stage, out, history=history, min_free_bytes=min_free_bytes)
+                    copied, stored = _copy_directory(root, directory, stage, out, history=history, min_free_bytes=min_free_bytes)
                 except _LedgerBusy:
                     busy.append(directory)
                     continue
+                for rel, info in stored.items():
+                    name = rel.as_posix()
+                    if _contains_any(history / info["sha256"], name, secrets):
+                        out.leaking.append(name)
+                    else:
+                        out.files[name] = info
+                        out.shared.append(name)
                 for rel in copied:
                     name, path = rel.as_posix(), stage / rel
                     if rel.name.endswith(_SECRET_ENDINGS):
                         out.withheld.append(name)
-                    elif _contains_any(path, secrets):
+                    elif _contains_any(path, name, secrets):
                         out.leaking.append(name)
                     else:
                         out.files[name] = {"bytes": path.stat().st_size, "sha256": _digest(path)}
@@ -433,7 +441,7 @@ def _check_directory(directory: Path, name: str) -> list[str]:
 
 
 def _read_sealed(path: Path) -> None:
-    with _open_content(path) as stream:
+    with _open_content(path, path.name) as stream:
         while stream.read(_CHUNK):
             pass
 
