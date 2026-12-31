@@ -193,7 +193,7 @@ def _mark_portfolio(
     if is_initial and ctx.risk_policy:
         initial_budget = AllocationBudget.from_book(
             ctx.risk_policy, ctx.data_root, cta.cta_snap, "normal", 1.0, market.xs_exposures,
-            reserve_blocked=ctx.reserve_blocked, now_ms=ctx.ts_ms,
+            reserve_blocked=ctx.reserve_blocked, now_ms=ctx.ts_ms, books=ctx.sleeves,
         )
         target_weights = initial_budget.limit(target_weights, {})
     cta_entry_cost = 0.0

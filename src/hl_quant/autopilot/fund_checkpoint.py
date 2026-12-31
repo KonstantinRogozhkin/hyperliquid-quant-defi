@@ -422,6 +422,9 @@ def _record_netting(
                 budget_state["max_coin_risk"] = worst
                 budget_state["max_coin_risk_pct"] = round(100 * risks.get(worst, 0.0), 6)
                 budget_state["coin_risk_limit_pct"] = 100 * ctx.risk_policy.coin_risk_cap
+            wanted = [key for key, weight in allocation.model.target_weights.items() if weight > 0.0]
+            if unmeasured := limits.budget.unmeasured(wanted):  # the allocator wants them, the limits cannot count them
+                budget_state["unmeasured_sleeves"] = unmeasured
             budget_state["xs_limit_pct"] = 100 * ctx.risk_policy.xs_cap
             budget_state["net_delta_pct"] = round(100 * sum(net_coins.values()), 6)
             budget_state["net_delta_limit_pct"] = 100 * ctx.risk_policy.net_delta_cap

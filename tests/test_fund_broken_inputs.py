@@ -6,6 +6,7 @@ under ``config/portfolios/autopilot.yaml`` with the reserve guard on, and the vi
 
 from __future__ import annotations
 
+from dataclasses import fields
 import json
 from pathlib import Path
 from typing import Any
@@ -14,13 +15,14 @@ import pytest
 
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec, load_portfolio_specs, primary_policy
-from hl_quant.autopilot.risk_budget import check_paper_book
+from hl_quant.autopilot.risk_budget import AllocationBudget, FixedTargetPolicy, PaperRiskPolicy, check_paper_book
+from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
 from hl_quant.hl_xs_funding_shock_paper import run_xs_funding_shock_paper_tick
-from tests.test_audit_dec24_allocator import CFG, HOUR_MS, MIN_MS, NAV, ROOT, _reserve_inputs
+from tests.test_audit_dec24_allocator import CFG, HOUR_MS, MIN_MS, NAV, RESERVE, ROOT, _reserve_inputs
 from tests.test_cex_dex_paper import _deep_book, _q
 from tests.test_hl_xsec_alpha_paper import _make_synthetic_market
 
@@ -144,3 +146,55 @@ def test_drawdown_from_an_accepted_peak_binds_in_the_watch(desk: Desk) -> None:
     assert desk.watch("autopilot", 0.5)["budget"]["mode"] == "normal"
     fall = desk.watch("autopilot", 0.6, HYPE=MIDS["HYPE"] * 0.5)["budget"]
     assert fall["mode"] == "defensive" and fall["daily_pnl_usd"] > -0.004 * NAV and fall["drawdown_pct"] > 2.5
+
+
+# --------------------------------------------------------------------------- books the limits cannot measure
+
+
+DEMO = "demo_flat_paper"  # a new sleeve nobody taught ``extract_sleeve_exposures_per_usd`` to read
+
+
+def _wants(sleeve: str) -> FixedTargetPolicy:
+    limits = {f.name: getattr(primary_policy(ROOT / "config"), f.name) for f in fields(PaperRiskPolicy)}
+    return FixedTargetPolicy(**limits, targets=((sleeve, 0.30), (RESERVE, 0.70)), name="demo")
+
+
+def _tick_wanting(desk: Desk, h: int, sleeve: str) -> dict[str, Any]:
+    desk.write_books(h)
+    now = T0 + h * HOUR_MS + MIN_MS
+    _reserve_inputs(desk.root, now)
+    sleeves = collect_desk_sleeve_metrics(desk.root)
+    sleeves[DEMO] = dict(sleeves[CEX])
+    return run_autopilot_tick(
+        data_root=desk.root, cfg=CFG, now_ms=now, risk_policy=_wants(sleeve), market_snapshot=desk.market(), sleeve_snapshot=sleeves
+    )["state"]
+
+
+def test_a_book_the_limits_cannot_measure_gets_no_money(desk: Desk) -> None:
+    for h in (0, 1, 13):  # the first tick, the hour after it and past the rebalance cooldown
+        state = _tick_wanting(desk, h, DEMO)
+        assert _weight(state, DEMO) == 0.0 and _weight(state, RESERVE) == pytest.approx(1.0)
+        assert state["risk_telemetry"]["loss_budget"]["unmeasured_sleeves"] == [DEMO]
+
+
+def test_a_measured_book_is_funded_as_before(desk: Desk) -> None:
+    state = _tick_wanting(desk, 0, CEX)
+    assert _weight(state, CEX) == pytest.approx(0.30, abs=1e-6)
+    assert "unmeasured_sleeves" not in state["risk_telemetry"]["loss_budget"]
+
+
+def test_an_unmeasured_book_that_is_held_is_neither_sold_nor_grown(tmp_path: Path) -> None:
+    held, wanted = {DEMO: 0.10, RESERVE: 0.90}, {DEMO: 0.30, RESERVE: 0.70}
+    for mode in ("normal", "freeze"):
+        budget = AllocationBudget.from_book(_wants(DEMO), tmp_path, {}, mode, 1.0, now_ms=T0, books={DEMO, "boros_paper"})
+        assert budget.limit(wanted, held) == pytest.approx(held)
+        assert not budget.needs_reduction(held)
+    assert budget.unmeasured({DEMO, CEX, RESERVE, "hyperevm_yield_stack", "boros_paper"}) == [CEX, DEMO]  # CEX: no record today
+
+
+def test_every_policy_leaves_a_book_without_a_record_unfunded(desk: Desk) -> None:
+    """An AI portfolio repeats its base weights, and they may name a book that has never ticked."""
+    desk.write_books(0)
+    state = desk.tick("arena_llm_claude", 0)
+    assert state["target_weights"]["micro_alpha_paper"] == 0.0 and _weight(state, "micro_alpha_paper") == 0.0
+    assert _weight(state, CEX) > 0.05

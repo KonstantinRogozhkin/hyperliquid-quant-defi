@@ -282,7 +282,7 @@ from hl_quant.autopilot.risk_budget import (
     FREEZE_LOSS as FREEZE_LOSS,
     FixedTargetPolicy as FixedTargetPolicy,
     MAX_ACTIVE_SLEEVE_WEIGHT as MAX_ACTIVE_SLEEVE_WEIGHT,
-    MODES as MODES,
+    MODES as MODES, MEASURED as MEASURED, _RESERVES as _RESERVES,
     NEUTRAL as NEUTRAL,
     PaperRiskPolicy as PaperRiskPolicy,
     QUARANTINE as QUARANTINE,
