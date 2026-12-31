@@ -430,7 +430,7 @@ def test_fund_valuation_overlay_deficit_debits_reserve(tmp_path: Path) -> None:
         ts_ms=ts_ms,
         prev_ms=ts_ms - 3_600_000,
         state=state,
-        sleeves=sleeves,
+        sleeves=sleeves, frozen_books={}, unfrozen_hours={},
         accrual_hours=1.0,
         prev_gross=100_000.0,
         prev_net=100_000.0,
