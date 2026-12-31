@@ -131,7 +131,6 @@
  "src/hl_quant/hl_promoted_alpha_pool.py::evaluate_promoted_alpha_pool_snapshot": 283,
  "src/hl_quant/hl_promoted_alpha_pool.py::evaluate_promoted_pool_graduation": 373,
  "src/hl_quant/hl_spot_perp_backtest.py::simulate_spot_perp_funding_replay": 224,
- "src/hl_quant/hl_testnet_executor.py::compute_execution_shortfall_breakdown": 343,
  "src/hl_quant/hl_wick_ladder_sandbox.py::simulate_wick_ladder_event": 221,
  "src/hl_quant/hl_xs_meta_combiner.py::run_xs_meta_combiner_tick": 269,
  "src/hl_quant/paper_tracker.py::run_paper_tick": 777,

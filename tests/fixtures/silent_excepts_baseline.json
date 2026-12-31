@@ -316,7 +316,7 @@
   "broad": 2
  },
  "src/hl_quant/hl_testnet_executor.py": {
-  "all": 11,
+  "all": 3,
   "broad": 0
  },
  "src/hl_quant/hl_testnet_risk.py": {
