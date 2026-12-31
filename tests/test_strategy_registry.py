@@ -2,7 +2,8 @@
 
 (a) Every legacy strategy constant (``ARTIFACT_FILES``, ``STRATEGY_NAMES``, ``STRATEGY_MANDATES``,
     ``_STRATEGY_FOLDERS``, ...) is now derived from ``hl_quant.domain.strategy_registry`` and must stay
-    byte-for-byte identical (content, key order and type) to the hand-written dicts it replaced.
+    byte-for-byte identical (content, key order and type) to the hand-written dicts it replaced. The golden
+    values cover the strategies of ``registry_golden.RECORDED_STRATEGY_IDS``; a new one is not added to them.
 (b) The registry itself keeps unique ids / aliases, non-overlapping namespaces and safe relative paths.
 """
 
@@ -27,6 +28,8 @@ from hl_quant.domain.strategy_registry import (
     StrategyRegistry,
     StrategySpec,
 )
+from tests.invariants import registry_golden
+from tests.invariants.registry_golden import RECORDED_STRATEGY_IDS, later_names, recorded
 
 # Golden values captured from origin/main (9fa316f) BEFORE the registry refactor.
 # Order matters: JSON payloads, the frontend and other tests depend on key order.
@@ -500,27 +503,28 @@ def _json_bytes(value: Any) -> bytes:
 )
 def test_derived_str_dicts_match_golden(actual: dict[str, str], golden: list[tuple[str, str]]) -> None:
     assert type(actual) is dict
-    assert list(actual.items()) == golden
-    assert _json_bytes(actual) == _json_bytes(dict(golden))
+    kept = recorded(actual)
+    assert list(kept.items()) == golden
+    assert _json_bytes(kept) == _json_bytes(dict(golden))
 
 
 def test_strategy_mandates_match_golden() -> None:
     assert type(su.STRATEGY_MANDATES) is dict
-    actual = [(k, list(v.items())) for k, v in su.STRATEGY_MANDATES.items()]
-    assert actual == GOLDEN_STRATEGY_MANDATES
+    kept = recorded(su.STRATEGY_MANDATES)
+    assert [(k, list(v.items())) for k, v in kept.items()] == GOLDEN_STRATEGY_MANDATES
     assert all(type(v) is dict for v in su.STRATEGY_MANDATES.values())
     golden_dict = {k: dict(v) for k, v in GOLDEN_STRATEGY_MANDATES}
-    assert _json_bytes(su.STRATEGY_MANDATES) == _json_bytes(golden_dict)
+    assert _json_bytes(kept) == _json_bytes(golden_dict)
 
 
 def test_carry_sleeve_names_match_golden() -> None:
     assert type(scheduler.CARRY_SLEEVE_NAMES) is tuple
-    assert scheduler.CARRY_SLEEVE_NAMES == GOLDEN_CARRY_SLEEVE_NAMES
+    assert recorded(scheduler.CARRY_SLEEVE_NAMES) == GOLDEN_CARRY_SLEEVE_NAMES
 
 
 def test_experimental_analytics_ids_match_golden() -> None:
     assert type(ar.EXPERIMENTAL_ANALYTICS_IDS) is frozenset
-    assert ar.EXPERIMENTAL_ANALYTICS_IDS == GOLDEN_EXPERIMENTAL_ANALYTICS_IDS
+    assert recorded(ar.EXPERIMENTAL_ANALYTICS_IDS) == GOLDEN_EXPERIMENTAL_ANALYTICS_IDS
 
 
 def test_view_builders_return_fresh_objects() -> None:
@@ -538,10 +542,17 @@ def _all_specs() -> list[StrategySpec]:
     return list(STRATEGY_REGISTRY)
 
 
-def test_registry_size_and_ids_unique() -> None:
+def test_ids_are_unique_and_no_recorded_strategy_is_lost() -> None:
     ids = [spec.id for spec in _all_specs()]
-    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY) == 27
+    assert len(ids) == len(set(ids)) == len(STRATEGY_REGISTRY)
     assert STRATEGY_REGISTRY.ids == tuple(ids)
+    assert RECORDED_STRATEGY_IDS <= set(ids)
+
+
+def test_a_later_strategy_cannot_hide_a_recorded_one() -> None:
+    """Goldens skip the names of later strategies, so none of those may be a recorded name."""
+    names = {name for spec in _all_specs() if spec.id in RECORDED_STRATEGY_IDS for name in (spec.id, spec.analytics_id, *spec.aliases)}
+    assert not later_names() & names
 
 
 def test_aliases_unique_and_disjoint_from_ids() -> None:
@@ -609,7 +620,8 @@ def test_names_and_mandates_cover_the_same_analytics_ids() -> None:
 def test_every_strategy_artifact_is_exposed_by_api() -> None:
     for spec in _all_specs():
         if spec.artifact_key is not None:
-            assert api_app.ARTIFACT_FILES[spec.artifact_key] == spec.artifact_file
+            hint = f'add artifact_file_entry("{spec.id}") to ARTIFACT_FILES in api/app.py'
+            assert api_app.ARTIFACT_FILES.get(spec.artifact_key) == spec.artifact_file, hint
 
 
 def test_registry_aliases_agree_with_canonical_strategy_id() -> None:
@@ -696,3 +708,32 @@ def test_new_strategy_flows_into_views_without_touching_legacy_orders() -> None:
     assert sr.carry_stress_ids(reg)[-1] == "new_paper"
     assert sr.market_neutral_sleeve_ids(reg)[-1] == "new_paper"
     assert sr.analytics_artifact_dirs("carry", registry=reg)["new_paper"] == "hl_new_paper"
+
+
+# --------------------------------------------------------------------------- goldens and later strategies
+
+
+def test_goldens_skip_only_the_idle_entries_of_a_later_strategy(monkeypatch: pytest.MonkeyPatch) -> None:
+    later = StrategySpec(id="later_paper", engine="carry", aliases=("later",), artifact_dir="hl_later_paper")
+    monkeypatch.setattr(registry_golden, "STRATEGY_REGISTRY", StrategyRegistry([*STRATEGY_REGISTRY, later]))
+    clean = registry_golden.without_idle_later
+    golden = {"w": {"hip3_paper": 0.3}, "rows": [{"name": "hip3_paper", "usd": 5.0}], "text": '{"hip3_paper": 0.3}'}
+
+    idle = {
+        "w": {"hip3_paper": 0.3, "later_paper": 0.0},
+        "rows": [{"name": "later_paper", "usd": 0.0}, {"name": "hip3_paper", "usd": 5.0}],
+        "text": '{"hip3_paper": 0.3, "later_paper": 0.0}',
+    }
+    assert clean(golden, idle) == golden
+
+    # Money in the new strategy, a new entry of a recorded one and a changed value all reach the comparison.
+    for changed in (
+        {**golden, "w": {"hip3_paper": 0.3, "later_paper": 0.1}},
+        {**golden, "w": {"hip3_paper": 0.3, "listing_short_paper": 0.0}},
+        {**golden, "w": {"hip3_paper": 0.2, "later_paper": 0.0}},
+        {**golden, "rows": [*golden["rows"], {"name": "later_paper", "usd": 1.0}]},
+        {**golden, "rows": [*golden["rows"], {"name": "listing_short_paper", "usd": 0.0}]},
+        {**golden, "text": '{"hip3_paper": 0.3, "later_paper": 0.1}'},
+    ):
+        assert clean(golden, changed) != golden
+    assert registry_golden.recorded(("later", "hip3_paper", "later_paper")) == ("hip3_paper",)

@@ -50,6 +50,8 @@ __all__ = [
     "updates_route_aliases",
     "artifact_file_entry",
     "paper_book_artifacts",
+    "trade_ledgers",
+    "summary_metrics_rows",
     "canonical_strategy_names",
     "telemetry_strategy_names",
     "updates_strategy_names",
@@ -107,6 +109,15 @@ MARKET_NEUTRAL_ENGINES: frozenset[str] = frozenset({"carry", "fixed_rate", "pair
 DIRECTIONAL_OR_RV_ENGINES: frozenset[str] = frozenset({"xsec", "pairs", "listing"})
 # Sleeves that sit flat between trades (event / mean-reversion / cross-sectional alpha).
 EVENT_ALPHA_ENGINES: frozenset[str] = frozenset({"pairs", "event", "xsec"})
+# ``category`` label of the Prometheus ``hl_strategy_*`` row; Grafana groups by it.
+_METRICS_CATEGORY: dict[str, str] = {
+    "carry": "Market Neutral",
+    "pairs": "Market Neutral",
+    "xsec": "Market Neutral",
+    "fixed_rate": "Rates",
+    "event": "MicroAlpha",
+    "listing": "Event Driven",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +164,8 @@ class StrategySpec:
     allocator_name: str | None = None
     # Pool that holds the locked perp margin, for yield-bearing collateral; ``None``: the margin earns nothing.
     margin_pool: MarginPool | None = None
+    # The Prometheus row comes from a collector of its own; the other telemetry sleeves share the summary-driven one.
+    own_metrics_row: bool = False
 
     @property
     def allocator_sleeve(self) -> str:
@@ -323,6 +336,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
             artifact_key="spot_perp_paper",
             carry_sleeve=True,
             telemetry_sleeve=True,
+            own_metrics_row=True,
             tracks_position_spread=True,
             mandate=StrategyMandate(
                 max_leverage="2.0x Large / 1.5x Mid / 1.25x Small",
@@ -344,6 +358,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
             artifact_key="cross_dex_paper",
             carry_sleeve=True,
             telemetry_sleeve=True,
+            own_metrics_row=True,
             tracks_position_spread=True,
             mandate=StrategyMandate(
                 max_leverage="2.0x per leg",
@@ -365,6 +380,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
             artifact_key="cex_dex_paper",
             carry_sleeve=True,
             telemetry_sleeve=True,
+            own_metrics_row=True,
             tracks_position_spread=True,
             mandate=StrategyMandate(
                 max_leverage="3.0x per leg, 2.0x on coins close to their liquidation at 3x",
@@ -385,6 +401,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
             artifact_dir="hl_stat_arb_paper",
             artifact_key="stat_arb_paper",
             telemetry_sleeve=True,
+            own_metrics_row=True,
             tracks_position_spread=True,
             mandate=StrategyMandate(
                 max_leverage="2.0x per leg",
@@ -405,6 +422,7 @@ STRATEGY_REGISTRY = StrategyRegistry(
             artifact_key="hip3_paper",
             carry_sleeve=True,
             telemetry_sleeve=True,
+            own_metrics_row=True,
             tracks_position_spread=True,
             mandate=StrategyMandate(
                 max_leverage="2.0x split-margin",
@@ -1017,6 +1035,24 @@ def paper_book_artifacts(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict
         and spec.artifact_file is not None
     ]
     return {key: path for _, (key, path) in _apply_legacy_order(pairs, _LEGACY_TELEMETRY_FOLDER_ORDER)}
+
+
+def trade_ledgers(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``hl_activity_log.TRADE_LEDGERS``: analytics id -> ``trades.parquet`` of each telemetry sleeve."""
+    return {
+        spec.analytics_id: f"{spec.artifact_dir}/trades.parquet"
+        for spec in registry
+        if spec.telemetry_sleeve and spec.analytics_id is not None and spec.artifact_dir is not None
+    }
+
+
+def summary_metrics_rows(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``telemetry.collectors.strategies``: analytics id -> category of the summary-driven Prometheus rows."""
+    return {
+        spec.analytics_id: _METRICS_CATEGORY[str(spec.engine)]
+        for spec in registry
+        if spec.telemetry_sleeve and not spec.own_metrics_row and spec.analytics_id is not None
+    }
 
 
 def canonical_strategy_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
