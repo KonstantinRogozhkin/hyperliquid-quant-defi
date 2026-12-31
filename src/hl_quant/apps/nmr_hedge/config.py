@@ -10,7 +10,13 @@ from hl_quant.common.env import data_dir, data_root
 
 ALL_ASSETS: tuple[str, ...] = ("NMR", "BTC", "ETH", "SOL")
 MAJOR_ASSETS: tuple[str, ...] = ("BTC", "ETH", "SOL")
-HEDGE_MODES: tuple[str, ...] = ("none", "static", "squeeze_graduated", "funding_gated_proxy")
+HEDGE_MODES: tuple[str, ...] = (
+    "none",
+    "static",
+    "squeeze_graduated",
+    "funding_gated_proxy",
+    "funding_gated_reserve",
+)
 BEAR_CTA_MODES: tuple[str, ...] = ("none", "structural_crisis", "legacy_v4_audit")
 BEAR_CTA_VENUES: tuple[str, ...] = ("hyperliquid", "bybit")
 
@@ -134,8 +140,14 @@ class NmrHedgeConfig:
     free_cash_earn_apr: float = 0.0
     fee_rt_bps: float = 10.0
 
-    # Layer 1: Direct NMRUSDT token-matched hedge on Bybit UTA (with optional funding-gated major proxy)
-    nmr_hedge_mode: Literal["none", "static", "squeeze_graduated", "funding_gated_proxy"] = "funding_gated_proxy"
+    # Layer 1: Direct NMRUSDT token-matched hedge on Bybit UTA (with optional funding-gated major proxy / reserve)
+    nmr_hedge_mode: Literal[
+        "none",
+        "static",
+        "squeeze_graduated",
+        "funding_gated_proxy",
+        "funding_gated_reserve",
+    ] = "funding_gated_proxy"
     nmr_base_hedge_ratio: float = 0.75
     nmr_squeeze_min_ratio: float = 0.50
     nmr_squeeze_funding_apr_trigger: float = -80.0
@@ -146,6 +158,8 @@ class NmrHedgeConfig:
     nmr_rebalance_band_tokens: float = 5.0
     bybit_min_squeeze_headroom_mult: float = 3.0
     bybit_min_equity_floor_usd: float = 450.0
+    bybit_floor_headroom_mult: float = 2.0
+    bybit_reserve_proxy_surplus_mult: float = 1.25
     bybit_max_mmr_utilization: float = 0.50
     hl_max_mmr_utilization: float = 0.50
 
@@ -200,6 +214,14 @@ class NmrHedgeConfig:
         if self.bybit_min_equity_floor_usd < 0.0:
             raise ValueError(
                 f"bybit_min_equity_floor_usd must be >= 0, got {self.bybit_min_equity_floor_usd}"
+            )
+        if self.bybit_floor_headroom_mult <= 1.0:
+            raise ValueError(
+                f"bybit_floor_headroom_mult must be > 1.0, got {self.bybit_floor_headroom_mult}"
+            )
+        if not (0.0 < self.bybit_reserve_proxy_surplus_mult <= 2.0):
+            raise ValueError(
+                f"bybit_reserve_proxy_surplus_mult must be in (0, 2.0], got {self.bybit_reserve_proxy_surplus_mult}"
             )
         if not (0.05 <= self.bybit_max_mmr_utilization < 1.0):
             raise ValueError("bybit_max_mmr_utilization must be in [0.05, 1.0)")

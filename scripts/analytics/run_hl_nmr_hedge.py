@@ -39,7 +39,7 @@ def _validate_modes(
     hedge_mode: str,
     bear_mode: str,
 ) -> tuple[
-    Literal["none", "static", "squeeze_graduated", "funding_gated_proxy"],
+    Literal["none", "static", "squeeze_graduated", "funding_gated_proxy", "funding_gated_reserve"],
     Literal["none", "structural_crisis", "legacy_v4_audit"],
 ]:
     if hedge_mode not in HEDGE_MODES:
@@ -61,6 +61,8 @@ def _build_variant_matrix(base: NmrHedgeConfig) -> list[tuple[str, str, NmrHedge
         ("H3_squeeze_graduated_100_to_50", "token-matched NMR short 100% -> 50% on rising squeeze only", replace(base, nmr_hedge_mode="squeeze_graduated", nmr_base_hedge_ratio=1.0, nmr_squeeze_min_ratio=0.50, bear_cta_mode="none")),
         ("H4_static_75pct_plus_structural_bear", "75% NMR short + structural crisis Bear CTA (breadth>=2, 3 ATR)", replace(base, nmr_hedge_mode="static", nmr_base_hedge_ratio=0.75, bear_cta_mode="structural_crisis")),
         ("H5_funding_gated_75pct_plus_structural_bear", "funding-gated 75% NMR/proxy + structural crisis Bear CTA", replace(base, nmr_hedge_mode="funding_gated_proxy", nmr_base_hedge_ratio=0.75, bear_cta_mode="structural_crisis")),
+        ("H5b_dual_reserve_75pct_plus_structural_bear", "dual-constraint reserve (3x liq, 2x floor) 75% NMR/proxy + $75 proxy band + structural Bear CTA", replace(base, nmr_hedge_mode="funding_gated_reserve", nmr_base_hedge_ratio=0.75, bybit_floor_headroom_mult=2.0, bybit_reserve_proxy_surplus_mult=1.25, nmr_proxy_rebalance_band_usd=75.0, bear_cta_mode="structural_crisis")),
+        ("H5c_strict_reserve_75pct_plus_structural_bear", "strict floor-surplus reserve (3x floor) 75% NMR/proxy + $75 proxy band + structural Bear CTA", replace(base, nmr_hedge_mode="funding_gated_reserve", nmr_base_hedge_ratio=0.75, bybit_floor_headroom_mult=3.0, bybit_reserve_proxy_surplus_mult=0.75, nmr_proxy_rebalance_band_usd=75.0, bear_cta_mode="structural_crisis")),
         ("H6_structural_bear_only", "structural crisis Bear CTA only (breadth>=2, 3 ATR)", replace(base, nmr_hedge_mode="none", bear_cta_mode="structural_crisis")),
         ("Audit_Legacy_V4_only", "reproduction of legacy B1_V4 vol-targeted Bear CTA (no NMR short)", replace(base, nmr_hedge_mode="none", bear_cta_mode="legacy_v4_audit")),
     ]
@@ -165,6 +167,9 @@ def advise(
     hedge_ratio: Annotated[float, typer.Option("--hedge-ratio")] = 0.75,
     bear_mode: Annotated[str, typer.Option("--bear-mode")] = "structural_crisis",
     headroom_mult: Annotated[float, typer.Option("--headroom-mult")] = 3.0,
+    floor_headroom_mult: Annotated[float, typer.Option("--floor-headroom-mult")] = 2.0,
+    reserve_proxy_surplus_mult: Annotated[float, typer.Option("--reserve-proxy-surplus-mult")] = 1.25,
+    proxy_band_usd: Annotated[float, typer.Option("--proxy-band-usd")] = 15.0,
     current_nmr_short_qty: Annotated[float, typer.Option("--current-nmr-short-qty")] = 0.0,
 ) -> None:
     """Compute live exact token target ticket using the exact backtest signal engine."""
@@ -177,8 +182,11 @@ def advise(
         nmr_hedge_mode=h_mode,
         nmr_base_hedge_ratio=hedge_ratio,
         nmr_squeeze_min_ratio=min(0.50, hedge_ratio),
+        nmr_proxy_rebalance_band_usd=proxy_band_usd,
         bear_cta_mode=b_mode,
         bybit_min_squeeze_headroom_mult=headroom_mult,
+        bybit_floor_headroom_mult=floor_headroom_mult,
+        bybit_reserve_proxy_surplus_mult=reserve_proxy_surplus_mult,
     )
     panel = fetch_live_bybit_panel(lookback_days=450)
     decision = compute_live_target_positions(
@@ -202,6 +210,9 @@ def paper_tick(
     hedge_mode: Annotated[str, typer.Option("--hedge-mode")] = "funding_gated_proxy",
     hedge_ratio: Annotated[float, typer.Option("--hedge-ratio")] = 0.75,
     bear_mode: Annotated[str, typer.Option("--bear-mode")] = "structural_crisis",
+    floor_headroom_mult: Annotated[float, typer.Option("--floor-headroom-mult")] = 2.0,
+    reserve_proxy_surplus_mult: Annotated[float, typer.Option("--reserve-proxy-surplus-mult")] = 1.25,
+    proxy_band_usd: Annotated[float, typer.Option("--proxy-band-usd")] = 15.0,
     notify: Annotated[bool, typer.Option("--notify/--no-notify")] = False,
 ) -> None:
     """Advance the isolated 30-day forward-paper ledger by any newly closed 4h bars."""
@@ -215,6 +226,9 @@ def paper_tick(
         nmr_hedge_mode=h_mode,
         nmr_base_hedge_ratio=hedge_ratio,
         nmr_squeeze_min_ratio=min(0.50, hedge_ratio),
+        nmr_proxy_rebalance_band_usd=proxy_band_usd,
+        bybit_floor_headroom_mult=floor_headroom_mult,
+        bybit_reserve_proxy_surplus_mult=reserve_proxy_surplus_mult,
         bear_cta_mode=b_mode,
         cache_dir=cache_dir or default_nmr_hedge_cache_dir(),
     )

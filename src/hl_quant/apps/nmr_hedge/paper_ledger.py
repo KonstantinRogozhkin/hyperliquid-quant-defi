@@ -106,7 +106,149 @@ def _config_fingerprint(cfg: NmrHedgeConfig) -> str:
         "bear_cta_atr_days": cfg.bear_cta_atr_days,
         "bear_cta_atr_trail_mult": cfg.bear_cta_atr_trail_mult,
     }
+    # Preserve exact legacy fingerprint for existing modes so live forward-paper ledgers upgrade seamlessly.
+    if cfg.nmr_hedge_mode == "funding_gated_reserve":
+        payload["bybit_floor_headroom_mult"] = cfg.bybit_floor_headroom_mult
+        payload["bybit_reserve_proxy_surplus_mult"] = cfg.bybit_reserve_proxy_surplus_mult
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _has_active_bybit_hedge(account: VenueAccountState) -> bool:
+    return any(abs(float(q)) > 1e-12 for q in account.positions_qty.values())
+
+
+def _is_bybit_floor_disabled(account: VenueAccountState, cfg: NmrHedgeConfig) -> bool:
+    return cfg.bybit_min_equity_floor_usd > 0.0 and account.equity_usd <= cfg.bybit_min_equity_floor_usd
+
+
+def _infer_legacy_bar_counts(
+    cache_dir: Path,
+    cfg: NmrHedgeConfig,
+    bybit: VenueAccountState,
+) -> tuple[int, int, int]:
+    """Backfill continuity counters for checkpoints created before bar-continuity tracking."""
+    ledger_path = cache_dir / "ledger.jsonl"
+    if not ledger_path.is_file():
+        active = 1 if _has_active_bybit_hedge(bybit) else 0
+        disabled = 1 if _is_bybit_floor_disabled(bybit, cfg) else 0
+        return 1, active, disabled
+    total_bars = 0
+    active_bars = 0
+    disabled_bars = 0
+    for line in ledger_path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError as exc:
+            note_degraded(__name__, "infer_legacy_nmr_ledger_row", exc)
+            continue
+        if not isinstance(row, dict):
+            continue
+        bars = max(1, int(row.get("bars_processed") or 1))
+        total_bars += bars
+        bb_eq = float(row.get("bybit_eq_usd") or 0.0)
+        row_disabled = cfg.bybit_min_equity_floor_usd > 0.0 and bb_eq <= cfg.bybit_min_equity_floor_usd
+        if row_disabled:
+            disabled_bars += bars
+        row_active = row.get("active_hedge")
+        if isinstance(row_active, bool):
+            if row_active:
+                active_bars += bars
+        elif not row_disabled and (
+            abs(float(row.get("nmr_short_qty") or 0.0)) > 1e-12
+            or cfg.nmr_hedge_mode in ("funding_gated_proxy", "funding_gated_reserve")
+        ):
+            active_bars += bars
+    if total_bars <= 0:
+        active = 1 if _has_active_bybit_hedge(bybit) else 0
+        disabled = 1 if _is_bybit_floor_disabled(bybit, cfg) else 0
+        return 1, active, disabled
+    return total_bars, active_bars, disabled_bars
+
+
+def _load_continuity_counts(
+    state: dict[str, Any],
+    last_ms: int,
+    cfg: NmrHedgeConfig,
+    bybit: VenueAccountState,
+) -> list[int]:
+    if last_ms <= 0:
+        return [0, 0, 0]
+    if "bars_tracked_total" in state:
+        return [
+            max(0, int(state.get("bars_tracked_total") or 0)),
+            max(0, int(state.get("active_hedge_bars") or 0)),
+            max(0, int(state.get("disabled_floor_bars") or 0)),
+        ]
+    return list(_infer_legacy_bar_counts(cfg.cache_dir, cfg, bybit))
+
+
+def _record_continuity_bar(counts: list[int], bybit: VenueAccountState, cfg: NmrHedgeConfig) -> None:
+    counts[0] += 1
+    if _has_active_bybit_hedge(bybit):
+        counts[1] += 1
+    if _is_bybit_floor_disabled(bybit, cfg):
+        counts[2] += 1
+
+
+def _evaluate_forward_gate(
+    days_tracked: float,
+    bybit: VenueAccountState,
+    hl: VenueAccountState,
+    cfg: NmrHedgeConfig,
+    counts: list[int],
+) -> tuple[float, bool]:
+    total_bars, active_bars, disabled_bars = counts
+    active_pct = round((active_bars / float(total_bars)) * 100.0, 2) if total_bars > 0 else 0.0
+    min_active_pct = 80.0 if cfg.nmr_hedge_mode != "none" else 0.0
+    ready = bool(
+        days_tracked >= cfg.forward_gate_days
+        and bybit.liquidated_bars == 0
+        and hl.liquidated_bars == 0
+        and bybit.deleverage_events == 0
+        and hl.deleverage_events == 0
+        and not _is_bybit_floor_disabled(bybit, cfg)
+        and disabled_bars == 0
+        and active_pct >= min_active_pct
+    )
+    return active_pct, ready
+
+
+def _dispatch_paper_alerts(
+    prev_state: dict[str, Any] | None,
+    new_state: dict[str, Any],
+    collected_alerts: list[str],
+    cfg: NmrHedgeConfig,
+    *,
+    bars_processed: int,
+    notify: bool,
+    alert_sender: Callable[[str], None] | None,
+) -> tuple[list[str], bool]:
+    if bars_processed <= 0:
+        return [], False
+    alerts = list(collected_alerts) if collected_alerts else detect_paper_alerts(prev_state, new_state, cfg)
+    if not (notify and alerts):
+        return alerts, False
+    rich_html = format_nmr_hedge_alert_html(new_state, alerts)
+    try:
+        if alert_sender is not None:
+            alert_sender(rich_html)
+            return alerts, True
+        token, chat_id, thread_id = pt.load_telegram_credentials((Path.cwd() / ".env",))
+        if token and chat_id:
+            pt.send_telegram_rich_message(
+                rich_html,
+                bot_token=token,
+                chat_id=chat_id,
+                thread_id=thread_id,
+                humanize=False,
+            )
+            return alerts, True
+    except Exception as exc:  # noqa: BLE001
+        note_degraded(__name__, "nmr_hedge_telegram_alert", exc)
+    return alerts, False
 
 
 def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
@@ -200,7 +342,12 @@ def detect_paper_alerts(
     warn_floor = cfg.bybit_min_equity_floor_usd + 150.0
     new_eq = float(new_bb.get("equity_usd") or cfg.bybit_usdt_capital)
     prev_eq = float(prev_bb.get("equity_usd") or cfg.bybit_usdt_capital) if prev_bb else new_eq + 100.0
-    if cfg.bybit_min_equity_floor_usd > 0.0 and new_eq <= warn_floor:
+    if cfg.bybit_min_equity_floor_usd > 0.0 and new_eq <= cfg.bybit_min_equity_floor_usd:
+        if not prev_bb or prev_eq > cfg.bybit_min_equity_floor_usd:
+            reasons.append(
+                f"Хедж Bybit отключён: баланс достиг стоп-пола ${cfg.bybit_min_equity_floor_usd:.0f} (${new_eq:.0f})"
+            )
+    elif cfg.bybit_min_equity_floor_usd > 0.0 and new_eq <= warn_floor:
         if not prev_bb or prev_eq > warn_floor or (prev_eq - new_eq) >= 50.0:
             reasons.append(
                 f"Баланс Bybit близко к стоп-полу ${cfg.bybit_min_equity_floor_usd:.0f}: ${new_eq:.0f}"
@@ -271,11 +418,12 @@ def run_paper_tick(
     hl = _account_from_dict("hyperliquid", cfg.hl_usdt_capital, state.get("hyperliquid"))
     bybit_usd_bands = (
         {c: cfg.nmr_proxy_rebalance_band_usd for c in MAJOR_ASSETS}
-        if cfg.nmr_hedge_mode == "funding_gated_proxy"
+        if cfg.nmr_hedge_mode in ("funding_gated_proxy", "funding_gated_reserve")
         else None
     )
     last_ms = int(state.get("last_bar_ms") or 0)
     started_at_ms = int(state.get("started_at_ms") or 0)
+    continuity = _load_continuity_counts(state, last_ms, cfg, bybit)
     bars_processed = 0
     collected_alerts: list[str] = []
     running_prev_state: dict[str, Any] | None = prev_state
@@ -314,6 +462,7 @@ def run_paper_tick(
             free_cash_earn_apr=0.0,
         )
         bars_processed = 1
+        _record_continuity_bar(continuity, bybit, cfg)
     else:
         idx_ms = ((pd.DatetimeIndex(idx) - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1ms")).to_numpy(dtype="int64")
         if last_ms < int(idx_ms[0]):
@@ -432,10 +581,12 @@ def run_paper_tick(
                     collected_alerts.append(reason)
             running_prev_state = step_state
             bars_processed += 1
+            _record_continuity_bar(continuity, bybit, cfg)
 
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     days_tracked = max(0.0, (latest_ms - started_at_ms) / 86_400_000.0) if started_at_ms > 0 else 0.0
     nmr_eq_usd = cfg.nmr_total_tokens * float(live_panel.close_4h["NMR"].iloc[-1])
+    active_hedge_pct, gate_ready = _evaluate_forward_gate(days_tracked, bybit, hl, cfg, continuity)
     new_state: dict[str, Any] = {
         "updated_at_utc": now_utc,
         "config_fingerprint": cfg_fp,
@@ -444,11 +595,11 @@ def run_paper_tick(
         "last_bar_utc": latest_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "days_tracked": round(days_tracked, 2),
         "forward_gate_days": cfg.forward_gate_days,
-        "gate_ready": bool(
-            days_tracked >= cfg.forward_gate_days
-            and bybit.liquidated_bars == 0
-            and hl.liquidated_bars == 0
-        ),
+        "bars_tracked_total": continuity[0],
+        "active_hedge_bars": continuity[1],
+        "active_hedge_pct": active_hedge_pct,
+        "disabled_floor_bars": continuity[2],
+        "gate_ready": gate_ready,
         "nmr_total_tokens": cfg.nmr_total_tokens,
         "nmr_eq_usd": round(nmr_eq_usd, 2),
         "bybit": _account_to_dict(bybit),
@@ -467,38 +618,21 @@ def run_paper_tick(
                     "bybit_eq_usd": round(bybit.equity_usd, 2),
                     "hl_eq_usd": round(hl.equity_usd, 2),
                     "nmr_short_qty": abs(bybit.positions_qty.get("NMR", 0.0)),
+                    "active_hedge": _has_active_bybit_hedge(bybit),
                     "bybit_max_mmr_util_pct": round(bybit.max_mmr_util_pct, 2),
                     "liquidated_bars_total": bybit.liquidated_bars + hl.liquidated_bars,
                 },
             )
         write_json_atomic(stage / "state.json", new_state)
-    alerts_triggered: list[str] = []
-    alert_sent = False
-    if bars_processed > 0:
-        alerts_triggered = (
-            list(collected_alerts)
-            if collected_alerts
-            else detect_paper_alerts(prev_state, new_state, cfg)
-        )
-        if notify and alerts_triggered:
-            rich_html = format_nmr_hedge_alert_html(new_state, alerts_triggered)
-            try:
-                if alert_sender is not None:
-                    alert_sender(rich_html)
-                    alert_sent = True
-                else:
-                    token, chat_id, thread_id = pt.load_telegram_credentials((Path.cwd() / ".env",))
-                    if token and chat_id:
-                        pt.send_telegram_rich_message(
-                            rich_html,
-                            bot_token=token,
-                            chat_id=chat_id,
-                            thread_id=thread_id,
-                            humanize=False,
-                        )
-                        alert_sent = True
-            except Exception as exc:  # noqa: BLE001
-                note_degraded(__name__, "nmr_hedge_telegram_alert", exc)
+    alerts_triggered, alert_sent = _dispatch_paper_alerts(
+        prev_state,
+        new_state,
+        collected_alerts,
+        cfg,
+        bars_processed=bars_processed,
+        notify=notify,
+        alert_sender=alert_sender,
+    )
     return {
         "bars_processed": bars_processed,
         "alerts_triggered": alerts_triggered,
