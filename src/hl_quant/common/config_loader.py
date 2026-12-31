@@ -230,7 +230,10 @@ def load_yaml_config(path: Path) -> dict[str, Any]:
         cached = _YAML_CACHE.get(cache_key)
     if cached is not None:
         return copy.deepcopy(cached)
-    parsed = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    try:
+        parsed = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:  # not a ValueError: every caller catches this loader's ValueError for a bad file
+        raise ValueError(f"invalid YAML syntax: {file_path.name}: {' '.join(str(exc).split())}") from exc
     if not isinstance(parsed, dict):
         raise ValueError(f"YAML root must be a mapping: {file_path}")
     validated = _validate_yaml_tree(parsed)
