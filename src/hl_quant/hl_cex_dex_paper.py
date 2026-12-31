@@ -41,11 +41,9 @@ from hl_quant.apps.cex_dex.entries import allocate_pairs
 from hl_quant.apps.cex_dex.exits import evaluate_exits
 from hl_quant.apps.cex_dex.funding import _fetch_cex_settled_funding_events as _fetch_cex_settled_funding_events
 from hl_quant.apps.cex_dex.funding import _fetch_hl_settled_funding_events as _fetch_hl_settled_funding_events
-from hl_quant.apps.cex_dex.funding import _HttpxVenueGetAdapter as _HttpxVenueGetAdapter
 from hl_quant.apps.cex_dex.funding import _resolve_discrete_coupon_sum as _resolve_discrete_coupon_sum
 from hl_quant.apps.cex_dex.history import update_spreads
 from hl_quant.apps.cex_dex.market import _bus_enabled as _bus_enabled
-from hl_quant.apps.cex_dex.market import _fetch_live_fx_env_enabled as _fetch_live_fx_env_enabled
 from hl_quant.apps.cex_dex.market import fetch_hyperliquid_quotes_with_bus as fetch_hyperliquid_quotes_with_bus
 from hl_quant.apps.cex_dex.market import load_hyperliquid_quotes_from_bus as load_hyperliquid_quotes_from_bus
 from hl_quant.apps.cex_dex.market import load_pair_market, rank_candidates

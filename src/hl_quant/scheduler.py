@@ -71,11 +71,6 @@ from hl_quant.scheduling.commands import (
 from hl_quant.scheduling.common import (
     ROOT_DIR as ROOT_DIR,
     _ANSI_ESCAPE_RE as _ANSI_ESCAPE_RE,
-    _BOX_BORDER_ONLY_RE as _BOX_BORDER_ONLY_RE,
-    _ERROR_LINE_RE as _ERROR_LINE_RE,
-    _WORKER_BOT_TOKEN_RE as _WORKER_BOT_TOKEN_RE,
-    _WORKER_EVM40_RE as _WORKER_EVM40_RE,
-    _WORKER_HEX64_RE as _WORKER_HEX64_RE,
     _env_flag as _env_flag,
     _env_float as _env_float,
     _extract_meaningful_stderr as _extract_meaningful_stderr,
