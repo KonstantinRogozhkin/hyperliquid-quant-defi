@@ -23,7 +23,6 @@
  "hl_frontier_persistence.py": 356,
  "hl_funding_settlement_study.py": 1281,
  "hl_funding_survival.py": 647,
- "hl_gate_counterfactual.py": 1137,
  "hl_hip3_builder_arb.py": 722,
  "hl_hip3_paper.py": 49,
  "hl_hlp_delta_hedge.py": 286,
