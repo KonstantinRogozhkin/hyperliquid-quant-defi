@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
+from typing import Any
 
 import pytest
 
@@ -262,6 +264,27 @@ def test_newer_episode_replaces_the_compressed_one_and_a_repeat_does_not(data: P
     assert closed_days.seal_closed_days(data, first_open_day=OPEN_DAY) == {"files": 1, "errors": []}
     assert json.loads(sealed_files.read_file(path))["packet"] == packet.model_dump(mode="json")
     assert not path.exists() and _count_episodes(data) == 12
+
+
+def test_episode_written_while_its_day_is_compressed_is_kept(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ts_ms = NOW - 5 * DAY
+    packet = build_fund_state_packet(
+        sleeves=_sample_sleeves(), state={**_sample_state(), "net_equity_usd": 123_456.0}, cfg=AutopilotConfig(), policy=NEUTRAL, ts_ms=ts_ms
+    )
+    writer = threading.Thread(target=record_episode_snapshot, args=(data, packet), kwargs={"ts_ms": ts_ms})
+    publish = sealed_files._publish
+
+    def _publish_while_someone_writes(target: Path, *args: Any) -> None:
+        publish(target, *args)
+        if target.name == f"{ts_ms}.json.xz":  # the plain file is read and about to go
+            writer.start()
+            writer.join(timeout=0.5)
+
+    monkeypatch.setattr(sealed_files, "_publish", _publish_while_someone_writes)
+    assert closed_days.seal_closed_days(data, first_open_day=OPEN_DAY)["errors"] == []
+    writer.join(timeout=10)
+    path = data / EPISODES / "2026-12-15" / f"{ts_ms}.json"
+    assert json.loads(sealed_files.read_file(path))["packet"] == packet.model_dump(mode="json")
 
 
 def test_damaged_compressed_day(data: Path) -> None:
