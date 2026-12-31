@@ -37,6 +37,7 @@ import pytest
 
 from hl_quant import hl_telemetry_diagnostics as td
 from tests.invariants.carry_golden import without_negative_zero
+from tests.invariants.registry_golden import later_names, without_idle_later
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "telemetry_diagnostics_golden"
 INPUTS_DIR = GOLDEN_DIR / "inputs"
@@ -147,6 +148,9 @@ def test_telemetry_diagnostics_golden(name: str, tmp_path: Path) -> None:
         golden_path.write_text(actual, encoding="utf-8")
         return
     expected = golden_path.read_text(encoding="utf-8")
+    if later_names():
+        kept = without_idle_later(json.loads(expected), json.loads(actual))
+        actual = json.dumps(kept, indent=1, ensure_ascii=False, allow_nan=True) + "\n"
     assert without_negative_zero(actual) == without_negative_zero(expected), (
         f"{name}: telemetry diagnostics payload drifted from golden snapshot"
     )

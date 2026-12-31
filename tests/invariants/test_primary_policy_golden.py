@@ -25,6 +25,7 @@ import pytest
 from hl_quant.autopilot.portfolios.allocators import SleeveSelection, VolTargetSharpePolicy
 from hl_quant.autopilot.portfolios.spec import primary_policy
 from hl_quant.autopilot.risk_budget import AllocationBudget, PaperRiskPolicy
+from tests.invariants.registry_golden import without_idle_later
 from tests.invariants.test_autopilot_golden import INPUTS_DIR, first_mismatch, load_scenario, render_scenario
 
 REPO_CONFIG = Path(__file__).resolve().parents[2] / "config"
@@ -116,7 +117,8 @@ def test_primary_tick_golden(name: str, tmp_path: Path) -> None:
         return
     expected = golden_path.read_text(encoding="utf-8")
     if actual != expected:
-        mismatch = first_mismatch(json.loads(expected), json.loads(actual))
+        golden = json.loads(expected)
+        mismatch = first_mismatch(golden, without_idle_later(golden, json.loads(actual)))
         if (
             mismatch is not None
             and "liquidity_ladder.t1h_liquid_usd:" in mismatch

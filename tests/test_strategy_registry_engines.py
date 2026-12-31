@@ -17,6 +17,7 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
 from hl_quant.domain.strategy_registry import StrategyRegistry, StrategySpec, engine_of
 from hl_quant import hl_analytics_risk as ar
 from hl_quant.portfolio.projection import XS_MOMENTUM_CLUSTER_SLEEVES
+from tests.invariants.registry_golden import recorded
 
 _XS = (
     "xsec_alpha_paper",
@@ -45,21 +46,21 @@ def test_engine_lookup_accepts_canonical_alias_and_analytics_ids() -> None:
 
 def test_unchanged_derived_sets_match_their_former_literals() -> None:
     xsec = (*_XS, "promoted_alpha_pool_paper")
-    assert _XSEC_ALPHA_SLEEVES == frozenset(xsec)
-    assert XS_MOMENTUM_CLUSTER_SLEEVES == xsec
-    assert _EVENT_ALPHA_SLEEVES == frozenset({"stat_arb_paper", "micro_alpha_paper", *xsec})
-    assert _DIRECTIONAL_OR_RV_SLEEVES == frozenset({"stat_arb_paper", "listing_short_paper", *xsec})
+    assert recorded(_XSEC_ALPHA_SLEEVES) == frozenset(xsec)
+    assert recorded(XS_MOMENTUM_CLUSTER_SLEEVES) == xsec
+    assert recorded(_EVENT_ALPHA_SLEEVES) == frozenset({"stat_arb_paper", "micro_alpha_paper", *xsec})
+    assert recorded(_DIRECTIONAL_OR_RV_SLEEVES) == frozenset({"stat_arb_paper", "listing_short_paper", *xsec})
     carry = ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper", "boros_paper")
-    assert _CARRY_STRESS_SLEEVES == carry
-    assert CARRY_EXCESS_ROE_SLEEVES == carry
+    assert recorded(_CARRY_STRESS_SLEEVES) == carry
+    assert recorded(CARRY_EXCESS_ROE_SLEEVES) == carry
 
 
 def test_promoted_pool_joins_neutrality_and_dispersion_audits() -> None:
     # Legacy order kept; the promoted pool (xsec engine) is appended.
-    assert _MARKET_NEUTRAL_SLEEVES[-1] == "promoted_alpha_pool_paper"
+    assert recorded(_MARKET_NEUTRAL_SLEEVES)[-1] == "promoted_alpha_pool_paper"
     assert _MARKET_NEUTRAL_SLEEVES[:4] == ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper")
     assert "listing_short_paper" not in _MARKET_NEUTRAL_SLEEVES
-    assert _DISPERSION_STRESS_SLEEVES == (*_XS, "stat_arb_paper", "listing_short_paper", "promoted_alpha_pool_paper")
+    assert recorded(_DISPERSION_STRESS_SLEEVES) == (*_XS, "stat_arb_paper", "listing_short_paper", "promoted_alpha_pool_paper")
 
 
 def test_readiness_payback_reads_promoted_pool_price_pnl(tmp_path: Path) -> None:
