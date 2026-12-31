@@ -19,7 +19,7 @@ from hl_quant.common.io import write_json_atomic
 from hl_quant.common.state_io import read_state
 from tests import test_audit_dec24_allocator as stack_kit
 from tests.live_fund import xs_leg
-from tests.test_audit_dec25_fund import CASH, CEX, CFG, FALLING, HOUR_MS, NAV, RESERVE, SHOCK, STACK, T0, WEIGHTS, Fund, _sleeves
+from tests.test_audit_dec25_fund import CASH, CEX, CFG, FALLING, HOUR_MS, MICRO, NAV, RESERVE, SHOCK, STACK, T0, WEIGHTS, Fund, _sleeves
 
 
 @pytest.fixture(autouse=True)
@@ -211,6 +211,15 @@ def test_an_overlay_earns_the_excess_and_counts_in_every_limit(tmp_path: Path) -
 
 
 # --------------------------------------------------------------------------- the fund's own ledger
+
+
+def test_what_a_sleeve_earned_before_the_fund_held_it_is_not_the_funds(tmp_path: Path) -> None:
+    fund = Fund(tmp_path, {**WEIGHTS, MICRO: 0.0, RESERVE: WEIGHTS[RESERVE] + WEIGHTS[MICRO]}, last_rebalance_h=1.0)
+    for hour, equity in enumerate((100_000.0, 104_000.0, 110_000.0)):
+        sleeves = _sleeves()
+        sleeves[MICRO]["equity_usd"] = equity
+        state = fund.tick(hour, sleeves)
+        assert state["sleeve_allocations_usd"][MICRO] == 0.0 and state["last_sleeve_equities"][MICRO] == equity
 
 
 def test_fees_add_up_and_the_peak_stays(tmp_path: Path) -> None:

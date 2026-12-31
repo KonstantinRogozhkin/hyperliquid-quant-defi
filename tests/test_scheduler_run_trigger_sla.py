@@ -7,6 +7,7 @@ run exited 0. Off-slot runs by design now carry ``last_trigger`` and are not pha
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -143,6 +144,16 @@ def test_bootstrap_seed_runs_are_tagged_bootstrap(tmp_path: Path, monkeypatch: p
     worker.run_bootstrap_readonly()
     assert seen
     assert {trigger for _name, trigger in seen} == {RUN_TRIGGER_BOOTSTRAP}
+
+
+def test_after_a_gap_a_job_runs_once_for_its_latest_slot_and_after_its_inputs(tmp_path: Path) -> None:
+    specs = {j.name: j for j in build_job_specs()}
+    hourly = [replace(specs[name], minutes=(40,), hours=None) for name in ("autopilot_allocator", "cex_dex_paper")]
+    worker = WorkerScheduler(data_dir=tmp_path, jobs=hourly, runner=lambda *_a: 0, telegram_enabled=False)
+    worker._last_checked_minute = datetime(2026, 12, 17, 12, 39, tzinfo=timezone.utc)
+    due = worker.collect_due_jobs(datetime(2026, 12, 17, 14, 41, tzinfo=timezone.utc), max_catchup_minutes=180)
+    # The fund reads the books, so of one minute's jobs it comes last.
+    assert [(job.name, slot) for job, slot in due] == [("cex_dex_paper", "2026-12-17 14:40"), ("autopilot_allocator", "2026-12-17 14:40")]
 
 
 def test_a_job_runs_under_its_own_timeout(tmp_path: Path) -> None:
