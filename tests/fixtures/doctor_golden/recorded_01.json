@@ -1,0 +1,321 @@
+{
+ "result": {
+  "__tuple__": [
+   [
+    {
+     "id": "INV-01",
+     "code": "AUTOPILOT_UNATTRIBUTED_PNL_DRIFT",
+     "status": "FAIL",
+     "severity": "critical",
+     "component": "autopilot",
+     "formula": "|autopilot_unattributed_pnl| < 0.02 * |gross_pnl| + $5",
+     "message": "Autopilot unattributed PnL $-240.06 exceeds tolerance ±$10.01 (gross sleeve PnL $+250.71)",
+     "metric_value": -240.06,
+     "threshold": 10.01,
+     "evidence": {
+      "unattributed_pnl_usd": -240.06,
+      "sum_sleeve_pnl_usd": 250.71
+     }
+    },
+    {
+     "id": "INV-02",
+     "code": "AUTOPILOT_PING_PONG_CHURN",
+     "status": "PASS",
+     "severity": "ok",
+     "component": "autopilot",
+     "formula": "rebalance_turnover_24h < 0.5 * NAV and no reversal within 6h",
+     "message": "Autopilot 24h rebalance turnover $52,500.00 < $125,000.00 with zero <6h reversals",
+     "metric_value": 52500.0,
+     "threshold": 125000.0,
+     "evidence": {
+      "rebalances_24h_count": 2,
+      "turnover_24h_usd": 52500.0,
+      "rebalance_cost_24h_usd": 5.25,
+      "overlay_rebal_cost_24h_usd": 0.0,
+      "window_pnl_24h_usd": null,
+      "ping_pong_reversals_count": 0
+     }
+    },
+    {
+     "id": "INV-03",
+     "code": "HLP_LOCKUP_EARLY_REDEMPTION",
+     "status": "PASS",
+     "severity": "ok",
+     "component": "autopilot",
+     "formula": "hlp_savings_reserve weight does not decrease before 96h lockup expires",
+     "message": "No early HLP 96h lockup redemptions detected",
+     "metric_value": 0,
+     "threshold": 0,
+     "evidence": {
+      "violations": []
+     }
+    },
+    {
+     "id": "INV-04",
+     "code": "NEGATIVE_EXCESS_ROE_OPEN_POS",
+     "status": "UNKNOWN",
+     "severity": "warning",
+     "component": "carry",
+     "formula": "live_locked_roe_pct >= tier0_apr - 0.5%",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": -0.5,
+     "evidence": {
+      "positions": [],
+      "data_gaps": {
+       "paper_books": "missing"
+      }
+     }
+    },
+    {
+     "id": "INV-05",
+     "code": "BOROS_PAYBACK_EXCEEDS_MATURITY",
+     "status": "UNKNOWN",
+     "severity": "warning",
+     "component": "boros_paper",
+     "formula": "min_payback_h <= 0.6 * ttm_h",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 0.6,
+     "evidence": {
+      "breaches": [],
+      "legacy_open_breaches_excluded": 0,
+      "data_gaps": {
+       "paper_books": "missing"
+      }
+     }
+    },
+    {
+     "id": "INV-06",
+     "code": "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN",
+     "status": "UNKNOWN",
+     "severity": "warning",
+     "component": "execution",
+     "formula": "closed >= 5 => premature_exit_rate < 40% and (costs = 0 or (gross > 0.0001 and costs / gross < 0.8))",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 40.0,
+     "evidence": {
+      "requested_window": "24h",
+      "legacy_itd_fallback_only": false,
+      "directional_zero_churn_soft_only": false,
+      "offenders": [],
+      "data_gaps": {
+       "paper_books": "missing"
+      }
+     },
+     "metric_name": "premature_exit_rate_pct",
+     "metric_unit": "pct",
+     "sample_scope": "24h"
+    },
+    {
+     "id": "INV-07",
+     "code": "EVENT_CRON_PHASE_ERROR",
+     "status": "UNKNOWN",
+     "severity": "warning",
+     "component": "micro_alpha_paper",
+     "formula": "opened_lag_sec in [-300, -5] before :00 UTC",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": "[-300, -5]",
+     "evidence": {
+      "offending_trades": [],
+      "data_gaps": {
+       "paper_books": "missing"
+      }
+     }
+    },
+    {
+     "id": "INV-08",
+     "code": "MARKET_NEUTRAL_DIRECTIONAL_BREACH",
+     "status": "UNKNOWN",
+     "severity": "warning",
+     "component": "market_neutral",
+     "formula": "Market Neutral max_net_directional_pct_nav < 5%",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 5.0,
+     "evidence": {
+      "breaches": [],
+      "data_gaps": {
+       "paper_books": "missing"
+      }
+     }
+    },
+    {
+     "id": "INV-09",
+     "code": "MM_UNIVERSE_CALIBRATION_DESYNC",
+     "status": "PASS",
+     "severity": "ok",
+     "component": "mm_session",
+     "formula": "All active mm_paper_queue coins have calibration_age_min < 300",
+     "message": "MM session not active",
+     "metric_value": 100.0,
+     "threshold": 100.0,
+     "evidence": {
+      "calibrated_active_coverage_pct": 100.0,
+      "uncalibrated_active": [],
+      "calibrated_but_halted": [],
+      "stale_calibrated_halted": [],
+      "paused_coins": [],
+      "fresh_toxic_calibrated": [],
+      "safe_toxicity_pause": false
+     },
+     "uncalibrated_active": [],
+     "calibrated_but_halted": []
+    },
+    {
+     "id": "INV-10",
+     "code": "ML_ALPHA_DORMANT",
+     "status": "PASS",
+     "severity": "ok",
+     "component": "mm_session",
+     "formula": "Enabled ML modules (T-KAN) have nonzero_signals_24h > 0",
+     "message": "MM session not active",
+     "metric_value": 0,
+     "threshold": 1,
+     "evidence": {
+      "tkan_status": "no_session",
+      "tkan_nonzero_coins_count": 0
+     }
+    },
+    {
+     "id": "INV-11",
+     "code": "IDLE_CASH_UNSWEPT_HIGH",
+     "status": "UNKNOWN",
+     "severity": "warning",
+     "component": "treasury",
+     "formula": "unswept_cash_0pct_share < 20%",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 20.0,
+     "evidence": {
+      "total_unswept_cash_usd": 0.0,
+      "total_unswept_cash_pct": 0.0,
+      "foregone_daily_usd": 0.0,
+      "sleeves": [],
+      "data_gaps": {
+       "paper_books": "missing"
+      }
+     }
+    },
+    {
+     "id": "INV-12",
+     "code": "TESTNET_ALO_IDLE_OR_UNFUNDED",
+     "status": "PASS",
+     "severity": "ok",
+     "component": "testnet_alo_live",
+     "formula": "if testnet_alo_live enabled: perps_equity > $50 and (orders_24h > 0 or benign flat/CB cycles)",
+     "message": "Testnet ALO execution disabled",
+     "metric_value": 0.0,
+     "threshold": 50.0,
+     "evidence": {
+      "idle_reason": null,
+      "perps_available_margin_usd": 0.0,
+      "perps_equity_usd": 0.0,
+      "spot_usdc_trapped_usd": 0.0,
+      "orders_24h": 0,
+      "live_cycles_24h": 0,
+      "non_empty_target_cycles_24h": 0,
+      "book_blocked_cycles_24h": 0,
+      "book_blocked_coins_24h": [],
+      "cb_halted_cycles_24h": 0,
+      "zero_orders_benign": false,
+      "testnet_execution_enabled": false,
+      "explicitly_disabled": false,
+      "drawdown_pct": null,
+      "drawdown_from_peak_pct": null,
+      "max_drawdown_pct": null,
+      "capital_loss_pct": null,
+      "worst_contributor_coin": null,
+      "worst_contributor_share_of_loss_pct": 0.0,
+      "illiquid_fills_gt_100bps_drift_count": 0,
+      "execution_blockers": [],
+      "concentration_risk": {
+       "worst_contributor_coin": null,
+       "worst_contributor_share_of_loss_pct": 0.0,
+       "illiquid_fills_gt_100bps_drift_count": 0
+      }
+     }
+    }
+   ],
+   {
+    "total": 12,
+    "pass": 5,
+    "warn": 0,
+    "fail": 1,
+    "critical": 1,
+    "warning": 6,
+    "unknown": 6
+   },
+   [
+    {
+     "id": "INV-01",
+     "code": "AUTOPILOT_UNATTRIBUTED_PNL_DRIFT",
+     "severity": "critical",
+     "component": "autopilot",
+     "message": "Autopilot unattributed PnL $-240.06 exceeds tolerance ±$10.01 (gross sleeve PnL $+250.71)",
+     "metric_value": -240.06,
+     "threshold": 10.01
+    },
+    {
+     "id": "INV-04",
+     "code": "NEGATIVE_EXCESS_ROE_OPEN_POS",
+     "severity": "warning",
+     "component": "carry",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": -0.5
+    },
+    {
+     "id": "INV-05",
+     "code": "BOROS_PAYBACK_EXCEEDS_MATURITY",
+     "severity": "warning",
+     "component": "boros_paper",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 0.6
+    },
+    {
+     "id": "INV-06",
+     "code": "EXCESSIVE_PREMATURE_EXIT_OR_COST_BURN",
+     "severity": "warning",
+     "component": "execution",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 40.0,
+     "metric_name": "premature_exit_rate_pct",
+     "metric_unit": "pct",
+     "sample_scope": "24h"
+    },
+    {
+     "id": "INV-07",
+     "code": "EVENT_CRON_PHASE_ERROR",
+     "severity": "warning",
+     "component": "micro_alpha_paper",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": "[-300, -5]"
+    },
+    {
+     "id": "INV-08",
+     "code": "MARKET_NEUTRAL_DIRECTIONAL_BREACH",
+     "severity": "warning",
+     "component": "market_neutral",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 5.0
+    },
+    {
+     "id": "INV-11",
+     "code": "IDLE_CASH_UNSWEPT_HIGH",
+     "severity": "warning",
+     "component": "treasury",
+     "message": "Not verified, no current data: paper_books missing",
+     "metric_value": 0.0,
+     "threshold": 20.0
+    }
+   ]
+  ]
+ }
+}

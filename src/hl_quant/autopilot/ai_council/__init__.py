@@ -35,7 +35,6 @@ from hl_quant.autopilot.ai_council.replay import (
     ReplayScore,
     oracle_step_weights,
     score_sequential,
-    score_single_step,
 )
 from hl_quant.autopilot.ai_council.tools import STRESS_SCENARIOS, QuantToolset
 from hl_quant.autopilot.ai_council.validator import (
@@ -76,7 +75,6 @@ __all__ = [
     "record_episode_snapshot",
     "risk_parity_baseline",
     "score_sequential",
-    "score_single_step",
     "select_arena_champion",
     "validate_allocation",
 ]

@@ -124,7 +124,7 @@ def _run_stat_arb_paper_tick_locked(
             return {"status": "duplicate_hour_skipped", "state": state, "trades_this_tick": []}
 
     eff_data_root = data_root if data_root is not None else state_dir.parent
-    from hl_quant.hl_payback import reserve_yield_blocked, resolve_live_reserve_benchmark_apr
+    from hl_quant.autopilot.reserve_yield import reserve_yield_blocked, resolve_live_reserve_benchmark_apr
 
     if reserve_yield_blocked(eff_data_root, ts_ms):
         eff_tier0_apr = 0.0

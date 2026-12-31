@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import fields
+from dataclasses import fields, replace
 import json
 import os
 from pathlib import Path
@@ -43,6 +43,7 @@ from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.portfolio_store import cohort_summary_path
 from hl_quant.portfolio.cboe_skew_filter import MAX_SKEW_AGE_DAYS, read_latest_cboe_skew
+from tests.live_fund import live_fund_config
 
 HOUR = 3_600_000
 SPECS = {s.id: s for s in load_portfolio_specs(Path(__file__).resolve().parents[1] / "config")}
@@ -112,6 +113,15 @@ def test_copies_of_killed_runs_are_removed_and_a_running_council_keeps_its_own(t
     [
         ("lab_v5_dvol_vrp", {"enable_dvol_vrp_filter", "dvol_vrp_threshold_pct", "dvol_vrp_negative_scale"}),
         ("lab_v5_cboe_skew", {"enable_cboe_skew_filter", "cboe_skew_threshold", "cboe_skew_high_scale"}),
+        (
+            "lab_v5_finzdata_macro",
+            {
+                "enable_finzdata_macro_filter",
+                "finzdata_stress_prob_threshold",
+                "finzdata_risk_off_threshold",
+                "finzdata_macro_stressed_scale",
+            },
+        ),
     ],
 )
 def test_a_filter_lab_differs_from_its_control_only_by_the_filter(lab: str, own: set[str]) -> None:
@@ -162,14 +172,6 @@ def test_an_arena_arm_is_compared_from_the_arenas_own_period() -> None:
 
 
 BOOK = {YS: 0.45, T0: 0.20, CEX: 0.20, MICRO: 0.15}
-PROD_RULES: dict[str, Any] = {
-    "rebalance_deadband_pct": 5.0, "rebalance_l1_deadband_pct": 10.0, "min_rebalance_interval_hours": 12.0,
-    "reserve_to_alpha_deadband_pct": 3.0, "reserve_to_alpha_cooldown_hours": 4.0, "max_rebalance_step_weight": 0.12,
-    "zero_cost_rebalance_deadband_pct": 2.5, "zero_cost_rebalance_min_interval_hours": 4.0,
-    "max_tier0_reserve_weight": 0.08, "max_yield_stack_weight": 0.55, "use_sleeve_maker_rebalance_costs": True,
-    "sweep_all_idle_cash": True, "min_rebalance_cost_deployed_frac": 0.25, "max_hlp_reserve_weight": 0.05,
-    "target_hlp_reserve_weight": 0.0, "max_single_step_unwind_frac": 1.0, "enforce_readiness_caps": False,
-}  # fmt: skip
 
 
 def _sleeves() -> dict[str, dict[str, Any]]:
@@ -193,7 +195,7 @@ def _packet(
     return build_fund_state_packet(
         sleeves=_sleeves(),
         state={"net_equity_usd": 250_000.0, "actual_weights": book or BOOK, **(state or {})},
-        cfg=spec.policy.configure(AutopilotConfig(**{**PROD_RULES, **cfg})),
+        cfg=spec.policy.configure(replace(live_fund_config(), **cfg)),
         policy=spec.policy,
         ts_ms=NOW,
         allowed_sleeves=spec.policy.selection.allowed,
@@ -292,7 +294,7 @@ def test_the_models_cost_estimate_is_the_executors(sleeve: str, shift: float) ->
     book = {YS: 0.45, T0: 0.35, CEX: 0.05, MICRO: 0.05, POOL: 0.05, CLV: 0.05}
     packet = _packet(book)
     assert ARENA["F"].policy is not None
-    cfg = ARENA["F"].policy.configure(AutopilotConfig(**PROD_RULES))
+    cfg = ARENA["F"].policy.configure(live_fund_config())
     target = _move(book, **{sleeve: shift})
     charged = RebalanceCosts(cfg=cfg, sleeves=_sleeves(), gross_before_rebal=250_000.0).trading_cost_usd(target, book, 250_000.0)
     assert charged > 0.0 or (sleeve == MICRO and shift < 0.0)
@@ -322,7 +324,7 @@ def _executed(root: Path, target: dict[str, float], state: dict[str, Any]) -> bo
     out = run_autopilot_tick(
         data_root=root,
         state_dir=store,
-        cfg=AutopilotConfig(**PROD_RULES),
+        cfg=live_fund_config(),
         now_ms=NOW,
         risk_policy=spec.policy,
         market_snapshot={**json.loads(json.dumps(MARKET)), "reserve_guard": {"blocked": False, "reason": "ok", "as_of_ms": NOW}},

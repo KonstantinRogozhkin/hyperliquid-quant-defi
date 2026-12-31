@@ -20,6 +20,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from hl_quant.diagnostics.execution_shadow import execution_shadow  # noqa: E402
 from hl_quant.common.http import make_client  # noqa: E402
 from hl_quant.hl_testnet_executor import DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE  # noqa: E402
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
@@ -89,6 +90,7 @@ def main(
         _atomic_write_text(output_dir / "report.md", md)
         payload = attr.to_dict()
         payload["signal_source"] = os.environ.get("HL_TESTNET_SIGNAL_SOURCE", "").strip().lower() or DEFAULT_COMPOSITE_CORE_SIGNAL_SOURCE
+        payload["execution_shadow"] = execution_shadow(audit_log, snap, payload["signal_source"])
         _atomic_write_text(output_dir / "attribution.json", json.dumps(payload, indent=2))
         if attr.observed_at_ms > 0 and attr.equity_usd > 0.0 and eq_hist_path is not None:
             new_eh = pd.DataFrame(
@@ -118,9 +120,7 @@ def main(
             fills_tmp.replace(output_dir / "fills.parquet")
 
     if telegram:
-        token, chat_id, thread_id = pt.load_telegram_credentials(
-            (ROOT / ".env",)
-        )
+        token, chat_id, thread_id = pt.load_telegram_credentials((ROOT / ".env",))
         if token and chat_id:
             try:
                 rich = pta.format_attribution_telegram_rich_html(attr)

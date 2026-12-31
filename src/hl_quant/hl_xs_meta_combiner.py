@@ -37,7 +37,7 @@ from hl_quant import hl_xs_funding_shock_paper as xsfs
 from hl_quant import hl_xs_funding_vr_paper as xfvr
 from hl_quant import hl_xs_session_vol_paper as xssv
 from hl_quant import hl_xsec_alpha_paper as xsec
-from hl_quant.hl_diagnostics_doctor import current_build_sha
+from hl_quant.common.build_info import current_build_sha
 from hl_quant.instrument_registry import FactorStore
 from hl_quant.order_ledger import OrderEventType, OrderLedger, default_order_ledger_path, generate_cloid
 from hl_quant.portfolio.xs_netting import build_xs_combiner_target_vectors, compute_v5_core_pre_rounding_netting

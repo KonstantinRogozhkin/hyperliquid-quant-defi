@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import logging
@@ -43,11 +44,13 @@ from hl_quant.alpha.forward_paper.uw_gex_signal import compute_uw_gex_beta_tilt_
 from hl_quant.alpha.forward_paper.venues import MarketSnapshot, fetch_market_snapshot
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.state_format import StateFormat
 from hl_quant.data.uw_feed import UW_FEED_DIR_NAME
 
 logger = logging.getLogger("hl_quant.alpha.forward_paper.tracker")
 
 FORWARD_PAPER_SCHEMA = "hl_forward_paper_v1"
+STATE_FORMAT = StateFormat()  # of the file; ``FORWARD_PAPER_SCHEMA`` is what the API shows
 PAPER_DIR_NAME = "hl_forward_paper"
 STATE_FILE_NAME = "state.json"
 TICKS_FILE_NAME = "ticks.parquet"
@@ -72,6 +75,11 @@ _SPEC_FIELDS: tuple[str, ...] = (
     "target_cycles",
     "signal_version",
 )
+
+
+def _read_state(path: Path) -> dict[str, Any] | None:
+    doc = read_json_safe(path)
+    return None if doc is None else STATE_FORMAT.load(doc, path)
 
 
 def _iso_utc(dt: datetime) -> str:
@@ -175,7 +183,7 @@ def _start_new_tracks(state_path: Path, ticks_path: Path, specs: Iterable[Goal10
     written last: an interruption anywhere before that leaves the old records in it, and the next run repeats the
     same steps with the same result.
     """
-    state = read_json_safe(state_path)
+    state = _read_state(state_path)
     candidates = (state or {}).get("candidates")
     if state is None or not isinstance(candidates, list):
         return
@@ -196,7 +204,7 @@ def _start_new_tracks(state_path: Path, ticks_path: Path, specs: Iterable[Goal10
     if ticks_path.is_file():
         ticks = pd.read_parquet(ticks_path)
         write_parquet_atomic(ticks.assign(candidate_id=ticks["candidate_id"].replace(renamed)), ticks_path)
-    write_json_atomic(state_path, {**state, "candidates": kept})
+    write_json_atomic(state_path, STATE_FORMAT.dump({**state, "candidates": kept}))
     logger.warning("Forward paper: %d candidates changed their signal and start a new track", len(renamed))
 
 
@@ -827,8 +835,13 @@ def run_forward_paper_tick(
     *,
     now_utc: datetime,
     fetcher: Callable[[Path, datetime], MarketSnapshot] | None = None,
+    stage: Callable[[Path], AbstractContextManager[Path]] = nullcontext,
 ) -> dict[str, Any]:
-    """Run one 4h isolated forward-paper OOS tick and persist ``state.json`` + ``ticks.parquet``."""
+    """Run one 4h isolated forward-paper OOS tick and persist ``state.json`` + ``ticks.parquet``.
+
+    ``stage`` opens the place where both files of the tick are written. The scheduled job passes the recoverable
+    ledger commit (``apps.forward_paper``); the default writes one file after the other.
+    """
     now = now_utc.astimezone(timezone.utc)
     now_ms = int(now.timestamp() * 1000.0)
     out_dir = data_root / PAPER_DIR_NAME
@@ -838,7 +851,7 @@ def run_forward_paper_tick(
     cache_path = out_dir / VENUE_CACHE_NAME
     pap_ticks_path = data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet"
 
-    if state_path.is_file() and read_json_safe(state_path) is None:
+    if state_path.is_file() and _read_state(state_path) is None:
         _quarantine(state_path, now_ms, "not a JSON object")
     if ticks_path.is_file():
         try:
@@ -851,7 +864,7 @@ def run_forward_paper_tick(
     cc_specs = load_crowdcent_fp_catalog()
     _start_new_tracks(state_path, ticks_path, (*ah_specs, *sa2_specs, *goal100_specs, *cc_specs))
 
-    held_funding = (read_json_safe(state_path) or {}).get("held_funding_hourly")
+    held_funding = (_read_state(state_path) or {}).get("held_funding_hourly")
     snapshot = (
         fetcher(cache_path, now)
         if fetcher is not None
@@ -876,7 +889,7 @@ def run_forward_paper_tick(
             logger.warning("Failed reading UW greek_exposure %s: %s", uw_greek_path, exc)
             uw_health = {"status": "error", "rows": 0, "latest_date": None}
     venue_health = {**snapshot.venue_health, "unusual_whales": uw_health}
-    prev_state = read_json_safe(state_path) if state_path.is_file() else None
+    prev_state = _read_state(state_path)
     prev_map = {
         str(c.get("candidate_id")): c
         for c in ((prev_state or {}).get("candidates") or [])
@@ -988,8 +1001,6 @@ def run_forward_paper_tick(
 
     all_ticks = pd.concat([prev_ticks, pd.DataFrame(new_rows)], ignore_index=True) if not prev_ticks.empty else pd.DataFrame(new_rows)
     all_ticks = all_ticks.drop_duplicates(subset=["ts_ms", "candidate_id"], keep="last").sort_values(["ts_ms", "candidate_id"]).reset_index(drop=True)
-    write_parquet_atomic(all_ticks, ticks_path)
-
     for doc in new_docs:
         stats = _compute_metrics_from_ticks(
             all_ticks, doc["candidate_id"], pap_ticks_path, signal_version=_signal_version(doc)
@@ -1014,7 +1025,9 @@ def run_forward_paper_tick(
         },
         "candidates": new_docs,
     }
-    write_json_atomic(state_path, state)
+    with stage(out_dir) as target:
+        write_parquet_atomic(all_ticks, target / TICKS_FILE_NAME)
+        write_json_atomic(target / STATE_FILE_NAME, STATE_FORMAT.dump(state))
     return state
 
 

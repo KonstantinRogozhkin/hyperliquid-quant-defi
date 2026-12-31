@@ -30,7 +30,9 @@ from hl_quant.autopilot.trial_inputs import freeze_inputs
 from hl_quant.common.io import write_json_atomic
 from hl_quant.diagnostics.telemetry._shared import normalize_rebalance_reason
 from hl_quant.portfolio.coin_risk import CoinRisk
+from hl_quant.portfolio.issuer_peg import IssuerPegs
 from hl_quant.portfolio.sleeve_trades import funded_intervals
+from tests.live_fund import dec30_policy, live_fund_config, xs_leg
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_MS = 60_000
@@ -41,19 +43,8 @@ RESERVE, STACK, CASH = "tier0_lending_reserve", "hyperevm_yield_stack", "uninves
 SHOCK, VR, CLV = XS_BOOKS = ("xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper")
 CEX, MICRO = "cex_dex_paper", "micro_alpha_paper"
 NAV = 250_000.0
-# The live fund's flags that matter here (config/strategies/autopilot.yaml).
-CFG = AutopilotConfig(
-    min_rebalance_interval_hours=12, rebalance_deadband_pct=5, rebalance_l1_deadband_pct=10,
-    max_rebalance_step_weight=0.12, max_yield_stack_weight=0.55, max_single_protocol_yield_stack_weight=0.2,
-    min_tier0_reserve_weight=0.05, min_lookthrough_tier0_weight=0.05, max_tier0_reserve_weight=0.08,
-    use_sleeve_maker_rebalance_costs=True, sweep_all_idle_cash=True, reserve_to_alpha_cooldown_hours=4,
-    reserve_to_alpha_deadband_pct=3, enable_scoped_cap_remediation=True, dust_unwind_full_threshold_weight=0.08,
-    target_hlp_reserve_weight=0.0, enable_yield_stack_priority_sweep=True,
-)
-# These tests are about the other rules of the live policy: every sleeve holds its whole weight, whatever its track proves,
-# and all three baskets are allowed. Weight by evidence is tested in test_evidence_weight.py.
-_LIVE: Any = primary_policy(ROOT / "config")
-POLICY = replace(_LIVE, evidence_full_t=0.0, selection=SleeveSelection(allowed=(*_LIVE.selection.allowed, SHOCK)))
+CFG = live_fund_config()
+POLICY = dec30_policy()
 WEIGHTS = {CEX: 0.29, MICRO: 0.10, SHOCK: 0.045, VR: 0.045, CLV: 0.045, STACK: 0.40, RESERVE: 0.075}
 
 
@@ -106,11 +97,14 @@ class Fund:
 
     def write_books(self, leg: float = 0.01, ts_ms: int = T0) -> None:
         for i, name in enumerate(XS_BOOKS):
-            legs = {f"C{i}{j}": {"coin": f"C{i}{j}", "signed_notional_usd": (1 if j % 2 else -1) * 100_000.0 * leg} for j in range(10)}
+            legs = {f"C{i}{j}": xs_leg(f"C{i}{j}", (1 if j % 2 else -1) * 100_000.0 * leg) for j in range(10)}
             write_json_atomic(self.root / f"hl_{name}/state.json", {"equity_usd": 100_000.0, "last_tick_ms": ts_ms - MIN_MS, "positions": legs})
 
-    def tick(self, hour: float, sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig = CFG, closes: Any = None) -> dict[str, Any]:
-        market = {"closes": closes or {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}, "btc_dvol": 50.0}
+    def tick(
+        self, hour: float, sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig = CFG, closes: Any = None,
+        mids: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        market = {"closes": closes or {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0, **(mids or {})}, "funding": {}, "btc_dvol": 50.0}
         return tick_mod.run_autopilot_tick(
             data_root=self.root, cfg=cfg, now_ms=T0 + int(hour * HOUR_MS), risk_policy=self.policy,
             market_snapshot=copy.deepcopy(market), sleeve_snapshot=sleeves, durable=False,
@@ -253,13 +247,13 @@ def test_sweep_of_idle_cash_is_new_money_for_a_weak_issuer(tmp_path: Path, monke
     weights = {**target, STACK: target[STACK] - 0.06, CASH: 0.06}
     swept = Fund(tmp_path / "swept", weights, last_rebalance_h=1.0, target_weights=target)
     seen: list[tuple[float, float]] = []
-    real = fund_checkpoint.without_new_money
+    real = fund_checkpoint.shares_after_transfer
 
-    def spy(fractions: Any, _no_buy: Any, *, before_usd: float, after_usd: float) -> dict[str, float]:
+    def spy(fractions: Any, _pegs: Any, *, before_usd: float, after_usd: float) -> dict[str, float]:
         seen.append((before_usd, after_usd))
-        return real(fractions, {"axis"}, before_usd=before_usd, after_usd=after_usd)
+        return real(fractions, IssuerPegs(no_buy=frozenset({"axis"})), before_usd=before_usd, after_usd=after_usd)
 
-    monkeypatch.setattr(fund_checkpoint, "without_new_money", spy)
+    monkeypatch.setattr(fund_checkpoint, "shares_after_transfer", spy)
     st = swept.tick(0, _sleeves())
     assert st["risk_telemetry"]["rebalance_reason"] == "zero_target_tail_sweep"
     before, after = seen[0]
@@ -348,7 +342,11 @@ def test_rate_history_reaches_the_live_fund_and_the_frozen_portfolios(tmp_path: 
 
 # --------------------------------------------------------------------------- booking-4 and the cost of the CTA's capital
 
-FALLING = {"BTC": [100.0 * 0.99**i for i in range(75)], "ETH": [50.0 * 0.985**i for i in range(75)]}
+# Down a percent a day with daily swings of 2-3%: the live config shorts nothing that moves less than 35% a year.
+FALLING = {
+    coin: [px * drift**i * (1.0 + swing * (-1) ** i) for i in range(75)]
+    for coin, px, drift, swing in (("BTC", 100.0, 0.99, 0.01), ("ETH", 50.0, 0.985, 0.015))
+}
 
 
 def test_unfunded_cta_pays_nothing_and_adds_no_history(tmp_path: Path) -> None:

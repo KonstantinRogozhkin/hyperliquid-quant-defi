@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant import hl_analytics_risk as ar
+from hl_quant.portfolio.nmr_hedge_desk import build_nmr_hedge_updates
 from hl_quant.diagnostics.shadow_book import with_shadow_book
 from hl_quant.common.io import csv_safe_cell as _csv_cell
 from hl_quant.common.io import read_json_safe as _read_json
@@ -19,6 +20,7 @@ from hl_quant.domain.strategy_registry import (
     STRATEGY_REGISTRY,
     strategy_mandates,
     updates_route_aliases,
+    updates_strategy_names,
 )
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -28,29 +30,7 @@ STRATEGY_MANDATES: dict[str, dict[str, Any]] = strategy_mandates()
 
 STRATEGY_ID_ALIASES: dict[str, str] = updates_route_aliases()
 
-UPDATES_CANONICAL_STRATEGY_ALIASES: dict[str, str] = {
-    "spot_perp": "spot_perp_paper",
-    "spot_perp_hlp": "spot_perp_paper",
-    "cross_dex": "cross_dex_paper",
-    "cex_dex": "cex_dex_paper",
-    "stat_arb": "stat_arb_paper",
-    "hip3": "hip3_paper",
-    "boros": "boros_paper",
-    "micro_alpha": "micro_alpha_paper",
-    "xsec_alpha": "xsec_alpha_paper",
-    "xs_funding_shock": "xs_funding_shock_paper",
-    "xs_session_vol": "xs_session_vol_paper",
-    "xs_clv_pressure": "xs_clv_pressure_paper",
-    "xs_funding_vr": "xs_funding_vr_paper",
-    "listing_short": "listing_short_paper",
-    "promoted_alpha_pool": "promoted_alpha_pool_paper",
-    "metamodel_paper": "metamodel",
-    "mm_as_sleeve": "mm_paper_queue",
-    "mm_as": "mm_paper_queue",
-    "testnet_alo": "testnet_alo_live",
-    "testnet_executor": "testnet_alo_live",
-    "autopilot_allocator": "autopilot",
-}
+UPDATES_CANONICAL_STRATEGY_ALIASES: dict[str, str] = updates_strategy_names()
 
 
 def canonicalize_updates_strategy_id(strategy_id: str) -> str:
@@ -81,7 +61,6 @@ def build_strategy_updates_feed(
 ) -> list[dict[str, Any]]:
     """Aggregate chronological bilingual updates from circuit breaker, rebalances, and trades."""
     events: list[dict[str, Any]] = []
-
     selected = canonicalize_updates_strategy_id(strategy_id) if strategy_id else None
     include_fund = selected in (None, "autopilot")
     cb = _read_json(data_root / "circuit_breaker.json") if include_fund else None
@@ -197,6 +176,8 @@ def build_strategy_updates_feed(
             }
         )
 
+    if selected in (None, "nmr_hedge_paper"):
+        events.extend(build_nmr_hedge_updates(data_root, limit=limit))
     events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
     return events[: max(1, int(limit))]
 
@@ -274,9 +255,7 @@ def build_strategy_detail_payload(
     }
 
 
-def render_strategy_csv(
-    data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None
-) -> str | None:
+def render_strategy_csv(data_root: Path, strategy_id: str, *, analytics: dict[str, Any] | None = None) -> str | None:
     """Render RFC-4180 CSV of daily share prices and returns for a strategy."""
     strategy_id = STRATEGY_ID_ALIASES.get(strategy_id, strategy_id)
     if strategy_id not in ar.STRATEGY_NAMES:

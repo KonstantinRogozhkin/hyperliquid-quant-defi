@@ -23,11 +23,9 @@ import typer
 from hl_quant.common.env import mm_min_book_spread_bps, mm_unified_universe, testnet_execution_enabled
 from hl_quant.common.config_loader import load_strategy_config
 from hl_quant.execution.adapters.hl_testnet import TestnetExecutorVenueAdapter
+from hl_quant.execution.adapters.hl_testnet_sdk import HyperliquidTestnetSDKAdapter
 from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
 from hl_quant.execution.core import ExecutionCore
-from hl_quant.hl_testnet_executor import (
-    HyperliquidTestnetSDKAdapter,
-)
 from hl_quant.domain.factors import FactorStore
 from hl_quant.domain.instruments import InstrumentRegistry
 from hl_quant.apps.low_latency_live_guard import cancel_survivors_while_halted

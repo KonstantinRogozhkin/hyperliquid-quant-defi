@@ -1,7 +1,7 @@
 """Container-native UTC job scheduler replacing local macOS crons for Docker / Dokploy.
 
 Runs the Hyperliquid research/paper/testnet jobs and read-only dashboard/analytics
-scanners (47 UTC jobs by default, see ``build_job_specs``) in isolated subprocesses with:
+scanners (see ``build_job_specs``) in isolated subprocesses with:
 - Catch-up slot evaluation + per-job non-overlapping worker threads (so a slow job at :05 never
   skips another job scheduled at :10)
 - Atomic ``hl_worker_status.json`` telemetry
@@ -15,9 +15,8 @@ backward-compatible re-export facade. The implementation lives in ``hl_quant.sch
 
 Monkeypatching: ``monkeypatch.setattr(scheduler, name, value)`` on this module also rebinds
 ``name`` in every ``hl_quant.scheduling`` module that holds the same object, so a patch reaches
-the code that uses the name (e.g. ``load_scheduler_param_defaults`` in ``specs.build_job_specs``),
-and ``monkeypatch`` undo restores it there too. Patch ``WorkerScheduler`` methods on the class
-or instance as before.
+the code that uses the name (e.g. ``load_scheduler_param_defaults`` in ``specs.build_job_specs``), and
+``monkeypatch`` undo restores it there too. Patch ``WorkerScheduler`` methods on the class or instance.
 """
 
 from __future__ import annotations
@@ -72,11 +71,6 @@ from hl_quant.scheduling.commands import (
 from hl_quant.scheduling.common import (
     ROOT_DIR as ROOT_DIR,
     _ANSI_ESCAPE_RE as _ANSI_ESCAPE_RE,
-    _BOX_BORDER_ONLY_RE as _BOX_BORDER_ONLY_RE,
-    _ERROR_LINE_RE as _ERROR_LINE_RE,
-    _WORKER_BOT_TOKEN_RE as _WORKER_BOT_TOKEN_RE,
-    _WORKER_EVM40_RE as _WORKER_EVM40_RE,
-    _WORKER_HEX64_RE as _WORKER_HEX64_RE,
     _env_flag as _env_flag,
     _env_float as _env_float,
     _extract_meaningful_stderr as _extract_meaningful_stderr,
@@ -113,6 +107,7 @@ pt = _alerts.pt  # historical ``scheduler.pt`` (Telegram transport) alias
 _IMPLEMENTATION_MODULES: tuple[ModuleType, ...] = (
     _common,
     _commands,
+    *_commands.JOB_MODULES,
     _specs,
     _base,
     _status,

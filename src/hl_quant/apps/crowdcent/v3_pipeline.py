@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
@@ -68,7 +67,7 @@ from hl_quant.apps.crowdcent.pipeline import (
     validate_submission_df,
 )
 from hl_quant.common.degradation import note_degraded
-from hl_quant.common.env import env_str
+from hl_quant.common.env import data_dir, data_root as env_data_root
 from hl_quant.common.io import read_json_safe, write_json_atomic
 
 __all__ = [
@@ -139,30 +138,6 @@ def _eval_pair(df: pd.DataFrame, p10: str, p30: str, *, with_meta: bool) -> dict
         "30d": _clean_metrics_dict(m30),
         "composite": round(comp, 5) if math.isfinite(comp) else None,
     }
-
-
-def _safe_load_ablation_winner(cfg: CrowdCentConfig) -> dict[str, Any]:
-    defaults: dict[str, Any] = {
-        "winner_preset": "v3_grandmaster",
-        "winner_neutralization": 0.0,
-        "winner_hl_weight": 0.10,
-        "winner_cross_horizon": cfg.cross_horizon_blend,
-    }
-    path = cfg.cache_dir / "v3_ablation_report.json"
-    if not path.is_file():
-        return defaults
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        winner = data.get("winner") or {}
-        return {
-            "winner_preset": str(winner.get("preset") or "v3_grandmaster"),
-            "winner_neutralization": float(winner.get("neutralization_prop", 0.0)),
-            "winner_hl_weight": float(winner.get("hl_weight", 0.10)),
-            "winner_cross_horizon": float(winner.get("cross_horizon_blend", cfg.cross_horizon_blend)),
-        }
-    except Exception as exc:
-        note_degraded(__name__, "load_ablation_winner", exc)
-        return defaults
 
 
 def run_v3_ablation(
@@ -548,12 +523,11 @@ def build_daily_slot_specs(cfg: CrowdCentConfig, *, include_experimental: bool =
             "slot": primary_slot,
             "is_experimental": False,
             "preset": "v6_grandmaster",
-            "neutralization": 0.0,
+            "neutralization": 0.30,
             "cross_horizon": 0.15,
-            "hl_weight": 0.0,
+            "hl_weight": 0.30,
             "notes": (
-                "hl_quant v6 GRANDMASTER: 70% v5 + 15% CryptoRegime(DeFiLlama+F&G) "
-                "+ 8% SetTransformer + 7% TabM-K16, ch=0.15 (OOS 0.11395, 4/4 folds > v5)"
+                "hl_quant v6+HL PRIMARY: 70% v6(neut=0.30) + 30% HyperCore(18 HL), ch=0.15"
             ),
         }
     ]
@@ -753,7 +727,10 @@ def train_and_predict_slot_specs(
                 )
             else:
                 p10, p30 = v5_10, v5_30
-                notes = f"hl_quant v5 instead of {preset} (torch or LightGBM is missing): 85% TrackA + 15% Macro, ch=0.15"
+                notes = (
+                    f"hl_quant v5 instead of {preset} (torch or LightGBM is missing, "
+                    f"neut={neut:.2f}, w_hl={w_hl:.2f}): 85% TrackA + 15% Macro, ch={ch_w:.2f}"
+                )
                 preset = "v5_champion"
         elif preset == "v6_max_unique":
             v5_10, v5_30 = compute_v5_champion_blend(
@@ -770,7 +747,10 @@ def train_and_predict_slot_specs(
                 )
             else:
                 p10, p30 = v5_10, v5_30
-                notes = f"hl_quant v5 instead of {preset} (torch or LightGBM is missing): 85% TrackA + 15% Macro, ch=0.15"
+                notes = (
+                    f"hl_quant v5 instead of {preset} (torch or LightGBM is missing, "
+                    f"neut={neut:.2f}, w_hl={w_hl:.2f}): 85% TrackA + 15% Macro, ch={ch_w:.2f}"
+                )
                 preset = "v5_champion"
         elif preset == "v5_champion":
             p10, p30 = compute_v5_champion_blend(
@@ -868,7 +848,7 @@ def train_and_predict_slot_specs(
                 "neutralization": neut,
                 "cross_horizon": ch_w,
                 "hl_weight": w_hl if hl_preds is not None else 0.0,
-                "n_hl_features": n_hl_feats if hl_preds is not None else 0,
+                "n_hl_features": n_hl_feats if (hl_preds is not None and w_hl > 0.0) else 0,
                 "notes": notes,
                 "submission_path": str(slot_path),
             }
@@ -915,11 +895,11 @@ def mirror_crowdcent_forward_paper_feed(
     if data_root is not None:
         root = Path(data_root)
     else:
-        data_root_env = env_str("HL_DATA_ROOT", "").strip()
-        if data_root_env:
-            root = Path(data_root_env)
+        resolved_root = env_data_root()
+        if resolved_root:
+            root = Path(resolved_root)
         else:
-            root = Path(env_str("HL_DATA_DIR", "data").strip() or "data") / "paper"
+            root = Path(data_dir() or "data") / "paper"
     target_dir = root / "hl_crowdcent"
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -1034,7 +1014,7 @@ def run_daily_multi_slot(
             client.download_training_dataset(cfg.training_version, train_path)
 
         meta_path = cfg.cache_dir / "meta_model.parquet"
-        if not meta_path.is_file() or (time.time() - meta_path.stat().st_mtime) > 86_400.0:
+        if not meta_path.is_file() or (time.time() - meta_path.stat().st_mtime) > 72_000.0:
             try:
                 client.download_meta_model(meta_path)
             except Exception as exc:

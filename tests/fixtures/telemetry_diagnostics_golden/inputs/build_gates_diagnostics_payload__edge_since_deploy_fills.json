@@ -1,0 +1,22 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "now_ms": 1796761500000,
+ "args": [],
+ "kwargs": {
+  "window": "since_deploy",
+  "build_sha": "test_sha",
+  "built_at": "2026-12-08T10:00:00Z",
+  "limit": 3
+ },
+ "files": {
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"observed_at_ms\": 1796761500000}"
+  },
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{\"ts_ms\": 1796757900000, \"filled_count\": 2, \"status\": \"ok\"}\n{\"ts_ms\": 1796754300000, \"fills\": [1, 2, 3], \"status\": \"ok\"}\n{\"ts_ms\": 1796437500000, \"filled_count\": 50, \"status\": \"ok\"}\n{\"ts_ms\": 1796750700000, \"status\": \"ok\", \"thin_book_blocked_coins\": [\"AVAX\"]}\n"
+  },
+  "hl_xsec_alpha_paper/state.json": {
+   "__text__": "{\"last_tick_ms\": 1796757900000, \"gate_rejections\": {\"min_oi\": 3}}"
+  }
+ }
+}

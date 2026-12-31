@@ -1,0 +1,95 @@
+{
+ "call": "build_autopilot_attribution_payload",
+ "test": "tests/test_telemetry_invariants_and_timeline.py::test_inv02_counts_a_buyback_inside_a_protective_rebalance[paper_risk_budget-regime_shift-after0-True]",
+ "now_ms": 1798646066825,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "overview": {},
+  "analytics": null
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/rebalances.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "reason",
+     "trigger_reason",
+     "turnover_usd",
+     "cost_usd",
+     "gross_equity_usd",
+     "before_weights_json",
+     "after_weights_json"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "reason": "str",
+     "trigger_reason": "str",
+     "turnover_usd": "float64",
+     "cost_usd": "float64",
+     "gross_equity_usd": "float64",
+     "before_weights_json": "str",
+     "after_weights_json": "str"
+    },
+    "data": [
+     [
+      1798638866809,
+      "deadband_l1_drift(6.11%)",
+      "drift_band_breach",
+      9000.0,
+      2.0,
+      249200.0,
+      "{\"xs_funding_vr_paper\": 0.08, \"cex_dex_paper\": 0.17, \"uninvested_cash\": 0.03, \"tier0_lending_reserve\": 0.14}",
+      "{\"xs_funding_vr_paper\": 0.04, \"cex_dex_paper\": 0.2, \"tier0_lending_reserve\": 0.18}"
+     ],
+     [
+      1798646066809,
+      "paper_risk_budget",
+      "regime_shift",
+      9000.0,
+      2.0,
+      249200.0,
+      "{\"xs_funding_vr_paper\": 0.04, \"cex_dex_paper\": 0.2, \"tier0_lending_reserve\": 0.18}",
+      "{\"xs_funding_vr_paper\": 0.08, \"cex_dex_paper\": 0.17, \"tier0_lending_reserve\": 0.17}"
+     ]
+    ]
+   }
+  },
+  "hl_autopilot/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 250000.0,\n  \"gross_equity_usd\": 249275.0,\n  \"net_equity_usd\": 249220.0,\n  \"last_tick_ms\": 1798646066809\n}"
+  },
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "gross_equity_usd",
+     "equity_usd",
+     "net_equity_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "gross_equity_usd": "float64",
+     "equity_usd": "float64",
+     "net_equity_usd": "float64"
+    },
+    "data": [
+     [
+      1798602866809,
+      249275.0,
+      249275.0,
+      249220.0
+     ],
+     [
+      1798646066809,
+      249275.0,
+      249275.0,
+      249220.0
+     ]
+    ]
+   }
+  }
+ }
+}

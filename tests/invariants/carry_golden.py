@@ -2,14 +2,15 @@
 
 A scenario is one recorded call of a carry paper tick (``run_cex_dex_paper_tick``,
 ``run_spot_perp_paper_tick``, ``run_cross_dex_paper_tick``, ``run_hip3_paper_tick``,
-``run_stat_arb_paper_tick``) or of the MM queue tick (``run_mm_paper_queue_tick``): its tagged
-arguments (configs and quotes are dataclasses, ``book_fetcher`` / ``settled_funding_fetcher`` are
-replaced by the table of calls they answered), the ``HL_*`` environment, a fixed ``now_ms`` and every
-file under the scenario root (``state_dir`` and its siblings) before the call. ``render_scenario``
-replays it and serializes the return value plus every file left under the root.
+``run_stat_arb_paper_tick``), of the MM queue tick (``run_mm_paper_queue_tick``) or of the micro-alpha
+tick (``run_micro_alpha_paper_tick``): its tagged arguments (configs and quotes are dataclasses,
+``book_fetcher`` / ``settled_funding_fetcher`` are replaced by the table of calls they answered), the
+``HL_*`` environment, a fixed ``now_ms`` and every file under the scenario root (``state_dir`` and its
+siblings) before the call. ``render_scenario`` replays it and serializes the return value plus every
+file left under the root.
 
 Scenarios are recorded from the regular test suite by ``carry_golden_record.py`` and picked greedily
-for line coverage of the four tick functions; see that module for the regeneration recipe.
+for line coverage of the tick functions; see that module for the regeneration recipe.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 from dataclasses import fields, is_dataclass
 from datetime import datetime, timezone
 import enum
+import hashlib
 import importlib
 import json
 import math
@@ -42,6 +44,7 @@ ENTRYPOINTS: dict[str, str] = {
     "run_hip3_paper_tick": "hl_quant.hl_hip3_paper",
     "run_stat_arb_paper_tick": "hl_quant.hl_stat_arb_paper",
     "run_mm_paper_queue_tick": "hl_quant.hl_mm_avellaneda_stoikov",
+    "run_micro_alpha_paper_tick": "hl_quant.hl_micro_alpha_paper",
 }
 # Line coverage (scenario selection) of entrypoints that only wrap the real tick in a lock.
 COVERAGE_FUNCTIONS: dict[str, str] = {"run_stat_arb_paper_tick": "_run_stat_arb_paper_tick_locked"}
@@ -243,10 +246,14 @@ def capture_files(root: Path, *, max_bytes: int = 2_000_000) -> dict[str, Any]:
 
 
 def materialize_files(root: Path, files: dict[str, Any]) -> None:
-    for rel, content in sorted(files.items()):
+    """Write the scenario files. ``{"__commit__": [names]}`` is a ledger commit record: digests of its neighbours."""
+    for rel, content in sorted(files.items(), key=lambda item: ("__commit__" in item[1], item[0])):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        if "__parquet__" in content:
+        if "__commit__" in content:
+            digests = {name: hashlib.sha256((path.parent / name).read_bytes()).hexdigest() for name in content["__commit__"]}
+            path.write_text(json.dumps(digests), encoding="utf-8")
+        elif "__parquet__" in content:
             spec = content["__parquet__"]
             df = pd.DataFrame(spec["data"], columns=spec["columns"])
             for col, dtype in spec["dtypes"].items():
@@ -257,6 +264,14 @@ def materialize_files(root: Path, files: dict[str, Any]) -> None:
             df.to_parquet(path, index=False)
         else:
             path.write_text(content["__text__"].replace(ROOT_TOKEN, str(root)), encoding="utf-8")
+
+
+def without_state_format(doc: Any) -> Any:
+    """The version field belongs to the file, not to the tick: ``tests/test_state_format.py`` checks it.
+
+    Spelled out, because this harness also runs on code from before the field (``carry_golden_mutate baseline``).
+    """
+    return {k: v for k, v in doc.items() if k != "state_format"} if isinstance(doc, dict) else doc
 
 
 def snapshot_files(root: Path) -> dict[str, Any]:
@@ -272,9 +287,11 @@ def snapshot_files(root: Path) -> dict[str, Any]:
             }
         elif path.suffix == ".json":
             try:
-                out[rel] = {"json": json.loads(path.read_text(encoding="utf-8"))}
+                doc = json.loads(path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 out[rel] = path.read_text(encoding="utf-8", errors="replace")
+                continue
+            out[rel] = {"json": without_state_format(doc) if path.name == "state.json" else doc}
         elif path.suffix == ".jsonl":
             out[rel] = {"jsonl": [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]}
         else:
@@ -323,6 +340,10 @@ class FrozenEnv:
     def __exit__(self, *exc: object) -> None:
         for obj, attr, value in reversed(self._saved):
             setattr(obj, attr, value)
+        # The latency benchmark is cached per process for minutes: measured on the stopped clock, it would read 0 in
+        # the next test of this process.
+        if (tear_sheet := sys.modules.get("hl_quant.hl_tear_sheet")) is not None:
+            tear_sheet._latency_cache = None  # type: ignore[attr-defined]
         for k in [k for k in os.environ if k.startswith("HL_")]:
             del os.environ[k]
         os.environ.update(self._saved_env)
@@ -355,6 +376,17 @@ def render_scenario(scenario: dict[str, Any], root: Path) -> str:
 
 REL_TOL = 1e-9
 ABS_TOL = 1e-9
+
+
+_NEGATIVE_ZERO = re.compile(r"(?<![\d.])-(?=0\.0+(?![\d.eE]))")
+
+
+def without_negative_zero(text: str) -> str:
+    """``-0.0`` as ``0.0`` in a rendered snapshot (also inside messages, as in ``$-0.00``).
+
+    Python 3.12 sums floats with compensation and 3.11 does not, so a sum that cancels out rounds to either zero.
+    """
+    return _NEGATIVE_ZERO.sub("", text).replace("$+0.00", "$0.00")
 
 
 def first_mismatch(expected: Any, actual: Any, path: str = "$") -> str | None:

@@ -1,7 +1,7 @@
 """Venue adapters for :mod:`hl_quant.execution`.
 
 Re-exports resolve lazily (PEP 562): importing the offline ``paper_l2`` adapter must not drag in
-the live Testnet adapter and its ``httpx`` / ``hl_testnet_executor`` stack (ADR-003).
+the live Testnet adapter and the exchange SDK wrapper behind it (ADR-003).
 """
 
 from __future__ import annotations

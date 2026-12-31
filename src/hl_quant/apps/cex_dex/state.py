@@ -5,13 +5,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from hl_quant.common.env import soft_persistence_entry_enabled
 from hl_quant.alpha.carry.cex_dex.models import DEFAULT_TOXIC_BLACKLIST, CexDexPaperConfig
 from hl_quant.common.config_loader import build_eligibility_policy_from_config, load_instruments_config
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.domain.instruments import canonicalize_coin
+from hl_quant.storage.leverage_history import leverage_stats_30d as _compute_30d_leverage_stats  # noqa: F401 - re-exported
 from hl_quant.storage.paper_ledger import read_paper_state
 from hl_quant.alpha.carry.entry_gates import sanitize_streak_val as _sanitize_streak_val
 
@@ -255,17 +254,3 @@ def _load_or_init_state(state_path: Path, cfg: CexDexPaperConfig) -> dict[str, A
         "gate_rejections": {},
         "recent_gate_rejections": [],
     }
-
-
-def _compute_30d_leverage_stats(ticks_path: Path, cur_lev: float, now_ms: int) -> tuple[float, float]:
-    vals = [cur_lev]
-    if ticks_path.is_file():
-        try:
-            df = pd.read_parquet(ticks_path)
-            if not df.empty and "gross_leverage" in df.columns and "tick_ms" in df.columns:
-                cutoff = now_ms - 30 * 24 * 3_600_000
-                recent = df.loc[df["tick_ms"] >= cutoff, "gross_leverage"].dropna().astype(float).tolist()
-                vals = recent + [cur_lev]
-        except Exception:
-            pass
-    return round(sum(vals) / len(vals), 3), round(max(vals), 3)

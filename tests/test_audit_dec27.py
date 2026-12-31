@@ -495,6 +495,7 @@ def test_deploy_does_not_undo_the_release_of_someone_else() -> None:
     ("age_min", "reason", "fresh", "stale"),
     [
         (100.0, "adverse_markout_pause", ["xyz:TSLA"], []),
+        (301.0, "adverse_markout_pause", [], ["xyz:TSLA"]),  # by age alone: five hours, whatever paused the coin
         (2_103.3, "stale_calibration:2103.3m>180m", [], ["xyz:TSLA"]),
         (200.0, "stale_calibration:200.0m>180m", [], ["xyz:TSLA"]),  # stale for the quoting engine already
         (None, "missing_calibration", [], []),

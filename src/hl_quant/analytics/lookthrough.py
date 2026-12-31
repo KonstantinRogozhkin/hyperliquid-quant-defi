@@ -8,6 +8,7 @@ import math
 from typing import Any
 
 from hl_quant.common.num import as_float as _f
+from hl_quant.portfolio.cta_idle_cash import cta_idle_cash_and_swept_tier0 as _cta_idle_cash_and_swept_tier0
 
 
 TIER_HLP = "HLP Vault"
@@ -334,8 +335,6 @@ def _autopilot_look_through_venues(
             _add(TIER_CASH, alloc * (1.0 - frac))
             continue
         if sleeve == "crisis_cta":
-            from hl_quant.hl_telemetry_diagnostics import _cta_idle_cash_and_swept_tier0
-
             weights = ((ap.get("cta_state") or {}).get("weights") or {}) if isinstance(ap.get("cta_state"), dict) else {}
             gross_w = sum(abs(_f(w)) for w in weights.values() if abs(_f(w)) > 0)
             frac = min(1.0, max(0.0, gross_w))
@@ -562,8 +561,6 @@ def _autopilot_look_through_tiers(
                 else:
                     cta_tier = TIER_CTA_CRYPTO
                 _add(cta_tier, exp)
-            from hl_quant.hl_telemetry_diagnostics import _cta_idle_cash_and_swept_tier0
-
             cta_swept_t0, cta_unswept_cash = _cta_idle_cash_and_swept_tier0(ap, alloc)
             uninvested_rem = max(0.0, alloc - used)
             swept_part = min(uninvested_rem, cta_swept_t0)

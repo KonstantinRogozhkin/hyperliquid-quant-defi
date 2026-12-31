@@ -1,0 +1,15 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "now_ms": 1796761500000,
+ "args": [],
+ "kwargs": {
+  "window": "itd",
+  "build_sha": "test_sha",
+  "built_at": "2026-12-08T10:00:00Z"
+ },
+ "files": {
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\"alo_rejected_cross\": 5}"
+  }
+ }
+}

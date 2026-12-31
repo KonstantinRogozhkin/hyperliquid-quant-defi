@@ -70,12 +70,14 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
   const sum = (pick: (d: DealRow) => unknown) => rows.reduce((acc, d) => acc + (num(pick(d)) ?? 0), 0);
   const carryDay = sum((d) => d.carry_per_day_usd);
   const deals = rows.filter((d) => dealCategory(d) !== "reserve");
-  const reserves = rows.length - deals.length;
+  const reserveRows = rows.filter((d) => dealCategory(d) === "reserve");
   // A deal without a figure is not a zero: the total says how many it leaves out.
   const missing = (pick: (d: DealRow) => unknown) => deals.filter((d) => num(pick(d)) === null).length;
   const note = (n: number) => n > 0 && <div className="section-sub">{t(`no data: ${n}`, `нет данных: ${n}`)}</div>;
   const noCarry = missing((d) => d.carry_per_day_usd);
   const noPnl = missing((d) => d.net_pnl_usd);
+  // A reserve only earns interest, so the total without it is still shown, but it says so.
+  const noReservePnl = reserveRows.filter((d) => num(d.net_pnl_usd) === null).length;
   // The P&L of the known part can have the other sign, so a part of it is not shown as the total.
   const netPnl = noPnl > 0 || rows.every((d) => num(d.net_pnl_usd) === null) ? null : sum((d) => d.net_pnl_usd);
   return (
@@ -83,8 +85,8 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
       <tr className="deals-total-row" data-testid="deals-total-row">
         <td colSpan={simpleFund ? 1 : 3}>
           <strong>
-            {reserves > 0
-              ? t(`Total (deals: ${deals.length}, reserves: ${reserves})`, `Итого (сделок: ${deals.length}, резервов: ${reserves})`)
+            {reserveRows.length > 0
+              ? t(`Total (deals: ${deals.length}, reserves: ${reserveRows.length})`, `Итого (сделок: ${deals.length}, резервов: ${reserveRows.length})`)
               : t(`Total (deals: ${deals.length})`, `Итого (сделок: ${deals.length})`)}
           </strong>
         </td>
@@ -100,6 +102,9 @@ function DealsTotalRow({ rows, simpleFund }: { rows: DealRow[]; simpleFund: bool
         <td className={`num ${signCls(netPnl)}`}>
           <strong>{fmtSignedUsd(netPnl)}</strong>
           {note(noPnl)}
+          {netPnl !== null && noReservePnl > 0 && (
+            <div className="section-sub">{t(`without reserves: ${noReservePnl}`, `без резервов: ${noReservePnl}`)}</div>
+          )}
         </td>
         <td colSpan={simpleFund ? 1 : 2} />
       </tr>
@@ -510,8 +515,8 @@ export function OpenDealsSection({
             {inFundDollars && (
               <div className="section-sub" style={{ marginTop: 8 }}>
                 {t(
-                  "Net PnL is what the fund itself earned on a position since it last entered the sleeve. Closed positions are not in it, so it is not the whole result of the sleeve. A dash means the figure is not known; Yield Stack lots have no PnL of their own.",
-                  "Чистый PnL показывает, сколько на позиции заработал сам фонд с последнего входа в рукав. Закрытых позиций в нём нет, поэтому это не весь результат рукава. Прочерк значит, что цифра неизвестна; по лотам Yield Stack PnL отдельно не ведётся.",
+                  "Net PnL is what the fund itself earned on a position since it last entered the sleeve. Closed positions are not in it, so it is not the whole result of the sleeve. A Yield Stack lot is counted from the day the fund bought it; a PT that lost its leverage, from the day it did. A dash means the figure is not known.",
+                  "Чистый PnL показывает, сколько на позиции заработал сам фонд с последнего входа в рукав. Закрытых позиций в нём нет, поэтому это не весь результат рукава. Лот Yield Stack считается со дня, когда фонд его купил, а PT, с которого сняли плечо, со дня снятия плеча. Прочерк значит, что цифра неизвестна.",
                 )}
               </div>
             )}

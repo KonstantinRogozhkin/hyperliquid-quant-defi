@@ -1,14 +1,53 @@
-"""Permanent invariant tests guarding FastAPI OpenAPI <-> frontend/src/types.ts contract parity."""
+"""Permanent invariant tests guarding FastAPI OpenAPI <-> frontend/src/types.ts contract parity.
+
+``types.ts`` is the entry point: it re-exports ``types.generated.ts`` (rendered from OpenAPI by
+``scripts/ops/generate_ts_types.py``) and the hand-written ``types/*.ts``.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 import re
+import shutil
+from typing import Any
 
 import pytest
 import yaml
 
 from scripts.ops import check_openapi_ts_contract as contract_checker
+from scripts.ops import generate_ts_types as generator
+from scripts.lib.ts_type_sources import load_ts_types
+
+FRONTEND_SRC = contract_checker.DEFAULT_TYPES_TS.parent
+
+
+@pytest.fixture(scope="module")
+def seeded_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """What the check seeds before it reads the portfolio payloads: three fund ticks and every enabled portfolio."""
+    root = tmp_path_factory.mktemp("seeded")
+    contract_checker.seed_contract_data_root(root)
+    return root
+
+
+@pytest.fixture(autouse=True)
+def seed_once(seeded_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Five tests run the whole check. Each gets its own copy of the seeded files instead of 40 ticks of its own."""
+    monkeypatch.setattr(contract_checker, "seed_contract_data_root", lambda root: shutil.copytree(seeded_root, root, dirs_exist_ok=True))
+
+
+def _copy_types(tmp_path: Path, mutations: dict[str, list[tuple[str, str]]] | None = None) -> Path:
+    """A copy of the SPA's type files with ``{file: [(old, new), ...]}`` replaced; returns the copied ``types.ts``."""
+    tmp_path.mkdir(exist_ok=True)
+    for name in ("types.ts", "types.generated.ts"):
+        shutil.copy(FRONTEND_SRC / name, tmp_path / name)
+    shutil.copytree(FRONTEND_SRC / "types", tmp_path / "types")
+    for name, replacements in (mutations or {}).items():
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        for old, new in replacements:
+            assert old in text, (name, old)
+            text = text.replace(old, new, 1)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    return tmp_path / "types.ts"
 
 
 def test_openapi_typescript_contract_parity() -> None:
@@ -33,6 +72,7 @@ def test_openapi_typescript_contract_parity() -> None:
     assert "GET /api/v1/overview fund_portfolios" in nested
     assert "PortfolioCompareRowModel <-> PortfolioCompareRow" in report.checked_schema_pairs
     assert len(report.checked_schema_pairs) >= 20
+    assert len(report.generated_interfaces) >= 46
 
 
 def test_openapi_ts_contract_cli_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
@@ -67,15 +107,10 @@ def test_ts_parser_handles_nested_braces_comments_optional_and_arrows() -> None:
 
 
 def test_contract_checker_detects_schema_drift_and_missing_route(tmp_path: Path) -> None:
-    bad_types = tmp_path / "types.ts"
-    orig_types = contract_checker.DEFAULT_TYPES_TS.read_text(encoding="utf-8")
-    mutated_types = orig_types.replace(
-        "export interface V2ArchitecturePayload {\n",
-        "export interface V2ArchitecturePayload {\n  phantom_missing_field: string;\n",
-        1,
+    header = "export interface V2ArchitecturePayload {\n"
+    bad_types = _copy_types(
+        tmp_path, {"types.generated.ts": [(header, header + "  phantom_missing_field: string;\n")]}
     )
-    assert mutated_types != orig_types
-    bad_types.write_text(mutated_types, encoding="utf-8")
 
     bad_workspace = tmp_path / "ApiWorkspace.tsx"
     orig_ws = contract_checker.DEFAULT_API_WORKSPACE_TSX.read_text(encoding="utf-8")
@@ -107,6 +142,8 @@ def test_ci_python_job_runs_contract_check_on_frontend_contract_file_changes() -
     run_py_re = re.compile(pattern.group(1))
     for changed in (
         "frontend/src/types.ts",
+        "frontend/src/types.generated.ts",
+        "frontend/src/types/overview.ts",
         "frontend/src/components/ApiWorkspace.tsx",
         "src/hl_quant/api/app.py",
         "scripts/ops/check_openapi_ts_contract.py",
@@ -119,23 +156,20 @@ def test_ci_python_job_runs_contract_check_on_frontend_contract_file_changes() -
 
 def test_contract_checker_detects_nested_and_response_model_drift(tmp_path: Path) -> None:
     """Drift deep inside the portfolio payloads, or between a response_model and its TS type, fails the check."""
-    orig = contract_checker.DEFAULT_TYPES_TS.read_text(encoding="utf-8")
-    mutations = (
+    mutations = [
         # Nested arrays: portfolios[].positions[] and the detail page's row.positions[].
         ("export interface PortfolioPosition {\n", "export interface PortfolioPosition {\n  phantom_position_key: string;\n"),
         # Optional nested object: portfolios[].promotion.
         ("export interface PortfolioPromotion {\n", "export interface PortfolioPromotion {\n  phantom_promotion_key: number;\n"),
         # Inline object type of a field.
-        ("  summary: { portfolios: number;", "  summary: { phantom_summary_key: number; portfolios: number;"),
+        (
+            "  summary: PortfolioCompareSummary;",
+            "  summary: { phantom_summary_key: number; portfolios: number; running: number; best_id: string | null };",
+        ),
         # A TS-only optional field missing from the documented response_model.
         ("export interface PortfolioDetailSpec {\n", "export interface PortfolioDetailSpec {\n  phantom_optional_spec?: string;\n"),
-    )
-    mutated = orig
-    for old, new in mutations:
-        assert old in mutated, old
-        mutated = mutated.replace(old, new, 1)
-    bad_types = tmp_path / "types.ts"
-    bad_types.write_text(mutated, encoding="utf-8")
+    ]
+    bad_types = _copy_types(tmp_path, {"types.generated.ts": mutations})
 
     report = contract_checker.verify_openapi_ts_contract(types_ts_path=bad_types)
     joined = "\n".join(report.errors)
@@ -190,3 +224,129 @@ def test_ts_type_resolution_follows_arrays_maps_unions_and_inline_objects() -> N
         "T: by_id['k'] (Leaf) missing required TS keys ['id']",
         "T: inline.b (Leaf) missing required TS keys ['id']",
     ]
+
+
+# --------------------------------------------------------------------------- split type files
+
+
+def test_checker_sees_every_split_type_file(tmp_path: Path) -> None:
+    """A field broken in any hand-written file under ``types/`` fails the check like it did in one big ``types.ts``."""
+
+    def _phantom(interface: str) -> list[tuple[str, str]]:
+        header = f"export interface {interface} {{\n"
+        return [(header, f"{header}  phantom_{interface}: number;\n")]
+
+    broken = {
+        "types/overview.ts": "OverviewPayload",  # top-level payload
+        "types/auth.ts": "AuthSessionPayload",
+        "types/activity.ts": "ActivityLogPayload",
+        "types/autopilot.ts": "AutopilotSleeveRow",  # /portfolios/{id} state.sleeves[], through a generated interface
+        "types/diagnostics.ts": "ActiveAnomaly",  # hand-written side of a response model
+    }
+    mutations = {name: _phantom(interface) for name, interface in broken.items()}
+    mutations["types.generated.ts"] = [("  sha: string;\n", "  sha: number;\n")]
+    bad_types = _copy_types(tmp_path, mutations)
+    report = contract_checker.verify_openapi_ts_contract(types_ts_path=bad_types)
+    joined = "\n".join(report.errors)
+    for interface in broken.values():
+        assert f"phantom_{interface}" in joined, interface
+    assert "state.sleeves[0] (AutopilotSleeveRow) missing required TS keys ['phantom_AutopilotSleeveRow']" in joined
+    assert "'sha: number;'" in joined and "make update-api-types" in joined  # a hand edit of the generated file
+
+
+def test_type_loader_reports_what_would_hide_a_type_from_the_check(tmp_path: Path) -> None:
+    index, errors = load_ts_types(contract_checker.DEFAULT_TYPES_TS)
+    assert errors == []
+    declared = {
+        name
+        for path in (contract_checker.DEFAULT_GENERATED_TS, *sorted((FRONTEND_SRC / "types").glob("*.ts")))
+        for name in re.findall(r"^export (?:interface|type) (\w+)", path.read_text(encoding="utf-8"), re.MULTILINE)
+    }
+    assert {*index.interfaces, *index.type_aliases} == declared and len(declared) >= 190
+
+    entry = _copy_types(tmp_path, {"types.ts": [('export type * from "./types/overview";\n', "")]})
+    index, errors = load_ts_types(entry)
+    assert "OverviewPayload" not in index.interfaces
+    assert any("does not re-export" in e and "overview.ts" in e for e in errors)
+
+    entry.write_text(
+        'export type * from "./types/auth";\nexport type * from "./types/gone";\nexport type { A } from "./types/live";\n'
+        "export interface AuthSessionPayload { address: string }\n",
+        encoding="utf-8",
+    )
+    joined = "\n".join(load_ts_types(entry)[1])
+    assert "types/gone.ts: re-exported by the types.ts chain but the file does not exist" in joined
+    assert "only `export type * from" in joined
+    assert "AuthSessionPayload is declared in both types.ts and types/auth.ts" in joined
+
+
+# --------------------------------------------------------------------------- generated types
+
+
+def test_generated_types_match_openapi() -> None:
+    """``types.generated.ts`` is what the Pydantic response models render to; the failure names the update command."""
+    error = generator.staleness_error(generator.openapi_document())
+    assert error is None, error
+
+
+def test_stale_generated_types_fail_with_the_update_command(tmp_path: Path) -> None:
+    schema = generator.openapi_document()
+    rendered = generator.render_types(schema)
+    assert rendered == generator.render_types(generator.openapi_document()), "the generator must be deterministic"
+    stale = tmp_path / "types.generated.ts"
+    assert "make update-api-types" in str(generator.staleness_error(schema, stale))  # missing file
+
+    # A new field of a model and a hand edit of the file are both caught.
+    stale.write_text(rendered, encoding="utf-8")
+    assert generator.staleness_error(schema, stale) is None
+    schema["components"]["schemas"]["BuildInfoModel"]["properties"]["region"] = {"type": "string"}
+    error = str(generator.staleness_error(schema, stale))
+    assert "region?: string;" in error and "make update-api-types" in error
+
+    stale.write_text(rendered.replace("  sha: string;\n", "  sha: number;\n"), encoding="utf-8")
+    assert "'sha: number;'" in str(generator.staleness_error(generator.openapi_document(), stale))
+
+
+def test_checker_rejects_a_generated_reference_to_a_missing_handwritten_type(tmp_path: Path) -> None:
+    entry = _copy_types(tmp_path, {"types/analytics.ts": [("export interface AnalyticsCurve {", "export interface Curve {")]})
+    report = contract_checker.ContractReport()
+    contract_checker.check_generated_types(
+        generator.openapi_document(), entry.with_name("types.generated.ts"), load_ts_types(entry)[0], report
+    )
+    assert report.errors == [
+        "types.generated.ts refers to hand-written types that types.ts does not export: ['AnalyticsCurve']"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        ({"type": "integer"}, "number"),
+        ({"title": "Value"}, "unknown"),
+        ({"anyOf": [{"type": "integer"}, {"type": "number"}, {"type": "null"}]}, "number | null"),
+        ({"anyOf": [{}, {"type": "null"}]}, "unknown"),
+        ({"enum": ["a", "b"], "type": "string"}, '"a" | "b"'),
+        ({"type": "array", "items": {"anyOf": [{"type": "number"}, {"type": "null"}]}}, "Array<number | null>"),
+        ({"type": "array", "items": {"$ref": "#/components/schemas/PortfolioPositionModel"}}, "PortfolioPosition[]"),
+        ({"type": "array", "prefixItems": [{"type": "number"}, {"type": "string"}]}, "[number, string]"),
+        ({"type": "object", "additionalProperties": True}, "Record<string, unknown>"),
+        ({"type": "object", "additionalProperties": {"type": "boolean"}}, "Record<string, boolean>"),
+    ],
+)
+def test_openapi_to_typescript_types(schema: dict[str, Any], expected: str) -> None:
+    assert generator.ts_type(schema, "Model.field") == expected
+
+
+def test_generator_refuses_unknown_schemas_and_stale_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match="Model.field: no TypeScript rule"):
+        generator.ts_type({"allOf": [{"type": "string"}]}, "Model.field")
+
+    schema = generator.openapi_document()
+    tables = generator.OPAQUE_FIELD_TYPES
+    monkeypatch.setattr(generator, "OPAQUE_FIELD_TYPES", {**tables, ("BuildInfoModel", "gone"): "Row"})
+    with pytest.raises(ValueError, match="BuildInfoModel.gone"):
+        generator.render_types(schema)
+    # A field the model types itself must leave the table, or the hand-written type would silently win.
+    monkeypatch.setattr(generator, "OPAQUE_FIELD_TYPES", {**tables, ("BuildInfoModel", "sha"): "Row"})
+    with pytest.raises(ValueError, match="BuildInfoModel.sha.*not one plain object"):
+        generator.render_types(schema)

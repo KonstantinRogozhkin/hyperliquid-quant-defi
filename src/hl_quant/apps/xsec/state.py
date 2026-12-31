@@ -8,7 +8,7 @@ from typing import Any
 from hl_quant.alpha.xsec.config import XSecAlphaConfig, _int_safe
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float
-from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+from hl_quant.common.build_info import compute_config_hash, current_build_sha
 from hl_quant.storage.paper_ledger import read_paper_state
 
 

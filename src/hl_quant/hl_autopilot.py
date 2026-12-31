@@ -169,14 +169,12 @@ from hl_quant.autopilot.market_data import (
     _load_local_funding_apr_map as _load_local_funding_apr_map,
     _metamodel_position_gross as _metamodel_position_gross,
     _post_info_with_retry as _post_info_with_retry,
-    fetch_hypercore_daily_closes as fetch_hypercore_daily_closes,
     fetch_hypercore_daily_closes_with_dates as fetch_hypercore_daily_closes_with_dates,
 )
 from hl_quant.autopilot.sleeve_metrics import (
     HIP3_MAX_POSITION_QUOTE_APR_PCT as HIP3_MAX_POSITION_QUOTE_APR_PCT,
-    _mm_as_dir as _mm_as_dir,
+    _mm_as_dir as _mm_as_dir, _read_book as _read_book, _ledger_clock as _ledger_clock,
     _read_sleeve_daily_returns_and_days as _read_sleeve_daily_returns_and_days,
-    _read_sleeve_tick_returns as _read_sleeve_tick_returns,
     _read_sleeve_tick_returns_with_dt as _read_sleeve_tick_returns_with_dt,
     _read_sleeve_tick_track as _read_sleeve_tick_track,
     _read_sleeve_trailing_dd_pct as _read_sleeve_trailing_dd_pct,
@@ -255,23 +253,23 @@ from hl_quant.autopilot.state import (
 from hl_quant.autopilot.tick import (
     _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES,
     _rebalance_step_limit_reason as _rebalance_step_limit_reason,
-    _run_autopilot_tick_locked as _run_autopilot_tick_locked,
-    run_autopilot_tick as run_autopilot_tick,
+    _run_autopilot_tick_locked as _run_autopilot_tick_locked, _frozen_books as _frozen_books, _record_book_health as _record_book_health, _unfrozen_hours as _unfrozen_hours,
+    run_autopilot_tick as run_autopilot_tick, _BOOK_TICK_HOURS as _BOOK_TICK_HOURS, _stale_books as _stale_books,
 )
 from hl_quant.autopilot.report import (
     format_autopilot_markdown as format_autopilot_markdown,
     format_autopilot_telegram_rich_html as format_autopilot_telegram_rich_html,
 )
 from hl_quant.autopilot.reserve_guard import (
-    CASH as CASH,
-    PEG_LIMIT_BPS as PEG_LIMIT_BPS,
-    PEG_TTL_MS as PEG_TTL_MS,
-    QUOTE_FILE as QUOTE_FILE,
-    SNAPSHOT_TTL_MS as SNAPSHOT_TTL_MS,
-    ReserveGuard as ReserveGuard,
-    _peg_history as _peg_history,
-    reserve_guard as reserve_guard,
-    sample_peg as sample_peg,
+    CASH as CASH, PEG_LIMIT_BPS as PEG_LIMIT_BPS, PEG_TTL_MS as PEG_TTL_MS, QUOTE_FILE as QUOTE_FILE,
+    SNAPSHOT_TTL_MS as SNAPSHOT_TTL_MS, ReserveGuard as ReserveGuard, _peg_history as _peg_history,
+    reserve_guard as reserve_guard, sample_peg as sample_peg,
+)
+from hl_quant.autopilot.reserve_yield import (
+    _CROSS_CHAIN_TIER0_POOL_KEYS as _CROSS_CHAIN_TIER0_POOL_KEYS, _HYPEREVM_TIER0_POOL_KEYS as _HYPEREVM_TIER0_POOL_KEYS,
+    accrue_idle_cash_reserve_yield as accrue_idle_cash_reserve_yield, reserve_yield_blocked as reserve_yield_blocked,
+    compute_tier0_lending_apr_from_snapshots as compute_tier0_lending_apr_from_snapshots,
+    resolve_live_reserve_benchmark_apr as resolve_live_reserve_benchmark_apr,
 )
 from hl_quant.autopilot.risk_budget import (
     AllocationBudget as AllocationBudget,
@@ -282,7 +280,7 @@ from hl_quant.autopilot.risk_budget import (
     FREEZE_LOSS as FREEZE_LOSS,
     FixedTargetPolicy as FixedTargetPolicy,
     MAX_ACTIVE_SLEEVE_WEIGHT as MAX_ACTIVE_SLEEVE_WEIGHT,
-    MODES as MODES,
+    MODES as MODES, PEAK_STEP as PEAK_STEP, MEASURED as MEASURED, _RESERVES as _RESERVES,
     NEUTRAL as NEUTRAL,
     PaperRiskPolicy as PaperRiskPolicy,
     QUARANTINE as QUARANTINE,
@@ -292,7 +290,7 @@ from hl_quant.autopilot.risk_budget import (
     V1_TARGETS as V1_TARGETS,
     WATCH_PRICE_TTL_MS as WATCH_PRICE_TTL_MS,
     XS as XS,
-    _position_mark as _position_mark,
+    _position_mark as _position_mark, hold_frozen as hold_frozen,
     _watch_for_tick as _watch_for_tick,
     check_paper_book as check_paper_book,
     coin_weights as coin_weights,
@@ -323,12 +321,12 @@ from hl_quant.autopilot.trial_view import (
     trial_scoreboard as trial_scoreboard,
 )
 from hl_quant.autopilot.trial_inputs import (
-    _FOLDERS as _FOLDERS,
-    _FILES as _FILES,
+    _FOLDERS as _FOLDERS, _ECONOMIC_PACKAGES as _ECONOMIC_PACKAGES,
+    _FILES as _FILES, _ECONOMIC_FILES as _ECONOMIC_FILES,
     digest as digest,
     _inventory as _inventory,
     freeze_inputs as freeze_inputs,
-    economic_revision as economic_revision,
+    economic_revision as economic_revision, economic_files as economic_files,
 )
 
 from hl_quant.autopilot.allocation_limits import (
@@ -385,12 +383,12 @@ from hl_quant.autopilot.fund_valuation import (
 )
 from hl_quant.autopilot.overlay_settlement import (
     GrossSettlement as GrossSettlement,
-    _settle_overlay as _settle_overlay,
+    _around_frozen as _around_frozen, _settle_overlay as _settle_overlay, _state_overlay as _state_overlay,
 )
 from hl_quant.autopilot.rebalance_booking import (
     BookedTransfers as BookedTransfers,
     ExecutionQuote as ExecutionQuote,
-    _book_rebalance as _book_rebalance,
+    _book_rebalance as _book_rebalance, _allocate_around_frozen as _allocate_around_frozen,
     _book_residuals as _book_residuals,
     _price_execution as _price_execution,
 )
@@ -403,7 +401,7 @@ from hl_quant.autopilot.rebalance_decision import (
     RebalanceDecision as RebalanceDecision,
     RebalanceProposal as RebalanceProposal,
     _below_reserve_donors as _below_reserve_donors, XS_VOL_TOLERANCE as XS_VOL_TOLERANCE,
-    _decide_rebalance as _decide_rebalance, _risk_cuts as _risk_cuts, EVIDENCE_TOLERANCE as EVIDENCE_TOLERANCE,
+    _decide_rebalance as _decide_rebalance, _risk_cuts as _risk_cuts, EVIDENCE_TOLERANCE as EVIDENCE_TOLERANCE, EVIDENCE_MIN_EXCESS as EVIDENCE_MIN_EXCESS,
 )
 from hl_quant.autopilot.rebalance_plan import (
     PlannedTransfers as PlannedTransfers,

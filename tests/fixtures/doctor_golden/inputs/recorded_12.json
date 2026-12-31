@@ -1,0 +1,305 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_audit_dec25_telemetry.py::test_the_dormant_model_message_counts_the_coins_in_selection",
+ "now_ms": 1798644074386,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "overview": {
+   "mm_paper_queue": {
+    "equity_usd": 9971.0,
+    "active_universe": [
+     "io:SKHX",
+     "io:GOOGL"
+    ],
+    "summaries": {
+     "OLD0": {
+      "coin": "OLD0",
+      "fills_count": 3
+     },
+     "OLD1": {
+      "coin": "OLD1",
+      "fills_count": 3
+     },
+     "OLD2": {
+      "coin": "OLD2",
+      "fills_count": 3
+     },
+     "OLD3": {
+      "coin": "OLD3",
+      "fills_count": 3
+     },
+     "OLD4": {
+      "coin": "OLD4",
+      "fills_count": 3
+     },
+     "OLD5": {
+      "coin": "OLD5",
+      "fills_count": 3
+     },
+     "OLD6": {
+      "coin": "OLD6",
+      "fills_count": 3
+     },
+     "OLD7": {
+      "coin": "OLD7",
+      "fills_count": 3
+     },
+     "OLD8": {
+      "coin": "OLD8",
+      "fills_count": 3
+     },
+     "OLD9": {
+      "coin": "OLD9",
+      "fills_count": 3
+     },
+     "OLD10": {
+      "coin": "OLD10",
+      "fills_count": 3
+     },
+     "OLD11": {
+      "coin": "OLD11",
+      "fills_count": 3
+     },
+     "OLD12": {
+      "coin": "OLD12",
+      "fills_count": 3
+     },
+     "OLD13": {
+      "coin": "OLD13",
+      "fills_count": 3
+     },
+     "OLD14": {
+      "coin": "OLD14",
+      "fills_count": 3
+     },
+     "OLD15": {
+      "coin": "OLD15",
+      "fills_count": 3
+     },
+     "OLD16": {
+      "coin": "OLD16",
+      "fills_count": 3
+     },
+     "OLD17": {
+      "coin": "OLD17",
+      "fills_count": 3
+     },
+     "OLD18": {
+      "coin": "OLD18",
+      "fills_count": 3
+     },
+     "OLD19": {
+      "coin": "OLD19",
+      "fills_count": 3
+     },
+     "OLD20": {
+      "coin": "OLD20",
+      "fills_count": 3
+     },
+     "OLD21": {
+      "coin": "OLD21",
+      "fills_count": 3
+     },
+     "OLD22": {
+      "coin": "OLD22",
+      "fills_count": 3
+     },
+     "OLD23": {
+      "coin": "OLD23",
+      "fills_count": 3
+     },
+     "OLD24": {
+      "coin": "OLD24",
+      "fills_count": 3
+     },
+     "OLD25": {
+      "coin": "OLD25",
+      "fills_count": 3
+     },
+     "OLD26": {
+      "coin": "OLD26",
+      "fills_count": 3
+     },
+     "OLD27": {
+      "coin": "OLD27",
+      "fills_count": 3
+     },
+     "OLD28": {
+      "coin": "OLD28",
+      "fills_count": 3
+     },
+     "OLD29": {
+      "coin": "OLD29",
+      "fills_count": 3
+     },
+     "OLD30": {
+      "coin": "OLD30",
+      "fills_count": 3
+     },
+     "OLD31": {
+      "coin": "OLD31",
+      "fills_count": 3
+     },
+     "OLD32": {
+      "coin": "OLD32",
+      "fills_count": 3
+     },
+     "OLD33": {
+      "coin": "OLD33",
+      "fills_count": 3
+     },
+     "OLD34": {
+      "coin": "OLD34",
+      "fills_count": 3
+     },
+     "OLD35": {
+      "coin": "OLD35",
+      "fills_count": 3
+     },
+     "OLD36": {
+      "coin": "OLD36",
+      "fills_count": 3
+     },
+     "OLD37": {
+      "coin": "OLD37",
+      "fills_count": 3
+     },
+     "OLD38": {
+      "coin": "OLD38",
+      "fills_count": 3
+     },
+     "OLD39": {
+      "coin": "OLD39",
+      "fills_count": 3
+     },
+     "OLD40": {
+      "coin": "OLD40",
+      "fills_count": 3
+     },
+     "OLD41": {
+      "coin": "OLD41",
+      "fills_count": 3
+     },
+     "OLD42": {
+      "coin": "OLD42",
+      "fills_count": 3
+     },
+     "OLD43": {
+      "coin": "OLD43",
+      "fills_count": 3
+     },
+     "OLD44": {
+      "coin": "OLD44",
+      "fills_count": 3
+     },
+     "OLD45": {
+      "coin": "OLD45",
+      "fills_count": 3
+     },
+     "OLD46": {
+      "coin": "OLD46",
+      "fills_count": 3
+     },
+     "OLD47": {
+      "coin": "OLD47",
+      "fills_count": 3
+     },
+     "OLD48": {
+      "coin": "OLD48",
+      "fills_count": 3
+     },
+     "OLD49": {
+      "coin": "OLD49",
+      "fills_count": 3
+     },
+     "OLD50": {
+      "coin": "OLD50",
+      "fills_count": 3
+     },
+     "OLD51": {
+      "coin": "OLD51",
+      "fills_count": 3
+     },
+     "OLD52": {
+      "coin": "OLD52",
+      "fills_count": 3
+     },
+     "OLD53": {
+      "coin": "OLD53",
+      "fills_count": 3
+     },
+     "OLD54": {
+      "coin": "OLD54",
+      "fills_count": 3
+     },
+     "OLD55": {
+      "coin": "OLD55",
+      "fills_count": 3
+     },
+     "OLD56": {
+      "coin": "OLD56",
+      "fills_count": 3
+     },
+     "OLD57": {
+      "coin": "OLD57",
+      "fills_count": 3
+     },
+     "OLD58": {
+      "coin": "OLD58",
+      "fills_count": 3
+     },
+     "OLD59": {
+      "coin": "OLD59",
+      "fills_count": 3
+     },
+     "OLD60": {
+      "coin": "OLD60",
+      "fills_count": 3
+     },
+     "OLD61": {
+      "coin": "OLD61",
+      "fills_count": 3
+     },
+     "OLD62": {
+      "coin": "OLD62",
+      "fills_count": 3
+     },
+     "OLD63": {
+      "coin": "OLD63",
+      "fills_count": 3
+     },
+     "OLD64": {
+      "coin": "OLD64",
+      "fills_count": 3
+     },
+     "OLD65": {
+      "coin": "OLD65",
+      "fills_count": 3
+     },
+     "OLD66": {
+      "coin": "OLD66",
+      "fills_count": 3
+     },
+     "io:SKHX": {
+      "coin": "io:SKHX",
+      "tkan_tilt_bps": 0.0,
+      "tkan_alpha_ic": 0.0
+     },
+     "io:GOOGL": {
+      "coin": "io:GOOGL",
+      "tkan_tilt_bps": 0.0,
+      "tkan_alpha_ic": 0.0
+     }
+    }
+   }
+  },
+  "trades_payload": {
+   "trades": []
+  }
+ },
+ "file_age_min": {},
+ "files": {}
+}

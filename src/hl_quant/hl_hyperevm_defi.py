@@ -920,12 +920,6 @@ def read_v3_pool_state(
 _DEFAULT_READ_V3_POOL_STATE = read_v3_pool_state
 
 
-def read_v3_pool_price(client: httpx.Client, pool: PoolSpec, *, rpc_url: str = HYPEREVM_RPC_URL) -> tuple[float, int] | None:
-    """Backwards-compatible wrapper returning ``(base_in_quote_price, active_liquidity)``."""
-    st = read_v3_pool_state(client, pool, rpc_url=rpc_url)
-    return (float(st["price"]), int(st["liquidity"])) if st else None
-
-
 # --------------------------------------------------------------------------- HyperCore + Cross-Layer Scans
 
 

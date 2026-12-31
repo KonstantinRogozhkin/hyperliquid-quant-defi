@@ -1,0 +1,28 @@
+{
+ "call": "evaluate_system_invariants",
+ "now_ms": 1796760000000,
+ "env": {},
+ "kwargs": {
+  "now_ms": 1796760000000,
+  "autopilot_attr": {
+   "unattributed_pnl_usd": 0.0,
+   "sleeves": [],
+   "rebalances": []
+  },
+  "trades_payload": {
+   "trades": []
+  }
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_worker_status.json": {
+   "__text__": "{\"testnet_execution_enabled\": true}"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"observed_at_ms\": 1796759940000, \"perps_equity_usd\": 300.0}"
+  },
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{\"ts_ms\": 1796756400000, \"status\": \"ok\", \"placed_count\": 0, \"target_weights\": {\"BTC\": 0.1}}\n"
+  }
+ }
+}

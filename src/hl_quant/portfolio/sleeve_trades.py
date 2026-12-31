@@ -129,7 +129,7 @@ def rotation_shift_pct(
 
     def _half_l1(weights: dict[str, float], base: dict[str, Any]) -> float:
         keys = set(before) | set(after) | set(base)
-        return round(0.5 * sum(abs(weights.get(k, 0.0) - as_float(base.get(k))) for k in keys) * 100.0, 2)
+        return round(0.5 * sum(abs(weights.get(k, 0.0) - as_float(base.get(k))) for k in sorted(keys)) * 100.0, 2)
 
     last_target = dict_or_empty(state.get("last_target_weights"))
     last_post = dict_or_empty(state.get("last_post_rebal_weights"))

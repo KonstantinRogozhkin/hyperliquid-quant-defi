@@ -1,0 +1,24 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_pr1_audit_p0_p1_invariants.py::test_inv12_testnet_small_equity_depth_scaling_and_honest_doctor_status",
+ "now_ms": 1796320800000,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "now_ms": 1796320800000
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{\"ts_ms\": 1796317200000, \"mode\": \"testnet_live\", \"status\": \"ok\", \"placed_count\": 0, \"target_weights\": {}, \"oracle_band_blocked_coins\": [], \"thin_book_blocked_coins\": [], \"violations\": []}\n"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\n  \"perps_equity_usd\": 937.56,\n  \"equity_usd\": 937.56,\n  \"free_margin_usd\": 937.56,\n  \"available_spot_usdc_usd\": 0.0\n}"
+  },
+  "hl_worker_status.json": {
+   "__text__": "{\n  \"testnet_execution_enabled\": true,\n  \"jobs\": [\n    {\n      \"name\": \"testnet_executor\",\n      \"enabled\": true\n    }\n  ]\n}"
+  }
+ }
+}

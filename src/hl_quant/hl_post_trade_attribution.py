@@ -23,9 +23,8 @@ from hl_quant.risk.beta_helpers import estimate_coin_btc_beta as _estimate_coin_
 from hl_quant.common.io import dict_or_empty
 from hl_quant.domain.instruments import canonicalize_coin, is_hip3_growth_market
 from hl_quant.execution.alo_fill_rate import count_audit_alo_fills
-from hl_quant.hl_testnet_executor import extract_hl_order_statuses, load_logged_order_oids
-
-TESTNET_INFO_URL = "https://api.hyperliquid-testnet.xyz/info"
+from hl_quant.execution.contracts import TESTNET_INFO_URL as TESTNET_INFO_URL, extract_hl_order_statuses
+from hl_quant.execution.testnet.audit_ids import load_logged_order_oids
 
 
 @dataclass(frozen=True, slots=True)
@@ -666,9 +665,8 @@ def fetch_post_trade_snapshot(
     markout_cache_path: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch all read-only post-trade endpoints from Hyperliquid for ``account_address``."""
-    fills_list, fills_complete = fetch_all_user_fills(
-        client, account_address, info_url=info_url, start_time_ms=start_time_ms
-    )
+    fills_cutoff_ms = int(datetime.now(tz=timezone.utc).timestamp() * 1000) - 1
+    fills_list, fills_complete = fetch_all_user_fills(client, account_address, info_url=info_url, start_time_ms=start_time_ms)
     funding = fetch_all_user_funding(client, account_address, info_url=info_url, start_time_ms=start_time_ms)
     ch = _post_info_with_retry(client, info_url, {"type": "clearinghouseState", "user": account_address}).json()
     spot = _post_info_with_retry(client, info_url, {"type": "spotClearinghouseState", "user": account_address}).json()
@@ -773,6 +771,7 @@ def fetch_post_trade_snapshot(
         "ledger_complete": ledger_complete,
         "fills": fills_list,
         "fills_complete": fills_complete,
+        "fills_cutoff_ms": fills_cutoff_ms,
         "funding": funding if isinstance(funding, list) else [],
         "clearinghouse": ch if isinstance(ch, dict) else {},
         "spot": spot if isinstance(spot, dict) else {},

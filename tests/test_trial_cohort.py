@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -13,7 +14,7 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import EvidencePolicy
 from hl_quant.autopilot.portfolios import cohort as cohort_mod, runner as runner_mod
 from hl_quant.autopilot.portfolios.cohort import cohort_arms, trial_summary, update_cost_stress, write_trial_summary
-from hl_quant.autopilot.portfolios.excess import paired_test
+from hl_quant.autopilot.portfolios.excess import paired_test, stationary_bootstrap_indices
 from hl_quant.autopilot.portfolios.promotion import promotion_gate
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfolio_specs, parse_portfolio
@@ -276,6 +277,17 @@ def test_paired_test_needs_positive_lower_bound_and_survives_without_the_best_da
     assert stats["N-F"]["simultaneous_ci95_usd"] == [2, 2]
     assert not paired_test(deltas, candidate_sufficient={})["B-A"]["evidence_sufficient"]
     assert paired_test({"B-A": [*base[:-1], float("nan")]}, candidate_sufficient={"B-A": True}) is None
+
+
+def test_bootstrap_resamples_runs_of_days_so_serial_correlation_widens_the_interval() -> None:
+    n = 90
+    idx = stationary_bootstrap_indices(n, n_bootstrap=2000, rng=np.random.default_rng(73))
+    assert idx.shape == (2000, n) and set(np.unique(idx)) == set(range(n))
+    # A day is followed by the next one (day 0 after the last) unless a new block starts: once in n ** (1/3) days.
+    assert float(np.mean((idx[:, :-1] + 1) % n == idx[:, 1:])) == pytest.approx(1.0 - n ** (-1 / 3), abs=0.01)
+    streaks = np.repeat([1.0, -1.0] * 5, 9)
+    assert streaks[idx].mean(axis=1).std() > 1.5 * streaks.std() / np.sqrt(n)
+    assert stationary_bootstrap_indices(1, n_bootstrap=5, rng=np.random.default_rng(0)).tolist() == [[0]] * 100
 
 
 def test_the_unconstrained_arm_is_never_ready_for_promotion() -> None:

@@ -7,9 +7,52 @@ from hl_quant.apps.hip3.context import Flow, Hip3Candidate, Hip3Tick
 from hl_quant.apps.hip3.pricing import _effective_hip3_oracle_caps, _is_oracle_median_blocked
 from hl_quant.common.num import as_float
 from hl_quant.diagnostics.telemetry.recording import record_gate_rejection
+from hl_quant.data.finzdata_feed import is_high_short_interest_symbol
 from hl_quant.data.uw_feed import check_earnings_blackout, get_borrow_fee_pct
 from hl_quant.domain.instruments import ASIA_EQUITY_BASES, hip3_pair_session_base
 from hl_quant.persistence_clock import streak_count
+
+
+def _is_external_feed_blocked(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilderOpp) -> bool:
+    """Check opt-in Unusual Whales borrow fee and FinzData short-squeeze guards."""
+    cfg = tk.cfg
+    if cfg.enable_uw_borrow_filter and tk.uw_snapshot is not None and cfg.uw_max_borrow_fee_pct > 0.0:
+        borrow_fee = get_borrow_fee_pct(tk.uw_snapshot, opp.base_symbol)
+        if borrow_fee is not None and borrow_fee >= cfg.uw_max_borrow_fee_pct and float(opp.long_apr_pct) < 0.0:
+            tk.gated_stats["skipped_uw_borrow"] = tk.gated_stats.get("skipped_uw_borrow", 0) + 1
+            record_gate_rejection(
+                tk.state,
+                ts_ms=tk.ts_ms,
+                symbol=opp.base_symbol,
+                venue="hip3",
+                apr_pct=opp.spread_apr_pct,
+                reason="uw_hard_to_borrow",
+                detail=f"borrow_fee={borrow_fee:.2f}%>={cfg.uw_max_borrow_fee_pct:.1f}%",
+                direction=cand.opp_dir,
+            )
+            return True
+    if not (cfg.enable_finzdata_short_squeeze_guard and tk.finzdata_snapshot is not None):
+        return False
+    is_high_si, si_detail = is_high_short_interest_symbol(
+        tk.finzdata_snapshot,
+        opp.base_symbol,
+        now_ms=tk.ts_ms,
+        max_age_hours=cfg.finzdata_snapshot_max_age_hours,
+    )
+    if not (is_high_si and float(opp.long_apr_pct) < 0.0):
+        return False
+    tk.gated_stats["skipped_finzdata_short_squeeze"] = tk.gated_stats.get("skipped_finzdata_short_squeeze", 0) + 1
+    record_gate_rejection(
+        tk.state,
+        ts_ms=tk.ts_ms,
+        symbol=opp.base_symbol,
+        venue="hip3",
+        apr_pct=opp.spread_apr_pct,
+        reason="finzdata_high_short_interest",
+        detail=si_detail or "high_short_interest",
+        direction=cand.opp_dir,
+    )
+    return True
 
 
 def screen_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuilderOpp) -> Flow:
@@ -134,21 +177,8 @@ def screen_candidate(tk: Hip3Tick, cand: Hip3Candidate, opp: hip3.Hip3CrossBuild
                 direction=cand.opp_dir,
             )
             return Flow.SKIP
-    if cfg.enable_uw_borrow_filter and tk.uw_snapshot is not None and cfg.uw_max_borrow_fee_pct > 0.0:
-        borrow_fee = get_borrow_fee_pct(tk.uw_snapshot, opp.base_symbol)
-        if borrow_fee is not None and borrow_fee >= cfg.uw_max_borrow_fee_pct and float(opp.long_apr_pct) < 0.0:
-            gated_stats["skipped_uw_borrow"] = gated_stats.get("skipped_uw_borrow", 0) + 1
-            record_gate_rejection(
-                state,
-                ts_ms=ts_ms,
-                symbol=opp.base_symbol,
-                venue="hip3",
-                apr_pct=opp.spread_apr_pct,
-                reason="uw_hard_to_borrow",
-                detail=f"borrow_fee={borrow_fee:.2f}%>={cfg.uw_max_borrow_fee_pct:.1f}%",
-                direction=cand.opp_dir,
-            )
-            return Flow.SKIP
+    if _is_external_feed_blocked(tk, cand, opp):
+        return Flow.SKIP
     eff_ora_cap_entry, eff_med_base_entry = _effective_hip3_oracle_caps(opp, cfg)
     if opp.oracle_risk_warning or opp.oracle_divergence_bps > eff_ora_cap_entry:
         gated_stats["skipped_oracle"] += 1

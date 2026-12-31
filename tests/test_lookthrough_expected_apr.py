@@ -8,26 +8,27 @@ import pandas as pd
 import pytest
 
 from hl_quant.diagnostics.telemetry.lookthrough import _compute_lookthrough_metrics
+from hl_quant.domain.strategy_registry import xsec_engine_ids
 
 NAV = 100_000.0
 
 
-def _autopilot(*, breakdown: dict | None, fees: dict | None = None) -> dict:
+def _autopilot(*, breakdown: dict | None, fees: dict | None = None, sleeve: str = "xs_funding_vr_paper") -> dict:
     risk = {"tier0_lending_apr_pct": 7.0, "reserve_guard": {"blocked": False}}
     if breakdown is not None:
         risk["expected_apr_breakdown"] = {k: {"expected_apr_pct": v} for k, v in breakdown.items()}
     risk.update(fees or {})
     return {
         "gross_equity_usd": NAV,
-        "sleeve_allocations_usd": {"tier0_lending_reserve": 90_000.0, "xs_funding_vr_paper": 10_000.0},
-        "actual_weights": {"tier0_lending_reserve": 0.9, "xs_funding_vr_paper": 0.1},
+        "sleeve_allocations_usd": {"tier0_lending_reserve": 90_000.0, sleeve: 10_000.0},
+        "actual_weights": {"tier0_lending_reserve": 0.9, sleeve: 0.1},
         "risk_telemetry": risk,
     }
 
 
-def _xs_sleeve_with_hot_track(root: Path) -> dict:
+def _xs_sleeve_with_hot_track(root: Path, sleeve: str = "xs_funding_vr_paper") -> dict:
     """A 2-day track worth +5%: re-annualizing it alone would claim a 75%-capped APR."""
-    folder = root / "hl_xs_funding_vr_paper"
+    folder = root / f"hl_{sleeve}"
     folder.mkdir(parents=True)
     t0 = 1_797_000_000_000
     pd.DataFrame(
@@ -50,6 +51,18 @@ def test_sleeve_aprs_come_from_the_autopilot_breakdown(tmp_path: Path) -> None:
     assert own["expected_blended_gross_apr_pct"] == pytest.approx(0.9 * 7.0 + 0.1 * 34.2, abs=0.05)
     assert shared["expected_apr_source"] == "autopilot"
     assert shared["expected_blended_gross_apr_pct"] == pytest.approx(0.9 * 7.0 + 0.1 * 9.0, abs=0.01)
+
+
+@pytest.mark.parametrize("sleeve", xsec_engine_ids())
+def test_every_xsec_book_is_estimated_from_its_own_track(tmp_path: Path, sleeve: str) -> None:
+    """The promoted pool runs on the same engine; the old hand-written list of books simply predates it."""
+    lt = _compute_lookthrough_metrics(
+        tmp_path,
+        ap_st=_autopilot(breakdown=None, sleeve=sleeve),
+        overview={sleeve: _xs_sleeve_with_hot_track(tmp_path, sleeve)},
+        analytics=None,
+    )
+    assert lt["expected_blended_gross_apr_pct"] == pytest.approx(0.9 * 7.0 + 0.1 * 34.2, abs=0.05)
 
 
 def test_management_and_performance_fees_are_netted_like_the_autopilot(tmp_path: Path) -> None:

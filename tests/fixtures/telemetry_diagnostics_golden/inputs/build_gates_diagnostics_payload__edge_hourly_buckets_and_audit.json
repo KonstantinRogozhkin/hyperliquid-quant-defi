@@ -1,0 +1,34 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "now_ms": 1796761500000,
+ "args": [],
+ "kwargs": {
+  "window": "24h"
+ },
+ "files": {
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\"last_tick_ms\": 1796761500000, \"gate_rejections\": {\"payback_gate\": 7, \"l2_slippage\": 5}, \"signals_passed_count\": 9, \"gate_hourly_buckets_since_ms\": 1796567100000, \"gate_hourly_buckets\": {\"junk\": {\"passed\": 1}, \"499071\": {\"passed\": 1, \"rejected\": 1}, \"499076\": {\"passed\": 2, \"rejected\": 3}, \"499079\": {\"passed\": 4, \"rejected\": 5}, \"499080\": \"junk\"}, \"gate_breakdown\": {\"payback_gate\": \"junk\", \"min_oi\": {\"failed_total\": 3, \"sole_blocker_count\": 1, \"co_failed_with_payback_gate\": 2, \"co_failed_with_x\": 0}}, \"recent_gate_rejections\": [{\"ts_ms\": 1796757900000, \"symbol\": \"ETH\", \"apr_pct\": 31.0, \"reason\": \"payback_gate\", \"shadow_outcome_24h\": {\"verdict\": \"true_missed_alpha\", \"note\": \"inline\"}}, {\"ts_ms\": 1796754300000, \"symbol\": \"SOL\", \"apr_pct\": 12.0, \"reason\": \"other\", \"reason_raw\": \"blacklisted_pair\", \"failed_gates\": [\"other\", \"payback_gate\"]}, {\"ts_ms\": 1796671500000, \"symbol\": \"OLD\", \"apr_pct\": 90.0, \"reason\": \"payback_gate\"}, \"junk\"]}"
+  },
+  "hl_hip3_paper/state.json": {
+   "__text__": "{\"last_tick_ms\": 1796761500000, \"gate_rejections\": {\"min_oi\": 40}, \"signals_passed_count\": 6}"
+  },
+  "hl_cex_dex_paper/state.json": {
+   "__text__": "{\"last_tick_ms\": 1796761500000, \"rejection_counts\": {\"cooldown\": 4}, \"opened_count\": 2, \"gate_hourly_buckets\": {\"499085\": {\"passed\": 1, \"rejected\": 1}}}"
+  },
+  "hl_mm_paper_queue/summary.json": {
+   "__text__": "{\"observed_at_ms\": 1796761500000, \"active_universe\": [\"BTC\", \"ETH\"], \"summaries\": {\"BTC\": {\"coin\": \"BTC\"}, \"ETH\": {\"coin\": \"ETH\", \"halt_reason\": \"toxic_flow: x\"}, \"DOGE\": {\"coin\": \"DOGE\", \"paused\": true}, \"junk\": 1}, \"recent_gate_rejections\": [{\"ts_ms\": 1796757900000, \"symbol\": \"ETH\", \"apr_pct\": 0.0, \"reason\": \"toxic_flow\"}, {\"ts_ms\": 1796757900000, \"symbol\": \"DOGE\", \"apr_pct\": 0.0, \"reason\": \"toxic_flow\"}, \"junk\"]}"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"observed_at_ms\": 1796761500000}"
+  },
+  "hl_testnet_attribution/attribution.json": {
+   "__text__": "{\"observed_at_ms\": 1796761440000, \"windowed_attribution\": {\"24h\": {\"pnl\": 1.0}}, \"total_fills\": 11}"
+  },
+  "hl_testnet_audit.jsonl": {
+   "__text__": "\n{broken\n[1]\n{\"ts_ms\": 1796617500000, \"l2_liquidity_rejections\": {\"BTC\": [\"spread\"]}}\n{\"ts_ms\": 1796761500000, \"l2_liquidity_rejections\": {\"BTC\": [\"spread\"]}}\n{\"ts_ms\": 1796754300000, \"l2_liquidity_rejections\": {\" \": [\"spread\"], \"BTC\": [], \"ETH\": [\"wide_spread\", \"slippage\"], \"SOL\": \"depth\"}, \"thin_book_blocked_coins\": [\"\", \"BTC\", \"AVAX\"], \"oracle_band_blocked_coins\": [\"ETH\", \"\"], \"allowlist_blocked_coins\": \"junk\", \"toxic_asset_blocked_coins\": [\"XPL\"]}\n"
+  },
+  "hl_counterfactual/latest.json": {
+   "__text__": "{\"rejected_gates\": {\"spot_perp_paper|ETH||1796757900000\": {\"strategy_id\": \"spot_perp_paper\", \"symbol\": \"ETH\", \"ts_ms\": 1796757900000, \"shadow_net_pnl_24h_bps\": 4.0}, \"junk\": null, \"no_result\": {\"strategy_id\": \"hip3_paper\", \"symbol\": \"TSLA\", \"ts_ms\": 1796750700000}, \"raw_only\": {\"strategy_id\": \"hip3_paper\", \"symbol\": \"NVDA\", \"venue\": \"xyz\", \"ts_ms\": 1796667900000, \"evaluated_at_ms\": 1796757900000, \"reason_raw\": \"strange_thing\", \"reason\": \"min_oi\", \"shadow_net_pnl_24h_bps\": -8.5, \"avg_apr_24h_pct\": 3.0, \"avg_apr_6h_pct\": 9.0, \"entry_apr_pct\": 25.0}, \"bare\": {\"strategy_id\": \"boros_paper\", \"symbol\": \"PT\", \"ts_ms\": 1796671500000, \"evaluated_at_ms\": 1796754300000, \"shadow_net_pnl_24h_bps\": 2.0, \"failed_gates\": [\"payback_gate\"]}, \"old\": {\"strategy_id\": \"boros_paper\", \"symbol\": \"PTO\", \"ts_ms\": 1796545500000, \"evaluated_at_ms\": 1796631900000, \"shadow_net_pnl_24h_bps\": 2.0}}}"
+  }
+ }
+}

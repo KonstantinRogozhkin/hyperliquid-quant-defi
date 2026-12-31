@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -131,6 +132,18 @@ def _price_execution(
     )
 
 
+def _allocate_around_frozen(
+    equity: float, weights: dict[str, float], before: dict[str, float], frozen: Collection[str]
+) -> dict[str, float]:
+    """Exact dollars for ``weights``. A frozen book keeps its own to the cent; the others share the costs."""
+    total = sum(w for k, w in weights.items() if k not in frozen)
+    if not frozen or total <= 0.0:
+        return _allocate_exact_usd(equity, weights)
+    kept = {k: as_float(before.get(k)) for k in weights if k in frozen}
+    traded = {k: w / total for k, w in weights.items() if k not in frozen}
+    return {**dict.fromkeys(weights, 0.0), **_allocate_exact_usd(equity - sum(kept.values()), traded), **kept}
+
+
 def _book_rebalance(
     ctx: TickContext,
     allocation: AllocationSnapshot,
@@ -182,8 +195,8 @@ def _book_rebalance(
             proj_w = _project_capped_simplex_weights(
                 {**eff_target_weights, "hlp_savings_reserve": pinned_w},
                 caps=proj_caps,
-                floors={"hlp_savings_reserve": pinned_w},
-                fixed_keys={"hlp_savings_reserve"},
+                floors={"hlp_savings_reserve": pinned_w, **{k: eff_target_weights[k] for k in ctx.frozen_books}},
+                fixed_keys={"hlp_savings_reserve", *ctx.frozen_books},
                 max_xs_cluster_weight=model.eff_cfg.max_xs_cluster_weight,
             )
             if limits.budget:
@@ -192,7 +205,7 @@ def _book_rebalance(
             other_sum = sum(other_w.values())
             if rem_eq > 0.0 and other_sum > 0.0:
                 norm_other = {k: v / other_sum for k, v in other_w.items()}
-                out_usd = _allocate_exact_usd(rem_eq, norm_other)
+                out_usd = _allocate_around_frozen(rem_eq, norm_other, book.alloc_usd, ctx.frozen_books)
             else:
                 out_usd = {k: 0.0 for k in other_w}
             out_usd["hlp_savings_reserve"] = pinned_usd
@@ -209,7 +222,7 @@ def _book_rebalance(
             pinned_hlp_usd = round(min(post_eq, max(0.0, prev_hlp_usd_before_rebal)), 2)
             alloc_usd, eff_target_weights = _allocate_with_pinned_hlp(pinned_hlp_usd)
         else:
-            alloc_usd = _allocate_exact_usd(post_eq, eff_target_weights)
+            alloc_usd = _allocate_around_frozen(post_eq, eff_target_weights, book.alloc_usd, ctx.frozen_books)
             if holdings.hlp_lockup_active and holdings.locked_hlp_usd > 0.0:
                 locked_floor_usd = min(post_eq, holdings.locked_hlp_usd)
                 if as_float(alloc_usd.get("hlp_savings_reserve")) < locked_floor_usd - 1e-4:
@@ -304,7 +317,7 @@ def _book_rebalance(
         )
         rebal_expected_7d_uplift_usd = round(rebal_delta_daily_exp * 7.0, 4)
 
-        from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+        from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
         ap_sha = current_build_sha()
         ap_cfg_hash = compute_config_hash(ctx.epoch_config)
@@ -377,7 +390,7 @@ def _book_residuals(
     holdings = allocation.holdings
     breaches = allocation.breaches
     limits = allocation.limits
-    # A copy: ``without_new_money`` compares the stack after the sweep with the one marked before it.
+    # A copy: ``shares_after_transfer`` compares the stack after the sweep with the one marked before it.
     alloc_usd = dict(book.alloc_usd)
     actual_weights = limits.actual_weights
     hlp_tranches = holdings.hlp_tranches
@@ -458,7 +471,7 @@ def _book_residuals(
                         dv_f * costs.traded_notional_per_usd(dk, 0.0, 1.0) * (costs.bps(dk) / 1e4), 4
                     )
                 elif dk == "hyperevm_yield_stack":
-                    exit_cost_d = round(costs.yield_stack_leg_cost_usd(dv_f), 4)
+                    exit_cost_d = round(costs.yield_stack_flow_cost_usd({}, {dk: 1.0}, dv_f), 4)
                 elif dk == "crisis_cta":
                     exit_cost_d = round(costs.cta_flow_cost_usd({}, {dk: 1.0}, dv_f), 4)
                 else:
@@ -550,7 +563,7 @@ def _book_residuals(
             )
             tail_sweep_usd = round(swept_total_usd, 2)
             rebal_reason = "zero_target_tail_sweep"
-            from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+            from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
             turnover_usd = round(sum(dv_f for _, dv_f in dust_keys), 2)
             _append_parquet(

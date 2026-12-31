@@ -13,7 +13,7 @@ from hl_quant.alpha.xsec.features import (
     _pos_margin_locked_usd,
 )
 from hl_quant.common.num import as_float, opt_finite_float
-from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
+from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield
 from hl_quant.hl_telemetry_diagnostics import update_position_excursion
 from hl_quant.portfolio.accounting import TickPnl
 from hl_quant.portfolio.funding import settle_funding

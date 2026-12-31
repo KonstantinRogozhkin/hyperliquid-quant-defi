@@ -141,7 +141,7 @@ def test_the_fund_sells_what_the_track_does_not_prove(tmp_path: Path) -> None:
     held, wanted = st["actual_weights"], st["target_weights"]
     assert wanted[VR] < 0.085 and wanted[CLV] < 0.03
     for name in (VR, CLV):
-        assert held[name] <= wanted[name] * 1.25 + 5e-3, name
+        assert held[name] <= max(wanted[name] * 1.25, wanted[name] + 0.01) + 1e-3, name
     assert held[SHOCK] == 0.0 and held[MICRO] == 0.0
     # Nothing else is traded: the money waits in Tier-0 and the clock of planned rebalances stays where it was.
     assert held[CEX] == pytest.approx(HELD[CEX], abs=3e-3) and held[STACK] == pytest.approx(HELD[STACK], abs=3e-3)

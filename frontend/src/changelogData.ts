@@ -113,10 +113,10 @@ export interface ChangelogHeroMetrics {
 }
 
 export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
-  activeSleeves: 20,
+  activeSleeves: 21,
   venues: 17,
   invariants: 12,
-  automatedTests: 7209, // 6,724 backend in CI + 485 frontend
+  automatedTests: 8257, // 7,753 backend in CI + 504 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–27, 2026", ru: "18–27 дек 2026" },
+    range: { en: "Dec 18–30, 2026", ru: "18–30 дек 2026" },
     label: {
-      en: "V5 demo fund, strategy trials and risk limits",
-      ru: "Демофонд V5, проверка стратегий и лимиты риска",
+      en: "V5 demo fund and V6 virtual portfolios",
+      ru: "Демофонд V5 и виртуальные портфели V6",
     },
     subtitle: {
-      en: "Strategy comparisons, reserve protection and a shared trial journal",
-      ru: "Сравнение стратегий, защита резерва и общий журнал испытаний",
+      en: "Strategy comparisons, reserve earnings and forecast tracking",
+      ru: "Сравнение стратегий, доход резервов и контроль прогнозов",
     },
     accent: "violet",
   },
@@ -594,16 +594,348 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Отдельные страницы для пула моделей и проверки стратегий",
     },
   },
+  {
+    date: "2026-12-28",
+    shortLabel: "28 Dec",
+    prs: 6,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Strategy returns over the actual test period and corrected cycle counts",
+      ru: "Доходность за срок проверки и точный счётчик циклов",
+    },
+  },
+  {
+    date: "2026-12-29",
+    shortLabel: "29 Dec",
+    prs: 7,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Five V6 virtual portfolios and volatility forecasts for four assets",
+      ru: "Пять виртуальных портфелей V6 и прогнозы колебаний цен четырёх активов",
+    },
+  },
+  {
+    date: "2026-12-30",
+    shortLabel: "30 Dec",
+    prs: 23,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Results for individual reserves, Counter-NMR in the catalog and Allora delivery status",
+      ru: "Результат по каждой позиции Yield Stack, Counter-NMR в каталоге и статус отправки прогнозов Allora",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-30",
+    era: "ai-arena-v3",
+    date: "2026-12-30",
+    versionTag: "2026-12-30 · 23 PRs",
+    categories: ["ui", "yield", "safety", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "See what each Yield Stack position earned in the demo fund",
+      ru: "В демофонде виден результат каждой позиции Yield Stack",
+    },
+    summary: {
+      en: "Open “Autopilot Fund” and select “Reserves” above the open positions. The “Net PnL” column now shows the gain or loss on each Yield Stack position. Closed positions are excluded from this table.",
+      ru: "Откройте «Автопилот-фонд» и выберите «Резервы» над списком открытых сделок. В столбце «Чистый PnL» теперь видна прибыль или убыток по каждой позиции Yield Stack. Закрытые сделки в эту таблицу не входят.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "In “System”, the Allora Forge card shows how many forecast submissions the test network confirmed over the last 12 hours. “Partial” means the scan reached its limit and the actual count may be higher.",
+        ru: "В разделе «Система» карточка Allora Forge показывает, сколько отправок прогнозов подтвердила тестовая сеть за последние 12 часов. Пометка «Частично» означает, что проверка достигла лимита и подтверждений может быть больше.",
+      },
+      {
+        category: "yield",
+        en: "Open “Counter-NMR Hedge” in the strategy catalog. Its chart combines changes in the value of NMR with gains and losses on the hedge. The 30-day trial uses simulated trades and has a 0% allocation from Autopilot.",
+        ru: "В каталоге стратегий откройте «Хедж Counter-NMR». На графике видно, как меняется общий результат с учётом цены NMR и защитных позиций. Сделки в 30-дневном испытании виртуальные. Доля стратегии в Автопилоте — 0%.",
+      },
+      {
+        category: "safety",
+        en: "Four virtual accounts compare V5 with variants that leave out Funding Shock. The fund keeps its existing rules. A separate check matches simulated targets with orders and fills on the test network.",
+        ru: "На четырёх виртуальных счетах сравниваем V5 с вариантами без Funding Shock. Правила фонда сохранились. Отдельная проверка сопоставляет расчётные позиции с заявками и их исполнением в тестовой сети.",
+      },
+      {
+        category: "architecture",
+        en: "The daily Telegram digest brings together Counter-NMR, Allora, CrowdCent and Numerai. It adds market indicators when FinzData is available. The optional filter for stocks with heavy short selling is off by default.",
+        ru: "В ежедневной сводке Telegram собраны Counter-NMR, Allora, CrowdCent и Numerai. При наличии данных FinzData в ней появляются рыночные показатели. Дополнительный фильтр акций с высокой долей коротких позиций по умолчанию выключен.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Yield Stack positions on Dec 30", ru: "Позиций Yield Stack на 30 декабря" }, value: "5", tone: "info" },
+      { label: { en: "Counter-NMR trial", ru: "Испытание Counter-NMR" }, value: { en: "30 days", ru: "30 дней" }, tone: "violet" },
+      { label: { en: "V5 demo accounts", ru: "Демосчетов V5 в сравнении" }, value: "4", tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How a reserve position enters the total", ru: "Как результат позиции попадает в итог" },
+        subtitle: {
+          en: "A dash means the result is unknown. The fund checks the history before including a past gain or loss.",
+          ru: "Прочерк означает, что результат неизвестен. Прежде чем включить в итог прибыль или убыток за прошлые дни, фонд проверяет историю позиции.",
+        },
+        steps: [
+          {
+            label: { en: "Starting point", ru: "Начало расчёта" },
+            value: { en: "Purchase date", ru: "Дата покупки" },
+            detail: { en: "For a Pendle PT that stopped using leverage, counting starts when leverage was removed.", ru: "Если у позиции Pendle PT убрали плечо, отсчёт идёт с этого дня." },
+            tone: "info",
+          },
+          {
+            label: { en: "History check", ru: "Проверка истории" },
+            value: { en: "Hourly records", ru: "Архив по часам" },
+            detail: { en: "The reconstructed results must add up to the amount recorded for Yield Stack.", ru: "Сумма восстановленных результатов должна совпасть с итогом Yield Stack в учёте фонда." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Total", ru: "Строка «Итого»" },
+            value: { en: "Known amounts", ru: "Учтённые суммы" },
+            detail: { en: "If the total excludes reserves, a note shows how many were left out.", ru: "Если в итог не вошли резервы, рядом указано их количество." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "23 updates by topic", ru: "23 обновления по направлениям" },
+        subtitle: {
+          en: "Updates include clearer fund reports, checks on test orders and backup connections for delivering forecasts.",
+          ru: "В числе изменений — отчёты демофонда, сверка тестовых заявок и резервные каналы для отправки прогнозов.",
+        },
+        diffSummary: { en: "932 files changed", ru: "Изменено 932 файла" },
+        segments: [
+          { category: "ui", count: 5 },
+          { category: "yield", count: 6 },
+          { category: "safety", count: 4 },
+          { category: "architecture", count: 8 },
+        ],
+      },
+    ],
+    prs: [
+      { number: 560, title: "feat(finzdata): HIP-3 squeeze guard, блок в Telegram-дайджесте, Doctor check и MET", date: "2026-12-30" },
+      { number: 559, title: "fix(payback): P&L резервных лотов восстанавливается на живом фонде", date: "2026-12-30" },
+      { number: 558, title: "fix(finzdata): живые схемы REST/MCP (ts, settlement_date, prob_stressed), fallback и pacing", date: "2026-12-30" },
+      { number: 557, title: "feat(finzdata): интеграция FinzData (данные, макро-фильтр, fallback и Creator/Verified CLI)", date: "2026-12-30" },
+      { number: 556, title: "feat(ui,analytics): integrate Counter-NMR Hedge into unified strategy catalog", date: "2026-12-30" },
+      { number: 555, title: "feat(payback): P&L резервных лотов Yield Stack на странице фонда", date: "2026-12-30" },
+      { number: 554, title: "fix(allora): clamp tx wait timeout >= 65s, REST failover & duplicate telemetry", date: "2026-12-30" },
+      { number: 553, title: "feat(digest): unified daily 4-system Telegram digest in Dokploy worker", date: "2026-12-30" },
+      { number: 552, title: "feat(allora): Live Desk status card and read-only API (/api/v1/allora/status)", date: "2026-12-30" },
+      { number: 551, title: "fix: алерт о сломанной проверке Doctor и другие замечания ревью #548", date: "2026-12-30" },
+      { number: 550, title: "feat(allora): доставка прогнозов с gRPC-фейловером и признаками V4", date: "2026-12-30" },
+      { number: 549, title: "fix(numerai,crowdcent): prevent silent degradation on cache refresh, NaN masks, and partial Colab failures", date: "2026-12-30" },
+      { number: 548, title: "fix: старые ошибки, найденные при рефакторинге (исполнитель, книги, фонд, диагностика)", date: "2026-12-30" },
+      { number: 547, title: "fix(tests): замер задержки на остановленных часах не переживает эталонный тест", date: "2026-12-30" },
+      { number: 546, title: "feat(nmr-hedge): подключить бумажный хедж Counter-NMR к воркеру, API и Live Desk", date: "2026-12-30" },
+      { number: 545, title: "refactor: разрезать монолиты, разорвать цикл импортов, версия формата состояния", date: "2026-12-30" },
+      { number: 544, title: "Сопоставить составной сигнал Paper и исполнения Testnet по заявкам", date: "2026-12-30" },
+      { number: 543, title: "Проверить V5 без Funding Shock на текущих лимитах фонда", date: "2026-12-30" },
+      { number: 541, title: "fix(allora): eliminate closed-window retry storms, EMA/ASM false errors, and UTC log drift", date: "2026-12-30" },
+      { number: 540, title: "feat(nmr-hedge): funding-gated NMR proxy, Bear CTA 3 ATR, actual HL funding & alerts", date: "2026-12-30" },
+      { number: 542, title: "feat(allora): strictly-causal inner-OOF cal_ratio calibration (v3 schema)", date: "2026-12-30" },
+      { number: 539, title: "feat(nmr-hedge): audited multi-cycle Counter-NMR hedge system and 30d paper ledger", date: "2026-12-30" },
+      { number: 538, title: "fix(allora): retry transient submit errors and add on-chain status verification", date: "2026-12-30" },
+    ],
+  },
+  {
+    id: "daily-2026-12-29",
+    era: "ai-arena-v3",
+    date: "2026-12-29",
+    versionTag: "2026-12-29 · 7 PRs",
+    categories: ["ui", "safety", "yield", "architecture"],
+    title: {
+      en: "Compare five V6 virtual portfolios side by side",
+      ru: "Пять виртуальных портфелей V6 теперь в одной таблице",
+    },
+    summary: {
+      en: "In “Compare portfolios”, find the V6 table. Portfolio A follows the V5 rules in place at launch. Compare the returns and drawdowns of B through E with A to see how each approach behaves under the same risk limits.",
+      ru: "В «Сравнении портфелей» появилась таблица V6. Портфель A повторяет правила V5 на момент запуска. Сравните с ним доходность и просадку портфелей B–E, чтобы увидеть, как ведут себя разные стратегии при одинаковых лимитах риска.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "Select a portfolio name to see its holdings and limits. For example, open B · Defensive to see how much it keeps in reserve. The 27% net annual return shown above the table is a research target.",
+        ru: "Нажмите на название портфеля, чтобы увидеть его состав и лимиты. Например, откройте B · Defensive и посмотрите, сколько средств осталось в резерве. Указанные над таблицей 27% чистой годовой доходности — цель исследования.",
+      },
+      {
+        category: "safety",
+        en: "Each portfolio starts with its own virtual $250\u202F000. The balances stay separate from the fund. Even if a strategy beats A, it cannot move into the fund automatically.",
+        ru: "У каждого портфеля на старте свои виртуальные $250\u202F000. Эти суммы не входят в капитал фонда. Даже если стратегия обгонит A, она не перейдёт в фонд автоматически.",
+      },
+      {
+        category: "yield",
+        en: "The model for Allora estimates how much BTC, ETH, XRP and SOL prices may fluctuate over the next 15 minutes. The model also uses Bitcoin movements for ETH and XRP. The forecast does not predict whether prices will rise or fall.",
+        ru: "Модель для Allora оценивает, насколько сильно могут колебаться цены BTC, ETH, XRP и SOL в ближайшие 15 минут. Для ETH и XRP модель также учитывает колебания цены биткоина. По этому прогнозу нельзя определить направление цены.",
+      },
+      {
+        category: "architecture",
+        en: "Each asset has a separate wallet on the Allora test network. A temporary connection failure for one asset need not interrupt the other three. In CrowdCent, the main forecast now gives the HyperCore model a 30% weight when its predictions are available.",
+        ru: "В тестовой сети Allora у каждого актива свой кошелёк. При временном сбое связи по одному активу остальные три могут продолжать работу. Когда доступен прогноз модели на данных HyperCore, его вес в основном прогнозе CrowdCent составляет 30%.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Virtual portfolios", ru: "Виртуальных портфелей" }, value: "5", tone: "info" },
+      { label: { en: "Starting balance per portfolio", ru: "На старте у каждого" }, value: "$250\u202F000", tone: "violet" },
+      { label: { en: "Net annual return target", ru: "Цель за год после расходов" }, value: "27%", tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "When will the annualized return appear?", ru: "Когда появится годовая доходность?" },
+        subtitle: {
+          en: "A portfolio can already show a gain or loss while the V6 comparison still has zero complete days.",
+          ru: "У портфеля уже может быть прибыль или убыток, даже если в сравнении V6 пока нет ни одного полного дня.",
+        },
+        steps: [
+          {
+            label: { en: "Days live", ru: "Дней в работе" },
+            value: { en: "One account", ru: "Один счёт" },
+            detail: { en: "Each portfolio has its own start date.", ru: "У каждого портфеля своя дата старта." },
+            tone: "info",
+          },
+          {
+            label: { en: "Matched UTC days", ru: "Общие полные дни UTC" },
+            value: { en: "All five", ru: "Все пять" },
+            detail: { en: "Only consecutive full days with matching data for all five count.", ru: "Считаем полные дни подряд, когда все пять счетов оценивали в одно и то же время." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Annualized return", ru: "Пересчёт на год" },
+            value: { en: "30 matched days", ru: "30 общих дней" },
+            detail: { en: "The table shows the net annualized return and the dollar difference versus A once this threshold is met.", ru: "Тогда появятся чистая доходность в пересчёте на год и разница с A в долларах." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Seven updates by topic", ru: "Семь обновлений по направлениям" },
+        subtitle: {
+          en: "Five updates cover Allora, one covers the V6 comparison and one covers the main CrowdCent forecast.",
+          ru: "Пять обновлений касаются Allora, одно — сравнения портфелей V6 и ещё одно — основного прогноза CrowdCent.",
+        },
+        diffSummary: { en: "44 files updated", ru: "Изменено 44 файла" },
+        segments: [
+          { category: "ui", count: 1 },
+          { category: "safety", count: 1 },
+          { category: "yield", count: 3 },
+          { category: "architecture", count: 2 },
+        ],
+      },
+    ],
+    prs: [
+      { number: 536, title: "feat(allora): модель V2 LightGBM Gamma 365d + BTC spillover", date: "2026-12-29" },
+      { number: 535, title: "feat(allora): отдельные кошельки на топик, поллинг 15s и txhash", date: "2026-12-29" },
+      { number: 534, title: "fix(allora): изоляция ретраев по топикам и FeeTier.PRIORITY для Testnet", date: "2026-12-29" },
+      { number: 533, title: "fix(allora): безопасный headless-кошелёк и телеметрия сабмишенов", date: "2026-12-29" },
+      { number: 532, title: "feat(allora): изолированный пакет 15m Volatility воркеров (BTC #79, ETH #80, XRP #81, SOL #82)", date: "2026-12-29" },
+      { number: 531, title: "feat(crowdcent): включить нейтрализацию 0.30 и 30% фич HyperCore в основной Slot 1", date: "2026-12-29" },
+      { number: 530, title: "Запустить пять изолированных виртуальных портфелей V6 с лимитами V5", date: "2026-12-29" },
+    ],
+  },
+  {
+    id: "daily-2026-12-28",
+    era: "ai-arena-v3",
+    date: "2026-12-28",
+    versionTag: "2026-12-28 · 6 PRs",
+    categories: ["ui", "safety", "yield", "architecture"],
+    title: {
+      en: "Why some strategies show a return for the test period",
+      ru: "Почему у некоторых стратегий доходность указана за период",
+    },
+    summary: {
+      en: "When a result could still be down to chance, the strategy page shows “Not proven” and the return over the days observed. This keeps a short winning streak from looking like a full year of gains.",
+      ru: "Если результат пока нельзя отличить от случайного, на странице стратегии появится пометка «Не доказано». Рядом указана доходность за дни наблюдения без пересчёта на год.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "“Early data” means the result has passed the statistical check but the strategy has less than 90 days of history. These labels leave Autopilot’s allocation limits unchanged.",
+        ru: "Пометка «Ранние данные» означает, что результат прошёл статистическую проверку, но у стратегии пока меньше 90 дней истории. От этих оценок лимиты Автопилота не меняются.",
+      },
+      {
+        category: "safety",
+        en: "The OOS tracker now shows how many cycles counted towards the target. Each must include a trade or an open position. If a quote goes missing, the demo account no longer closes the position at an outdated price.",
+        ru: "Счётчик в OOS-трекере теперь показывает только зачтённые циклы. В каждом была сделка или открытая позиция. Если котировка пропала, демосчёт больше не закрывает позицию по устаревшей цене.",
+      },
+      {
+        category: "yield",
+        en: "The tracker has four new trials with no fund capital. One tests selling weak altcoins short. Another tests a hedge against a drop in NMR. Two use CrowdCent forecasts, including one that waits for fresh data from the combined model.",
+        ru: "В трекер добавили четыре стратегии для демосчёта. Одна рассчитана на падение слабых альткоинов, другая проверяет способ снизить потери при падении NMR. Ещё две используют прогнозы CrowdCent. Одна из них ждёт свежих данных сводной модели.",
+      },
+      {
+        category: "architecture",
+        en: "Three models can now submit daily forecasts to Numerai Crypto without staking NMR. CrowdCent now prioritizes the main forecast when several forecasts are ready to submit.",
+        ru: "Для Numerai Crypto теперь можно ежедневно отправлять прогнозы трёх моделей без ставки в NMR. Если одновременно готовы несколько прогнозов CrowdCent, при отправке приоритет у основного.",
+      },
+    ],
+    impacts: [
+      { label: { en: "New demo strategies", ru: "Новых стратегий на демосчёте" }, value: "4", tone: "info" },
+      { label: { en: "Fund capital in these trials", ru: "Доля фонда в этих стратегиях" }, value: "0%", tone: "ok" },
+      { label: { en: "Numerai Crypto models", ru: "Моделей Numerai Crypto" }, value: "3", tone: "violet" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "Why the counter fell from 35 to 6", ru: "Почему из 35 циклов зачли 6" },
+        subtitle: {
+          en: "An example from the December 28 audit. The table and strategy details now show the same progress that the evaluation uses.",
+          ru: "Пример из проверки 28 декабря. Теперь таблица и карточка стратегии показывают ровно столько циклов, сколько засчитывается при оценке.",
+        },
+        steps: [
+          {
+            label: { en: "All cycles", ru: "Всего циклов" },
+            value: "35",
+            detail: { en: "The old counter included every portfolio review.", ru: "Раньше считали каждый пересмотр портфеля." },
+            tone: "info",
+          },
+          {
+            label: { en: "Excluded", ru: "Не засчитаны" },
+            value: "29",
+            detail: { en: "No trades or open positions in these cycles.", ru: "В этих циклах не было ни сделок, ни открытых позиций." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Progress", ru: "Прогресс" },
+            value: { en: "6 of 90", ru: "6 из 90" },
+            detail: { en: "This strategy needs 84 more qualifying cycles.", ru: "Этой стратегии нужно ещё 84 цикла со сделкой или позицией." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Six updates by topic", ru: "Шесть обновлений по направлениям" },
+        diffSummary: { en: "103 files updated", ru: "Изменено 103 файла" },
+        segments: [
+          { category: "ui", count: 1, detail: { en: "Return labels and a separate test of funding income", ru: "Оценка доходности и отдельный тест выплат за открытые позиции" } },
+          { category: "safety", count: 1, detail: { en: "Cycle counts, quote checks and backup safeguards", ru: "Учёт циклов, проверка цен и восстановление из копий" } },
+          { category: "yield", count: 3, detail: { en: "Four demo trials and daily Numerai Crypto forecasts", ru: "Четыре испытания на демосчёте и прогнозы для Numerai Crypto" } },
+          { category: "architecture", count: 1, detail: { en: "Faster market data updates and forecast submission order", ru: "Ускоренная загрузка данных рынка и порядок отправки прогнозов" } },
+        ],
+      },
+    ],
+    prs: [
+      { number: 527, title: "fix(audit): счётчик циклов, порог доли, копии, баланс MM, кэши XS и цена закрытия", date: "2026-12-28" },
+      { number: 526, title: "feat(forward-paper,crowdcent): добавить два 0%-капитал трека crowdcent_v1 для Slot 5 и живой метамодели", date: "2026-12-28" },
+      { number: 524, title: "feat(xs,analytics): теневая книга NFRC и честная оценка стратегий", date: "2026-12-28" },
+      { number: 525, title: "feat(crowdcent,numerai): tail-only HyperCore, 3rd Numerai model, Slot 5 upgrade, primary-first submit", date: "2026-12-28" },
+      { number: 522, title: "feat(forward-paper,bybit): add short-only weak-alts and hybrid Bybit+HL Numerai NMR hedge", date: "2026-12-28" },
+      { number: 523, title: "feat(numerai-crypto): 0-NMR daily pipeline for tournament=12", date: "2026-12-28" },
+    ],
+  },
   {
     id: "daily-2026-12-27",
     era: "ai-arena-v3",
     date: "2026-12-27",
     versionTag: "2026-12-27 · 7 PRs",
     categories: ["ui", "safety", "yield", "architecture"],
-    isFeatured: true,
     title: {
       en: "The model pool and strategy trials now have separate pages",
       ru: "Пул моделей и проверка стратегий теперь на разных страницах",

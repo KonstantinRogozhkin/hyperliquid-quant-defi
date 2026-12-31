@@ -74,12 +74,6 @@ _MODEL_NOT_FOUND_MARKERS: tuple[str, ...] = (
 )
 
 
-def gemini_cli_oauth_creds_path() -> Path:
-    """Return the primary path where Antigravity CLI stores OAuth credentials."""
-    home = env_str("GEMINI_CLI_HOME") or str(Path.home())
-    return Path(home) / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified"
-
-
 def _is_nonempty_file(path: Path, min_bytes: int = 20) -> bool:
     try:
         return path.is_file() and path.stat().st_size > min_bytes
@@ -379,7 +373,6 @@ __all__ = [
     "DEFAULT_GEMINI_CLI_BIN",
     "GeminiCliClient",
     "build_scrubbed_gemini_cli_env",
-    "gemini_cli_oauth_creds_path",
     "has_gemini_cli_oauth_creds",
     "normalize_agy_model",
     "resolve_gemini_cli_bin",

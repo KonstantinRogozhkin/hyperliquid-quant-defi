@@ -295,12 +295,12 @@ describe("LivePnlBoard", () => {
           entry_plus_exit_cost_usd: 3.8,
           earned_carry_usd: 0,
           basis_mtm_usd: 0,
-          net_pnl_usd: 42.5,
-          payback_pct: 100,
+          net_pnl_usd: 0, // what the API sends for a CTA leg: nobody measures its P&L
+          payback_pct: 0,
           carry_per_day_usd: 0,
           live_apr_pct: 0,
           eta_breakeven_hours: null,
-          status_code: "in_profit",
+          status_code: "flat",
           status_en: "Crisis tail hedge",
           status_ru: "Защитный CTA-рукав",
         },
@@ -353,11 +353,12 @@ describe("LivePnlBoard", () => {
       expect(refreshBtn).not.toBeDisabled();
     });
     const strip = screen.getByTestId("live-pnl-strip");
-    // Attribution survived closed-trades timeout AND open count = 1 (cex_dex) + 1 (BTC CTA) = 2 (+$53)
+    // Attribution survived closed-trades timeout AND open count = 1 (cex_dex) + 1 (BTC CTA) = 2
     expect(strip.textContent).toContain("+$430");
-    expect(strip.textContent).toContain("2 (+$53)");
-    const table = screen.getByTestId("live-pnl-table");
-    expect(table.textContent).toContain("+$43");
+    expect(strip.textContent).toContain("2 (+$10)");
+    const ctaLeg = within(screen.getByTestId("live-pnl-table")).getAllByRole("row").find((r) => /CTA/.test(r.textContent ?? ""));
+    const openCell = ctaLeg!.querySelector(".pnl-dual-num strong + span");
+    expect(openCell).toHaveTextContent(/^—$/); // the count is known, the P&L is not: no invented $0
   });
 
   it("maps /portfolio/fund/pnl cleanly in router helpers", () => {

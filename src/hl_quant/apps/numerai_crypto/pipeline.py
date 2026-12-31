@@ -57,7 +57,7 @@ _MACRO_INTERACTION_COLS = (
 _MIN_HL_TRAIN_ROWS = 500
 _MIN_META_TRAIN_ROWS = 500
 _MIN_OVERLAY_COINS = 5
-_CACHE_TTL_S = 86_400.0
+_CACHE_TTL_S = 72_000.0
 
 
 @dataclass(frozen=True)
@@ -501,12 +501,16 @@ def run_daily_numerai_crypto(
         meta_hist_df: pd.DataFrame | None = None
         if any(variant == "hl_metaresid" for _name, variant in cfg.models):
             meta_hist_path = cfg.cache_dir / "historical_meta_models.parquet"
-            try:
-                if not meta_hist_path.is_file() or (time.time() - meta_hist_path.stat().st_mtime) > _CACHE_TTL_S:
+            if not meta_hist_path.is_file() or (time.time() - meta_hist_path.stat().st_mtime) > _CACHE_TTL_S:
+                try:
                     cli.download_dataset(_META_HIST_DATASET, meta_hist_path)
-                meta_hist_df = pd.read_parquet(meta_hist_path)
-            except Exception as exc:
-                note_degraded(__name__, "refresh_meta_hist_for_numerai_crypto", exc)
+                except Exception as exc:
+                    note_degraded(__name__, "refresh_meta_hist_for_numerai_crypto", exc)
+            if meta_hist_path.is_file():
+                try:
+                    meta_hist_df = pd.read_parquet(meta_hist_path)
+                except Exception as exc:
+                    note_degraded(__name__, "read_meta_hist_for_numerai_crypto", exc)
 
         macro_panel: pd.DataFrame | None = None
         try:

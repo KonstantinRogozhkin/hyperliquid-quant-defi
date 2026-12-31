@@ -1,4 +1,4 @@
-"""Capital Efficiency, Yield-Bearing Perp Margin Collateral & Portfolio Stress Audit.
+"""Capital Efficiency & Yield-Bearing Perp Margin Collateral.
 
 Models haircut-adjusted collateral yield on actively locked perpetual futures margin
 without double-counting idle Tier-0 swept reserves or HLP vault capital:
@@ -12,10 +12,6 @@ without double-counting idle Tier-0 swept reserves or HLP vault capital:
 - **External CEX Margin Pool** (``cex_dex_paper`` CEX half of locked margin):
   - ``Binance BFUSD`` / ``Bybit USDe`` / ``OKX USDG``: 5% collateral haircut (95% credit),
     0% borrow cost.
-
-Also provides deterministic 3-regime (Bear / Base / Bull) and 4-stress-scenario
-(``-35%`` Flash Crash, JELLYJELLY ``-5%`` HLP shock, ``-5%`` ``sUSDe`` depeg,
-``-4%`` Stat-Arb/XSec quant-quake) portfolio verification audits.
 """
 
 from __future__ import annotations
@@ -24,20 +20,13 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from hl_quant.common.num import as_float
+from hl_quant.domain.strategy_registry import margin_pool_sleeves
 
 HOURS_PER_YEAR = 8_760.0
 HARD_MAX_SUSDE_NAV_SHARE = 0.15  # Hard institutional ceiling on portfolio-wide sUSDe exposure (<= 15% NAV)
 
-HYPERCORE_MARGIN_SLEEVES = frozenset(
-    {
-        "stat_arb_paper", "xsec_alpha_paper", "xs_funding_shock_paper",
-        "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper",
-        "promoted_alpha_pool_paper", "micro_alpha_paper", "crisis_cta",
-        "options_vrp_paper", "hip3_equity_rv_paper", "hip3_tradfi_mm_paper",
-        "crowding_fade_paper", "hlp_flow_liq_paper",
-    }
-)
-CEX_MARGIN_SLEEVES = frozenset({"cex_dex_paper", "cex_dex_basis_paper"})
+HYPERCORE_MARGIN_SLEEVES = margin_pool_sleeves("hypercore")
+CEX_MARGIN_SLEEVES = margin_pool_sleeves("cex")
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,210 +268,3 @@ def compute_yield_collateral_layer(
         per_sleeve_incremental_apr_pct=per_sleeve_inc_apr,
         per_sleeve_locked_margin_usd={k: round(v, 2) for k, v in all_locked_by_sleeve.items()},
     )
-
-
-def run_portfolio_regime_and_stress_audit(
-    *,
-    nav_usd: float = 250_000.0,
-    hlp_weight: float = 0.25,
-    susde_nav_share: float = 0.15,
-    usdh_nav_share: float = 0.18,
-    tier0_nav_share: float = 0.17,
-    cex_yield_nav_share: float = 0.15,
-    ext_split_nav_share: float = 0.10,
-    stat_arb_gross_x: float = 0.80,
-    xsec_alpha_gross_x: float = 0.45,
-    cex_dex_gross_x: float = 0.40,
-    hip3_gross_x: float = 0.20,
-    cross_dex_gross_x: float = 0.15,
-    micro_alpha_gross_x: float = 0.10,
-    cta_gross_x: float = 0.15,  # User-authorized 10% NAV directional cap @ 1.5x internal lev
-    live_alpha_haircut: float = 0.72,
-    netting_uplift_apr_pct: float = 1.10,
-    mgmt_fee_active_pct: float = 1.0,
-    perf_fee_excess_pct: float = 10.0,
-    rebal_drag_apr_pct: float = 0.25,
-) -> dict[str, Any]:
-    """Deterministic 3-regime (Bear/Base/Bull) & adversarial stress portfolio verification audit.
-
-    Uses live-haircutted empirically backtested sleeve yields, honest live collateral rates
-    (HyperCore native earn 2.55%, sUSDe 5.14%), the user-authorized ``<= 10%`` Crisis-CTA v3
-    directional cap (``0.15x`` gross), ``<= 15%`` ``sUSDe`` cap, and Tier-0 alpha-only
-    performance fee hurdle.
-    """
-    nav = max(1.0, as_float(nav_usd, 250_000.0))
-    hc = max(0.1, min(1.0, as_float(live_alpha_haircut, 0.72)))
-    eff_susde_w = min(HARD_MAX_SUSDE_NAV_SHARE, max(0.0, as_float(susde_nav_share)))
-    eff_usdh_w = max(0.0, as_float(usdh_nav_share)) + max(0.0, as_float(susde_nav_share) - eff_susde_w)
-
-    # Regime assumptions: (base_rates, sleeve_gross_apr_before_haircut)
-    regime_specs: dict[str, dict[str, Any]] = {
-        "bear": {
-            "tier0": 4.8,
-            "hlp_net": 9.2,
-            "usdh": 2.55,
-            "susde": 5.14,
-            "cex_margin": 4.5,
-            "ext_split": 2.4,
-            "stat_arb": 9.5,
-            "xsec_alpha": 10.0,
-            "cex_dex": 4.8,
-            "hip3": 7.5,
-            "cross_dex": 5.5,
-            "micro_alpha": 10.0,
-            "cta": 22.0,
-            "netting_scale": 0.80,
-        },
-        "base": {
-            "tier0": 5.8,
-            "hlp_net": 13.5,
-            "usdh": 2.55,
-            "susde": 5.14,
-            "cex_margin": 7.0,
-            "ext_split": 2.9,
-            "stat_arb": 13.5,
-            "xsec_alpha": 13.5,
-            "cex_dex": 9.8,
-            "hip3": 10.8,
-            "cross_dex": 8.8,
-            "micro_alpha": 14.0,
-            "cta": 16.5,
-            "netting_scale": 1.00,
-        },
-        "bull": {
-            "tier0": 8.5,
-            "hlp_net": 17.3,
-            "usdh": 3.5,
-            "susde": 11.0,
-            "cex_margin": 11.5,
-            "ext_split": 4.25,
-            "stat_arb": 16.5,
-            "xsec_alpha": 17.0,
-            "cex_dex": 17.5,
-            "hip3": 13.0,
-            "cross_dex": 14.5,
-            "micro_alpha": 20.0,
-            "cta": 16.0,
-            "netting_scale": 1.15,
-        },
-    }
-
-    active_gross_x = (
-        stat_arb_gross_x
-        + xsec_alpha_gross_x
-        + cex_dex_gross_x
-        + hip3_gross_x
-        + cross_dex_gross_x
-        + micro_alpha_gross_x
-        + cta_gross_x
-    )
-    active_margin_share = min(0.55, max(0.10, active_gross_x / 4.5))
-
-    regimes_out: dict[str, dict[str, float]] = {}
-    for r_name, spec in regime_specs.items():
-        base_apr = (
-            hlp_weight * spec["hlp_net"]
-            + eff_susde_w * spec["susde"]
-            + eff_usdh_w * spec["usdh"]
-            + tier0_nav_share * spec["tier0"]
-            + cex_yield_nav_share * spec["cex_margin"]
-            + ext_split_nav_share * spec["ext_split"]
-        )
-        overlay_apr = hc * (
-            stat_arb_gross_x * spec["stat_arb"]
-            + xsec_alpha_gross_x * spec["xsec_alpha"]
-            + cex_dex_gross_x * spec["cex_dex"]
-            + hip3_gross_x * spec["hip3"]
-            + cross_dex_gross_x * spec["cross_dex"]
-            + micro_alpha_gross_x * spec["micro_alpha"]
-            + cta_gross_x * spec["cta"]
-        )
-        netting_apr = netting_uplift_apr_pct * spec["netting_scale"]
-        gross_apr = base_apr + overlay_apr + netting_apr
-        mgmt_drag = active_margin_share * max(0.0, float(mgmt_fee_active_pct))
-        pre_perf_apr = gross_apr - mgmt_drag - max(0.0, float(rebal_drag_apr_pct))
-        excess_over_tier0 = max(0.0, pre_perf_apr - spec["tier0"])
-        perf_drag = excess_over_tier0 * (max(0.0, float(perf_fee_excess_pct)) / 100.0)
-        total_drag = mgmt_drag + max(0.0, float(rebal_drag_apr_pct)) + perf_drag
-        net_apr = gross_apr - total_drag
-        regimes_out[r_name] = {
-            "base_collateral_apr_pct": round(base_apr, 2),
-            "active_overlay_apr_pct": round(overlay_apr, 2),
-            "netting_uplift_apr_pct": round(netting_apr, 2),
-            "gross_apr_pct": round(gross_apr, 2),
-            "fee_and_rebal_drag_apr_pct": round(total_drag, 2),
-            "fee_drag_share_of_gross_pct": round((total_drag / gross_apr * 100.0), 2) if gross_apr > 0 else 0.0,
-            "net_apr_pct": round(net_apr, 2),
-            "daily_net_usd": round(nav * (net_apr / 100.0) / 365.0, 2),
-            "excess_over_tier0_apr_pct": round(net_apr - spec["tier0"], 2),
-        }
-
-    # 4 Deterministic Adversarial Stress Scenarios (instantaneous / 1-week NAV shock %)
-    s1_flash_crash_pct = (
-        -hlp_weight * 6.0  # HLP delta-hedged shock
-        - (stat_arb_gross_x + xsec_alpha_gross_x) * 1.5
-        - (cex_dex_gross_x + cross_dex_gross_x + hip3_gross_x) * 1.1
-        + cta_gross_x * 12.0  # Crisis-CTA short convexity offset
-    )
-    s1_wrongfoot_crash_pct = (
-        -hlp_weight * 6.0
-        - (stat_arb_gross_x + xsec_alpha_gross_x) * 1.5
-        - (cex_dex_gross_x + cross_dex_gross_x + hip3_gross_x) * 1.1
-        - cta_gross_x * 8.0  # Worst-case wrong-footed CTA stopped at 3*ATR (~-12% of sleeve = -8% of gross)
-    )
-    s2_hlp_toxic_pct = -hlp_weight * 5.0 - 0.50
-    s3_susde_depeg_pct = -eff_susde_w * 5.0 - cex_dex_gross_x * 2.0 - 0.80
-    s4_quant_quake_pct = -(stat_arb_gross_x + xsec_alpha_gross_x) * 4.0
-    s5_sideways_chop_cta_pct = -(cta_gross_x / 1.5) * 15.0  # Full-year -15% CTA whipsaw drawdown
-
-    # Stressed MMR coverage under S3 (sUSDe -5% depeg + -4.5% active DD)
-    hc_gross_notional = nav * (stat_arb_gross_x + xsec_alpha_gross_x + micro_alpha_gross_x + cta_gross_x)
-    hc_pool_credit = nav * (tier0_nav_share * 1.0 + eff_usdh_w * 0.96 + eff_susde_w * 0.85)
-    hc_mmr = max(1.0, hc_gross_notional * 0.025)
-    stressed_hc_credit = max(0.0, hc_pool_credit - nav * (eff_susde_w * 0.05 + 0.045))
-    stressed_mmr_cov = round(stressed_hc_credit / hc_mmr, 2)
-
-    stresses_out = {
-        "S1_flash_crash_35pct": {
-            "nav_impact_pct": round(s1_flash_crash_pct, 2),
-            "nav_impact_usd": round(nav * s1_flash_crash_pct / 100.0, 2),
-            "survives_10pct_limit": abs(s1_flash_crash_pct) < 10.0,
-        },
-        "S1b_wrongfoot_crash_35pct": {
-            "nav_impact_pct": round(s1_wrongfoot_crash_pct, 2),
-            "nav_impact_usd": round(nav * s1_wrongfoot_crash_pct / 100.0, 2),
-            "survives_10pct_limit": abs(s1_wrongfoot_crash_pct) < 10.0,
-        },
-        "S2_hlp_toxic_flow_5pct": {
-            "nav_impact_pct": round(s2_hlp_toxic_pct, 2),
-            "nav_impact_usd": round(nav * s2_hlp_toxic_pct / 100.0, 2),
-            "survives_10pct_limit": abs(s2_hlp_toxic_pct) < 10.0,
-        },
-        "S3_susde_depeg_5pct": {
-            "nav_impact_pct": round(s3_susde_depeg_pct, 2),
-            "nav_impact_usd": round(nav * s3_susde_depeg_pct / 100.0, 2),
-            "stressed_mmr_coverage_x": stressed_mmr_cov,
-            "survives_10pct_limit": abs(s3_susde_depeg_pct) < 10.0 and stressed_mmr_cov >= 4.0,
-        },
-        "S4_quant_quake_4pct": {
-            "nav_impact_pct": round(s4_quant_quake_pct, 2),
-            "nav_impact_usd": round(nav * s4_quant_quake_pct / 100.0, 2),
-            "survives_10pct_limit": abs(s4_quant_quake_pct) < 10.0,
-        },
-        "S5_sideways_chop_cta_15pct": {
-            "nav_impact_pct": round(s5_sideways_chop_cta_pct, 2),
-            "nav_impact_usd": round(nav * s5_sideways_chop_cta_pct / 100.0, 2),
-            "survives_10pct_limit": abs(s5_sideways_chop_cta_pct) < 10.0,
-        },
-    }
-
-    return {
-        "nav_usd": round(nav, 2),
-        "total_gross_leverage_x": round(active_gross_x + hlp_weight, 3),
-        "active_perp_gross_leverage_x": round(active_gross_x, 3),
-        "susde_nav_share_capped": round(eff_susde_w, 4),
-        "live_alpha_haircut": round(hc, 3),
-        "regimes": regimes_out,
-        "stress_tests": stresses_out,
-        "all_stresses_passed": all(bool(v["survives_10pct_limit"]) for v in stresses_out.values()),
-    }

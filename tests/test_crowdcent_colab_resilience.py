@@ -664,9 +664,14 @@ def test_slot5_spec_and_hypercore_tail_only_refresh(tmp_path: Path) -> None:
     from hl_quant.apps.crowdcent.features import MS_PER_HOUR, fetch_hypercore_candles_1h
 
     specs = {int(s["slot"]): s for s in colab_runner.build_daily_slot_specs(CrowdCentConfig(), include_experimental=True)}
+    assert specs[1]["preset"] == "v6_grandmaster"
+    assert specs[1]["is_experimental"] is False
+    assert specs[1]["neutralization"] == 0.30
+    assert specs[1]["hl_weight"] == 0.30
     assert specs[5]["preset"] == "v5_champion"
     assert specs[5]["neutralization"] == 0.25
     assert specs[5]["hl_weight"] == 0.25
+    assert (specs[1]["neutralization"], specs[1]["hl_weight"]) != (specs[5]["neutralization"], specs[5]["hl_weight"])
 
     cache_dir = tmp_path / "hc"
     (cache_dir / "candles").mkdir(parents=True)
@@ -767,3 +772,183 @@ def test_hypercore_tail_only_funding_allows_stale_catchup_and_marks_exhausted(tm
         )
     assert pages_seen == 3
     assert out2.attrs.get("incomplete") is False
+
+
+def test_colab_mirrors_slot5_immediately_when_batch2_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirrored_slots: list[list[int]] = []
+
+    def fake_mirror(
+        cache_dir: Path,
+        data_root: Path | None = None,
+        *,
+        slot_entries: list[dict[str, Any]] | None = None,
+        inference_date: str | None = None,
+    ) -> dict[str, str]:
+        mirrored_slots.append([int(e["slot"]) for e in (slot_entries or [])])
+        return {}
+
+    class _Client:
+        def resolve_training_download_url(self, version: str) -> str:
+            return "https://s3.example.com/train.parquet"
+
+        def resolve_inference_download_url(self, release_date: str = "current") -> tuple[str, str]:
+            return "https://s3.example.com/inf.parquet", "current"
+
+        def resolve_meta_model_download_url(self) -> str:
+            return "https://s3.example.com/meta.parquet"
+
+        def list_submissions(self) -> list[dict[str, Any]]:
+            return []
+
+        def submit_predictions(
+            self,
+            path: Path,
+            *,
+            slot: int,
+            queue_next: bool,
+            is_experimental: bool,
+            notes: str,
+        ) -> dict[str, Any]:
+            return {"slot": slot, "submitted_at": "2026-12-30T10:00:00Z", "inference_data_release_date": "2026-12-30"}
+
+        def close(self) -> None:
+            pass
+
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cc")
+    cfg.cache_dir.mkdir(parents=True)
+    monkeypatch.setattr(colab_runner, "_resolve_colab_bin", lambda _b: "colab")
+    monkeypatch.setattr(colab_runner, "_build_src_archive", lambda _r, p: p.write_bytes(b"tar"))
+    monkeypatch.setattr(colab_runner, "mirror_crowdcent_forward_paper_feed", fake_mirror)
+
+    def fake_batch(
+        *,
+        batch_idx: int,
+        slots: list[dict[str, Any]],
+        cfg: CrowdCentConfig,
+        runtime: ColabRuntimeConfig,
+        colab_bin: str,
+        archive_path: Path,
+        urls: dict[str, str | None],
+    ) -> dict[str, Any]:
+        if batch_idx == 2:
+            raise RuntimeError("Batch 2 VM died")
+        out_slots: list[dict[str, Any]] = []
+        for sp in slots:
+            slot_num = int(sp["slot"])
+            pq = cfg.cache_dir / f"submission_slot{slot_num}.parquet"
+            pd.DataFrame({"id": ["BTC", "ETH"], "pred_10d": [0.2, 0.8], "pred_30d": [0.3, 0.7]}).to_parquet(
+                pq, index=False
+            )
+            out_slots.append(
+                {
+                    "slot": slot_num,
+                    "preset": str(sp["preset"]),
+                    "is_experimental": bool(sp["is_experimental"]),
+                    "notes": "ok",
+                    "submission_path": str(pq),
+                }
+            )
+        return {
+            "session_name": f"hlcc-{batch_idx}",
+            "gpu_tier": "T4",
+            "hardware": {"gpu": "T4"},
+            "remote_wall_seconds": 5.0,
+            "total_wall_seconds": 8.0,
+            "inference_date": "2026-12-30",
+            "n_rows": 2,
+            "expected_ids": ["BTC", "ETH"],
+            "used_lightgbm": True,
+            "slots": out_slots,
+        }
+
+    monkeypatch.setattr(colab_runner, "_run_single_vm_batch", fake_batch)
+
+    with pytest.raises(RuntimeError, match="Batch 2 VM died"):
+        run_daily_multi_slot_colab(
+            cfg,
+            include_experimental=True,
+            runtime=ColabRuntimeConfig(parallel_vms=2, colab_bin="colab", fallback_local=False),
+            cc_client=_Client(),  # type: ignore[arg-type]
+        )
+    assert mirrored_slots == [[5]]
+
+
+def test_v3_pipeline_records_zero_hl_features_when_hl_weight_is_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+
+    from hl_quant.apps.crowdcent import v3_pipeline
+
+    dates = [pd.Timestamp("2026-01-01")] * 3 + [pd.Timestamp("2026-01-02")] * 3
+    ids = ["BTC", "ETH", "SOL", "BTC", "ETH", "SOL"]
+    train_df = pd.DataFrame(
+        {
+            "id": ids,
+            "date": dates,
+            "feature_0_lag0": [0.1, 0.5, 0.9, 0.2, 0.4, 0.8],
+            "feature_1_lag0": [0.9, 0.5, 0.1, 0.8, 0.6, 0.2],
+            "target_10d": [0.2, 0.5, 0.8, 0.3, 0.5, 0.7],
+            "target_30d": [0.1, 0.5, 0.9, 0.2, 0.6, 0.8],
+        }
+    )
+    inf_df = pd.DataFrame(
+        {
+            "id": ["BTC", "ETH", "SOL"],
+            "date": [pd.Timestamp("2026-01-03")] * 3,
+            "feature_0_lag0": [0.2, 0.5, 0.8],
+            "feature_1_lag0": [0.8, 0.5, 0.2],
+        }
+    )
+    train_path = tmp_path / "train.parquet"
+    inf_path = tmp_path / "inf.parquet"
+    train_df.to_parquet(train_path, index=False)
+    inf_df.to_parquet(inf_path, index=False)
+
+    monkeypatch.setattr(v3_pipeline, "refresh_macro_caches", lambda: {})
+    monkeypatch.setattr(
+        v3_pipeline,
+        "_fit_hl_live_preds",
+        lambda *_a, **_kw: ({"10d": np.array([0.9, 0.1, 0.0]), "30d": np.array([0.9, 0.1, 0.0])}, 18),
+    )
+    monkeypatch.setattr(
+        v3_pipeline,
+        "fit_predict_track_a_v4",
+        lambda *_a, **_kw: {
+            "pred_10d": np.array([0.2, 0.5, 0.8]),
+            "pred_30d": np.array([0.3, 0.5, 0.7]),
+            "lgb_rank_10d": np.array([0.2, 0.5, 0.8]),
+            "lgb_rank_30d": np.array([0.3, 0.5, 0.7]),
+            "v2_10d": np.array([0.2, 0.5, 0.8]),
+            "v2_30d": np.array([0.3, 0.5, 0.7]),
+            "used_lightgbm": False,
+        },
+    )
+    monkeypatch.setattr(
+        v3_pipeline,
+        "fit_predict_macro_blend",
+        lambda *_a, **_kw: ({"10d": np.array([0.2, 0.5, 0.8]), "30d": np.array([0.3, 0.5, 0.7])}, 0),
+    )
+    monkeypatch.setattr(v3_pipeline, "fit_predict_xgb_ndcg", lambda *_a, **_kw: {"used_xgboost": False, "device": "none"})
+    monkeypatch.setattr(v3_pipeline, "fit_predict_neural_set_and_tabm", lambda *_a, **_kw: {"used_torch": False, "device": "none"})
+    monkeypatch.setattr(v3_pipeline, "fit_predict_uncrowded_drop", lambda *_a, **_kw: {"used_uncrowded": False})
+    monkeypatch.setattr(
+        v3_pipeline,
+        "fit_predict_crypto_regime",
+        lambda *_a, **_kw: {"n_crypto_cols": 0, "10d": np.array([0.2, 0.5, 0.8]), "30d": np.array([0.3, 0.5, 0.7])},
+    )
+
+    slot_specs = [
+        {"slot": 1, "preset": "v4_champion", "is_experimental": False, "neutralization": 0.0, "cross_horizon": 0.0, "hl_weight": 0.30, "notes": "with hl"},
+        {"slot": 4, "preset": "v4_champion", "is_experimental": True, "neutralization": 0.0, "cross_horizon": 0.0, "hl_weight": 0.0, "notes": "no hl"},
+    ]
+    cfg = CrowdCentConfig(cache_dir=tmp_path / "cc", slot=1)
+    cfg.cache_dir.mkdir(parents=True)
+    res = v3_pipeline.train_and_predict_slot_specs(cfg, slot_specs, train_path=train_path, meta_path=None, inf_path=inf_path)
+    by_slot = {int(s["slot"]): s for s in res["slots"]}
+    assert by_slot[1]["n_hl_features"] == 18
+    assert by_slot[4]["n_hl_features"] == 0

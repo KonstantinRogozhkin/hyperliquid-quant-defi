@@ -1,0 +1,144 @@
+{
+ "call": "build_gates_diagnostics_payload",
+ "test": "tests/test_audit_live_data_math.py::test_gates_closed_trades_fallback_prevents_zero_evaluated",
+ "now_ms": 1798644076750,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "window": "24h"
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_xsec_alpha_paper/state.json": {
+   "__text__": "{\n  \"last_tick_ms\": 1796000000000\n}"
+  },
+  "hl_xsec_alpha_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "action",
+     "coin",
+     "final_net_pnl_usd",
+     "round_trip_cost_usd",
+     "paid_back"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "action": "str",
+     "coin": "str",
+     "final_net_pnl_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "paid_back": "bool"
+    },
+    "data": [
+     [
+      1795999940000,
+      "CLOSE",
+      "C0",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999880000,
+      "CLOSE",
+      "C1",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999820000,
+      "CLOSE",
+      "C2",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999760000,
+      "CLOSE",
+      "C3",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999700000,
+      "CLOSE",
+      "C4",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999640000,
+      "CLOSE",
+      "C5",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999580000,
+      "CLOSE",
+      "C6",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999520000,
+      "CLOSE",
+      "C7",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999460000,
+      "CLOSE",
+      "C8",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999400000,
+      "CLOSE",
+      "C9",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999340000,
+      "CLOSE",
+      "C10",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999280000,
+      "CLOSE",
+      "C11",
+      -1.0,
+      1.0,
+      false
+     ],
+     [
+      1795999220000,
+      "CLOSE",
+      "C12",
+      -1.0,
+      1.0,
+      false
+     ]
+    ]
+   }
+  }
+ }
+}

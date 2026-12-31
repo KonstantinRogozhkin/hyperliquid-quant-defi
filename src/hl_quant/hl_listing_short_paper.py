@@ -356,179 +356,6 @@ def extract_intrahour_stop_signal(
     }
 
 
-def simulate_listing_short_minute_stop_replay(
-    *,
-    entry_px: float,
-    entry_ms: int,
-    candles: list[dict[str, Any]],
-    cfg: ListingShortConfig | None = None,
-    notional_usd: float = 10_000.0,
-    btc_entry_px: float = 50_000.0,
-    btc_candles: list[dict[str, Any]] | None = None,
-    btc_exit_px: float | None = None,
-    slippage_bps_grid: tuple[float, ...] | list[float] | None = None,
-) -> dict[str, Any]:
-    """Deterministic 1m/15m candle stop-loss replay & slippage stress-test helper for a listing short.
-
-    Walks post-entry candles chronologically up to ``hold_days``, compares intra-bar high stop
-    detection against naive hourly-close-only monitoring, and optionally evaluates PnL sensitivity
-    across ``slippage_bps_grid``.
-    """
-    cfg = cfg or ListingShortConfig()
-    if entry_px <= 0.0 or notional_usd <= 0.0 or btc_entry_px <= 0.0:
-        raise ValueError("entry_px, notional_usd, and btc_entry_px must be strictly positive")
-
-    horizon_ms = int(entry_ms) + int(cfg.hold_days * DAY_MS)
-    bars = sorted(
-        (c for c in (candles or []) if isinstance(c, dict) and int(_f(c.get("t"), -1.0)) >= int(entry_ms)),
-        key=lambda c: int(_f(c.get("t"), 0.0)),
-    )
-    in_horizon = [c for c in bars if int(_f(c.get("t"), 0.0)) <= horizon_ms]
-    stop_trigger_px = entry_px * (1.0 + cfg.stop_loss_frac)
-
-    max_high_px = 0.0
-    hourly_close_breached = False
-    trigger_bar: dict[str, Any] | None = None
-    last_bar: dict[str, Any] | None = None
-    # Track exact hourly closing prices by UTC hour bucket (t // HOUR_MS) and explicit closing boundary (T + 1).
-    hourly_bucket_last: dict[int, tuple[float, bool]] = {}
-    for bar in in_horizon:
-        h_px = _f(bar.get("h", bar.get("high")))
-        c_px = _f(bar.get("c", bar.get("close")))
-        t_ms = int(_f(bar.get("t"), 0.0))
-        t_close_raw = bar.get("T")
-        t_close_ms = int(_f(t_close_raw, -1.0)) if t_close_raw is not None else -1
-        if h_px <= 0.0 and c_px <= 0.0:
-            continue
-        last_bar = bar
-        if h_px > max_high_px:
-            max_high_px = h_px
-        if c_px > 0.0:
-            h_bucket = t_ms // HOUR_MS
-            at_hour_boundary = (
-                ((t_close_ms + 1) % HOUR_MS == 0 or t_close_ms % HOUR_MS == 0)
-                if t_close_ms >= 0
-                else (t_ms % HOUR_MS == 0)
-            )
-            hourly_bucket_last[h_bucket] = (c_px, at_hour_boundary)
-        if trigger_bar is None and cfg.use_intrahour_high_stop and h_px >= stop_trigger_px:
-            trigger_bar = bar
-        elif trigger_bar is None and (not cfg.use_intrahour_high_stop) and c_px >= stop_trigger_px:
-            trigger_bar = bar
-
-    if hourly_bucket_last:
-        max_h_bucket = max(hourly_bucket_last)
-        for h_b, (close_v, at_boundary) in hourly_bucket_last.items():
-            # Every bucket strictly before the final hour is completed; the final bucket counts if it hits an hour boundary.
-            if (h_b < max_h_bucket or at_boundary) and close_v >= stop_trigger_px:
-                hourly_close_breached = True
-                break
-
-    if trigger_bar is not None:
-        reason = "catastrophe_stop"
-        exit_ms = int(_f(trigger_bar.get("t"), entry_ms))
-        trig_open = _f(trigger_bar.get("o", trigger_bar.get("open")))
-        trig_high = _f(trigger_bar.get("h", trigger_bar.get("high")))
-        trig_close = _f(trigger_bar.get("c", trigger_bar.get("close")))
-        exit_px = compute_stop_execution_price(
-            entry_px,
-            cfg=cfg,
-            mark_px=trig_close,
-            max_high_px=trig_high,
-            trigger_open_px=trig_open,
-        )
-        gap_through_stop = trig_open > stop_trigger_px
-    elif last_bar is not None:
-        last_t = int(_f(last_bar.get("t"), entry_ms))
-        reason = "hold_expiry" if last_t >= horizon_ms else "open_at_end"
-        exit_ms = last_t
-        trig_open = 0.0
-        trig_high = 0.0
-        trig_close = _f(last_bar.get("c", last_bar.get("close")), entry_px)
-        exit_px = trig_close if trig_close > 0.0 else entry_px
-        gap_through_stop = False
-    else:
-        reason = "no_bars"
-        exit_ms = int(entry_ms)
-        trig_open = 0.0
-        trig_high = 0.0
-        trig_close = entry_px
-        exit_px = entry_px
-        gap_through_stop = False
-
-    resolved_btc_exit = btc_exit_px if (btc_exit_px is not None and btc_exit_px > 0.0) else btc_entry_px
-    if btc_candles:
-        btc_candidates = sorted(
-            (b for b in btc_candles if isinstance(b, dict) and int(_f(b.get("t"), -1.0)) <= exit_ms),
-            key=lambda b: int(_f(b.get("t"), 0.0)),
-        )
-        if btc_candidates:
-            c_btc = _f(btc_candidates[-1].get("c", btc_candidates[-1].get("close")))
-            if c_btc > 0.0:
-                resolved_btc_exit = c_btc
-
-    size = notional_usd / entry_px
-    btc_size = cfg.btc_hedge_beta * notional_usd / btc_entry_px
-    entry_cost = leg_costs_usd(notional_usd, btc_size * btc_entry_px, cfg)
-
-    def _eval_exit(fill_px: float, eff_cfg: ListingShortConfig) -> dict[str, Any]:
-        exit_cost = leg_costs_usd(size * fill_px, btc_size * resolved_btc_exit, eff_cfg)
-        short_pnl = size * (entry_px - fill_px)
-        hedge_pnl = btc_size * (resolved_btc_exit - btc_entry_px)
-        price_pnl = short_pnl + hedge_pnl
-        total_costs = entry_cost + exit_cost
-        net_pnl = price_pnl - total_costs
-        return {
-            "exit_px": round(fill_px, 8),
-            "short_pnl_usd": round(short_pnl, 2),
-            "hedge_pnl_usd": round(hedge_pnl, 2),
-            "price_pnl_usd": round(price_pnl, 2),
-            "total_costs_usd": round(total_costs, 2),
-            "net_pnl_usd": round(net_pnl, 2),
-            "return_on_notional_pct": round(net_pnl / notional_usd * 100.0, 4),
-        }
-
-    base_eval = _eval_exit(exit_px, cfg)
-    stress_rows: list[dict[str, Any]] = []
-    if slippage_bps_grid:
-        for slip_bps in slippage_bps_grid:
-            s_cfg = ListingShortConfig(**{**asdict(cfg), "stop_slippage_bps": float(slip_bps)})
-            s_fill = (
-                compute_stop_execution_price(
-                    entry_px,
-                    cfg=s_cfg,
-                    mark_px=trig_close,
-                    max_high_px=trig_high,
-                    trigger_open_px=trig_open,
-                )
-                if reason == "catastrophe_stop"
-                else exit_px
-            )
-            stress_rows.append({"stop_slippage_bps": float(slip_bps), **_eval_exit(s_fill, s_cfg)})
-
-    final_close_px = _f(last_bar.get("c", last_bar.get("close")), entry_px) if last_bar is not None else entry_px
-    missed_by_hourly_close = bool(
-        reason == "catastrophe_stop" and (not hourly_close_breached) and final_close_px < stop_trigger_px
-    )
-    return {
-        "bars_replayed": len(in_horizon),
-        "entry_px": entry_px,
-        "entry_ms": int(entry_ms),
-        "stop_trigger_px": round(stop_trigger_px, 8),
-        "max_high_px": round(max_high_px, 8),
-        "max_adverse_excursion_pct": round(((max_high_px / entry_px) - 1.0) * 100.0, 4) if max_high_px > 0.0 else 0.0,
-        "exit_reason": reason,
-        "exit_ms": exit_ms,
-        "gap_through_stop": gap_through_stop,
-        "missed_by_hourly_close_check": missed_by_hourly_close,
-        "btc_entry_px": btc_entry_px,
-        "btc_exit_px": resolved_btc_exit,
-        "stop_slippage_bps": float(cfg.stop_slippage_bps),
-        **base_eval,
-        "slippage_stress": stress_rows,
-    }
-
-
 def exit_reason(
     pos: ListingPosition,
     *,
@@ -1107,11 +934,8 @@ def run_listing_short_paper_tick(
     tick_idle_yield_usd = 0.0
     if cfg.enable_idle_cash_sweep or "swept_treasury_usd" in st:
         from hl_quant.autopilot.reserve_guard import reserve_guard
-        from hl_quant.hl_payback import (
-            resolve_live_reserve_benchmark_apr,
-            accrue_idle_cash_reserve_yield,
-            apply_idle_cash_reserve_sweep_to_state,
-        )
+        from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield, resolve_live_reserve_benchmark_apr
+        from hl_quant.portfolio.reserve_sweep import apply_idle_cash_reserve_sweep_to_state
 
         # Fixed rates are for deterministic simulations. Scheduled runs require
         # fresh protocol and peg observations and never earn a default rate.
@@ -1385,7 +1209,7 @@ def run_listing_short_paper_tick(
             "summary": summary,
         }
     )
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     build_sha = current_build_sha()
     cfg_hash = compute_config_hash(cfg)

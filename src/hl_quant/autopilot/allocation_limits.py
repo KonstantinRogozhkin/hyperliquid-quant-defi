@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,6 +12,7 @@ from hl_quant.autopilot.cta_tick import CtaValuation
 from hl_quant.autopilot.fund_valuation import FundHoldings, MarkedPortfolio
 from hl_quant.autopilot.risk_budget import (
     AllocationBudget,
+    hold_frozen,
     loss_budget,
 )
 from hl_quant.autopilot.sleeve_quality import _clamp_bleeding_sleeve_increases
@@ -80,6 +82,7 @@ def _assess_breaches(
     pap_grad_cap_tick = float(pap_grad_tick["cap_weight"])
     promoted_pool_cap_breach = bool(
         fixed_sleeve_cap("promoted_alpha_pool_paper", eff_cfg) is None
+        and "promoted_alpha_pool_paper" not in ctx.frozen_books
         and actual_weights.get("promoted_alpha_pool_paper", 0.0) > pap_grad_cap_tick + 0.005
     )
     dd_stop_breach = bool(
@@ -128,7 +131,11 @@ def _assess_breaches(
     cb_derisk_breach = bool(
         ctx.cb_halted
         and not book.is_initial
-        and any(actual_weights.get(tk, 0.0) - book.target_weights.get(tk, 0.0) > 0.005 for tk in _TRADING_SLEEVES)
+        and any(
+            actual_weights.get(tk, 0.0) - book.target_weights.get(tk, 0.0) > 0.005
+            for tk in _TRADING_SLEEVES
+            if tk not in ctx.frozen_books
+        )
     )
     emergency_breach_triggers: list[str] = []
     if holdings.cta_cap_breach:
@@ -200,6 +207,11 @@ class ConstrainedWeights:
     budget_breach: bool
     held: dict[str, float]
     optimizer_target_jump_pct: float | None
+    frozen: Collection[str] = ()
+
+    def clip(self, weights: dict[str, float]) -> dict[str, float]:
+        """``weights`` under the risk limits, with the frozen books at what the fund holds in them."""
+        return self.budget.limit(weights, self.held) if self.budget else hold_frozen(weights, self.held, self.frozen)
 
 
 def _rest_to_tier0(blended: dict[str, float]) -> dict[str, float]:
@@ -384,7 +396,9 @@ def _constrain_weights(
                     actual_weights[k_bl] = round(book.alloc_usd.get(k_bl, 0.0) / max(gross_before_rebal, 1.0), 4)
             pre_rebal_actual_weights = dict(actual_weights)
 
-    held: dict[str, float] = {}
+    # Use exact weights for enforcement. Four-decimal UI weights can hide cap breaches.
+    held = {k: as_float(book.alloc_usd.get(k)) / max(gross_before_rebal, 1.0) for k in target_weights}
+    target_weights = hold_frozen(target_weights, held, ctx.frozen_books)
     budget = None
     budget_state = ctx.previous_budget
     budget_breach = False
@@ -401,10 +415,8 @@ def _constrain_weights(
             marked_net / max(1.0, gross_before_rebal),
             market.xs_exposures,
             reserve_blocked=ctx.reserve_blocked,
-            now_ms=ctx.ts_ms,
+            now_ms=ctx.ts_ms, books=ctx.sleeves, frozen=ctx.frozen_books,
         )
-        # Use exact weights for enforcement. Four-decimal UI weights can hide cap breaches.
-        held = {k: as_float(book.alloc_usd.get(k)) / max(gross_before_rebal, 1.0) for k in target_weights}
         budget_breach = not book.is_initial and budget.needs_reduction(held)
         target_weights = budget.limit(target_weights, held)
 
@@ -413,7 +425,7 @@ def _constrain_weights(
             0.5
             * sum(
                 abs(target_weights.get(k, 0.0) - as_float(prev_targets.get(k), 0.0))
-                for k in (set(target_weights) | set(prev_targets))
+                for k in sorted(set(target_weights) | set(prev_targets))
             )
             * 100.0,
             2,
@@ -429,7 +441,7 @@ def _constrain_weights(
         budget=budget,
         budget_state=budget_state,
         budget_breach=budget_breach,
-        held=held,
+        held=held, frozen=ctx.frozen_books,
         optimizer_target_jump_pct=optimizer_target_jump_pct,
     )
 

@@ -17,8 +17,8 @@ import pandas as pd
 from hl_quant.autopilot.tick_history import _numeric_column
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import write_json_atomic
-from hl_quant.common.state_io import read_state
 from hl_quant.common.num import as_float, as_int
+from hl_quant.storage.fund_ledger import FUND_FORMAT, read_fund_state
 from hl_quant.autopilot.config import AutopilotConfig, logger
 
 
@@ -32,7 +32,7 @@ def _fee_period_key(ts_ms: int, mode: str) -> str:
 def _load_or_init_autopilot_state(
     state_path: Path, cfg: AutopilotConfig, *, offline: bool = False,
 ) -> dict[str, Any]:
-    st = read_state(state_path)
+    st = read_fund_state(state_path)
     # Optional analytics may fall back to defaults. A funded account must never
     # be rebased to its starting capital when the ledger cannot be recovered.
     ticks = state_path.parent / "ticks.parquet"
@@ -355,4 +355,4 @@ def _heal_legacy_single_period_perf_fee(
             # Intentional broad catch: best-effort legacy ticks migration (pandas/pyarrow errors) must not abort the tick.
             logger.warning("autopilot_ticks_perf_fee_heal_failed path=%s: %s", ticks_path, safe_exc_summary(exc))
     if state_path.is_file():
-        write_json_atomic(state_path, state)
+        write_json_atomic(state_path, FUND_FORMAT.dump(state))

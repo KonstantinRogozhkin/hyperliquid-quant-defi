@@ -212,7 +212,6 @@ def fit_predict_track_a_v4(
     x_inf_df = inf_df[base_cols]
     x_tr = np.nan_to_num(x_tr_df.to_numpy(dtype=np.float64), nan=0.5)
     x_inf = np.nan_to_num(x_inf_df.to_numpy(dtype=np.float64), nan=0.5)
-    tr_groups = tr_sorted.groupby("date", sort=True).size().to_numpy(dtype=np.int32)
 
     scaler = StandardScaler()
     x_tr_s = scaler.fit_transform(x_tr)
@@ -272,7 +271,10 @@ def fit_predict_track_a_v4(
         )
         smooth_out[tag] = p_smooth
 
-        if use_lgb and lgb_mod is not None and bool(np.all(mask)):
+        if use_lgb and lgb_mod is not None and bool(np.any(mask)):
+            x_tr_fit = x_tr[mask]
+            _, grp_counts = np.unique(tr_sorted.loc[mask, "date"].to_numpy(), return_counts=True)
+            grp_fit = grp_counts.astype(np.int32)
             # 3. 3-seed LightGBM regression (unweighted — outperformed 730d recency on 422d OOS)
             reg_preds = np.zeros(len(x_inf), dtype=np.float64)
             for s_off in range(3):
@@ -290,13 +292,13 @@ def fit_predict_track_a_v4(
                     random_state=int(cfg.random_seed) + s_off,
                     verbose=-1,
                 )
-                reg.fit(x_tr, y)
+                reg.fit(x_tr_fit, y_fit)
                 reg_preds += rank_normalize_01(reg.predict(x_inf))
             p_lgb_reg = rank_normalize_01(reg_preds / 3.0)
             lgb_reg_out[tag] = p_lgb_reg
 
             # 4. 2-seed LightGBM LambdaRank (linear label_gain=[0..30] for NDCG@40 stability)
-            y_int = np.clip(np.floor(y * 30.0), 0, 30).astype(np.int32)
+            y_int = np.clip(np.floor(y_fit * 30.0), 0, 30).astype(np.int32)
             rank_preds = np.zeros(len(x_inf), dtype=np.float64)
             for s_off in range(2):
                 rnk = lgb_mod.LGBMRanker(
@@ -316,7 +318,7 @@ def fit_predict_track_a_v4(
                     random_state=int(cfg.random_seed) + 10 + s_off,
                     verbose=-1,
                 )
-                rnk.fit(x_tr, y_int, group=tr_groups)
+                rnk.fit(x_tr_fit, y_int, group=grp_fit)
                 rank_preds += rank_normalize_01(rnk.predict(x_inf))
             p_lgb_rank = rank_normalize_01(rank_preds / 2.0)
             lgb_rank_out[tag] = p_lgb_rank
@@ -339,7 +341,3 @@ def fit_predict_track_a_v4(
         "v2_30d": v2_out["30d"],
         "used_lightgbm": bool(use_lgb and lgb_reg_out),
     }
-
-
-def describe_v4_capabilities() -> dict[str, Any]:
-    return {"lightgbm_available": has_lightgbm()}

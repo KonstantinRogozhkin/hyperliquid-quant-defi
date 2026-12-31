@@ -25,6 +25,7 @@ import {
 import { useColumnSort, type ColumnAccessor } from "../tableSort";
 import type { PortfolioCompareRow, PortfolioComparePayload, PortfolioLivePayload } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
+import { FundTables } from "./FundTables";
 import { AiArenaBoard } from "./AiArenaBoard";
 import { AutopilotTrialBoard } from "./AutopilotTrialBoard";
 import { MultiSeriesChart, type SeriesLine } from "./Charts";
@@ -388,29 +389,7 @@ export function PortfoliosWorkspace({
             </div>
           </section>
 
-          <section className="card" data-testid="portfolios-fund-table">
-            <div className="section-header">
-              <div>
-                <h3 className="section-title">{t("Fund portfolios", "Портфели фонда")}</h3>
-                <div className="section-sub">
-                  {t(
-                    "The live fund and its virtual copies with other allocators. Open one for its own page: weights, limits, risk watch and rebalances.",
-                    "Живой фонд и его виртуальные копии с другими аллокаторами. Откройте портфель, чтобы увидеть его страницу: веса, лимиты, контроль риска и ребалансы.",
-                  )}
-                </div>
-              </div>
-            </div>
-            {fundRows.length ? (
-              <div className="table-wrap">
-                <table className="pf-table">
-                  <thead>{headRow("fund")}</thead>
-                  <tbody>{fundRows.map((r) => renderRow(r, "fund"))}</tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="muted">{t("No fund portfolios match the filter.", "Под фильтр не попал ни один портфель фонда.")}</div>
-            )}
-          </section>
+          <FundTables rows={fundRows} study={payload.v6_study} header={headRow("fund")} renderRow={(row) => renderRow(row, "fund")} />
 
           <section className="card" data-testid="portfolios-books-table">
             <div className="section-header">

@@ -15,6 +15,7 @@ from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
 from hl_quant.portfolio.capacity_shortfall import venue_capped_total
 from hl_quant.domain.strategy_registry import (
+    analytics_allocator_sleeves,
     analytics_artifact_dirs,
     engine_of,
 )
@@ -734,33 +735,14 @@ def compute_strategy_readiness_and_capacity(
             deployed_ntl = sum(abs(_f(c.get("position_usd"))) for c in per_coin if isinstance(c, dict))
     standalone_eq = _f(row.get("equity_usd"))
     cap_alloc_usd = standalone_eq
-    _analytics_to_ap_sleeve = {
-        "spot_perp": "spot_perp_paper",
-        "cross_dex": "cross_dex_paper",
-        "cex_dex_paper": "cex_dex_paper",
-        "stat_arb_paper": "stat_arb_paper",
-        "hip3_paper": "hip3_paper",
-        "boros_paper": "boros_paper",
-        "micro_alpha_paper": "micro_alpha_paper",
-        "xsec_alpha_paper": "xsec_alpha_paper",
-        "xs_funding_shock_paper": "xs_funding_shock_paper",
-        "xs_session_vol_paper": "xs_session_vol_paper",
-        "xs_clv_pressure_paper": "xs_clv_pressure_paper",
-        "xs_funding_vr_paper": "xs_funding_vr_paper",
-        "mm_paper_queue": "mm_as_sleeve",
-        "mm_as": "mm_as_sleeve",
-        "metamodel": "metamodel_paper",
-        "listing_short_paper": "listing_short_paper",
-        "promoted_alpha_pool_paper": "promoted_alpha_pool_paper",
-    }
-    ap_sleeve_key = _analytics_to_ap_sleeve.get(sid)
+    ap_sleeve_key = analytics_allocator_sleeves().get(sid)
     ap_st = _read_json(portfolio_store(data_root).state)
     has_ap_state = isinstance(ap_st, dict)
     alloc_map = ap_st.get("sleeve_allocations_usd") if has_ap_state else None
     if ap_sleeve_key and isinstance(alloc_map, dict) and ap_sleeve_key in alloc_map and alloc_map[ap_sleeve_key] is not None:
         cap_alloc_usd = max(0.0, _f(alloc_map.get(ap_sleeve_key)))
         deployed_ntl = deployed_ntl * (cap_alloc_usd / standalone_eq) if standalone_eq > 0.0 else 0.0
-    elif has_ap_state and (sid in EXPERIMENTAL_ANALYTICS_IDS or sid == "mm_as" or bool(row.get("is_experimental"))):
+    elif has_ap_state and (sid in EXPERIMENTAL_ANALYTICS_IDS or sid in ("mm_as", "nmr_hedge_paper") or bool(row.get("is_experimental"))):
         cap_alloc_usd = 0.0
         deployed_ntl = 0.0
 

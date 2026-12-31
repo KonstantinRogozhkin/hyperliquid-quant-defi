@@ -100,6 +100,7 @@ class ExecutorPlan:
     sa_final_pairs: list[dict[str, float]]
     dropped_active_coins: list[str]
     xs_constraints: Neutrality | None
+    execution_reference: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
 def build_executor_plan(
@@ -203,6 +204,7 @@ def build_executor_plan(
             xs_meta_combiner_state_json=eff_xs_meta_json,
         )
     )
+    components: dict[str, dict[str, float]] = {}
     target_weights = _load_targets(
         eff_state_json,
         targets,
@@ -213,7 +215,9 @@ def build_executor_plan(
         xs_funding_vr_state_json=eff_xs_fvr_json,
         micro_alpha_state_json=eff_micro_alpha_json,
         xs_meta_combiner_state_json=eff_xs_meta_json,
+        component_trace=components,
     )
+    raw_weights = dict(target_weights)
     is_composite_sp_sa = targets is None and eff_src in {"spot_perp+stat_arb", "stat_arb+spot_perp"}
     is_composite_sa_xs = targets is None and eff_src in {"stat_arb+xs_funding_shock", "xs_funding_shock+stat_arb"}
     uses_xs_composite_core = targets is None and ex._is_xs_composite_source(eff_src)
@@ -982,6 +986,13 @@ def build_executor_plan(
         account_addr=account_addr,
         priv_key=priv_key,
         eff_src=eff_src,
+        execution_reference={
+            "signal_source": eff_src,
+            "components": components,
+            "raw_weights": raw_weights,
+            "intended_weights": dict(intended_targets),
+            "eligible_weights": dict(valid_targets),
+        } if uses_xs_composite_core else {},
         uses_stat_arb=uses_stat_arb,
         eff_auto_transfer_spot=eff_auto_transfer_spot,
         eff_two_leg_seq=eff_two_leg_seq,

@@ -17,7 +17,7 @@ description: >-
 2. **Artifact Freshness SLAs (`ARTIFACT_SLA_MINUTES`):**
    - Every scheduled job's output artifact has an explicit staleness SLA in `src/hl_quant/api/app.py` (4h jobs require `>= 300` min SLA to absorb jitter/retries without false stale alarms). Whenever adding a new job in `src/hl_quant/scheduler.py`, register its artifact SLA in `app.py` and gauge in the matching `src/hl_quant/telemetry/collectors/*.py` module.
 3. **Live Desk SPA (`frontend/`):**
-   - Navigation lives in `NAV_GROUPS` (PRO: Overview, Portfolio, Markets, Strategies, Tools) and `SIMPLE_NAV` (short client menu) in `frontend/src/App.tsx`; paths live in `frontend/src/routes.ts`. A new section needs an entry in each, plus `WorkspaceId` in `types.ts`.
+   - Navigation lives in `NAV_GROUPS` (PRO: Overview, Portfolio, Markets, Strategies, Tools) and `SIMPLE_NAV` (short client menu) in `frontend/src/App.tsx`; paths live in `frontend/src/routes.ts`. A new section needs an entry in each, plus `WorkspaceId` in `frontend/src/types/system.ts`.
    - Keep observation-only / negative-expectancy research sleeves (such as the `5.0 bps` 6-family metamodel) out of headline portfolio KPIs (`tests/test_experiments_separation.py`).
    - Every text exists in **EN and RU**: inline `t("en", "ru")` from `frontend/src/i18n.tsx`, or `{ en, ru }` objects in data files. Labels in `glossary.ts` need a tooltip in both `glossaryTipsEn.ts` and `glossaryTipsRu.ts` (enforced by `tsc`).
    - Numbers go through the formatters in `helpers.ts` (`numericPolicyGate.test.ts`), and components may only shrink (`componentSizeRatchet.test.ts`): put new code in a new component instead of raising a baseline.
@@ -40,7 +40,7 @@ description: >-
    ```bash
    .venv/bin/python scripts/ops/build_grafana_dashboard.py
    ```
-3. Update TypeScript interfaces in `frontend/src/types.ts`, EN/RU strings next to the component, and workspace components in `frontend/src/components/`.
+3. Update TypeScript interfaces: a route with a response model gets them from `src/hl_quant/api/schemas.py` through `make update-api-types` (never edit `frontend/src/types.generated.ts`), the others live in `frontend/src/types/*.ts`. Then update EN/RU strings next to the component, and workspace components in `frontend/src/components/`.
 4. Verify all backend, Grafana, and frontend checks before opening a PR:
    ```bash
    make lint

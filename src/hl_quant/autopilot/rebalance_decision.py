@@ -29,9 +29,10 @@ from hl_quant.portfolio.sleeve_trades import (
 
 # How far over the volatility target the held XS baskets may drift before they are cut back to it.
 XS_VOL_TOLERANCE = 0.10
-# How far over its evidence weight a sleeve may stand. One new day moves the t-statistic of a month-old track by about
-# 0.2, which is 10-20% of such a weight, so a smaller band would trade that noise.
+# How far over its evidence weight a sleeve may stand: a quarter of that weight, and at least 1% of NAV. One new day moves
+# the t-statistic of a month-old track by about 0.2, a tenth of the sleeve's whole weight. A smaller band trades that noise.
 EVIDENCE_TOLERANCE = 0.25
+EVIDENCE_MIN_EXCESS = 0.01
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,8 +105,7 @@ def _risk_cuts(
         excess = over.get(k, 0.0)
         if (
             as_float(share, 1.0) < 1.0
-            and excess > MIN_SLEEVE_TRADE_WEIGHT
-            and excess > planned_exec_weights.get(k, 0.0) * EVIDENCE_TOLERANCE
+            and excess > max(EVIDENCE_MIN_EXCESS, planned_exec_weights.get(k, 0.0) * EVIDENCE_TOLERANCE)
         ):
             cuts[k] = "evidence_weight"
     vol_scale = min(
@@ -266,7 +266,7 @@ def _decide_rebalance(
             0.5
             * sum(
                 abs(planned_exec_weights.get(k, 0.0) - actual_weights.get(k, 0.0))
-                for k in (set(planned_exec_weights) | set(actual_weights))
+                for k in sorted(set(planned_exec_weights) | set(actual_weights))
             )
             * max(0.0, as_float(allocation.holdings.gross_before_rebal, 0.0))
         )

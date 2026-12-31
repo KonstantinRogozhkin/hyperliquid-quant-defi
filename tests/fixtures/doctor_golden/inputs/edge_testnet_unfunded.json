@@ -1,0 +1,28 @@
+{
+ "call": "evaluate_system_invariants",
+ "now_ms": 1796760000000,
+ "env": {},
+ "kwargs": {
+  "now_ms": 1796760000000,
+  "autopilot_attr": {
+   "unattributed_pnl_usd": -50.0,
+   "sleeves": [],
+   "rebalances": []
+  },
+  "trades_payload": {
+   "trades": []
+  }
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_autopilot/state.json": {
+   "__text__": "{\"starting_capital_usd\": 250000.0, \"gross_equity_usd\": 251000.0, \"net_equity_usd\": 250900.0, \"last_tick_ms\": 1796756400000, \"sleeve_allocations_usd\": {\"hip3_paper\": 40000.0}}"
+  },
+  "hl_worker_status.json": {
+   "__text__": "{\"testnet_execution_enabled\": true}"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"observed_at_ms\": 1796759940000, \"perps_equity_usd\": 0.0, \"available_spot_usdc_usd\": 700.0}"
+  }
+ }
+}

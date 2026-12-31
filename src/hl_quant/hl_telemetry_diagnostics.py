@@ -13,9 +13,9 @@ implementation lives in ``hl_quant.diagnostics.telemetry``:
   closed-trade finalisation, ``stamp_strategy_tick_artifacts``, MAE/MFE excursions);
 - ``trade_extraction``: per-strategy trade extraction (``_extract_strategy_trades``);
 - ``trades``: ``build_trades_payload`` and ``build_trade_timeline_payload``;
-- ``gates``: ``build_gates_diagnostics_payload``;
+- ``gates``: ``build_gates_diagnostics_payload`` (parts in ``gate_report``, reason classes in ``gate_rules``);
 - ``lookthrough``: look-through exposure, venue and sleeve helpers;
-- ``attribution``: ``build_autopilot_attribution_payload``;
+- ``attribution``: ``build_autopilot_attribution_payload`` (``attribution_report``, ``legacy_attribution``);
 - ``risk_stress``: ``build_risk_stress_payload``;
 - ``metrics_bundle``: execution funnel / tracking error, excess ROE vs Tier-0 and
   ``build_metrics_diagnostics_bundle``;
@@ -31,10 +31,9 @@ submodule instead.
 from __future__ import annotations
 
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders as telemetry_sleeve_folders
-from hl_quant.hl_analytics_risk import (
-    _read_parquet_cached as _read_parquet_cached,
-    extract_sleeve_cash_and_sweep as extract_sleeve_cash_and_sweep,
-)
+from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep as extract_sleeve_cash_and_sweep
+from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached  # noqa: F401
+from hl_quant.portfolio.cta_idle_cash import cta_idle_cash_and_swept_tier0 as _cta_idle_cash_and_swept_tier0  # noqa: F401
 from hl_quant.hl_boros_fixed_funding import (
     DEFAULT_PERP_ROUND_TRIP_COST_BPS as DEFAULT_PERP_ROUND_TRIP_COST_BPS,
     compute_boros_ttm_lock_hurdle_apr as compute_boros_ttm_lock_hurdle_apr,
@@ -137,7 +136,6 @@ from hl_quant.diagnostics.telemetry.lookthrough import (
     _autopilot_allocation_map as _autopilot_allocation_map,
     _compute_lookthrough_metrics as _compute_lookthrough_metrics,
     _compute_sleeve_locked_usd as _compute_sleeve_locked_usd,
-    _cta_idle_cash_and_swept_tier0 as _cta_idle_cash_and_swept_tier0,
     _detect_day0_bootstrap_cost_usd as _detect_day0_bootstrap_cost_usd,
     _extract_cta_net_btc_usd as _extract_cta_net_btc_usd,
     _extract_ex_ante_sleeve_btc_beta as _extract_ex_ante_sleeve_btc_beta,
@@ -251,7 +249,6 @@ __all__ = [
     "_extract_cta_net_btc_usd",
     "_allocate_external_venue_equity",
     "_compute_lookthrough_metrics",
-    "_cta_idle_cash_and_swept_tier0",
     "_detect_day0_bootstrap_cost_usd",
     "_sleeve_daily_returns",
     "_sleeve_intraday_nav_move_24h_pct",

@@ -57,3 +57,15 @@ def test_tear_sheet_collection_and_rendering(tmp_path: Path):
     assert "Executive Trading Tear-Sheet" in md
     assert "92.3%" in md
     assert '<table bordered striped>' in rich
+
+
+def test_a_benchmark_measured_on_a_frozen_clock_does_not_leave_the_golden_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The golden tests share a process with this file; a cached p50 of 0 failed whichever test asked next."""
+    from tests.invariants.carry_golden import FrozenEnv
+
+    monkeypatch.setattr(ts, "_latency_cache", None)
+    with FrozenEnv(1_797_000_000_000, {}):
+        assert ts._cached_latency_bench()["p50_us"] == 0.0
+    assert ts._cached_latency_bench()["p50_us"] > 0

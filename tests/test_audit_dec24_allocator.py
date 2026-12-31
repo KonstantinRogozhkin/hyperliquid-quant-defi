@@ -20,11 +20,9 @@ import pytest
 
 from hl_quant import hl_hyperevm_yield_stack as ys
 from hl_quant.autopilot import market_data, rebalance_decision, risk_budget, tick as tick_mod
-from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import sleeve_evidence
 from hl_quant.autopilot.expected_returns import realized_track_apr_pct
 from hl_quant.autopilot.portfolios.runner import read_tick_snapshot, write_tick_snapshot
-from hl_quant.autopilot.portfolios.allocators import SleeveSelection
 from hl_quant.autopilot.portfolios.spec import load_portfolio_specs, primary_policy
 from hl_quant.autopilot.portfolios.worker import watch_paper_risk_once
 from hl_quant.autopilot.reserve_guard import QUOTE_FILE, ReserveGuard, reserve_guard
@@ -48,6 +46,7 @@ from hl_quant.portfolio.yield_stack_mix import (
     resolve_held_mix,
 )
 from hl_quant.scheduler import JobSpec, WorkerScheduler, build_job_specs
+from tests.live_fund import dec30_policy, live_fund_config, xs_leg
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_MS = 60_000
@@ -57,18 +56,8 @@ T0 = 20_500 * DAY_MS + 8 * HOUR_MS
 RESERVE, STACK = "tier0_lending_reserve", "hyperevm_yield_stack"
 XS_BOOKS = ("xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper")
 NAV = 250_000.0
-# These tests are about the other rules of the live policy: every sleeve holds its whole weight, whatever its track proves,
-# and all three baskets are allowed. Weight by evidence is tested in test_evidence_weight.py.
-_LIVE: Any = primary_policy(ROOT / "config")
-POLICY = replace(_LIVE, evidence_full_t=0.0, selection=SleeveSelection(allowed=(*_LIVE.selection.allowed, XS_BOOKS[0])))
-# The live fund's flags that matter here (config/strategies/autopilot.yaml).
-CFG = AutopilotConfig(
-    min_rebalance_interval_hours=12, rebalance_deadband_pct=5, rebalance_l1_deadband_pct=10,
-    max_rebalance_step_weight=0.12, max_yield_stack_weight=0.55, max_single_protocol_yield_stack_weight=0.2,
-    min_tier0_reserve_weight=0.05, min_lookthrough_tier0_weight=0.05, max_tier0_reserve_weight=0.08,
-    use_sleeve_maker_rebalance_costs=True, sweep_all_idle_cash=True, reserve_to_alpha_cooldown_hours=4,
-    reserve_to_alpha_deadband_pct=3, enable_scoped_cap_remediation=True,
-)
+CFG = live_fund_config()
+POLICY = dec30_policy()
 
 
 # --------------------------------------------------------------------------- one tick of the live policy
@@ -112,7 +101,7 @@ class Fund:
 
     def write_books(self, equity: float = 100_000.0, ts_ms: int = T0) -> None:
         for i, name in enumerate(XS_BOOKS):
-            legs = {f"C{i}{j}": {"coin": f"C{i}{j}", "signed_notional_usd": (1 if j % 2 else -1) * equity * 0.01} for j in range(10)}
+            legs = {f"C{i}{j}": xs_leg(f"C{i}{j}", (1 if j % 2 else -1) * equity * 0.01) for j in range(10)}
             write_json_atomic(self.root / f"hl_{name}/state.json", {"equity_usd": equity, "last_tick_ms": ts_ms - MIN_MS, "positions": legs})
 
     def tick(self, hour: float, sleeves: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -277,10 +266,11 @@ def test_deep_pt_depeg_reaches_the_nav(
     years = (90.0 - 2 / 24) / 365.0
     feeds.axis_implied = (1.13 ** (-years) * (1.0 - drop)) ** (-1.0 / years) - 1.0
     assert feeds.axis_implied > max(0.45, implied_floor)
-    after = _stack_tick(fund, feeds, 2, monkeypatch)
-    if held_usd * drop > 0.04 * NAV - 100.0:  # a jump past the NAV guard is booked once the next tick confirms it
-        assert after["risk_telemetry"]["nav_guard_triggered"] is True
-        after = _stack_tick(fund, feeds, 3, monkeypatch)
+    # One snapshot of such a yield may be a glitch: the lot waits at its last mark, and the second one books the loss.
+    first = _stack_tick(fund, feeds, 2, monkeypatch)
+    assert first["gross_equity_usd"] == pytest.approx(before["gross_equity_usd"], abs=60.0)
+    after = _stack_tick(fund, feeds, 3, monkeypatch)
+    assert after["risk_telemetry"]["nav_guard_triggered"] is False  # past 4% of the NAV too: it had its second look
     assert before["gross_equity_usd"] - after["gross_equity_usd"] == pytest.approx(held_usd * drop, rel=0.05)
     # Held at its price, neither sold at the old one nor counted as a 70%+ yield to earn.
     mix = after["risk_telemetry"]["yield_stack_mix"]
@@ -534,22 +524,21 @@ def test_recovered_shadow_sleeve_is_not_capped_by_its_worst_drawdown(tmp_path: P
     assert metrics["hlp_flow_liq_paper"]["trailing_dd_pct"] == pytest.approx((1 - equity[299] / 50_000) * 100, abs=0.01)
 
 
-def test_unreadable_ledger_of_a_funded_sleeve_stops_the_tick(tmp_path: Path, healthy_reserve: None) -> None:
+def test_unreadable_ledger_of_a_funded_sleeve_is_not_sold(tmp_path: Path, healthy_reserve: None) -> None:
     fund = Fund(tmp_path, {**W_NORMAL, "cex_dex_paper": 0.10, "micro_alpha_paper": 0.32}, last_rebalance_h=2.0)
     ledger = tmp_path / "hl_cex_dex_paper/state.json"
     write_json_atomic(ledger, {"equity_usd": 100_000.0})
     assert fund.tick(0, _normal_sleeves(100_000.0))["actual_weights"]["cex_dex_paper"] > 0.09
-    before = (tmp_path / "hl_autopilot/state.json").read_bytes()
     unread = {k: v for k, v in _normal_sleeves(100_000.0).items() if k != "cex_dex_paper"}  # what read_json_safe leaves
     ledger.write_text('{"equity_usd": 1000', encoding="utf-8")
-    with pytest.raises(ValueError):
-        fund.tick(1, dict(unread))
-    write_json_atomic(ledger, {"equity_usd": 100_000.0})  # readable again a moment later: still not an empty sleeve
-    with pytest.raises(ValueError, match="cex_dex_paper"):
-        fund.tick(1, dict(unread))
-    assert (tmp_path / "hl_autopilot/state.json").read_bytes() == before
-    st = fund.tick(1, _normal_sleeves(100_000.0))
+    st = fund.tick(1, dict(unread))
+    assert st["risk_telemetry"]["frozen_books"]["cex_dex_paper"]["reason"] == "unreadable"
     assert st["actual_weights"]["cex_dex_paper"] > 0.09 and st["cum_rebalance_cost_usd"] == 0.0
+    write_json_atomic(ledger, {"equity_usd": 100_000.0})  # readable again a moment later: still not an empty sleeve
+    assert fund.tick(2, dict(unread))["actual_weights"]["cex_dex_paper"] > 0.09
+    st = fund.tick(3, _normal_sleeves(100_000.0))
+    assert st["actual_weights"]["cex_dex_paper"] > 0.09 and st["cum_rebalance_cost_usd"] == 0.0
+    assert "frozen_books" not in st["risk_telemetry"]
 
 
 def test_nav_jump_is_confirmed_by_an_hourly_tick_that_starts_a_second_early(tmp_path: Path, healthy_reserve: None) -> None:

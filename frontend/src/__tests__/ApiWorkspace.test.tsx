@@ -253,7 +253,7 @@ describe("ApiWorkspace", () => {
     expect(strategies).toContain("promoted_alpha_pool_paper");
     expect(byPath.get("/api/v1/promoted-alphas")).toBeDefined();
 
-    expect(byPath.get("/api/v1/overview")?.params).toBe("include=all|summary|anomalies|scheduler|payback");
+    expect(byPath.get("/api/v1/overview")?.params).toBe("include=all|summary|anomalies|scheduler|payback, view=desk");
     expect(byPath.get("/api/v1/scanner/pair-history")?.params).toContain("short=");
     expect(byPath.get("/api/v1/scanner/pair-history")?.params).toContain("long=");
     expect(byPath.get("/api/v1/scanner/pair-history")?.params).toContain("source=persistence|live");

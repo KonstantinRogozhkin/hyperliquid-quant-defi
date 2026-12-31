@@ -1037,6 +1037,27 @@
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
+     "name": "nmr_hedge_paper",
+     "description": "4h Counter-NMR hedge forward-paper ledger (Bybit UTA NMR/proxy + HL Bear CTA, 0% capital)",
+     "cron_expr": "7 */4 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "ok",
+     "last_started_at_utc": "<UTC>",
+     "last_finished_at_utc": "<UTC>",
+     "last_exit_code": 0,
+     "last_duration_s": "<NUM>",
+     "last_error": null,
+     "last_trigger": "cron",
+     "runs_ok": 3,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 16:07 UTC"
+    },
+    {
      "name": "uw_feed_daily",
      "description": "Daily Unusual Whales REST feed (greek_exposure/borrow/earnings + immutable vintage, 21:45 UTC)",
      "cron_expr": "45 21 * * *",
@@ -1914,6 +1935,7 @@
    "crowding_fade_paper": 0,
    "hlp_flow_liq_paper": 0,
    "forward_paper_tracker": 0,
+   "nmr_hedge_paper": 0,
    "uw_feed_daily": 0,
    "data_backup": 0
   },
@@ -2059,6 +2081,7 @@
    "crowding_fade_paper",
    "hlp_flow_liq_paper",
    "forward_paper_tracker",
+   "nmr_hedge_paper",
    "uw_feed_daily",
    "data_backup"
   ],
@@ -3018,6 +3041,27 @@
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
+     "name": "nmr_hedge_paper",
+     "description": "4h Counter-NMR hedge forward-paper ledger (Bybit UTA NMR/proxy + HL Bear CTA, 0% capital)",
+     "cron_expr": "7 */4 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 16:07 UTC"
+    },
+    {
      "name": "uw_feed_daily",
      "description": "Daily Unusual Whales REST feed (greek_exposure/borrow/earnings + immutable vintage, 21:45 UTC)",
      "cron_expr": "45 21 * * *",
@@ -3071,7 +3115,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 38,
+     "jobs_count": 39,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -3844,6 +3888,27 @@
      "next_run_utc": "2026-12-01 12:50 UTC"
     },
     {
+     "name": "nmr_hedge_paper",
+     "description": "4h Counter-NMR hedge forward-paper ledger (Bybit UTA NMR/proxy + HL Bear CTA, 0% capital)",
+     "cron_expr": "7 */4 * * *",
+     "plane": "batch",
+     "readonly": true,
+     "enabled": true,
+     "status_reason": "active",
+     "state": "idle",
+     "last_started_at_utc": null,
+     "last_finished_at_utc": null,
+     "last_exit_code": null,
+     "last_duration_s": null,
+     "last_error": null,
+     "last_trigger": null,
+     "runs_ok": 0,
+     "runs_failed": 0,
+     "alerted_failed": false,
+     "last_failure_alert_utc": null,
+     "next_run_utc": "2026-12-01 16:07 UTC"
+    },
+    {
      "name": "uw_feed_daily",
      "description": "Daily Unusual Whales REST feed (greek_exposure/borrow/earnings + immutable vintage, 21:45 UTC)",
      "cron_expr": "45 21 * * *",
@@ -4086,7 +4151,7 @@
     "batch": {
      "started_at_utc": "<UTC>",
      "heartbeat_utc": "<UTC>",
-     "jobs_count": 38,
+     "jobs_count": 39,
      "build_sha": "golden",
      "flock_skips_total": 0
     }
@@ -4119,6 +4184,7 @@
    "xs_funding_vr_paper",
    "listing_short_paper",
    "promoted_alpha_pool_paper",
+   "nmr_hedge_paper",
    "hip3_paper",
    "hip3_paper",
    "autopilot_allocator",
@@ -4142,6 +4208,7 @@
    "micro_alpha_paper": "bootstrap",
    "mm_calibration": "bootstrap",
    "mm_paper_queue": "bootstrap",
+   "nmr_hedge_paper": "bootstrap",
    "onchain_events": "bootstrap",
    "promoted_alpha_pool_paper": "bootstrap",
    "settlement_study": "bootstrap",

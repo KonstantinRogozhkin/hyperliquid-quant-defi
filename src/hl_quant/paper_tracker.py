@@ -1196,7 +1196,7 @@ def run_paper_tick(
     cum_costs_usd = round(prev_cum_costs + abs(cost_pnl_usd), 4)
     cum_adverse_markout_usd = round(as_float(state.get("cum_adverse_markout_usd"), 0.0) + tick_adverse_markout_usd, 4)
 
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     build_sha = current_build_sha()
     hash_sleeves = config_sleeves if config_sleeves is not None else active_sleeves
@@ -1331,60 +1331,6 @@ def load_telegram_credentials(env_paths: tuple[Path, ...] = ()) -> tuple[str, st
             if vals["token"] and vals["chat_id"]:
                 break
     return vals["token"], vals["chat_id"], vals["thread_id"] or None
-
-
-def format_telegram_summary(result: dict[str, Any], state: dict[str, Any]) -> str:
-    """Format a Telegram rich HTML message with a monospace table for one HL paper tick."""
-    ts = datetime.fromtimestamp(int(result["tick_hour_ms"]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    start_cap = float(state.get("starting_capital_usd", 100_000.0))
-    eq = float(result["equity_usd"])
-    cum_pct = (eq / start_cap - 1.0) * 100.0 if start_cap > 0 else 0.0
-    net_pnl = float(result["net_pnl_usd"])
-    px_pnl = float(result["price_pnl_usd"])
-    fn_pnl = float(result["fund_pnl_usd"])
-    co_pnl = float(result["cost_pnl_usd"])
-    med_sp = float(result.get("median_l2_spread_bps", float("nan")))
-    sp_txt = f"{med_sp:.2f} bp" if math.isfinite(med_sp) else "n/a"
-    pnl_icon = "🟢" if net_pnl >= 0 else "🔴"
-
-    kpi_rows = [
-        f"{'Equity':<10} ${eq:>10,.2f} ({cum_pct:+.2f}%)",
-        f"{'Tick PnL':<10} ${net_pnl:>+10,.2f}",
-        f"{'  Price':<10} ${px_pnl:>+10,.2f}",
-        f"{'  Funding':<10} ${fn_pnl:>+10,.2f}",
-        f"{'  L2+Fee':<10} ${co_pnl:>+10,.2f}",
-        f"{'Gross HL':<10} {result['gross_hl']*100:>9.1f}% | CEX {result['gross_cex']*100:.1f}%",
-        f"{'Active':<10} {int(result['active_coins']):>3d} coins | Trades {int(result['trades_count'])} | L2 {sp_txt}",
-    ]
-
-    lines = [
-        "📊 <b>Hyperliquid Metamodel · Paper L2</b>",
-        f"🕒 <code>{html.escape(ts)}</code> · Tick <b>#{state.get('tick_count', 1)}</b> · {pnl_icon} <b>{net_pnl:+,.2f}$</b>",
-        "<blockquote><pre>" + html.escape("\n".join(kpi_rows)) + "</pre></blockquote>",
-    ]
-
-    positions: dict[str, dict[str, Any]] = state.get("positions", {})
-    if positions:
-        top_pos = sorted(
-            positions.items(),
-            key=lambda kv: -(abs(kv[1].get("hl_weight", 0.0)) + abs(kv[1].get("cex_weight", 0.0))),
-        )[:10]
-        header = f"{'Coin':<7} {'HL%':>6} {'CEX%':>6} {'Leg':<3} {'L2bp':>4}"
-        sep = "-" * len(header)
-        table_lines = [header, sep]
-        for coin, p in top_pos:
-            hw = float(p.get("hl_weight", 0.0)) * 100.0
-            cw = float(p.get("cex_weight", 0.0)) * 100.0
-            leg = str(p.get("cex_venue", ""))[:3].upper() if abs(cw) >= 0.05 else "HL"
-            sp = p.get("l2_spread_bps")
-            sp_cell = f"{float(sp):>4.1f}" if sp is not None and math.isfinite(float(sp)) else "   -"
-            cex_cell = f"{cw:>+6.1f}" if abs(cw) >= 0.05 else "     -"
-            table_lines.append(f"{coin[:7]:<7} {hw:>+6.1f} {cex_cell} {leg:<3} {sp_cell}")
-        lines.append("<b>Top Positions</b>")
-        lines.append("<pre>" + html.escape("\n".join(table_lines)) + "</pre>")
-
-    lines.append("<i>Paper/shadow L2 mode · zero live orders.</i>")
-    return "\n".join(lines)
 
 
 def _format_price(px: float) -> str:
@@ -1560,31 +1506,3 @@ def _raise_for_status_redacted(resp: httpx.Response) -> None:
     """Like ``raise_for_status`` but never leaks the bot token embedded in the request URL."""
     if resp.is_error:
         raise RuntimeError(f"Telegram API HTTP {resp.status_code}: {resp.text[:300]}")
-
-
-def send_telegram_message(
-    text: str,
-    *,
-    bot_token: str,
-    chat_id: str,
-    thread_id: str | None = None,
-    transport: httpx.BaseTransport | None = None,
-) -> dict[str, Any]:
-    """Send an HTML message via Telegram Bot API."""
-    if not bot_token or not chat_id:
-        raise ValueError("bot_token and chat_id are required")
-    payload: dict[str, Any] = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    if thread_id:
-        payload["message_thread_id"] = int(thread_id)
-    with make_client(timeout=15.0, transport=transport, retries=2) as client:
-        resp = client.post(f"https://api.telegram.org/bot{bot_token}/sendMessage", json=payload)
-        _raise_for_status_redacted(resp)
-        body = resp.json()
-        if not body.get("ok"):
-            raise RuntimeError(f"Telegram API error: {body}")
-        return {"ok": True, "message_id": body.get("result", {}).get("message_id")}

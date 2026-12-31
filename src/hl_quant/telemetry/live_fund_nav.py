@@ -179,6 +179,24 @@ def fund_books(
     return books
 
 
+def portfolio_books(root: Path, row_id: str, books: dict[str, BookNow], marks: LiveMarks) -> dict[str, BookNow]:
+    """Read a V6 arm's actual child books. Never reprice it from another strategy's NAV."""
+    from hl_quant.common.v6_books import BASIS, BOOKS
+
+    overrides = BOOKS.get(row_id.removeprefix("pf_"))
+    if not overrides or not marks.available:
+        return books
+    own = dict(books)
+    for name, folder in overrides.items():
+        own.pop(name, None)
+        doc = read_json_safe(root / folder / "state.json")
+        if isinstance(doc, dict):
+            book = book_now(doc, [] if name == BASIS else read_positions(name, doc), marks)
+            if book is not None:
+                own[name] = book
+    return own
+
+
 def fund_state_paths(data_root: Path, rows_by_id: dict[str, dict[str, Any]]) -> dict[str, Path]:
     """``state.json`` of every fund portfolio on the page: the Autopilot and each ``pf_*`` portfolio."""
     from hl_quant.common.portfolio_store import store_for_row_id

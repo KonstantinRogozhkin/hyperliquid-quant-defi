@@ -18,7 +18,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import compute_yield_collateral_layer
 from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
-from hl_quant.portfolio.issuer_peg import IssuerPegs, without_new_money
+from hl_quant.portfolio.issuer_peg import IssuerPegs, shares_after_transfer
 
 
 def _record_portfolio(
@@ -122,9 +122,9 @@ def _record_portfolio(
                         {}
                         if as_float(gross.alloc_usd.get("hyperevm_yield_stack")) <= 0.0
                         else (
-                            without_new_money(
+                            shares_after_transfer(
                                 book.ys_mix.fractions,
-                                pegs.no_buy,
+                                pegs,
                                 before_usd=as_float(book.alloc_usd.get("hyperevm_yield_stack")),
                                 after_usd=as_float(gross.alloc_usd.get("hyperevm_yield_stack")),
                             )
@@ -358,7 +358,7 @@ def _record_netting(
     )
     effective_post_alloc_usd = {
         k: max(0.0, as_float(gross.alloc_usd.get(k))) + pa_post_overlay_usd.get(k, 0.0)
-        for k in (set(gross.alloc_usd) | set(pa_post_overlay_usd))
+        for k in sorted(set(gross.alloc_usd) | set(pa_post_overlay_usd))
     }
     cap_eff_post = compute_yield_collateral_layer(
         effective_post_alloc_usd,
@@ -422,6 +422,9 @@ def _record_netting(
                 budget_state["max_coin_risk"] = worst
                 budget_state["max_coin_risk_pct"] = round(100 * risks.get(worst, 0.0), 6)
                 budget_state["coin_risk_limit_pct"] = 100 * ctx.risk_policy.coin_risk_cap
+            wanted = [key for key, weight in allocation.model.target_weights.items() if weight > 0.0]
+            if unmeasured := limits.budget.unmeasured(wanted):  # the allocator wants them, the limits cannot count them
+                budget_state["unmeasured_sleeves"] = unmeasured
             budget_state["xs_limit_pct"] = 100 * ctx.risk_policy.xs_cap
             budget_state["net_delta_pct"] = round(100 * sum(net_coins.values()), 6)
             budget_state["net_delta_limit_pct"] = 100 * ctx.risk_policy.net_delta_cap
@@ -474,7 +477,7 @@ def _record_netting(
         closing.trade.rebal_flow_netting_savings_usd, 4
     )
 
-    from hl_quant.hl_diagnostics_doctor import compute_config_hash, current_build_sha
+    from hl_quant.common.build_info import compute_config_hash, current_build_sha
 
     state["build_sha"] = current_build_sha()
     state["config_hash"] = compute_config_hash(ctx.epoch_config)

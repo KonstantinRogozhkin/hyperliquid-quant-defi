@@ -84,6 +84,9 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-25" && d.prs === 4)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-26" && d.prs === 1)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-27" && d.prs === 7)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-28" && d.prs === 6)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-29" && d.prs === 7)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-30" && d.prs === 23)).toBe(true);
   });
 
   it("maps /whats-new and /changelog routes bidirectionally", () => {
@@ -110,6 +113,27 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ Д(?:ЕНЬ|НЯ|НЕЙ)/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
+
+    const dec30 = screen.getByTestId("changelog-entry-daily-2026-12-30");
+    const reserves = within(dec30).getByTestId("changelog-vis-flow-daily-2026-12-30");
+    expect(within(reserves).getByText("Дата покупки")).toBeVisible();
+    expect(within(reserves).getByText("Архив по часам")).toBeVisible();
+    expect(within(reserves).getByText("Строка «Итого»")).toBeVisible();
+    expect(within(dec30).getByTestId("changelog-vis-breakdown-daily-2026-12-30")).toBeInTheDocument();
+
+    const dec29 = screen.getByTestId("changelog-entry-daily-2026-12-29");
+    const v6 = within(dec29).getByTestId("changelog-vis-flow-daily-2026-12-29");
+    expect(within(v6).getByText("Дней в работе")).toBeVisible();
+    expect(within(v6).getByText("Общие полные дни UTC")).toBeVisible();
+    expect(within(v6).getByText("30 общих дней")).toBeVisible();
+    expect(within(dec29).getByTestId("changelog-vis-breakdown-daily-2026-12-29")).toBeInTheDocument();
+
+    const dec28 = screen.getByTestId("changelog-entry-daily-2026-12-28");
+    const cycles = within(dec28).getByTestId("changelog-vis-flow-daily-2026-12-28");
+    expect(within(cycles).getByText("35")).toBeVisible();
+    expect(within(cycles).getByText("29")).toBeVisible();
+    expect(within(cycles).getByText("6 из 90")).toBeVisible();
+    expect(within(dec28).getByTestId("changelog-vis-breakdown-daily-2026-12-28")).toBeInTheDocument();
 
     const dec27 = screen.getByTestId("changelog-entry-daily-2026-12-27");
     const pages = within(dec27).getByTestId("changelog-vis-comparison-daily-2026-12-27");

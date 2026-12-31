@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -552,6 +553,11 @@ class TickContext:
     reserve_blocked: bool = False
     # No fresh prices, and a broken issuer to sell: every other position stays as it is.
     stop_only: bool = False
+    # Held books without a usable checkpoint, with what is still known of them: marked at their last accepted equity
+    # and not traded.
+    frozen_books: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    # Hours a book that is back was frozen for: the fund's yield on its margin is still due for them.
+    unfrozen_hours: Mapping[str, float] = field(default_factory=dict)
 
     @property
     def pause_reserve_accrual(self) -> bool:

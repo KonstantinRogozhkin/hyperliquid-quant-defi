@@ -1,0 +1,82 @@
+{
+ "call": "_build_go_live_gate",
+ "test": "tests/test_pr120_accounting_cohorts_counterfactual_tier0.py::test_pr120_codex_fixes_micro_timeline_empty_cohort_and_yield_stack_filter",
+ "now_ms": 1798644277178,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [],
+ "kwargs": {
+  "strategies": [
+   {
+    "strategy_id": "autopilot",
+    "starting_capital_usd": 250000.0,
+    "current_equity_usd": 250500.0
+   }
+  ],
+  "closed_summary": [
+   {
+    "strategy_id": "stat_arb_paper",
+    "closed_count": 10,
+    "paid_back_count": 10
+   }
+  ],
+  "churn_detectors": [],
+  "ov": {},
+  "rolling_paper_deals": [
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   },
+   {
+    "_ts_ms": 1764856400000,
+    "strategy_id": "stat_arb_paper",
+    "paid_back": true
+   }
+  ],
+  "cohort_cutoff_ms": 1764860900000
+ },
+ "files": {}
+}

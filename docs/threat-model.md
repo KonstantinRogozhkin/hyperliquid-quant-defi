@@ -33,7 +33,7 @@ flowchart LR
     end
 
     subgraph Worker["Zone 4: Privileged Worker"]
-        Sched["worker container\n(47-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
+        Sched["worker container\n(48-job scheduler.py, UID 1000,\nflock locks, opt-in Testnet key,\nTelegram + LLM keys)"]
     end
 
     subgraph External["Zone 5: External APIs & Exchanges"]
@@ -68,7 +68,7 @@ flowchart LR
 ### Core Architectural Properties
 - **Privilege separation:** `backend` has **read-only** filesystem access (`hl-data:/app/data:ro`) and **zero** exchange private keys, Telegram tokens, or LLM API keys. Only `worker` holds write access to `hl-data` and optional signing/alert credentials.
 - **Zero database:** State is stored in atomic temp-file-and-replace JSON/Parquet/JSONL artifacts (`hl-data`); SIWE authentication uses stateless HMAC-signed cookies and HMAC-signed single-use nonces with an in-memory bounded replay table.
-- **Default-off execution:** `HL_ENABLE_TESTNET_EXECUTION=false` by default; `hl_testnet_executor.py` is hard-pinned to `https://api.hyperliquid-testnet.xyz`. Separate mainnet micro-execution (`cross_usdc_micro_execution.py`) is CLI-only and fail-closed behind `HL_ALLOW_MAINNET_MICRO_EXECUTION=I_UNDERSTAND_REAL_MONEY`.
+- **Default-off execution:** `HL_ENABLE_TESTNET_EXECUTION=false` by default; `hl_testnet_executor.py` and the code behind it (`execution/contracts.py`, `execution/adapters/`, `execution/testnet/`) are hard-pinned to `https://api.hyperliquid-testnet.xyz`. Separate mainnet micro-execution (`cross_usdc_micro_execution.py`) is CLI-only and fail-closed behind `HL_ALLOW_MAINNET_MICRO_EXECUTION=I_UNDERSTAND_REAL_MONEY`.
 
 ---
 
@@ -106,7 +106,7 @@ flowchart LR
 | `/api/docs`, `/api/openapi.json` | `GET` | Public (opt-in only) | Query/headers | Disabled by default (`HL_ENABLE_API_DOCS=false`). |
 
 ### B. Background Worker, CLI & Ops Entrypoints
-- `src/hl_quant/scheduler.py`: Runs 47 UTC jobs, most of them as child subprocesses, with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
+- `src/hl_quant/scheduler.py`: Runs 48 UTC jobs, most of them as child subprocesses, with per-job kernel `flock`, `SIGTERM` process-group draining, redacted stderr/alerts.
 - `src/hl_quant/ops_lock.py` & `scripts/ops/*.sh`: Kernel `flock` wrapper for local cron execution.
 - `scripts/analytics/run_hl_testnet_executor.py`, `scripts/analytics/run_hl_mm_testnet.py`, `src/hl_quant/cross_usdc_micro_execution.py`: Explicit CLI order-execution entrypoints (the Testnet executor CLI delegates to `src/hl_quant/apps/testnet_executor/`).
 - `scripts/ops/deploy_dokploy.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`, `scripts/ops/backup_hl_data.py`, `scripts/ops/publish_wiki.sh`: Infrastructure deployment, cron migration, backup, and wiki sync tooling.
@@ -141,7 +141,7 @@ flowchart LR
 ## 5. Priority Threat Scenarios & Mitigations
 
 ### T1 — Accidental Mainnet Execution or Unbounded Automated Trading Loss
-- **Affected paths:** `src/hl_quant/hl_testnet_executor.py`, `src/hl_quant/cross_usdc_micro_execution.py`, `src/hl_quant/hl_circuit_breaker.py`, `src/hl_quant/scheduler.py`, `scripts/analytics/run_hl_testnet_executor.py`, `src/hl_quant/apps/testnet_executor/`, `scripts/analytics/run_hl_mm_testnet.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`.
+- **Affected paths:** `src/hl_quant/hl_testnet_executor.py`, `src/hl_quant/execution/contracts.py`, `src/hl_quant/execution/adapters/`, `src/hl_quant/execution/testnet/`, `src/hl_quant/cross_usdc_micro_execution.py`, `src/hl_quant/hl_circuit_breaker.py`, `src/hl_quant/scheduler.py`, `scripts/analytics/run_hl_testnet_executor.py`, `src/hl_quant/apps/testnet_executor/`, `scripts/analytics/run_hl_mm_testnet.py`, `scripts/ops/cutover_local_crons_to_dokploy.py`.
 - **Existing controls:** Hard-pinned `TESTNET_API_URL`, `HL_ENABLE_TESTNET_EXECUTION=false` default, `require_mainnet_execution_opt_in()` (`HL_ALLOW_MAINNET_MICRO_EXECUTION=I_UNDERSTAND_REAL_MONEY`), `require_agent_wallet`, `RiskLimits` (`max_child_usd`, `max_drawdown_pct`, `max_capital_loss_pct`, `HARD_DATA_VIOLATIONS`), `circuit_breaker.json` manual-ack latching, and single-executor cutover guard.
 - **Reviewer focus:** Flag any refactor that makes `TESTNET_API_URL` configurable from env/args, flips default execution flags to `true`, skips kill-switch/circuit-breaker checks, allows non-finite (`NaN`/`Inf`) prices/sizes to pass validation, or permits dual concurrent executors.
 

@@ -1,0 +1,86 @@
+{
+ "result": {
+  "reserve_apr_pct": 10.42,
+  "dt_hours": 13.0,
+  "accrual_base_usd": 22750.0,
+  "tick_reserve_yield_usd": 3.517939,
+  "prev_swept_usd": 0.0,
+  "last_idle_accrual_ms": 0
+ },
+ "args_after": [
+  [
+   {
+    "starting_capital_usd": 25000.0,
+    "equity_usd": 25000.0,
+    "last_tick_ms": 1764000000000,
+    "positions": {
+     "btc-mat": {
+      "market_id": "btc-mat",
+      "symbol": "BTC",
+      "side": "long_yu",
+      "notional_usd": 5000.0,
+      "collateral_posted_usd": 1250.0,
+      "entry_fixed_apr_pct": 5.0,
+      "last_floating_apr_pct": 30.0,
+      "last_mark_apr_pct": 5.0,
+      "days_to_maturity": 0.5,
+      "mtm_value_usd": 0.0,
+      "hours_held": 0.0,
+      "cum_funding_usd": 0.0,
+      "cum_cost_usd": 0.0,
+      "low_edge_streak": 0,
+      "missing_ticks": 0,
+      "opened_ms": 0,
+      "margin_locked_usd": 1250.0,
+      "ewma_floating_apr_pct": 30.0,
+      "hours_to_maturity": 12.0,
+      "edge_inverted_since_ms": null,
+      "edge_inverted_hours": 0.0,
+      "is_spread_market": false,
+      "floating_reference_source": "boros_api",
+      "net_pnl_usd": 0.0
+     }
+    },
+    "hwm_equity_usd": 25000.0,
+    "max_dd_pct": 0.0,
+    "current_dd_pct": 0.0,
+    "cum_funding_usd": 0.0,
+    "cum_mtm_usd": 0.0,
+    "cum_costs_usd": 0.0,
+    "last_clamped_ms": 0,
+    "closed_trades_count": 0,
+    "nav_guard_triggers": 0,
+    "nav_guard_triggered": false,
+    "nav_guard_reason": "",
+    "nav_guard_pending_ms": null,
+    "nav_guard_pending_ret_pct": null,
+    "free_collateral_usd": 25000.0,
+    "cum_idle_yield_usd": 0.0,
+    "reserve_yield_usd": 0.0,
+    "idle_cash_yield_usd": 0.0,
+    "cum_tier0_lending_yield_usd": 0.0,
+    "last_idle_accrual_ms": 0,
+    "signals_passed_count": 0,
+    "total_evaluated": 0,
+    "gate_rejections": {},
+    "recent_gate_rejections": [],
+    "boros_gate_rejections_detail": {},
+    "floating_ewma_by_market": {}
+   }
+  ],
+  {
+   "now_ms": 1764046800000,
+   "locked_capital_usd": 1250.0,
+   "equity_usd": 25000.0,
+   "reserve_apr_pct": null,
+   "data_root": {
+    "__path__": "<ROOT>"
+   },
+   "has_open_positions": true,
+   "margin_buffer_share": 0.04,
+   "dt_cap_hours": 24.0,
+   "prev_tick_ms": 1764000000000,
+   "enabled": true
+  }
+ ]
+}

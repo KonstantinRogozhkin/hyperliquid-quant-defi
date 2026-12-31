@@ -22,13 +22,21 @@ from hl_quant.apps.hip3.state import _load_or_init_state, _resolve_hip3_data_roo
 from hl_quant.apps.hip3.valuation import apply_nav_guard, mark_positions
 from hl_quant.common.http import make_client
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_payback import accrue_idle_cash_reserve_yield
+from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield
+from hl_quant.data.finzdata_feed import load_finzdata_snapshot
 from hl_quant.data.uw_feed import load_uw_snapshot
 from hl_quant.storage.paper_ledger import serialized_tick
 
 
 # Module-level default (one frozen instance, as the former inline default argument).
 _DEFAULT_CONFIG = Hip3PaperConfig()
+
+
+def _attach_external_snapshots(tk: Hip3Tick, data_root: Path, cfg: Hip3PaperConfig, ts_ms: int) -> None:
+    if cfg.enable_uw_earnings_blackout or cfg.enable_uw_borrow_filter:
+        tk.uw_snapshot = load_uw_snapshot(data_root, now_ms=ts_ms, max_age_hours=cfg.uw_snapshot_max_age_hours)
+    if cfg.enable_finzdata_short_squeeze_guard:
+        tk.finzdata_snapshot = load_finzdata_snapshot(data_root)
 
 
 @serialized_tick
@@ -249,12 +257,7 @@ def run_hip3_paper_tick(
             trade_rows=trade_rows,
             ts_ms=ts_ms,
         )
-        if cfg.enable_uw_earnings_blackout or cfg.enable_uw_borrow_filter:
-            tk.uw_snapshot = load_uw_snapshot(
-                eff_hip3_data_root,
-                now_ms=ts_ms,
-                max_age_hours=cfg.uw_snapshot_max_age_hours,
-            )
+        _attach_external_snapshots(tk, eff_hip3_data_root, cfg, ts_ms)
         mark_positions(tk)
         apply_nav_guard(tk)
         evaluate_exits(tk)

@@ -304,3 +304,69 @@ def test_hypercore_overlay_includes_coins_missing_first_feature_and_bootstraps_e
         is None
     )
     assert fetched_coins == []
+
+
+def test_numerai_crypto_client_uses_retry_transport_and_20h_ttl() -> None:
+    from hl_quant.apps.numerai_crypto import pipeline
+    from hl_quant.common.http import RetryingHTTPTransport
+
+    assert pipeline._CACHE_TTL_S == 72_000.0
+    cli = NumeraiCryptoClient(api_token="pub$sec")
+    try:
+        assert isinstance(cli._http._transport, RetryingHTTPTransport)
+        assert cli._http._transport.policy.max_retries == 2
+    finally:
+        cli.close()
+
+
+def test_meta_hist_download_failure_falls_back_to_stale_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import time
+
+    from hl_quant.apps.numerai_crypto import pipeline
+    from hl_quant.common.degradation import degradation_counts, reset_degradations
+
+    train_df, live_df, hl_panel = _make_synthetic_frames()
+    cache_dir = tmp_path / "nc_stale_meta"
+    cache_dir.mkdir(parents=True)
+    train_df.to_parquet(cache_dir / "train.parquet")
+    live_df.to_parquet(cache_dir / "live.parquet")
+
+    meta_hist_path = cache_dir / "historical_meta_models.parquet"
+    tr_reset = train_df.reset_index()
+    rng_m = np.random.default_rng(13)
+    meta_hist_rows = tr_reset[["symbol", "date"]].copy()
+    meta_hist_rows["prediction"] = rng_m.uniform(0.05, 0.95, size=len(meta_hist_rows))
+    meta_hist_rows.to_parquet(meta_hist_path, index=False)
+    old_ts = time.time() - 75_000.0  # > 20h TTL
+    os.utime(meta_hist_path, (old_ts, old_ts))
+
+    class _FailingMetaClient:
+        def get_current_round(self) -> dict[str, Any]:
+            return {"number": 1430}
+
+        def download_dataset(self, filename: str, dest: Path) -> Path:
+            if filename == "crypto/v2.0/historical_meta_models.parquet":
+                raise RuntimeError("transient 503 on meta_hist")
+            if filename == "crypto/v2.0/live.parquet":
+                live_df.to_parquet(dest)
+            return dest
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(pipeline, "refresh_macro_caches", lambda: {})
+    monkeypatch.setattr(pipeline, "build_macro_regime_panel", lambda **_kw: pd.DataFrame())
+    monkeypatch.setattr(pipeline, "_load_or_refresh_hl_panel", lambda *_a, **_kw: hl_panel)
+
+    reset_degradations()
+    cfg = NumeraiCryptoConfig(cache_dir=cache_dir, hgb_max_iter=10, hgb_min_samples_leaf=10)
+    res = run_daily_numerai_crypto(cfg, submit=False, client=_FailingMetaClient())  # type: ignore[arg-type]
+    assert res["skipped"] is False
+    assert res["used_meta_residual"] is True
+    assert any(
+        op == "refresh_meta_hist_for_numerai_crypto" for (_mod, op) in degradation_counts()
+    )

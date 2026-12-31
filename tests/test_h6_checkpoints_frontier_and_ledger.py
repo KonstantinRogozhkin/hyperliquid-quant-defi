@@ -30,7 +30,7 @@ from hl_quant import hl_funding_settlement_study as fss
 from hl_quant import hl_hip3_builder_arb as hip3_mod
 from hl_quant import hl_hyperevm_yield_stack as ys_mod
 from hl_quant import hl_xsec_alpha_paper as xsec
-from hl_quant.low_latency_runner import LowLatencyRunnerConfig
+from hl_quant.apps.low_latency_runner import LowLatencyRunnerConfig
 from hl_quant.market_data_bus import (
     MarketDataBus,
     SharedMarketSnapshotStore,

@@ -9,9 +9,11 @@ from typing import Any
 
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty
+from hl_quant.common.num import signed_shown
 from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.diagnostics.data_backup import data_backup_checks
-from hl_quant.diagnostics.data_gaps import describe_data_gaps, find_data_gaps
+from hl_quant.diagnostics.data_gaps import find_data_gaps, frozen_book_checks, unverified_checks
+from hl_quant.diagnostics.finzdata_health import append_finzdata_health_check
 from hl_quant.diagnostics.issuer_peg import issuer_peg_checks
 from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
 from hl_quant.diagnostics.standards import (
@@ -27,6 +29,7 @@ from hl_quant.diagnostics.standards import (
     resolve_tier0_benchmark_apr,
     resolve_window_cutoff_ms,
 )
+from hl_quant.diagnostics.execution_shadow import public_shadow
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.common.degradation import note_degraded
 
@@ -333,6 +336,7 @@ def build_live_reconciliation_bridge_payload(
     return {
         "window": eff_window,
         "requested_window": norm_window,
+        "matched_execution": public_shadow(dict_or_empty(attr.get("execution_shadow")).get(norm_window)),
         "effective_window": eff_window,
         "window_applied": window_applied,
         "window_note": None if window_applied else "Cumulative ITD attribution returned; period-bounded bridge requires windowed snapshots.",
@@ -527,7 +531,7 @@ def build_doctor_diagnostics_payload(
     weights_missing = not bool(tkan_h.get("weights_artifact_loaded", True))
     dormant_ml = total_mm > 0 and (ic_non_positive or zero_disp_no_ic or weights_missing)
     if eff_rolling_ic is not None and eff_rolling_ic < 0.0:
-        ml_summary = f"T-KAN microprice alpha has negative rolling IC ({eff_rolling_ic:+.4f} <= 0.0)"
+        ml_summary = f"T-KAN microprice alpha has negative rolling IC ({signed_shown(eff_rolling_ic, 4)} <= 0.0)"
     elif dormant_ml:
         ml_summary = "T-KAN microprice alpha is dormant (non-positive IC, zero tilt dispersion, or weights not loaded)"
     else:
@@ -630,12 +634,12 @@ def build_doctor_diagnostics_payload(
             continue
         if str(t.get("strategy_id") or t.get("strategy") or "") != "micro_alpha_paper":
             continue
-        lag_v = _opt_f((t.get("event_timing") or {}).get("opened_lag_sec"))
+        lag_v = _opt_f(dict_or_empty(t.get("event_timing")).get("opened_lag_sec"))
         if lag_v is None:
             continue
         if lag_v < -300.0 or lag_v > -5.0:
             phase_errs.append(t)
-    max_lag = max((abs(_f((t.get("event_timing") or {}).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
+    max_lag = max((abs(_f(dict_or_empty(t.get("event_timing")).get("opened_lag_sec"))) for t in phase_errs), default=0.0)
     checks.append(
         _make_check(
             "EVENT_CRON_PHASE_ERROR",
@@ -706,7 +710,7 @@ def build_doctor_diagnostics_payload(
     # 9. ALLOCATOR_TARGET_CHURN
     ap_attr = autopilot_attr
     if not isinstance(ap_attr, dict):
-        from hl_quant.hl_telemetry_diagnostics import build_autopilot_attribution_payload
+        from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 
         ap_attr = build_autopilot_attribution_payload(
             data_root,
@@ -758,7 +762,7 @@ def build_doctor_diagnostics_payload(
     # 10. READINESS_FALLBACK_LOCK
     locked_strats: list[str] = []
     if isinstance(analytics, dict):
-        from hl_quant.hl_telemetry_diagnostics import _STRATEGY_FOLDERS
+        from hl_quant.diagnostics.telemetry._shared import _STRATEGY_FOLDERS
 
         lb_row_by_sid = {
             canonical_strategy_id(row.get("strategy_id") or row.get("id")): row
@@ -847,23 +851,9 @@ def build_doctor_diagnostics_payload(
     )
 
     # The checks above read an absent or old artifact as "nothing wrong": say so instead of staying green.
-    if data_gaps:
-        checks.append(
-            _make_check(
-                "DATA_FRESHNESS",
-                category="data_quality",
-                status="WARN",
-                summary=describe_data_gaps(data_gaps),
-                metric_value=len(data_gaps),
-                threshold=0,
-                affected_strategies=sorted(data_gaps),
-                hint="Check the worker jobs that write these artifacts before trusting the other checks.",
-                evidence={"data_gaps": data_gaps},
-            )
-        )
+    checks.extend([*unverified_checks(data_gaps, invariants), *frozen_book_checks(data_root, overview, now_ms=now_ms)])
 
-    # Conditional Unusual Whales immutable vintage integrity check (omitted when feed is absent
-    # so legacy golden snapshots with 10 baseline checks stay byte-identical).
+    # Conditional UW vintage check (omitted when absent to keep baseline snapshots byte-identical).
     if (data_root / "hl_uw_feed" / "snapshot.json").is_file():
         from hl_quant.data.uw_feed import build_uw_feed_view
 
@@ -903,12 +893,13 @@ def build_doctor_diagnostics_payload(
         )
         if uw_warn:
             active_anomalies.append(anomaly_from_check(checks[-1], code="UW_VINTAGE_REVISION", component="uw_feed"))
+    append_finzdata_health_check(data_root, checks, active_anomalies, anomaly_from_check=anomaly_from_check)
 
     # Health summaries consume the same checks and invariants but never display
     # the independent, full-history report of performance across deployments.
     deploy_epochs = None
     if include_deploy_epochs:
-        from hl_quant.hl_telemetry_diagnostics import compute_deploy_epoch_comparison
+        from hl_quant.diagnostics.telemetry.deploy_epochs import compute_deploy_epoch_comparison
 
         deploy_epochs = compute_deploy_epoch_comparison(
             data_root,

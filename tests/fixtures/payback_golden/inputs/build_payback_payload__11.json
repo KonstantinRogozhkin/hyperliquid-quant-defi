@@ -1,0 +1,246 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_goal_wave8_golive_backtest_grafana_backup_and_chaos.py::test_go_live_gate_incomplete_and_ready_states",
+ "now_ms": 1798644287285,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "overview": {
+   "autopilot": {
+    "starting_capital_usd": 250000.0,
+    "equity_usd": 251250.0,
+    "cum_mgmt_fees_usd": 50.0,
+    "cum_rebalance_costs_usd": 12.0,
+    "weights": {
+     "hlp_savings_reserve": 0.35,
+     "spot_perp_paper": 0.45
+    }
+   },
+   "spot_perp_paper": {
+    "starting_capital_usd": 100000.0,
+    "equity_usd": 100600.0,
+    "hlp_reserve_usd": 45000.0,
+    "hlp_apr_pct": 14.6,
+    "closed_positions_count": 6,
+    "payback_achieved_count": 5,
+    "positions": {
+     "HYPE": {
+      "spot_pair": "@107",
+      "spot_token": "HYPE",
+      "spot_notional_usd": 15000.0,
+      "perp_notional_usd": 15000.0,
+      "live_funding_apr_pct": 18.0,
+      "entry_cost_usd": 8.0,
+      "cum_cost_usd": 8.0,
+      "cum_funding_usd": 18.0,
+      "cum_basis_mtm_usd": 0.0,
+      "net_pnl_usd": 10.0,
+      "opened_ms": 1794000000000
+     }
+    }
+   },
+   "attribution": {
+    "equity_usd": 1015.0,
+    "real_alo_fill_rate_pct": 91.5,
+    "total_fills": 42,
+    "per_coin": []
+   },
+   "worker_status": {
+    "jobs": [
+     {
+      "name": "spot_perp_paper",
+      "state": "ok"
+     },
+     {
+      "name": "autopilot_allocator",
+      "state": "ok"
+     }
+    ]
+   },
+   "testnet_audit": [
+    {
+     "mode": "testnet_live",
+     "is_agent_wallet": true
+    }
+   ],
+   "circuit_breaker": {
+    "tripped": false,
+    "severity": "ok"
+   },
+   "reconciliation": {
+    "ok": true,
+    "total_pos_drift_usd": 0.0
+   },
+   "reconciliation_bridge": {
+    "window_applied": true,
+    "total_tracking_diff_bps": 5,
+    "data_completeness": {
+     "has_paper_comparison": true,
+     "comparable_sources": true,
+     "has_window_fills": true
+    }
+   },
+   "testnet_risk": {
+    "drawdown_from_peak_pct": 0.5,
+    "capital_loss_pct": 0.0,
+    "unmanaged_orphan_positions": 0
+   }
+  },
+  "now_utc": {
+   "__dt__": "2026-11-29T09:00:00+00:00"
+  }
+ },
+ "files": {
+  "hl_autopilot/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "net_equity_usd",
+     "rebalance_cost_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "net_equity_usd": "float64",
+     "rebalance_cost_usd": "float64"
+    },
+    "data": [
+     [
+      1794000000000,
+      250000.0,
+      0.0
+     ],
+     [
+      1795296000000,
+      251250.0,
+      12.0
+     ]
+    ]
+   }
+  },
+  "hl_spot_perp_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "observed_at_utc",
+     "action",
+     "base_symbol",
+     "spot_pair",
+     "notional_usd",
+     "cost_usd",
+     "round_trip_cost_usd",
+     "hours_held",
+     "final_net_pnl_usd",
+     "paid_back",
+     "reason"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "observed_at_utc": "str",
+     "action": "str",
+     "base_symbol": "str",
+     "spot_pair": "str",
+     "notional_usd": "float64",
+     "cost_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "hours_held": "float64",
+     "final_net_pnl_usd": "float64",
+     "paid_back": "bool",
+     "reason": "str"
+    },
+    "data": [
+     [
+      1795036800000,
+      "2026-11-28 12:00 UTC",
+      "CLOSE",
+      "COIN0",
+      "@107",
+      10000.0,
+      6.0,
+      12.0,
+      36.0,
+      15.0,
+      true,
+      "funding_decay"
+     ],
+     [
+      1795123200000,
+      "2026-11-28 12:00 UTC",
+      "CLOSE",
+      "COIN1",
+      "@107",
+      10000.0,
+      6.0,
+      12.0,
+      36.0,
+      15.0,
+      true,
+      "funding_decay"
+     ],
+     [
+      1795209600000,
+      "2026-11-28 12:00 UTC",
+      "CLOSE",
+      "COIN2",
+      "@107",
+      10000.0,
+      6.0,
+      12.0,
+      36.0,
+      15.0,
+      true,
+      "funding_decay"
+     ],
+     [
+      1795296000000,
+      "2026-11-28 12:00 UTC",
+      "CLOSE",
+      "COIN3",
+      "@107",
+      10000.0,
+      6.0,
+      12.0,
+      36.0,
+      15.0,
+      true,
+      "funding_decay"
+     ],
+     [
+      1795382400000,
+      "2026-11-28 12:00 UTC",
+      "CLOSE",
+      "COIN4",
+      "@107",
+      10000.0,
+      6.0,
+      12.0,
+      36.0,
+      15.0,
+      true,
+      "funding_decay"
+     ],
+     [
+      1795468800000,
+      "2026-11-28 12:00 UTC",
+      "CLOSE",
+      "COIN5",
+      "@107",
+      10000.0,
+      6.0,
+      12.0,
+      36.0,
+      -3.0,
+      false,
+      "funding_decay"
+     ]
+    ]
+   }
+  }
+ }
+}

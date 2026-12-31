@@ -25,6 +25,7 @@ from hl_quant.autopilot.ai_council.arena_view import build_ai_arena_payload
 from hl_quant.autopilot.trial_view import trial_scoreboard
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import opt_finite_float
+from hl_quant.common.v6_books import book_path
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path, portfolio_store
 from hl_quant.domain.positions import PositionSnapshot, read_positions, snapshot_rows
 from hl_quant.domain.share_history import FUND_MGMT_FEE_PCT, FUND_PERF_FEE_PCT, calculate_share_history
@@ -35,7 +36,6 @@ from hl_quant.autopilot.portfolios.promotion import LEDGER_COLUMNS, promotion_fi
 from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, PortfolioSpec, load_portfolio_specs
 from hl_quant.hl_analytics_risk import _with_inception_anchor, compute_series_performance
 from hl_quant.hl_strategy_updates import read_strategy_positions
-
 # A book whose artifacts have not changed for this long is shown as "stale" instead of "running".
 STALE_AFTER_HOURS = 26.0
 # Per-portfolio caps keep the payload small enough for a phone.
@@ -371,7 +371,7 @@ def build_portfolio_compare_payload(
     tier0_shares = _tier0_daily_shares(data_root, fallback_apr)
 
     portfolios: list[dict[str, Any]] = []
-    read_book = lru_cache(maxsize=None)(lambda rel: read_json_safe(data_root / rel))  # every fund portfolio shares them
+    read_book = lru_cache(maxsize=None)(lambda rel: read_json_safe(data_root / rel))
     for row in leaderboard:
         if row.get("is_benchmark"):
             continue
@@ -389,7 +389,7 @@ def build_portfolio_compare_payload(
             snapshots = snapshot_rows(pid, raw_positions) if raw_positions else []
         compact = [compact_position(snap) for snap in snapshots]
         if pid == "autopilot" or own is not None:
-            fund_open_pnl = fill_sleeve_open_pnl(compact, state, read_book)
+            fund_open_pnl = fill_sleeve_open_pnl(compact, state, lambda rel, key=pid: read_book(book_path(key.removeprefix(VIRTUAL_PREFIX), rel)))
         open_rows = build_mm_open_rows(raw_positions, snapshots, compact_position) if (pid == "mm_paper_queue" and raw_positions) else ([] if (pid == "metamodel" and mm_disabled) else [c for c in compact if _is_open(c, pid=pid)])
         open_rows.sort(key=lambda c: -(c.get("notional_usd") or 0.0))
         if pid == "crisis_cta":

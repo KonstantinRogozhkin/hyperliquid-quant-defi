@@ -9,7 +9,14 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.common.cron import (
+    parse_cron_field as _parse_cron_field,  # noqa: F401 - re-exported
+    parse_cron_minutes_hours as _parse_cron_expr_minutes_hours,
+)
+from hl_quant.common.degradation import warn_degraded
+from hl_quant.common.env import autopilot_hourly, stress_scanners_hourly
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.common.job_schedule import job_schedules
 from hl_quant.domain.mm_universe import markout_60s_of_all_fills_bps, quoted_mm_universe
 from hl_quant.domain.strategy_registry import (
     PAPER_SLEEVE_ENGINES,
@@ -66,6 +73,7 @@ _JOB_ARTIFACT_KEY: dict[str, str] = {
     "testnet_risk_probe": "testnet_risk",
     "testnet_reconciliation": "reconciliation",
     "forward_paper_tracker": "forward_paper",
+    "nmr_hedge_paper": "nmr_hedge_paper",
     "uw_feed_daily": "uw_feed",
     "ai_council_tick": "ai_council_tick",
     "data_backup": "data_backup",
@@ -118,14 +126,17 @@ def _parse_utc_dt(raw: Any) -> datetime | None:
 
 
 def _get_job_specs_by_name() -> dict[str, Any]:
+    """Cron slots of the default worker jobs by name (``build_job_specs`` without the scheduler behind it)."""
     global _JOB_SPECS_CACHE
     if _JOB_SPECS_CACHE is None:
         try:
-            from hl_quant.scheduler import build_job_specs
-
-            _JOB_SPECS_CACHE = {spec.name: spec for spec in build_job_specs()}
-        except Exception:
-            _JOB_SPECS_CACHE = {}
+            schedules = job_schedules(
+                autopilot_hourly=autopilot_hourly(), stress_scanners_hourly=stress_scanners_hourly()
+            )
+        except Exception as exc:  # noqa: BLE001 - the SLA view falls back to the cron of the status row
+            warn_degraded(__name__, "job_schedules", exc)
+            return {}  # not cached: the next call tries again
+        _JOB_SPECS_CACHE = {job.name: job for job in schedules}
     return _JOB_SPECS_CACHE
 
 
@@ -596,73 +607,6 @@ def build_testnet_alo_diagnostics(
             "illiquid_fills_gt_100bps_drift_count": illiquid_gt100,
         },
     }
-
-
-def _parse_cron_field(expr: str, lo: int, hi: int) -> tuple[int, ...] | None:
-    """Parse a single 5-field cron token supporting ``*``, ``*/N``, ``a-b``, ``a-b/n``, and ``,`` lists."""
-    s = str(expr or "").strip()
-    if not s:
-        return None
-    vals: set[int] = set()
-    for raw_part in s.split(","):
-        part = raw_part.strip()
-        if not part:
-            return None
-        step = 1
-        has_step = "/" in part
-        if has_step:
-            base, step_s = part.split("/", 1)
-            base = base.strip()
-            try:
-                step = int(step_s.strip())
-            except ValueError:
-                return None
-            if step <= 0:
-                return None
-        else:
-            base = part
-        if base == "*":
-            start, end = lo, hi
-        elif "-" in base:
-            a_s, b_s = base.split("-", 1)
-            try:
-                start, end = int(a_s.strip()), int(b_s.strip())
-            except ValueError:
-                return None
-            if start < lo or end > hi or start > end:
-                return None
-        else:
-            try:
-                v = int(base)
-            except ValueError:
-                return None
-            if v < lo or v > hi:
-                return None
-            start, end = (v, hi) if has_step else (v, v)
-        vals.update(range(start, end + 1, step))
-    return tuple(sorted(vals)) if vals else None
-
-
-def _parse_cron_expr_minutes_hours(cron_expr: str) -> tuple[tuple[int, ...] | None, tuple[int, ...] | None]:
-    """Parse ``(minutes, hours)`` from a standard 5-field cron expression.
-
-    Returns ``hours=None`` when the hour field covers all 24 hours (``*``).
-    """
-    parts = str(cron_expr or "").strip().split()
-    if len(parts) < 2:
-        return None, None
-    mins = _parse_cron_field(parts[0], 0, 59)
-    if mins is None:
-        return None, None
-    hour_tok = parts[1].strip()
-    if hour_tok == "*":
-        hrs: tuple[int, ...] | None = None
-    else:
-        parsed_hrs = _parse_cron_field(hour_tok, 0, 23)
-        if parsed_hrs is None:
-            return None, None
-        hrs = None if len(parsed_hrs) == 24 else parsed_hrs
-    return mins, hrs
 
 
 # A run is overdue once its slot is this old: one more interval of the job, between 30 and 60 minutes (a job may

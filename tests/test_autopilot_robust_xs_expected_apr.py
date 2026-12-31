@@ -17,6 +17,7 @@ from hl_quant import hl_autopilot as ap
 from hl_quant.autopilot.caps import _compute_sleeve_hard_cap
 from hl_quant.autopilot.expected_returns import robust_xs_expected_apr_pct
 from hl_quant.common.config_loader import build_autopilot_cli_args_from_config
+from tests.live_fund import live_fund_config
 
 TIER0_APR = 5.5
 ROBUST = dict(enable_robust_xs_expected_apr=True, xs_young_sleeve_min_days=14.0)
@@ -167,29 +168,6 @@ def test_young_xs_sleeve_is_capped_at_sandbox_until_14_days() -> None:
     assert w["xs_funding_shock_paper"] <= 0.10 + 1e-9
 
 
-def _prod_cfg() -> ap.AutopilotConfig:
-    args = build_autopilot_cli_args_from_config(environ={})
-
-    def val(flag: str) -> float:
-        return float(args[args.index(flag) + 1])
-
-    assert "--enable-robust-xs-expected-apr" in args
-    return ap.AutopilotConfig(
-        use_ledoit_wolf_shrinkage=True,
-        carry_tilt_strength=val("--carry-tilt-strength"),
-        min_xs_funding_shock_weight=val("--min-xs-funding-shock-weight"),
-        min_xs_funding_vr_weight=val("--min-xs-funding-vr-weight"),
-        max_xs_funding_shock_weight=val("--max-xs-funding-shock-weight"),
-        max_xs_funding_vr_weight=val("--max-xs-funding-vr-weight"),
-        max_xs_cluster_weight=val("--max-xs-cluster-weight"),
-        enable_robust_xs_expected_apr=True,
-        xs_expected_apr_z=val("--xs-expected-apr-z"),
-        xs_expected_apr_half_life_days=val("--xs-expected-apr-half-life-days"),
-        xs_young_sleeve_min_days=val("--xs-young-sleeve-min-days"),
-        xs_young_sleeve_weight_cap=val("--xs-young-sleeve-weight-cap"),
-    )
-
-
 def test_prod_yaml_enables_xs_cluster_cap_and_robust_estimator() -> None:
     args = build_autopilot_cli_args_from_config(environ={})
     assert 0.15 <= float(args[args.index("--max-xs-cluster-weight") + 1]) <= 0.20
@@ -200,7 +178,7 @@ def test_prod_yaml_enables_xs_cluster_cap_and_robust_estimator() -> None:
 
 
 def test_xs_cluster_cap_holds_in_optimizer_and_post_ewma() -> None:
-    cfg = _prod_cfg()
+    cfg = live_fund_config()
     cap = cfg.max_xs_cluster_weight
     strong = [0.0015 + 0.0002 * (-1) ** i for i in range(30)]
     sleeves = {

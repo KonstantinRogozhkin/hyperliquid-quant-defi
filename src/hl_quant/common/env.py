@@ -13,6 +13,7 @@ Parsing (stdlib only, never logs or returns a value it was not asked for):
 * :func:`env_int` / :func:`env_float` — an unparsable (or non-finite) value returns ``default``;
   ``min`` / ``max`` clamp a parsed value.
 * :func:`env_str` — the stripped value, or ``default`` when unset or blank.
+* :func:`env_raw` — the value exactly as set, or ``default`` only when unset (never for a flag or a number).
 
 Registry: every variable read in two or more modules has one typed accessor below (see
 :data:`REGISTRY`); call sites use the accessor instead of ``os.environ``.
@@ -67,6 +68,11 @@ def env_bool_strict(name: str, default: bool = False) -> bool:
     if raw is None or not raw.strip():
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def env_raw(name: str, default: str) -> str:
+    """The value exactly as set (blank stays blank), or ``default`` only when unset: for argv passed on verbatim."""
+    return os.environ.get(name, default)
 
 
 def env_str(name: str, default: str = "") -> str:
@@ -161,6 +167,30 @@ REGISTRY: tuple[EnvVar, ...] = (
     EnvVar("HL_UW_FEED_ENABLED", "bool", "true", "Enable daily Unusual Whales REST sync job when token is set."),
     EnvVar("HL_UW_MAX_TICKERS", "int", "40", "Max US equity tickers synced daily by uw_feed_daily."),
     EnvVar(
+        "FINZDATA_API_KEY",
+        "str",
+        "",
+        "FinzData REST/MCP API key (fz_...) for daily finzdata_feed_daily sync and market data.",
+    ),
+    EnvVar(
+        "HL_FINZDATA_FEED_ENABLED",
+        "bool",
+        "false",
+        "Enable opt-in daily FinzData REST sync job (finzdata_feed_daily) when key is set.",
+    ),
+    EnvVar(
+        "HL_FINZDATA_MAX_TICKERS",
+        "int",
+        "40",
+        "Max equity/ETF tickers synced daily by finzdata_feed_daily.",
+    ),
+    EnvVar(
+        "HL_FINZDATA_PRIMARY_MARKET_FEED",
+        "bool",
+        "false",
+        "Prefer FinzData over Yahoo Finance for forward-paper daily bars when FINZDATA_API_KEY is set.",
+    ),
+    EnvVar(
         "HL_ENABLE_TESTNET_EXECUTION",
         "bool",
         "false",
@@ -171,6 +201,39 @@ REGISTRY: tuple[EnvVar, ...] = (
     EnvVar("HL_BACKUP_DIR", "str", "", "Directory of the daily data_backup copies, outside the data volume; unset = off."),
     EnvVar("HL_BACKUP_MAX_TOTAL_GB", "float", "10", "Disk space all data_backup copies may take, in GB."),
     EnvVar("HL_BACKUP_MIN_FREE_GB", "float", "5", "Free disk space data_backup must leave, in GB."),
+    EnvVar("HL_ALLORA_NETWORK", "str", "testnet", "Allora network for read-only worker status (testnet/mainnet)."),
+    EnvVar("HL_ALLORA_REST_URL", "str", "", "Optional Allora Cosmos REST base URL override (public endpoint)."),
+    EnvVar(
+        "HL_ALLORA_WATCH_ADDRESSES",
+        "str",
+        "",
+        "Public Allora worker addresses (allo1..., BTC=allo1..., or JSON map) for read-only status.",
+    ),
+    EnvVar("HL_ALLORA_CACHE_TTL_S", "float", "60", "In-process cache TTL in seconds for /api/v1/allora/status."),
+    EnvVar(
+        "HL_ENABLE_DAILY_DIGEST",
+        "bool",
+        "false",
+        "Enable daily 4-system Telegram digest job (NMR Hedge, Allora, CrowdCent, Numerai).",
+    ),
+    EnvVar(
+        "HL_DIGEST_ALLORA_WINDOW_HOURS",
+        "float",
+        "24",
+        "Lookback window in hours for Allora on-chain counts in the daily digest.",
+    ),
+    EnvVar(
+        "HL_DIGEST_NUMERAI_CLASSIC_MODELS",
+        "str",
+        "",
+        "Comma-separated public Numerai Classic (tournament=8) model names for daily digest.",
+    ),
+    EnvVar(
+        "HL_DIGEST_NUMERAI_CRYPTO_MODELS",
+        "str",
+        "",
+        "Comma-separated public Numerai Crypto (tournament=12) model names for daily digest.",
+    ),
 )
 
 
@@ -294,6 +357,16 @@ def testnet_execution_enabled() -> bool:
     return env_bool_strict("HL_ENABLE_TESTNET_EXECUTION", False)
 
 
+def autopilot_hourly() -> bool:
+    """``HL_AUTOPILOT_HOURLY``: the fund ticks every hour instead of every four (default off)."""
+    return env_bool("HL_AUTOPILOT_HOURLY", False)
+
+
+def stress_scanners_hourly() -> bool:
+    """``HL_STRESS_SCANNERS_HOURLY``: the HyperEVM and liquidation scans run every hour (default off)."""
+    return env_bool("HL_STRESS_SCANNERS_HOURLY", False)
+
+
 def ai_council_enabled() -> bool:
     """``HL_AI_COUNCIL_ENABLED``: enable async AI Council LLM decision worker job (default off)."""
     return env_bool("HL_AI_COUNCIL_ENABLED", False)
@@ -320,6 +393,27 @@ def uw_max_tickers() -> int:
         return 40
 
 
+def finzdata_api_key(environ: Mapping[str, str] | None = None) -> str:
+    """``FINZDATA_API_KEY``: FinzData REST/MCP API key (never logged or serialized)."""
+    env = os.environ if environ is None else environ
+    return str(env.get("FINZDATA_API_KEY") or "").strip()
+
+
+def finzdata_feed_enabled(default: bool = False) -> bool:
+    """``HL_FINZDATA_FEED_ENABLED``: enable opt-in daily FinzData REST sync job."""
+    return env_bool("HL_FINZDATA_FEED_ENABLED", default)
+
+
+def finzdata_max_tickers(default: int = 40) -> int:
+    """``HL_FINZDATA_MAX_TICKERS``: cap on equity/ETF tickers synced daily by ``finzdata_feed_daily``."""
+    return env_int("HL_FINZDATA_MAX_TICKERS", default, min=10, max=200)
+
+
+def finzdata_primary_market_feed(default: bool = False) -> bool:
+    """``HL_FINZDATA_PRIMARY_MARKET_FEED``: prefer FinzData over Yahoo Finance for daily bars."""
+    return env_bool("HL_FINZDATA_PRIMARY_MARKET_FEED", default)
+
+
 def crowdcent_daily_enabled(default: bool = False) -> bool:
     """``HL_ENABLE_CROWDCENT_DAILY``: enable daily CrowdCent ``hyperliquid-ranking`` submission job."""
     return env_bool("HL_ENABLE_CROWDCENT_DAILY", default)
@@ -343,3 +437,57 @@ def backup_max_total_gb() -> float:
 def backup_min_free_gb() -> float:
     """``HL_BACKUP_MIN_FREE_GB``: free space a backup must leave on the disk."""
     return env_float("HL_BACKUP_MIN_FREE_GB", 5.0, min=0.5)
+
+
+def allora_network() -> str:
+    """``HL_ALLORA_NETWORK``: Allora network for read-only status (default ``testnet``)."""
+    return env_str("HL_ALLORA_NETWORK", "testnet").lower()
+
+
+def allora_rest_url() -> str:
+    """``HL_ALLORA_REST_URL``: optional public Allora Cosmos REST base URL override."""
+    return env_str("HL_ALLORA_REST_URL", "")
+
+
+def allora_watch_addresses() -> str:
+    """``HL_ALLORA_WATCH_ADDRESSES``: public Allora worker address list or JSON map."""
+    return env_str("HL_ALLORA_WATCH_ADDRESSES", "")
+
+
+def allora_cache_ttl_s() -> float:
+    """``HL_ALLORA_CACHE_TTL_S``: in-process cache TTL in seconds for Allora status (default 60s)."""
+    return env_float("HL_ALLORA_CACHE_TTL_S", 60.0, min=5.0, max=600.0)
+
+
+def _split_csv_names(raw: str, *, max_items: int = 12) -> tuple[str, ...]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in raw.split(","):
+        name = part.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+        if len(out) >= max_items:
+            break
+    return tuple(out)
+
+
+def daily_digest_enabled(default: bool = False) -> bool:
+    """``HL_ENABLE_DAILY_DIGEST``: opt-in daily 4-system Telegram digest job (default off)."""
+    return env_bool("HL_ENABLE_DAILY_DIGEST", default)
+
+
+def digest_allora_window_hours(default: float = 24.0) -> float:
+    """``HL_DIGEST_ALLORA_WINDOW_HOURS``: Allora lookback window in hours clamped to ``[1, 168]``."""
+    return env_float("HL_DIGEST_ALLORA_WINDOW_HOURS", default, min=1.0, max=168.0)
+
+
+def digest_numerai_classic_models() -> tuple[str, ...]:
+    """``HL_DIGEST_NUMERAI_CLASSIC_MODELS``: comma-separated public Classic model names (max 12)."""
+    return _split_csv_names(env_str("HL_DIGEST_NUMERAI_CLASSIC_MODELS", ""))
+
+
+def digest_numerai_crypto_models() -> tuple[str, ...]:
+    """``HL_DIGEST_NUMERAI_CRYPTO_MODELS``: comma-separated public Crypto model names (max 12)."""
+    return _split_csv_names(env_str("HL_DIGEST_NUMERAI_CRYPTO_MODELS", ""))

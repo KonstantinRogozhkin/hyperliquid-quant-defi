@@ -6,7 +6,6 @@ from hl_quant.domain.contracts import (
     NON_TERMINAL_STATES,
     OrderEventType,
     OrderState,
-    TargetIntent,
     fill_dedup_key,
     generate_cloid,
 )
@@ -64,7 +63,6 @@ __all__ = [
     "OrderEventType",
     "generate_cloid",
     "fill_dedup_key",
-    "TargetIntent",
     "MS_PER_HOUR",
     "HIP3_GROWTH_MAKER_FEE_BPS",
     "DEFAULT_HYPERCORE_MAKER_FEE_BPS",

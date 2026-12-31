@@ -21,8 +21,9 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.frames import string_records
-from hl_quant.hl_diagnostics_doctor import _parse_utc_to_ms, canonical_strategy_id
+from hl_quant.diagnostics.standards import _parse_utc_to_ms, canonical_strategy_id
 from hl_quant.diagnostics.counterfactual_coverage import (
+    BIDIRECTIONAL_STRATEGIES as _BIDIRECTIONAL_STRATEGIES,
     HIP3_SCAN_MIN_SPREAD_APR_PCT,
     MIN_VERDICT_COVERAGE,
     _avg_apr_in_window,
@@ -55,7 +56,6 @@ SIX_HOURS_MS = 6 * 3_600_000
 TWENTY_FOUR_HOURS_MS = 24 * 3_600_000
 MAX_OBSERVATION_AGE_MS = 72 * 3_600_000
 
-_BIDIRECTIONAL_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper", "hip3_paper", "boros_paper"})
 _VENUE_SCOPED_STRATEGIES = frozenset({"cex_dex_paper", "cross_dex_paper"})
 
 _DEFAULT_SHADOW_RT_COST_BPS: dict[str, float] = {
@@ -560,8 +560,8 @@ def evaluate_counterfactuals(
 
     # Load previous evaluated entries and durable pending rejected-signal queue
     prev_latest = read_json_safe(latest_path) or {}
-    post_exit_trades: dict[str, dict[str, Any]] = dict(prev_latest.get("post_exit_trades") or {})
-    rejected_gates: dict[str, dict[str, Any]] = dict(prev_latest.get("rejected_gates") or {})
+    post_exit_trades = {k: v for k, v in dict_or_empty(prev_latest.get("post_exit_trades")).items() if isinstance(v, dict)}
+    rejected_gates = {k: v for k, v in dict_or_empty(prev_latest.get("rejected_gates")).items() if isinstance(v, dict)}
     pending_gates: dict[str, dict[str, Any]] = {
         str(k): dict(v)
         for k, v in (prev_latest.get("pending_gates") or {}).items()

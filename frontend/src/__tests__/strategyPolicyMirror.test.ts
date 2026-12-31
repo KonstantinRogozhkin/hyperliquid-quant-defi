@@ -21,7 +21,8 @@ async function repoFile(path: string): Promise<string> {
 }
 
 let schedulerYaml = "";
-let commandsPy = "";
+let carryJobs = "";
+let xsJobs = "";
 let spotPerpCli = "";
 let hip3Cli = "";
 let xsecConfig = "";
@@ -35,13 +36,14 @@ let autopilotConfig = "";
 
 beforeAll(async () => {
   [
-    schedulerYaml, commandsPy, spotPerpCli, hip3Cli, xsecConfig, hip3Config, autopilotYaml, fundYaml, composeYaml,
+    schedulerYaml, carryJobs, xsJobs, spotPerpCli, hip3Cli, xsecConfig, hip3Config, autopilotYaml, fundYaml, composeYaml,
     issuerPeg, yieldStackPy, autopilotConfig,
   ] =
     await Promise.all(
       [
         "config/strategies/scheduler_defaults.yaml",
-        "src/hl_quant/scheduling/commands.py",
+        "src/hl_quant/scheduling/jobs/carry.py",
+        "src/hl_quant/scheduling/jobs/xs.py",
         "scripts/analytics/run_hl_spot_perp_paper_tick.py",
         "scripts/analytics/run_hl_hip3_paper_tick.py",
         "src/hl_quant/alpha/xsec/config.py",
@@ -68,7 +70,7 @@ const typerDefault = (source: string, name: string) =>
   Number(find(source, new RegExp(`^ {4}${name}: float = typer\\.Option\\(\\s*([\\d.]+)`, "m")));
 const dataclassDefault = (source: string, name: string) =>
   Number(find(source, new RegExp(`^ {4}${name}: float = ([\\d.]+)`, "m")));
-const flagDefault = (name: string) => find(commandsPy, new RegExp(`"${name}", (True|False)`)) === "True";
+const flagDefault = (name: string) => find(carryJobs, new RegExp(`"${name}",\\s*(True|False)`)) === "True";
 const cliDefault = (name: string) =>
   Number(find(autopilotYaml, new RegExp(`^ {2}${name}:\\n {4}env: "[^"]+"\\n(?: {4}#.*\\n)*(?: {4}default: "([^"]+)")`, "m")));
 const fundLimit = (name: string) => Number(find(fundYaml, new RegExp(`^ {2}${name}: ([\\d.]+)`, "m")));
@@ -122,7 +124,7 @@ describe("strategy guides quote the running limits", () => {
   });
 
   it("CEX x DEX: number of centralized exchanges", () => {
-    const venues = find(commandsPy, /"HL_CEX_DEX_VENUES",\s*"([^"]+)"/).split(",");
+    const venues = find(carryJobs, /"HL_CEX_DEX_VENUES",\s*"([^"]+)"/).split(",");
     const { en, ru } = texts("cex_dex_paper");
     expect(en).toContain(`and ${venues.length} major centralized exchanges`);
     expect(ru).toContain(`и ${venues.length} крупными`);
@@ -152,7 +154,7 @@ describe("strategy guides quote the running limits", () => {
     expect(en).toContain(`Every ${hours} hours`);
     expect(ru).toContain(`Каждые ${hours} часов`);
     expect(ru).toContain(`Раз в ${hours} часов`);
-    const oiM = Number(find(commandsPy, /"HL_XSEC_ALPHA_MIN_OI_USD", "(\d+)" if use_rl/)) / 1e6;
+    const oiM = Number(find(xsJobs, /"HL_XSEC_ALPHA_MIN_OI_USD", "(\d+)" if use_rl/)) / 1e6;
     expect(en).toContain(`OI >= $${oiM}M`);
     expect(ru).toContain(`>= $${oiM}M`);
     const half = dataclassDefault(xsecConfig, "dd_half_leverage_pct");

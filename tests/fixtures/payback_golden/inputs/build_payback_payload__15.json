@@ -1,0 +1,128 @@
+{
+ "call": "build_payback_payload",
+ "test": "tests/test_audit_live_data_math.py::test_payback_suppresses_disabled_metamodel_and_reconciles_spot_perp",
+ "now_ms": 1798644271372,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "args": [
+  {
+   "__path__": "."
+  }
+ ],
+ "kwargs": {
+  "now_utc": {
+   "__dt__": "2026-12-23T12:00:00+00:00"
+  }
+ },
+ "files": {
+  "hl_metamodel/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 99500.0,\n  \"cum_funding_usd\": -100.0,\n  \"cum_costs_usd\": 400.0,\n  \"positions\": {\n    \"BTC\": {\n      \"hl_weight\": -0.25,\n      \"cex_weight\": 0.25,\n      \"cex_venue\": \"okx\"\n    }\n  }\n}"
+  },
+  "hl_metamodel/ticks.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "equity_usd",
+     "cost_pnl_usd"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "equity_usd": "float64",
+     "cost_pnl_usd": "float64"
+    },
+    "data": [
+     [
+      1797595200000,
+      100000.0,
+      100.0
+     ],
+     [
+      1798027200000,
+      99500.0,
+      300.0
+     ]
+    ]
+   }
+  },
+  "hl_spot_perp_paper/state.json": {
+   "__text__": "{\n  \"starting_capital_usd\": 100000.0,\n  \"equity_usd\": 99940.0,\n  \"cum_funding_usd\": 20.0,\n  \"cum_basis_mtm_usd\": -10.0,\n  \"cum_collateral_yield_usd\": 15.0,\n  \"cum_costs_usd\": 85.0,\n  \"closed_positions_count\": 2,\n  \"positions\": {}\n}"
+  },
+  "hl_spot_perp_paper/trades.parquet": {
+   "__parquet__": {
+    "columns": [
+     "tick_ms",
+     "action",
+     "base_symbol",
+     "cost_usd",
+     "round_trip_cost_usd",
+     "funding_pnl_usd",
+     "basis_pnl_usd",
+     "final_net_pnl_usd",
+     "paid_back"
+    ],
+    "dtypes": {
+     "tick_ms": "int64",
+     "action": "str",
+     "base_symbol": "str",
+     "cost_usd": "float64",
+     "round_trip_cost_usd": "float64",
+     "funding_pnl_usd": "float64",
+     "basis_pnl_usd": "float64",
+     "final_net_pnl_usd": "float64",
+     "paid_back": "object"
+    },
+    "data": [
+     [
+      1798017200000,
+      "OPEN",
+      "BTC",
+      20.0,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1798022200000,
+      "CLOSE",
+      "BTC",
+      20.0,
+      40.0,
+      10.0,
+      -5.0,
+      -20.0,
+      false
+     ],
+     [
+      1798023200000,
+      "OPEN",
+      "ETH",
+      22.5,
+      null,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      1798026200000,
+      "CLOSE",
+      "ETH",
+      22.5,
+      45.0,
+      10.0,
+      -5.0,
+      null,
+      false
+     ]
+    ]
+   }
+  },
+  "hl_worker_status.json": {
+   "__text__": "{\n  \"jobs\": [\n    {\n      \"name\": \"metamodel_paper\",\n      \"enabled\": false,\n      \"state\": \"disabled\"\n    }\n  ]\n}"
+  }
+ }
+}

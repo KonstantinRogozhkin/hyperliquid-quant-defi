@@ -172,6 +172,7 @@ def run_cex_dex_basis_paper_tick(
     *,
     state_dir: Path,
     cfg: CexDexBasisConfig | None = None,
+    entry_filter: Callable[[dict[str, Any]], bool] | None = None,
     now_ms: int | None = None,
     hl_quotes: dict[str, dict[str, float]] | None = None,
     cex_quotes: dict[str, dict[str, dict[str, float]]] | None = None,
@@ -481,6 +482,8 @@ def run_cex_dex_basis_paper_tick(
                 continue
             if used_margin + req_slot_margin > equity * 0.85:
                 break
+            if entry_filter is not None and not entry_filter(cand):
+                continue
             entry_fee = cost_from_bps(
                 eff_cfg.slot_notional_usd, eff_cfg.round_trip_cost_bps(cand["cex_venue"]) / 2.0
             )

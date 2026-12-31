@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import socket
 import sys
+import threading
+from time import monotonic as _monotonic  # bound here: tests patch the ``time`` module
 from typing import Any
 
 # Pin BLAS/OpenMP thread pools before numpy/scipy imports so pytest-xdist (-n auto)
@@ -85,6 +87,22 @@ def _live_stop_watch_without_exchange_marks(monkeypatch: pytest.MonkeyPatch) -> 
     watchers = sys.modules.get("hl_quant.scheduling.watchers")
     if watchers is not None:
         monkeypatch.setattr(watchers.WatchersMixin, "_exchange_marks", lambda self, now_ms: None)
+
+
+@pytest.fixture(autouse=True)
+def _api_threads_end_with_their_test(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Wait for the API's background rebuilds before the patches of the test are undone.
+
+    A rebuild looks its builder up in ``hl_quant.api.app`` when it runs. One that outlives its test calls the builder
+    the *next* test has patched in, with a foreign data root (``tests/test_api_background_threads.py``).
+    """
+    yield
+    deadline = _monotonic() + 30.0
+    for thread in threading.enumerate():
+        if thread.name.startswith("hl-api-"):
+            thread.join(max(0.0, deadline - _monotonic()))
+            if thread.is_alive():
+                pytest.fail(f"API thread {thread.name} is still running 30 s after the test: it would leak into the next one")
 
 
 @pytest.fixture(scope="session", autouse=True)

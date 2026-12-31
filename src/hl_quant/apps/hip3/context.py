@@ -87,6 +87,7 @@ class Hip3Tick:
     reentry_pending: Any = None
     used_margin: Any = None
     uw_snapshot: dict[str, Any] | None = None
+    finzdata_snapshot: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)

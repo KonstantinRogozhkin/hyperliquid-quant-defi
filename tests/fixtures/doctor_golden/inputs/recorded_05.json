@@ -1,0 +1,26 @@
+{
+ "call": "evaluate_system_invariants",
+ "test": "tests/test_wave10_audit_fixes.py::test_inv12_warns_when_halted_by_circuit_breaker_24h",
+ "now_ms": 1798644079061,
+ "env": {
+  "HL_DISABLE_DOTENV": "1",
+  "HL_TESTNET_LIQUIDITY_CTX_SOURCE": "testnet"
+ },
+ "kwargs": {
+  "overview": {
+   "worker_status": {
+    "testnet_execution_enabled": true
+   }
+  },
+  "now_ms": 1798644079061
+ },
+ "file_age_min": {},
+ "files": {
+  "hl_testnet_audit.jsonl": {
+   "__text__": "{\"ts_ms\": 1798644019061, \"status\": \"halted_cb\", \"violations\": [\"circuit_breaker_halted\"], \"orders_placed\": 0, \"target_positions_count\": 0}\n"
+  },
+  "hl_testnet_risk/latest.json": {
+   "__text__": "{\"equity_usd\": 937.55, \"perps_equity_usd\": 937.55, \"spot_usdc_usd\": 0.0}"
+  }
+ }
+}

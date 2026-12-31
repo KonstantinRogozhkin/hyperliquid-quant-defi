@@ -15,7 +15,7 @@ from hl_quant.apps.mm_as.books import parse_bbo_snapshot
 from hl_quant.apps.mm_as.lead_lag import LeadLagEstimator
 from hl_quant.apps.mm_as.models import MMSessionSummary
 from hl_quant.hl_lob_tkan import OnlineTKANEngine, TemporalKANSplineForecaster
-from hl_quant.hl_testnet_executor import AssetSpec, TESTNET_API_URL
+from hl_quant.execution.contracts import TESTNET_API_URL, AssetSpec
 
 
 def benchmark_tick_to_quote_latency(iterations: int = 5_000) -> dict[str, float]:

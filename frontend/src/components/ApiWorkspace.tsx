@@ -10,16 +10,8 @@ import type {
   AuthSessionPayload,
 } from "../types";
 import { ApiEndpointsTable } from "./OpsTables";
+import { buildApiDocsMarkdown as buildDocsMarkdown, type EndpointDoc } from "../apiDocsMarkdown";
 import { useWalletSession } from "../walletSession";
-
-interface EndpointDoc {
-  method: "GET" | "POST";
-  path: string;
-  auth: "public" | "optional_bearer" | "bearer_or_siwe" | "siwe_cookie" | "bearer";
-  summaryEn: string;
-  summaryRu: string;
-  params?: string;
-}
 
 export const API_ENDPOINTS: EndpointDoc[] = [
   {
@@ -48,7 +40,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/overview",
     auth: "public",
-    params: "include=all|summary|anomalies|scheduler|payback",
+    params: "include=all|summary|anomalies|scheduler|payback, view=desk",
     summaryEn: "Full live desk snapshot: paper sleeves, Autopilot state, worker status, artifact freshness, and payback.",
     summaryRu: "Полный снимок деска: бумажные сливы, состояние Autopilot, статус воркера, свежесть артефактов и payback.",
   },
@@ -214,20 +206,9 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     summaryEn: "BTC-deconfounded Testnet post-trade attribution, recent Testnet execution audits, risk probe, and MM session calibration.",
     summaryRu: "Пост-трейд атрибуция Testnet (с очисткой от BTC), последние аудиты исполнений, риск-проба и сессия калибровки MM.",
   },
-  {
-    method: "GET",
-    path: "/api/v1/events/latest",
-    auth: "public",
-    summaryEn: "Latest on-chain event alpha snapshot (whale flows, liquidations) and HyperEVM DeFi lending rates.",
-    summaryRu: "Последний снапшот ончейн-событий (потоки китов, ликвидации) и ставок HyperEVM DeFi.",
-  },
-  {
-    method: "GET",
-    path: "/api/v1/strategies/{strategy_id}",
-    auth: "public",
-    summaryEn: "Detailed strategy tear-sheet: mandate, summary metrics, daily gross/net share price series, positions, and liquidity ladder.",
-    summaryRu: "Детальная карточка стратегии: мандат, сводные метрики, дневная кривая gross/net share price, позиции и лестница ликвидности.",
-  },
+  { method: "GET", path: "/api/v1/events/latest", auth: "public", summaryEn: "Latest on-chain event alpha snapshot (whale flows, liquidations) and HyperEVM DeFi lending rates.", summaryRu: "Последний снапшот ончейн-событий (потоки китов, ликвидации) и ставок HyperEVM DeFi." },
+  { method: "GET", path: "/api/v1/allora/status", auth: "public", params: "hours=12 (1..72)", summaryEn: "Read-only Allora Forge 15m volatility worker status: on-chain confirmed/failed counts, last nonces, forecasts, and OOS R².", summaryRu: "Статус воркеров Allora Forge (15m волатильность): подтверждённые/неудачные ончейн-отправки, последний nonce, прогноз и OOS R²." },
+  { method: "GET", path: "/api/v1/strategies/{strategy_id}", auth: "public", summaryEn: "Detailed strategy tear-sheet: mandate, summary metrics, daily gross/net share price series, positions, and liquidity ladder.", summaryRu: "Детальная карточка стратегии: мандат, сводные метрики, дневная кривая gross/net share price, позиции и лестница ликвидности." },
   {
     method: "GET",
     path: "/api/v1/strategies/{strategy_id}/export.csv",
@@ -279,6 +260,14 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
   {
     method: "GET",
+    path: "/api/v1/nmr-hedge",
+    auth: "public",
+    params: "max_history=180 (max 500)",
+    summaryEn: "Read-only Counter-NMR forward-paper hedge state (Numerai stake, Bybit UTA hedge, Hyperliquid Bear CTA, liquidation headroom, and ledger history).",
+    summaryRu: "Read-only состояние бумажного хеджа Counter-NMR (стейк Numerai, хедж Bybit UTA, Bear CTA Hyperliquid, запас до ликвидации и история журнала).",
+  },
+  {
+    method: "GET",
     path: "/api/v1/metrics",
     auth: "optional_bearer",
     summaryEn: "Prometheus / OpenMetrics text exposition for Grafana dashboards and Alertmanager rules (supports optional Bearer auth when HL_METRICS_BEARER_TOKEN is configured).",
@@ -307,118 +296,8 @@ export const API_ENDPOINTS: EndpointDoc[] = [
   },
 ];
 
-function escapeMarkdownTableCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
-}
-
 export function buildApiDocsMarkdown(baseUrl: string, lang: Lang, token?: string | null): string {
-  const cleanBase = baseUrl.replace(/\/+$/, "");
-  const tok = token?.trim() || "<YOUR_READ_ONLY_TOKEN>";
-  const isRu = lang === "ru";
-
-  const lines: string[] = [
-    isRu ? "# Hyperliquid Quant DeFi — Read-Only API Документация" : "# Hyperliquid Quant DeFi — Read-Only API Reference",
-    "",
-    isRu
-      ? `Базовый URL: \`${cleanBase}\``
-      : `Base URL: \`${cleanBase}\``,
-    "",
-    isRu ? "## 1. Авторизация (Read-Only Bearer Token)" : "## 1. Authentication (Read-Only Bearer Token)",
-    "",
-    isRu
-      ? "Токен выдаётся после входа через MetaMask (SIWE, `personal_sign`, без газа) и имеет права **только на чтение статистики (`scope: stats:read`)** — никаких торговых операций или доступа к приватным ключам."
-      : "Tokens are minted after MetaMask SIWE authentication (`personal_sign`, zero gas) and carry **read-only statistics permissions (`scope: stats:read`)** — zero trading actions or private key access.",
-    "",
-    "```bash",
-    `export HL_API_TOKEN="${tok}"`,
-    "",
-    isRu ? "# Проверка токена" : "# Verify token",
-    `curl -fsS -H "Authorization: Bearer $HL_API_TOKEN" "${cleanBase}/api/v1/auth/api-token/verify"`,
-    "",
-    isRu ? "# Чтение живого аккаунта Hyperliquid (Mainnet)" : "# Read live Hyperliquid account (Mainnet)",
-    `curl -fsS -H "Authorization: Bearer $HL_API_TOKEN" "${cleanBase}/api/v1/live/account?network=mainnet"`,
-    "```",
-    "",
-    isRu ? "## 2. Быстрый старт на Python (`httpx`)" : "## 2. Python Quick-Start (`httpx`)",
-    "",
-    "```python",
-    "import httpx",
-    "",
-    `BASE_URL = "${cleanBase}"`,
-    `TOKEN = "${tok}"`,
-    'headers = {"Authorization": f"Bearer {TOKEN}"}',
-    "",
-    "with httpx.Client(base_url=BASE_URL, headers=headers, timeout=15.0) as client:",
-    '    verify = client.get("/api/v1/auth/api-token/verify").json()',
-    '    account = client.get("/api/v1/live/account", params={"network": "mainnet"}).json()',
-    '    analytics = client.get("/api/v1/analytics").json()',
-    '    trades = client.get("/api/v1/trades", params={"status": "closed", "limit": 50}).json()',
-    '    doctor = client.get("/api/v1/diagnostics/doctor", params={"window": "24h"}).json()',
-    '    gates = client.get("/api/v1/diagnostics/gates", params={"window": "24h"}).json()',
-    '    attribution = client.get("/api/v1/autopilot/attribution").json()',
-    '    mm_diag = client.get("/api/v1/mm/diagnostics").json()',
-    '    recon = client.get("/api/v1/live/reconciliation-bridge", params={"window": "7d"}).json()',
-    '    stress = client.get("/api/v1/risk/stress").json()',
-    "```",
-    "",
-    isRu ? "## 3. Эндпоинты (Read-Only)" : "## 3. Read-Only Endpoints",
-    "",
-    isRu
-      ? "| Метод | Путь | Авторизация | Параметры | Описание |"
-      : "| Method | Path | Auth | Query Params | Description |",
-    "| --- | --- | --- | --- | --- |",
-  ];
-
-  for (const ep of API_ENDPOINTS) {
-    const authLabel =
-      ep.auth === "bearer"
-        ? "Bearer `hlro_...`"
-        : ep.auth === "bearer_or_siwe"
-          ? "Bearer `hlro_...` / SIWE"
-          : ep.auth === "siwe_cookie"
-            ? "SIWE Cookie"
-            : ep.auth === "optional_bearer"
-              ? isRu
-                ? "Публичный / опц. Bearer (`HL_METRICS_BEARER_TOKEN`)"
-                : "Public / Optional Bearer (`HL_METRICS_BEARER_TOKEN`)"
-              : isRu
-                ? "Публичный (Read-Only)"
-                : "Public (Read-Only)";
-    const desc = escapeMarkdownTableCell(isRu ? ep.summaryRu : ep.summaryEn);
-    const params = ep.params ? `\`${escapeMarkdownTableCell(ep.params)}\`` : "—";
-    lines.push(
-      `| \`${escapeMarkdownTableCell(ep.method)}\` | \`${escapeMarkdownTableCell(ep.path)}\` | ${escapeMarkdownTableCell(authLabel)} | ${params} | ${desc} |`,
-    );
-  }
-
-  lines.push(
-    "",
-    isRu ? "## 4. Примеры запросов (`curl`)" : "## 4. Example Requests (`curl`)",
-    "",
-    "```bash",
-    isRu ? "# Сводка и аналитика портфеля" : "# Portfolio overview & analytics leaderboard",
-    `curl -fsS "${cleanBase}/api/v1/overview"`,
-    `curl -fsS "${cleanBase}/api/v1/analytics"`,
-    "",
-    isRu ? "# Журнал сделок, timeline и квантовая диагностика" : "# Trade journal, timeline & quant diagnostics",
-    `curl -fsS "${cleanBase}/api/v1/trades?status=closed&limit=100"`,
-    `curl -fsS "${cleanBase}/api/v1/diagnostics/doctor?window=24h"`,
-    `curl -fsS "${cleanBase}/api/v1/diagnostics/gates?window=24h"`,
-    `curl -fsS "${cleanBase}/api/v1/mm/diagnostics"`,
-    `curl -fsS "${cleanBase}/api/v1/live/reconciliation-bridge?window=7d"`,
-    "",
-    isRu ? "# Разбор P&L Autopilot, стресс-тесты и CSV-выгрузка стратегии" : "# Autopilot attribution, stress tests & strategy CSV export",
-    `curl -fsS "${cleanBase}/api/v1/autopilot/attribution"`,
-    `curl -fsS "${cleanBase}/api/v1/risk/stress"`,
-    `curl -fsS "${cleanBase}/api/v1/strategies/autopilot/export.csv"`,
-    "",
-    isRu ? "# Prometheus-метрики и информация о сборке" : "# Prometheus metrics & build metadata",
-    `curl -fsS "${cleanBase}/api/v1/metrics"`,
-    `curl -fsS "${cleanBase}/api/v1/build-info.json"`,
-    "```",
-    "",
-  );
-  return lines.join("\n");
+  return buildDocsMarkdown(API_ENDPOINTS, baseUrl, lang, token);
 }
 
 export function ApiWorkspace({

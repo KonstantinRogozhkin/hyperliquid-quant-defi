@@ -2,10 +2,8 @@
 
 Covers:
 1. ``hl_quant.portfolio.regimes``: 4-regime soft classification, exact probability
-   normalization, monotonicity across stress/funding axes, temperature scaling,
-   regime-blended covariance PSD guarantee + correlation inflation, and alpha blending.
-2. ``hl_quant.portfolio.bayes_cusum``: Empirical Bayes small-sample vs large-sample
-   Sharpe shrinkage, confidence bounds, and Page CUSUM healthy -> warn -> quarantine
+   normalization, monotonicity across stress/funding axes and temperature scaling.
+2. ``hl_quant.portfolio.bayes_cusum``: Page CUSUM healthy -> warn -> quarantine
    progression with continuous cliff-free budget scaling.
 3. ``hl_quant.portfolio.capacity_shortfall``: concave square-root marginal capacity
    (exact 1.5x marginal-to-average impact ratio), non-sign-flipping shortfall haircut,
@@ -27,14 +25,10 @@ from hl_quant.portfolio import (
     SLEEVE_FAMILIES,
     CapacityShortfallConfig,
     CusumDecayConfig,
-    EmpiricalBayesConfig,
     RegimeFeatures,
     apply_shortfall_haircut_bps,
-    blend_regime_alpha,
-    blend_regime_covariance,
     classify_market_regime,
     compute_dynamic_idle_floor_release,
-    compute_empirical_bayes_sharpe,
     compute_marginal_capacity_apr_pct,
     compute_rosm_hurdle_adjusted_alpha_bps,
     evaluate_cusum_alpha_decay,
@@ -151,88 +145,11 @@ class TestRegimes:
         flat = classify_market_regime(feats, temperature=3.0)
         assert sharp.probabilities[sharp.dominant_regime] > flat.probabilities[flat.dominant_regime]
 
-    def test_blend_regime_covariance_is_symmetric_psd_and_inflates_in_stress(self) -> None:
-        base_cov = np.array(
-            [
-                [0.04, 0.01, -0.005],
-                [0.01, 0.09, 0.006],
-                [-0.005, 0.006, 0.0225],
-            ],
-            dtype=float,
-        )
-        calm = classify_market_regime(
-            RegimeFeatures(btc_dvol=48.0, median_funding_apr_pct=18.0, funding_dispersion_apr_pct=16.0)
-        )
-        shock = classify_market_regime(
-            RegimeFeatures(
-                btc_dvol=100.0,
-                median_funding_apr_pct=-10.0,
-                cross_sectional_vol_pct=90.0,
-            )
-        )
-        cov_calm = blend_regime_covariance(base_cov, calm)
-        cov_shock = blend_regime_covariance(base_cov, shock)
 
-        for mat in (cov_calm, cov_shock):
-            assert mat.shape == (3, 3)
-            assert np.allclose(mat, mat.T, atol=1e-12)
-            eigvals = np.linalg.eigvalsh(mat)
-            assert float(np.min(eigvals)) >= -1e-12
-
-        # Diagonal variances and trace increase strictly under vol shock.
-        assert np.all(np.diag(cov_shock) > np.diag(cov_calm))
-        # Off-diagonal correlations move upward toward 1 in vol shock.
-        corr_calm = cov_calm / np.outer(np.sqrt(np.diag(cov_calm)), np.sqrt(np.diag(cov_calm)))
-        corr_shock = cov_shock / np.outer(np.sqrt(np.diag(cov_shock)), np.sqrt(np.diag(cov_shock)))
-        assert corr_shock[0, 2] > corr_calm[0, 2]
-        assert corr_shock[0, 1] > corr_calm[0, 1]
-
-        # Non-PSD input is repaired cleanly to PSD.
-        bad_cov = np.array([[1.0, 1.5], [1.5, 1.0]], dtype=float)
-        repaired = blend_regime_covariance(bad_cov, calm)
-        assert float(np.min(np.linalg.eigvalsh(repaired))) >= -1e-12
-
-        with pytest.raises(ValueError):
-            blend_regime_covariance(np.ones((2, 3)), calm)
-
-    def test_blend_regime_alpha_scales_known_and_preserves_unknown_families(self) -> None:
-        shock = classify_market_regime(
-            RegimeFeatures(btc_dvol=98.0, cross_sectional_vol_pct=90.0)
-        )
-        base = {"carry": 20.0, "crisis_cta": 10.0, "custom_family": 7.5}
-        blended = blend_regime_alpha(base, shock)
-        assert blended["carry"] < base["carry"]
-        assert blended["crisis_cta"] > base["crisis_cta"]
-        assert math.isclose(blended["custom_family"], 7.5, abs_tol=1e-12)
+# --------------------------------------------------------------------------- 2. CUSUM
 
 
-# --------------------------------------------------------------------------- 2. Bayes & CUSUM
-
-
-class TestEmpiricalBayesAndCusum:
-    def test_empirical_bayes_shrinkage_small_vs_large_sample(self) -> None:
-        cfg = EmpiricalBayesConfig(prior_sharpe=0.6, prior_strength_n_eff=20.0)
-        small = compute_empirical_bayes_sharpe("new_sleeve", raw_sharpe=3.0, n_eff_trades=2.0, config=cfg)
-        medium = compute_empirical_bayes_sharpe("mid_sleeve", raw_sharpe=3.0, n_eff_trades=20.0, config=cfg)
-        large = compute_empirical_bayes_sharpe("mature_sleeve", raw_sharpe=3.0, n_eff_trades=200.0, config=cfg)
-
-        assert math.isclose(small.shrinkage_weight, 2.0 / 22.0, rel_tol=1e-12)
-        assert math.isclose(medium.shrinkage_weight, 0.5, rel_tol=1e-12)
-        assert math.isclose(large.shrinkage_weight, 200.0 / 220.0, rel_tol=1e-12)
-
-        assert cfg.prior_sharpe < small.posterior_sharpe < medium.posterior_sharpe < large.posterior_sharpe < 3.0
-        assert 0.25 <= small.confidence_scale <= medium.confidence_scale <= large.confidence_scale <= 1.25
-
-        zero_obs = compute_empirical_bayes_sharpe("empty", raw_sharpe=5.0, n_eff_trades=0.0, config=cfg)
-        assert math.isclose(zero_obs.posterior_sharpe, cfg.prior_sharpe, abs_tol=1e-12)
-        assert math.isclose(zero_obs.confidence_scale, 1.0, abs_tol=1e-12)
-
-        # Clipping & lower confidence floor on extreme negative Sharpe.
-        bad = compute_empirical_bayes_sharpe("bad", raw_sharpe=-10.0, n_eff_trades=1000.0, config=cfg)
-        assert math.isclose(bad.posterior_sharpe, cfg.min_shrunk_sharpe, abs_tol=1e-12)
-        assert math.isclose(bad.confidence_scale, 0.25, abs_tol=1e-12)
-        assert bad.to_dict()["sleeve_id"] == "bad"
-
+class TestCusum:
     def test_cusum_progression_healthy_warn_quarantine_and_continuity(self) -> None:
         cfg = CusumDecayConfig(
             reference_drift_k=0.25,

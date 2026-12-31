@@ -8,13 +8,21 @@ only unquoted for now has to be told apart before the tick prices anything.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import math
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
-from hl_quant.portfolio.yield_stack_mix import MS_PER_DAY, InstrumentQuote, PtMark, runs_off, series_mark
+from hl_quant.portfolio.issuer_peg import IssuerPegs
+from hl_quant.portfolio.yield_stack_mix import (
+    MS_PER_DAY,
+    InstrumentQuote,
+    PtMark,
+    in_series,
+    runs_off,
+    series_mark,
+)
 
 # A held issuer is sold as gone only after this many different snapshots in a row without it.
 MISSING_CONFIRM_SNAPSHOTS = 3
@@ -128,3 +136,55 @@ def carry_unquoted_held_lots(state: dict[str, Any], t0_info: dict[str, Any], *, 
         "yield_stack_healthy": bool(t0_info.get("yield_stack_healthy")) or not aprs,
         "yield_stack_unquoted": sorted(carried),
     }
+
+
+def _takes_new_money(p: str, lot: Mapping[str, Any], quotes: Iterable[Mapping[str, Any]], *, offered: bool, now_ms: int) -> bool:
+    """Whether the scan offers the very instrument, and for a PT the very series, that the lot of issuer ``p`` holds."""
+    rows = [q for q in quotes if q.get("group") == p]
+    if not rows or not lot.get("instrument"):
+        return offered
+    maturity = as_int(lot.get("maturity_ms"))
+    return any(
+        q.get("tradable")
+        and q.get("instrument_id") == lot.get("instrument")
+        and (not maturity or in_series(q.get("days_to_maturity"), maturity, now_ms))
+        for q in rows
+    )
+
+
+def with_held_lots(
+    state: Mapping[str, Any], t0_info: dict[str, Any], *, now_ms: int, runoff_days: float = 15.0
+) -> dict[str, Any]:
+    """``t0_info`` with what the held lots that need not be sold weigh in the fund (``yield_stack_held_weights``).
+
+    An entry filter decides what may be bought, not what happens to a lot. Two PTs that came within 14 days of maturity
+    in one hour took their issuers out of the stack's cap, and the fund sold 15% of its NAV for good. A lot counts while
+    it has a live quote or runs to its maturity, the same lots ``resolve_held_mix`` holds; one whose coin broke does not.
+    Lots closed to new money are named in the pegs (``IssuerPegs.closed``), so that a larger stack leaves them alone.
+    One without a quote of its own is closed too: its last mark is not a price to buy at.
+    A stack with offers that still reads as unhealthy is under a peg alert: it is left as before.
+    """
+    stack_usd = as_float(dict_or_empty(state.get("sleeve_allocations_usd")).get("hyperevm_yield_stack"))
+    nav = as_float(state.get("gross_equity_usd"))
+    held, lots = dict_or_empty(state.get("yield_stack_held_mix")), dict_or_empty(state.get("yield_stack_held_lots"))
+    aprs = dict_or_empty(t0_info.get("yield_stack_protocol_aprs"))
+    peg_alert = bool(aprs) and not t0_info.get("yield_stack_healthy")
+    if stack_usd <= 0.0 or nav <= 0.0 or not held or not lots or peg_alert:
+        return t0_info
+    quotes = [q for q in dict_or_empty(t0_info.get("yield_stack_instrument_quotes")).values() if isinstance(q, dict)]
+    quoted = {*aprs, *(str(q.get("group")) for q in quotes)}
+    marks, unquoted = held_pt_marks(t0_info), set(t0_info.get("yield_stack_unquoted") or ())
+    pegs = t0_info.get("yield_stack_pegs") or IssuerPegs()
+    weights: dict[str, float] = {}
+    closed: set[str] = set()
+    for p, share in held.items():
+        lot = dict_or_empty(lots.get(p))
+        maturity = as_int(lot.get("maturity_ms"))
+        if as_float(share) <= 1e-9 or p in pegs.exits or 0 < maturity <= now_ms:
+            continue
+        if p in quoted or runs_off(lot, now_ms, runoff_days) or series_mark(marks, lot) is not None:
+            weights[p] = as_float(share) * stack_usd / nav
+            if p in unquoted or not _takes_new_money(p, lot, quotes, offered=p in aprs, now_ms=now_ms):
+                closed.add(p)
+    out = {**t0_info, "yield_stack_held_weights": weights}
+    return {**out, "yield_stack_pegs": replace(pegs, closed=frozenset(closed))} if closed else out

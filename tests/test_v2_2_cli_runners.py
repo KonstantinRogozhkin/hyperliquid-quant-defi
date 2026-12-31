@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from hl_quant.low_latency_runner import LowLatencyRunnerConfig
+from hl_quant.apps.low_latency_runner import LowLatencyRunnerConfig
 from hl_quant.market_data_bus import (
     MarketDataBus,
     SharedMarketSnapshotStore,

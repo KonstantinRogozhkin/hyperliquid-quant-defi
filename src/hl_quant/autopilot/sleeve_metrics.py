@@ -19,13 +19,16 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.parquet import read_parquet_file
 from hl_quant.domain.mm_universe import last_mm_universe, markout_60s_of_all_fills_bps
+from hl_quant.domain.strategy_registry import allocator_tick_dirs, carry_sleeve_ids
 from hl_quant.autopilot.config import logger
+from hl_quant.portfolio.book_ledger import book_start_ms
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.portfolio.pt_series import PT_SERIES_FILE
 from hl_quant.portfolio.tick_spacing import spaced_ticks
 from hl_quant.portfolio.yield_stack_feed import pt_marks
 from hl_quant.portfolio.yield_stack_mix import mark_only_quotes, parse_instrument_quote
+from hl_quant.autopilot.reserve_yield import compute_tier0_lending_apr_from_snapshots
 from hl_quant.autopilot.sleeve_quality import _read_sleeve_epoch_start_equity_usd, _slice_current_config_epoch
 from hl_quant.autopilot.treasury import extract_ticks_parquet_z_returns, tier0_apr_history
 from hl_quant.autopilot.market_data import _metamodel_position_gross
@@ -91,11 +94,6 @@ def _weighted_positions_carry_apr_pct(
     idle_yield_usd = max(0.0, swept_usd) * (max(0.0, reserve_apr_pct) / 100.0)
     total_apr = ((annual_carry_usd + idle_yield_usd) / max(equity_usd, 1.0)) * 100.0
     return round(max(-25.0, min(100.0, total_apr)), 2)
-
-
-def _read_sleeve_tick_returns(ticks_path: Path, eq_col: str = "equity_usd") -> list[float]:
-    """Raw per-tick sleeve returns (see :func:`_read_sleeve_tick_returns_with_dt` for intervals)."""
-    return _read_sleeve_tick_returns_with_dt(ticks_path, eq_col)[0]
 
 
 def _read_sleeve_tick_returns_with_dt(
@@ -256,29 +254,9 @@ def _mm_as_dir(data_root: Path) -> Path:
 
 def sleeve_ticks_paths(data_root: Path) -> dict[str, Path]:
     """Each tracked sleeve's ``ticks.parquet`` (the source of its ``full_returns`` track)."""
-    return {
-        "spot_perp_paper": data_root / "hl_spot_perp_paper" / "ticks.parquet",
-        "cross_dex_paper": data_root / "hl_cross_dex_paper" / "ticks.parquet",
-        "cex_dex_paper": data_root / "hl_cex_dex_paper" / "ticks.parquet",
-        "stat_arb_paper": data_root / "hl_stat_arb_paper" / "ticks.parquet",
-        "hip3_paper": data_root / "hl_hip3_paper" / "ticks.parquet",
-        "boros_paper": data_root / "hl_boros_paper" / "ticks.parquet",
-        "micro_alpha_paper": data_root / "hl_micro_alpha_paper" / "ticks.parquet",
-        "xsec_alpha_paper": data_root / "hl_xsec_alpha_paper" / "ticks.parquet",
-        "xs_funding_shock_paper": data_root / "hl_xs_funding_shock_paper" / "ticks.parquet",
-        "xs_session_vol_paper": data_root / "hl_xs_session_vol_paper" / "ticks.parquet",
-        "xs_clv_pressure_paper": data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet",
-        "xs_funding_vr_paper": data_root / "hl_xs_funding_vr_paper" / "ticks.parquet",
-        "promoted_alpha_pool_paper": data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet",
-        "metamodel_paper": data_root / "hl_metamodel" / "ticks.parquet",
-        "mm_as_sleeve": _mm_as_dir(data_root) / "ticks.parquet",
-        "options_vrp_paper": data_root / "hl_options_vrp_paper" / "ticks.parquet",
-        "hip3_tradfi_mm_paper": data_root / "hl_hip3_tradfi_mm_paper" / "ticks.parquet",
-        "hip3_equity_rv_paper": data_root / "hl_hip3_equity_rv_paper" / "ticks.parquet",
-        "cex_dex_basis_paper": data_root / "hl_cex_dex_basis_paper" / "ticks.parquet",
-        "crowding_fade_paper": data_root / "hl_crowding_fade_paper" / "ticks.parquet",
-        "hlp_flow_liq_paper": data_root / "hl_hlp_flow_liq_paper" / "ticks.parquet",
-    }
+    dirs = {name: data_root / folder for name, folder in allocator_tick_dirs().items()}
+    dirs["mm_as_sleeve"] = _mm_as_dir(data_root)
+    return {name: folder / "ticks.parquet" for name, folder in dirs.items()}
 
 
 def compute_liquidity_ladder(
@@ -327,6 +305,22 @@ def compute_liquidity_ladder(
     }
 
 
+def _read_book(folder: Path) -> dict[str, Any] | None:
+    """State of a paper book, or ``None`` when it has no finite ``equity_usd``.
+
+    A book without its own equity has no size: at a round default it would be marked against its last real equity, and
+    the fund would book the difference as a loss.
+    """
+    doc = read_json_safe(folder / "state.json")
+    return doc if isinstance(doc, dict) and math.isfinite(as_float(doc.get("equity_usd"), math.nan)) else None
+
+
+def _ledger_clock(doc: dict[str, Any], ticks: Path) -> dict[str, int]:
+    """The book's first and last full tick (``portfolio.book_ledger``)."""
+    last = max(as_int(doc.get("last_tick_ms")), as_int(doc.get("last_clamped_ms")))
+    return {"ledger_start_ms": book_start_ms(doc, ticks), "ledger_tick_ms": last}
+
+
 def collect_desk_sleeve_metrics(
     data_root: Path,
     *,
@@ -347,12 +341,12 @@ def collect_desk_sleeve_metrics(
         )
 
     # 1. Spot + Perp (+ 10% HLP)
-    sp_st = read_json_safe(data_root / "hl_spot_perp_paper" / "state.json")
+    sp_st = _read_book(data_root / "hl_spot_perp_paper")
     sp_rets, sp_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_spot_perp_paper" / "ticks.parquet")
     if sp_st:
         rt = dict_or_empty(sp_st.get("risk_telemetry"))
         sp_pos = dict_or_empty(sp_st.get("positions"))
-        sp_eq = max(as_float(sp_st.get("equity_usd"), 100_000.0), 1.0)
+        sp_eq = max(as_float(sp_st.get("equity_usd")), 1.0)
         sp_swept = _swept_usd(sp_st)
         sp_free = max(0.0, as_float(sp_st.get("free_cash_usd"), sp_eq if (not sp_pos and sp_swept <= 0.0) else 0.0))
         sp_hlp_usd = max(0.0, as_float(sp_st.get("hlp_reserve_usd"), 0.0))
@@ -392,11 +386,11 @@ def collect_desk_sleeve_metrics(
         }
 
     # 2. Cross-DEX Paper v2 (HL x Lighter x Extended)
-    cd_st = read_json_safe(data_root / "hl_cross_dex_paper" / "state.json")
+    cd_st = _read_book(data_root / "hl_cross_dex_paper")
     cd_rets, cd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cross_dex_paper" / "ticks.parquet")
     if cd_st:
         cd_pos = dict_or_empty(cd_st.get("positions"))
-        cd_eq = max(as_float(cd_st.get("equity_usd"), 50_000.0), 1.0)
+        cd_eq = max(as_float(cd_st.get("equity_usd")), 1.0)
         cd_gross = sum(
             (
                 max(0.0, as_float(p.get("hl_notional_usd"))) + max(0.0, as_float(p.get("other_notional_usd")))
@@ -457,12 +451,12 @@ def collect_desk_sleeve_metrics(
             out["cross_dex_paper"]["apr_pct"] = cd_live_apr
 
     # 2b. CEX x DEX Multi-Venue Paper (HL x OKX/Bybit/Binance)
-    cxd_st = read_json_safe(data_root / "hl_cex_dex_paper" / "state.json")
+    cxd_st = _read_book(data_root / "hl_cex_dex_paper")
     cxd_rets, cxd_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_cex_dex_paper" / "ticks.parquet")
     if cxd_st:
         cxd_rt = dict_or_empty(cxd_st.get("risk_telemetry"))
         cxd_pos = dict_or_empty(cxd_st.get("positions"))
-        cxd_eq = max(as_float(cxd_st.get("equity_usd"), 100_000.0), 1.0)
+        cxd_eq = max(as_float(cxd_st.get("equity_usd")), 1.0)
         cxd_swept = _swept_usd(cxd_st)
         cxd_free = max(0.0, as_float(cxd_st.get("free_cash_usd"), cxd_eq if (not cxd_pos and cxd_swept <= 0.0) else 0.0))
         cxd_unalloc = min(cxd_eq, cxd_free + cxd_swept)
@@ -508,12 +502,12 @@ def collect_desk_sleeve_metrics(
             out["cex_dex_paper"]["apr_pct"] = cxd_live_apr
 
     # 2c. Zero-Beta Stat-Arb Pairs Paper (HyperCore mean-reversion)
-    sa_st = read_json_safe(data_root / "hl_stat_arb_paper" / "state.json")
+    sa_st = _read_book(data_root / "hl_stat_arb_paper")
     sa_rets, sa_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_stat_arb_paper" / "ticks.parquet")
     if sa_st:
         sa_rt = dict_or_empty(sa_st.get("risk_telemetry"))
         sa_pos = dict_or_empty(sa_st.get("positions"))
-        sa_eq = max(as_float(sa_st.get("equity_usd"), 100_000.0), 1.0)
+        sa_eq = max(as_float(sa_st.get("equity_usd")), 1.0)
         sa_swept = _swept_usd(sa_st)
         sa_free = max(0.0, as_float(sa_st.get("free_cash_usd"), sa_eq if (not sa_pos and sa_swept <= 0.0) else 0.0))
         sa_unalloc = min(sa_eq, sa_free + sa_swept)
@@ -536,11 +530,11 @@ def collect_desk_sleeve_metrics(
         }
 
     # 3. HIP-3 Cross-Builder Split-Margin Paper
-    h3_st = read_json_safe(data_root / "hl_hip3_paper" / "state.json")
+    h3_st = _read_book(data_root / "hl_hip3_paper")
     h3_rets, h3_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_hip3_paper" / "ticks.parquet")
     if h3_st:
         h3_pos = dict_or_empty(h3_st.get("positions"))
-        h3_eq = max(as_float(h3_st.get("equity_usd"), 50_000.0), 1.0)
+        h3_eq = max(as_float(h3_st.get("equity_usd")), 1.0)
         h3_gross = sum(
             (
                 max(0.0, as_float(p.get("short_notional_usd"))) + max(0.0, as_float(p.get("long_notional_usd")))
@@ -595,14 +589,14 @@ def collect_desk_sleeve_metrics(
             out["hip3_paper"]["apr_pct"] = h3_live_apr
 
     # 4. Metamodel Paper (Observation-only unless positive live OOS Sharpe)
-    mm_st = read_json_safe(data_root / "hl_metamodel" / "state.json")
+    mm_st = _read_book(data_root / "hl_metamodel")
     mm_rets, mm_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_metamodel" / "ticks.parquet")
     if mm_st:
         mm_pos = dict_or_empty(mm_st.get("positions"))
         mm_lev = sum(_metamodel_position_gross(p) for p in mm_pos.values() if isinstance(p, dict))
         out["metamodel_paper"] = {
             "active": True,
-            "equity_usd": as_float(mm_st.get("equity_usd"), 100_000.0),
+            "equity_usd": as_float(mm_st.get("equity_usd")),
             "starting_capital_usd": as_float(mm_st.get("starting_capital_usd"), 100_000.0),
             "leverage": round(mm_lev, 3),
             "net_exposure_frac": round(
@@ -674,11 +668,11 @@ def collect_desk_sleeve_metrics(
         }
 
     # 4c. Pendle Boros YU Paper
-    boros_st = read_json_safe(data_root / "hl_boros_paper" / "state.json")
+    boros_st = _read_book(data_root / "hl_boros_paper")
     boros_rets, boros_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_boros_paper" / "ticks.parquet")
     if boros_st:
         b_pos = dict_or_empty(boros_st.get("positions"))
-        b_eq = max(as_float(boros_st.get("equity_usd"), 100_000.0), 1.0)
+        b_eq = max(as_float(boros_st.get("equity_usd")), 1.0)
         b_collat = as_float(boros_st.get("collateral_used_usd"), 0.0)
         b_dep = round(min(1.0, max(0.0, b_collat / b_eq)), 6) if "collateral_used_usd" in boros_st else (1.0 if b_pos else 0.0)
         b_swept = _swept_usd(boros_st)
@@ -732,12 +726,12 @@ def collect_desk_sleeve_metrics(
             out["boros_paper"]["apr_pct"] = b_live_apr
 
     # 4d. Micro-Alpha (:00 + H2) Paper
-    ma_st = read_json_safe(data_root / "hl_micro_alpha_paper" / "state.json")
+    ma_st = _read_book(data_root / "hl_micro_alpha_paper")
     ma_rets, ma_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_micro_alpha_paper" / "ticks.parquet")
     if ma_st:
         ma_pos = dict_or_empty(ma_st.get("positions"))
         ma_spos = dict_or_empty(ma_st.get("settlement_positions"))
-        ma_eq = max(as_float(ma_st.get("equity_usd"), 100_000.0), 1.0)
+        ma_eq = max(as_float(ma_st.get("equity_usd")), 1.0)
         ma_ntl = as_float(ma_st.get("gross_notional_usd"), 0.0)
         if ma_ntl <= 0.0 and (ma_pos or ma_spos):
             ma_ntl = sum(
@@ -783,17 +777,17 @@ def collect_desk_sleeve_metrics(
         ) + len(ma_spos)
 
     # 4e. Ultra-Liquid Cross-Sectional Alpha, Funding-Shock, US-Session/Vol-Surge, CLV-14 & Funding-VR Paper Sleeves
-    xs_st = read_json_safe(data_root / "hl_xsec_alpha_paper" / "state.json")
+    xs_st = _read_book(data_root / "hl_xsec_alpha_paper")
     xs_rets, xs_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xsec_alpha_paper" / "ticks.parquet")
-    xsfs_st = read_json_safe(data_root / "hl_xs_funding_shock_paper" / "state.json")
+    xsfs_st = _read_book(data_root / "hl_xs_funding_shock_paper")
     xsfs_rets, xsfs_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_funding_shock_paper" / "ticks.parquet")
-    xssv_st = read_json_safe(data_root / "hl_xs_session_vol_paper" / "state.json")
+    xssv_st = _read_book(data_root / "hl_xs_session_vol_paper")
     xssv_rets, xssv_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_session_vol_paper" / "ticks.parquet")
-    xsclv_st = read_json_safe(data_root / "hl_xs_clv_pressure_paper" / "state.json")
+    xsclv_st = _read_book(data_root / "hl_xs_clv_pressure_paper")
     xsclv_rets, xsclv_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_clv_pressure_paper" / "ticks.parquet")
-    xsfvr_st = read_json_safe(data_root / "hl_xs_funding_vr_paper" / "state.json")
+    xsfvr_st = _read_book(data_root / "hl_xs_funding_vr_paper")
     xsfvr_rets, xsfvr_rets_dt = _read_sleeve_tick_returns_with_dt(data_root / "hl_xs_funding_vr_paper" / "ticks.parquet")
-    pap_st = read_json_safe(data_root / "hl_promoted_alpha_pool_paper" / "state.json")
+    pap_st = _read_book(data_root / "hl_promoted_alpha_pool_paper")
     pap_ticks_path = data_root / "hl_promoted_alpha_pool_paper" / "ticks.parquet"
     pap_rets, pap_rets_dt = _read_sleeve_tick_returns_with_dt(pap_ticks_path)
     for xs_name, s_doc, s_rets, s_dts, venue_lbl in (
@@ -806,7 +800,7 @@ def collect_desk_sleeve_metrics(
     ):
         if s_doc:
             xs_pos = dict_or_empty(s_doc.get("positions"))
-            xs_eq = max(as_float(s_doc.get("equity_usd"), 50_000.0), 1.0)
+            xs_eq = max(as_float(s_doc.get("equity_usd")), 1.0)
             xs_locked = as_float(s_doc.get("margin_locked_usd"), 0.0)
             xs_ntl = as_float(s_doc.get("gross_notional_usd"), 0.0)
             xs_dep = (
@@ -866,67 +860,18 @@ def collect_desk_sleeve_metrics(
             if oc and as_float(oc.get("hlp_apr_pct")) != 0.0:
                 hlp_apr = as_float(oc.get("hlp_apr_pct"))
 
-    from hl_quant.hl_hyperevm_yield_stack import (
-        is_allocatable_yield_stack_strategy,
-        is_tier0_lending_pool_eligible,
-    )
-
-    tier0_candidates: list[float] = []
-    cross_chain_tier0: list[float] = []
-    morpho_apy = as_float(ys_inputs.get("morpho_feusd_apy_pct"))
-    morpho_tvl = ys_inputs.get("morpho_feusd_tvl_usd")
-    if morpho_apy > 0.0 and (morpho_tvl is None or as_float(morpho_tvl) >= tier0_lending_min_tvl_usd):
-        tier0_candidates.append(min(25.0, morpho_apy))
-    for apy_key, tvl_key in (
-        ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-        ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-        ("morpho_feusdt0_apy_pct", "morpho_feusdt0_tvl_usd"),
-        ("hyperbeat_usdc_apy_pct", "hyperbeat_usdc_tvl_usd"),
-        ("felix_feusd_stability_apy_pct", "felix_feusd_stability_tvl_usd"),
-        ("hyperliquid_earn_usdc_apy_pct", "hyperliquid_earn_usdc_tvl_usd"),
-    ):
-        if not is_tier0_lending_pool_eligible(ys_inputs, apy_key):
-            continue
-        cand_apy = as_float(ys_inputs.get(apy_key))
-        cand_tvl = ys_inputs.get(tvl_key)
-        if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
-            tier0_candidates.append(min(25.0, cand_apy))
-    for apy_key, tvl_key in (("arb_morpho_gtusdgp_apy_pct", "arb_morpho_gtusdgp_tvl_usd"),):
-        cand_apy = as_float(ys_inputs.get(apy_key))
-        cand_tvl = ys_inputs.get(tvl_key)
-        if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= max(tier0_lending_min_tvl_usd, 5_000_000.0)):
-            cross_chain_tier0.append(min(25.0, cand_apy))
+    from hl_quant.hl_hyperevm_yield_stack import is_allocatable_yield_stack_strategy
 
     # HyperEVM Yield Stack health & net APR (gated by the hl_hyperevm_defi peg)
     evm_snap = read_json_safe(data_root / "hl_hyperevm_defi" / "snapshot.json") or {}
-    if not tier0_candidates and evm_snap:
-        # Fallback to hl_hyperevm_defi/snapshot.json (matching hl_payback.resolve_live_reserve_benchmark_apr)
-        for key in ("tier0_lending_apr_pct", "tier0_apr_pct", "best_stable_lending_apr_pct", "stable_lending_apr_pct"):
-            val = as_float(evm_snap.get(key))
-            if val > 0.0:
-                tier0_candidates.append(min(25.0, val))
-        evm_inputs = evm_snap["inputs"] if isinstance(evm_snap.get("inputs"), dict) else evm_snap
-        for apy_key, tvl_key in (
-            ("morpho_feusd_apy_pct", "morpho_feusd_tvl_usd"),
-            ("hyperlend_usdc_apy_pct", "hyperlend_usdc_tvl_usd"),
-            ("felix_usdc_apy_pct", "felix_usdc_tvl_usd"),
-            ("morpho_feusdt0_apy_pct", "morpho_feusdt0_tvl_usd"),
-            ("hyperbeat_usdc_apy_pct", "hyperbeat_usdc_tvl_usd"),
-            ("hyperliquid_earn_usdc_apy_pct", "hyperliquid_earn_usdc_tvl_usd"),
-        ):
-            if not is_tier0_lending_pool_eligible(evm_inputs, apy_key):
-                continue
-            cand_apy = as_float(evm_inputs.get(apy_key))
-            cand_tvl = evm_inputs.get(tvl_key)
-            if cand_apy > 0.0 and (cand_tvl is None or as_float(cand_tvl) >= tier0_lending_min_tvl_usd):
-                tier0_candidates.append(min(25.0, cand_apy))
-    if cross_chain_tier0:
-        # Diversified top-3 average across HyperEVM + vetted L2/Mainnet T+0 pools (50% HyperEVM / 50% cross-chain mix)
-        hevm_best = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
-        top_pools = sorted([hevm_best, *cross_chain_tier0], reverse=True)[:3]
-        tier0_apr = sum(top_pools) / len(top_pools)
-    else:
-        tier0_apr = max(tier0_candidates) if tier0_candidates else default_tier0_lending_apr_pct
+    # The books take their Tier-0 rate from the same function; only the rate without any quote is the fund's own.
+    quoted_tier0_apr = compute_tier0_lending_apr_from_snapshots(
+        ys,
+        evm_snap,
+        default_tier0_apr_pct=default_tier0_lending_apr_pct,
+        min_tvl_usd=tier0_lending_min_tvl_usd,
+    )
+    tier0_apr = default_tier0_lending_apr_pct if quoted_tier0_apr is None else quoted_tier0_apr
     evm_chain = (evm_snap.get("chain") or {}) if isinstance(evm_snap.get("chain"), dict) else evm_snap
     peg_disc_bps = abs(as_float(evm_chain.get("usdt0_peg_discount_bps"), 0.0))
     peg_healthy = peg_disc_bps <= 50.0
@@ -1045,11 +990,9 @@ def collect_desk_sleeve_metrics(
         ("crowding_fade_paper", "hl_crowding_fade_paper", "HyperCore Perps"),
         ("hlp_flow_liq_paper", "hl_hlp_flow_liq_paper", "HyperCore HLP/Liq"),
     ):
-        _st_doc = read_json_safe(data_root / _folder / "state.json")
-        if not isinstance(_st_doc, dict) or not _st_doc.get("equity_usd"):
+        if (_st_doc := _read_book(data_root / _folder)) is None:
             continue
         _eq = as_float(_st_doc.get("equity_usd"))
-        _st_cap = as_float(_st_doc.get("starting_capital_usd"), 50_000.0)
         _pos_obj = _st_doc.get("positions")
         _pos_list = list(_pos_obj.values()) if isinstance(_pos_obj, dict) else (list(_pos_obj) if isinstance(_pos_obj, list) else [])
         _gross_ntl = sum(
@@ -1058,13 +1001,13 @@ def collect_desk_sleeve_metrics(
             if isinstance(p, dict)
         )
         _lev = round(_gross_ntl / max(_eq, 1.0), 4) if _eq > 0.0 else 0.0
-        _halted = bool(_st_doc.get("dd_stop_halted"))
+        _halted = bool(_st_doc.get("dd_stop_halted")) or _eq <= 0.0  # a ruined book: its loss is real, and it takes no money
         _sh_rets, _sh_dts = _read_sleeve_tick_returns_with_dt(data_root / _folder / "ticks.parquet")
         _state_docs_by_sleeve[_sid] = _st_doc
         out[_sid] = {
             "active": not _halted,
             "equity_usd": _eq,
-            "starting_capital_usd": _st_cap,
+            "starting_capital_usd": as_float(_st_doc.get("starting_capital_usd"), 50_000.0),
             "leverage": _lev,
             "deployed_frac": 0.0 if _halted else min(1.0, max(0.0, _lev)),
             "positions_count": len(_pos_list),
@@ -1089,6 +1032,7 @@ def collect_desk_sleeve_metrics(
         if epoch_eq is not None and epoch_eq > 0.0:
             out[s_name]["epoch_start_equity_usd"] = round(epoch_eq, 4)
         if isinstance(s_doc, dict):
+            out[s_name].update(_ledger_clock(s_doc, t_path))
             cumulative_cost = as_float(s_doc.get("cum_costs_usd"), math.nan)
             if math.isfinite(cumulative_cost) and cumulative_cost >= 0:
                 out[s_name]["reported_costs_usd"] = cumulative_cost
@@ -1136,7 +1080,7 @@ def collect_desk_sleeve_metrics(
             out[s_name].setdefault("full_returns_dt_hours", full_dts)
             out[s_name].setdefault("full_returns_end_ms", full_ends)
         if (
-            s_name in ("spot_perp_paper", "cross_dex_paper", "cex_dex_paper", "hip3_paper")
+            s_name in carry_sleeve_ids()
             and isinstance(s_doc, dict)
             and t_path.is_file()
         ):
@@ -1173,7 +1117,7 @@ def collect_desk_sleeve_metrics(
                                 + max(0.0, as_float(s_doc.get("cum_hlp_yield_usd"), 0.0))
                                 + max(0.0, as_float(s_doc.get("cum_collateral_yield_usd"), 0.0))
                             )
-                            _eq_basis = max(as_float(out[s_name].get("equity_usd"), as_float(s_doc.get("equity_usd"), 100_000.0)), 1.0)
+                            _eq_basis = max(as_float(out[s_name].get("equity_usd"), as_float(s_doc.get("equity_usd"))), 1.0)
                             if out[s_name].get("apr_pct") is not None:
                                 _daily_carry = (max(0.0, as_float(out[s_name].get("apr_pct"), 0.0)) / 100.0) * _eq_basis / 365.0
                             else:

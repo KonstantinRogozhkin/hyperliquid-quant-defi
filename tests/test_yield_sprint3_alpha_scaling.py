@@ -691,11 +691,17 @@ def test_pr97_followup_cex_dex_subhourly_hysteresis_sandbox_cap_and_settled_fund
         ),
         encoding="utf-8",
     )
-    from hl_quant.diagnostics.telemetry import attribution as td_attribution
+    from hl_quant.diagnostics.telemetry.attribution_report import sleeves as td_sleeves
 
-    # Patch the owning module: the facade only re-exports the binding.
-    monkeypatch.setattr(td_attribution, "_reconstruct_historical_sleeve_pnl", lambda *_a, **_kw: {"spot_perp_paper": 200.0})
+    # Patch the module that calls it: the facades only re-export the binding.
+    rebuilt: list[bool] = []
+    monkeypatch.setattr(
+        td_sleeves,
+        "_reconstruct_historical_sleeve_pnl",
+        lambda *_a, **_kw: rebuilt.append(True) or {"spot_perp_paper": 200.0},
+    )
     attr_doc = td.build_autopilot_attribution_payload(ap_root)
+    assert rebuilt, "the rejected reconstruction was never computed"
     # Retaining crisis_cta=$100 + reconstructed spot_perp=$200 would worsen residual from +$10 to -$100 -> rejected!
     assert attr_doc["unattributed_pnl_usd"] == pytest.approx(10.0, abs=0.05)
 

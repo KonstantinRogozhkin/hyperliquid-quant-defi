@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -11,12 +12,15 @@ import pandas as pd
 
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.reserve_guard import CASH, reserve_guard
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
+from hl_quant.common.parquet import first_tick_ms
+from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, measured_sleeves, risk_underlying
+from hl_quant.common.v6_books import book_path
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.book_ledger import accepted_ms, book_start_ms, started_again
 from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, coin_cap, load_coin_risk
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE, IssuerPegs, held_issuers
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
@@ -61,6 +65,9 @@ MODES = ("normal", "freeze", "defensive")
 FREEZE_LOSS = 0.001
 DEFENSIVE_LOSS = 0.002
 DEFENSIVE_DRAWDOWN = 0.005
+# Largest rise of NAV in one tick that counts as a new peak at once. The largest in a month of the 41 journals of
+# production was 0.28%, so a real fall is measured from the same peak as before.
+PEAK_STEP = 0.005
 # Safety ceilings on the limits of every portfolio file (config/portfolios/*.yaml), the live fund's
 # included. They sit at profile F, the largest risk budget the fund owner approved (2026-12-16). A file
 # above any of them is rejected (PortfolioConfigError) and the fund does not tick on it: raising a ceiling
@@ -84,6 +91,11 @@ SAFETY_CEILINGS = MappingProxyType(
 # allocator's per-sleeve cap). The Tier-0 reserve and the yield stack keep their own limits.
 MAX_ACTIVE_SLEEVE_WEIGHT = 0.40
 
+
+# Lending, vaults and cash: no paper book behind them and no coin legs.
+_RESERVES = frozenset({RESERVE, "hyperevm_yield_stack", "hlp_savings_reserve", CASH})
+# Books whose coin legs the limits know. Boros swaps a floating funding rate for a fixed one and holds no coin.
+MEASURED = measured_sleeves() | {"boros_paper"}
 
 # Leave a buffer below coin/net-delta/XS caps (default 1%; live V5 opts into 5% via coin_cap_headroom=0.95).
 
@@ -291,6 +303,7 @@ def opening_budget(
     budget: dict[str, Any] = {}
     for tick_ms, net in today[["tick_ms", "net_equity_usd"]].itertuples(index=False, name=None):
         budget = loss_budget(budget, now_ms=int(tick_ms), prev_net=base, marked_net=float(net), policy=policy)
+        base = float(net)
     return budget
 
 
@@ -301,16 +314,27 @@ def loss_budget(
     prev_net: float,
     marked_net: float,
     policy: PaperRiskPolicy | None = None,
+    accepted: bool = True,
 ) -> dict[str, Any]:
-    """Latch breaches through UTC midnight, including across retries and worker restarts."""
+    """Latch breaches through UTC midnight, including across retries and worker restarts.
+
+    Nothing ever lowers the peak, so one false price in it would keep the fund defensive for good. A fall tightens the
+    mode at once whatever it was read from, but only the NAV of a tick raises the peak: an ordinary rise right away, a
+    jump above ``PEAK_STEP`` once a second tick has held it. ``accepted=False`` marks the minute watch's estimate,
+    which no NAV guard has checked: it never does.
+    """
     limits = policy or PaperRiskPolicy()
     day = now_ms // DAY_MS
     same_day = as_int(previous.get("day_utc"), -1) == day
     opening = as_float(previous.get("opening_net_usd"), prev_net) if same_day else prev_net
     opening = max(1.0, opening)
-    peak = max(prev_net, marked_net, as_float(previous.get("peak_net_usd")))
+    peak = as_float(previous.get("peak_net_usd")) or prev_net
+    if accepted:
+        peak = max(peak, min(prev_net, marked_net))
+        if marked_net <= peak * (1.0 + min(PEAK_STEP, limits.defensive_drawdown / 2.0)):
+            peak = max(peak, marked_net)
     intraday = (opening - marked_net) / opening
-    drawdown = (peak - marked_net) / max(peak, 1.0)
+    drawdown = max(0.0, peak - marked_net) / max(peak, 1.0)
     level = (
         2
         if intraday >= limits.defensive_loss or drawdown >= limits.defensive_drawdown
@@ -356,6 +380,24 @@ def coin_weights(weights: dict[str, float], exposures: dict[str, dict[str, float
     return result
 
 
+def hold_frozen(weights: dict[str, float], held: dict[str, float], frozen: Collection[str]) -> dict[str, float]:
+    """``weights`` with every frozen book at what the fund holds in it: a book without a checkpoint cannot be traded.
+
+    An allocator that does not see the book has given its share to the others, so their purchases are cut by it first
+    and the reserve pays the rest. Sales of the others stand.
+    """
+    if not frozen:
+        return weights
+    out = {**weights, **{key: held.get(key, 0.0) for key in frozen}}
+    kept = sum(out[key] - weights.get(key, 0.0) for key in frozen)
+    buys = {k: w - held.get(k, 0.0) for k, w in out.items() if k not in (*frozen, RESERVE, CASH) and w > held.get(k, 0.0)}
+    cut = min(1.0, max(0.0, kept) / total) if (total := sum(buys.values())) > 0.0 else 0.0
+    for key, bought in buys.items():
+        out[key] -= bought * cut
+    out[RESERVE] = max(0.0, 1.0 - sum(w for k, w in out.items() if k != RESERVE))
+    return out
+
+
 @dataclass(frozen=True)
 class AllocationBudget:
     policy: PaperRiskPolicy
@@ -364,6 +406,10 @@ class AllocationBudget:
     nav_ratio: float
     reserve_blocked: bool = False
     coin_risk: CoinRisk = field(default_factory=CoinRisk)
+    # Sleeves with a record this tick; ``None`` when the caller only checks what is held.
+    books: frozenset[str] | None = None
+    # Held books without a usable checkpoint: they keep their weight whatever the limits say.
+    frozen: frozenset[str] = frozenset()
 
     @classmethod
     def from_book(
@@ -377,22 +423,41 @@ class AllocationBudget:
         *,
         reserve_blocked: bool = False,
         now_ms: int,
+        books: Iterable[str] | None = None,
+        frozen: Collection[str] = (),
     ) -> AllocationBudget:
         exposures, _ = extract_sleeve_exposures_per_usd(root, cta_state=cta, include_hedges=True)
         exposures.update(xs_exposures or {})
+        exposures = {key: legs for key, legs in exposures.items() if key not in frozen}
         risk = load_coin_risk(root, now_ms) if policy.coin_risk_cap > 0.0 else CoinRisk()
-        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)), reserve_blocked, risk)
+        ticked = None if books is None else frozenset(books)
+        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)), reserve_blocked, risk, ticked, frozenset(frozen))
+
+    def unmeasured(self, sleeves: Iterable[str]) -> list[str]:
+        """Those of ``sleeves`` whose coins nobody can count: no reader for their legs, or no book at all.
+
+        Read as a flat book, such a sleeve would pass every coin and net delta limit at any size.
+        """
+        closed = self.policy.quarantined_sleeves() | _RESERVES | self.frozen
+        return sorted(
+            name for name in set(sleeves) - closed
+            if name not in MEASURED or (self.books is not None and name not in self.books)
+        )
 
     def cap_for(self, coin: str) -> float:
         """Largest net delta one coin may have now, as a share of gross equity."""
         return coin_cap(self.coin_risk.daily_vol(coin), self.policy.coin_cap, self.policy.coin_risk_cap) * self.nav_ratio
 
     def limit(self, proposed: dict[str, float], held: dict[str, float]) -> dict[str, float]:
+        unknown = {key: min(proposed[key], held.get(key, 0.0)) for key in self.unmeasured(proposed)}
+        proposed = hold_frozen({**proposed, **unknown}, held, self.frozen)
         w = dict(proposed)
         w.pop(CASH, None)
         if self.reserve_blocked and "hyperevm_yield_stack" in w:
             w["hyperevm_yield_stack"] = min(w["hyperevm_yield_stack"], held.get("hyperevm_yield_stack", 0.0))
         for key in w:
+            if key in self.frozen:
+                continue
             if key in self.policy.quarantined_sleeves() or (self.mode == "defensive" and key in RISK_ON):
                 w[key] = 0.0
             elif self.mode != "normal" and key != RESERVE:
@@ -444,7 +509,7 @@ class AllocationBudget:
         """
         want = {
             key: proposed[key] - w[key]
-            for key in self.policy.freeze_swap_sleeves() & w.keys()
+            for key in sorted(self.policy.freeze_swap_sleeves() & w.keys())
             if proposed[key] > w[key] and key not in self.policy.quarantined_sleeves()
         }
         freed = sum(max(0.0, held.get(key, 0.0) - w.get(key, 0.0)) for key in (*RISK_ON, "crisis_cta"))
@@ -586,13 +651,14 @@ def marked_xs_book(
     monitoring: bool = False,
     allocations: dict[str, float] | None = None,
     stop_only: bool = False,
+    portfolio_id: str = "autopilot",
 ) -> tuple[dict[str, float], dict[str, dict[str, float]], dict[str, Any]]:
     """One set of marks for both NAV and delta. Never overwrite child positions."""
     marked = {}
     exposures = {}
     checkpoints: dict[str, Any] = {}
     for name in XS:
-        path = root / f"hl_{name}" / "state.json"
+        path = root / book_path(portfolio_id, f"hl_{name}/state.json")
         funded = as_float((allocations or {}).get(name)) > 0
         child = (read_state(path) if funded else read_json_safe(path)) or {}
         equity = as_float(child.get("equity_usd"))
@@ -684,7 +750,7 @@ def check_paper_book(
     # a new allocator tick. For XS the child timestamp, quantity and cost basis must also match.
     previous_marks = watch.get("price_checkpoints") or {}
     marked, xs_exposures, checkpoints = marked_xs_book(
-        root, mids, state.get("xs_valuation_marks"), watch_marks=previous_marks, now_ms=now_ms, monitoring=True,
+        root, mids, state.get("xs_valuation_marks"), watch_marks=previous_marks, now_ms=now_ms, monitoring=True, portfolio_id=portfolio_id,
     )
     marked_alloc = {key: as_float(v) for key, v in alloc.items()}
     raw_overlay = state.get("portable_alpha_overlay_usd")
@@ -697,6 +763,7 @@ def check_paper_book(
     changes: dict[str, float] = {}
     required: set[str] = set()
     missing_books: list[str] = []
+    frozen: list[str] = []
     for name, folder in {**telemetry_sleeve_folders(), **SHADOW_ORTHOGONAL_SLEEVE_FOLDERS}.items():
         base = as_float(baselines.get(name))
         size = as_float(alloc.get(name))
@@ -710,11 +777,20 @@ def check_paper_book(
             equity = marked[name]
             required.update(checkpoints[name])
         else:
-            child = read_json_safe(root / folder / "state.json") or {}
+            child = read_json_safe(root / book_path(portfolio_id, f"{folder}/state.json")) or {}
             equity = as_float(child.get("equity_usd"), -1.0)
             if equity < 0:
                 missing_books.append(name)
+                if name not in XS:  # the tick keeps this book as it is, so it cannot be a reason to wake the fund
+                    frozen.append(name)
                 continue
+        ticks = root / book_path(portfolio_id, f"{folder}/ticks.parquet")
+        if first_tick_ms(ticks) > (since := accepted_ms(state, name)):
+            child = read_json_safe(ticks.with_name("state.json")) or {}
+            book = {**child, "ledger_start_ms": book_start_ms(child, ticks), "reported_costs_usd": child.get("cum_costs_usd")}
+            totals = [dict_or_empty(state.get(key)).get(name) for key in ("last_sleeve_costs_usd", "last_sleeve_idle_yield_usd")]
+            if started_again(book, base, fund_ms=since, costs_usd=totals[0], idle_yield_usd=totals[1]):
+                equity = base  # the fund's next tick takes the new book's equity as the base
         phys_delta = (size * equity / base - size) if size > 0 else 0.0
         ov_delta = (ov_size * equity / base - ov_size) if ov_size > 0 else 0.0
         if size > 0:
@@ -756,13 +832,13 @@ def check_paper_book(
 
         policy = primary_policy()
     seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net, policy)
-    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy)
+    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy, accepted=False)
     held = {k: v / max(1.0, gross + change) for k, v in marked_alloc.items()}
     guard = reserve_guard(root, now_ms)
     last_guard = (state.get("risk_telemetry") or {}).get("reserve_guard") or {}
     limits = AllocationBudget.from_book(
         policy, root, cta, budget["mode"], net / gross, xs_exposures, reserve_blocked=guard.blocked,
-        now_ms=now_ms,
+        now_ms=now_ms, frozen=frozen,
     )
     overlay_usd = sum(marked_overlay.values())
     overlay_weights = {k: v / max(1.0, gross + change) for k, v in marked_overlay.items() if v > 0.0}

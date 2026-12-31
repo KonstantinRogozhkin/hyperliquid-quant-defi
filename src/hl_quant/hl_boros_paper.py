@@ -41,11 +41,8 @@ from hl_quant.hl_boros_fixed_funding import (
     compute_boros_ttm_lock_hurdle_apr,
     is_boros_spread_market_meta,
 )
-from hl_quant.hl_payback import (
-    accrue_idle_cash_reserve_yield,
-    apply_idle_cash_reserve_sweep_to_state,
-    resolve_live_reserve_benchmark_apr,
-)
+from hl_quant.autopilot.reserve_yield import accrue_idle_cash_reserve_yield, resolve_live_reserve_benchmark_apr
+from hl_quant.portfolio.reserve_sweep import apply_idle_cash_reserve_sweep_to_state
 from hl_quant.hl_telemetry_diagnostics import record_gate_rejection
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 

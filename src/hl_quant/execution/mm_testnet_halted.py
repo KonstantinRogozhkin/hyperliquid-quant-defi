@@ -14,12 +14,13 @@ import httpx
 from hl_quant import mm_testnet_ledger as mtl
 from hl_quant.common.num import as_float
 from hl_quant.common.state_io import exclusive_directory
+from hl_quant.execution.contracts import ExchangeAdapter
 from hl_quant.execution.mm_session import (
     close_inherited_inventory,
     fetch_clearinghouse_state_checked,
     fetch_open_orders_checked,
 )
-from hl_quant.hl_testnet_executor import ExchangeAdapter, fetch_testnet_meta
+from hl_quant.execution.testnet.info import fetch_testnet_meta
 from hl_quant.log_safety import safe_exc_summary
 
 logger = logging.getLogger(__name__)

@@ -28,6 +28,10 @@ testnet = [
   "eth-account>=0.13.0",
   "hyperliquid-python-sdk>=0.15.0",
 ]
+allora = [
+  "allora-sdk>=1.7.0,<2.0.0",
+  "lightgbm>=4.5.0,<5.0.0",
+]
 dev = [
   "pandas-stubs>=3.1,<3.2",
   "pyright>=1.1.400",
@@ -86,5 +90,3 @@ extend-immutable-calls = [
 "src/hl_quant/apps/hip3/valuation.py" = ["B023"]
 "src/hl_quant/hl_hyperevm_defi.py" = ["B023"]
 "src/hl_quant/hl_mm_avellaneda_stoikov.py" = ["B023"]
-"src/hl_quant/diagnostics/telemetry/gates.py" = ["B023"]
-"src/hl_quant/hl_testnet_executor.py" = ["B023"]

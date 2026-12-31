@@ -90,11 +90,9 @@ export function StrategiesWorkspace({
     setModalInitialTab(tab);
     setModalStrategyId(toDetailStrategyId(rawId));
   };
-
   // R&D Lab filters
   const [posQuery, setPosQuery] = useState<string>("");
   const [settlementSplit, setSettlementSplit] = useState<string>("OOS");
-
   const tnRisk = data?.testnet_risk ?? null;
   const tnRiskNewer =
     tnRisk !== null &&

@@ -1,0 +1,27 @@
+{
+ "result": {
+  "reserve_apr_pct": 0.0,
+  "dt_hours": 1.0,
+  "accrual_base_usd": 0.0,
+  "tick_reserve_yield_usd": 0.0,
+  "prev_swept_usd": 40000.0,
+  "last_idle_accrual_ms": 1798110000000
+ },
+ "args_after": [
+  [
+   {
+    "last_idle_accrual_ms": 1798110000000,
+    "swept_treasury_usd": 40000.0
+   }
+  ],
+  {
+   "now_ms": 1798113600000,
+   "locked_capital_usd": 8000.0,
+   "equity_usd": 50000.0,
+   "data_root": {
+    "__path__": "<ROOT>"
+   },
+   "has_open_positions": true
+  }
+ ]
+}

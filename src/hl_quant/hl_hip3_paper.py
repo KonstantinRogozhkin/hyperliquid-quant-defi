@@ -43,7 +43,6 @@ from hl_quant.apps.hip3.state import _advance_basis_widen as _advance_basis_wide
 from hl_quant.apps.hip3.state import _load_external_clean_streaks as _load_external_clean_streaks
 from hl_quant.apps.hip3.state import _load_or_init_state as _load_or_init_state
 from hl_quant.apps.hip3.state import _resolve_hip3_data_root as _resolve_hip3_data_root
-from hl_quant.apps.hip3.state import _sanitize_hip3_position as _sanitize_hip3_position
 from hl_quant.apps.hip3.state import _sanitize_streak_val as _sanitize_streak_val
 from hl_quant.apps.hip3.state import _soft_persistence_env_enabled as _soft_persistence_env_enabled
 from hl_quant.apps.hip3.tick import run_hip3_paper_tick as run_hip3_paper_tick

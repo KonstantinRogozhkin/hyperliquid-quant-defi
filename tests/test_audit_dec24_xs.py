@@ -18,6 +18,7 @@ from hl_quant.alpha.xsec.config import DATA_GAP_HOLD_HOURS
 from hl_quant.apps.xsec.netting import allocate_netted_costs, execute_netted_batches
 from hl_quant.hl_diagnostics_doctor import compute_config_hash
 from hl_quant.scheduler import WorkerScheduler
+from tests.micro_alpha_patching import patch_micro_alpha
 from tests.synthetic_xs import make_synthetic_market
 from tests.test_live_stop_watch import _write_breach
 
@@ -534,7 +535,7 @@ class _InfoApi:
 def micro_cli(monkeypatch: pytest.MonkeyPatch) -> Any:
     from scripts.analytics import run_hl_micro_alpha_paper_tick as cli
 
-    monkeypatch.setattr(cli, "_API_NAMES", {})
+    patch_micro_alpha(monkeypatch, "_API_NAMES", {}, cli=cli)
     return cli
 
 
@@ -542,7 +543,7 @@ def test_micro_alpha_counts_only_settlements_after_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, micro_cli: Any
 ) -> None:
     api = _InfoApi("PENDLE", [T0 + h * HOUR_MS + 76 for h in range(-3, 1)])
-    monkeypatch.setattr(micro_cli, "make_client", lambda **_kwargs: api)
+    patch_micro_alpha(monkeypatch, "make_client", lambda **_kwargs: api, cli=micro_cli)
     entry = {"coin": "PENDLE", "opened_ms": T0 - 210_000, "beta_hedged": False}  # :56:30, one settlement ahead
     (tmp_path / "state.json").write_text(json.dumps({"settlement_positions": {"PENDLE": entry}}), encoding="utf-8")
     settled = micro_cli._fetch_settled_funding_bps_for_open_positions(tmp_path, T0 + 15 * 60_000)
@@ -553,7 +554,7 @@ def test_micro_alpha_asks_the_api_for_the_listed_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, micro_cli: Any
 ) -> None:
     api = _InfoApi("kPEPE", [T0 + 76])
-    monkeypatch.setattr(micro_cli, "make_client", lambda **_kwargs: api)
+    patch_micro_alpha(monkeypatch, "make_client", lambda **_kwargs: api, cli=micro_cli)
     marks, funding_bps, oi_usd, _impact = micro_cli._fetch_live_hl_market_context()
     assert set(marks) == set(funding_bps) == {"KPEPE"}  # the ledger key stays upper case
     micro_cli._resolve_live_l1_bbo_spreads(

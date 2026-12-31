@@ -34,6 +34,8 @@ from hl_quant.autopilot.portfolios.cohort import (
 )
 from hl_quant.autopilot.portfolios.funding_study import STUDIES, funding_report
 from hl_quant.autopilot.portfolios.spec import PORTFOLIOS_DIR, PortfolioSpec
+from hl_quant.autopilot.portfolios.v6_inputs import arm_inputs, prepare_sleeves
+from hl_quant.common.v6_books import BOOKS, V6_ARMS
 from hl_quant.autopilot.portfolios.v3_lab import ARMS, lab_report
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.autopilot.tick_inputs import _read_tick_sleeves
@@ -89,6 +91,10 @@ def run_portfolio_tick_live(data_root: Path, cfg: AutopilotConfig, spec: Portfol
     """
     if spec.is_primary or not spec.enabled:
         raise ValueError(f"{spec.id} is not an enabled virtual portfolio")
+    if spec.id in V6_ARMS:
+        # An urgent tick can refresh coin histories. Give it a private writable copy, even for A and B.
+        with frozen_inputs(data_root, {}) as frozen:
+            return _tick_one(data_root, frozen, cfg, {}, None, child_costs(frozen), spec, now_ms)
     return _tick_one(data_root, Path(data_root), cfg, {}, None, child_costs(Path(data_root)), spec, now_ms)
 
 
@@ -250,16 +256,20 @@ def _tick_one(
     own_cfg = replace(cfg, starting_capital_usd=spec.capital_usd or cfg.starting_capital_usd)
     started = time.monotonic()
     try:
-        res = run_autopilot_tick(
-            data_root=frozen,
-            state_dir=store.root,
-            cfg=own_cfg,
-            now_ms=now_ms,
-            # An empty snapshot makes the tick fetch fresh market data (the out-of-cycle path).
-            market_snapshot=deepcopy(market),
-            sleeve_snapshot=deepcopy(sleeves) if sleeves is not None else None,
-            risk_policy=spec.policy,
-        )
+        with arm_inputs(data_root, frozen, spec.id) as view:
+            if spec.id in BOOKS:
+                sleeves = prepare_sleeves(view, spec.id, now_ms, _read_tick_sleeves(view, own_cfg), store.read_state() or {})
+                costs = child_costs(view)
+            res = run_autopilot_tick(
+                data_root=view,
+                state_dir=store.root,
+                cfg=own_cfg,
+                now_ms=now_ms,
+                # An empty snapshot makes the tick fetch fresh market data (the out-of-cycle path).
+                market_snapshot=deepcopy(market),
+                sleeve_snapshot=deepcopy(sleeves) if sleeves is not None else None,
+                risk_policy=spec.policy,
+            )
     except Exception as exc:  # noqa: BLE001 - a research portfolio must not break the fund job
         logger.warning("portfolio %s tick failed: %s", spec.id, safe_exc_summary(exc))
         return {"status": "failed", "error": type(exc).__name__}
@@ -276,7 +286,9 @@ def _tick_one(
             write_virtual_performance(data_root, spec)
         except Exception as exc:  # noqa: BLE001 - the API falls back to computing it on request
             logger.warning("portfolio %s performance snapshot failed: %s", spec.id, safe_exc_summary(exc))
+    lost = dict_or_empty(state.get("risk_telemetry")).get("frozen_books")
     return {
+        **({"frozen_books": sorted(lost)} if lost else {}),
         "status": str(res.get("status") or "ok"),
         "last_tick_ms": as_int(state.get("last_tick_ms")),
         "net_equity_usd": round(as_float(state.get("net_equity_usd")), 2),

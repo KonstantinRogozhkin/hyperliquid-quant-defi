@@ -8,19 +8,22 @@ Enforces the hard structural rules documented in ADR-003:
 3. ``src/hl_quant/**`` never imports ``scripts`` or ``research``.
 4. ``portfolio/`` remains pure portfolio math (no I/O, storage, or adapters).
 5. ``execution/adapters/paper_l2.py`` is strictly offline; ``execution/adapters/hl_testnet.py``
-   has no ``base_url`` parameter and hard-pins ``TESTNET_API_URL``.
+   has no ``base_url`` parameter and hard-pins ``TESTNET_API_URL``. The SDK adapter it wraps
+   (``hl_testnet_sdk.py``) passes that constant to the exchange client, and the constant itself is one
+   literal in ``execution/contracts.py`` that nothing in ``src/`` or ``scripts/`` rebinds.
 6. Every ``config/**/*.yaml|yml`` parses cleanly with ``yaml.safe_load``, contains zero secrets,
    and never enables testnet/mainnet execution.
 7. Every module inside v2 domain packages is ``<= 1,200`` lines.
 8. ``alpha/`` and ``risk/`` stay pure (rule 8 below); 9-11: gitignore, autopilot, promoted alphas.
 12. The v2 packages form a DAG at package level (function-local imports included).
 13. No v2 package imports a flat root re-export shim/facade; it imports the canonical module.
-14. Importing ``execution.adapters.paper_l2`` or ``data.market_data_bus`` loads neither ``httpx`` nor
-    the live Testnet executor nor the MM engine.
+14. Importing ``execution.contracts``, ``execution.adapters.paper_l2`` or ``data.market_data_bus`` loads
+    neither ``httpx`` nor the exchange SDK nor the live Testnet executor nor the MM engine.
 15. ``domain/``, ``alpha/``, ``risk/`` and ``portfolio/`` never read the wall clock, except pinned
     ``now if now is not None else time.time()`` fallbacks for callers that pass no time.
 16. ``scheduling/`` (the worker scheduler) stays behind its ``hl_quant.scheduler`` facade and out of the
     API, storage and live execution.
+17. ``execution/`` never imports the ``hl_testnet_executor`` entry point: that module re-exports the package.
 """
 
 from __future__ import annotations
@@ -324,6 +327,8 @@ def test_api_and_metrics_remain_read_only_and_isolated() -> None:
         "sqlite3",
         "hl_quant.storage",
         "hl_quant.execution.adapters.hl_testnet",
+        "hl_quant.execution.adapters.hl_testnet_sdk",
+        "hl_quant.execution.testnet",
         "hl_quant.hl_testnet_executor",
         "hl_quant.cross_usdc_micro_execution",
     )
@@ -425,6 +430,92 @@ def test_execution_adapters_paper_offline_and_testnet_pinned() -> None:
 
     assert not base_url_params, f"hl_testnet.py must not accept base_url param: {base_url_params}"
     assert references_testnet_const, "hl_testnet.py must reference and pin TESTNET_API_URL"
+
+
+def _is_testnet_const(node: ast.AST | None) -> bool:
+    return isinstance(node, ast.Name) and node.id == "TESTNET_API_URL"
+
+
+def test_sdk_adapter_passes_the_pinned_endpoint_and_takes_no_other() -> None:
+    """Rule 5b: ``hl_testnet_sdk.py`` builds its exchange client with ``base_url=TESTNET_API_URL`` and nothing else."""
+    path = PKG_ROOT / "execution" / "adapters" / "hl_testnet_sdk.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+    clients = 0
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            names = {a.arg for a in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]}
+            names |= {a.arg for a in (node.args.vararg, node.args.kwarg) if a is not None}
+            urls = sorted(n for n in names if "url" in n.lower() or n in {"network", "host", "kwargs"})
+            assert not urls, f"{path.name}:{node.lineno} accepts an endpoint through {urls}"
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Exchange":
+            clients += 1
+            base_urls = [k.value for k in node.keywords if k.arg == "base_url"]
+            assert len(node.args) == 1 and len(base_urls) == 1 and _is_testnet_const(base_urls[0]), (
+                f"{path.name}:{node.lineno} must build Exchange(wallet, base_url=TESTNET_API_URL, ...)"
+            )
+            assert all(k.arg is not None for k in node.keywords), f"{path.name}:{node.lineno} unpacks keywords into Exchange"
+        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Attribute) and t.attr == "api_url" for t in node.targets):
+            assert _is_testnet_const(node.value), f"{path.name}:{node.lineno} sets api_url to something else"
+        elif isinstance(node, ast.Attribute):
+            assert node.attr not in {"environ", "getenv"}, f"{path.name}:{node.lineno} reads the environment"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            assert MAINNET_API_URL_LITERAL not in node.value, f"{path.name}:{node.lineno} mentions the mainnet URL"
+    assert clients == 1, f"Expected exactly one exchange client in {path.name}, found {clients}"
+
+
+def test_exchange_clients_are_built_only_in_the_two_reviewed_modules() -> None:
+    """Rule 5b: the SDK's ``Exchange`` goes to Mainnet without ``base_url``, so nobody else may build or redirect one."""
+    allowed = {
+        "src/hl_quant/execution/adapters/hl_testnet_sdk.py",  # pinned to Testnet, checked above
+        "src/hl_quant/cross_usdc_micro_execution.py",  # CLI-only, behind require_mainnet_execution_opt_in()
+    }
+    found: set[str] = set()
+    redirects: list[str] = []
+    for path in [*_iter_py_files(PKG_ROOT), *_iter_py_files(REPO_ROOT / "scripts")]:
+        source = path.read_text(encoding="utf-8")
+        if "hyperliquid.exchange" not in source and "Exchange(" not in source and "base_url" not in source:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            if isinstance(node, ast.ImportFrom) and node.module == "hyperliquid.exchange":
+                found.add(rel)
+            elif isinstance(node, ast.Import) and any(a.name == "hyperliquid.exchange" for a in node.names):
+                found.add(rel)
+            elif isinstance(node, ast.Call) and (
+                getattr(node.func, "id", None) == "Exchange" or getattr(node.func, "attr", None) == "Exchange"
+            ):
+                found.add(rel)
+            elif isinstance(node, ast.Attribute) and node.attr == "base_url" and not isinstance(node.ctx, ast.Load):
+                if "exchange" in ast.unparse(node.value).lower():  # ``adapter._exchange.base_url = ...``
+                    redirects.append(f"{rel}:{node.lineno}")
+    assert found == allowed, f"Exchange clients outside the reviewed modules: {sorted(found ^ allowed)}"
+    assert not redirects, f"base_url of an exchange client is reassigned: {redirects}"
+
+
+def test_testnet_endpoint_is_defined_once_as_a_literal() -> None:
+    """Rule 5c: ``TESTNET_API_URL`` is bound once in ``src/`` and ``scripts/``: a literal in ``execution/contracts.py``."""
+    bindings: list[str] = []
+    for path in [*_iter_py_files(PKG_ROOT), *_iter_py_files(REPO_ROOT / "scripts")]:
+        source = path.read_text(encoding="utf-8")
+        if "TESTNET_API_URL" not in source:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for node in ast.walk(ast.parse(source, filename=str(path))):
+            stored = (isinstance(node, ast.Name) and node.id == "TESTNET_API_URL") or (
+                isinstance(node, ast.Attribute) and node.attr == "TESTNET_API_URL"
+            )
+            if stored and not isinstance(node.ctx, ast.Load):  # type: ignore[attr-defined]
+                bindings.append(f"{rel}:{node.lineno}")  # type: ignore[attr-defined]
+            if isinstance(node, ast.arg) and node.arg == "TESTNET_API_URL":
+                bindings.append(f"{rel}:{node.lineno} (parameter)")
+            if isinstance(node, ast.alias) and node.asname == "TESTNET_API_URL":
+                assert node.name == "TESTNET_API_URL", f"{rel}:{node.lineno} binds TESTNET_API_URL to {node.name}"
+    contracts = PKG_ROOT / "execution" / "contracts.py"
+    tree = ast.parse(contracts.read_text(encoding="utf-8"), filename=str(contracts))
+    pins = [n for n in tree.body if isinstance(n, ast.Assign) and any(_is_testnet_const(t) for t in n.targets)]
+    assert len(pins) == 1 and isinstance(pins[0].value, ast.Constant) and pins[0].value.value == TESTNET_API_URL_LITERAL
+    assert bindings == [f"src/hl_quant/execution/contracts.py:{pins[0].lineno}"], f"TESTNET_API_URL is bound in {bindings}"
 
 
 # --------------------------------------------------------------------------- Rule 6
@@ -607,6 +698,8 @@ def test_autopilot_has_no_api_scheduler_or_live_adapter_imports() -> None:
         "hl_quant.scheduler",
         "hl_quant.scheduling",
         "hl_quant.execution.adapters.hl_testnet",
+        "hl_quant.execution.adapters.hl_testnet_sdk",
+        "hl_quant.execution.testnet",
         "hl_quant.hl_testnet_executor",
         "hl_quant.cross_usdc_micro_execution",
         "scripts",
@@ -685,6 +778,18 @@ def test_scheduling_package_stays_behind_facade_and_out_of_api_and_live_executio
     )
     violations = _collect_import_violations(files, forbidden)
     assert not violations, "Scheduling package boundary violations:\n" + "\n".join(violations)
+
+
+# --------------------------------------------------------------------------- Rule 17
+
+
+def test_execution_package_never_imports_the_executor_entry_point() -> None:
+    """Rule 17: ``execution/**`` holds the executor; ``hl_testnet_executor`` re-exports it and is never imported back."""
+    files = _iter_py_files(PKG_ROOT / "execution")
+    assert files, f"Expected execution modules under {PKG_ROOT / 'execution'}"
+
+    violations = _collect_import_violations(files, ("hl_quant.hl_testnet_executor", "hl_quant.execution_core"))
+    assert not violations, "execution/ depends on the flat entry point again:\n" + "\n".join(violations)
 
 
 # --------------------------------------------------------------------------- Rule 12
@@ -779,7 +884,6 @@ FLAT_SHIM_MODULES: tuple[str, ...] = (
     "hl_quant.hl_diagnostics_doctor",
     "hl_quant.hl_telemetry_diagnostics",
     "hl_quant.instrument_registry",
-    "hl_quant.low_latency_runner",
     "hl_quant.market_data_bus",
     "hl_quant.order_ledger",
 )
@@ -793,24 +897,10 @@ _PENDING_SHIM_IMPORTS: dict[str, frozenset[str]] = {
             "src/hl_quant/analytics/desk_payload.py",
             "src/hl_quant/analytics/sleeve_rows.py",
             "src/hl_quant/api/app.py",
-            "src/hl_quant/apps/xsec/state.py",
-            "src/hl_quant/autopilot/fund_checkpoint.py",
-            "src/hl_quant/autopilot/rebalance_booking.py",
-            "src/hl_quant/diagnostics/doctor.py",
-            "src/hl_quant/diagnostics/telemetry/_shared.py",
-            "src/hl_quant/diagnostics/telemetry/attribution.py",
-            "src/hl_quant/diagnostics/telemetry/deploy_epochs.py",
-            "src/hl_quant/diagnostics/telemetry/gates.py",
-            "src/hl_quant/diagnostics/telemetry/metrics_bundle.py",
-            "src/hl_quant/diagnostics/telemetry/open_trade_rows.py",
-            "src/hl_quant/diagnostics/telemetry/recording.py",
-            "src/hl_quant/diagnostics/telemetry/trade_extraction.py",
-            "src/hl_quant/diagnostics/telemetry/trades.py",
         }
     ),
     "hl_quant.hl_telemetry_diagnostics": frozenset(
         {
-            "src/hl_quant/analytics/lookthrough.py",
             "src/hl_quant/api/app.py",
             "src/hl_quant/api/routers/diagnostics.py",
             "src/hl_quant/apps/cex_dex/closing.py",
@@ -832,8 +922,6 @@ _PENDING_SHIM_IMPORTS: dict[str, frozenset[str]] = {
             "src/hl_quant/apps/xsec/settlement.py",
             "src/hl_quant/apps/xsec/valuation.py",
             "src/hl_quant/autopilot/tick_inputs.py",
-            "src/hl_quant/diagnostics/doctor.py",
-            "src/hl_quant/diagnostics/reconciliation.py",
             "src/hl_quant/telemetry/collectors/diagnostics.py",
             "src/hl_quant/telemetry/collectors/execution.py",
         }
@@ -869,18 +957,22 @@ def test_v2_packages_never_import_flat_root_shims() -> None:
 # --------------------------------------------------------------------------- Rule 14
 
 _ISOLATED_IMPORTS: tuple[str, ...] = (
+    "hl_quant.execution.contracts",
     "hl_quant.execution.adapters.paper_l2",
     "hl_quant.data.market_data_bus",
 )
 _HEAVY_OR_LIVE_MODULES: tuple[str, ...] = (
     "httpx",
+    "hyperliquid",
+    "hl_quant.execution.testnet",
+    "hl_quant.execution.adapters.hl_testnet_sdk",
     "hl_quant.hl_testnet_executor",
     "hl_quant.hl_mm_avellaneda_stoikov",
 )
 
 
 def test_offline_paper_and_market_data_modules_load_no_live_stack() -> None:
-    """Rule 14: the offline paper adapter and the market data bus never load httpx, the executor or the MM engine."""
+    """Rule 14: the contracts, the paper adapter and the market data bus never load httpx, the SDK, the executor or the MM engine."""
     for module in _ISOLATED_IMPORTS:
         probe = (
             "import json, sys\n"

@@ -33,7 +33,6 @@ from hl_quant.alpha.mm.toxicity import (
     OrderFlowToxicityEstimator,
     ToxicCoinEvictionConfig,
     evaluate_calibration_toxicity,
-    evaluate_ev_session_vol_guard,
     evaluate_toxic_coin_eviction,
     is_calibration_entry_healthy,
 )
@@ -371,14 +370,19 @@ def test_h6_wal_checkpoint_isolated_from_signal_to_ack_latency(
     finally:
         core_cli.ledger.close()
 
-    # 2. Even with an explicit auto_checkpoint=True ledger whose wal_checkpoint sleeps 60ms,
-    #    _ShadowLedgerRecorder subtracts maintenance_ns so signal_to_ack_ms is NOT inflated!
+    # 2. Even with an explicit auto_checkpoint=True ledger and a slow wal_checkpoint, _ShadowLedgerRecorder
+    #    subtracts the maintenance time, so signal_to_ack_ms is NOT inflated. The clock is the test's own: it moves
+    #    only by the 150 ms of a checkpoint and the 7 ms of placing the orders, whatever the speed of the machine.
+    clock_ns = 1_000_000_000
+    monkeypatch.setattr(time, "perf_counter_ns", lambda: clock_ns)
+
     db_path = tmp_path / "slow_ckpt" / "order_ledger.sqlite3"
     ledger = OrderLedger(db_path, checkpoint_every_writes=1, auto_checkpoint=True)
     orig_ckpt = ledger.wal_checkpoint
 
     def _slow_ckpt(mode: str = "TRUNCATE") -> tuple[int, int, int] | None:
-        time.sleep(0.15)
+        nonlocal clock_ns
+        clock_ns += 150_000_000
         return orig_ckpt(mode)
 
     monkeypatch.setattr(ledger, "wal_checkpoint", _slow_ckpt)
@@ -386,6 +390,14 @@ def test_h6_wal_checkpoint_isolated_from_signal_to_ack_latency(
     specs = {coin: AssetSpec(coin=coin, sz_decimals=2, max_leverage=20, only_isolated=True, growth_mode=True)}
     adapter = PaperL2QueueAdapter(initial_equity_usd=50_000.0, meta=specs, ledger=ledger)
     core = ExecutionCore(adapter=adapter, ledger=ledger, strategy_id="ll_ack_test")
+    place_orders = core.adapter.place_bulk_alo_orders
+
+    def _timed_place(orders: Any) -> Any:
+        nonlocal clock_ns
+        clock_ns += 7_000_000
+        return place_orders(orders)
+
+    monkeypatch.setattr(core.adapter, "place_bulk_alo_orders", _timed_place)
     rec = ll_cli._ShadowLedgerRecorder(
         execution_core=core,
         summary_path=tmp_path / "slow_ckpt" / "summary.json",
@@ -411,13 +423,8 @@ def test_h6_wal_checkpoint_isolated_from_signal_to_ack_latency(
         )
         assert out["universe_coins"] == [coin, "xyz:SP500"]
         assert out["missing_bus_coins"] == ["xyz:SP500"]
-        assert ledger.total_maintenance_ns >= 120_000_000  # slow checkpoint actually ran
-        assert len(rec.latencies_ms) >= 1
-        # Subtracted maintenance time keeps signal_to_ack_ms well below the 150 ms checkpoint duration
-        # even under slow shared CI runner disk/CPU contention.
-        maint_ms = ledger.total_maintenance_ns / 1_000_000.0
-        assert max(rec.latencies_ms) < maint_ms * 0.75
-        assert max(rec.latencies_ms) < 100.0
+        assert ledger.total_maintenance_ns >= 150_000_000  # a slow checkpoint ran between the signal and the ack
+        assert list(rec.latencies_ms) == [7.0]  # the orders count, the checkpoints do not
     finally:
         rec.close()
 
@@ -624,14 +631,7 @@ def test_opp9_vpin_500_60s_defaults_ev_guards_and_priority_weighting() -> None:
     est.update(t0 + 45_000, "B", 300.0)  # 45s later (still inside 60s window, total $600 >= $500!)
     assert est.signed_vpin(t0 + 45_000) == pytest.approx(1.0)
 
-    # 2. evaluate_ev_session_vol_guard & compute_as_quotes guards + priority sizing
-    gd_wknd = evaluate_ev_session_vol_guard(session_bucket="weekend", sigma_tau_bps=4.0, pause_on_weekend=True)
-    assert gd_wknd.should_pause is True and gd_wknd.pause_reason == "weekend_negative_ev_pause"
-    gd_nvol = evaluate_ev_session_vol_guard(session_bucket="off_hours", sigma_tau_bps=10.0, pause_on_normal_vol=True)
-    assert gd_nvol.should_pause is True and "normal_vol_negative_ev_pause" in str(gd_nvol.pause_reason)
-    gd_asia_ic = evaluate_ev_session_vol_guard(session_bucket="asia", sigma_tau_bps=4.0, tkan_ic=0.08)
-    assert gd_asia_ic.should_pause is False and gd_asia_ic.priority_weight == pytest.approx(1.5625)
-
+    # 2. compute_as_quotes guards + priority sizing
     book = L2BookSnapshot(
         coin="xyz:NVDA",
         observed_ms=t0,

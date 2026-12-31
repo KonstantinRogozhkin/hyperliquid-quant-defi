@@ -6,9 +6,10 @@ import {
   PaybackOpenDealsTable,
   PaybackStrategiesTable,
 } from "./CapitalPaybackTables";
+import { shownPnl } from "./dealKinds";
 import { KpiLabel, SectionTitle } from "./Tooltip";
 import { churnVerdictBadge } from "../churnVerdict";
-import { fmtCostUsd, fmtDuration, fmtPct, fmtSignedUsd, fmtUsd, signCls } from "../helpers";
+import { fmtCostUsd, fmtDuration, fmtPct, fmtSignedUsd, fmtUsd, num, signCls } from "../helpers";
 import { useLang } from "../i18n";
 import type {
   OverviewPayload,
@@ -220,8 +221,7 @@ export function CapitalPaybackTab({
 
   const renderOpenDealRow = (d: PaybackOpenPositionRow, idx: number) => {
     const dealPb = safeNum(d.payback_pct);
-    const carryPb =
-      typeof d.carry_payback_pct === "number" && Number.isFinite(d.carry_payback_pct) ? d.carry_payback_pct : null;
+    const carryPb = num(d.carry_payback_pct);
     return (
       <tr key={`${d.strategy_id}-${d.symbol}-${idx}`}>
         <td>
@@ -238,8 +238,8 @@ export function CapitalPaybackTab({
         <td className={`num ${safeNum(d.entry_plus_exit_cost_usd) >= 0.005 ? "warn" : "muted"}`}>
           {fmtCostUsd(d.entry_plus_exit_cost_usd)}
         </td>
-        <td className={`num ${signCls(d.earned_carry_usd)}`}>{fmtSignedUsd(d.earned_carry_usd)}</td>
-        <td className={`num ${signCls(d.basis_mtm_usd)}`}>{fmtSignedUsd(d.basis_mtm_usd)}</td>
+        <td className={`num ${signCls(shownPnl(d, d.earned_carry_usd))}`}>{fmtSignedUsd(shownPnl(d, d.earned_carry_usd))}</td>
+        <td className={`num ${signCls(shownPnl(d, d.basis_mtm_usd))}`}>{fmtSignedUsd(shownPnl(d, d.basis_mtm_usd))}</td>
         <td style={{ minWidth: 120 }}>
           <div className="bar-meta mono">
             <span>{fmtPct(dealPb, 0, false)}</span>

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Mapping
+from functools import partial
 import json
 import logging
 from pathlib import Path
@@ -26,6 +27,8 @@ from hl_quant.common.parquet import read_parquet_cached
 from hl_quant.domain.positions import position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY
 from hl_quant.log_safety import safe_exc_summary
+from hl_quant.portfolio.yield_lot_pnl import STACK_KEY, accrue_lot_pnl, retry_unknown, seed_lot_pnl
+from hl_quant.portfolio.yield_stack_mix import YieldStackMix, YieldStackSwitchPolicy
 
 __all__ = [
     "IDLE_LEG",
@@ -35,6 +38,7 @@ __all__ = [
     "book_legs",
     "book_open_leg_pnl",
     "fund_leg_pnl",
+    "fund_lot_pnl",
     "is_resting_order",
 ]
 
@@ -205,12 +209,22 @@ class _History:
 
 
 def accrue_open_leg_pnl(
-    state: Mapping[str, Any], *, data_root: Path, fund_dir: Path, prev_ms: int, now_ms: int, clamped: bool = False
+    state: Mapping[str, Any],
+    *,
+    data_root: Path,
+    fund_dir: Path,
+    prev_ms: int,
+    now_ms: int,
+    clamped: bool = False,
+    stack: YieldStackMix | None = None,
+    stack_policy: YieldStackSwitchPolicy | None = None,
+    archived: bool = False,
 ) -> dict[str, Any]:
     """The fund's ledger after a tick; ``state`` is the state that tick is about to publish.
 
     ``prev_ms`` is the previous tick. ``clamped``: the NAV guard refused this tick's marks, the interval is booked by
-    the next one, as in the NAV itself.
+    the next one, as in the NAV itself. ``stack`` is what this tick did to the Yield Stack lots. ``fund_dir`` is
+    the staging copy of the fund's files during a tick; ``archived`` says that the fund is the live one.
     """
     prior = dict_or_empty(state.get(LEDGER_KEY))
     known = prev_ms <= 0 or as_int(prior.get("as_of_ms")) == prev_ms
@@ -243,8 +257,8 @@ def accrue_open_leg_pnl(
             for key, (opened_ms, now) in legs.items():
                 was = before["legs"].get(key)
                 leg_share = as_float(before["idle_share" if key == IDLE_LEG else "share"])
-                if was is None or as_int(was[0]) != opened_ms:
-                    fund[key] = LegPnl().plus(now, LegPnl(), leg_share)  # opened by the book during the interval
+                if was is None or as_int(was[0]) != opened_ms or (key == IDLE_LEG and now.net < was[1][0] - 0.01):
+                    fund[key] = LegPnl().plus(now, LegPnl(), leg_share)  # opened by the book during the interval, or a book that started again
                 else:
                     fund[key] = None if was[2] is None else LegPnl(*was[2]).plus(now, LegPnl(*was[1]), leg_share)
         sleeves[sleeve] = {
@@ -255,7 +269,15 @@ def accrue_open_leg_pnl(
                 for key, (opened_ms, now) in legs.items()
             },
         }
-    return {"as_of_ms": now_ms, "sleeves": sleeves}
+    policy = stack_policy or YieldStackSwitchPolicy()
+    seed = partial(seed_lot_pnl, state, data_root=data_root, fund_dir=fund_dir, archived=archived, policy=policy, now_ms=now_ms)
+    booked = prior.get(STACK_KEY) if known else None
+    if isinstance(booked, Mapping) or prev_ms <= 0 or (stack is not None and stack.reason == "initial"):
+        lots = accrue_lot_pnl(dict_or_empty(booked), state, stack, policy=policy, now_ms=now_ms)  # bought on this tick or since
+        lots = retry_unknown(lots, seed) if archived else lots
+    else:
+        lots = seed()
+    return {"as_of_ms": now_ms, "sleeves": sleeves, STACK_KEY: lots}
 
 
 def book_open_leg_pnl(state: dict[str, Any], **tick: Any) -> None:
@@ -265,6 +287,14 @@ def book_open_leg_pnl(state: dict[str, Any], **tick: Any) -> None:
     except Exception as exc:  # noqa: BLE001 - the next tick rebuilds the ledger from the journals
         logger.warning("open_leg_pnl_failed: %s", safe_exc_summary(exc))
         state.pop(LEDGER_KEY, None)
+
+
+def fund_lot_pnl(fund_state: Mapping[str, Any] | None, group: str, lot: Mapping[str, Any]) -> tuple[int | None, LegPnl | None]:
+    """``(bought at, P&L)`` of the Yield Stack lot ``group`` holds now; ``None`` where it is not known."""
+    booked = dict_or_empty(dict_or_empty(dict_or_empty((fund_state or {}).get(LEDGER_KEY)).get(STACK_KEY)).get(group))
+    if str(booked.get("instrument")) != str(lot.get("instrument")) or booked.get("maturity_ms") != lot.get("maturity_ms"):
+        return None, None
+    return as_int(booked.get("opened_ms")) or None, None if booked.get("pnl") is None else LegPnl(*booked["pnl"])
 
 
 def fund_leg_pnl(fund_state: Mapping[str, Any] | None, sleeve: str, book: Mapping[str, Any] | None) -> dict[str, LegPnl | None]:

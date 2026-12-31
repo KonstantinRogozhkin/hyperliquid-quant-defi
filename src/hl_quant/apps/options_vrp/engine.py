@@ -22,7 +22,7 @@ from hl_quant.apps.options_vrp.pricing import (
 from hl_quant.apps.shadow_ledger import commit_shadow_tick, load_shadow_state, read_history, trade_row
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.num import as_float
-from hl_quant.diagnostics.standards import compute_config_hash
+from hl_quant.common.build_info import compute_config_hash
 from hl_quant.execution.fund_halt import fund_entry_halt
 from hl_quant.storage.paper_ledger import serialized_tick
 

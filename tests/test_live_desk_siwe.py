@@ -528,7 +528,7 @@ def test_review_fixes_port_origin_degraded_feeds_token_fees_and_stalled_venue(
 
     def stalled_okx(_c: Any, **_kw: Any) -> dict[str, cds.DexMarketQuote]:
         okx_starts["count"] += 1
-        release_stall.wait(timeout=2.0)
+        release_stall.wait(timeout=30.0)
         return {}
 
     hl_fast = {"BTC": cds.DexMarketQuote("hyperliquid", "BTC", "BTC", 95000.0, 0.0001, 87.6, 50_000_000.0, 80_000_000.0, 0.5)}
@@ -546,7 +546,7 @@ def test_review_fixes_port_origin_degraded_feeds_token_fees_and_stalled_venue(
         t0 = time.monotonic()
         sp1 = client.get("/api/v1/live/arb-spreads?force=true").json()
         elapsed = time.monotonic() - t0
-        assert elapsed < 1.0
+        assert elapsed < 10.0  # the 0.2 s deadline, not the 30 s stall
         assert sp1["venues_failed"].get("okx") == "TimeoutError"
         assert sp1["rows"][0]["coin"] == "BTC"
 

@@ -57,7 +57,7 @@ class NumeraiCryptoClient:
         self._http = (
             http_client
             if http_client is not None
-            else make_client(timeout=timeout, user_agent="hl-quant-numerai-crypto/1.0")
+            else make_client(timeout=timeout, retries=2, user_agent="hl-quant-numerai-crypto/1.0")
         )
 
     def __enter__(self) -> NumeraiCryptoClient:

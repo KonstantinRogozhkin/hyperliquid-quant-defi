@@ -14,10 +14,12 @@ import pandas as pd
 from hl_quant.common.io import dict_or_empty
 from hl_quant.analytics._shared import is_dry_run_audit_rec
 from hl_quant.analytics.lookthrough import extract_sleeve_cash_and_sweep
-from hl_quant.hl_diagnostics_doctor import (
+from hl_quant.diagnostics.mm import build_mm_diagnostics_payload
+from hl_quant.diagnostics.reconciliation import (
     build_doctor_diagnostics_payload,
     build_live_reconciliation_bridge_payload,
-    build_mm_diagnostics_payload,
+)
+from hl_quant.diagnostics.standards import (
     canonical_strategy_id,
     compute_capital_efficiency,
     extract_position_nominal_apr,
@@ -33,7 +35,8 @@ from hl_quant.diagnostics.telemetry._shared import (
     normalize_gate_reason,
 )
 from hl_quant.diagnostics.telemetry.trade_extraction import _TradeHistory, _diagnostic_trade_rows, _load_trade_history
-from hl_quant.diagnostics.telemetry.gates import _extract_boros_gate_state, build_gates_diagnostics_payload
+from hl_quant.diagnostics.telemetry.gate_rules import _extract_boros_gate_state
+from hl_quant.diagnostics.telemetry.gates import build_gates_diagnostics_payload
 from hl_quant.diagnostics.telemetry.lookthrough import CARRY_EXCESS_ROE_SLEEVES
 from hl_quant.diagnostics.telemetry.attribution import build_autopilot_attribution_payload
 from hl_quant.diagnostics.telemetry.risk_stress import _compute_venue_margin_headroom

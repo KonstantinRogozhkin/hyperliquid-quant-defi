@@ -119,12 +119,6 @@ def _fetch_bybit_perp_snapshot(client: Any) -> tuple[dict[str, float], dict[str,
         return {}, {}, {"status": "error", "error": type(exc).__name__}
 
 
-def _fetch_hl_contexts(client: Any, coins: Sequence[str]) -> tuple[dict[str, float], dict[str, float]]:
-    all_marks, all_funding, _ = _fetch_hl_all_contexts(client)
-    wanted = set(coins)
-    return {k: v for k, v in all_marks.items() if k in wanted}, {k: v for k, v in all_funding.items() if k in wanted}
-
-
 def _fetch_hl_perp_daily(client: Any, coins: Sequence[str], start_ms: int, end_ms: int) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     for coin in coins:

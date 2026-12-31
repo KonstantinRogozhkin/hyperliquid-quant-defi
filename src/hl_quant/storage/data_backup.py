@@ -345,7 +345,9 @@ def _check_directory(directory: Path, name: str) -> list[str]:
     if (directory / _PENDING_TICK).is_dir():
         fund_only = set(FUND_FILES) - set(BOOK_FILES)
         is_fund = any((base / name).exists() for base in (directory, directory / _PENDING_TICK) for name in fund_only)
-        _try(_PENDING_TICK, lambda: recover_tick(directory, FUND_FILES if is_fund else BOOK_FILES))
+        # ``ledger.jsonl`` is the journal of the NMR hedge book, published the same way.
+        files = FUND_FILES if is_fund else ("ledger.jsonl", *BOOK_FILES)
+        _try(_PENDING_TICK, lambda: recover_tick(directory, files))
     for path in sorted(directory.iterdir()):
         if path.name == "state.json":
             _try(path.name, lambda p=path: read_state(p))
