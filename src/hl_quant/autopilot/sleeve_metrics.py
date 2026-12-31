@@ -991,7 +991,6 @@ def collect_desk_sleeve_metrics(
         _st_doc = _read_book(data_root / _folder)
         if not _st_doc or not (_eq := as_float(_st_doc.get("equity_usd"))):
             continue
-        _st_cap = as_float(_st_doc.get("starting_capital_usd"), 50_000.0)
         _pos_obj = _st_doc.get("positions")
         _pos_list = list(_pos_obj.values()) if isinstance(_pos_obj, dict) else (list(_pos_obj) if isinstance(_pos_obj, list) else [])
         _gross_ntl = sum(
@@ -1006,7 +1005,7 @@ def collect_desk_sleeve_metrics(
         out[_sid] = {
             "active": not _halted,
             "equity_usd": _eq,
-            "starting_capital_usd": _st_cap,
+            "starting_capital_usd": as_float(_st_doc.get("starting_capital_usd"), 50_000.0),
             "leverage": _lev,
             "deployed_frac": 0.0 if _halted else min(1.0, max(0.0, _lev)),
             "positions_count": len(_pos_list),
@@ -1031,6 +1030,7 @@ def collect_desk_sleeve_metrics(
         if epoch_eq is not None and epoch_eq > 0.0:
             out[s_name]["epoch_start_equity_usd"] = round(epoch_eq, 4)
         if isinstance(s_doc, dict):
+            out[s_name]["ledger_tick_ms"] = max(as_int(s_doc.get("last_tick_ms")), as_int(s_doc.get("last_clamped_ms")))
             cumulative_cost = as_float(s_doc.get("cum_costs_usd"), math.nan)
             if math.isfinite(cumulative_cost) and cumulative_cost >= 0:
                 out[s_name]["reported_costs_usd"] = cumulative_cost

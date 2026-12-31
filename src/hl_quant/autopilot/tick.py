@@ -52,6 +52,10 @@ from hl_quant.storage.fund_ledger import FUND_FORMAT, fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
 
 
+# Hours between two ticks of a book; every book not listed ticks at least hourly.
+_BOOK_TICK_HOURS = {"metamodel_paper": 4}
+
+
 def run_autopilot_tick(
     client: httpx.Client | None = None,
     *,
@@ -103,6 +107,20 @@ def _require_funded_books(state: dict[str, Any], sleeves: dict[str, dict[str, An
     unread = [name for name in allocator_tick_dirs() if as_float(held.get(name)) > 1.0 and name not in sleeves]
     if unread:
         raise ValueError(f"Missing or unusable checkpoint of a funded sleeve: {', '.join(unread)}")
+
+
+def _stale_books(state: dict[str, Any], sleeves: dict[str, dict[str, Any]], now_ms: int) -> dict[str, dict[str, Any]]:
+    """Held books that missed three ticks of their own, for the Doctor and the alerts. No weight depends on it.
+
+    ``ledger_tick_ms`` is the book's full tick: the carry risk monitor rewrites the file without one.
+    """
+    stale = {}
+    for name, usd in dict_or_empty(state.get("sleeve_allocations_usd")).items():
+        ticked = as_int((sleeves.get(name) or {}).get("ledger_tick_ms"))
+        age_h = (now_ms - ticked) / 3_600_000
+        if as_float(usd) > 1.0 and ticked > 0 and age_h > 3 * _BOOK_TICK_HOURS.get(name, 1):
+            stale[name] = {"last_tick_ms": ticked, "age_hours": round(age_h, 1)}
+    return stale
 
 
 def _run_autopilot_tick_locked(
@@ -290,6 +308,8 @@ def _run_autopilot_tick_locked(
         state["risk_telemetry"]["reserve_guard"] = {
             **guard.public(), "cash_usd": round(gross.alloc_usd.get("uninvested_cash", 0.0), 2)
         }
+    if stale := _stale_books(state, sleeves, ts_ms):
+        state["risk_telemetry"]["stale_books"] = stale
     _append_tick_row(ctx, allocation, rotation, closing, weighted_lev, reserve_paused=reserve_paused)
     write_json_atomic(state_path, FUND_FORMAT.dump(state))
     return {"state": state}

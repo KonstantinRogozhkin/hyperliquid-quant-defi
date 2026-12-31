@@ -256,7 +256,7 @@ from hl_quant.autopilot.tick import (
     _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES,
     _rebalance_step_limit_reason as _rebalance_step_limit_reason,
     _run_autopilot_tick_locked as _run_autopilot_tick_locked, _require_funded_books as _require_funded_books,
-    run_autopilot_tick as run_autopilot_tick,
+    run_autopilot_tick as run_autopilot_tick, _BOOK_TICK_HOURS as _BOOK_TICK_HOURS, _stale_books as _stale_books,
 )
 from hl_quant.autopilot.report import (
     format_autopilot_markdown as format_autopilot_markdown,

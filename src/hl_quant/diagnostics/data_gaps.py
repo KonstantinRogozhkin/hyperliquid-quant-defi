@@ -55,7 +55,8 @@ def find_data_gaps(
     """Doctor inputs that are missing or older than their limit: ``{source: "missing" | "120.0h old"}``.
 
     A stale book counts only while the fund holds it or it has open positions, so a retired book does not
-    warn for ever. A Testnet snapshot that was never written means paper-only mode, not a gap.
+    warn for ever. ``risk_telemetry.stale_books`` of the fund's last tick counts until the book ticks again.
+    A Testnet snapshot that was never written means paper-only mode, not a gap.
     """
     ov = overview or {}
     gaps: dict[str, str] = {}
@@ -79,6 +80,11 @@ def find_data_gaps(
             gap = _age_gap(doc, now_ms=now_ms, max_age_min=BOOK_MAX_AGE_MIN)
             if gap:
                 gaps[sid] = gap
+    # The fund's own mark goes by the full tick of a book, which the carry risk monitor's rewrites hide from the age above.
+    for sid, mark in dict_or_empty(dict_or_empty(fund.get("risk_telemetry")).get("stale_books")).items():
+        ticked, doc = _f(dict_or_empty(mark).get("last_tick_ms")), books.get(sid) or {}
+        if sid not in gaps and max(_f(doc.get("last_tick_ms")), _f(doc.get("last_clamped_ms"))) <= ticked:
+            gaps[sid] = f"{(now_ms - ticked) / 3_600_000.0:.1f}h old"
     tn_risk = _doc("testnet_risk", data_root / "hl_testnet_risk" / "latest.json")
     tn_gap = _age_gap(tn_risk, now_ms=now_ms, max_age_min=TESTNET_RISK_MAX_AGE_MIN)
     if tn_gap:

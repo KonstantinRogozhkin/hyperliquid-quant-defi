@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import fields, replace
+from datetime import datetime
 import json
 from pathlib import Path
 import shutil
@@ -24,8 +25,11 @@ from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.diagnostics import reconciliation
+from hl_quant.diagnostics.data_gaps import find_data_gaps
 from hl_quant.domain.strategy_registry import allocator_tick_dirs
 from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
+from hl_quant.hl_portfolio_dashboard import collect_dashboard_payload
 from hl_quant.hl_xs_funding_shock_paper import run_xs_funding_shock_paper_tick
 from tests.test_audit_dec24_allocator import CFG, HOUR_MS, MIN_MS, NAV, RESERVE, ROOT, _reserve_inputs
 from tests.test_cex_dex_paper import _deep_book, _q
@@ -52,13 +56,14 @@ class Desk:
     def cex_ledger(self) -> Path:
         return self.root / "hl_cex_dex_paper/state.json"
 
-    def write_cex(self, h: int) -> None:
+    def write_cex(self, h: int, *, exit_only: bool = False) -> None:
         eth = {"ETH": _q("okx", "ETH", "ETH-USDT-SWAP", 2500.0, 0.0)}
         run_cex_dex_paper_tick(
             state_dir=self.root / "hl_cex_dex_paper", now_ms=T0 + h * HOUR_MS,
             cfg=CexDexPaperConfig(min_persistence_ticks=1, use_ewma_entry_gate=False, min_half_life_to_breakeven_ratio=0.0, max_payback_hours=72),
             hl_quotes={"ETH": _q("hyperliquid", "ETH", "ETH", 2500.0, 48.0)},
             cex_quotes_by_venue={"okx": eth, "bybit": {}, "binance": {}}, book_fetcher=lambda *_a: _deep_book(2500.0),
+            exit_only=exit_only,
         )
 
     def write_books(self, h: int) -> None:
@@ -316,3 +321,39 @@ def test_an_unfunded_book_without_equity_is_left_out_and_a_new_one_waits(desk: D
     shutil.rmtree(ledger.parent)  # the book starts again from its first tick
     desk.write_books(13)
     assert desk.tick_fund(13)["target_weights"][CEX] == pytest.approx(0.05)  # the incubation weight
+
+
+# --------------------------------------------------------------------------- a book that stopped ticking
+
+
+def test_a_held_book_that_stopped_ticking_is_marked_and_the_doctor_shows_it(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return datetime.fromtimestamp((T0 + 6 * HOUR_MS + 2 * MIN_MS) / 1000, tz=tz)
+
+    def gaps(h: int, *, overview: dict[str, Any] | None = None) -> dict[str, str]:
+        return find_data_gaps(desk.root, overview, now_ms=T0 + h * HOUR_MS + 2 * MIN_MS, has_trades=True)
+
+    for h in range(3):
+        desk.write_books(h)
+        assert "stale_books" not in desk.tick_fund(h)["risk_telemetry"]
+    desk.write_cex(5, exit_only=True)  # the carry risk monitor keeps the file fresh while the book itself is down
+    before = desk.state()
+    state = desk.tick_fund(6)
+    assert state["risk_telemetry"]["stale_books"] == {
+        CEX: {"last_tick_ms": T0 + 2 * HOUR_MS, "age_hours": 4.0},
+        SHOCK: {"last_tick_ms": T0 + 2 * HOUR_MS, "age_hours": 4.0},
+    }
+    for name in (CEX, SHOCK):  # a mark, not a decision
+        assert _weight(state, name) == pytest.approx(_weight(before, name), abs=1e-4)
+    assert {name: gaps(6)[name] for name in (CEX, SHOCK)} == {CEX: "4.0h old", SHOCK: "4.0h old"}
+    assert gaps(6, overview=collect_dashboard_payload(desk.root))[CEX] == "4.0h old"
+    monkeypatch.setattr(reconciliation, "datetime", Clock)
+    row = next(c for c in reconciliation.build_doctor_diagnostics_payload(desk.root)["checks"] if c["check_id"] == "DATA_FRESHNESS")
+    assert row["status"] == "WARN" and {CEX, SHOCK} <= set(row["affected_strategies"])
+    desk.write_books(7)
+    assert not {CEX, SHOCK} & set(gaps(7))  # the books are back before the fund's next tick
+    assert "stale_books" not in desk.tick_fund(7)["risk_telemetry"]
