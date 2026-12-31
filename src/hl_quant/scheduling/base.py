@@ -7,6 +7,7 @@ Every attribute below is assigned in ``runner.WorkerScheduler.__init__``. The me
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 import subprocess
@@ -52,6 +53,7 @@ class SchedulerBase:
     _alerted_failed_jobs: set[str]
     _queued_or_running: dict[str, int]
     _live_stop_last_ms: dict[str, int]
+    _live_stop_watch: dict[str, Any] | None
     _bootstrap_reserved: set[str]
     _thread_local: threading.local
     _runner: Callable[[list[str], dict[str, str], float], int]
@@ -67,6 +69,7 @@ class SchedulerBase:
     _last_slot_run: dict[str, str]
     _last_checked_minute: datetime | None
     _flock_skips_total: int
+    _degradations_at_start: Counter[tuple[str, str]]
     _counterfactual_lock: threading.Lock
     _counterfactual_evaluator: Callable[[Path], dict[str, Any]] | None
     _inprocess_runner: InProcessLoopRunner | None
@@ -86,6 +89,12 @@ class SchedulerBase:
         # status.StatusMixin
         def publish_status(self, now_utc: datetime | None = None, *, only_job: str | None = None) -> dict[str, Any]: ...
         def _run_entry(self, job: JobSpec) -> dict[str, Any]: ...
+        def _record_degradations(
+            self, entry: dict[str, Any], *, at_utc: str, healthy: bool, interrupted: bool
+        ) -> int: ...
+
+        # watchers.WatchersMixin
+        def live_stop_jobs(self) -> dict[str, tuple[JobSpec, JobSpec]]: ...
 
         # locking.LockingMixin
         def _acquire_status_file_lock(self) -> int: ...

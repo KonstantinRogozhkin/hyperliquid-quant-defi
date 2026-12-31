@@ -14,6 +14,7 @@
 - ``locking``: per-job, ledger and status-file ``flock`` locks;
 - ``dependencies``: upstream waits, allocator deferral and the dependency-then-ledger hand-off;
 - ``processes``: the subprocess runner, timeouts and SIGTERM forwarding;
+- ``degradations``: the best-effort fallbacks a job process reports, kept in its status entry;
 - ``alerts``: Telegram failure / recovery alerts;
 - ``bootstrap``: startup seeding of missing or degraded read-only snapshots;
 - ``watchers``: reserve peg, paper risk and live stop watcher threads;

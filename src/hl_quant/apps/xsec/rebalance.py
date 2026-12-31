@@ -216,8 +216,8 @@ def plan_targets(
             eff_gross = cfg.target_gross_leverage * (0.5 if valuation.dd_cur >= cfg.dd_half_leverage_pct else 1.0)
             dvol_guard_info: dict[str, Any] = {
                 "enabled": bool(cfg.enable_dvol_spike_guard),
-                "active": False,
-                "gross_scale": 1.0,
+                "active": False, "gross_scale": 1.0,
+                "observed_at_ms": ts_ms,  # the fund reads the level as its second source of BTC DVOL
             }
             if cfg.enable_dvol_spike_guard:
                 dvol_raw: Any = btc_dvol_snap

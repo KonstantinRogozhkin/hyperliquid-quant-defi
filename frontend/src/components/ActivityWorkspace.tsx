@@ -5,6 +5,7 @@ import { useLang, type Lang } from "../i18n";
 import { humanSleeveName } from "../strategyGuideMeta";
 import type { ActivityEvent, ActivityLogPayload } from "../types";
 import { startVisiblePolling } from "../visibilityPolling";
+import { useFlash } from "../useFlash";
 
 type FacetKey = "level" | "category" | "mode" | "strategy";
 type Filters = Record<FacetKey, string[]>;
@@ -148,7 +149,7 @@ export function ActivityWorkspace() {
   const [range, setRange] = useState<RangeKey>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [visible, setVisible] = useState(PAGE);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useFlash(1500);
   const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
@@ -249,7 +250,6 @@ export function ActivityWorkspace() {
     try {
       await navigator.clipboard.writeText(JSON.stringify(selected, null, 2));
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
     } catch {
       setCopied(false);
     }

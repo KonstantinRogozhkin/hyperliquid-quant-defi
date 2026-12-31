@@ -304,7 +304,6 @@ def _seed_diagnostic_fixture(root: Path) -> None:
             "fees_usd": -0.83,
             "total_fills": 20,
             "alo_rejected_cross": 4,
-            "tracking_error_components_bps": {"price_slippage": -68.2, "fees": 8.3, "funding": -2.5},
             "paper_comparison": {"paper_return_pct": 0.395, "testnet_return_pct": -6.244, "tracking_diff_pct": -6.639},
             "per_coin": [
                 {"coin": "WLFI", "net_pnl_usd": -35.49, "book": "ask_only"},
