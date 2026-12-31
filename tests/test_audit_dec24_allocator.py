@@ -272,10 +272,11 @@ def test_deep_pt_depeg_reaches_the_nav(
     years = (90.0 - 2 / 24) / 365.0
     feeds.axis_implied = (1.13 ** (-years) * (1.0 - drop)) ** (-1.0 / years) - 1.0
     assert feeds.axis_implied > max(0.45, implied_floor)
-    after = _stack_tick(fund, feeds, 2, monkeypatch)
-    if held_usd * drop > 0.04 * NAV - 100.0:  # a jump past the NAV guard is booked once the next tick confirms it
-        assert after["risk_telemetry"]["nav_guard_triggered"] is True
-        after = _stack_tick(fund, feeds, 3, monkeypatch)
+    # One snapshot of such a yield may be a glitch: the lot waits at its last mark, and the second one books the loss.
+    first = _stack_tick(fund, feeds, 2, monkeypatch)
+    assert first["gross_equity_usd"] == pytest.approx(before["gross_equity_usd"], abs=60.0)
+    after = _stack_tick(fund, feeds, 3, monkeypatch)
+    assert after["risk_telemetry"]["nav_guard_triggered"] is False  # past 4% of the NAV too: it had its second look
     assert before["gross_equity_usd"] - after["gross_equity_usd"] == pytest.approx(held_usd * drop, rel=0.05)
     # Held at its price, neither sold at the old one nor counted as a 70%+ yield to earn.
     mix = after["risk_telemetry"]["yield_stack_mix"]

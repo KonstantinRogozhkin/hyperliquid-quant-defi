@@ -104,6 +104,8 @@ class IssuerPegs:
     ``marks``: stablecoin price per issuer, 1.0 at par. ``exits``: what a dollar of the stablecoin's face sells for,
     only for issuers to be sold now. ``settled``: issuers whose price passed the stop's two readings, so the NAV
     guard need not wait an hour for a second look. ``discounted``: issuers in ``no_buy`` for the price of their PT.
+    ``closed``: held lots whose own instrument is no longer on offer (``portfolio.yield_stack_feed``); nothing is wrong
+    with them, so the mix is free to move, but money added to the stack does not go into them.
     """
 
     marks: dict[str, float] = field(default_factory=dict)
@@ -111,6 +113,7 @@ class IssuerPegs:
     exits: dict[str, float] = field(default_factory=dict)
     settled: frozenset[str] = frozenset()
     discounted: frozenset[str] = frozenset()
+    closed: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, doc: Mapping[str, Any] | None, *, stopped: Mapping[str, Any], now_ms: int) -> IssuerPegs:
@@ -154,11 +157,14 @@ def with_issuer_pegs(state: Mapping[str, Any], t0_info: dict[str, Any], *, now_m
     """``t0_info`` with ``yield_stack_pegs``, and without the offers of weak issuers the stack does not hold.
 
     A held issuer keeps its quotes: they price its lot, and an issuer that is not quoted is sold as gone. An issuer
-    whose PT trades far below its usual price (``portfolio.pt_series``) is weak too, whatever its stablecoin does.
+    whose PT trades far below its usual price, or jumped in one snapshot alone (``portfolio.pt_series``), is weak too,
+    whatever its stablecoin does.
     """
     stopped = dict_or_empty(state.get("yield_stack_stops"))
     doc = t0_info.get("yield_stack_issuer_prices")
-    discounted = frozenset(t0_info.get("yield_stack_pt_discounted") or ())
+    discounted = frozenset(
+        [*(t0_info.get("yield_stack_pt_discounted") or ()), *(t0_info.get("yield_stack_pt_unconfirmed") or ())]
+    )
     if not doc and not stopped and not discounted:
         return t0_info
     pegs = IssuerPegs.read(doc, stopped=stopped, now_ms=now_ms)
