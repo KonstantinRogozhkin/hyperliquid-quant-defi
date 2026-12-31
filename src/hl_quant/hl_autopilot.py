@@ -255,7 +255,7 @@ from hl_quant.autopilot.state import (
 from hl_quant.autopilot.tick import (
     _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES,
     _rebalance_step_limit_reason as _rebalance_step_limit_reason,
-    _run_autopilot_tick_locked as _run_autopilot_tick_locked, _frozen_books as _frozen_books, _marked_frozen as _marked_frozen, _unfrozen_hours as _unfrozen_hours,
+    _run_autopilot_tick_locked as _run_autopilot_tick_locked, _frozen_books as _frozen_books, _paid_to_ms as _paid_to_ms, _accrued_to_ms as _accrued_to_ms, _record_book_health as _record_book_health, _unfrozen_hours as _unfrozen_hours,
     run_autopilot_tick as run_autopilot_tick, _BOOK_TICK_HOURS as _BOOK_TICK_HOURS, _stale_books as _stale_books,
 )
 from hl_quant.autopilot.report import (

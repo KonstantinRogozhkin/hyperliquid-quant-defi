@@ -284,7 +284,7 @@ def _settle_overlay(
         lock_hlp_floor = allocation.holdings.locked_hlp_usd if allocation.holdings.hlp_lockup_active else 0.0
         headroom_map = {
             k_a: (max(0.0, as_float(v_a) - lock_hlp_floor) if k_a == "hlp_savings_reserve" else max(0.0, as_float(v_a)))
-            for k_a, v_a in alloc_usd.items()
+            for k_a, v_a in alloc_usd.items() if k_a not in ctx.frozen_books
         }
         tot_headroom = sum(headroom_map.values())
         if tot_headroom > overlay_rebal_cost_usd + 1.0:
@@ -298,10 +298,10 @@ def _settle_overlay(
                 ded_rem -= cut_a
             alloc_usd[top_k] = round(max(0.0, as_float(alloc_usd.get(top_k)) - ded_rem), 4)
         else:
-            tot_pos = sum(max(0.0, as_float(v_a)) for v_a in alloc_usd.values())
+            tot_pos = sum(max(0.0, as_float(alloc_usd[k_a])) for k_a in headroom_map)
             if tot_pos > 1.0:
                 scale_ov = max(1.0, tot_pos - overlay_rebal_cost_usd) / tot_pos
-                alloc_usd = {k_a: round(max(0.0, as_float(v_a)) * scale_ov, 4) for k_a, v_a in alloc_usd.items()}
+                alloc_usd |= {k_a: round(max(0.0, as_float(alloc_usd[k_a])) * scale_ov, 4) for k_a in headroom_map}
         tot_after_ov = sum(max(0.0, as_float(v_a)) for v_a in alloc_usd.values())
         if tot_after_ov > 0.0:
             actual_weights = {k_a: round(max(0.0, as_float(v_a)) / tot_after_ov, 4) for k_a, v_a in alloc_usd.items()}

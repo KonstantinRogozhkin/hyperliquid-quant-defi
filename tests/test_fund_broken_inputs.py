@@ -332,6 +332,72 @@ def test_a_lost_book_costs_nothing_and_its_income_comes_back_with_it(tmp_path: P
     assert lossy["cum_rebalance_cost_usd"] == whole["cum_rebalance_cost_usd"]
 
 
+def test_hours_of_a_lost_book_are_paid_when_the_nav_guard_refuses_the_tick_it_is_back_on(tmp_path: Path) -> None:
+    states = {}
+    for name in ("whole", "lossy"):
+        desk = Desk(tmp_path / name)
+        ledger, aside = desk.cex_ledger(), desk.cex_ledger().with_suffix(".lost")
+        desk.open("autopilot")
+        refused = []
+        for h in range(1, 9):
+            if aside.is_file():
+                aside.rename(ledger)
+            desk.write_books(h)
+            if h == 5:
+                _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] * 1.9))(ledger)
+            if name == "lossy" and 2 <= h <= 4:
+                ledger.rename(aside)
+            state = desk.tick("autopilot", h)
+            refused += [h] if state["nav_guard_deferred_hours"] > 0.0 else []
+        assert refused == [5] and "unpaid_books" not in state["risk_telemetry"], name
+        states[name] = state
+    whole, lossy = states["whole"], states["lossy"]
+    assert lossy["cum_yield_collateral_usd"] == pytest.approx(whole["cum_yield_collateral_usd"], rel=0.002) and whole["cum_yield_collateral_usd"] > 0.0
+
+
+def test_hours_the_guard_put_off_are_not_paid_twice(tmp_path: Path) -> None:
+    """The next tick accrues what a refused one did not, for every book: for a lost one that hour is not extra."""
+    held = {"sleeve_allocations_usd": {CEX: 25_000.0}, "last_tick_ms": T0 + HOUR_MS, "nav_guard_deferred_hours": 1.0}
+    lost = tick_mod._frozen_books(held, {}, tmp_path, T0 + 2 * HOUR_MS)
+    assert lost[CEX]["paid_to_ms"] == T0  # refused an hour before the file went
+    back = {CEX: {"ledger_start_ms": T0 - HOUR_MS}}
+    for telemetry in ({"frozen_books": lost}, {"unpaid_books": {CEX: {"paid_to_ms": T0}}}):
+        for deferred, hours in ((0.0, 4.0), (1.0, 3.0)):
+            state = {"last_tick_ms": T0 + 4 * HOUR_MS, "nav_guard_deferred_hours": deferred, "risk_telemetry": telemetry}
+            assert tick_mod._unfrozen_hours(state, back, 168.0) == {CEX: hours}
+
+
+def test_a_lost_book_pays_nothing_for_the_overlay_of_the_others(desk: Desk) -> None:
+    others = ("micro_alpha_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper")
+    ledger, aside = desk.cex_ledger(), desk.cex_ledger().with_suffix(".lost")
+    held: dict[str, Any] = {}
+    paid = []
+    for h in range(5):
+        if aside.is_file():
+            aside.rename(ledger)
+        desk.write_cex(h)
+        if h == 0:
+            _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] + 600.0))(ledger)  # the overlay wants a book in profit
+        now = T0 + h * HOUR_MS
+        for i, name in enumerate(others):  # the unfunded overlay needs a book with a record of its own
+            path = desk.root / FOLDERS[name]
+            path.mkdir(parents=True, exist_ok=True)
+            usd = 97_000.0 if i == 0 and h >= 3 else 101_000.0 + 8.0 * h  # in loss, it loses its overlay
+            write_json_atomic(path / "state.json", {
+                "equity_usd": usd, "starting_capital_usd": 100_000.0, "last_tick_ms": now, "positions": {},
+                "margin_locked_usd": 30_000.0, "cum_costs_usd": 10.0, "cum_idle_yield_usd": 50.0 + h,
+            })
+            pd.DataFrame([{"tick_ms": now - k * HOUR_MS, "equity_usd": usd - 8.0 * k} for k in range(400, -1, -1)]).to_parquet(path / "ticks.parquet", index=False)
+        if h >= 2:
+            ledger.rename(aside)
+        state = desk.tick("funding_mix", h)
+        if h >= 2:
+            assert _frozen(state).keys() == {CEX} and state["sleeve_allocations_usd"][CEX] == held["sleeve_allocations_usd"][CEX] > 0.02 * NAV
+            paid.append(state["cum_rebalance_cost_usd"] - held["cum_rebalance_cost_usd"])
+        held = state
+    assert max(paid) > 0.0
+
+
 @pytest.mark.parametrize("pid", ["autopilot", "trial_a", "lab_v3_control"])
 def test_the_rest_of_the_fund_trades_while_a_book_is_lost(desk: Desk, pid: str) -> None:
     desk.write_books(0)

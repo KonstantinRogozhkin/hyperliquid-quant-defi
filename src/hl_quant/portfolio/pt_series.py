@@ -33,6 +33,8 @@ from hl_quant.portfolio.yield_stack_mix import (
     PT_SERIES_TOLERANCE_MS,
     PtMark,
     YieldStackMix,
+    YieldStackSwitchPolicy,
+    any_cost_measured,
     in_series,
     instrument_leverage,
     lot_mark,
@@ -239,6 +241,24 @@ def unbooked_loss(mix: YieldStackMix | None, pegs: IssuerPegs, now_ms: int) -> t
         fall = 1.0 - pt_price(jump["apr_pct"], years) / pt_price(jump["held_apr_pct"], years)
         lost += mix.fractions[p] * instrument_leverage(lot.get("instrument")) * fall
     return mix.stack_usd * (1.0 - held), max(0.0, lost / held)
+
+
+def stack_sale(cfg: Any, mix: YieldStackMix | None, pegs: IssuerPegs) -> tuple[tuple[float, float], ...]:
+    """``(dollars, one-way cost in bps)`` of the stack in the order ``shares_after_transfer`` takes money out of it.
+
+    Empty for a stack without lots: what it holds is not known (a state from before the lots), so it is not free to sell.
+    """
+    if not mix or not mix.fractions or mix.stack_usd <= 0.0:
+        return ()
+    flat, policy = max(0.0, float(cfg.yield_stack_rebalance_cost_bps)), YieldStackSwitchPolicy.from_config(cfg)
+    known = flat > 0.0 and any_cost_measured(mix.fractions, mix.lots)  # as in ``stack_leg_cost_bps``
+    legs = [(mix.stack_usd * max(0.0, 1.0 - sum(mix.fractions.values())), 0.0)]
+    for waits in (False, True):
+        lots = {p: f for p, f in mix.fractions.items() if (p in pegs.waiting) is waits}
+        if (share := sum(lots.values())) > 0.0:
+            bps = sum(f * policy.leg_cost_bps(mix.lots.get(p)) for p, f in lots.items()) / share if known else flat
+            legs.append((mix.stack_usd * share, bps))
+    return tuple(legs)
 
 
 def with_pt_series(t0_info: dict[str, Any], *, now_ms: int) -> dict[str, Any]:

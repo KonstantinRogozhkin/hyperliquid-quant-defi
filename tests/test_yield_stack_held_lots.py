@@ -27,7 +27,7 @@ from hl_quant.portfolio.issuer_peg import IssuerPegs, shares_after_transfer, wit
 from hl_quant.portfolio import pt_series
 from hl_quant.portfolio.pt_series import unbooked_loss, with_confirmed_pt_marks
 from hl_quant.portfolio.yield_stack_feed import held_pt_marks, with_held_lots
-from hl_quant.portfolio.yield_stack_mix import InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price
+from hl_quant.portfolio.yield_stack_mix import InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price, stack_leg_cost_bps
 from tests.test_audit_dec24_allocator import DAY_MS, HOUR_MS, MIN_MS, NAV, RESERVE, STACK, T0, W_STACK, XS_BOOKS, Fund, _lot, _mix, _stack_tick
 from tests.test_issuer_depeg_stop import MODEL, PAR, Market, PricedFeeds, _cost, _crash
 from tests.test_pt_costs_and_cash_entry import Pools
@@ -402,6 +402,28 @@ def test_a_rebalance_that_sells_a_waiting_lot_pays_its_loss() -> None:
     assert paid(0.25) == paid(0.50) == 0.0  # the other lot covers it, and a purchase loses nothing
     assert paid(0.10) == pytest.approx((75_000.0 - outside) * loss)
     assert unbooked_loss(mix, IssuerPegs(), T0) == (math.inf, 0.0)
+
+
+def test_money_leaves_the_stack_at_the_price_of_what_is_sold_for_it() -> None:
+    lots = {"axis": _lot(SUSDX, 13.0, 90, swap_bps=40.0), "tori": _lot(STRUSD, 11.0, 90, swap_bps=20.0)}
+    mix = _mix({"axis": 0.3, "tori": 0.3}, lots, {"axis": 13.0, "tori": 11.0}, [])  # and 40% in cash
+    cfg = AutopilotConfig()
+
+    def paid(to: float, *waiting: str) -> float:
+        pegs = IssuerPegs(waiting=frozenset(waiting))
+        costs = RebalanceCosts(cfg, {}, 1e5, stack_leg_cost_bps(cfg, mix.fractions, mix.lots), stack_sale=pt_series.stack_sale(cfg, mix, pegs))
+        return costs.yield_stack_flow_cost_usd({STACK: to / mix.stack_usd}, {STACK: 1.0}, mix.stack_usd) / mix.stack_usd * 1e4
+
+    total = mix.stack_usd
+    assert paid(0.7 * total) == 0.0  # its cash is enough
+    assert paid(0.2 * total) == pytest.approx(0.4 * 30.0, rel=1e-4)
+    assert paid(0.4 * total, "axis") == pytest.approx(0.2 * 20.0, rel=1e-4) and paid(0.0, "axis") == pytest.approx(0.3 * 20.0 + 0.3 * 40.0, rel=1e-4)
+    assert paid(1.1 * total) == pytest.approx(0.1 * (0.3 * 40.0 + 0.3 * 20.0), rel=1e-4)  # money that comes in is spread over the lots
+
+
+def test_a_stack_whose_lots_are_not_known_is_not_free_to_sell() -> None:
+    mix = replace(_mix({"axis": 1.0}, {"axis": _lot(SUSDX, 13.0, 90)}, {"axis": 13.0}, []), fractions={}, lots={})
+    assert mix.stack_usd > 0.0 and pt_series.stack_sale(AutopilotConfig(), mix, IssuerPegs()) == ()
 
 
 def test_a_loop_waits_at_the_yield_of_its_pt_and_keeps_paying_its_loan() -> None:
