@@ -28,7 +28,8 @@ from typing import Any
 import pandas as pd
 
 from hl_quant.common.io import read_json_safe, write_json_atomic
-from hl_quant.common.jsonl_log import has_torn_tail, read_jsonl_tail
+from hl_quant.common.jsonl_log import has_torn_tail
+from hl_quant.common.sealed_files import read_records, unseal_file
 from hl_quant.common.state_io import exclusive_directory
 from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, telemetry_sleeve_folders, xsec_engine_ids
@@ -176,19 +177,18 @@ def build_snapshot(data_root: Path, *, now_ms: int, info: InfoFn | None) -> dict
 
 
 def _read_day(archive: Path, day: str) -> list[dict[str, Any]]:
-    return read_jsonl_tail(archive / "snapshots" / f"{day}.jsonl", include_rotated=False)
+    return read_records(archive / "snapshots" / f"{day}.jsonl")
 
 
 def append_snapshot(data_root: Path, snap: dict[str, Any]) -> bool:
     """Append ``snap`` unless this hour already has a clean line (a scheduler retry)."""
-    archive = data_root / ARCHIVE_DIR
     day = _utc_day(int(snap["observed_ms"]))
-    (archive / "snapshots").mkdir(parents=True, exist_ok=True)
-    with exclusive_directory(archive / "snapshots"):
-        if any(r.get("hour_ms") == snap["hour_ms"] and not r.get("errors") for r in _read_day(archive, day)):
+    path = data_root / ARCHIVE_DIR / "snapshots" / f"{day}.jsonl"
+    with exclusive_directory(path.parent):
+        unseal_file(path)  # the clock went back to a day that was closed
+        if any(r.get("hour_ms") == snap["hour_ms"] and not r.get("errors") for r in read_records(path)):
             return False
         line = json.dumps(snap, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str)
-        path = archive / "snapshots" / f"{day}.jsonl"
         with path.open("a", encoding="utf-8") as fh:
             fh.write(("\n" if has_torn_tail(path) else "") + line + "\n")
     return True

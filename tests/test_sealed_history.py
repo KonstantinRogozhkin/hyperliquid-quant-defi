@@ -21,7 +21,9 @@ from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.risk_budget import NEUTRAL
 from hl_quant.common import sealed_files
 from hl_quant.common.io import write_json_atomic
+from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY
 from hl_quant.storage import closed_days
+from tests import test_hl_allocation_archive as archive_tests
 from tests.test_ai_council_packet_and_tools import _sample_sleeves, _sample_state
 from tests.test_yield_lot_pnl import TARGET, Fund
 
@@ -170,21 +172,108 @@ def _history_without_temp(root: Path) -> dict[str, bytes]:
     return found
 
 
-def test_plain_file_stays_when_it_differs_from_the_compressed_one(data: Path) -> None:
+def _hours(root: Path, day: str) -> list[int]:
+    return [json.loads(line)["hour_ms"] for line in sealed_files.read_file(root / SNAPSHOTS / f"{day}.jsonl").splitlines()]
+
+
+def test_clock_that_went_back_to_a_closed_day_continues_it(data: Path) -> None:
+    arc.run_archive(data, now_ms=NOW, client=None)
+    before, closed = _history(data), "2026-12-15"
+    assert not (data / SNAPSHOTS / f"{closed}.jsonl").exists() and len(_hours(data, closed)) == 3
+    back = NOW - 5 * DAY + 2 * arc.HOUR_MS
+    for hour in range(3):
+        for _retry in range(2):
+            summary = arc.run_archive(data, now_ms=back + hour * arc.HOUR_MS, client=None)
+            assert summary["snapshot_written"] is (_retry == 0) and summary["sealed"]["errors"] == []
+        hours = _hours(data, closed)
+        assert len(hours) == len(set(hours)) == 4 + hour  # what every reader gets, at once
+    assert sealed_files.read_file(data / SNAPSHOTS / f"{closed}.jsonl").startswith(before[f"{SNAPSHOTS}/{closed}.jsonl"])
+
+    # The clock is right again: the day is compressed with its new lines, and nothing fails from then on.
+    for hour in range(1, 4):
+        summary = arc.run_archive(data, now_ms=NOW + hour * arc.HOUR_MS, client=None)
+        assert summary["sealed"] == {"files": 1 if hour == 1 else 0, "errors": []}
+    assert len(_hours(data, closed)) == 6 and not (data / SNAPSHOTS / f"{closed}.jsonl").exists()
+
+
+def test_clock_that_went_ahead_and_came_back_loses_no_line_and_no_coin(tmp_path: Path) -> None:
+    archive_tests._fund(tmp_path)  # holds BTC and ETH
+    yesterday = archive_tests.NOW - DAY
+    arc.run_archive(tmp_path, now_ms=yesterday, client=None)
+    assert arc.run_archive(tmp_path, now_ms=yesterday + 30 * DAY, client=None)["sealed"]["files"] == 1
+    shock = STRATEGY_REGISTRY.get("xs_funding_shock_paper")
+    assert shock is not None and shock.state_file
+    write_json_atomic(tmp_path / shock.state_file, {"equity_usd": 25_000.0, "positions": {"BTC": {"side": "long", "qty": 0.1}}})
+    summary = arc.run_archive(tmp_path, now_ms=archive_tests.NOW, client=archive_tests._client(archive_tests._handler([])))
+    [market] = summary["market_days"]
+    assert market["status"] == "archived" and market["coins"] == ["BTC", "ETH"]  # held that day, not today
+
+
+def test_killed_run_that_reopened_a_day_loses_nothing(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed_days.seal_closed_days(data, first_open_day=OPEN_DAY)
+    before, plain = _history(data), data / SNAPSHOTS / "2026-12-15.jsonl"
+    with monkeypatch.context() as patch:
+        patch.setattr(sealed_files.os, "replace", _raise_killed)
+        with pytest.raises(_Killed):
+            sealed_files.unseal_file(plain)
+    assert _history(data) == before and not plain.exists()
+    sealed_files.unseal_file(plain)  # killed after this step: both files are there
+    assert _history(data) == before and _count_episodes(data) == 12
+    assert closed_days.seal_closed_days(data, first_open_day=OPEN_DAY) == {"files": 1, "errors": []}
+    assert _history(data) == before and not plain.exists()
+
+
+def _raise_killed(*_args: object) -> None:
+    raise _Killed
+
+
+@pytest.mark.parametrize(
+    ("sealed", "plain", "joined"),
+    [
+        (b"1\n2\n", b"1\n2\n3\n", b"1\n2\n3\n"),
+        (b"1\n2\n", b"3\n", b"1\n2\n3\n"),  # written by a build that cannot read the compressed day
+        (b"1\n2\n", b"2\n3\n4", b"1\n2\n3\n4\n"),
+        (b"1\n2", b"3\n", b"1\n2\n3\n"),
+        (b"1\n2\n", b"2\n", b"1\n2\n"),
+        (b"1\n1\n", b"1\n1\n", b"1\n1\n"),
+        (b"1\n2\n", b"1\n2\n2\n3", b"1\n2\n2\n3"),  # a file that goes on from the compressed one stays byte for byte
+        (b"1\n", b"", b"1\n"),
+    ],
+)
+def test_two_files_of_one_day_are_joined(tmp_path: Path, sealed: bytes, plain: bytes, joined: bytes) -> None:
+    path = tmp_path / "2026-12-15.jsonl"
+    path.with_name(f"{path.name}.xz").write_bytes(lzma.compress(sealed))
+    path.write_bytes(plain)
+    sealed_files.seal_file(path)
+    assert not path.exists() and sealed_files.read_file(path) == joined
+
+
+def test_newer_episode_replaces_the_compressed_one_and_a_repeat_does_not(data: Path) -> None:
+    closed_days.seal_closed_days(data, first_open_day=OPEN_DAY)
+    ts_ms = NOW - 5 * DAY
+    packet = build_fund_state_packet(
+        sleeves=_sample_sleeves(), state=_sample_state(), cfg=AutopilotConfig(), policy=NEUTRAL, ts_ms=ts_ms
+    )
+    path = record_episode_snapshot(data, packet, ts_ms=ts_ms, overwrite=False)
+    assert not path.exists()  # the packet the models answered stays
+    record_episode_snapshot(data, packet, ts_ms=ts_ms)
+    assert closed_days.seal_closed_days(data, first_open_day=OPEN_DAY) == {"files": 1, "errors": []}
+    assert json.loads(sealed_files.read_file(path))["packet"] == packet.model_dump(mode="json")
+    assert not path.exists() and _count_episodes(data) == 12
+
+
+def test_damaged_compressed_day(data: Path) -> None:
     closed_days.seal_closed_days(data, first_open_day=OPEN_DAY)
     plain = data / SNAPSHOTS / "2026-12-15.jsonl"
     sealed = plain.with_name(f"{plain.name}.xz")
-    packed = sealed.read_bytes()
-    plain.write_text('{"late": 1}\n', encoding="utf-8")  # a day that was written to after it closed
-    done = closed_days.seal_closed_days(data, first_open_day=OPEN_DAY)
-    assert done["files"] == 0 and "both are kept" in done["errors"][0]
-    assert (plain.read_text(encoding="utf-8"), sealed.read_bytes()) == ('{"late": 1}\n', packed)
-
-    # A damaged compressed file next to a whole plain one is written again.
-    plain.write_bytes(lzma.decompress(packed))
-    sealed.write_bytes(packed[:-20])
+    whole = sealed.read_bytes()
+    sealed.write_bytes(whole[:-20])
+    with pytest.raises(ValueError, match="is damaged"):  # a new file here would hide what is left of it
+        arc.run_archive(data, now_ms=NOW - 5 * DAY, client=None)
+    assert not plain.exists() and sealed.read_bytes() == whole[:-20]
+    plain.write_bytes(lzma.decompress(whole))  # next to a whole plain file it is written again
     assert closed_days.seal_closed_days(data, first_open_day=OPEN_DAY) == {"files": 1, "errors": []}
-    assert lzma.decompress(sealed.read_bytes()) == lzma.decompress(packed) and not plain.exists()
+    assert lzma.decompress(sealed.read_bytes()) == lzma.decompress(whole) and not plain.exists()
 
 
 def test_full_disk_keeps_the_plain_files_and_fails_the_job(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:

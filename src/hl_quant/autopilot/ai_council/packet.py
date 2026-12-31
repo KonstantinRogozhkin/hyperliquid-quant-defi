@@ -37,6 +37,7 @@ from hl_quant.autopilot.risk_budget import (
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.num import as_float, as_int
+from hl_quant.common.sealed_files import has_file
 from hl_quant.domain.sleeve_pnl import (
     LEGACY_SLEEVE_COSTS_KEYS,
     PNL_READER_ENGINES,
@@ -885,7 +886,7 @@ def record_episode_snapshot(data_root: Path, packet: FundStatePacket, *, ts_ms: 
     """Atomically archive a live packet and its anonymized twin (without reverse ID map)."""
     day_str = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
     out_path = Path(data_root) / "hl_ai_council" / "episodes" / day_str / f"{int(ts_ms)}.json"
-    if not overwrite and out_path.exists():
+    if not overwrite and has_file(out_path):
         return out_path
     anon_pkt, _ = anonymize_packet(packet)
     assert_anonymized_clean(anon_pkt)
