@@ -136,6 +136,7 @@ def test_dvol_fallback_prefers_valid_local_levels_and_handles_unavailability(tmp
 
     from hl_quant.autopilot.tick_inputs import _resolve_tick_dvol
     from hl_quant.common.io import write_json_atomic
+    from tests.writer_documents import session_vol_book
 
     calls = []
 
@@ -143,14 +144,15 @@ def test_dvol_fallback_prefers_valid_local_levels_and_handles_unavailability(tmp
         calls.append(request)
         raise httpx.ReadTimeout("no data")
 
+    now = 1_796_000_000_000
     with httpx.Client(transport=httpx.MockTransport(unavailable)) as client:
-        assert _resolve_tick_dvol(tmp_path, client=None, now_ms=1000) is None
-        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=1000) is None
-        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": "nan", "observed_at_ms": 1500})
-        write_json_atomic(tmp_path / "hl_xs_session_vol_paper/state.json", {"last_btc_dvol": 65, "last_tick_ms": 1500})
-        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=2000) == 65
-        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70, "observed_at_ms": 2500})
-        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=3000) == 70
+        assert _resolve_tick_dvol(tmp_path, client=None, now_ms=now) is None
+        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=now) is None
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": "nan", "observed_at_ms": now})
+        session_vol_book(tmp_path, now_ms=now, btc_dvol=65.0)
+        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=now + 500) == 65
+        write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70, "observed_at_ms": now + 500})
+        assert _resolve_tick_dvol(tmp_path, client=client, now_ms=now + 1000) == 70
         assert len(calls) == 1
 
 

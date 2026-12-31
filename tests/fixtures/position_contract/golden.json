@@ -5,7 +5,7 @@
   "summary": {
    "portfolios": 20,
    "running": 18,
-   "open_positions": 58,
+   "open_positions": 57,
    "best_id": "xs_funding_shock_paper"
   },
   "portfolios": [
@@ -603,8 +603,8 @@
     "positive_days_pct": 93.8,
     "days_tracked": 17,
     "fund_weight_pct": null,
-    "positions_count": 3,
-    "gross_exposure_usd": 1800.0,
+    "positions_count": 2,
+    "gross_exposure_usd": 1300.0,
     "net_exposure_usd": null,
     "open_pnl_usd": 3.23,
     "positions": [
@@ -633,20 +633,6 @@
       "apr_pct": null,
       "hours_held": 1.5,
       "opened_ms": 1797594600000,
-      "weight_pct": null,
-      "venue": null
-     },
-     {
-      "label": "POPCAT",
-      "side": "short",
-      "notional_usd": 500.0,
-      "signed_notional_usd": null,
-      "entry_px": null,
-      "mark_px": null,
-      "pnl_usd": 0.0,
-      "apr_pct": null,
-      "hours_held": 0.0,
-      "opened_ms": 1797600000000,
       "weight_pct": null,
       "venue": null
      }

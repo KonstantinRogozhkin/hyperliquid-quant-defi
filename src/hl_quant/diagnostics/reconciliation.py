@@ -34,6 +34,51 @@ from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.common.degradation import note_degraded
 
 
+def _bridge_components(
+    per_coin: list[dict[str, Any]],
+    window: dict[str, Any] | None,
+    *,
+    eq: float,
+    total_diff_bps: float,
+    orphan_bps: float,
+    orphan_coins: set[str],
+    paper_coins: set[str],
+) -> tuple[dict[str, float], float, list[str]]:
+    """``(components, unattributed, not measured)`` of the Paper-vs-Live gap, in bps of the account's equity.
+
+    ``window`` is the bounded slice both sides were measured on, ``None`` for the lifetime comparison: the account
+    and the paper book started in different weeks, so their lifetime costs do not compare.
+    """
+    foreign_pnl = own_fees = own_funding = 0.0
+    for c in per_coin:
+        cname = str(c.get("coin") or "").upper()
+        if cname in orphan_coins:
+            continue  # already in ``orphan_bps``, its fees and funding included
+        if paper_coins and cname not in paper_coins:
+            foreign_pnl += _f(c.get("net_pnl_usd"))
+            continue
+        own_fees += _f(c.get("fees_usd"))
+        own_funding += _f(c.get("funding_pnl_usd"))
+
+    def against_paper(live_usd: float, paper_key: str) -> float | None:
+        paper_bps = _opt_f((window or {}).get(paper_key))
+        return None if paper_bps is None else live_usd / eq * 1e4 - paper_bps
+
+    values: dict[str, float | None] = {
+        "universe_mismatch_bps": foreign_pnl / eq * 1e4 if paper_coins else None,
+        # Nobody records what a leg left unhedged by a partial ALO fill moved.
+        "partial_alo_unhedged_delta_bps": None,
+        # A volume-weighted markout is not a return on account equity; see ``matched_execution`` for order costs.
+        "adverse_markout_vs_paper_fill_bps": None,
+        "orphan_or_illiquid_book_gaps_bps": orphan_bps,
+        "fee_and_rebate_diff_bps": against_paper(own_fees, "paper_fees_bps"),
+        "funding_timing_diff_bps": against_paper(own_funding, "paper_funding_bps"),
+    }
+    components = {name: round(value or 0.0, 2) for name, value in values.items()}
+    unattributed_bps = round(total_diff_bps - sum(components.values()), 2)
+    return components, unattributed_bps, [name for name, value in values.items() if value is None]
+
+
 def build_live_reconciliation_bridge_payload(
     data_root: Path,
     *,
@@ -275,41 +320,10 @@ def build_live_reconciliation_bridge_payload(
             orphan_pnl += _f(tn_risk.get("orphan_unrealized_pnl_usd"))
     orphan_bps = round((orphan_pnl / eq) * 1e4, 2)
 
-    te = dict_or_empty(attr.get("tracking_error_components_bps"))
-    windowed_paper_components_available = False
-    if win_slice is not None:
-        # Volume-weighted markout is not a return on account equity.
-        adverse_bps = round(_f(win_slice.get("price_slippage_bps")), 2)
-        # Only report windowed fee/funding differentials when aligned paper component bps exist;
-        # never emit raw live-only fees/funding as a diff (which fabricates offsetting residual delta).
-        paper_fee_bps_w = _opt_f(win_slice.get("paper_fees_bps"))
-        paper_fund_bps_w = _opt_f(win_slice.get("paper_funding_bps"))
-        if paper_fee_bps_w is not None and paper_fund_bps_w is not None:
-            live_fee_bps_w = (_f(win_slice.get("fees_usd")) / eq) * 1e4
-            live_fund_bps_w = (_f(win_slice.get("funding_pnl_usd")) / eq) * 1e4
-            fee_diff_bps = round(live_fee_bps_w - paper_fee_bps_w, 2)
-            funding_diff_bps = round(live_fund_bps_w - paper_fund_bps_w, 2)
-            windowed_paper_components_available = True
-        else:
-            fee_diff_bps = 0.0
-            funding_diff_bps = 0.0
-    else:
-        adverse_bps = round(_f(te.get("price_slippage")), 2)
-        fee_diff_bps = round(_f(te.get("fees")), 2)
-        funding_diff_bps = round(_f(te.get("funding")), 2)
-
-    # Universe mismatch: live coins not in paper positions (excluding orphans already counted)
-    mismatch_pnl = 0.0
-    for c in per_coin:
-        cname = str(c.get("coin") or "").upper()
-        if paper_coins and cname not in paper_coins and cname not in orphan_coins:
-            mismatch_pnl += _f(c.get("net_pnl_usd"))
-    universe_mismatch_bps = round((mismatch_pnl / eq) * 1e4, 2)
-
-    components = te if win_slice is None else win_slice
-    partial_alo_bps = round(_f(components.get("partial_alo_unhedged_delta_bps")), 2) if fills > 0 else 0.0
-    explicit_sum = universe_mismatch_bps + adverse_bps + orphan_bps + fee_diff_bps + funding_diff_bps
-    unattributed_bps = round(total_diff_bps - explicit_sum - partial_alo_bps, 2)
+    components, unattributed_bps, not_measured = _bridge_components(
+        per_coin, win_slice, eq=eq, total_diff_bps=total_diff_bps, orphan_bps=orphan_bps,
+        orphan_coins=orphan_coins, paper_coins=paper_coins,
+    )
 
     offenders: list[dict[str, Any]] = []
     for c in per_coin:
@@ -332,6 +346,7 @@ def build_live_reconciliation_bridge_payload(
                 }
             )
     offenders.sort(key=lambda r: r["impact_bps"])
+    costs_measured = not {"fee_and_rebate_diff_bps", "funding_timing_diff_bps"} & set(not_measured)
 
     return {
         "window": eff_window,
@@ -347,15 +362,9 @@ def build_live_reconciliation_bridge_payload(
         "paper_return_bps": paper_bps,
         "live_return_bps": live_bps,
         "total_tracking_diff_bps": total_diff_bps,
-        "bridge_components_bps": {
-            "universe_mismatch_bps": universe_mismatch_bps,
-            "partial_alo_unhedged_delta_bps": partial_alo_bps,
-            "unattributed_bps": unattributed_bps,
-            "adverse_markout_vs_paper_fill_bps": adverse_bps,
-            "orphan_or_illiquid_book_gaps_bps": orphan_bps,
-            "fee_and_rebate_diff_bps": fee_diff_bps,
-            "funding_timing_diff_bps": funding_diff_bps,
-        },
+        "bridge_components_bps": {**components, "unattributed_bps": unattributed_bps},
+        # A component without a source is 0 in the sum; its real size sits in ``unattributed_bps``.
+        "not_measured_components": not_measured,
         "worst_offenders": offenders[:10],
         "data_completeness": {
             "has_attribution": bool(attr),
@@ -363,15 +372,10 @@ def build_live_reconciliation_bridge_payload(
             "comparable_sources": comparable,
             "has_window_fills": fills > 0,
             "has_testnet_risk": bool(tn_risk),
-            "windowed_paper_components_available": windowed_paper_components_available,
-            # A component without its source field is 0 in the waterfall and sits in unattributed_bps.
-            "adverse_markout_measured": _opt_f(components.get("price_slippage_bps" if win_slice is not None else "price_slippage")) is not None,
-            "fees_and_funding_measured": (
-                windowed_paper_components_available
-                if win_slice is not None
-                else _opt_f(te.get("fees")) is not None and _opt_f(te.get("funding")) is not None
-            ),
-            "partial_alo_measured": _opt_f(components.get("partial_alo_unhedged_delta_bps")) is not None,
+            "windowed_paper_components_available": costs_measured,
+            "adverse_markout_measured": "adverse_markout_vs_paper_fill_bps" not in not_measured,
+            "fees_and_funding_measured": costs_measured,
+            "partial_alo_measured": "partial_alo_unhedged_delta_bps" not in not_measured,
         },
     }
 
