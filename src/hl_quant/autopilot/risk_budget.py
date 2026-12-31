@@ -20,7 +20,7 @@ from hl_quant.common.parquet import first_tick_ms
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, measured_sleeves, risk_underlying
 from hl_quant.common.v6_books import book_path
 from hl_quant.common.portfolio_store import portfolio_store
-from hl_quant.portfolio.book_ledger import book_start_ms, started_again
+from hl_quant.portfolio.book_ledger import accepted_ms, book_start_ms, started_again
 from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, coin_cap, load_coin_risk
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE, IssuerPegs, held_issuers
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
@@ -785,11 +785,11 @@ def check_paper_book(
                     frozen.append(name)
                 continue
         ticks = root / book_path(portfolio_id, f"{folder}/ticks.parquet")
-        if first_tick_ms(ticks) > last_ms:
+        if first_tick_ms(ticks) > (since := accepted_ms(state, name)):
             child = read_json_safe(ticks.with_name("state.json")) or {}
             book = {**child, "ledger_start_ms": book_start_ms(child, ticks), "reported_costs_usd": child.get("cum_costs_usd")}
             totals = [dict_or_empty(state.get(key)).get(name) for key in ("last_sleeve_costs_usd", "last_sleeve_idle_yield_usd")]
-            if started_again(book, base, fund_ms=last_ms, costs_usd=totals[0], idle_yield_usd=totals[1]):
+            if started_again(book, base, fund_ms=since, costs_usd=totals[0], idle_yield_usd=totals[1]):
                 equity = base  # the fund's next tick takes the new book's equity as the base
         phys_delta = (size * equity / base - size) if size > 0 else 0.0
         ov_delta = (ov_size * equity / base - ov_size) if ov_size > 0 else 0.0

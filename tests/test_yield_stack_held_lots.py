@@ -27,7 +27,7 @@ from hl_quant.portfolio.issuer_peg import IssuerPegs, shares_after_transfer, wit
 from hl_quant.portfolio import pt_series
 from hl_quant.portfolio.pt_series import unbooked_loss, with_confirmed_pt_marks
 from hl_quant.portfolio.yield_stack_feed import held_pt_marks, with_held_lots
-from hl_quant.portfolio.yield_stack_mix import InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price, stack_leg_cost_bps
+from hl_quant.portfolio.yield_stack_mix import InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price
 from tests.test_audit_dec24_allocator import DAY_MS, HOUR_MS, MIN_MS, NAV, RESERVE, STACK, T0, W_STACK, XS_BOOKS, Fund, _lot, _mix, _stack_tick
 from tests.test_issuer_depeg_stop import MODEL, PAR, Market, PricedFeeds, _cost, _crash
 from tests.test_pt_costs_and_cash_entry import Pools
@@ -355,7 +355,8 @@ def test_the_stop_sells_a_waiting_lot_for_what_its_quote_pays(tmp_path: Path, mo
     assert lost == pytest.approx(_lot_usd(before) * (1 - 0.94 * 0.8 * 0.992), rel=0.001)
 
 
-def test_a_waiting_lot_over_its_cap_is_trimmed_at_the_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("drop", "booked"), [(0.05, 0.05), (-0.025, 0.0)], ids=["a loss is paid", "a gain nobody confirmed is not"])
+def test_a_waiting_lot_over_its_cap_is_trimmed_at_the_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drop: float, booked: float) -> None:
     world = World(tmp_path, monkeypatch)
     before = world.tick(1)
     path = tmp_path / "hl_autopilot/state.json"
@@ -363,12 +364,12 @@ def test_a_waiting_lot_over_its_cap_is_trimmed_at_the_reading(tmp_path: Path, mo
     state["yield_stack_held_mix"] = {"axis": 0.60, "tori": 0.40}
     state["yield_stack_held_lots"] = {p: state["yield_stack_held_lots"][p] for p in ("axis", "tori")}
     write_json_atomic(path, state)
-    world.feeds.axis_implied = _fallen_implied(0.05, 2)
+    world.feeds.axis_implied = _fallen_implied(drop, 2)
     after = world.tick(2)
-    assert _stack(after)["reason"] == "forced_cap(axis)" and "pt_jump" not in after["yield_stack_held_lots"]["axis"]
+    assert _stack(after)["reason"] == "forced_cap(axis)" and ("pt_jump" in after["yield_stack_held_lots"]["axis"]) is (booked == 0.0)
     paid = _stack(after)["switch_cost_usd"] + after["risk_telemetry"]["tick_rebalance_cost_usd"]
     lost = before["gross_equity_usd"] - after["gross_equity_usd"] - paid
-    assert lost == pytest.approx(before["sleeve_allocations_usd"][STACK] * 0.60 * 0.05, rel=0.005)
+    assert lost == pytest.approx(before["sleeve_allocations_usd"][STACK] * 0.60 * booked, rel=0.005, abs=5.0)
 
 
 def test_a_smaller_stack_gives_its_cash_first_and_a_waiting_lot_last() -> None:
@@ -402,6 +403,8 @@ def test_a_rebalance_that_sells_a_waiting_lot_pays_its_loss() -> None:
     assert paid(0.25) == paid(0.50) == 0.0  # the other lot covers it, and a purchase loses nothing
     assert paid(0.10) == pytest.approx((75_000.0 - outside) * loss)
     assert unbooked_loss(mix, IssuerPegs(), T0) == (math.inf, 0.0)
+    risen = replace(mix, lots={**mix.lots, "axis": {**mix.lots["axis"], "pt_jump": {**lot["pt_jump"], "apr_pct": 1.3}}})
+    assert unbooked_loss(risen, IssuerPegs(waiting=frozenset({"axis"})), T0)[1] == 0.0  # it waits for the next snapshot
 
 
 def test_money_leaves_the_stack_at_the_price_of_what_is_sold_for_it() -> None:
@@ -411,7 +414,7 @@ def test_money_leaves_the_stack_at_the_price_of_what_is_sold_for_it() -> None:
 
     def paid(to: float, *waiting: str) -> float:
         pegs = IssuerPegs(waiting=frozenset(waiting))
-        costs = RebalanceCosts(cfg, {}, 1e5, stack_leg_cost_bps(cfg, mix.fractions, mix.lots), stack_sale=pt_series.stack_sale(cfg, mix, pegs))
+        costs = RebalanceCosts(cfg, {}, 1e5, pt_series.stack_entry_bps(cfg, mix, pegs), stack_sale=pt_series.stack_sale(cfg, mix, pegs))
         return costs.yield_stack_flow_cost_usd({STACK: to / mix.stack_usd}, {STACK: 1.0}, mix.stack_usd) / mix.stack_usd * 1e4
 
     total = mix.stack_usd
@@ -419,6 +422,12 @@ def test_money_leaves_the_stack_at_the_price_of_what_is_sold_for_it() -> None:
     assert paid(0.2 * total) == pytest.approx(0.4 * 30.0, rel=1e-4)
     assert paid(0.4 * total, "axis") == pytest.approx(0.2 * 20.0, rel=1e-4) and paid(0.0, "axis") == pytest.approx(0.3 * 20.0 + 0.3 * 40.0, rel=1e-4)
     assert paid(1.1 * total) == pytest.approx(0.1 * (0.3 * 40.0 + 0.3 * 20.0), rel=1e-4)  # money that comes in is spread over the lots
+    # The share of a closed lot waits in Tier-0: nothing is bought for it.
+    for shut in (IssuerPegs(closed=frozenset({"axis"})), IssuerPegs(no_buy=frozenset({"axis"}))):
+        assert pt_series.stack_entry_bps(cfg, mix, shut) == pytest.approx(0.3 * 20.0, rel=1e-4)
+    assert pt_series.stack_entry_bps(cfg, mix, IssuerPegs(closed=frozenset(lots))) == 0.0
+    flat = replace(mix, lots={p: {k: v for k, v in lot.items() if k != "swap_bps"} for p, lot in lots.items()})
+    assert pt_series.stack_entry_bps(cfg, flat, IssuerPegs()) == cfg.yield_stack_rebalance_cost_bps
 
 
 def test_a_stack_whose_lots_are_not_known_is_not_free_to_sell() -> None:

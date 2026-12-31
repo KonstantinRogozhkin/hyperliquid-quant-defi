@@ -24,7 +24,7 @@ from hl_quant.autopilot.tick_inputs import TickContext, TickMarket
 from hl_quant.autopilot.yield_stack import _compute_yield_stack_blended_apr, _protocol_cap
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
-from hl_quant.portfolio.book_ledger import started_again
+from hl_quant.portfolio.book_ledger import accepted_ms, started_again
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers
 from hl_quant.portfolio.projection import _apply_hlp_lockup_constraint
 from hl_quant.portfolio.pt_series import resolve_priced_mix
@@ -318,7 +318,7 @@ def _mark_portfolio(
                 prev_src = str(last_sleeve_sources.get(name) or "").strip()
                 cur_idle_y = max(0.0, as_float(sleeves[name].get("cum_idle_yield_usd"), 0.0))
                 prev_idle_y = last_sleeve_idle_yield_usd.get(name)
-                again = started_again(sleeves[name], prev_s_eq, fund_ms=ctx.prev_ms, costs_usd=old_costs.get(name), idle_yield_usd=prev_idle_y)
+                again = started_again(sleeves[name], prev_s_eq, fund_ms=accepted_ms(state, name), costs_usd=old_costs.get(name), idle_yield_usd=prev_idle_y)
                 source_changed = again or bool(
                     cur_src
                     and (

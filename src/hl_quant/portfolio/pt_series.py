@@ -39,6 +39,7 @@ from hl_quant.portfolio.yield_stack_mix import (
     instrument_leverage,
     lot_mark,
     pt_loop_apr_pct,
+    stack_leg_cost_bps,
     pt_price,
     resolve_held_mix,
     series_mark,
@@ -208,7 +209,8 @@ def resolve_priced_mix(
 ) -> YieldStackMix:
     """``resolve_held_mix``, where a lot sold while its reading waits is sold at that reading, never at the old mark.
 
-    A loss that waits is booked later; a lot that is gone has no later. The depeg stop sells at a quote measured against
+    A loss that waits is booked later; a lot that is gone has no later. A gain nobody has confirmed is not booked by a
+    sale either: a strange yield would leave a profit that never was. The depeg stop sells at a quote measured against
     the yield of its own reading, so such a lot is priced at that yield.
     """
     marks = list(marks)
@@ -220,7 +222,9 @@ def resolve_priced_mix(
             lot = held_lots[p]
             quoted, maturity = pegs.exit_yields.get(p, (0.0, 0)) if p in mix.stopped else (0.0, 0)
             same = abs(maturity - as_int(lot.get("maturity_ms"))) <= PT_SERIES_TOLERANCE_MS
-            sold[p] = lot_mark(lot, quoted if same else float(lot["pt_jump"]["apr_pct"]))
+            jump = lot["pt_jump"]
+            if same or jump["apr_pct"] > jump["held_apr_pct"]:
+                sold[p] = lot_mark(lot, quoted if same else float(jump["apr_pct"]))
     if not sold:
         return mix
     others = [m for m in marks if not any(series_mark([m], held_lots[p]) for p in sold)]
@@ -230,7 +234,10 @@ def resolve_priced_mix(
 
 
 def unbooked_loss(mix: YieldStackMix | None, pegs: IssuerPegs, now_ms: int) -> tuple[float, float]:
-    """``(dollars of the stack outside the lots that wait, what a dollar of those lots loses at its last reading)``."""
+    """``(dollars of the stack outside the lots that wait, what a dollar of those lots loses at its last reading)``.
+
+    A gain counts as no loss: it is booked when the next snapshot confirms it, not by a sale before that.
+    """
     waiting = {p: lot for p in pegs.waiting if mix and p in mix.fractions and "pt_jump" in (lot := mix.lots[p])}
     held = sum(mix.fractions[p] for p in waiting) if mix else 0.0
     if not mix or held <= 0.0:
@@ -243,6 +250,20 @@ def unbooked_loss(mix: YieldStackMix | None, pegs: IssuerPegs, now_ms: int) -> t
     return mix.stack_usd * (1.0 - held), max(0.0, lost / held)
 
 
+def _lot_costs_bps(cfg: Any, mix: YieldStackMix) -> dict[str, float]:
+    """One-way cost of each lot, as ``stack_leg_cost_bps`` takes it: the flat one until any was measured."""
+    flat, policy = max(0.0, float(cfg.yield_stack_rebalance_cost_bps)), YieldStackSwitchPolicy.from_config(cfg)
+    known = flat > 0.0 and any_cost_measured(mix.fractions, mix.lots)
+    return {p: policy.leg_cost_bps(mix.lots.get(p)) if known else flat for p in mix.fractions}
+
+
+def stack_entry_bps(cfg: Any, mix: YieldStackMix, pegs: IssuerPegs) -> float:
+    """One-way cost of a dollar put into the stack. The share of a lot closed to new money waits in Tier-0, for free."""
+    costs = _lot_costs_bps(cfg, mix)
+    shut = sum(f * costs[p] for p, f in mix.fractions.items() if p in pegs.no_buy | pegs.closed)
+    return max(0.0, stack_leg_cost_bps(cfg, mix.fractions, mix.lots) - shut)
+
+
 def stack_sale(cfg: Any, mix: YieldStackMix | None, pegs: IssuerPegs) -> tuple[tuple[float, float], ...]:
     """``(dollars, one-way cost in bps)`` of the stack in the order ``shares_after_transfer`` takes money out of it.
 
@@ -250,14 +271,12 @@ def stack_sale(cfg: Any, mix: YieldStackMix | None, pegs: IssuerPegs) -> tuple[t
     """
     if not mix or not mix.fractions or mix.stack_usd <= 0.0:
         return ()
-    flat, policy = max(0.0, float(cfg.yield_stack_rebalance_cost_bps)), YieldStackSwitchPolicy.from_config(cfg)
-    known = flat > 0.0 and any_cost_measured(mix.fractions, mix.lots)  # as in ``stack_leg_cost_bps``
+    costs = _lot_costs_bps(cfg, mix)
     legs = [(mix.stack_usd * max(0.0, 1.0 - sum(mix.fractions.values())), 0.0)]
     for waits in (False, True):
         lots = {p: f for p, f in mix.fractions.items() if (p in pegs.waiting) is waits}
         if (share := sum(lots.values())) > 0.0:
-            bps = sum(f * policy.leg_cost_bps(mix.lots.get(p)) for p, f in lots.items()) / share if known else flat
-            legs.append((mix.stack_usd * share, bps))
+            legs.append((mix.stack_usd * share, sum(f * costs[p] for p, f in lots.items()) / share))
     return tuple(legs)
 
 

@@ -45,11 +45,12 @@ from hl_quant.common.io import dict_or_empty, write_json_atomic
 from hl_quant.common.num import as_float, as_int
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import allocator_tick_dirs
+from hl_quant.portfolio.book_ledger import accrued_to_ms, paid_to_ms
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers, with_issuer_pegs
 from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
-from hl_quant.portfolio.pt_series import stack_sale, unbooked_loss, with_confirmed_pt_marks, with_pt_series
+from hl_quant.portfolio.pt_series import stack_entry_bps, stack_sale, unbooked_loss, with_confirmed_pt_marks, with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots, with_held_lots
-from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, stack_leg_cost_bps
+from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy
 from hl_quant.storage.fund_ledger import FUND_FORMAT, fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
 
@@ -99,28 +100,15 @@ def run_autopilot_tick(
         )
 
 
-def _paid_to_ms(state: dict[str, Any]) -> dict[str, int]:
-    """Books whose margin has earned the fund nothing since this time: frozen ones, and those back on a refused tick."""
-    telemetry = dict_or_empty(state.get("risk_telemetry"))
-    marks = {**dict_or_empty(telemetry.get("unpaid_books")), **dict_or_empty(telemetry.get("frozen_books"))}
-    return {name: ms for name, mark in marks.items() if (ms := as_int(dict_or_empty(mark).get("paid_to_ms"))) > 0}
-
-
-def _accrued_to_ms(state: dict[str, Any]) -> int:
-    """The last tick, less the hours the NAV guard refused: the next tick accrues those for every book."""
-    return as_int(state.get("last_tick_ms")) - int(max(0.0, as_float(state.get("nav_guard_deferred_hours"))) * 3_600_000)
-
-
 def _unfrozen_hours(state: dict[str, Any], sleeves: dict[str, dict[str, Any]], max_hours: float) -> dict[str, float]:
     """Books that are back, with the hours for which the fund's yield on their margin was not paid.
 
     The book's own P&L of that time is in its equity. A book that started again held no margin then.
     """
-    last_ms = as_int(state.get("last_tick_ms"))
     return {
-        name: min(max_hours, max(0.0, (_accrued_to_ms(state) - paid_ms) / 3_600_000))
-        for name, paid_ms in _paid_to_ms(state).items()
-        if name in sleeves and as_int(sleeves[name].get("ledger_start_ms")) <= last_ms
+        name: min(max_hours, max(0.0, (accrued_to_ms(state) - paid_ms) / 3_600_000))
+        for name, paid_ms in paid_to_ms(state).items()
+        if name in sleeves and as_int(sleeves[name].get("ledger_start_ms")) <= paid_ms
     }
 
 
@@ -135,7 +123,7 @@ def _frozen_books(
     A strategy that left the registry has no book to wait for: its money goes back to the reserve.
     """
     held = dict_or_empty(state.get("sleeve_allocations_usd"))
-    before, paid_to = dict_or_empty(dict_or_empty(state.get("risk_telemetry")).get("frozen_books")), _paid_to_ms(state)
+    before, paid_to = dict_or_empty(dict_or_empty(state.get("risk_telemetry")).get("frozen_books")), paid_to_ms(state)
     deployed = dict_or_empty(state.get("last_sleeve_deployed_fracs"))
     frozen: dict[str, dict[str, Any]] = {}
     for name, folder in allocator_tick_dirs().items():
@@ -151,7 +139,7 @@ def _frozen_books(
             "reason": reason,
             "since_ms": since,
             "hours": round((now_ms - since) / 3_600_000, 1),
-            "paid_to_ms": paid_to.get(name, _accrued_to_ms(state)),
+            "paid_to_ms": paid_to.get(name, accrued_to_ms(state)),
             # Its margin, and its idle cash in Tier-0 that pays no management fee.
             "deployed_frac": used,
             "swept_share": round(max(0.0, 1.0 - used - 0.02), 6),
@@ -238,7 +226,7 @@ def _run_autopilot_tick_locked(
     sleeves = _read_tick_sleeves(data_root, cfg) if sleeve_snapshot is None else sleeve_snapshot
     # The trial's control arm has no policy, only the shared snapshot.
     guarded = risk_policy is not None or sleeve_snapshot is not None
-    frozen_books, paid_to = _frozen_books(state, sleeves, data_root, ts_ms) if guarded else {}, _paid_to_ms(state)
+    frozen_books, paid_to = _frozen_books(state, sleeves, data_root, ts_ms) if guarded else {}, paid_to_ms(state)
     reserve_info = sleeves.get(RESERVE)
     if cfg.hold_yield_stack_mix and isinstance(reserve_info, dict):
         quoted = with_confirmed_pt_marks(state, reserve_info, now_ms=ts_ms)
@@ -335,7 +323,7 @@ def _run_autopilot_tick_locked(
     bands = _rebalance_bands(ctx, allocation)
     plan = _plan_transfers(ctx, allocation, bands)
     stack = book.ys_mix
-    stack_bps = stack_leg_cost_bps(cfg, stack.fractions, stack.lots) if stack else None
+    stack_bps = stack_entry_bps(cfg, stack, pegs) if stack else None
     costs = RebalanceCosts(
         cfg, sleeves, holdings.gross_before_rebal, stack_bps, cta_bps=_cta_cost_bps(cfg, cta.cta_snap["weights"]),
         stack_unbooked=unbooked_loss(stack, pegs, ts_ms), stack_sale=stack_sale(cfg, stack, pegs),

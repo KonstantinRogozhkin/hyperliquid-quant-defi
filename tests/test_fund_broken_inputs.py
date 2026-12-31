@@ -26,6 +26,7 @@ from hl_quant.autopilot.reserve_guard import ReserveGuard
 from hl_quant.autopilot.risk_budget import AllocationBudget, FixedTargetPolicy, PaperRiskPolicy, check_paper_book, hold_frozen, loss_budget
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.autopilot.tick import run_autopilot_tick
+from hl_quant.portfolio.book_ledger import accepted_ms
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.diagnostics import reconciliation
@@ -652,6 +653,33 @@ def test_a_book_started_again_is_a_new_base_not_a_loss(desk: Desk, pid: str, mis
     paid = desk.tick(pid, h + 1)  # and from here on it earns as any other book, the unfunded overlay on it included
     share = (left + (after.get("portable_alpha_overlay_usd") or {}).get(name, 0.0)) / after["last_sleeve_equities"][name]
     assert paid["sleeve_cum_pnl_usd"][name] - after["sleeve_cum_pnl_usd"][name] == pytest.approx(share * 1_000.0, rel=0.02)
+
+
+@pytest.mark.parametrize("pid", ["autopilot", VIRTUAL])
+def test_a_book_started_again_while_it_was_frozen_is_a_new_base_too(desk: Desk, pid: str) -> None:
+    """Its first tick is older than the fund's last one, but newer than the equity the fund still counts from."""
+    ledger = desk.cex_ledger()
+    for h in (0, 1):
+        desk.write_books(h)
+        _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] * 1.2, cum_idle_yield_usd=2_000.0))(ledger)
+        before = desk.tick(pid, h)
+    ledger.parent.rename(ledger.parent.with_suffix(".old"))
+    desk.tick(pid, 2)
+    desk.write_books(3)
+    ledger.rename(ledger.with_suffix(".aside"))  # it ticks again, and the fund cannot read it yet
+    assert set(_frozen(desk.tick(pid, 3))) == {CEX}
+    ledger.with_suffix(".aside").rename(ledger)
+    desk.write_books(4)
+    assert desk.watch(pid, 4.01)["since_tick_usd"][CEX] == pytest.approx(0.0, abs=5.0)
+    after = desk.tick(pid, 4)
+    assert after["sleeve_cum_pnl_usd"][CEX] == pytest.approx(before["sleeve_cum_pnl_usd"][CEX], abs=1.0)
+    assert after["risk_telemetry"]["loss_budget"]["mode"] == "normal" and not _frozen(after)
+
+
+def test_the_last_accepted_equity_is_older_than_a_refused_tick() -> None:
+    state = {"last_tick_ms": T0 + 3 * HOUR_MS, "nav_guard_deferred_hours": 2.0}
+    assert accepted_ms(state, CEX) == T0 + HOUR_MS
+    assert accepted_ms({**state, "risk_telemetry": {"frozen_books": {CEX: {"paid_to_ms": T0}}}}, CEX) == T0
 
 
 GOES_ON: dict[str, Callable[[dict[str, Any]], Any]] = {
