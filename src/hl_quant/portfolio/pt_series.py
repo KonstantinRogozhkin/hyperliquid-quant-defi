@@ -236,7 +236,8 @@ def resolve_priced_mix(
 def unbooked_loss(mix: YieldStackMix | None, pegs: IssuerPegs, now_ms: int) -> tuple[float, float]:
     """``(dollars of the stack outside the lots that wait, what a dollar of those lots loses at its last reading)``.
 
-    A gain counts as no loss: it is booked when the next snapshot confirms it, not by a sale before that.
+    A gain counts as no loss, and takes nothing off the loss of another lot: it is booked when the next snapshot
+    confirms it, not by a sale before that.
     """
     waiting = {p: lot for p in pegs.waiting if mix and p in mix.fractions and "pt_jump" in (lot := mix.lots[p])}
     held = sum(mix.fractions[p] for p in waiting) if mix else 0.0
@@ -245,9 +246,9 @@ def unbooked_loss(mix: YieldStackMix | None, pegs: IssuerPegs, now_ms: int) -> t
     lost = 0.0
     for p, lot in waiting.items():
         jump, years = lot["pt_jump"], (int(lot["maturity_ms"]) - now_ms) / MS_PER_YEAR
-        fall = 1.0 - pt_price(jump["apr_pct"], years) / pt_price(jump["held_apr_pct"], years)
+        fall = max(0.0, 1.0 - pt_price(jump["apr_pct"], years) / pt_price(jump["held_apr_pct"], years))
         lost += mix.fractions[p] * instrument_leverage(lot.get("instrument")) * fall
-    return mix.stack_usd * (1.0 - held), max(0.0, lost / held)
+    return mix.stack_usd * (1.0 - held), lost / held
 
 
 def _lot_costs_bps(cfg: Any, mix: YieldStackMix) -> dict[str, float]:

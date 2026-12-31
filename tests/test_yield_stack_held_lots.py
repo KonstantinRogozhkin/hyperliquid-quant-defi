@@ -405,6 +405,10 @@ def test_a_rebalance_that_sells_a_waiting_lot_pays_its_loss() -> None:
     assert unbooked_loss(mix, IssuerPegs(), T0) == (math.inf, 0.0)
     risen = replace(mix, lots={**mix.lots, "axis": {**mix.lots["axis"], "pt_jump": {**lot["pt_jump"], "apr_pct": 1.3}}})
     assert unbooked_loss(risen, IssuerPegs(waiting=frozenset({"axis"})), T0)[1] == 0.0  # it waits for the next snapshot
+    # Nor does it pay for the loss of another lot that waits.
+    rose = {**mix.lots["tori"], "pt_jump": {"apr_pct": 1.0, "held_apr_pct": 11.0, "from_apr_pct": 11.0}}
+    both = unbooked_loss(replace(mix, lots={**mix.lots, "tori": rose}), IssuerPegs(waiting=frozenset({"axis", "tori"})), T0)
+    assert both == (pytest.approx(0.0, abs=100.0), pytest.approx(loss * 0.5, rel=0.001))
 
 
 def test_money_leaves_the_stack_at_the_price_of_what_is_sold_for_it() -> None:
