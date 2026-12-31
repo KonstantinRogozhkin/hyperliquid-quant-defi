@@ -113,7 +113,8 @@ def _yield_to_book(
         if not behind:
             return None
         booked = float(jump["apr_pct"]) if overdue else last
-        lot["pt_jump"] = {**jump, "held_apr_pct": booked}
+        # Both marks: the tick may be thrown away (the NAV guard, a paused reserve), and the wait must outlive it.
+        lot["pt_jump"] = {**jump, "from_apr_pct": last, "held_apr_pct": booked}
         return booked
     if now_ms - as_int(jump.get("seen_ms")) > JUMP_MEMORY_MS:
         jump, behind, overdue = {}, False, False
@@ -132,7 +133,7 @@ def _yield_to_book(
         "from_apr_pct": last,
         "agreed_apr_pct": agreed,
         "held_apr_pct": booked,
-        "since_ms": as_int(jump["since_ms"]) if behind else now_ms,
+        "since_ms": as_int(jump["since_ms"]) if behind and booked == last else now_ms,  # what waits now is newer
         "seen_ms": now_ms,
         "quotes_ms": quotes_ms,
     }

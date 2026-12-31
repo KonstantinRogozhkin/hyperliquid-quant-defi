@@ -54,7 +54,7 @@ class World:
                 assert None not in [Pools(cost=0.002).read(root, now + i * MIN_MS) for i in range(3)]
         self.tick(0)
 
-    def tick(self, hour: float, *, rescan: bool = True) -> dict[str, Any]:
+    def tick(self, hour: float, *, rescan: bool = True, healthy: bool = True) -> dict[str, Any]:
         now = T0 + int(hour * HOUR_MS)
         self.prices.read(self.root, now - 2 * MIN_MS)
         with httpx.Client() as client:
@@ -66,7 +66,7 @@ class World:
         state = _stack_tick(self.fund, self.feeds, hour, self.patch)
         if before:
             self.patch.delattr(self.feeds, "scan")
-        assert state["risk_telemetry"]["reserve_guard"]["reason"] == "ok"
+        assert not healthy or state["risk_telemetry"]["reserve_guard"]["reason"] == "ok"
         return state
 
 
@@ -243,6 +243,38 @@ def test_only_the_repeated_part_of_a_jump_is_booked(tmp_path: Path, monkeypatch:
     assert lost == [pytest.approx(share, abs=0.001) for share in (0.0, 0.025, 0.0)]
     assert _mode(states[1]) == "freeze" and _stack(states[1])["reason"] == "held_unconfirmed_mark(axis)"
     assert _ledger_gap(states[-1]) == pytest.approx(_ledger_gap(before), abs=0.05)
+
+
+@pytest.mark.parametrize("rest", [0.50, 0.10], ids=["the NAV guard throws the tick away", "the reserve is paused"])
+def test_the_rest_of_a_jump_outlives_a_tick_that_books_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rest: float) -> None:
+    """A part is in the NAV, the series is gone, and the tick that had to book the rest does not count."""
+    feeds = LeavingFeeds("the series is gone")
+    world = World(tmp_path, monkeypatch, feeds=feeds)
+    before = world.tick(1)
+    for hour, drop in ((2, 0.03), (3, rest)):
+        feeds.axis_implied = _fallen_implied(drop, hour)
+        state = world.tick(hour)
+    assert (before["gross_equity_usd"] - state["gross_equity_usd"]) / _lot_usd(before) == pytest.approx(0.03, abs=0.001)
+    feeds.gone = True
+    refused = 0
+    for hour in range(4, 14):
+        # A peg 2% away pauses the reserve for the tick; it needs two good readings to go on.
+        away = rest == 0.10 and hour in (5, 6)
+        monkeypatch.setattr(guard_mod, "fetch_stable_peg_usdt0_per_usdc", lambda _c, _px=1.02 if away else 1.0002, **_kw: (_px, None, "test"))
+        state = world.tick(hour, healthy=False)
+        refused += bool(state["risk_telemetry"]["reserve_guard"]["blocked"] or state.get("nav_guard_pending_ms"))
+    assert refused
+    assert (before["gross_equity_usd"] - state["gross_equity_usd"]) / _lot_usd(before) == pytest.approx(rest, abs=0.003)
+
+
+def test_a_new_strange_yield_after_a_real_fall_waits_its_own_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch)
+    before = world.tick(1)
+    lost = []
+    for hour, drop in ((2, 0.03), (3, 0.06), (4, 0.09), (5, 0.20), (6, 0.09)):
+        world.feeds.axis_implied = _fallen_implied(drop, hour)
+        lost.append((before["gross_equity_usd"] - world.tick(hour)["gross_equity_usd"]) / _lot_usd(before))
+    assert lost == [pytest.approx(share, abs=0.002) for share in (0.0, 0.03, 0.06, 0.09, 0.09)]
 
 
 def test_a_fall_seen_in_every_other_snapshot_is_booked_on_its_second_sight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
