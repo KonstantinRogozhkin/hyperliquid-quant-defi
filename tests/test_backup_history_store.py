@@ -77,6 +77,11 @@ def _stored(dest: Path) -> set[str]:
     return {p.name for p in (dest / db.HISTORY_DIR).iterdir()}
 
 
+def _listed(archive: Path) -> dict[str, dict[str, Any]]:
+    manifest = json.loads(db._sidecar(archive).read_text())
+    return {name: manifest["files"][name] for name in manifest["shared"]}
+
+
 def _packed(archive: Path) -> set[str]:
     with tarfile.open(archive, "r:gz") as tar:
         return set(tar.getnames())
@@ -133,7 +138,7 @@ def test_copies_made_before_the_store_still_check_restore_and_rotate(
 def test_rotation_removes_only_history_no_copy_lists(data: Path, tmp_path: Path) -> None:
     dest = tmp_path / "backups"
     first = dest / _backup(data, dest)["archive"]
-    gone = db._shared_files(first)[EPISODE.format(10)]["sha256"]
+    gone = _listed(first)[EPISODE.format(10)]["sha256"]
     (data / EPISODE.format(10)).unlink()
     for day in range(1, 7):
         _backup(data, dest, days=day)
@@ -147,7 +152,7 @@ def test_rotation_removes_only_history_no_copy_lists(data: Path, tmp_path: Path)
 def test_history_stays_while_a_copy_has_lost_its_list(data: Path, tmp_path: Path) -> None:
     dest = tmp_path / "backups"
     first = dest / _backup(data, dest)["archive"]
-    gone = db._shared_files(first)[EPISODE.format(10)]["sha256"]
+    gone = _listed(first)[EPISODE.format(10)]["sha256"]
     (data / EPISODE.format(10)).unlink()
     dest.chmod(0o700)
     db._sidecar(first).unlink()
@@ -155,6 +160,30 @@ def test_history_stays_while_a_copy_has_lost_its_list(data: Path, tmp_path: Path
     dest.chmod(0o700)
     first.unlink()  # now every copy has its list, and none of them lists this file
     assert _backup(data, dest, days=2)["copies_kept"] == 2 and gone not in _stored(dest)
+
+
+@pytest.mark.parametrize("nth", range(1, 7))
+def test_failed_read_of_a_list_does_not_cost_the_copy_its_history(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nth: int
+) -> None:
+    dest = tmp_path / "backups"
+    first = dest / _backup(data, dest)["archive"]
+    (data / EPISODE.format(10)).unlink()  # from now on only the first copy needs it
+    _backup(data, dest, days=1)
+    real, reads = db.read_json_safe, []
+
+    def _flaky(path: Path) -> Any:
+        if path == db._sidecar(first):
+            reads.append(path)
+            if len(reads) == nth:
+                return None
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "read_json_safe", _flaky)
+        with db._writable(dest):
+            db.prune_archives(dest, max_total_bytes=10**9)
+    assert db.verify_archive(first)["problems"] == []
 
 
 def test_size_limit_counts_the_shared_history_once(data: Path, tmp_path: Path) -> None:
@@ -173,7 +202,7 @@ def test_damaged_history_is_reported_and_replaced_by_the_next_copy(data: Path, t
     dest = tmp_path / "backups"
     archive = dest / _backup(data, dest)["archive"]
     store, tree = dest / db.HISTORY_DIR, _tree(data)
-    victim = store / db._shared_files(archive)[SNAPSHOT.format(11)]["sha256"]
+    victim = store / _listed(archive)[SNAPSHOT.format(11)]["sha256"]
     for path in (dest, store):
         path.chmod(0o700)
     if damage == "flip":
@@ -261,7 +290,7 @@ def test_secret_this_process_learns_later_is_found_in_stored_history(
         pd.DataFrame({"note": [key]}).to_parquet(data / name.format(11), compression=None)
     first = _backup(data, dest)
     assert first["status"] == "ok" and first["history_files"] == 12  # nobody told the worker that this is a key
-    held = db._shared_files(dest / first["archive"])[name.format(11)]["sha256"]
+    held = _listed(dest / first["archive"])[name.format(11)]["sha256"]
     monkeypatch.setenv("HL_TESTNET_PRIVATE_KEY", f"0x{key}")
     for day in range(1, 40):
         report = _backup(data, dest, days=day)

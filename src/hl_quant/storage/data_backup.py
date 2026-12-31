@@ -553,7 +553,7 @@ def verify_archive(
             raise BackupError(f"{archive.name} is damaged: {type(exc).__name__}: {exc}") from exc
         if current is not None:
             _finish(current)
-    listed, store = _shared_files(archive), history or archive.parent / HISTORY_DIR
+    listed, store = _shared_files(archive, manifest), history or archive.parent / HISTORY_DIR
     shared = {name: info for name, info in sorted(listed.items()) if _is_intact(store / info["sha256"])}
     seen |= shared
     if lost := [name for name in sorted(listed) if name not in shared]:
@@ -589,9 +589,8 @@ def _sidecar(archive: Path) -> Path:
     return archive.with_name(archive.name.removesuffix(".tar.gz") + ".json")
 
 
-def _shared_files(archive: Path) -> dict[str, dict[str, Any]]:
+def _shared_files(archive: Path, manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """The files of a copy that lie in the history store, by name. A copy made before the store has none."""
-    manifest = read_json_safe(_sidecar(archive)) or {}
     files, out = manifest.get("files") or {}, {}
     for name in manifest.get("shared") or []:
         info = files.get(name) or {}
@@ -609,8 +608,8 @@ def _copies_bytes(archives: Iterable[Path], shared: dict[Path, dict[str, int]]) 
     return sum(a.stat().st_size for a in kept) + sum(stored.values())
 
 
-def _shared_sizes(archive: Path) -> dict[str, int]:
-    return {info["sha256"]: int(info["bytes"]) for info in _shared_files(archive).values()}
+def _shared_sizes(archive: Path, manifest: dict[str, Any]) -> dict[str, int]:
+    return {info["sha256"]: int(info["bytes"]) for info in _shared_files(archive, manifest).values()}
 
 
 def list_archives(backup_dir: Path) -> list[Path]:
@@ -652,7 +651,9 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
     History files that no remaining copy lists go too.
     """
     archives = list_archives(backup_dir)
-    complete = {a for a in archives if _is_complete(a)}
+    # Read once: a copy whose list cannot be read must not look like one that needs no history.
+    info = {a: read_json_safe(_sidecar(a)) or {} for a in archives}
+    complete = {a for a in archives if info[a].get("status") == "ok"}
     keep: set[Path] = set()
     for bucket, count in (("%Y-%m-%d", DAILY_KEEP), ("%G-%V", WEEKLY_KEEP)):
         best: dict[str, Path] = {}
@@ -661,7 +662,6 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
             if key not in best or (archive in complete and best[key] not in complete):
                 best[key] = archive
         keep.update(best[key] for key in sorted(best, reverse=True)[:count])
-    info = {a: read_json_safe(_sidecar(a)) or {} for a in archives}
     lost_history = next((info[a].get("lost_history") for a in archives[:1]), None)
     protected = {*archives[:1], *[a for a in archives if a in complete][:1]}
     if lost_history:
@@ -669,7 +669,7 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
         # A second loss while the first one is still open: the copies in between have more ticks than that one.
         protected.add(max(archives, key=lambda a: int((info[a].get("fund") or {}).get("ticks") or 0)))
     keep |= protected
-    shared = {a: _shared_sizes(a) for a in archives}
+    shared = {a: _shared_sizes(a, info[a]) for a in archives}
     for archive in sorted(keep - protected):  # oldest first
         if _copies_bytes(keep, shared) <= max_total_bytes:
             break
@@ -797,7 +797,7 @@ def create_data_backup(
         report["pruned"] = prune_archives(dest, max_total_bytes=max_total_bytes)
         kept = list_archives(dest)
         report["copies_kept"] = len(kept)
-        report["copies_bytes"] = _copies_bytes(kept, {a: _shared_sizes(a) for a in kept})
+        report["copies_bytes"] = _copies_bytes(kept, {a: _shared_sizes(a, read_json_safe(_sidecar(a)) or {}) for a in kept})
         report["free_bytes"] = shutil.disk_usage(dest).free
     report["duration_s"] = round(time.monotonic() - started, 1)
     return report
