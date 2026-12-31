@@ -18,6 +18,7 @@ from hl_quant.autopilot.risk_budget import RESERVE, PaperRiskPolicy
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import write_json_atomic
 from hl_quant.diagnostics.telemetry.lookthrough import _compute_lookthrough_metrics
+from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 from tests.writer_documents import read_document, replay_book, replay_fund, session_vol_book
 
 HOUR_MS = 3_600_000
@@ -48,6 +49,20 @@ def test_council_sees_the_hlp_lockup_of_the_fund(tmp_path: Path) -> None:
     sold = {**held, hlp: 0.0, RESERVE: held[RESERVE] + held[hlp]}
     assert any(v.startswith(f"lockup_violation:{hlp}") for v in validate_allocation(sold, packet, check_step_limit=False).violations)
     assert not any(v.startswith("lockup_violation") for v in validate_allocation(held, packet).violations)
+
+
+def test_compare_page_counts_positions_not_resting_orders(tmp_path: Path) -> None:
+    """Micro-Alpha keeps its unfilled ALO orders next to its positions."""
+    book = read_document(replay_book("run_micro_alpha_paper_tick__m02", tmp_path) / "hl_micro_alpha_paper/state.json")
+    assert {key: row["status"] for key, row in book["positions"].items()} == {"BTC": "resting_alo"}
+    assert len(book["settlement_positions"]) == 1
+    analytics = {"leaderboard": [{"id": "micro_alpha_paper", "equity_usd": book["equity_usd"]}]}
+    page = build_portfolio_compare_payload(tmp_path, analytics=analytics, portfolio_specs=[])
+    (row,) = page["portfolios"]
+    ((coin, leg),) = book["settlement_positions"].items()
+    assert [p["label"] for p in row["positions"]] == [leg["coin"]] == [coin]
+    assert row["positions_count"] == page["summary"]["open_positions"] == 1
+    assert row["gross_exposure_usd"] == leg["notional_usd"]
 
 
 @pytest.mark.parametrize(

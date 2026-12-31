@@ -29,6 +29,7 @@ __all__ = [
     "PositionSnapshot",
     "cta_position_rows",
     "has_position_schema",
+    "is_resting_order",
     "position_rows",
     "position_schema",
     "read_positions",
@@ -98,10 +99,15 @@ def _num(row: Mapping[str, Any], key: str | None) -> float | None:
     return None if key is None else opt_finite_float(row.get(key))
 
 
+def is_resting_order(row: Mapping[str, Any]) -> bool:
+    """True for a Micro-Alpha ALO order that has not been filled: a quote, not a position."""
+    return str(row.get("status") or "") == "resting_alo"
+
+
 def to_snapshot(schema: PositionSchema, row: Mapping[str, Any]) -> PositionSnapshot | None:
-    """Read one writer row through its schema; a row without its label is not a position."""
+    """Read one writer row through its schema; a row without its label, or an unfilled order, is not a position."""
     label = _text(row, schema.label)
-    if label is None:
+    if label is None or is_resting_order(row):
         return None
     signed = _num(row, schema.signed_notional)
     notional = _num(row, schema.notional)
@@ -517,7 +523,7 @@ def position_rows(engine_or_strategy_id: str, source: Mapping[str, Any] | None) 
 
 
 def snapshot_rows(engine_or_strategy_id: str, rows: Iterable[Any]) -> list[PositionSnapshot]:
-    """Snapshots of raw rows already read for a book (non-dict and unlabeled rows are skipped)."""
+    """Snapshots of raw rows already read for a book (non-dict and unlabeled rows and resting orders are skipped)."""
     schema = position_schema(engine_or_strategy_id)
     out: list[PositionSnapshot] = []
     for row in rows:
