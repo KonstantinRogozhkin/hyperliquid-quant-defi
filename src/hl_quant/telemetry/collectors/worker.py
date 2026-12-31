@@ -67,6 +67,19 @@ def _emit_live_stop_watch(b: _PromBuilder, ws: dict[str, Any]) -> None:
         )
 
 
+def _emit_worker_process(b: _PromBuilder, ws: dict[str, Any]) -> None:
+    """What the worker says about its own process, next to its jobs."""
+    _emit_live_stop_watch(b, ws)
+    b.emit(
+        "hl_data_disk_free_bytes",
+        ws.get("data_disk_free_bytes"),
+        help_text="Free space on the disk of the paper ledgers, in bytes",
+    )
+    own = ws.get("worker_degradations")
+    for plane, rows in sorted(own.items()) if isinstance(own, dict) else ():
+        _emit_degradations(b, rows, {"worker_job": "hl-worker" if plane == "all" else f"hl-worker-{plane}"})
+
+
 def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
     """1. Worker scheduler health & jobs: plane heartbeats, job states, flock skips and cron phase lag."""
     overview = ctx.overview
@@ -257,10 +270,7 @@ def collect_worker_scheduler(b: _PromBuilder, ctx: MetricsContext) -> None:
                     help_text="Worker job execution phase lag in seconds relative to its target market cron window",
                     labels=lbl,
                 )
-        _emit_live_stop_watch(b, ws)
-        own = ws.get("worker_degradations")
-        for plane, rows in sorted(own.items()) if isinstance(own, dict) else ():
-            _emit_degradations(b, rows, {"worker_job": "hl-worker" if plane == "all" else f"hl-worker-{plane}"})
+        _emit_worker_process(b, ws)
     ctx.ws = ws
     ctx.testnet_frozen_disabled = testnet_frozen_disabled
     ctx.job_enabled_map = job_enabled_map

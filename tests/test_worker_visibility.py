@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 from typing import Any
 
@@ -24,7 +25,10 @@ from hl_quant.api.app import (
     collect_artifact_freshness,
     create_app,
 )
+from hl_quant.autopilot.portfolios.spec import primary_policy
+from hl_quant.autopilot.risk_budget import check_paper_book
 from hl_quant.common.degradation import REPORT_ENV, public_name, read_report
+from hl_quant.common.io import write_json_atomic
 from hl_quant.common.job_schedule import JOB_SCHEDULE_BY_NAME
 from hl_quant.diagnostics.health_sla import _JOB_ARTIFACT_KEY
 from hl_quant.metrics import render_worker_health_metrics
@@ -419,3 +423,57 @@ def test_the_stop_watch_has_an_alert() -> None:
         "(hl_live_stop_watch_failed_passes > 0) + (hl_live_stop_watch_ok_age_seconds > 1800)"
     )
     assert p["for"] == g["for"] == "5m"
+
+
+# --------------------------------------------------------------------------- 4. defensive mode of the fund, disk space
+
+
+def test_defensive_mode_reaches_the_metric_and_both_alerts(tmp_path: Path) -> None:
+    now_ms = int((T0 + timedelta(hours=10, minutes=45)).timestamp() * 1000)
+    tick_ms = now_ms - 5 * 60_000
+    opened = {"day_utc": now_ms // 86_400_000, "opening_net_usd": 250_000.0, "peak_net_usd": 250_000.0, "mode": "normal"}
+    fund = {
+        "last_tick_ms": tick_ms,
+        "net_equity_usd": 250_000.0,
+        "gross_equity_usd": 250_000.0,
+        "sleeve_allocations_usd": {"cex_dex_paper": 50_000.0},
+        "last_sleeve_equities": {"cex_dex_paper": 50_000.0},
+        "risk_telemetry": {"loss_budget": opened},
+    }
+    write_json_atomic(tmp_path / "hl_autopilot" / "state.json", fund)
+    write_json_atomic(tmp_path / "hl_cex_dex_paper" / "state.json", {"equity_usd": 45_000.0})
+    check_paper_book(tmp_path, now_ms=now_ms, mids={}, policy=primary_policy())
+    now = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
+    assert _worker_samples({}, data_root=tmp_path, now_utc=now)["hl_autopilot_loss_mode"] == 2.0
+    # The next fund tick hides the gauge until the watch has seen the new book: a plain ``== 2`` would start its
+    # ``for`` anew every hour, so both rules look at a window.
+    write_json_atomic(tmp_path / "hl_autopilot" / "state.json", {**fund, "last_tick_ms": now_ms + 1})
+    assert "hl_autopilot_loss_mode" not in _worker_samples({}, data_root=tmp_path, now_utc=now)
+
+    prom, graf = _alert_rules()
+    soon, day = prom["HLAutopilotDefensiveMode"], prom["HLAutopilotDefensiveOverDay"]
+    assert (soon["expr"], soon["for"]) == ("last_over_time(hl_autopilot_loss_mode[10m]) == 2", "5m")
+    assert "min_over_time(hl_autopilot_loss_mode[1d]) == 2" in day["expr"] and "offset 1d) == 2" in day["expr"]
+    for uid, window in (("hl-warn-autopilot-defensive", "[10m]"), ("hl-warn-autopilot-defensive-day", "[1d]")):
+        query, threshold = (step["model"] for step in graf[uid]["data"])
+        assert window in query["expr"]
+        assert threshold["conditions"][0]["evaluator"] == {"type": "gt", "params": [1]}
+
+
+def test_free_disk_space_is_known_before_the_daily_copy_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = _worker(tmp_path)
+    free = shutil.disk_usage(tmp_path).free
+    assert _worker_samples(worker.publish_status())["hl_data_disk_free_bytes"] == pytest.approx(free, rel=0.05)
+
+    prom, graf = _alert_rules()
+    limit = graf["hl-warn-data-disk-space"]["data"][1]["model"]["conditions"][0]["evaluator"]
+    assert prom["HLDataDiskSpaceLow"]["expr"] == f"hl_data_disk_free_bytes < {limit['params'][0]}" and limit["type"] == "lt"
+    compose = (ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8")
+    reserve_gb = float(re.findall(r"HL_BACKUP_MIN_FREE_GB:-([\d.]+)", compose)[0])
+    assert limit["params"][0] > reserve_gb * 1e9
+
+    def unreadable(_path: Path) -> Any:
+        raise OSError("gone")
+
+    monkeypatch.setattr("hl_quant.scheduling.status.shutil.disk_usage", unreadable)
+    assert "data_disk_free_bytes" not in worker.publish_status()

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 from typing import Any
@@ -203,6 +204,10 @@ class StatusMixin(SchedulerBase):
             watch = disk_doc.get("live_stop_watch")
         if watch:
             facts["live_stop_watch"] = watch
+        try:
+            facts["data_disk_free_bytes"] = shutil.disk_usage(self.paper_dir).free
+        except OSError as exc:
+            warn_degraded(__name__, "disk_usage", exc)
         return facts
 
     def _record_degradations(self, entry: dict[str, Any], *, at_utc: str, healthy: bool, interrupted: bool) -> int:

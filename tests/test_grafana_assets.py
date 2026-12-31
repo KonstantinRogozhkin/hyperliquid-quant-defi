@@ -27,6 +27,7 @@ def _sample_full_metrics_names() -> set[str]:
             "heartbeat_utc": "2026-11-27 14:00:00 UTC",
             "telegram_enabled": True,
             "testnet_execution_enabled": True,
+            "data_disk_free_bytes": 9_000_000_000,
             "live_stop_watch": {"last_ok_utc": "2026-11-27 13:59:50 UTC", "failed_passes": 0, "last_error": None},
             "jobs": [
                 {
@@ -293,13 +294,19 @@ def _sample_full_metrics_names() -> set[str]:
     with tempfile.TemporaryDirectory() as tmp:
         issuers = {"observed_ms": 1_795_806_000_000, "issuers": {"axis": {"price": 0.998}}}
         write_json_atomic(Path(tmp) / issuer_peg.ISSUER_PRICE_FILE, issuers)
+        now = datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc)
+        now_ms = int(now.timestamp() * 1000)
+        budget = {"mode": "defensive", "daily_pnl_usd": -2_000.0, "day_utc": now_ms // 86_400_000}
+        watch = {"ts_ms": now_ms, "base_tick_ms": now_ms - 60_000, "estimated_net_usd": 248_000.0, "budget": budget}
+        write_json_atomic(Path(tmp) / "hl_autopilot" / "risk_watch.json", watch)
+        write_json_atomic(Path(tmp) / "hl_autopilot" / "state.json", {"last_tick_ms": now_ms - 60_000})
         text = render_prometheus_metrics(
             overview,
             analytics=analytics,
             diagnostics=diagnostics,
             v2_architecture={"market_data_bus": {"present": True, "ts_ms": 1_795_806_000_000, "ws_connected": True}},
             data_root=tmp,
-            now_utc=datetime(2026, 11, 27, 14, 0, 30, tzinfo=timezone.utc),
+            now_utc=now,
         )
     names = {"hl_metrics_render_errors"}  # the /metrics route itself appends it to the exposition
     for ln in text.splitlines():
@@ -352,7 +359,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
     crit_rules = groups[0]["rules"]
     warn_rules = groups[1]["rules"]
     assert len(crit_rules) == 19
-    assert len(warn_rules) == 35
+    assert len(warn_rules) == 38
     for grp in groups:
         for rule in grp["rules"]:
             assert rule.get("alert") and rule.get("expr")
@@ -361,7 +368,7 @@ def test_prometheus_and_grafana_alert_rules_valid_and_reference_emitted_metrics(
 
     graf = yaml.safe_load(GRAFANA_ALERTS_PATH.read_text(encoding="utf-8"))
     assert len(graf["groups"][0]["rules"]) == 19
-    assert len(graf["groups"][1]["rules"]) == 35
+    assert len(graf["groups"][1]["rules"]) == 38
     g_rules = [r for grp in graf["groups"] for r in grp["rules"]]
     uids = [r["uid"] for r in g_rules]
     assert len(uids) == len(set(uids)), "Grafana alert rule uids must be unique"

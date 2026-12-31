@@ -1108,3 +1108,63 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [0] } }], refId: C }
+
+      - uid: hl-warn-autopilot-defensive
+        title: "WARNING: Paper Fund Is in Defensive Mode"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "The paper fund is in defensive mode: its loss budget is spent, the XS and event books are sold"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'last_over_time(hl_autopilot_loss_mode[10m])', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [1] } }], refId: C }
+
+      - uid: hl-warn-autopilot-defensive-day
+        title: "WARNING: Paper Fund in Defensive Mode for Over a Day"
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "The paper fund has been in defensive mode for more than a day: the drawdown from the peak keeps it there"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'min_over_time(hl_autopilot_loss_mode[1d]) and last_over_time(hl_autopilot_loss_mode[10m] offset 1d) == 2', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: gt, params: [1] } }], refId: C }
+
+      - uid: hl-warn-data-disk-space
+        title: "WARNING: Little Free Space on the Data Disk (< 7 GB)"
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Less than 7 GB are free on the disk of the paper ledgers; below 5 GB the daily copy of the fund stops"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model: { expr: 'hl_data_disk_free_bytes', instant: true, refId: A }
+          - refId: C
+            datasourceUid: __expr__
+            model: { type: threshold, expression: A, conditions: [{ evaluator: { type: lt, params: [7000000000] } }], refId: C }
