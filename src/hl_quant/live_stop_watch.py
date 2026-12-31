@@ -65,10 +65,6 @@ class LiveStopBreach:
         return ", ".join(parts)
 
 
-class LivePriceMissing(RuntimeError):
-    """There is no live price to check the stops of an open book against."""
-
-
 def check_live_stops(state: dict[str, Any], marks: LiveMarks, cfg: Any, *, now_ms: int) -> LiveStopBreach | None:
     """Run the book's stop rule on a copy of ``state`` at live prices; ``None`` when nothing breaches.
 
@@ -157,11 +153,7 @@ def scan_books(
     last_trigger_ms: dict[str, int],
     is_running: Callable[[str], bool],
 ) -> list[tuple[str, LiveStopBreach]]:
-    """Books to start an exit-only tick for now, with the breach that justifies each.
-
-    Raises ``LivePriceMissing`` for a book with positions while there are no live prices: its stops are not checked, and
-    an empty answer would say that they are fine.
-    """
+    """Books to start an exit-only tick for now, with the breach that justifies each."""
     out: list[tuple[str, LiveStopBreach]] = []
     for name in job_names:
         subdir = LIVE_STOP_BOOKS.get(name)
@@ -170,8 +162,8 @@ def scan_books(
         state = read_state(Path(paper_dir) / subdir / "state.json")  # raises on a broken file: it may hold positions
         if state is None:
             continue
-        if state.get("positions") and not marks.price("BTC")[1]:  # the daemon is down, or without the reference coin
-            raise LivePriceMissing(name)
+        if state.get("positions"):
+            marks.require("BTC")  # raises without live prices: an empty answer would say that the stops are fine
         try:
             cfg = book_config(name)
         except (KeyError, ValueError):  # no config factory yet, or a bad parameter, which fails the hourly tick aloud
@@ -195,7 +187,6 @@ __all__ = [
     "POLL_SECONDS",
     "SLOT_MARGIN_MS",
     "TRIGGER_COOLDOWN_MS",
-    "LivePriceMissing",
     "LiveStopBreach",
     "book_config",
     "check_live_stops",

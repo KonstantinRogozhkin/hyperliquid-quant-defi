@@ -34,6 +34,15 @@ from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.common.degradation import note_degraded
 
 
+def _account_base(window: dict[str, Any] | None, attr: dict[str, Any], tn_risk: dict[str, Any]) -> float:
+    """The account equity every bucket is measured on.
+
+    In a window that is the equity it started with, as its return and the paper side are: a deposit is not a cost.
+    """
+    started_with = _opt_f((window or {}).get("testnet_start_equity_usd"))
+    return max(started_with or _f(attr.get("equity_usd"), _f(tn_risk.get("equity_usd"))), 1.0)
+
+
 def _bridge_components(
     per_coin: list[dict[str, Any]],
     window: dict[str, Any] | None,
@@ -223,9 +232,7 @@ def build_live_reconciliation_bridge_payload(
     live_bps = round(live_ret_bps * 100.0, 2) if live_ret_bps is not None else 0.0
     total_diff_bps = round(live_bps - paper_bps, 2)
 
-    # In a window the account's return is on the equity it started with, as the paper side is: a deposit is not a cost.
-    base_eq = _opt_f((win_slice or {}).get("testnet_start_equity_usd"))
-    eq = max(base_eq or _f(attr.get("equity_usd"), _f(tn_risk.get("equity_usd"))), 1.0)
+    eq = _account_base(win_slice, attr, tn_risk)
 
     def _stat_arb_coins(st_doc: dict[str, Any]) -> set[str]:
         coins_out: set[str] = set()

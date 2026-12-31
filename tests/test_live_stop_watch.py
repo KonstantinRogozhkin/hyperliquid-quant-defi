@@ -10,11 +10,11 @@ from typing import Any
 import pytest
 
 from hl_quant.hl_live_marks import LiveMarks
+from hl_quant.data.live_prices import LivePriceMissing
 from hl_quant.live_stop_watch import (
     LIVE_STOP_BOOKS,
     SLOT_MARGIN_MS,
     TRIGGER_COOLDOWN_MS,
-    LivePriceMissing,
     book_config,
     check_live_stops,
     live_stop_watch_enabled,

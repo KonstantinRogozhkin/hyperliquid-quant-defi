@@ -17,6 +17,10 @@ COIN_MAX_AGE_MS = 20_000
 PRICE_MAX_AGE_MS = 60_000
 
 
+class LivePriceMissing(RuntimeError):
+    """A price that a check cannot do without is not live."""
+
+
 @dataclass(frozen=True)
 class LiveMarks:
     """Prices read from one daemon snapshot, with what is needed to judge if each one is live."""
@@ -38,6 +42,13 @@ class LiveMarks:
         """The snapshot is fresh and the daemon's socket is connected."""
         age = self.snapshot_age_ms
         return age is not None and age <= SNAPSHOT_MAX_AGE_MS and self.ws_connected
+
+    def require(self, coin: str) -> float:
+        """The live price of ``coin``; ``LivePriceMissing`` when the daemon is down or has no price for it."""
+        px, live = self.price(coin)
+        if px is None or not live:
+            raise LivePriceMissing(coin)
+        return px
 
     def price(self, coin: str) -> tuple[float | None, bool]:
         """``(price, is_live)``; a price that is not live is returned as ``(None, False)``."""
