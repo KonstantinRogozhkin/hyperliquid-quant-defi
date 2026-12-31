@@ -141,11 +141,6 @@ def _bybit_perp_symbol_sets(client: cex.PublicGetClient, *, include_inactive: bo
     return active, inactive - active
 
 
-def _bybit_perp_symbols(client: cex.PublicGetClient, *, include_inactive: bool = False) -> set[str]:
-    active, inactive = _bybit_perp_symbol_sets(client, include_inactive=include_inactive)
-    return active | inactive
-
-
 def discover_common_coins(
     hl_client: hl.HyperliquidInfoClient,
     cex_client: cex.PublicGetClient,

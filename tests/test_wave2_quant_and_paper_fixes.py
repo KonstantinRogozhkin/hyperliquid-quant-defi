@@ -279,7 +279,7 @@ def test_h7_m8_autopilot_retries_benchmark_merge_cta_missing_coin_and_zero_pos_g
     assert snap_missing["weights"]["PAXG"] == pytest.approx(0.25)
     assert snap_missing["turnover"] == pytest.approx(0.0)
 
-    # _read_sleeve_tick_returns drops clamped rows, dedups timestamps, and 0-position HLP sleeve does not get inv_vol=50
+    # _read_sleeve_tick_returns_with_dt drops clamped rows, dedups timestamps, and 0-position HLP sleeve does not get inv_vol=50
     sp_dir = tmp_path / "hl_spot_perp_paper"
     cd_dir = tmp_path / "hl_cross_dex_paper"
     sp_dir.mkdir(parents=True)
@@ -301,7 +301,7 @@ def test_h7_m8_autopilot_retries_benchmark_merge_cta_missing_coin_and_zero_pos_g
         }
     ).to_parquet(cd_dir / "ticks.parquet", index=False)
 
-    rets_sp = ap._read_sleeve_tick_returns(sp_dir / "ticks.parquet")
+    rets_sp, _ = ap._read_sleeve_tick_returns_with_dt(sp_dir / "ticks.parquet")
     assert len(rets_sp) == 5  # 8 rows -> -1 clamped -> -1 duplicate -> 6 points -> 5 returns
     sleeves = ap.collect_desk_sleeve_metrics(tmp_path)
     tw = ap.compute_autopilot_target_weights(sleeves, cta_active=True)

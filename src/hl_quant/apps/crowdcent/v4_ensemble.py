@@ -341,7 +341,3 @@ def fit_predict_track_a_v4(
         "v2_30d": v2_out["30d"],
         "used_lightgbm": bool(use_lgb and lgb_reg_out),
     }
-
-
-def describe_v4_capabilities() -> dict[str, Any]:
-    return {"lightgbm_available": has_lightgbm()}

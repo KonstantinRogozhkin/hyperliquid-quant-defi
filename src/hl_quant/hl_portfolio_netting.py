@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
-from hl_quant.common.portfolio_store import portfolio_store; from hl_quant.portfolio.shadow_sleeve_exposures import read_shadow_sleeve_exposures
+from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.domain.strategy_registry import allocator_tick_dirs, analytics_artifact_dirs
+from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVES, read_shadow_sleeve_exposures
 
 EXTERNAL_NON_HL_PREFIXES = ("lighter:", "extended:", "paradex:", "dydx:")
 
@@ -397,16 +399,8 @@ def extract_sleeve_exposures_per_usd(
     return net_per_usd, intra_per_usd
 
 
-_XS_EXPOSURE_SLEEVES = (
-    ("xsec_alpha_paper", "hl_xsec_alpha_paper"),
-    ("xs_funding_shock_paper", "hl_xs_funding_shock_paper"),
-    ("xs_session_vol_paper", "hl_xs_session_vol_paper"),
-    ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper"),
-    ("xs_funding_vr_paper", "hl_xs_funding_vr_paper"),
-    # Same xsec engine and position format. Without it the per-coin cap and the minute risk watch
-    # cannot see the pool's legs, so it could never leave QUARANTINE safely.
-    ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper"),
-)
+# Every basket of the xsec engine writes the same position format, the promoted pool included.
+_XS_EXPOSURE_SLEEVES = tuple(analytics_artifact_dirs("xsec").items())
 # Every checkpoint ``_read_child_sleeve_exposures`` reads; the cache is checked against their stat.
 _CHILD_EXPOSURE_FOLDERS = (
     "hl_spot_perp_paper",
@@ -418,6 +412,12 @@ _CHILD_EXPOSURE_FOLDERS = (
     *(folder for _, folder in _XS_EXPOSURE_SLEEVES),
 )
 _FROZEN_EXPOSURES: ContextVar[tuple[Path, dict[bool, Any]] | None] = ContextVar("_frozen_exposures", default=None)
+
+
+def measured_sleeves() -> frozenset[str]:
+    """Allocator sleeves whose coin legs :func:`extract_sleeve_exposures_per_usd` reads. Any other is unknown, not flat."""
+    books = (sleeve for sleeve, folder in allocator_tick_dirs().items() if folder in _CHILD_EXPOSURE_FOLDERS)
+    return frozenset((*books, *SHADOW_ORTHOGONAL_SLEEVES, "crisis_cta"))
 
 
 @contextmanager

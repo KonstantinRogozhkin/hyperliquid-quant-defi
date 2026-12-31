@@ -4,6 +4,10 @@ The scenarios of ``test_autopilot_golden`` run the allocator without a risk poli
 (picked for the widest spread of input files) with the policy of the live paper fund, so the snapshot covers
 what the policy changes: limits, fixed targets, loss budget, reserve guard and the config hash in the state.
 
+Those inputs have no peg quote, stack or XS book, so the reserve is closed and the money waits in cash. The ``live_*``
+snapshots show the fund as it lives: reserve open, Yield Stack and XS baskets held, the config of its hourly job
+(``live_fund_scenes.py``), through a steady hour, a rebalance, a halt, a loss, a broken reserve and a depeg.
+
 The live fund's policy is ``config/portfolios/autopilot.yaml`` (``primary_policy``). The snapshot was recorded
 with the policy defined in code before the switch (``PRODUCTION_RISK_POLICY = V1``); ``REFERENCE_V1`` below
 is that object, written out literally. The file must give an equal policy and a byte-identical tick.
@@ -25,6 +29,8 @@ import pytest
 from hl_quant.autopilot.portfolios.allocators import SleeveSelection, VolTargetSharpePolicy
 from hl_quant.autopilot.portfolios.spec import primary_policy
 from hl_quant.autopilot.risk_budget import AllocationBudget, PaperRiskPolicy
+from tests.invariants.live_fund_scenes import SCENES, play
+from tests.invariants.registry_golden import without_idle_later
 from tests.invariants.test_autopilot_golden import INPUTS_DIR, first_mismatch, load_scenario, render_scenario
 
 REPO_CONFIG = Path(__file__).resolve().parents[2] / "config"
@@ -108,7 +114,15 @@ def test_yaml_policy_equals_the_reference_policy() -> None:
 
 @pytest.mark.parametrize("name", PRIMARY_SCENARIOS)
 def test_primary_tick_golden(name: str, tmp_path: Path) -> None:
-    actual = _render(name, tmp_path / "root", primary_policy(REPO_CONFIG))
+    _compare(name, _render(name, tmp_path / "root", primary_policy(REPO_CONFIG)))
+
+
+@pytest.mark.parametrize("name", SCENES)
+def test_live_fund_golden(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _compare(name, play(name, tmp_path / "root", monkeypatch))
+
+
+def _compare(name: str, actual: str) -> None:
     golden_path = GOLDEN_DIR / f"{name}.txt"
     if UPDATE:
         GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
@@ -116,7 +130,8 @@ def test_primary_tick_golden(name: str, tmp_path: Path) -> None:
         return
     expected = golden_path.read_text(encoding="utf-8")
     if actual != expected:
-        mismatch = first_mismatch(json.loads(expected), json.loads(actual))
+        golden = json.loads(expected)
+        mismatch = first_mismatch(golden, without_idle_later(golden, json.loads(actual)))
         if (
             mismatch is not None
             and "liquidity_ladder.t1h_liquid_usd:" in mismatch

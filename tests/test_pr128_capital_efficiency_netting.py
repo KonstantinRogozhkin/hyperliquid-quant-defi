@@ -1,4 +1,4 @@
-"""Regression and portfolio audit tests for PR #131: Yield-Bearing Margin Collateral & Master Pre-Trade Netting."""
+"""Regression tests for PR #131: Yield-Bearing Margin Collateral & Master Pre-Trade Netting."""
 
 from __future__ import annotations
 
@@ -464,31 +464,3 @@ def test_scheduler_wires_capital_efficiency_and_netting_flags(tmp_path: Path) ->
     assert "--enable-yield-bearing-margin-collateral" in ap_cmd
     assert "--enable-standing-margin-netting-recycle" in ap_cmd
     assert "--yield-collateral-max-susde-nav-share" in ap_cmd and "0.15" in ap_cmd
-
-
-# ---------------------------------------------------------------------------
-# 4. 3-Regime Portfolio & 4-Stress Verification Audit (20%+ Net APR Target)
-# ---------------------------------------------------------------------------
-
-
-def test_portfolio_3_regime_and_4_stress_audit_reaches_20pct_net_apr_safely() -> None:
-    audit = ce.run_portfolio_regime_and_stress_audit(nav_usd=250_000.0)
-    assert audit["susde_nav_share_capped"] <= 0.15
-    assert audit["live_alpha_haircut"] == pytest.approx(0.72)
-
-    reg = audit["regimes"]
-    # Base regime exceeds 20% Net APR ($136.99/day on $250k) even after 0.72x live haircut & all fees!
-    assert reg["base"]["net_apr_pct"] >= 20.0
-    assert reg["base"]["daily_net_usd"] >= 137.0
-    assert reg["base"]["fee_drag_share_of_gross_pct"] <= 15.0
-    # Positive excess over Tier-0 lending benchmark in Bear, Base, and Bull regimes
-    assert reg["bear"]["excess_over_tier0_apr_pct"] > 8.0
-    assert reg["base"]["excess_over_tier0_apr_pct"] > 14.0
-    assert reg["bull"]["net_apr_pct"] > reg["base"]["net_apr_pct"] > reg["bear"]["net_apr_pct"]
-
-    # All 4 adversarial stress scenarios survive comfortably within 10% NAV drawdown & >= 4.0x MMR coverage
-    assert audit["all_stresses_passed"] is True
-    assert audit["stress_tests"]["S1_flash_crash_35pct"]["nav_impact_pct"] > -6.0
-    assert audit["stress_tests"]["S2_hlp_toxic_flow_5pct"]["nav_impact_pct"] > -3.0
-    assert audit["stress_tests"]["S3_susde_depeg_5pct"]["stressed_mmr_coverage_x"] >= 4.0
-    assert audit["stress_tests"]["S4_quant_quake_4pct"]["nav_impact_pct"] > -6.0

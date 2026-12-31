@@ -45,7 +45,6 @@ from hl_quant.apps.cross_dex.state import _is_underwater_rotatable_pos as _is_un
 from hl_quant.apps.cross_dex.state import _load_or_init_state as _load_or_init_state
 from hl_quant.apps.cross_dex.state import _resolve_canonical_blacklist as _resolve_canonical_blacklist
 from hl_quant.apps.cross_dex.state import _rotation_excess_carry_usd as _rotation_excess_carry_usd
-from hl_quant.apps.cross_dex.state import _sanitize_cross_dex_position as _sanitize_cross_dex_position
 from hl_quant.apps.cross_dex.state import _sanitize_streak_val as _sanitize_streak_val
 from hl_quant.apps.cross_dex.state import _soft_persistence_env_enabled as _soft_persistence_env_enabled
 from hl_quant.apps.cross_dex.tick import run_cross_dex_paper_tick as run_cross_dex_paper_tick

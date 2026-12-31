@@ -286,7 +286,9 @@ def _tick_one(
             write_virtual_performance(data_root, spec)
         except Exception as exc:  # noqa: BLE001 - the API falls back to computing it on request
             logger.warning("portfolio %s performance snapshot failed: %s", spec.id, safe_exc_summary(exc))
+    lost = dict_or_empty(state.get("risk_telemetry")).get("frozen_books")
     return {
+        **({"frozen_books": sorted(lost)} if lost else {}),
         "status": str(res.get("status") or "ok"),
         "last_tick_ms": as_int(state.get("last_tick_ms")),
         "net_equity_usd": round(as_float(state.get("net_equity_usd")), 2),

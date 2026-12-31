@@ -160,7 +160,7 @@ def test_c2_carry_risk_monitor_and_scheduler_share_ledger_flock(tmp_path: Path) 
 
     by_sleeve = {s["sleeve"]: s for s in payload["sleeves"]}
     assert "run_hl_spot_perp_paper_tick.py" not in invoked
-    assert len(invoked) == 3
+    assert len(invoked) == len(CARRY_SLEEVE_NAMES) - 1
     assert by_sleeve["spot_perp_paper"]["ok"] is True
     assert by_sleeve["spot_perp_paper"]["skipped"] is True
     assert by_sleeve["spot_perp_paper"]["skip_reason"] == "ledger_lock_busy"

@@ -370,20 +370,12 @@ def test_stat_arb_v3_live_liquidity_floor_and_scheduler_cli_roundtrip(tmp_path: 
 # ---------------------------------------------------------------------------
 
 
-def test_honest_collateral_defaults_and_10pct_cta_stress_audit() -> None:
+def test_honest_collateral_defaults() -> None:
     cfg = ce.YieldCollateralConfig()
     assert cfg.usdh_tbill_apr_pct == pytest.approx(2.55)
     assert cfg.susde_apr_pct == pytest.approx(5.14)
     assert ap.AutopilotConfig().yield_collateral_usdh_apr_pct == pytest.approx(2.55)
     assert ap.AutopilotConfig().yield_collateral_susde_apr_pct == pytest.approx(5.14)
-
-    audit = ce.run_portfolio_regime_and_stress_audit(nav_usd=250_000.0)
-    assert audit["all_stresses_passed"] is True
-    assert audit["stress_tests"]["S1_flash_crash_35pct"]["nav_impact_pct"] == pytest.approx(-2.40, abs=0.05)
-    assert audit["stress_tests"]["S1b_wrongfoot_crash_35pct"]["survives_10pct_limit"] is True
-    assert audit["stress_tests"]["S5_sideways_chop_cta_15pct"]["nav_impact_pct"] == pytest.approx(-1.50, abs=0.05)
-    assert audit["stress_tests"]["S3_susde_depeg_5pct"]["stressed_mmr_coverage_x"] >= 10.0
-    assert audit["regimes"]["base"]["net_apr_pct"] >= 20.0
 
 
 def test_hyperevm_yield_stack_lend_borrow_blocks_negative_carry_and_excludes_resolv() -> None:

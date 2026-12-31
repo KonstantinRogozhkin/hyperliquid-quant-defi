@@ -94,7 +94,7 @@ def _settle_fees(
         )
 
     child_passive_reserve_share = sum(
-        max(0.0, pre_rebal_actual_weights.get(sk, 0.0)) * _child_idle_reserve_frac(ctx.sleeves.get(sk) or {})
+        max(0.0, pre_rebal_actual_weights.get(sk, 0.0)) * _child_idle_reserve_frac(ctx.sleeves.get(sk) or ctx.frozen_books.get(sk) or {})
         for sk in pre_rebal_actual_weights
         if sk not in ("tier0_lending_reserve", "hlp_savings_reserve", "hyperevm_yield_stack", "crisis_cta")
     )

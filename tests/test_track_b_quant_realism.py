@@ -32,7 +32,6 @@ from hl_quant.data.borrow_rates_public import (
 from hl_quant.data.fx_usdt_usdc import (
     UsdtUsdcFxQuote,
     clear_fx_cache,
-    compute_fx_adjusted_basis_bps,
     fetch_usdt_usdc_fx_rate,
     normalize_cex_l2_book_to_usdc,
     normalize_usdt_price_to_usdc,
@@ -612,8 +611,6 @@ def test_usdt_usdc_fx_median_outlier_filter_fallback_and_basis_math() -> None:
     raw_phantom_bps = (hl_usdc - cex_usdt) / cex_usdt * 1e4
     assert raw_phantom_bps == pytest.approx(-14.9775, abs=0.05)
     assert normalize_usdt_price_to_usdc(cex_usdt, q) == pytest.approx(100_000.0, abs=1e-3)
-    assert compute_fx_adjusted_basis_bps(hl_usdc, cex_usdt, q, short_hl=True) == pytest.approx(0.0, abs=1e-2)
-    assert compute_fx_adjusted_basis_bps(hl_usdc, cex_usdt, q, short_hl=False) == pytest.approx(0.0, abs=1e-2)
 
     # L2 book price normalization preserves base coin size
     nb, na = normalize_cex_l2_book_to_usdc([(100_150.0, 2.5)], [(100_160.0, 3.0)], q)

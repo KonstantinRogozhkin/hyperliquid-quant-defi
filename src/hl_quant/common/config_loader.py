@@ -184,13 +184,6 @@ def _req_mapping(parent: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return raw
 
 
-def _req_int(section: Mapping[str, Any], key: str, default: int) -> int:
-    raw = section.get(key, default)
-    if isinstance(raw, bool) or not isinstance(raw, int):
-        raise ValueError(f"invalid_int_field:{key}={raw!r}")
-    return int(raw)
-
-
 def _req_bool(section: Mapping[str, Any], key: str, default: bool) -> bool:
     raw = section.get(key, default)
     if not isinstance(raw, bool):

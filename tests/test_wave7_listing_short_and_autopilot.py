@@ -2,8 +2,7 @@
 
 Covers:
 1. P0 #1 (`hl_listing_short_paper`): intra-hour 1m/15m candle high stop-loss, conservative
-   stop slippage & gap-through-stop pricing, live candle fetcher wiring, and deterministic
-   `simulate_listing_short_minute_stop_replay` stress helper.
+   stop slippage & gap-through-stop pricing, and live candle fetcher wiring.
 2. P0 #2 (`hl_listing_short_paper`): explicit `active -> missing_market -> confirmed_delisting`
    / `stale_missing_exit` market-status state machine with zero phantom profit on missing quotes.
 3. P1 #3 (`hl_autopilot`): `SLEEVE_RISK_CLUSTERS`, sample-size-aware correlation shrinkage toward
@@ -244,50 +243,6 @@ def test_p0_1_pre_entry_highs_ignored_and_candle_fetcher_and_cli_wired(tmp_path:
     assert params["intrahour_candle_interval"].default.default == "15m"
     assert params["max_missing_ticks"].default.default == 3
     assert params["missing_market_adverse_haircut_pct"].default.default == pytest.approx(10.0)
-
-
-def test_p0_1_simulate_listing_short_minute_stop_replay_and_slippage_stress() -> None:
-    entry_ms = T0 + 2 * DAY
-    candles = [
-        _bar(entry_ms + 1 * MINUTE, 1.00, 1.30, 0.98, 1.25, span_ms=MINUTE),
-        _bar(entry_ms + 20 * MINUTE, 1.70, 2.50, 1.65, 1.85, span_ms=MINUTE),  # +150% wick!
-        _bar(entry_ms + 60 * MINUTE, 1.30, 1.35, 1.10, 1.15, span_ms=MINUTE),  # reverted at :00
-    ]
-    btc_candles = [
-        _bar(entry_ms + 1 * MINUTE, 50_000.0, 50_100.0, 49_900.0, 50_000.0, span_ms=MINUTE),
-        _bar(entry_ms + 20 * MINUTE, 51_000.0, 51_200.0, 50_900.0, 51_000.0, span_ms=MINUTE),
-        _bar(entry_ms + 60 * MINUTE, 48_000.0, 48_100.0, 47_900.0, 48_000.0, span_ms=MINUTE),
-    ]
-    rep = lsp.simulate_listing_short_minute_stop_replay(
-        entry_px=1.0,
-        entry_ms=entry_ms,
-        candles=candles,
-        notional_usd=10_000.0,
-        btc_entry_px=50_000.0,
-        btc_candles=btc_candles,
-        slippage_bps_grid=(0.0, 50.0, 200.0, 500.0),
-    )
-    assert rep["exit_reason"] == "catastrophe_stop"
-    assert rep["exit_ms"] == entry_ms + 20 * MINUTE
-    assert rep["missed_by_hourly_close_check"] is True
-    assert rep["gap_through_stop"] is False
-    assert rep["max_adverse_excursion_pct"] == pytest.approx(150.0)
-    assert rep["btc_exit_px"] == pytest.approx(51_000.0)
-    assert rep["exit_px"] == pytest.approx(2.01)
-    # Slippage stress monotonically worsens exit_px and net_pnl_usd
-    stress = rep["slippage_stress"]
-    assert len(stress) == 4
-    assert [r["exit_px"] for r in stress] == sorted(r["exit_px"] for r in stress)
-    assert stress[-1]["net_pnl_usd"] < stress[0]["net_pnl_usd"]
-
-    # With intra-hour high stop disabled, hourly/bar closes never breach 2.00 -> missed stop
-    rep_off = lsp.simulate_listing_short_minute_stop_replay(
-        entry_px=1.0,
-        entry_ms=entry_ms,
-        candles=candles,
-        cfg=lsp.ListingShortConfig(use_intrahour_high_stop=False),
-    )
-    assert rep_off["exit_reason"] == "open_at_end"
 
 
 # =============================================================================================
@@ -1213,40 +1168,6 @@ def test_p0_1_intrahour_stop_aligns_exit_time_btc_hedge_and_funding(tmp_path: Pa
     assert tr["funding_usd"] == pytest.approx(0.0, abs=1e-6)
     # Short leg loss: 10,000 * (1.0 - 2.01) = -$10,100; BTC long hedge gain: 0.3 * (52,000 - 50,000) = +$600 -> -$9,500
     assert tr["price_pnl_usd"] == pytest.approx(-9_500.0, abs=1.0)
-
-
-def test_p0_1_minute_replay_identifies_hourly_close_at_59_minute_boundary() -> None:
-    """Codex P2: 10:59 minute bar closing at 210 (T+1 == 11:00) followed by 11:00 bar closing at 190 is NOT missed by hourly close."""
-    entry_ms = T0 + 2 * DAY + 10 * HOUR
-    candles = [
-        _bar(entry_ms + 59 * MINUTE, 195.0, 215.0, 195.0, 210.0, span_ms=MINUTE),  # 10:59..10:59:59.999 -> hourly close = 210 >= 200!
-        _bar(entry_ms + 60 * MINUTE, 210.0, 210.0, 185.0, 190.0, span_ms=MINUTE),  # 11:00..11:00:59.999 -> first minute of next hour
-    ]
-    rep = lsp.simulate_listing_short_minute_stop_replay(
-        entry_px=100.0,
-        entry_ms=entry_ms,
-        candles=candles,
-        notional_usd=10_000.0,
-        btc_entry_px=50_000.0,
-    )
-    assert rep["exit_reason"] == "catastrophe_stop"
-    assert rep["missed_by_hourly_close_check"] is False
-
-    # Conversely, a mid-hour wick at 10:20 that retraces to 190 by 10:59 IS missed by hourly close!
-    candles_wick = [
-        _bar(entry_ms + 20 * MINUTE, 180.0, 240.0, 175.0, 220.0, span_ms=MINUTE),
-        _bar(entry_ms + 59 * MINUTE, 195.0, 198.0, 188.0, 190.0, span_ms=MINUTE),
-        _bar(entry_ms + 60 * MINUTE, 190.0, 192.0, 185.0, 188.0, span_ms=MINUTE),
-    ]
-    rep_wick = lsp.simulate_listing_short_minute_stop_replay(
-        entry_px=100.0,
-        entry_ms=entry_ms,
-        candles=candles_wick,
-        notional_usd=10_000.0,
-        btc_entry_px=50_000.0,
-    )
-    assert rep_wick["exit_reason"] == "catastrophe_stop"
-    assert rep_wick["missed_by_hourly_close_check"] is True
 
 
 def test_p1_3_xs_cap_remediation_exempt_from_step_and_unwind_limits_on_normal_rebalance(

@@ -430,7 +430,7 @@ def test_fund_valuation_overlay_deficit_debits_reserve(tmp_path: Path) -> None:
         ts_ms=ts_ms,
         prev_ms=ts_ms - 3_600_000,
         state=state,
-        sleeves=sleeves,
+        sleeves=sleeves, frozen_books={}, unfrozen_hours={},
         accrual_hours=1.0,
         prev_gross=100_000.0,
         prev_net=100_000.0,
@@ -565,7 +565,7 @@ def test_execution_targets_exempts_promoted_pool_cap_breach() -> None:
     )
     actual_w = {RESERVE: 0.70, "promoted_alpha_pool_paper": 0.30}
     target_w = {RESERVE: 0.90, "promoted_alpha_pool_paper": 0.10}
-    limits = SimpleNamespace(actual_weights=actual_w, budget=None, budget_breach=False, held=actual_w)
+    limits = SimpleNamespace(actual_weights=actual_w, budget=None, budget_breach=False, held=actual_w, clip=lambda w: w)
     allocation = SimpleNamespace(
         book=book,
         holdings=holdings,

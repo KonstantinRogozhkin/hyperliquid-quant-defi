@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from hl_quant.diagnostics.epoch_segments import segment_finder
 from hl_quant.common.env import build_sha as env_build_sha
 from hl_quant.common.frames import string_records
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
@@ -231,41 +232,9 @@ def _compute_sleeve_deploy_epochs(
         # Inherited positions (e.g. XS sleeves) can preserve their opening build_sha on later
         # CLOSE/REBALANCE rows; therefore execution-timestamp containment takes precedence over
         # position-origin build_sha equality.
+        find_segment = segment_finder(segments)
         for tr in trade_records:
-            t_ms = tr["ts_ms"]
-            t_key = (tr["build_sha"], tr["config_hash"])
-            target_seg: dict[str, Any] | None = None
-
-            containing = [s for s in segments if s["start_ms"] <= t_ms <= s["end_ms"]]
-            if containing:
-                matched_c = [s for s in containing if (s["build_sha"], s["config_hash"]) == t_key]
-                target_seg = matched_c[-1] if matched_c else containing[-1]
-            else:
-                for seg_i in range(1, len(segments)):
-                    prev_s = segments[seg_i - 1]
-                    cur_s = segments[seg_i]
-                    if prev_s["end_ms"] < t_ms < cur_s["start_ms"]:
-                        if (cur_s["build_sha"], cur_s["config_hash"]) == t_key:
-                            target_seg = cur_s
-                        elif (prev_s["build_sha"], prev_s["config_hash"]) == t_key:
-                            target_seg = prev_s
-                        else:
-                            target_seg = cur_s
-                        break
-            if target_seg is None:
-                exact_matches = [s for s in segments if (s["build_sha"], s["config_hash"]) == t_key]
-                if exact_matches:
-                    target_seg = min(
-                        exact_matches,
-                        key=lambda s: min(abs(t_ms - s["start_ms"]), abs(t_ms - s["end_ms"])),
-                    )
-                elif t_key == ("unknown", "unknown") or all(
-                    (s["build_sha"], s["config_hash"]) == ("unknown", "unknown") for s in segments
-                ):
-                    target_seg = min(
-                        segments,
-                        key=lambda s: min(abs(t_ms - s["start_ms"]), abs(t_ms - s["end_ms"])),
-                    )
+            target_seg = find_segment(tr["ts_ms"], (tr["build_sha"], tr["config_hash"]))
             if target_seg is not None:
                 target_seg["trades"].append(tr["rec"])
     else:
