@@ -154,11 +154,14 @@ def with_issuer_pegs(state: Mapping[str, Any], t0_info: dict[str, Any], *, now_m
     """``t0_info`` with ``yield_stack_pegs``, and without the offers of weak issuers the stack does not hold.
 
     A held issuer keeps its quotes: they price its lot, and an issuer that is not quoted is sold as gone. An issuer
-    whose PT trades far below its usual price (``portfolio.pt_series``) is weak too, whatever its stablecoin does.
+    whose PT trades far below its usual price, or jumped in one snapshot alone (``portfolio.pt_series``), is weak too,
+    whatever its stablecoin does.
     """
     stopped = dict_or_empty(state.get("yield_stack_stops"))
     doc = t0_info.get("yield_stack_issuer_prices")
-    discounted = frozenset(t0_info.get("yield_stack_pt_discounted") or ())
+    discounted = frozenset(
+        [*(t0_info.get("yield_stack_pt_discounted") or ()), *(t0_info.get("yield_stack_pt_unconfirmed") or ())]
+    )
     if not doc and not stopped and not discounted:
         return t0_info
     pegs = IssuerPegs.read(doc, stopped=stopped, now_ms=now_ms)
