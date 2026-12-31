@@ -18,10 +18,16 @@ from fastapi import APIRouter, Request
 from fastapi.responses import PlainTextResponse
 
 from hl_quant.api.context import ApiContext
+from hl_quant.common.env import FALSY
 from hl_quant.metrics import AUTOPILOT_WATCH_METRIC_FAMILIES, render_worker_health_metrics
 
 # Oldest slow body a scrape may get while its rebuild runs in the background: two 60s scrape intervals.
 SLOW_BODY_MAX_AGE_S = 120.0
+
+
+def _metrics_auth_required() -> bool:
+    """Off only when unset, blank or an explicit 0/false/no/off: a value nobody can read requires auth."""
+    return os.environ.get("HL_REQUIRE_METRICS_AUTH", "").strip().lower() not in {"", *FALSY}
 
 
 def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -52,7 +58,7 @@ def register_metrics_routes(router: APIRouter, ctx: ApiContext) -> None:
     @router.get("/api/v1/metrics")
     def prometheus_metrics(request: Request) -> PlainTextResponse:
         expected_token = os.environ.get("HL_METRICS_BEARER_TOKEN", "").strip()
-        require_auth = os.environ.get("HL_REQUIRE_METRICS_AUTH", "").strip().lower() in {"1", "true", "yes", "on"}
+        require_auth = _metrics_auth_required()
         if expected_token:
             auth_raw = request.headers.get("authorization", "").strip()
             scheme, _, supplied = auth_raw.partition(" ")
