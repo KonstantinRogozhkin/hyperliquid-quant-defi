@@ -6,6 +6,7 @@ under ``config/portfolios/autopilot.yaml`` with the reserve guard on, and the vi
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import fields, replace
 import json
 from pathlib import Path
@@ -270,3 +271,48 @@ def test_the_money_of_a_strategy_removed_from_the_registry_returns_to_the_reserv
     assert _weight(after, CEX) == 0.0
     assert _weight(after, RESERVE) == pytest.approx(_weight(before, RESERVE) + _weight(before, CEX), abs=0.001)
     assert after["net_equity_usd"] == pytest.approx(before["net_equity_usd"], abs=30.0)
+
+
+# --------------------------------------------------------------------------- a book without its own equity
+
+
+NO_EQUITY: list[Callable[[dict[str, Any]], Any]] = [
+    lambda doc: doc.update(equity=doc.pop("equity_usd")),
+    lambda doc: doc.update(equity_usd=float("nan")),
+    lambda doc: doc.update(equity_usd=None),
+    lambda doc: doc.update(equity_usd="n/a"),
+]
+
+
+@pytest.mark.parametrize("spoil", NO_EQUITY, ids=["renamed", "nan", "null", "text"])
+def test_a_funded_book_without_equity_stops_the_tick_instead_of_being_worth_100k(
+    desk: Desk, spoil: Callable[[dict[str, Any]], Any]
+) -> None:
+    desk.write_books(0)
+    held = _weight(desk.tick_fund(0), CEX)
+    before = _files(desk.root, "autopilot")
+    desk.write_books(1)
+    ledger = desk.cex_ledger()
+    written = ledger.read_text(encoding="utf-8")
+    doc = json.loads(written)
+    spoil(doc)
+    ledger.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match=CEX):
+        desk.tick_fund(1)
+    assert _files(desk.root, "autopilot") == before
+    ledger.write_text(written, encoding="utf-8")
+    assert _weight(desk.tick_fund(1), CEX) == pytest.approx(held, abs=1e-4)
+
+
+def test_an_unfunded_book_without_equity_is_left_out_and_a_new_one_waits(desk: Desk) -> None:
+    desk.write_books(0)
+    ledger = desk.cex_ledger()
+    doc = json.loads(ledger.read_text(encoding="utf-8"))
+    NO_EQUITY[0](doc)
+    ledger.write_text(json.dumps(doc), encoding="utf-8")
+    first = desk.tick_fund(0)
+    assert _weight(first, CEX) == 0.0 and _weight(first, SHOCK) > 0.02
+    assert "micro_alpha_paper" not in collect_desk_sleeve_metrics(desk.root)  # never ticked: no file, no record
+    shutil.rmtree(ledger.parent)  # the book starts again from its first tick
+    desk.write_books(13)
+    assert desk.tick_fund(13)["target_weights"][CEX] == pytest.approx(0.05)  # the incubation weight
