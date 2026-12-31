@@ -50,6 +50,7 @@ __all__ = [
     "updates_route_aliases",
     "artifact_file_entry",
     "paper_book_artifacts",
+    "trade_ledgers",
     "canonical_strategy_names",
     "telemetry_strategy_names",
     "updates_strategy_names",
@@ -1017,6 +1018,15 @@ def paper_book_artifacts(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict
         and spec.artifact_file is not None
     ]
     return {key: path for _, (key, path) in _apply_legacy_order(pairs, _LEGACY_TELEMETRY_FOLDER_ORDER)}
+
+
+def trade_ledgers(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:
+    """``hl_activity_log.TRADE_LEDGERS``: analytics id -> ``trades.parquet`` of each telemetry sleeve."""
+    return {
+        spec.analytics_id: f"{spec.artifact_dir}/trades.parquet"
+        for spec in registry
+        if spec.telemetry_sleeve and spec.analytics_id is not None and spec.artifact_dir is not None
+    }
 
 
 def canonical_strategy_names(registry: StrategyRegistry = STRATEGY_REGISTRY) -> dict[str, str]:

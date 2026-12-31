@@ -219,6 +219,14 @@ def test_activity_log_names_the_same_jobs() -> None:
     assert hl_activity_log._job_strategy("data_backup") is None
 
 
+def test_activity_log_reads_the_same_trade_ledgers() -> None:
+    golden = {name: f"hl_{name}/trades.parquet" for name in (*_MARKET_NEUTRAL, "listing_short_paper")}
+    golden["spot_perp"] = golden.pop("spot_perp_paper")
+    golden["cross_dex"] = golden.pop("cross_dex_paper")
+    assert recorded(dict(hl_activity_log.TRADE_LEDGERS)) == golden
+    assert len(dict(hl_activity_log.TRADE_LEDGERS)) == len(hl_activity_log.TRADE_LEDGERS)
+
+
 # --------------------------------------------------------------------------- diagnostics
 
 
@@ -250,6 +258,7 @@ def test_new_book_reaches_every_view() -> None:
     )
     reg = StrategyRegistry([*STRATEGY_REGISTRY, extra])
     assert list(sr.paper_book_artifacts(reg).items())[-1] == ("new_xs_paper", "hl_new_xs_paper/state.json")
+    assert sr.trade_ledgers(reg)["new_xs"] == "hl_new_xs_paper/trades.parquet"
     assert sr.canonical_strategy_names(reg)["new_xs_alias"] == "new_xs_paper"
     assert sr.telemetry_strategy_names(reg)["new_xs_alias"] == "new_xs_paper"
     assert sr.updates_strategy_names(reg)["new_xs_alias"] == "new_xs_paper"
