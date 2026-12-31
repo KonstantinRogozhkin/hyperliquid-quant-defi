@@ -37,7 +37,7 @@ def main(
             summary = run_archive(data_root, now_ms=default_now_ms(), client=client)
     typer.echo(json.dumps(summary, sort_keys=True, default=str))
     failed_days = [d for d in summary.get("market_days") or [] if d.get("status") == "failed"]
-    if summary.get("snapshot_errors") or failed_days:
+    if summary.get("snapshot_errors") or failed_days or summary["sealed"]["errors"]:
         raise typer.Exit(code=1)
 
 

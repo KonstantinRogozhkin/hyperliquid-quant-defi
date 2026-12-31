@@ -18,6 +18,7 @@ from hl_quant.autopilot.ai_council.packet import (
     compute_packet_hash,
 )
 from hl_quant.autopilot.ai_council.replay import Episode, EpisodeStep
+from hl_quant.common.sealed_files import list_files, read_file
 
 REGIMES: tuple[str, ...] = (
     "calm_carry",
@@ -245,12 +246,10 @@ def build_sequential_episodes(*, count: int = 12, steps_per_episode: int = 28, s
 
 
 def load_recorded_anonymized_packets(episodes_dir: Path) -> list[FundStatePacket]:
-    """Load archived anonymized packets from ``hl_ai_council/episodes/YYYY-MM-DD/*.json``."""
+    """Load archived anonymized packets from ``hl_ai_council/episodes/YYYY-MM-DD/*.json`` (closed days: ``.json.xz``)."""
     out: list[FundStatePacket] = []
-    if not episodes_dir.is_dir():
-        return out
-    for path in sorted(episodes_dir.rglob("*.json")):
-        doc: Any = json.loads(path.read_text(encoding="utf-8"))
+    for path in list_files(episodes_dir, ".json"):
+        doc: Any = json.loads(read_file(path))
         if isinstance(doc, dict) and isinstance(doc.get("anonymized_packet"), dict):
             pkt = FundStatePacket.model_validate(doc["anonymized_packet"])
             assert_anonymized_clean(pkt)

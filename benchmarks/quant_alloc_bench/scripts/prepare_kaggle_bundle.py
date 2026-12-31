@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import lzma
 from pathlib import Path
 import shutil
 import sys
@@ -17,6 +18,20 @@ from quant_alloc_bench.dataset import build_counterfactual_pairs, build_track_a,
 from quant_alloc_bench.run_llm_pilot import format_markdown_report, run_pilot  # noqa: E402
 from quant_alloc_bench.schemas import FundStatePacket, assert_anonymized_clean  # noqa: E402
 from quant_alloc_bench.scoring import render_html_leaderboard  # noqa: E402
+
+
+def _recorded_episodes(root: Path) -> list[Path]:
+    """Every episode under its plain name. The desk compresses closed days one by one (``<ts>.json.xz``), also right now:
+    one scan sees each episode in one form or the other, two scans could miss it in both."""
+    names = {p.with_name(p.name.removesuffix(".xz")) for p in root.rglob("*.json*") if not p.name.startswith(".")}
+    return sorted(p for p in names if p.suffix == ".json")
+
+
+def _read_episode(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return lzma.decompress(path.with_name(f"{path.name}.xz").read_bytes())
 
 
 def prepare_bundle(
@@ -68,8 +83,8 @@ def prepare_bundle(
     if live_episodes_dir is not None and live_episodes_dir.is_dir():
         live_out = output_dir / "live_recorded_packets.jsonl"
         with live_out.open("w", encoding="utf-8") as fh:
-            for path in sorted(live_episodes_dir.rglob("*.json")):
-                doc = json.loads(path.read_text(encoding="utf-8"))
+            for path in _recorded_episodes(live_episodes_dir):
+                doc = json.loads(_read_episode(path))
                 anon = doc.get("anonymized_packet") if isinstance(doc, dict) else None
                 if isinstance(anon, dict):
                     pkt = FundStatePacket.model_validate(anon)
