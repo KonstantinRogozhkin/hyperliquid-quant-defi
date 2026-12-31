@@ -632,7 +632,7 @@ def _enforce_post_ewma_hard_caps(
             eff_ys_cap = (
                 _effective_yield_stack_cap(cfg, t0_info_ew)
                 if (not cfg.enable_dynamic_reserve_yield_floor or (ys_healthy_ew and ys_apr_ew > max(cfg.yield_stack_min_apr_pct, t0_apr_ew)))
-                else 0.0
+                else _effective_yield_stack_cap(cfg, t0_info_ew, buying=False)
             )
         _clamp_key("hyperevm_yield_stack", eff_ys_cap)
 

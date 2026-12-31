@@ -23,6 +23,8 @@ from hl_quant.diagnostics.standards import _make_check
 BOOK_MAX_AGE_MIN = 300.0
 # The 15-minute risk probe; the same limit as the HLTestnetRiskProbeStale alert.
 TESTNET_RISK_MAX_AGE_MIN = 45.0
+# The fund's books tick hourly, so a book without a checkpoint for this long will not come back by itself.
+FROZEN_BOOK_CRIT_HOURS = 3.0
 # A tick held by the NAV guard keeps ``last_tick_ms`` and moves the other two.
 _TS_KEYS = ("last_tick_ms", "last_risk_check_ms", "last_clamped_ms", "observed_at_ms")
 
@@ -55,7 +57,8 @@ def find_data_gaps(
     """Doctor inputs that are missing or older than their limit: ``{source: "missing" | "120.0h old"}``.
 
     A stale book counts only while the fund holds it or it has open positions, so a retired book does not
-    warn for ever. A Testnet snapshot that was never written means paper-only mode, not a gap.
+    warn for ever. ``risk_telemetry.stale_books`` of the fund's last tick counts until the book ticks again.
+    A Testnet snapshot that was never written means paper-only mode, not a gap.
     """
     ov = overview or {}
     gaps: dict[str, str] = {}
@@ -79,11 +82,50 @@ def find_data_gaps(
             gap = _age_gap(doc, now_ms=now_ms, max_age_min=BOOK_MAX_AGE_MIN)
             if gap:
                 gaps[sid] = gap
+    # The fund's own mark goes by the full tick of a book, which the carry risk monitor's rewrites hide from the age above.
+    for sid, mark in dict_or_empty(dict_or_empty(fund.get("risk_telemetry")).get("stale_books")).items():
+        ticked, doc = _f(dict_or_empty(mark).get("last_tick_ms")), books.get(sid) or {}
+        if sid not in gaps and max(_f(doc.get("last_tick_ms")), _f(doc.get("last_clamped_ms"))) <= ticked:
+            gaps[sid] = f"{(now_ms - ticked) / 3_600_000.0:.1f}h old"
+    for sid, mark in _frozen_books(fund).items():
+        gaps.setdefault(sid, f"frozen ({mark.get('reason')})")
     tn_risk = _doc("testnet_risk", data_root / "hl_testnet_risk" / "latest.json")
     tn_gap = _age_gap(tn_risk, now_ms=now_ms, max_age_min=TESTNET_RISK_MAX_AGE_MIN)
     if tn_gap:
         gaps["testnet_risk"] = tn_gap
     return gaps
+
+
+def _frozen_books(fund: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    marks = dict_or_empty(dict_or_empty(fund.get("risk_telemetry")).get("frozen_books"))
+    return {str(sid): dict_or_empty(mark) for sid, mark in marks.items()}
+
+
+def frozen_book_checks(data_root: Path, overview: dict[str, Any] | None, *, now_ms: int) -> list[dict[str, Any]]:
+    """One row while the live fund holds a book at its last equity because its checkpoint is gone or unusable.
+
+    The fund ticks on, so no job fails for it. A write in progress is over by the next tick; after
+    ``FROZEN_BOOK_CRIT_HOURS`` somebody has to restore the file or start the book again.
+    """
+    fund = dict_or_empty((overview or {}).get("autopilot")) or read_json_safe(portfolio_store(data_root).state) or {}
+    frozen = {sid: {**mark, "hours": round((now_ms - _f(mark.get("since_ms"))) / 3_600_000.0, 1)} for sid, mark in _frozen_books(fund).items()}
+    if not frozen:
+        return []
+    longest = max(mark["hours"] for mark in frozen.values())
+    return [
+        _make_check(
+            "FUND_BOOK_FROZEN",
+            category="data_quality",
+            status="CRIT" if longest >= FROZEN_BOOK_CRIT_HOURS else "WARN",
+            summary="The fund holds a book at its last equity and does not trade it: "
+            + ", ".join(f"{sid} ({mark.get('reason')}, {mark['hours']:.1f}h)" for sid, mark in frozen.items()),
+            metric_value=longest,
+            threshold=FROZEN_BOOK_CRIT_HOURS,
+            affected_strategies=sorted(frozen),
+            hint="Restore state.json of the book from a backup, or delete its folder to start the book again.",
+            evidence={"frozen_books": frozen},
+        )
+    ]
 
 
 def describe_data_gaps(gaps: dict[str, str]) -> str:
@@ -142,4 +184,4 @@ def mark_unverified(invariants: list[dict[str, Any]], gaps: dict[str, str], *, t
             )
 
 
-__all__ = ["describe_data_gaps", "find_data_gaps", "mark_unverified"]
+__all__ = ["describe_data_gaps", "find_data_gaps", "frozen_book_checks", "mark_unverified"]
