@@ -203,6 +203,7 @@ class StrategyRegistry:
 
     def _validate_and_index(self) -> None:
         errors: list[str] = []
+        artifact_dirs: set[str] = set()
         artifact_keys: set[str] = set()
         route_aliases: set[str] = set()
         for spec in self._specs:
@@ -250,6 +251,9 @@ class StrategyRegistry:
                 if spec.artifact_key or spec.telemetry_sleeve or spec.tracks_position_spread:
                     errors.append(f"{spec.id}: artifact_key/telemetry/position-spread require artifact_dir")
             else:
+                if spec.artifact_dir in artifact_dirs:  # one book's trades and P&L would count twice
+                    errors.append(f"{spec.id}: duplicate artifact dir {spec.artifact_dir!r}")
+                artifact_dirs.add(spec.artifact_dir)
                 for path in (spec.artifact_dir, spec.artifact_file or ""):
                     if not _is_safe_relative_path(path):
                         errors.append(f"{spec.id}: unsafe artifact path {path!r}")

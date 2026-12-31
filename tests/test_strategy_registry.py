@@ -648,6 +648,8 @@ def test_registry_rejects_duplicate_ids_and_alias_clashes() -> None:
         StrategyRegistry([StrategySpec(id="a", aliases=("x",)), StrategySpec(id="b", aliases=("x",))])
     with pytest.raises(ValueError, match="aliases collide with strategy ids"):
         StrategyRegistry([StrategySpec(id="a"), StrategySpec(id="b", aliases=("a",))])
+    with pytest.raises(ValueError, match="duplicate artifact dir 'hl_a'"):
+        StrategyRegistry([StrategySpec(id=i, artifact_dir="hl_a", artifact_key=i) for i in ("a", "b")])
     with pytest.raises(ValueError, match="route aliases collide"):
         StrategyRegistry(
             [
