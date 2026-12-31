@@ -17,7 +17,7 @@ from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _o
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
-from hl_quant.common.parquet import read_parquet_file
+from hl_quant.common.parquet import first_tick_ms, read_parquet_file
 from hl_quant.domain.mm_universe import last_mm_universe, markout_60s_of_all_fills_bps
 from hl_quant.domain.strategy_registry import allocator_tick_dirs, carry_sleeve_ids
 from hl_quant.autopilot.config import logger
@@ -317,6 +317,12 @@ def _read_book(folder: Path) -> dict[str, Any] | None:
     """
     doc = read_json_safe(folder / "state.json")
     return doc if isinstance(doc, dict) and math.isfinite(as_float(doc.get("equity_usd"), math.nan)) else None
+
+
+def _ledger_clock(doc: dict[str, Any], ticks: Path) -> dict[str, int]:
+    """The book's first and last full tick. A first tick newer than the fund's own last one means a new book."""
+    last = max(as_int(doc.get("last_tick_ms")), as_int(doc.get("last_clamped_ms")))
+    return {"ledger_start_ms": first_tick_ms(ticks), "ledger_tick_ms": last}
 
 
 def collect_desk_sleeve_metrics(
@@ -1030,7 +1036,7 @@ def collect_desk_sleeve_metrics(
         if epoch_eq is not None and epoch_eq > 0.0:
             out[s_name]["epoch_start_equity_usd"] = round(epoch_eq, 4)
         if isinstance(s_doc, dict):
-            out[s_name]["ledger_tick_ms"] = max(as_int(s_doc.get("last_tick_ms")), as_int(s_doc.get("last_clamped_ms")))
+            out[s_name].update(_ledger_clock(s_doc, t_path))
             cumulative_cost = as_float(s_doc.get("cum_costs_usd"), math.nan)
             if math.isfinite(cumulative_cost) and cumulative_cost >= 0:
                 out[s_name]["reported_costs_usd"] = cumulative_cost

@@ -174,7 +174,7 @@ from hl_quant.autopilot.market_data import (
 )
 from hl_quant.autopilot.sleeve_metrics import (
     HIP3_MAX_POSITION_QUOTE_APR_PCT as HIP3_MAX_POSITION_QUOTE_APR_PCT,
-    _mm_as_dir as _mm_as_dir, _read_book as _read_book,
+    _mm_as_dir as _mm_as_dir, _read_book as _read_book, _ledger_clock as _ledger_clock,
     _read_sleeve_daily_returns_and_days as _read_sleeve_daily_returns_and_days,
     _read_sleeve_tick_returns as _read_sleeve_tick_returns,
     _read_sleeve_tick_returns_with_dt as _read_sleeve_tick_returns_with_dt,
@@ -292,7 +292,7 @@ from hl_quant.autopilot.risk_budget import (
     V1_TARGETS as V1_TARGETS,
     WATCH_PRICE_TTL_MS as WATCH_PRICE_TTL_MS,
     XS as XS,
-    _position_mark as _position_mark, hold_frozen as hold_frozen,
+    _position_mark as _position_mark, hold_frozen as hold_frozen, started_again as started_again,
     _watch_for_tick as _watch_for_tick,
     check_paper_book as check_paper_book,
     coin_weights as coin_weights,

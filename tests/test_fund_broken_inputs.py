@@ -445,6 +445,43 @@ def test_the_money_of_a_strategy_removed_from_the_registry_returns_to_the_reserv
     assert after["net_equity_usd"] == pytest.approx(before["net_equity_usd"], abs=30.0)
 
 
+# --------------------------------------------------------------------------- a book that started again
+
+
+@pytest.mark.parametrize("pid", ["autopilot", VIRTUAL, "trial_a"])
+@pytest.mark.parametrize("missed_ticks", [0, 2])
+@pytest.mark.parametrize("name", [CEX, SHOCK])
+def test_a_book_started_again_is_a_new_base_not_a_loss(desk: Desk, pid: str, missed_ticks: int, name: str) -> None:
+    """The old book had grown by a fifth. Its folder is deleted and it starts from its first capital."""
+    if name == SHOCK and missed_ticks and pid != "trial_a":
+        pytest.skip("a missing XS basket still stops the tick (marked_xs_book)")
+    folder = desk.root / FOLDERS[name]
+    grow = _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] * 1.2))
+    for h in (0, 1):
+        desk.write_books(h)
+        grow(folder / "state.json")
+        before = desk.tick(pid, h)
+    kept, alloc = folder.with_suffix(".old"), before["sleeve_allocations_usd"][name]
+    assert alloc > 0.02 * NAV
+    folder.rename(kept)
+    for h in range(2, 2 + missed_ticks):
+        assert set(_frozen(desk.tick(pid, h))) == {name}
+    h = 2 + missed_ticks
+    desk.write_books(h)  # its first tick is newer than the fund's last one
+    watch = desk.watch(pid, h + 0.01) if pid != "trial_a" else {}
+    assert not watch or (watch["budget"]["mode"] == "normal" and watch["since_tick_usd"][name] == pytest.approx(0.0, abs=5.0))
+    after = desk.tick(pid, h)
+    assert after["risk_telemetry"]["loss_budget"]["mode"] == "normal" if pid != "trial_a" else True
+    assert after["sleeve_allocations_usd"][name] == pytest.approx(alloc, rel=1e-3) and not _frozen(after)
+    assert after["net_equity_usd"] == pytest.approx(before["net_equity_usd"], abs=8.0)
+    assert after["last_sleeve_equities"][name] == pytest.approx(json.loads((folder / "state.json").read_text(encoding="utf-8"))["equity_usd"], abs=5.0)
+    legs = after["open_leg_pnl"]["sleeves"][name]["legs"]
+    assert all(own is None or abs(own[0]) < 5.0 for _opened, _now, own in legs.values())
+    _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] + 1_000.0))(folder / "state.json")
+    paid = desk.tick(pid, h + 1)  # and from here on it earns as any other book
+    assert paid["sleeve_allocations_usd"][name] - after["sleeve_allocations_usd"][name] == pytest.approx(alloc / after["last_sleeve_equities"][name] * 1_000.0, rel=0.02)
+
+
 # --------------------------------------------------------------------------- a book that stopped ticking
 
 
