@@ -26,8 +26,7 @@ def _finalize(
     for sid, row in by_id.items():
         if row.quarantined or sid in c.quarantined_sleeves:
             w[sid] = 0.0
-        if row.lockup_hours_remaining > 0.0:
-            w[sid] = max(w[sid], row.current_weight)
+        w[sid] = max(w[sid], row.locked_weight)
         if not row.is_passive:
             w[sid] = min(w[sid], c.max_active_sleeve_weight)
         if packet.risk_mode in ("freeze", "defensive") and not row.is_passive:

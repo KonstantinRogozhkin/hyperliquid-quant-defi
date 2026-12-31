@@ -121,8 +121,12 @@ def validate_allocation(
         if row.asset_class == "directional":
             cta_total += w
             cta_held += cur_w
-        if row.lockup_hours_remaining > 0.0 and w < cur_w - 1e-6:
-            violations.append(f"lockup_violation:{sid}:{w:.4f}<{cur_w:.4f}")
+        if w < row.locked_weight / _ROUNDING - 1e-6:
+            floor = math.ceil(row.locked_weight * 1e4) / 1e4  # rounded up, so that the repaired answer passes
+            violations.append(
+                f"lockup_violation:{sid}:{w:.4f}<{row.locked_weight:.4f}:set it to at least {floor:.4f},"
+                f" the vault does not pay that part out for {row.lockup_hours_remaining:.0f}h"
+            )
         if check_step_limit and step > c.max_step_per_rebal + 1e-6:
             violations.append(f"step_limit_exceeded:{sid}:{step:.4f}>{c.max_step_per_rebal:.4f}")
         if packet.risk_mode == "freeze" and w > cur_w + 1e-6 and not row.is_passive:
