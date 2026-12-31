@@ -75,6 +75,8 @@ _WRITE_ONCE = re.compile(
     r"|hl_(?:uw|finzdata)_feed/vintage/\w+/[\d-]+\.(?:parquet|json)"
 )
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
 _PENDING_TICK = ".pending-tick"
 _LEDGER_LOCK = ".ledger.lock"
 _WORK_PREFIX = ".tmp_"
@@ -590,12 +592,15 @@ def _sidecar(archive: Path) -> Path:
 
 
 def _shared_files(archive: Path, manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The files of a copy that lie in the history store, by name. A copy made before the store has none."""
+    """The files of a copy that lie in the history store, by name. A copy made before the store has none.
+
+    ``BackupError`` when the list names something this build does not keep there: a newer build made the copy.
+    """
     files, out = manifest.get("files") or {}, {}
     for name in manifest.get("shared") or []:
         info = files.get(name) or {}
         # Both become paths.
-        if not _WRITE_ONCE.fullmatch(str(name)) or not re.fullmatch(r"[0-9a-f]{64}", str(info.get("sha256"))):
+        if not _WRITE_ONCE.fullmatch(str(name)) or not _SHA256.fullmatch(str(info.get("sha256"))):
             raise BackupError(f"{_sidecar(archive).name}: unexpected history file {name!r}")
         out[name] = info
     return out
@@ -604,12 +609,19 @@ def _shared_files(archive: Path, manifest: dict[str, Any]) -> dict[str, dict[str
 def _copies_bytes(archives: Iterable[Path], shared: dict[Path, dict[str, int]]) -> int:
     """Disk space of these copies: what they share counts once."""
     kept = list(archives)
-    stored = {digest: size for archive in kept for digest, size in shared[archive].items()}
+    stored = {digest: size for archive in kept for digest, size in shared.get(archive, {}).items()}
     return sum(a.stat().st_size for a in kept) + sum(stored.values())
 
 
-def _shared_sizes(archive: Path, manifest: dict[str, Any]) -> dict[str, int]:
-    return {info["sha256"]: int(info["bytes"]) for info in _shared_files(archive, manifest).values()}
+def _shared_sizes(info: dict[Path, dict[str, Any]]) -> dict[Path, dict[str, int]]:
+    """Checksum and size of the history files of each copy, but not of a copy whose list this build does not know."""
+    out: dict[Path, dict[str, int]] = {}
+    for archive, manifest in info.items():
+        try:
+            out[archive] = {f["sha256"]: int(f["bytes"]) for f in _shared_files(archive, manifest).values()}
+        except (BackupError, AttributeError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("backup keeps %s and all of %s/: %s", archive.name, HISTORY_DIR, exc)
+    return out
 
 
 def list_archives(backup_dir: Path) -> list[Path]:
@@ -648,7 +660,8 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
 
     A complete copy beats a partial one of the same day or week. The newest copy and the newest complete copy always
     stay, and so do the copy whose fund history the newest one lacks and the copy with the longest history until then.
-    History files that no remaining copy lists go too.
+    History files that no remaining copy lists go too. A copy with a list this build does not know stays with all of
+    the history until a newer build rotates it.
     """
     archives = list_archives(backup_dir)
     # Read once: a copy whose list cannot be read must not look like one that needs no history.
@@ -668,8 +681,9 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
         protected.update(a for a in archives if a.name == lost_history)
         # A second loss while the first one is still open: the copies in between have more ticks than that one.
         protected.add(max(archives, key=lambda a: int((info[a].get("fund") or {}).get("ticks") or 0)))
+    shared = _shared_sizes(info)
+    protected.update(a for a in archives if a not in shared)
     keep |= protected
-    shared = {a: _shared_sizes(a, info[a]) for a in archives}
     for archive in sorted(keep - protected):  # oldest first
         if _copies_bytes(keep, shared) <= max_total_bytes:
             break
@@ -678,10 +692,10 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
     for archive in pruned:
         archive.unlink(missing_ok=True)
         _sidecar(archive).unlink(missing_ok=True)
-    if all(info[a].get("status") for a in keep):  # without its list, a copy may need any of them
+    if all(info[a].get("status") and a in shared for a in keep):  # without its list, a copy may need any of them
         needed = {digest for a in keep for digest in shared[a]}
         for name in _names(backup_dir / HISTORY_DIR):
-            if name not in needed:
+            if _SHA256.fullmatch(name) and name not in needed:
                 (backup_dir / HISTORY_DIR / name).unlink()
     return [a.name for a in pruned]
 
@@ -797,7 +811,7 @@ def create_data_backup(
         report["pruned"] = prune_archives(dest, max_total_bytes=max_total_bytes)
         kept = list_archives(dest)
         report["copies_kept"] = len(kept)
-        report["copies_bytes"] = _copies_bytes(kept, {a: _shared_sizes(a, read_json_safe(_sidecar(a)) or {}) for a in kept})
+        report["copies_bytes"] = _copies_bytes(kept, _shared_sizes({a: read_json_safe(_sidecar(a)) or {} for a in kept}))
         report["free_bytes"] = shutil.disk_usage(dest).free
     report["duration_s"] = round(time.monotonic() - started, 1)
     return report

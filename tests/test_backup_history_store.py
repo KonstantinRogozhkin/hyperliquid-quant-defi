@@ -186,6 +186,41 @@ def test_failed_read_of_a_list_does_not_cost_the_copy_its_history(
     assert db.verify_archive(first)["problems"] == []
 
 
+@pytest.mark.parametrize("unknown", ["name", "checksum", "shape"])
+def test_copy_with_an_unknown_list_stays_whole_and_the_others_rotate(data: Path, tmp_path: Path, unknown: str) -> None:
+    """A newer build may keep more kinds of files in the store: after a rollback this one meets its copies."""
+    dest = tmp_path / "backups"
+    first = dest / _backup(data, dest)["archive"]
+    held = {info["sha256"] for info in _listed(first).values()}
+    sidecar = db._sidecar(first)
+    manifest = json.loads(sidecar.read_text())
+    if unknown == "name":
+        manifest["shared"].append("hl_autopilot/ticks.parquet")
+    elif unknown == "checksum":
+        manifest["files"][EPISODE.format(10)]["sha256"] = "blake3:00"
+    else:
+        manifest["shared"] = [{"name": name} for name in manifest["shared"]]
+    dest.chmod(0o700)
+    sidecar.chmod(0o600)
+    sidecar.write_text(json.dumps(manifest), encoding="utf-8")
+    (dest / db.HISTORY_DIR).chmod(0o700)
+    (dest / db.HISTORY_DIR / "lost+found").mkdir()  # not ours: nobody touches it
+
+    (data / EPISODE.format(10)).unlink()
+    second = dest / _backup(data, dest, days=1)["archive"]
+    (data / EPISODE.format(11)).unlink()
+    for day in range(2, 40):
+        report = _backup(data, dest, days=day)
+        assert report["status"] == "ok" and first.exists() and held < _stored(dest)
+    assert not second.exists() and report["copies_kept"] == 1 + 7 + 2  # it, seven days and two older weeks
+
+    dest.chmod(0o700)
+    first.unlink()  # gone by hand: nothing needs these any more
+    sidecar.unlink()
+    _backup(data, dest, days=40)
+    assert _stored(dest) == {info["sha256"] for info in _listed(db.newest_archive(dest)).values()} | {"lost+found"}
+
+
 def test_size_limit_counts_the_shared_history_once(data: Path, tmp_path: Path) -> None:
     dest = tmp_path / "backups"
     one = _backup(data, dest)["copies_bytes"]
