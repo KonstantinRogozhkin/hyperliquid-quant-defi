@@ -242,7 +242,8 @@ def _require_space(directory: Path, need_bytes: int, min_free_bytes: int) -> Non
 
 
 def _require_size(archive: Path, copy: _Copy, max_bytes: int) -> None:
-    if archive.stat().st_size + sum(int(copy.files[name]["bytes"]) for name in copy.shared) > max_bytes:
+    stored = {copy.files[name]["sha256"]: int(copy.files[name]["bytes"]) for name in copy.shared}  # equal files lie there once
+    if archive.stat().st_size + sum(stored.values()) > max_bytes:
         raise BackupError(
             f"one backup is larger than the {max_bytes / _GB:.1f} GB allowed for all of them (HL_BACKUP_MAX_TOTAL_GB)"
         )

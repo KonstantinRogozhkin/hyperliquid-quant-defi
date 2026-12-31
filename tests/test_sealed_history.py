@@ -106,6 +106,21 @@ def test_hourly_job_compresses_closed_days_and_every_reader_gets_the_same(data: 
     assert arc.run_archive(data, now_ms=NOW + arc.HOUR_MS, client=None)["sealed"] == {"files": 0, "errors": []}
 
 
+def test_bundle_has_the_episodes_compressed_while_it_is_built(data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    whole, scan, scans = _kaggle_bundle(data, tmp_path / "a"), Path.rglob, 0
+
+    def _scan_then_compress(self: Path, pattern: str) -> Any:
+        nonlocal scans
+        found = list(scan(self, pattern))
+        if self == data / EPISODES:
+            scans += 1
+            closed_days.seal_closed_days(data, first_open_day=OPEN_DAY)
+        return iter(found)
+
+    monkeypatch.setattr(Path, "rglob", _scan_then_compress)
+    assert _kaggle_bundle(data, tmp_path / "b") == whole and scans == 1
+
+
 def test_a_lot_is_rebuilt_from_compressed_days(tmp_path: Path) -> None:
     fund = Fund(tmp_path)
     for _hour in range(200):

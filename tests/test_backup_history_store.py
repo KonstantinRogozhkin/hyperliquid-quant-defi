@@ -232,6 +232,15 @@ def test_size_limit_counts_the_shared_history_once(data: Path, tmp_path: Path) -
     assert db.verify_archive(db.newest_archive(dest))["problems"] == []
 
 
+def test_size_limit_counts_equal_history_files_once(data: Path, tmp_path: Path) -> None:
+    folder = data / "hl_uw_feed/vintage/calendar"
+    folder.mkdir(parents=True)
+    for day in range(10, 16):  # a feed that did not change
+        (folder / f"2026-12-{day}.json").write_text(json.dumps({"noise": _noise(1, 100_000).hex()}), encoding="utf-8")
+    size = _backup(data, tmp_path / "unlimited")["copies_bytes"]
+    assert _backup(data, tmp_path / "tight", max_total_bytes=size + 10_000)["problems"] == []
+
+
 @pytest.mark.parametrize("damage", ["flip", "remove", "store"])
 def test_damaged_history_is_reported_and_replaced_by_the_next_copy(data: Path, tmp_path: Path, damage: str) -> None:
     dest = tmp_path / "backups"
