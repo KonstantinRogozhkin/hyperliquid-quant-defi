@@ -278,17 +278,14 @@ def _resolve_tick_dvol(
     now_ms: int,
 ) -> float | None:
     """Prefer a fresh local level. The network fallback only runs for a live price collection."""
-    for path, stamp, fields in (
-        ("hl_mm_paper_queue/summary.json", "observed_at_ms", ("btc_dvol",)),
-        ("hl_xs_session_vol_paper/state.json", "last_tick_ms", ("btc_dvol", "last_btc_dvol")),
-    ):
-        snapshot = read_json_safe(data_root / path) or {}
-        if abs(now_ms - as_int(snapshot.get(stamp))) > 6 * 3_600_000:
-            continue  # the writer stopped: a frozen level is not a level
-        for field in fields:
-            level = as_float(snapshot.get(field))
-            if level > 0:
-                return level
+    for path, section in (("hl_mm_paper_queue/summary.json", None), ("hl_xs_session_vol_paper/state.json", "dvol_guard")):
+        doc = read_json_safe(data_root / path) or {}
+        # Each writer stamps the level itself: the XS book also ticks (stops only) without measuring DVOL.
+        measured = dict_or_empty(doc.get(section)) if section else doc
+        level = as_float(measured.get("btc_dvol"))
+        # A writer that stopped leaves a frozen level, and a frozen level is not a level.
+        if level > 0 and abs(now_ms - as_int(measured.get("observed_at_ms"))) <= 6 * 3_600_000:
+            return level
     if client is None:
         return None
     from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
