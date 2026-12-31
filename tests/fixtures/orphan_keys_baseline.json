@@ -6,7 +6,6 @@
  "autopilot_max_sleeve_nav_move_24h_pct",
  "autopilot_unattributed_pnl_threshold_usd",
  "avg_realized_spread_apr_pct",
- "breaches_count",
  "calibrated_at_ms",
  "config_epoch_started_ms",
  "costs_to_gross_yield_ratio",
