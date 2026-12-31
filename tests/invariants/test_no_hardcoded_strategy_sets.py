@@ -46,7 +46,6 @@ _BASELINE: dict[str, int] = {
     "common/job_schedule.py": 1,
     "diagnostics/health_sla.py": 1,
     "diagnostics/invariants/__init__.py": 1,
-    "hl_capital_efficiency.py": 3,
     "hl_counterfactual.py": 1,
     "hl_portfolio_dashboard.py": 1,
     "hl_portfolio_netting.py": 2,
