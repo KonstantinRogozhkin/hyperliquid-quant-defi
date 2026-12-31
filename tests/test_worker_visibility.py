@@ -162,6 +162,36 @@ def test_a_child_of_the_job_counts_and_the_report_file_is_gone_afterwards(tmp_pa
     assert "hl-degraded-" in entry["last_error"] and not Path(entry["last_error"]).exists()
 
 
+def test_a_forked_child_counts_from_zero(tmp_path: Path) -> None:
+    """It used to report what its parent had counted before the fork a second time."""
+    code = (
+        f"{NOTE}import os, sys\n"
+        "for _ in range(5): note('m', 'read')\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    note('m', 'in_child')\n"
+        "    sys.exit(0)\n"
+        "os.waitpid(pid, 0)\n"
+    )
+    job = _job("j", code)
+    assert _worker(tmp_path, job).run_job(job) == 0
+    assert {r["op"]: r["total"] for r in _entry(tmp_path, "j")["degradations"]} == {"read": 5, "in_child": 1}
+
+
+def test_a_fork_while_another_thread_counts_does_not_block_the_child(tmp_path: Path) -> None:
+    code = (
+        "import os, sys, hl_quant.common.degradation as d\n"
+        "with d._LOCK:\n"
+        "    pid = os.fork()\n"
+        "    if pid == 0:\n"
+        "        d.note_degraded('m', 'in_child')\n"
+        "        os._exit(0)\n"
+        "assert os.waitpid(pid, 0)[1] == 0\n"
+    )
+    job = _job("j", code, timeout_s=8.0)
+    assert _worker(tmp_path, job).run_job(job) == 0
+
+
 def test_a_process_outside_the_worker_only_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env = {k: v for k, v in os.environ.items() if k != REPORT_ENV} | {"PYTHONPATH": str(ROOT / "src")}
     code = f"{NOTE}from hl_quant.common.degradation import degradation_counts\nnote('m', 'read'); print(degradation_counts())"

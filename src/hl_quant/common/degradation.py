@@ -80,6 +80,14 @@ def public_degradation_counts() -> Counter[tuple[str, str]]:
     return out
 
 
+def _start_over() -> None:
+    """In a forked child: the parent reports its own counts, and a thread that held the lock is not here to release it."""
+    global _LOCK
+    _LOCK = threading.Lock()
+    _COUNTS.clear()
+
+
+os.register_at_fork(after_in_child=_start_over)
 # After a normal end, ``sys.exit`` or an unhandled exception. A killed process has reported the pairs, not the totals.
 atexit.register(lambda: _report(public_degradation_counts()))
 
