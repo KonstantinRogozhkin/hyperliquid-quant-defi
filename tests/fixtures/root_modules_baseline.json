@@ -75,7 +75,7 @@
  "mm_testnet_ledger.py": 397,
  "ops_lock.py": 145,
  "order_ledger.py": 55,
- "paper_tracker.py": 1590,
+ "paper_tracker.py": 1508,
  "persistence_clock.py": 170,
  "promoted_evaluation.py": 80,
  "promoted_pool_policy.py": 95,

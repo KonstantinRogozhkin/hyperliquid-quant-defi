@@ -84,24 +84,6 @@ def test_paper_tracker_idempotent_and_charges_l2_spread(tmp_path: Path):
     assert state["positions"]["C0"]["cex_venue"] == "okx"
     assert "cum_pnl_usd" in state["positions"]["C0"]
 
-    msg = pt.format_telegram_summary(r2, state)
-    assert "Hyperliquid Metamodel" in msg
-    assert "<blockquote><pre>" in msg
-    assert "Coin" in msg and "L2bp" in msg
-    assert "Paper/shadow L2 mode" in msg
-
-    sent = {}
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        sent["payload"] = json.loads(req.content.decode())
-        return httpx.Response(200, text=json.dumps({"ok": True, "result": {"message_id": 123}}))
-
-    resp = pt.send_telegram_message(msg, bot_token="tok", chat_id="42", thread_id="7", transport=httpx.MockTransport(handler))
-    assert resp == {"ok": True, "message_id": 123}
-    assert sent["payload"]["chat_id"] == "42"
-    assert sent["payload"]["message_thread_id"] == 7
-    assert sent["payload"]["parse_mode"] == "HTML"
-
     rich_html = pt.format_telegram_rich_html(r2, state, ticks_df=ticks)
     assert '<table bordered striped>' in rich_html
     assert "<h1>📈 Hyperliquid" in rich_html

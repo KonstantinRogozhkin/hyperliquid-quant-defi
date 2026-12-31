@@ -60,7 +60,7 @@ def test_load_high_water_mark_tolerates_null_json(tmp_path: Path) -> None:
 def test_telegram_http_error_does_not_leak_bot_token() -> None:
     transport = httpx.MockTransport(lambda req: httpx.Response(401, json={"ok": False}))
     with pytest.raises(RuntimeError) as exc:
-        paper_tracker.send_telegram_message("hi", bot_token="SECRET123:abc", chat_id="1", transport=transport)
+        paper_tracker.send_telegram_rich_message("hi", bot_token="SECRET123:abc", chat_id="1", transport=transport)
     assert "SECRET123" not in str(exc.value)
 
 
