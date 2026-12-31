@@ -13,6 +13,7 @@ import pytest
 
 from hl_quant import hl_activity_log, hl_capital_efficiency, hl_counterfactual, hl_strategy_updates
 from hl_quant.api import app as api_app
+from hl_quant.api.overview_payload import PAPER_BOOK_FILES
 from hl_quant.autopilot import sleeve_metrics
 from hl_quant.autopilot.caps import _CARRY_SLEEVES
 from hl_quant.autopilot.config import _XSEC_ALPHA_SLEEVES
@@ -227,6 +228,20 @@ def test_activity_log_reads_the_same_trade_ledgers() -> None:
     assert len(dict(hl_activity_log.TRADE_LEDGERS)) == len(hl_activity_log.TRADE_LEDGERS)
 
 
+def test_summary_metrics_rows_match_the_former_literal() -> None:
+    golden = [
+        ("boros_paper", "Rates"),
+        ("micro_alpha_paper", "MicroAlpha"),
+        *((name, "Market Neutral") for name in _XS),
+        ("listing_short_paper", "Event Driven"),
+        ("promoted_alpha_pool_paper", "Market Neutral"),
+    ]
+    rows = sr.summary_metrics_rows()
+    assert list(recorded(rows).items()) == golden  # the order of the rows in /metrics
+    # The collector looks the summary up in the overview, which lists the books by artifact key.
+    assert set(rows) <= set(PAPER_BOOK_FILES)
+
+
 # --------------------------------------------------------------------------- diagnostics
 
 
@@ -259,6 +274,7 @@ def test_new_book_reaches_every_view() -> None:
     reg = StrategyRegistry([*STRATEGY_REGISTRY, extra])
     assert list(sr.paper_book_artifacts(reg).items())[-1] == ("new_xs_paper", "hl_new_xs_paper/state.json")
     assert sr.trade_ledgers(reg)["new_xs"] == "hl_new_xs_paper/trades.parquet"
+    assert sr.summary_metrics_rows(reg)["new_xs"] == "Market Neutral"
     assert sr.canonical_strategy_names(reg)["new_xs_alias"] == "new_xs_paper"
     assert sr.telemetry_strategy_names(reg)["new_xs_alias"] == "new_xs_paper"
     assert sr.updates_strategy_names(reg)["new_xs_alias"] == "new_xs_paper"

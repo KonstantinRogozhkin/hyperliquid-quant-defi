@@ -59,7 +59,6 @@ _BASELINE: dict[str, int] = {
     "scheduling/specs.py": 1,
     "telegram_ai_explainer.py": 1,
     "telemetry/collectors/leaderboard.py": 1,
-    "telemetry/collectors/strategies.py": 1,
 }
 
 

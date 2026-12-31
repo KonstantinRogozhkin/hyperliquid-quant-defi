@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from hl_quant.domain.strategy_registry import summary_metrics_rows
 from hl_quant.telemetry.collectors.leaderboard import (
     _cex_dex_live_apr,
     _cross_dex_pair_gross,
@@ -324,17 +325,7 @@ def collect_extra_strategy_rows(b: _PromBuilder, ctx: MetricsContext) -> None:
     boros_live_apr = ctx.boros_live_apr
     boros_util_pct = ctx.boros_util_pct
     _lb_fields, _, _ = leaderboard_lookups(ctx)
-    for extra_key, extra_cat in (
-        ("boros_paper", "Rates"),
-        ("micro_alpha_paper", "MicroAlpha"),
-        ("xsec_alpha_paper", "Market Neutral"),
-        ("xs_funding_shock_paper", "Market Neutral"),
-        ("xs_session_vol_paper", "Market Neutral"),
-        ("xs_clv_pressure_paper", "Market Neutral"),
-        ("xs_funding_vr_paper", "Market Neutral"),
-        ("listing_short_paper", "Event Driven"),
-        ("promoted_alpha_pool_paper", "Market Neutral"),
-    ):
+    for extra_key, extra_cat in summary_metrics_rows().items():
         extra_st = overview.get(extra_key)
         if isinstance(extra_st, dict):
             es = extra_st["summary"] if isinstance(extra_st.get("summary"), dict) else extra_st
