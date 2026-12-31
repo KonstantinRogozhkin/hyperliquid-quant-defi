@@ -62,7 +62,7 @@ NEEDS: tuple[tuple[str, str, str], ...] = (
     (FUND, "risk_telemetry.yield_stack_mix.switch_cost_usd", "portfolio.yield_lot_pnl"),
     (FUND, "risk_telemetry.reserve_guard.blocked", "diagnostics.telemetry.lookthrough"),
     (FUND, "risk_telemetry.tier0_lending_apr_pct", "diagnostics.telemetry.lookthrough"),
-    (FUND, "risk_telemetry.hlp_lockup_remaining_hours", "autopilot.ai_council.packet"),
+    (FUND, "hlp_tranches", "autopilot.ai_council.packet"),
     (FUND, "risk_telemetry.loss_budget.mode", "autopilot.ai_council.packet"),
     (FUND_TICKS, "sleeve_pnl_json", "diagnostics.window_pnl"),
     (FUND_TICKS, "tier0_lending_apr_pct", "diagnostics.window_pnl"),

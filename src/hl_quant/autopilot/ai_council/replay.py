@@ -92,10 +92,7 @@ def oracle_step_weights(step: EpisodeStep) -> dict[str, float]:
     c = pkt.constraints
     by_id = {s.sleeve_id: s for s in pkt.sleeves}
     reserve_id = reserve_sleeve_id(pkt) or pkt.sleeves[0].sleeve_id
-    out = {s.sleeve_id: 0.0 for s in pkt.sleeves}
-    for s in pkt.sleeves:
-        if s.lockup_hours_remaining > 0.0:
-            out[s.sleeve_id] = s.current_weight
+    out = {s.sleeve_id: s.locked_weight for s in pkt.sleeves}
 
     xs_used = sum(out[s.sleeve_id] for s in pkt.sleeves if s.is_xs_cluster)
     cta_used = sum(out[s.sleeve_id] for s in pkt.sleeves if s.asset_class == "directional")

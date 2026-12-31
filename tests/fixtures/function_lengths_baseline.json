@@ -72,7 +72,7 @@
  "src/hl_quant/apps/xsec/signals.py::compute_xsec_target_weights": 726,
  "src/hl_quant/apps/xsec/valuation.py::mark_portfolio": 236,
  "src/hl_quant/autopilot/ai_council/council.py::run_three_stage_council": 220,
- "src/hl_quant/autopilot/ai_council/packet.py::build_fund_state_packet": 252,
+ "src/hl_quant/autopilot/ai_council/packet.py::build_fund_state_packet": 251,
  "src/hl_quant/autopilot/ai_council/worker.py::run_ai_council_tick": 274,
  "src/hl_quant/autopilot/allocation_limits.py::_constrain_weights": 218,
  "src/hl_quant/autopilot/caps.py::_compute_sleeve_hard_cap": 273,
