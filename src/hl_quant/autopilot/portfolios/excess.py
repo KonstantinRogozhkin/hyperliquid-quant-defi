@@ -25,7 +25,6 @@ import numpy as np
 import pandas as pd
 
 from hl_quant.autopilot.risk_budget import DAY_MS
-from hl_quant.hl_gate_counterfactual import _stationary_bootstrap_cluster_indices
 
 MIN_DAYS = 30
 MAX_DRAWDOWN_PCT = 0.5
@@ -188,12 +187,31 @@ def max_drawdown_pct(ticks: pd.DataFrame | None, start_ms: int, end_ms: int) -> 
     return float(np.max(1.0 - curve / peak) * 100.0)
 
 
+def stationary_bootstrap_indices(n_obs: int, *, n_bootstrap: int, rng: np.random.Generator) -> np.ndarray:
+    """Politis-Romano (1994) stationary bootstrap: ``n_bootstrap`` rows of indices into ``range(n_obs)``.
+
+    Blocks have a geometric length of mean ``n_obs ** (1/3)`` (at most a third of the sample) and wrap around the
+    end, so the serial correlation of consecutive days survives the resampling. At least 100 rows.
+    """
+    n_boot = max(100, int(n_bootstrap))
+    if n_obs <= 1:
+        return np.zeros((n_boot, max(1, n_obs)), dtype=np.int64)
+    block_len = max(1.0, min(n_obs / 3.0, float(n_obs) ** (1.0 / 3.0)))
+    idx = np.empty((n_boot, n_obs), dtype=np.int64)
+    idx[:, 0] = rng.integers(0, n_obs, size=n_boot)
+    restart = rng.random(size=(n_boot, n_obs - 1)) < 1.0 / block_len
+    fresh_starts = rng.integers(0, n_obs, size=(n_boot, n_obs - 1))
+    for col in range(1, n_obs):
+        idx[:, col] = np.where(restart[:, col - 1], fresh_starts[:, col - 1], (idx[:, col - 1] + 1) % n_obs)
+    return idx
+
+
 def score_excess(excess: Sequence[float], *, max_drawdown_pct: float, stressed_excess: float) -> dict[str, Any]:
     """Evidence rule on consecutive completed UTC days (daily USD), not on correlated intraday ticks."""
     stats: dict[str, Any] = {"days": len(excess), "evidence_sufficient": False}
     if len(excess) < MIN_DAYS:
         return stats
-    idx = _stationary_bootstrap_cluster_indices(len(excess), n_bootstrap=2000, rng=np.random.default_rng(SEED))
+    idx = stationary_bootstrap_indices(len(excess), n_bootstrap=2000, rng=np.random.default_rng(SEED))
     means = np.asarray(excess)[idx].mean(axis=1)
     low, high = np.quantile(means, [0.025, 0.975])
     ex_best = sum(excess) - max(excess)
@@ -226,7 +244,7 @@ def paired_test(
     if not deltas:
         return {}
     n = len(next(iter(deltas.values())))
-    indices = _stationary_bootstrap_cluster_indices(n, n_bootstrap=4000, rng=np.random.default_rng(SEED))
+    indices = stationary_bootstrap_indices(n, n_bootstrap=4000, rng=np.random.default_rng(SEED))
     tail = 0.025 / len(deltas)
     out: dict[str, dict[str, Any]] = {}
     for key, raw in deltas.items():
@@ -261,5 +279,6 @@ __all__ = [
     "paired_delta_usd",
     "paired_test",
     "score_excess",
+    "stationary_bootstrap_indices",
     "track_totals",
 ]

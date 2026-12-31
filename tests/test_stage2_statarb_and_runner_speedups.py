@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 
 from hl_quant import hl_stat_arb_paper as sa
 from hl_quant.hl_xsec_alpha_paper import fetch_hypercore_candles_cached
-from hl_quant.low_latency_runner import LowLatencyRunnerConfig
+from hl_quant.apps.low_latency_runner import LowLatencyRunnerConfig
 from hl_quant.market_data_bus import (
     MarketDataBus,
     SharedMarketSnapshotStore,

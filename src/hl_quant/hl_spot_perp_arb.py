@@ -21,15 +21,11 @@ import httpx
 from hl_quant.common.http import make_client
 
 from hl_quant import cross_dex_scanner as cds
-from hl_quant.alpha.carry.spot_perp.borrow import _borrow_asset_aliases as _borrow_asset_aliases
 from hl_quant.alpha.carry.spot_perp.borrow import _evaluate_spot_perp_live_borrow as _evaluate_spot_perp_live_borrow
 from hl_quant.alpha.carry.spot_perp.borrow import verify_live_borrow_availability as verify_live_borrow_availability
 from hl_quant.alpha.carry.spot_perp.models import ENTRY_PROFILE as ENTRY_PROFILE, EXIT_PROFILE as EXIT_PROFILE
-from hl_quant.alpha.carry.spot_perp.models import GOLD_RWA_COINS as GOLD_RWA_COINS
 from hl_quant.alpha.carry.spot_perp.models import HL_INFO_URL as HL_INFO_URL
 from hl_quant.alpha.carry.spot_perp.models import HOURS_PER_YEAR as HOURS_PER_YEAR
-from hl_quant.alpha.carry.spot_perp.models import LARGE_CAP_COINS as LARGE_CAP_COINS
-from hl_quant.alpha.carry.spot_perp.models import MID_CAP_COINS as MID_CAP_COINS
 from hl_quant.alpha.carry.spot_perp.models import NAV_GUARD_CONFIRM_MS as NAV_GUARD_CONFIRM_MS
 from hl_quant.alpha.carry.spot_perp.models import PROXY_HEDGE_PAIRS as PROXY_HEDGE_PAIRS
 from hl_quant.alpha.carry.spot_perp.models import SPOT_TO_PERP_ALIASES as SPOT_TO_PERP_ALIASES
@@ -77,7 +73,6 @@ from hl_quant.apps.spot_perp.market import fetch_boros_hl_fixed_rates as fetch_b
 from hl_quant.apps.spot_perp.market import fetch_hlp_vault_summary as fetch_hlp_vault_summary
 from hl_quant.apps.spot_perp.market import fetch_matched_spot_perp_markets as fetch_matched_spot_perp_markets
 from hl_quant.apps.spot_perp.market import load_local_boros_fixed_rates as load_local_boros_fixed_rates
-from hl_quant.apps.spot_perp.market import load_perp_contexts_from_bus as load_perp_contexts_from_bus
 from hl_quant.apps.spot_perp.reports import format_spot_perp_paper_markdown as format_spot_perp_paper_markdown
 from hl_quant.apps.spot_perp.reports import (
     format_spot_perp_paper_telegram_rich_html as format_spot_perp_paper_telegram_rich_html,
@@ -88,7 +83,6 @@ from hl_quant.apps.spot_perp.settlement import settle_tick
 from hl_quant.apps.spot_perp.state import _compute_30d_leverage_stats as _compute_30d_leverage_stats
 from hl_quant.apps.spot_perp.state import _extract_upside_squeeze_coins as _extract_upside_squeeze_coins
 from hl_quant.apps.spot_perp.state import _load_or_init_state as _load_or_init_state
-from hl_quant.apps.spot_perp.state import _sanitize_spot_perp_position as _sanitize_spot_perp_position
 from hl_quant.apps.spot_perp.state import _sanitize_streak_val as _sanitize_streak_val
 from hl_quant.apps.spot_perp.sweep import sweep_idle_cash
 from hl_quant.apps.spot_perp.valuation import apply_nav_guard, mark_positions, prepare_book

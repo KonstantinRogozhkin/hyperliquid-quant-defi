@@ -196,7 +196,6 @@ def test_diagnostics_package_unification_and_legacy_facade_identity(tmp_path: Pa
         "strategy_mode",
         "current_build_sha",
         "compute_config_hash",
-        "stamp_epoch_metadata",
         "ensure_deploy_epoch_file",
         "resolve_deploy_epoch",
         "resolve_window_cutoff_ms",

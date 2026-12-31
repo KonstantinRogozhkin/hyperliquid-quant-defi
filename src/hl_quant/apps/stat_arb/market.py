@@ -219,27 +219,3 @@ def _fetch_hourly_closes_by_ts(
         if ts_map:
             out[coin] = ts_map
     return out
-
-
-def _fetch_hourly_closes(
-    client: httpx.Client | None,
-    coins: set[str],
-    *,
-    lookback_bars: int,
-    now_ms: int,
-    info_url: str = HL_INFO_URL,
-    candle_cache_dir: Path | None = None,
-    fresh_ttl_ms: int = DEFAULT_XSEC_CACHE_FRESH_TTL_MS,
-    max_workers: int = 6,
-) -> dict[str, list[float]]:
-    by_ts = _fetch_hourly_closes_by_ts(
-        client,
-        coins,
-        lookback_bars=lookback_bars,
-        now_ms=now_ms,
-        info_url=info_url,
-        candle_cache_dir=candle_cache_dir,
-        fresh_ttl_ms=fresh_ttl_ms,
-        max_workers=max_workers,
-    )
-    return {coin: [ts_map[t] for t in sorted(ts_map.keys())] for coin, ts_map in by_ts.items()}

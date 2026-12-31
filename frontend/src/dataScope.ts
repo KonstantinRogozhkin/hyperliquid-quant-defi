@@ -41,11 +41,19 @@ export const PIPELINE_OVERVIEW_INCLUDE = [
 
 export type OverviewScope = "home" | "pipeline" | "full";
 
+/** Workspaces that load their own data (or none): the overview only feeds the shell around them. */
+const SHELL_ONLY_WORKSPACES: ReadonlySet<WorkspaceId> = new Set<WorkspaceId>([
+  "portfolios",
+  "ai_arena",
+  "wiki",
+  "activity",
+  "api",
+  "wallet",
+]);
+
 export function overviewScopeFor(workspace: WorkspaceId): OverviewScope {
   if (workspace === "home" || workspace === "pipeline") return workspace;
-  // Portfolio compare and AI Arena load `/api/v1/portfolios`; the overview only feeds the shell.
-  if (workspace === "portfolios" || workspace === "ai_arena" || workspace === "wiki") return "home";
-  return "full";
+  return SHELL_ONLY_WORKSPACES.has(workspace) ? "home" : "full";
 }
 
 /**

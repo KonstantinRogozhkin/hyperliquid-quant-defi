@@ -17,7 +17,6 @@ from hl_quant.execution.adapters.hl_testnet_sdk import HyperliquidTestnetSDKAdap
 from hl_quant.execution.adapters.paper_l2 import (
     L2TopBook,
     PaperL2QueueAdapter,
-    _PaperRestingOrder as _PaperRestingOrder,
 )
 from hl_quant.execution.contracts import (
     TESTNET_API_URL,
@@ -37,7 +36,6 @@ from hl_quant.execution.core import (
     VenueAdapter,
     _CANCEL_GONE_ERROR as _CANCEL_GONE_ERROR,
     _CANCEL_GONE_MARKERS as _CANCEL_GONE_MARKERS,
-    _CycleCloidAdapterProxy as _CycleCloidAdapterProxy,
     _ensure_testnet_pinned as _ensure_testnet_pinned,
     _make_cancel_envelope as _make_cancel_envelope,
     _opt_finite_float as _opt_finite_float,

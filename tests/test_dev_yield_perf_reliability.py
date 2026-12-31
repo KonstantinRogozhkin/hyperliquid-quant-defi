@@ -43,7 +43,7 @@ from hl_quant.execution.adapters.paper_l2 import PaperL2QueueAdapter
 from hl_quant.execution.core import ExecutionCore
 from hl_quant.instrument_registry import InstrumentRegistry
 from hl_quant.risk.violations import AssetSpec
-from hl_quant.low_latency_runner import LowLatencyExecutionRunner, LowLatencyRunnerConfig
+from hl_quant.apps.low_latency_runner import LowLatencyExecutionRunner, LowLatencyRunnerConfig
 from hl_quant.order_ledger import (
     OrderEventType,
     OrderLedger,

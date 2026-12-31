@@ -20,7 +20,6 @@ from hl_quant.domain.instruments import (
 __all__ = [
     "CalibrationToxicityConfig",
     "CalibrationToxicityDecision",
-    "EVSessionVolDecision",
     "EWMAVolatilityEstimator",
     "OrderFlowToxicityEstimator",
     "ToxicCoinEvictionConfig",
@@ -28,7 +27,6 @@ __all__ = [
     "compute_informed_flow_surcharge",
     "evaluate_calibration_toxicity",
     "evaluate_dvol_mm_guard",
-    "evaluate_ev_session_vol_guard",
     "evaluate_toxic_coin_eviction",
     "interpolate_depth_toxicity_bps",
     "is_calibration_entry_healthy",
@@ -520,81 +518,3 @@ def is_calibration_entry_healthy(
         ):
             return False
     return True
-
-
-@dataclass(frozen=True, slots=True)
-class EVSessionVolDecision:
-    """Session/volatility negative-EV guard and positive-EV priority weight decision."""
-
-    should_pause: bool
-    pause_reason: str | None
-    priority_weight: float
-    session_bucket: str
-    vol_regime: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-def evaluate_ev_session_vol_guard(
-    *,
-    session_bucket: str,
-    sigma_tau_bps: float,
-    tkan_ic: float | None = None,
-    pause_on_normal_vol: bool = False,
-    pause_on_weekend: bool = False,
-    normal_vol_sigma_bps: float = 8.0,
-    high_vol_sigma_bps: float = 20.0,
-    asia_priority_weight: float = 1.25,
-    tkan_ic_threshold: float = 0.05,
-    tkan_ic_priority_weight: float = 1.25,
-) -> EVSessionVolDecision:
-    """Evaluate negative-EV quoting guards (``normal_vol``/``weekend``) and +EV priority weights.
-
-    Priority weighting boosts ``asia`` session and ``tkan_ic > 0.05`` markets while halting
-    negative-EV ``weekend`` and ``normal_vol`` regimes when enabled.
-    """
-    sess = str(session_bucket or "").strip().lower()
-    sig = float(sigma_tau_bps) if math.isfinite(sigma_tau_bps) and sigma_tau_bps >= 0.0 else 0.0
-    if sig >= float(high_vol_sigma_bps):
-        vol_regime = "high_vol"
-    elif sig >= float(normal_vol_sigma_bps):
-        vol_regime = "normal_vol"
-    else:
-        vol_regime = "low_vol"
-
-    if pause_on_weekend and sess == "weekend":
-        return EVSessionVolDecision(
-            should_pause=True,
-            pause_reason="weekend_negative_ev_pause",
-            priority_weight=0.0,
-            session_bucket=sess,
-            vol_regime=vol_regime,
-        )
-    if pause_on_normal_vol and vol_regime in {"normal_vol", "high_vol"}:
-        return EVSessionVolDecision(
-            should_pause=True,
-            pause_reason=f"normal_vol_negative_ev_pause:{sig:.1f}bps>={float(normal_vol_sigma_bps):.1f}bps",
-            priority_weight=0.0,
-            session_bucket=sess,
-            vol_regime=vol_regime,
-        )
-
-    weight = 1.0
-    if sess == "asia" and math.isfinite(asia_priority_weight) and asia_priority_weight > 1.0:
-        weight *= min(2.0, float(asia_priority_weight))
-    if (
-        tkan_ic is not None
-        and math.isfinite(tkan_ic)
-        and float(tkan_ic) > float(tkan_ic_threshold)
-        and math.isfinite(tkan_ic_priority_weight)
-        and tkan_ic_priority_weight > 1.0
-    ):
-        weight *= min(2.0, float(tkan_ic_priority_weight))
-    return EVSessionVolDecision(
-        should_pause=False,
-        pause_reason=None,
-        priority_weight=round(weight, 4),
-        session_bucket=sess,
-        vol_regime=vol_regime,
-    )

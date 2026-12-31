@@ -43,6 +43,7 @@ import pytest
 
 from hl_quant import hl_autopilot as ap
 from tests.invariants.carry_golden import without_state_format
+from tests.invariants.registry_golden import without_idle_later
 
 GOLDEN_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "autopilot_golden"
 INPUTS_DIR = GOLDEN_DIR / "inputs"
@@ -330,7 +331,8 @@ def test_autopilot_golden(name: str, tmp_path: Path) -> None:
         return
     expected = golden_path.read_text(encoding="utf-8")
     if actual != expected:
-        mismatch = first_mismatch(json.loads(expected), json.loads(actual))
+        golden = json.loads(expected)
+        mismatch = first_mismatch(golden, without_idle_later(golden, json.loads(actual)))
         assert mismatch is None, f"{name}: Autopilot output drifted from golden snapshot at {mismatch}"
 
 

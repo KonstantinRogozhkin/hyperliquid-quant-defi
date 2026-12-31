@@ -53,6 +53,9 @@ FROM base AS backend
 # No scripts/: the read-only API never runs them (every script service uses the worker image).
 COPY --chown=appuser:appuser config ./config
 COPY --chown=appuser:appuser src ./src
+# Every scheduled job is a new process that keeps no bytecode (PYTHONDONTWRITEBYTECODE): compile the package once, now.
+# By hash and not by time: the bytecode holds whatever happens to file times, and an edited file is never ignored.
+RUN python -m compileall -q --invalidation-mode checked-hash src
 
 ARG BUILD_SHA=dev
 ARG BUILT_AT=""
@@ -87,6 +90,7 @@ RUN mkdir -p /home/appuser/.gemini /app/backups \
 COPY --chown=appuser:appuser config ./config
 COPY --chown=appuser:appuser scripts ./scripts
 COPY --chown=appuser:appuser src ./src
+RUN python -m compileall -q --invalidation-mode checked-hash src
 
 ARG BUILD_SHA=dev
 ARG BUILT_AT=""

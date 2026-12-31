@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 from hl_quant.execution_core import ExecutionCore, L2TopBook, PaperL2QueueAdapter
 from hl_quant.hl_testnet_executor import AssetSpec, PlannedOrder
 from hl_quant.instrument_registry import FactorStore, InstrumentRegistry, InstrumentSpec
-from hl_quant.low_latency_runner import (
+from hl_quant.apps.low_latency_runner import (
     LowLatencyExecutionRunner,
     LowLatencyRunnerConfig,
     is_in_pre_settlement_window,
@@ -696,16 +696,16 @@ def test_scheduler_plane_separation_and_backward_compatibility(tmp_path: Path, m
     assert legacy_job.plane == "batch"
 
     all_jobs = build_job_specs()
-    assert len(all_jobs) == 48
+    all_names = [j.name for j in all_jobs]
     exec_jobs = filter_jobs_by_plane(all_jobs, "execution")
     batch_jobs = filter_jobs_by_plane(all_jobs, "batch")
     all_filtered = filter_jobs_by_plane(all_jobs, "all")
 
-    assert len(all_filtered) == 48
+    assert [j.name for j in all_filtered] == all_names
     exec_names = {j.name for j in exec_jobs}
     batch_names = {j.name for j in batch_jobs}
     assert exec_names.isdisjoint(batch_names)
-    assert len(exec_names | batch_names) == 48
+    assert exec_names | batch_names == set(all_names)
 
     # Execution plane includes latency-critical & live risk jobs
     assert {
@@ -729,11 +729,11 @@ def test_scheduler_plane_separation_and_backward_compatibility(tmp_path: Path, m
         "market_snapshot",
     }.issubset(batch_names)
 
-    # Default WorkerScheduler with no HL_WORKER_PLANE runs all 36 jobs
+    # Default WorkerScheduler with no HL_WORKER_PLANE runs every job
     monkeypatch.delenv("HL_WORKER_PLANE", raising=False)
     sched_all = WorkerScheduler(data_dir=tmp_path, telegram_enabled=False)
     assert sched_all.plane == "all"
-    assert len(sched_all.jobs) == 48
+    assert [j.name for j in sched_all.jobs] == all_names
 
     # Env var HL_WORKER_PLANE=execution filters cleanly
     monkeypatch.setenv("HL_WORKER_PLANE", "execution")

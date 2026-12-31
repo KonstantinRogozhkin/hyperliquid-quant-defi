@@ -1039,19 +1039,6 @@ class VolTargetSharpePolicy(StatisticalPolicy):
         }
 
 
-def policy_label(policy: PaperRiskPolicy | None) -> str:
-    """Short allocator id of a policy, for the comparison page."""
-    if policy is None or type(policy) is PaperRiskPolicy:
-        return "model"
-    if isinstance(policy, AiDecisionPolicy):
-        return f"ai_{policy.strategy_kind}"
-    if isinstance(policy, StatisticalPolicy):
-        return policy.method
-    if isinstance(policy, EvidencePortfolioPolicy):
-        return "evidence"
-    return str(getattr(policy, "name", "") or "fixed")
-
-
 __all__ = [
     "ALLOCATORS",
     "AiDecisionPolicy",
@@ -1061,6 +1048,5 @@ __all__ = [
     "StatisticalPolicy",
     "VolTargetSharpePolicy",
     "daily_track",
-    "policy_label",
     "track_stats",
 ]

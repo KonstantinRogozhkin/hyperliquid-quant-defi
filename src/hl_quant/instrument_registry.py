@@ -10,8 +10,6 @@ from hl_quant.common.io import write_json_atomic as _atomic_write_json  # noqa: 
 from hl_quant.domain import factors as _factors
 from hl_quant.domain import instruments as _instruments
 from hl_quant.domain.factors import (
-    _FACTOR_BOOL_FIELDS as _FACTOR_BOOL_FIELDS,
-    _FACTOR_FLOAT_FIELDS as _FACTOR_FLOAT_FIELDS,
     FactorSnapshot,
     FactorStore,
     _extract_closed_hourly_closes as _extract_closed_hourly_closes,
@@ -48,7 +46,6 @@ from hl_quant.domain.instruments import (
     _int_safe as _int_safe,
     _iter_hypercore_ctx_items as _iter_hypercore_ctx_items,
     _opt_f as _opt_f,
-    _synthesize_spec as _synthesize_spec,
     canonicalize_coin,
     cex_symbol,
     classify_asset_class,

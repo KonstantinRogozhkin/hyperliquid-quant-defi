@@ -1514,11 +1514,12 @@ def test_m4_boros_consistent_ref_source_post_pnl_free_collateral_cold_ewma_and_g
     rows_4h = [{"t": base_ts + i * 14_400, "r": "0.0001"} for i in range(10)]  # 0.01% * 6 * 365 = 21.9% APR
     client_4h = httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(200, json=rows_4h)))
     try:
-        ew72_4h, ew7d_4h = boros.fetch_gate_funding_ewma_apr_pct(client_4h, "BTC")
+        ew72_4h, ew7d_4h, _ = boros.fetch_cex_funding_ewma_14d_apr_pct(client_4h, "gate", "BTC")
         assert ew72_4h == pytest.approx(21.9, abs=0.05)
-        assert ew7d_4h == pytest.approx(21.9, abs=0.05)
-        # Explicit 1h interval override (3,600s => 24 periods/day => 87.6% APR)
-        ew72_1h, _ = boros.fetch_gate_funding_ewma_apr_pct(client_4h, "BTC", funding_interval_s=3_600.0)
+        assert ew7d_4h is None  # 36h of history is not a 7d average
+        # An explicit interval in the rows wins over the timestamps (3,600s => 24 periods/day => 87.6% APR)
+        rows_4h[0]["funding_interval"] = 3_600
+        ew72_1h, _, _ = boros.fetch_cex_funding_ewma_14d_apr_pct(client_4h, "gate", "BTC")
         assert ew72_1h == pytest.approx(87.6, abs=0.05)
     finally:
         client_4h.close()

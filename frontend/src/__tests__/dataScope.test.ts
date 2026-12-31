@@ -22,11 +22,23 @@ describe("dataScope", () => {
     expect(overviewScopeFor("home")).toBe("home");
     expect(overviewScopeFor("portfolios")).toBe("home");
     expect(overviewScopeFor("wiki")).toBe("home");
-    for (const ws of ["portfolio", "radar", "analytics", "system", "wallet"] as WorkspaceId[]) {
+    for (const ws of ["portfolio", "radar", "analytics", "system"] as WorkspaceId[]) {
       expect(overviewScopeFor(ws)).toBe("full");
     }
     expect(overviewUrl("full")).toBe("/api/v1/overview?view=desk");
     expect(overviewUrl("home")).toBe(`/api/v1/overview?include=${HOME_OVERVIEW_INCLUDE.join(",")}&view=desk`);
+  });
+
+  it.each([
+    ["activity", "ActivityWorkspace"],
+    ["api", "ApiWorkspace"],
+    ["wallet", "LiveAccountTab"],
+  ] as [WorkspaceId, string][])("asks only for what the shell shows on %s, whose screen gets no overview", (ws, component) => {
+    expect(overviewScopeFor(ws)).toBe("home");
+    const start = appSrc.indexOf(`{workspace === "${ws}" && `);
+    const screen = appSrc.slice(start, appSrc.indexOf("{workspace === ", start + 1));
+    expect(screen).toContain(`<${component}`);
+    expect(screen).not.toMatch(/\b(viewData|data|analytics)\b(?!-)/);
   });
 
   it("covers the pipeline and shared shell without unrelated strategy snapshots", () => {

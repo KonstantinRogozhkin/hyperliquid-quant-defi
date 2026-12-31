@@ -30,7 +30,6 @@ from hl_quant.apps.stat_arb.execution import _effective_leg_maker_fee_bps as _ef
 from hl_quant.apps.stat_arb.execution import _estimate_l2_book_slippage_bps as _estimate_l2_book_slippage_bps
 from hl_quant.apps.stat_arb.execution import _quote_alo_pair_legs as _quote_alo_pair_legs
 from hl_quant.apps.stat_arb.market import _fetch_extended_hist_candles as _fetch_extended_hist_candles
-from hl_quant.apps.stat_arb.market import _fetch_hourly_closes as _fetch_hourly_closes
 from hl_quant.apps.stat_arb.market import _fetch_hourly_closes_by_ts as _fetch_hourly_closes_by_ts
 from hl_quant.apps.stat_arb.models import DEFAULT_REVERSION_PROB_MODEL as DEFAULT_REVERSION_PROB_MODEL
 from hl_quant.apps.stat_arb.models import MeanReversionProbabilityModel as MeanReversionProbabilityModel

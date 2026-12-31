@@ -1,6 +1,6 @@
 """Unit and regression tests for Wave 7 P0 deliverables:
 
-1. Pair Execution Controller, Execution Shortfall Decomposition & Paired Universe Parity
+1. Pair Execution Controller & Paired Universe Parity
    in ``hl_quant.hl_testnet_executor``.
 2. Post-Deploy Epoch Comparison Engine in ``hl_quant.hl_telemetry_diagnostics`` and
    additive ``deploy_epochs`` wiring in ``hl_quant.hl_diagnostics_doctor``.
@@ -156,104 +156,6 @@ def test_pair_controller_small_fill_ttl_and_unquoted_or_wide_second_leg() -> Non
     )
     assert r_wide[0]["action"] == "ttl_unwind_first_leg"
     assert r_wide[0]["reason"] == "second_leg_spread_exceeded"
-
-
-def test_execution_shortfall_decomposition_exact_sum_and_components() -> None:
-    # Equity = $10,000 => $1 USD == 1.0 bps exactly!
-    paper_weights = {"BTC": 0.50, "ETH": -0.50}
-    live_positions = {"BTC": 5_000.0, "ETH": -5_000.0, "WLFI": 1_000.0}
-    pre_mids = {"BTC": 100_000.0, "ETH": 3_000.0, "WLFI": 1.0}
-    # BTC bought at 100_020 (+2 bps adverse slippage on $5,000 = -$1.00 = -1.0 bps portfolio)
-    # ETH sold at 3_000.30 (+1 bps passive improvement on $5,000 = +$0.50 = +0.5 bps portfolio)
-    # => net spread_slippage = -$0.50 = -0.5 bps
-    live_fills = [
-        {
-            "coin": "BTC",
-            "side": "buy",
-            "notional_usd": 5_000.0,
-            "exec_px": 100_020.0,
-            "arrival_mid": 100_000.0,
-            "markout_5s_bps": -2.0,
-            "markout_30s_bps": -4.0,  # -$2.00 on $5,000 => -2.0 bps portfolio
-            "fee_bps": 4.5,  # taker vs 1.5 paper => -3.0 bps on $5,000 = -$1.50 = -1.5 bps portfolio
-        },
-        {
-            "coin": "ETH",
-            "side": "sell",
-            "notional_usd": 5_000.0,
-            "exec_px": 3_000.30,
-            "arrival_mid": 3_000.0,
-            "markout_5s_bps": -1.0,
-            "markout_30s_bps": -2.0,  # -$1.00 on $5,000 => -1.0 bps portfolio
-            "fee_bps": 1.5,  # matches paper => 0.0 bps
-        },
-        # Off-universe fill whose PnL is already supplied via universe_mismatch_pnl_usd (must NOT double-count!)
-        {
-            "coin": "WLFI",
-            "side": "buy",
-            "notional_usd": 1_000.0,
-            "exec_px": 1.05,
-            "arrival_mid": 1.0,
-            "fee_bps": 4.5,
-        },
-    ]
-    res = ex.compute_execution_shortfall_breakdown(
-        paper_weights,
-        live_positions,
-        pre_mids,
-        live_fills=live_fills,
-        equity_usd=10_000.0,
-        paper_fee_bps=1.5,
-        universe_mismatch_pnl_usd={"WLFI": -12.0},  # -12.0 bps
-        unhedged_events=[
-            # Long $5,000 BTC unhedged while BTC dropped 0.10% (-$5.00 => -5.0 bps)
-            {"unhedged_notional_usd": 5_000.0, "start_mid": 100_000.0, "end_mid": 99_900.0},
-        ],
-    )
-
-    assert res["universe_mismatch_bps"] == pytest.approx(-12.0)
-    assert res["spread_slippage_bps"] == pytest.approx(-0.5)
-    assert res["partial_fill_drift_bps"] == pytest.approx(-5.0)
-    assert res["adverse_markout_bps"] == pytest.approx(-3.0)
-    assert res["fee_diff_bps"] == pytest.approx(-1.5)
-    assert res["total_shortfall_bps"] == pytest.approx(-22.0)
-    # Exact sum invariant
-    exact_sum = round(
-        res["universe_mismatch_bps"]
-        + res["spread_slippage_bps"]
-        + res["partial_fill_drift_bps"]
-        + res["adverse_markout_bps"]
-        + res["fee_diff_bps"],
-        4,
-    )
-    assert res["total_shortfall_bps"] == exact_sum
-    assert res["universe_mismatch_coins"] == ["WLFI"]
-    assert res["avg_markout_5s_bps"] == pytest.approx(-1.5)
-    assert res["avg_markout_30s_bps"] == pytest.approx(-3.0)
-
-    # Dict-only call style (no live_fills) with passive ALO price improvement & maker rebate
-    res_dict = ex.compute_execution_shortfall_breakdown(
-        {"BTC": 0.5, "ETH": -0.5},
-        {"BTC": 5_000.0, "ETH": -5_000.0},
-        {"BTC": (99_990.0, 100_010.0, 1), "ETH": (2_999.0, 3_001.0, 1)},
-        {"BTC": 99_990.0, "ETH": 3_001.0},  # passive ALO: +1 bps on BTC, +3.3333 bps on ETH
-        {"BTC": 1.0, "ETH": -1.0},
-        equity_usd=10_000.0,
-        paper_fee_bps=1.5,
-        live_fee_bps=0.3,  # HIP-3 growth maker fee -> +1.2 bps fee improvement on $10k notional
-    )
-    assert res_dict["universe_mismatch_bps"] == 0.0
-    assert res_dict["spread_slippage_bps"] > 0.0
-    assert res_dict["adverse_markout_bps"] == pytest.approx(0.0)
-    assert res_dict["fee_diff_bps"] == pytest.approx(1.2)
-    assert res_dict["total_shortfall_bps"] == round(
-        res_dict["universe_mismatch_bps"]
-        + res_dict["spread_slippage_bps"]
-        + res_dict["partial_fill_drift_bps"]
-        + res_dict["adverse_markout_bps"]
-        + res_dict["fee_diff_bps"],
-        4,
-    )
 
 
 def test_audit_paired_universe_parity_and_audit_jsonl_attachment(tmp_path: Path) -> None:
