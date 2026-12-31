@@ -37,6 +37,7 @@ MOVES_NO_MONEY: dict[str, tuple[str, ...]] = {
         "common/portfolio_store.py",
         "common/redaction.py",
         "common/run_triggers.py",
+        "common/sealed_files.py",
         "common/state_format.py",
         "common/state_io.py",
         "common/strategy_guard.py",
