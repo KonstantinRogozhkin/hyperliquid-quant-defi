@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -132,7 +133,7 @@ def _price_execution(
 
 
 def _allocate_around_frozen(
-    equity: float, weights: dict[str, float], before: dict[str, float], frozen: frozenset[str]
+    equity: float, weights: dict[str, float], before: dict[str, float], frozen: Collection[str]
 ) -> dict[str, float]:
     """Exact dollars for ``weights``. A frozen book keeps its own to the cent; the others share the costs."""
     total = sum(w for k, w in weights.items() if k not in frozen)

@@ -99,6 +99,23 @@ def run_autopilot_tick(
         )
 
 
+def _marked_frozen(state: dict[str, Any]) -> dict[str, Any]:
+    return dict_or_empty(dict_or_empty(state.get("risk_telemetry")).get("frozen_books"))
+
+
+def _unfrozen_hours(state: dict[str, Any], sleeves: dict[str, dict[str, Any]], max_hours: float) -> dict[str, float]:
+    """Books that are back, with the hours for which the fund's yield on their margin was not paid.
+
+    The book's own P&L of that time is in its equity. A book that started again held no margin then.
+    """
+    last_ms = as_int(state.get("last_tick_ms"))
+    return {
+        name: min(max_hours, max(0.0, (last_ms - as_int(dict_or_empty(mark).get("paid_to_ms"), last_ms)) / 3_600_000))
+        for name, mark in _marked_frozen(state).items()
+        if name in sleeves and as_int(sleeves[name].get("ledger_start_ms")) <= last_ms
+    }
+
+
 def _frozen_books(
     state: dict[str, Any], sleeves: dict[str, dict[str, Any]], data_root: Path, now_ms: int
 ) -> dict[str, dict[str, Any]]:
@@ -110,7 +127,8 @@ def _frozen_books(
     A strategy that left the registry has no book to wait for: its money goes back to the reserve.
     """
     held = dict_or_empty(state.get("sleeve_allocations_usd"))
-    before = dict_or_empty(dict_or_empty(state.get("risk_telemetry")).get("frozen_books"))
+    before = _marked_frozen(state)
+    deployed = dict_or_empty(state.get("last_sleeve_deployed_fracs"))
     frozen: dict[str, dict[str, Any]] = {}
     for name, folder in allocator_tick_dirs().items():
         if as_float(held.get(name)) <= 1.0 or name in sleeves:
@@ -120,7 +138,16 @@ def _frozen_books(
         except (OSError, ValueError):
             reason = "unreadable"
         since = as_int(dict_or_empty(before.get(name)).get("since_ms"), now_ms)
-        frozen[name] = {"reason": reason, "since_ms": since, "hours": round((now_ms - since) / 3_600_000, 1)}
+        used = min(1.0, max(0.0, as_float(deployed.get(name))))
+        frozen[name] = {
+            "reason": reason,
+            "since_ms": since,
+            "hours": round((now_ms - since) / 3_600_000, 1),
+            "paid_to_ms": as_int(dict_or_empty(before.get(name)).get("paid_to_ms"), as_int(state.get("last_tick_ms"))),
+            # Its margin, and its idle cash in Tier-0 that pays no management fee.
+            "deployed_frac": used,
+            "swept_share": round(max(0.0, 1.0 - used - 0.02), 6),
+        }
         logger.warning("fund book %s is frozen: checkpoint %s, since %d", name, reason, since)
     return frozen
 
@@ -272,7 +299,8 @@ def _run_autopilot_tick_locked(
         cb_halt_reason=cb_halt_reason,
         reserve_blocked=bool(guard and guard.blocked),
         stop_only=hl_down or market.prices_expired,
-        frozen_books=frozenset(frozen_books),
+        frozen_books=frozen_books,
+        unfrozen_hours=_unfrozen_hours(state, sleeves, cfg.max_accrual_hours),
     )
 
     cta = _mark_cta(market, ctx, offline_closes, watch_marks)

@@ -14,6 +14,8 @@ from pathlib import Path
 import shutil
 from typing import Any
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from hl_quant.autopilot import risk_budget
@@ -80,6 +82,26 @@ class Desk:
             live_ctxs=ctxs, candles_by_coin=candles, funding_by_coin=funding,
         )
 
+    def season(self, days: int = 40) -> None:
+        """Earlier days in both ledgers. The model portfolios (``trial_*``) give nothing to a book without a record."""
+        for folder in ("hl_cex_dex_paper", "hl_xs_funding_shock_paper"):
+            path = self.root / folder / "ticks.parquet"
+            ticks = pd.read_parquet(path)
+            clock = "tick_ms" if "tick_ms" in ticks else "ts_ms"
+            hours = np.arange(days * 24, 0, -1)
+            past = ticks.iloc[[0] * len(hours)].assign(**{clock: T0 - hours * HOUR_MS})
+            past["equity_usd"] *= 1.0 - 0.14 / 8760 * hours * (1.0 + 0.1 * (hours % 7 - 3))
+            pd.concat([past, ticks], ignore_index=True).to_parquet(path, index=False)
+
+    def open(self, pid: str, *holds: str) -> dict[str, Any]:
+        """The first hour: both books tick and portfolio ``pid`` buys them, or at least the ones it ``holds``."""
+        self.write_books(0)
+        if pid.startswith("trial_"):
+            self.season()
+        state = self.tick(pid, 0)
+        assert all(_weight(state, name) > 0.02 for name in holds or (CEX, SHOCK)), state["sleeve_allocations_usd"]
+        return state
+
     def market(self) -> dict[str, Any]:
         return {"closes": {"BTC": [100.0] * 75}, "mids": dict(MIDS), "funding": {}, "btc_dvol": 50.0}
 
@@ -140,6 +162,8 @@ def test_one_false_minute_does_not_lock_the_fund_in_defensive(desk: Desk, pid: s
     false = desk.watch(pid, 0.5, HYPE=MIDS["HYPE"] * 20)  # the basket is long HYPE
     assert false["estimated_net_usd"] > 1.03 * NAV and false["budget"]["mode"] == "normal"
     assert false["budget"]["peak_net_usd"] < 1.0001 * NAV and false["budget"]["drawdown_pct"] == 0.0
+    small = desk.watch(pid, 0.55, HYPE=MIDS["HYPE"] * 2)  # small enough for a tick to take it as a peak, but no tick saw it
+    assert small["estimated_net_usd"] > 1.002 * NAV and small["budget"]["peak_net_usd"] == false["budget"]["peak_net_usd"]
     true = desk.watch(pid, 0.6)
     assert true["budget"]["mode"] == "normal" and true["budget"]["peak_net_usd"] == false["budget"]["peak_net_usd"]
     for h in (1, 2, 25):  # the peak outlives midnight, so a false one would too
@@ -160,10 +184,9 @@ def test_a_real_fall_still_turns_the_watch_defensive_in_the_same_minute(desk: De
     assert desk.watch(pid, 0.6)["budget"]["mode"] == "defensive"  # latched until midnight, prices back or not
 
 
-@pytest.mark.parametrize("pid,times", [("autopilot", 15), ("trial_n", 2.5)])  # drawdown limits of 2.5% and 1%
+@pytest.mark.parametrize("pid,times", [("autopilot", 15), ("trial_n", 3.4)])  # drawdown limits of 2.5% and 1%
 def test_a_false_price_accepted_by_one_tick_does_not_stay_in_the_peak(desk: Desk, pid: str, times: float) -> None:
-    desk.write_books(0)
-    desk.tick(pid, 0)
+    desk.open(pid)
     false = desk.tick(pid, 0.5, HYPE=MIDS["HYPE"] * times)
     jump = false["net_equity_usd"]
     assert jump > 1.025 * NAV and not false["risk_telemetry"]["nav_guard_triggered"]
@@ -290,19 +313,22 @@ def test_a_lost_book_costs_nothing_and_its_income_comes_back_with_it(tmp_path: P
         for h in range(6):
             if aside.is_file():
                 aside.rename(ledger)
+            if h == 0:
+                state = desk.open(pid)
+                held = state["sleeve_allocations_usd"][CEX]
+                continue
             desk.write_books(h)
-            if gone := name == "lossy" and 1 <= h <= 4:
+            if gone := name == "lossy" and h <= 4:
                 ledger.rename(aside)
             state = desk.tick(pid, h)
-            if h == 0:
-                held = state["sleeve_allocations_usd"][CEX]
             assert not gone or state["sleeve_allocations_usd"][CEX] == held > 0.05 * NAV
-            assert _frozen(state) == ({CEX: {"reason": "missing", "since_ms": T0 + HOUR_MS + MIN_MS, "hours": h - 1.0}} if gone else {})
+            marks = {k: (m["reason"], m["since_ms"], m["hours"], m["paid_to_ms"]) for k, m in _frozen(state).items()}
+            assert marks == ({CEX: ("missing", T0 + HOUR_MS + MIN_MS, h - 1.0, T0 + MIN_MS)} if gone else {})
         states[name] = state
     whole, lossy = states["whole"], states["lossy"]
-    assert lossy["sleeve_cum_pnl_usd"][CEX] == pytest.approx(whole["sleeve_cum_pnl_usd"][CEX], abs=0.01) and lossy["sleeve_cum_pnl_usd"][CEX] > 0.3
-    # The fund's own yield on the book's margin, about $0.1 an hour, is not accrued while the margin is not known.
-    assert lossy["net_equity_usd"] == pytest.approx(whole["net_equity_usd"], abs=0.5)
+    # The book's own income, the fund's yield on its margin and the management fee: all as if nothing had happened.
+    assert lossy["sleeve_cum_pnl_usd"][CEX] == pytest.approx(whole["sleeve_cum_pnl_usd"][CEX], abs=0.001) and lossy["sleeve_cum_pnl_usd"][CEX] > 0.3
+    assert lossy["net_equity_usd"] == pytest.approx(whole["net_equity_usd"], abs=0.03)
     assert lossy["cum_rebalance_cost_usd"] == whole["cum_rebalance_cost_usd"]
 
 
@@ -419,13 +445,42 @@ def test_a_halted_fund_does_not_trade_every_hour_because_of_a_lost_book(desk: De
     assert "circuit_breaker_derisk" not in state["risk_telemetry"]["emergency_breach_triggers"]
 
 
-def test_the_overlay_on_a_lost_book_stays_as_it_was(desk: Desk) -> None:
-    desk.write_books(0)
-    state = desk.tick("lab_v3_control", 0)
-    path = portfolio_store(desk.root, "lab_v3_control").state
-    path.write_text(json.dumps({**state, "portable_alpha_overlay_usd": {CEX: 5_000.0}}), encoding="utf-8")
+@pytest.mark.parametrize("pid", ["lab_v3_control", "trial_a"])
+def test_the_overlay_on_a_lost_book_stays_as_it_was(tmp_path: Path, pid: str) -> None:
+    """The unfunded overlay is a position in the book as well: neither opened, nor changed, nor paid for."""
+    final = {}
+    for name in ("whole", "lossy"):
+        desk = Desk(tmp_path / name)
+        ledger, aside = desk.cex_ledger(), desk.cex_ledger().with_suffix(".lost")
+        desk.open(pid, CEX)
+        for h in range(1, 7):
+            if aside.is_file():
+                aside.rename(ledger)
+            desk.write_books(h)
+            _spoil(lambda doc, usd=600.0 if h == 1 else 40.0: doc.update(equity_usd=doc["equity_usd"] + usd))(ledger)
+            if gone := name == "lossy" and 2 <= h <= 4:
+                ledger.rename(aside)
+            state = desk.tick(pid, h)
+            if h == 1:
+                overlay = state["portable_alpha_overlay_usd"][CEX]
+                assert overlay > 0.01 * NAV
+            assert not gone or (_frozen(state).keys() == {CEX} and state["portable_alpha_overlay_usd"][CEX] == overlay)
+        final[name] = state
+    whole, lossy = final["whole"], final["lossy"]
+    # Four hours read as one interval compound a little differently on an overlay of a fixed size.
+    assert lossy["cum_portable_alpha_net_pnl_usd"] == pytest.approx(whole["cum_portable_alpha_net_pnl_usd"], rel=5e-4)
+    assert lossy["cum_portable_alpha_opp_cost_usd"] == pytest.approx(whole["cum_portable_alpha_opp_cost_usd"], rel=0.1)
+    assert lossy["cum_rebalance_cost_usd"] == pytest.approx(whole["cum_rebalance_cost_usd"], abs=0.01)
+    assert lossy["net_equity_usd"] == pytest.approx(whole["net_equity_usd"], abs=0.05)
+
+
+def test_no_overlay_is_opened_on_a_book_that_is_lost(desk: Desk) -> None:
+    state = desk.open("trial_a")
+    assert not state.get("portable_alpha_overlay_usd")
+    desk.write_books(1)
     desk.cex_ledger().unlink()
-    assert desk.tick("lab_v3_control", 1)["portable_alpha_overlay_usd"][CEX] == 5_000.0
+    state = desk.tick("trial_a", 1)
+    assert CEX not in (state.get("portable_alpha_overlay_usd") or {}) and _frozen(state).keys() == {CEX}
 
 
 def test_the_share_of_a_lost_book_is_not_spent_on_the_others() -> None:
@@ -490,9 +545,13 @@ def test_a_book_started_again_is_a_new_base_not_a_loss(desk: Desk, pid: str, mis
     if name == SHOCK and missed_ticks and pid != "trial_a":
         pytest.skip("a missing XS basket still stops the tick (marked_xs_book)")
     folder = desk.root / FOLDERS[name]
-    grow = _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] * 1.2))
+    grow = _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] * 1.2, cum_idle_yield_usd=2_000.0))
+    desk.write_books(0)
+    if pid == "trial_a":
+        desk.season()
     for h in (0, 1):
-        desk.write_books(h)
+        if h:
+            desk.write_books(h)
         grow(folder / "state.json")
         before = desk.tick(pid, h)
     kept, alloc = folder.with_suffix(".old"), before["sleeve_allocations_usd"][name]
@@ -502,18 +561,27 @@ def test_a_book_started_again_is_a_new_base_not_a_loss(desk: Desk, pid: str, mis
         assert set(_frozen(desk.tick(pid, h))) == {name}
     h = 2 + missed_ticks
     desk.write_books(h)  # its first tick is newer than the fund's last one
-    watch = desk.watch(pid, h + 0.01) if pid != "trial_a" else {}
-    assert not watch or (watch["budget"]["mode"] == "normal" and watch["since_tick_usd"][name] == pytest.approx(0.0, abs=5.0))
+    if pid != "trial_a":  # without a policy there are no limits for the watch to check
+        watch = desk.watch(pid, h + 0.01)
+        assert watch["budget"]["mode"] == "normal" and watch["since_tick_usd"][name] == pytest.approx(0.0, abs=5.0)
     after = desk.tick(pid, h)
-    assert after["risk_telemetry"]["loss_budget"]["mode"] == "normal" if pid != "trial_a" else True
-    assert after["sleeve_allocations_usd"][name] == pytest.approx(alloc, rel=1e-3) and not _frozen(after)
-    assert after["net_equity_usd"] == pytest.approx(before["net_equity_usd"], abs=8.0)
+    assert pid == "trial_a" or after["risk_telemetry"]["loss_budget"]["mode"] == "normal"
+    left = after["sleeve_allocations_usd"][name]
+    # The readiness gate of the control arm closes a carry book without a record at once: a sale, not a loss.
+    sold = pid == "trial_a" and name == CEX
+    assert not _frozen(after) and left == pytest.approx(0.0 if sold else alloc, rel=1e-3)
+    assert after["sleeve_cum_pnl_usd"][name] == pytest.approx(before["sleeve_cum_pnl_usd"][name], abs=1.0)
+    paid_out = [state["net_equity_usd"] + state["cum_rebalance_cost_usd"] for state in (before, after)]
+    assert paid_out[1] == pytest.approx(paid_out[0], abs=8.0)
     assert after["last_sleeve_equities"][name] == pytest.approx(json.loads((folder / "state.json").read_text(encoding="utf-8"))["equity_usd"], abs=5.0)
+    if sold:
+        return
     legs = after["open_leg_pnl"]["sleeves"][name]["legs"]
     assert all(own is None or abs(own[0]) < 5.0 for _opened, _now, own in legs.values())
     _spoil(lambda doc: doc.update(equity_usd=doc["equity_usd"] + 1_000.0))(folder / "state.json")
-    paid = desk.tick(pid, h + 1)  # and from here on it earns as any other book
-    assert paid["sleeve_allocations_usd"][name] - after["sleeve_allocations_usd"][name] == pytest.approx(alloc / after["last_sleeve_equities"][name] * 1_000.0, rel=0.02)
+    paid = desk.tick(pid, h + 1)  # and from here on it earns as any other book, the unfunded overlay on it included
+    share = (left + (after.get("portable_alpha_overlay_usd") or {}).get(name, 0.0)) / after["last_sleeve_equities"][name]
+    assert paid["sleeve_cum_pnl_usd"][name] - after["sleeve_cum_pnl_usd"][name] == pytest.approx(share * 1_000.0, rel=0.02)
 
 
 # --------------------------------------------------------------------------- a book that stopped ticking

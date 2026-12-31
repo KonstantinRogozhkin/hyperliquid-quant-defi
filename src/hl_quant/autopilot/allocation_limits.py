@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -206,7 +207,7 @@ class ConstrainedWeights:
     budget_breach: bool
     held: dict[str, float]
     optimizer_target_jump_pct: float | None
-    frozen: frozenset[str] = frozenset()
+    frozen: Collection[str] = ()
 
     def clip(self, weights: dict[str, float]) -> dict[str, float]:
         """``weights`` under the risk limits, with the frozen books at what the fund holds in them."""

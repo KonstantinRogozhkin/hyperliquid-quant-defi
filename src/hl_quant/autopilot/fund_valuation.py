@@ -369,7 +369,7 @@ def _mark_portfolio(
                 # minus the exact Tier-0 opportunity cost of the incremental margin pulled into HyperCore.
                 r_excess_alpha = r - r_idle_sleeve
                 ov_margin_prev = ov_prev_u * last_sleeve_deployed_fracs.get(name, 0.0)
-                ov_opp_cost_u = ov_margin_prev * (cta.tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * accrual_hours
+                ov_opp_cost_u = ov_margin_prev * (cta.tier0_apr_cta / 100.0 / HOURS_PER_YEAR) * (accrual_hours + ctx.unfrozen_hours.get(name, 0.0))
                 ov_net_step_u = ov_prev_u * r_excess_alpha - ov_opp_cost_u
                 if math.isfinite(ov_net_step_u):
                     pnl += ov_net_step_u
@@ -379,7 +379,7 @@ def _mark_portfolio(
                 inc_collat_apr = as_float(cap_eff_pre.per_sleeve_incremental_apr_pct.get(name), 0.0)
                 if inc_collat_apr > 0.0:
                     eff_collat_base = cur_alloc + (ov_prev_u if ov_eligible_step else 0.0)
-                    collat_step_usd = eff_collat_base * (inc_collat_apr / 100.0 / HOURS_PER_YEAR) * accrual_hours
+                    collat_step_usd = eff_collat_base * (inc_collat_apr / 100.0 / HOURS_PER_YEAR) * (accrual_hours + ctx.unfrozen_hours.get(name, 0.0))
                     if math.isfinite(collat_step_usd) and collat_step_usd > 0.0:
                         pnl += collat_step_usd
                         tick_yield_collateral_usd += collat_step_usd
@@ -543,7 +543,7 @@ def _mark_portfolio(
                 str(sn): max(0.0, min(1.0, as_float(si.get("deployed_frac"), 0.0)))
                 for sn, si in sleeves.items()
                 if isinstance(si, dict) and "deployed_frac" in si
-            }
+            } | {name: info["deployed_frac"] for name, info in ctx.frozen_books.items()}
             cta_state["cum_pnl_usd"] = round(
                 as_float(cta_state.get("cum_pnl_usd"), 0.0) + cta.cta_alloc_prev * cta.cta_tick_ret, 4
             )
