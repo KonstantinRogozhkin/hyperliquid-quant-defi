@@ -1676,7 +1676,7 @@ def compute_post_trade_attribution(
                 best_dist = dist
                 base_pt = pt_e
         mtm_boundary_available = False
-        w_live_ret_pct: float | None = None
+        w_live_ret_pct = w_base_eq = None  # the return and the equity it is measured on
         ledger_complete_flag = bool(snapshot.get("ledger_complete", ledger_rows is not None))
         if base_pt is not None and base_pt[1] > 0.0:
             b_ts, b_eq, b_flow = base_pt
@@ -1695,7 +1695,7 @@ def compute_post_trade_attribution(
                 flow_known = True
             if flow_known:
                 mtm_pnl = (total_eq - b_eq) - win_ext_flow
-                w_live_ret_pct = round((mtm_pnl / b_eq) * 100.0, 4)
+                w_live_ret_pct, w_base_eq = round((mtm_pnl / b_eq) * 100.0, 4), round(b_eq, 4)
                 w_net_pnl = mtm_pnl
                 mtm_boundary_available = True
         elif (
@@ -1716,7 +1716,7 @@ def compute_post_trade_attribution(
             win_flow_fb = float(net_external_usdc_flow_usd(win_ledger_fb, acct_addr_str) or 0.0)
             start_eq_fb = total_eq - w_net_pnl - win_flow_fb
             if start_eq_fb > 1.0:
-                w_live_ret_pct = round((w_net_pnl / start_eq_fb) * 100.0, 4)
+                w_live_ret_pct, w_base_eq = round((w_net_pnl / start_eq_fb) * 100.0, 4), round(start_eq_fb, 4)
                 mtm_boundary_available = True
         paper = paper_window(
             paper_ticks_df, paper_trades_df, start_ms=w_cut, end_ms=obs_ms_eff, max_align_ms=max_align_ms
@@ -1743,7 +1743,7 @@ def compute_post_trade_attribution(
             "funding_pnl_usd": round(w_fund_tot, 4),
             "fees_usd": round(-w_fees, 4),
             "net_pnl_usd": round(w_net_pnl, 4),
-            "testnet_return_pct": w_live_ret_pct,
+            "testnet_return_pct": w_live_ret_pct, "testnet_start_equity_usd": w_base_eq,
             **paper,
             "vw_markout_bps": round(w_mk_num / w_mk_den, 2) if w_mk_den > 0 else None,
             "vw_deconfounded_markout_bps": round(w_dmk_num / w_dmk_den, 2) if w_dmk_den > 0 else None,

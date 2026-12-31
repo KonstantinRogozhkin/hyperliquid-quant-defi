@@ -44,7 +44,7 @@ def _bridge_components(
     orphan_coins: set[str],
     paper_coins: set[str],
 ) -> tuple[dict[str, float], float, list[str]]:
-    """``(components, unattributed, not measured)`` of the Paper-vs-Live gap, in bps of the account's equity.
+    """``(components, unattributed, not measured)`` of the Paper-vs-Live gap, in bps of ``eq``, the account's equity.
 
     ``window`` is the bounded slice both sides were measured on, ``None`` for the lifetime comparison: the account
     and the paper book started in different weeks, so their lifetime costs do not compare.
@@ -201,7 +201,7 @@ def build_live_reconciliation_bridge_payload(
                                         ]
                                         win_slice = {
                                             "paper_return_pct": paper_ret_w,
-                                            "testnet_return_pct": live_ret_w,
+                                            "testnet_return_pct": live_ret_w, "testnet_start_equity_usd": denom_live,
                                             "per_coin": (raw_win_slice or {}).get("per_coin", filtered_pc),
                                             "fills_count": (raw_win_slice or {}).get("fills_count"),
                                         }
@@ -223,7 +223,9 @@ def build_live_reconciliation_bridge_payload(
     live_bps = round(live_ret_bps * 100.0, 2) if live_ret_bps is not None else 0.0
     total_diff_bps = round(live_bps - paper_bps, 2)
 
-    eq = max(_f(attr.get("equity_usd"), _f(tn_risk.get("equity_usd"))), 1.0)
+    # In a window the account's return is on the equity it started with, as the paper side is: a deposit is not a cost.
+    base_eq = _opt_f((win_slice or {}).get("testnet_start_equity_usd"))
+    eq = max(base_eq or _f(attr.get("equity_usd"), _f(tn_risk.get("equity_usd"))), 1.0)
 
     def _stat_arb_coins(st_doc: dict[str, Any]) -> set[str]:
         coins_out: set[str] = set()

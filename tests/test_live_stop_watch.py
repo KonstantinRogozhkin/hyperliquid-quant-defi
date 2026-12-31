@@ -14,6 +14,7 @@ from hl_quant.live_stop_watch import (
     LIVE_STOP_BOOKS,
     SLOT_MARGIN_MS,
     TRIGGER_COOLDOWN_MS,
+    LivePriceMissing,
     book_config,
     check_live_stops,
     live_stop_watch_enabled,
@@ -162,9 +163,9 @@ def test_scan_books_skips_running_and_guarded_books(tmp_path: Path) -> None:
         **common,
     )
     assert hits == []
-    # Prices not live: nothing is started at all.
-    assert scan_books(tmp_path, _marks({"SOL": 195.0, "BTC": 100_000.0}, ws=False), last_trigger_ms={},
-                      is_running=lambda _n: False, **common) == []
+    # Prices not live: nothing is started, and an open book does not pass for a checked one.
+    with pytest.raises(LivePriceMissing):
+        scan_books(tmp_path, _marks({"SOL": 195.0, "BTC": 100_000.0}, ws=False), last_trigger_ms={}, is_running=lambda _n: False, **common)
 
 
 def _snapshot_doc(now_ms: int, prices: dict[str, float]) -> dict[str, Any]:
@@ -222,6 +223,7 @@ def test_scheduler_runs_exit_only_tick_on_live_breach(tmp_path: Path) -> None:
     assert worker._state[job.name]["partial_runs"]["exit-only"]["last_trigger"] == RUN_TRIGGER_LIVE_STOP
 
     # Same breach a minute later: the per-book cooldown holds it.
+    snap.write_text(json.dumps(_snapshot_doc(now_ms + 60_000, {"SOL": 195.0, "BTC": 100_000.0})), encoding="utf-8")
     assert worker.check_live_stops_once(now_ms=now_ms + 60_000) == []
     assert len(calls) == 1
 
@@ -301,6 +303,8 @@ def test_combiner_books_are_watched_without_jobs_of_their_own(tmp_path: Path, mo
         "exit-only xs_funding_shock_paper": RUN_TRIGGER_LIVE_STOP,
         "exit-only xs_funding_vr_paper": RUN_TRIGGER_LIVE_STOP,
     }
+    fresh = _snapshot_doc(now_ms + 60_000, {"SOL": 195.0, "BTC": 100_000.0})
+    (worker.paper_dir / "hl_live_marks" / "snapshot.json").write_text(json.dumps(fresh), encoding="utf-8")
     assert worker.check_live_stops_once(now_ms=now_ms + 60_000) == []
 
 

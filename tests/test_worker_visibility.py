@@ -500,6 +500,39 @@ def test_a_book_that_cannot_be_read_is_not_a_checked_book(tmp_path: Path, monkey
     assert ticked == ["xs_funding_vr_paper"]
 
 
+@pytest.mark.parametrize("outage", ["disconnected", "stale", "no BTC price"])
+def test_without_live_prices_no_book_is_checked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outage: str) -> None:
+    from tests.test_live_stop_watch import _snapshot_doc
+
+    worker, ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
+    path = worker.paper_dir / "hl_live_marks" / "snapshot.json"
+    fresh = path.read_text(encoding="utf-8")
+    prices = {
+        "disconnected": _snapshot_doc(now_ms, {"SOL": 195.0, "BTC": 100_000.0}) | {"ws_connected": False},
+        "stale": _snapshot_doc(now_ms - 3_600_000, {"SOL": 195.0, "BTC": 100_000.0}),
+        "no BTC price": _snapshot_doc(now_ms, {"SOL": 195.0}),
+    }[outage]
+    path.write_text(json.dumps(prices), encoding="utf-8")
+    _run_watch(worker, monkeypatch, now_ms, passes=3)
+    status = worker.publish_status()
+    assert status["live_stop_watch"]["last_error"] == "xs_funding_shock_paper: LivePriceMissing, xs_funding_vr_paper: LivePriceMissing"
+    assert _worker_samples(status)["hl_live_stop_watch_failed_passes"] == 3.0 and ticked == []
+    path.write_text(fresh, encoding="utf-8")
+    _run_watch(worker, monkeypatch, now_ms, passes=1)
+    assert _worker_samples(worker.publish_status())["hl_live_stop_watch_failed_passes"] == 0.0 and len(ticked) == 2
+
+
+def test_without_live_prices_an_empty_book_is_no_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_live_stop_watch import _write_state
+
+    worker, _ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
+    (worker.paper_dir / "hl_live_marks" / "snapshot.json").unlink()
+    for book in ("xs_funding_shock_paper", "xs_funding_vr_paper"):
+        _write_state(worker.paper_dir, f"hl_{book}", {"equity_usd": 50_000.0, "positions": {}, "last_tick_ms": now_ms})
+    _run_watch(worker, monkeypatch, now_ms, passes=2)
+    assert _worker_samples(worker.publish_status())["hl_live_stop_watch_failed_passes"] == 0.0
+
+
 def test_a_book_that_does_not_exist_yet_is_no_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     worker, ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
     shutil.rmtree(worker.paper_dir / "hl_xs_funding_shock_paper")
