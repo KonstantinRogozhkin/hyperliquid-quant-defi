@@ -140,7 +140,8 @@ def _state_path(data_root: Path) -> Path:
 
 
 def _order_ledger_summary_path(data_root: Path) -> Path:
-    return default_order_ledger_path(data_root).parent / "summary.json"
+    """The daemon's own file: ``summary.json`` next to it is rewritten by the executor, which times no orders."""
+    return default_order_ledger_path(data_root).parent / "shadow_summary.json"
 
 
 def _percentile_sorted(sorted_vals: list[float], pct: float) -> float:
@@ -336,7 +337,7 @@ class _ShadowLedgerRecorder:
 
     In ``dry_run=True`` mode, mirrors refreshed/cancelled quotes into an offline
     :class:`PaperL2QueueAdapter` wired to :class:`OrderLedger` (zero network/exchange calls)
-    so ``hl_order_ledger/summary.json`` emits live ``total_events``, ``signal_to_ack_ms``,
+    so ``hl_order_ledger/shadow_summary.json`` emits live ``total_events``, ``signal_to_ack_ms``,
     and ``alo_reject_cancel_ratio`` SLO telemetry.
     """
 

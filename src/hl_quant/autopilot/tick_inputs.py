@@ -278,26 +278,26 @@ def _resolve_tick_dvol(
     client: httpx.Client | None,
     now_ms: int,
 ) -> float | None:
-    """Prefer a fresh local level. The network fallback only runs for a live price collection."""
-    for path, stamp, fields in (
-        ("hl_mm_paper_queue/summary.json", "observed_at_ms", ("btc_dvol",)),
-        ("hl_xs_session_vol_paper/state.json", "last_tick_ms", ("btc_dvol", "last_btc_dvol")),
-    ):
-        snapshot = read_json_safe(data_root / path) or {}
-        if abs(now_ms - as_int(snapshot.get(stamp))) > 6 * 3_600_000:
-            continue  # the writer stopped: a frozen level is not a level
-        for field in fields:
-            level = as_float(snapshot.get(field))
-            if level > 0:
-                return level
-    if client is None:
-        return None
-    from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
+    """The MM queue's level, else Deribit's own (a live price collection only), else the last one the XS book measured."""
 
-    # One shared market snapshot covers all trial profiles. Never reuse a cached
-    # value from another clock (for example a historical run in the same worker).
-    level, _ratio = fetch_deribit_btc_dvol(client, now_ms=now_ms, cache_ttl_s=0.0, timeout_s=3.0)
-    return level if level is not None and math.isfinite(level) and level > 0 else None
+    def measured(path: str, section: str | None = None) -> float | None:
+        doc = read_json_safe(data_root / path) or {}
+        # Each writer stamps the level itself: the XS book also ticks (stops only) without measuring DVOL.
+        source = dict_or_empty(doc.get(section)) if section else doc
+        level = as_float(source.get("btc_dvol"))
+        # A writer that stopped leaves a frozen level, and a frozen level is not a level.
+        return level if level > 0 and abs(now_ms - as_int(source.get("observed_at_ms"))) <= 6 * 3_600_000 else None
+
+    level = measured("hl_mm_paper_queue/summary.json")
+    if level is None and client is not None:
+        from hl_quant.hl_mm_avellaneda_stoikov import fetch_deribit_btc_dvol
+
+        # One shared market snapshot covers all trial profiles. Never reuse a cached
+        # value from another clock (for example a historical run in the same worker).
+        level, _ratio = fetch_deribit_btc_dvol(client, now_ms=now_ms, cache_ttl_s=0.0, timeout_s=3.0)
+    if level is not None and math.isfinite(level) and level > 0:
+        return level
+    return measured("hl_xs_session_vol_paper/state.json", "dvol_guard")
 
 
 @dataclass(frozen=True, slots=True)

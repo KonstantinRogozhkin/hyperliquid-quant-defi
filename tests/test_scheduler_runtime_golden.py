@@ -47,7 +47,7 @@ HISTORY_UTC = "2026-12-01 11:00:00 UTC"
 
 _UTC_RE = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?: UTC|Z|\+00:00)?")
 _DURATION_RE = re.compile(r"\b\d+\.\ds\b")
-_VOLATILE_NUMBERS = frozenset({"ts_ms", "duration_s", "last_duration_s"})
+_VOLATILE_NUMBERS = frozenset({"ts_ms", "duration_s", "last_duration_s", "data_disk_free_bytes"})
 # Deterministic: computed from the ``now_utc`` the test passes to ``publish_status``.
 _STABLE_TIMESTAMPS = frozenset({"next_run_utc"})
 

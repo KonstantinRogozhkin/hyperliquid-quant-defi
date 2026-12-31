@@ -550,6 +550,8 @@ export interface ReconciliationBridgePayload {
   live_return_bps: number;
   total_tracking_diff_bps: number;
   bridge_components_bps: BridgeComponents;
+  /** Keys of `bridge_components_bps` that are 0 because nobody measures them, not because they are 0. */
+  not_measured_components: string[];
   worst_offenders: BridgeOffender[];
   data_completeness: BridgeDataCompleteness;
 }

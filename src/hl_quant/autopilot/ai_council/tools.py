@@ -68,6 +68,7 @@ class QuantToolset:
             "readiness_tier": row.readiness_tier,
             "quarantined": row.quarantined,
             "lockup_hours_remaining": row.lockup_hours_remaining,
+            "locked_weight": row.locked_weight,
             "rebalance_cost_bps_oneway": row.rebalance_cost_bps_oneway,
         }
 

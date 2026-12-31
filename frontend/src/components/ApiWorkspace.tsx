@@ -12,6 +12,7 @@ import type {
 import { ApiEndpointsTable } from "./OpsTables";
 import { buildApiDocsMarkdown as buildDocsMarkdown, type EndpointDoc } from "../apiDocsMarkdown";
 import { useWalletSession } from "../walletSession";
+import { useFlash } from "../useFlash";
 
 export const API_ENDPOINTS: EndpointDoc[] = [
   {
@@ -316,8 +317,8 @@ export function ApiWorkspace({
   const [includeToken, setIncludeToken] = useState<boolean>(false);
   const [verifyResult, setVerifyResult] = useState<ApiTokenVerifyResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [copiedToken, setCopiedToken] = useState<boolean>(false);
-  const [copiedDocs, setCopiedDocs] = useState<boolean>(false);
+  const [copiedToken, setCopiedToken] = useFlash(2500);
+  const [copiedDocs, setCopiedDocs] = useFlash(2500);
 
   const hasEthereum = getEthereumProvider() !== null;
   const originUrl = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://hl.rogozhkin.com";
@@ -430,7 +431,6 @@ export function ApiWorkspace({
     const ok = await copyText(issuedToken.token);
     if (ok) {
       setCopiedToken(true);
-      window.setTimeout(() => setCopiedToken(false), 2500);
     }
   }, [issuedToken]);
 
@@ -438,7 +438,6 @@ export function ApiWorkspace({
     const ok = await copyText(docsMarkdown);
     if (ok) {
       setCopiedDocs(true);
-      window.setTimeout(() => setCopiedDocs(false), 2500);
     }
   }, [docsMarkdown]);
 

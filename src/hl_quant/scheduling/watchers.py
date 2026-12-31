@@ -22,6 +22,10 @@ LIVE_STOP_RETRY_MS = 60_000
 SLOT_PICKUP_MS = 60_000
 
 
+class LiveStopScanError(RuntimeError):
+    """Some books could not be checked; the others were. The message names each book and its error type."""
+
+
 class WatchersMixin(SchedulerBase):
     """Daemon threads that act between cron slots (started by ``run_forever``)."""
 
@@ -156,6 +160,8 @@ class WatchersMixin(SchedulerBase):
         The live price is the middle of the order book, the tick acts on the exchange's mark price. A tick for a
         breach that the mark does not show yet closes nothing, but it moves ``last_tick_ms`` and starts the
         cooldown, so the book would go unwatched for 15 minutes. Such a breach is checked again on the next pass.
+
+        Raises ``LiveStopScanError`` at the end if a book could not be checked; the others have been served by then.
         """
         from hl_quant.hl_live_marks import load_live_marks
         from hl_quant.live_stop_watch import TRIGGER_COOLDOWN_MS, scan_books
@@ -173,17 +179,26 @@ class WatchersMixin(SchedulerBase):
             except Exception:
                 return None
 
+        failed: dict[str, str] = {}
+
         def _scan(prices: Any) -> list[tuple[str, Any]]:
-            return scan_books(
-                self.paper_dir,
-                prices,
-                now_ms=now,
-                job_names=list(jobs),
-                next_slot_ms=_next_slot_ms,
-                last_trigger_ms=self._live_stop_last_ms,
-                is_running=lambda book: self._is_job_running(jobs[book][0].name)
-                or self._slot_waits_for_pickup(jobs[book][0], now_utc),
-            )
+            """One book at a time: a broken state must not take the stops of the other books with it."""
+            found: list[tuple[str, Any]] = []
+            for name in jobs:
+                try:
+                    found += scan_books(
+                        self.paper_dir,
+                        prices,
+                        now_ms=now,
+                        job_names=[name],
+                        next_slot_ms=_next_slot_ms,
+                        last_trigger_ms=self._live_stop_last_ms,
+                        is_running=lambda book: self._is_job_running(jobs[book][0].name)
+                        or self._slot_waits_for_pickup(jobs[book][0], now_utc),
+                    )
+                except Exception as exc:
+                    failed[name] = type(exc).__name__
+            return found
 
         breaches = _scan(marks)
         exchange_marks = self._exchange_marks(now) if breaches else None
@@ -204,16 +219,32 @@ class WatchersMixin(SchedulerBase):
                 # The tick failed, or a busy lock skipped it (rc 0): the stop is still open.
                 self._live_stop_last_ms[name] = now - TRIGGER_COOLDOWN_MS + LIVE_STOP_RETRY_MS
             started.append(name)
+        if failed:
+            raise LiveStopScanError(", ".join(f"{name}: {error}" for name, error in sorted(failed.items())))
         return started
+
+    def _note_live_stop_pass(self, error: str | None) -> None:
+        """Keep the outcome of one pass for the status file (``live_stop_watch``), from where it is exported."""
+        prev = self._live_stop_watch or {}
+        now = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        self._live_stop_watch = {
+            "last_ok_utc": prev.get("last_ok_utc") if error else now,
+            "failed_passes": int(prev.get("failed_passes", 0)) + 1 if error else 0,
+            "last_error": error,
+        }
 
     def _watch_live_stops(self) -> None:
         """Check paper-book stops against live prices between ticks (see ``hl_quant.live_stop_watch``)."""
         from hl_quant.live_stop_watch import POLL_SECONDS
 
+        self._note_live_stop_pass(None)  # the age of the last good pass counts from the start of the watch
         while not self._stop_event.is_set():
             started = time.monotonic()
+            error: str | None = None
             try:
                 self.check_live_stops_once()
             except Exception as exc:
-                print(f"[hl-worker] live stop watch failed ({type(exc).__name__})", file=sys.stderr, flush=True)
+                error = str(exc) if isinstance(exc, LiveStopScanError) else type(exc).__name__
+                print(f"[hl-worker] live stop watch failed ({error})", file=sys.stderr, flush=True)
+            self._note_live_stop_pass(error)
             self._stop_event.wait(max(1.0, POLL_SECONDS - (time.monotonic() - started)))
