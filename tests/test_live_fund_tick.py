@@ -7,6 +7,7 @@ here even when the function it calls has tests of its own.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from hl_quant.common.io import write_json_atomic
 from hl_quant.common.state_io import read_state
 from tests import test_audit_dec24_allocator as stack_kit
 from tests.live_fund import xs_leg
-from tests.test_audit_dec25_fund import CASH, CEX, NAV, RESERVE, SHOCK, STACK, T0, WEIGHTS, Fund, _sleeves
+from tests.test_audit_dec25_fund import CASH, CEX, CFG, FALLING, HOUR_MS, NAV, RESERVE, SHOCK, STACK, T0, WEIGHTS, Fund, _sleeves
 
 
 @pytest.fixture(autouse=True)
@@ -150,3 +151,74 @@ def test_a_free_move_waits_four_hours_not_twelve(tmp_path: Path, hours: float, m
     assert risk["rebalance_deadband_pct"] == 2.5  # half the band of a paid move
     assert risk["rebalanced_this_tick"] is moved
     assert risk["rebalance_skip_reason"] == ("" if moved else "cooldown_active")
+
+
+# --------------------------------------------------------------------------- Crisis-CTA inside the fund's loss budget
+
+
+@pytest.mark.parametrize(("loss", "grows"), [(0.002, True), (0.005, False)])
+def test_the_loss_budget_of_the_live_policy_stops_the_cta_growing(tmp_path: Path, loss: float, grows: bool) -> None:
+    """The fund freezes at a daily loss of 0.4%; the default policy would do it at 0.1%. A frozen order costs nothing."""
+    last = {coin: closes[-1] for coin, closes in FALLING.items()}
+    fund = Fund(
+        tmp_path, {**WEIGHTS, "crisis_cta": 0.015, RESERVE: WEIGHTS[RESERVE] - 0.015}, last_rebalance_h=1.0,
+        cta_state={"weights": {"BTC": -0.05, "ETH": -0.05}, "last_closes": last}, sleeve_trade_ms={"crisis_cta": {"buy": T0 - HOUR_MS}},
+    )  # fmt: skip
+    sleeves = _sleeves()
+    sleeves[CEX]["equity_usd"] = 100_000.0 * (1.0 - loss / WEIGHTS[CEX])
+    state = fund.tick(0, sleeves, closes=FALLING, mids=last, cfg=replace(CFG, cta_turnover_cost_bps=100.0))
+    held, paid = state["cta_state"]["weights"], state["sleeve_cum_pnl_usd"]["crisis_cta"]
+    assert state["risk_telemetry"]["loss_budget"]["mode"] == ("normal" if grows else "freeze")
+    if grows:
+        turnover = sum(abs(weight) - 0.05 for weight in held.values())
+        assert turnover > 0.2 and paid == pytest.approx(-NAV * 0.015 * turnover * 0.01, abs=0.05)
+    else:
+        assert held == {"BTC": -0.05, "ETH": -0.05} and paid == pytest.approx(0.0, abs=0.05)
+
+
+# --------------------------------------------------------------------------- an unfunded overlay (off for the live fund)
+
+
+def test_an_overlay_earns_the_excess_and_counts_in_every_limit(tmp_path: Path) -> None:
+    """Portfolios with an overlay cap run this tick too: $10k of a basket held on margin, on top of the funded weight."""
+
+    def basket(root: Path, overlay: float) -> tuple[dict[str, Any], float]:
+        policy = replace(Fund(root / "p", {}).policy, portable_alpha_overlay_cap=0.15, xs_cap=0.50)
+        fund = Fund(
+            root, WEIGHTS, policy=policy, last_sleeve_deployed_fracs={SHOCK: 0.4}, last_sleeve_idle_yield_usd={SHOCK: 10.0},
+            portable_alpha_overlay_usd={SHOCK: overlay} if overlay else {},
+        )  # fmt: skip
+        legs = {"UP": xs_leg("UP", 4_000.0), "DN": xs_leg("DN", -6_000.0)}
+        write_json_atomic(root / f"hl_{SHOCK}/state.json", {"equity_usd": 100_000.0, "last_tick_ms": T0 - 60_000, "positions": legs})
+        sleeves = _sleeves()
+        sleeves[SHOCK] |= {"cum_idle_yield_usd": 15.0, "deployed_frac": 0.9}
+        state = fund.tick(0, sleeves, mids={"UP": 101.0, "DN": 95.0})  # +$340 on $100k, $5 of it idle yield
+        return state, state["sleeve_cum_pnl_usd"][SHOCK]
+
+    funded, with_overlay = basket(tmp_path / "funded", 0.0), basket(tmp_path / "overlay", 10_000.0)
+    # The move without the idle yield, less Tier-0 on the 40% margin the overlay took an hour ago.
+    trading = 10_000.0 * (340.0 - 5.0) / 100_000.0 - 10_000.0 * 0.4 * 0.06 / 8760.0
+    overlay = with_overlay[0]["risk_telemetry"]["portable_alpha"]
+    assert overlay["tick_overlay_net_pnl_usd"] == pytest.approx(trading, abs=1e-3)
+    # Its share of the idle margin earns the collateral yield as well.
+    yields = [s["risk_telemetry"]["capital_efficiency"]["tick_yield_collateral_usd"] for s, _ in (funded, with_overlay)]
+    assert yields[1] > yields[0] and with_overlay[1] - funded[1] == pytest.approx(trading + yields[1] - yields[0], abs=2e-3)
+    # The desk's largest coin is the funded leg and the overlay leg together.
+    state = with_overlay[0]
+    held = state["sleeve_allocations_usd"][SHOCK] + state["portable_alpha_overlay_usd"][SHOCK]
+    share = held / state["net_equity_usd"] / 100_340.0
+    assert state["risk_telemetry"]["loss_budget"]["max_coin_pct"] == pytest.approx(100 * 5_700.0 * share, rel=2e-3)
+
+
+# --------------------------------------------------------------------------- the fund's own ledger
+
+
+def test_fees_add_up_and_the_peak_stays(tmp_path: Path) -> None:
+    fund = Fund(tmp_path, WEIGHTS)
+    fees = [fund.tick(hour, _sleeves())["cum_mgmt_fee_usd"] for hour in range(3)]
+    assert fees[0] > 0.0 and fees == pytest.approx([fees[0], 2 * fees[0], 3 * fees[0]], rel=0.02)
+    peak = fund.tick(3, _sleeves())["hwm_gross_share_price"]
+    lower = _sleeves()
+    lower[CEX]["equity_usd"] = 99_000.0
+    after = fund.tick(4, lower)
+    assert after["gross_share_price"] < peak and after["hwm_gross_share_price"] == peak

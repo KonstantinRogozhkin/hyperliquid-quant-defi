@@ -70,14 +70,15 @@ def test_budget_protects_paired_hedges_and_limits_net_coin(tmp_path):
                 "positions": {"BTC": {"signed_notional_usd": sign * 20000}},
             },
         )
-    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, {"weights": {"ETH": 0.4}}, "normal", 0.99, now_ms=T0)
+    budget = AllocationBudget.from_book(PaperRiskPolicy(), tmp_path, {"weights": {"ETH": 0.4}}, "normal", 0.9, now_ms=T0)
     w = {XS[0]: 0.17, XS[1]: 0.03, "crisis_cta": 0.10, "cex_dex_paper": 0.30, "stat_arb_paper": 0.20, RESERVE: 0.20}
     result = budget.limit(w, w)
     assert result["cex_dex_paper"] == 0.30
     assert result["stat_arb_paper"] == 0
     assert sum(result.values()) == pytest.approx(1.0)
     assert sum(result.get(k, 0.0) for k in XS) <= 0.15
-    assert max(map(abs, coin_weights(result, budget.exposures).values())) <= 0.0099
+    # 1% of the net equity, which is 90% of the gross the weights are shares of. The 1% headroom alone would give 0.0099.
+    assert max(map(abs, coin_weights(result, budget.exposures).values())) <= 0.009
     assert not budget.needs_reduction(result)
     assert budget.limit({XS[0]: 0.05, XS[1]: 0.05}, {})[XS[0]] == 0.05
 
@@ -133,6 +134,25 @@ def test_minute_watch_triggers_inside_spacing_without_rebooking_loss(tmp_path):
     write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", child)
     again = run_autopilot_tick(**args, now_ms=T0 + 3_600_000, market_snapshot=market)["state"]
     assert again["net_equity_usd"] == pytest.approx(248800, abs=30)
+
+
+def test_minute_watch_scales_the_loss_to_the_net_equity(tmp_path):
+    """Fees owed make the net smaller than the gross the sleeves add up to; both lose the same share."""
+    child = {"equity_usd": 50000, "positions": {"BTC": {"qty": 100, "last_mark_px": 100}}}
+    write_json_atomic(tmp_path / f"hl_{XS[0]}/state.json", child)
+    write_json_atomic(
+        tmp_path / "hl_autopilot/state.json",
+        {
+            "net_equity_usd": 200000,
+            "gross_equity_usd": 250000,
+            "last_tick_ms": T0,
+            "last_sleeve_equities": {XS[0]: 50000},
+            "sleeve_allocations_usd": {XS[0]: 25000, RESERVE: 225000},
+        },
+    )
+    check_paper_book(tmp_path, now_ms=T0 + 60_000, mids={"BTC": 76}, policy=V1)
+    # The basket lost 4.8% of $25,000, that is $1,200 or 0.48% of the gross.
+    assert read_watch(tmp_path / "hl_autopilot", T0, T0 + 60_001)["estimated_net_usd"] == pytest.approx(200000 * (1 - 0.0048))
 
 
 def test_venue_limit_distinct_from_margin_and_checked_before_switch(tmp_path):
@@ -945,7 +965,7 @@ def test_check_paper_book_overlay_urgency_respects_policy_cap(tmp_path):
     write_json_atomic(tmp_path / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": now})
     write_json_atomic(tmp_path / "hl_hyperevm_yield_stack/snapshot.json", {"inputs": {"observed_at_ms": now}})
 
-    def write_state(overlay_usd: float, mode: str = "normal") -> None:
+    def write_state(overlay_usd: float, mode: str = "normal", sleeve: str = "cex_dex_paper") -> None:
         write_json_atomic(
             tmp_path / "hl_autopilot/state.json",
             {
@@ -960,7 +980,7 @@ def test_check_paper_book_overlay_urgency_respects_policy_cap(tmp_path):
                     "promoted_alpha_pool_paper": nav * 0.35,
                 },
                 "last_sleeve_equities": {},
-                "portable_alpha_overlay_usd": {"cex_dex_paper": overlay_usd} if overlay_usd > 0 else {},
+                "portable_alpha_overlay_usd": {sleeve: overlay_usd} if overlay_usd > 0 else {},
                 "risk_telemetry": {
                     "loss_budget": {
                         "day_utc": T0 // DAY_MS,
@@ -981,6 +1001,12 @@ def test_check_paper_book_overlay_urgency_respects_policy_cap(tmp_path):
 
     # Normal mode, ~18% overlay (> 15% cap) -> urgent.
     write_state(45_000.0, mode="normal")
+    assert check_paper_book(tmp_path, now_ms=now, mids={}, policy=v3) is True
+
+    # A tick sizes the overlay to 99% of a limit, so noise crosses it: 45.5% of XS under a 45% cap waits for the hour, 46.5% not.
+    write_state(nav * 0.105, sleeve="promoted_alpha_pool_paper")
+    assert check_paper_book(tmp_path, now_ms=now, mids={}, policy=v3) is False
+    write_state(nav * 0.115, sleeve="promoted_alpha_pool_paper")
     assert check_paper_book(tmp_path, now_ms=now, mids={}, policy=v3) is True
 
     # Freeze/defensive mode with active overlay -> urgent.
