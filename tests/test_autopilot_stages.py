@@ -151,9 +151,36 @@ def test_dvol_fallback_prefers_valid_local_levels_and_handles_unavailability(tmp
         write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": "nan", "observed_at_ms": now})
         session_vol_book(tmp_path, now_ms=now, btc_dvol=65.0)
         assert _resolve_tick_dvol(tmp_path, client=client, now_ms=now + 500) == 65
+        assert len(calls) == 2  # Deribit was asked before the book's older level was taken
         write_json_atomic(tmp_path / "hl_mm_paper_queue/summary.json", {"btc_dvol": 70, "observed_at_ms": now + 500})
         assert _resolve_tick_dvol(tmp_path, client=client, now_ms=now + 1000) == 70
-        assert len(calls) == 1
+        assert len(calls) == 2
+
+
+def test_dvol_sources_in_order_mm_then_deribit_then_the_xs_book(tmp_path):
+    """27 cases: the XS book's level may be hours old, so it stands in only where nobody else answers."""
+    from itertools import product
+
+    import httpx
+
+    from hl_quant.autopilot.tick_inputs import _resolve_tick_dvol
+    from hl_quant.common.io import write_json_atomic
+    from tests.writer_documents import session_vol_book
+
+    now = 1_796_000_000_000
+    levels = (None, 60.0, 90.0)
+    roots = {level: tmp_path / str(level) for level in levels}
+    for level, root in roots.items():
+        if level is not None:
+            session_vol_book(root, now_ms=now - int(5.9 * 3_600_000), btc_dvol=level)
+    for book, mm, deribit in product(levels, repeat=3):
+        write_json_atomic(roots[book] / "hl_mm_paper_queue/summary.json", {"btc_dvol": mm, "observed_at_ms": now})
+        rows = [] if deribit is None else [[now - 3_600_000, 0, 0, 0, deribit], [now, 0, 0, 0, deribit]]
+        answer = httpx.Response(200, json={"result": {"data": rows}})
+        with httpx.Client(transport=httpx.MockTransport(lambda _request, answer=answer: answer)) as client:
+            case = f"mm={mm} deribit={deribit} book={book}"
+            assert _resolve_tick_dvol(roots[book], client=client, now_ms=now) == (mm or deribit or book), case
+            assert _resolve_tick_dvol(roots[book], client=None, now_ms=now) == (mm or book), f"offline {case}"
 
 
 def test_history_orders_and_deduplicates_before_excluding_clamps():
