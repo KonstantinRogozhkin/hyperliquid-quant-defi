@@ -39,9 +39,9 @@ The v2 dashboard (`uid: hl-quant-defi-overview`, 8 rows) includes:
 7. **On-Chain Alpha (H2/H4/H5/H6) & Avellaneda-Stoikov MM** — whale liquidation walls, empirical $\kappa$ & $R^2$, `p50/p99` tick-to-quote latency.
 8. **16 UTC Worker Jobs Table & Artifact Freshness**.
 
-## 3. Critical & Warning Alert Rules (57 Rules — Exact Parity)
+## 3. Critical & Warning Alert Rules (58 Rules — Exact Parity)
 
-Two equivalent alert rule formats are provided (19 critical + 38 warning = 57 rules each):
+Two equivalent alert rule formats are provided (19 critical + 39 warning = 58 rules each):
 - **Prometheus native rules:** `docs/grafana/prometheus_alerts.yml` (include in `/etc/prometheus/alerts.yml` on `Prometheus 85`).
 - **Grafana Unified Alerting provisioning:** `docs/grafana/grafana_alert_rules.yml` (or configured directly in Grafana Alerting UI under folder **Hyperliquid Quant DeFi**).
 
@@ -69,6 +69,7 @@ Warning alerts covered, among others:
 - `HLLiveStopWatchFailing` (the thread that checks the stops of the XS books every 15 seconds fails, or has not finished a pass for 30 minutes)
 - `HLAutopilotDefensiveMode` (the fund spent its loss budget and sells its XS and event books), `HLAutopilotDefensiveOverDay` (still so after a day)
 - `HLDataDiskSpaceLow` (less than `7 GB` free on the disk of the ledgers; the daily copy stops below `5 GB`)
+- `HLWorkerJobSwitchedOff` (a job that was on within the last day is off or gone: a lost environment variable also mutes every other alert about that job)
 
 > **Blind jobs:** a job that gets nothing from its source still exits with `0` and rewrites its artifact. `hl_degradations_total{worker_job,module,op}` counts every such fallback, and `GET /api/v1/scheduler/status` has the same table per job (`degradations`). Before `HLJobSourceDegraded` is loaded, look at `sort_desc(hl_degradation_streak_seconds > 0)` for a week: some sources may be missing all the time, and those want a fix or a silence, not an alert.
 

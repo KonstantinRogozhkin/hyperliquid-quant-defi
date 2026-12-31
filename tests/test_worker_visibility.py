@@ -556,3 +556,59 @@ def test_a_child_gets_the_rest_of_the_grace_after_its_job_has_exited(tmp_path: P
 def test_pid_1_of_the_worker_container_reaps_orphans() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))
     assert compose["services"]["worker"]["init"] is True
+
+
+def _lag(status: dict[str, Any], hours: float, name: str = "j") -> float | None:
+    got = _worker_samples(status, now_utc=T0 + timedelta(hours=hours))
+    return got.get(f'hl_worker_job_phase_lag_seconds{{worker_job="{name}"}}')
+
+
+def test_a_job_that_has_never_started_becomes_late(tmp_path: Path) -> None:
+    job = _job("j", "", cron_expr="30 * * * *", minutes=(30,))
+    status = _worker(tmp_path, job).publish_status(T0)
+    status["jobs"][0]["enabled_since_utc"] = _utc(0)
+    (tmp_path / "paper" / "hl_worker_status.json").write_text(json.dumps(status), encoding="utf-8")
+    # Restarts do not move the moment: with a deploy a day a daily job would never be late.
+    status = _worker(tmp_path, job).publish_status(T0 + timedelta(hours=1))
+    assert status["jobs"][0]["enabled_since_utc"] == _utc(0) and status["jobs"][0]["last_started_at_utc"] is None
+    assert _lag(status, 1.5) is None  # one slot (00:30) is not a stopped job yet
+    assert _lag(status, 1.75) == 1.25 * 3600
+
+
+def test_a_job_switched_on_again_is_not_late_for_the_time_it_was_off(tmp_path: Path) -> None:
+    on = [True]
+    job = _job("j", "", cron_expr="30 21 * * *", minutes=(30,), hours=(21,), is_enabled=lambda: (on[0], "env"))
+    worker = _worker(tmp_path, job)
+    worker._state["j"].update(state="ok", last_started_at_utc=_utc(-2.5), enabled_since_utc=_utc(-100))
+    on[0] = False
+    assert worker.publish_status(T0)["jobs"][0]["enabled_since_utc"] is None
+    on[0] = True
+    status = worker.publish_status(T0 + timedelta(hours=72))
+    status["jobs"][0]["state"] = "ok"
+    assert (_lag(status, 73) or 0.0) <= 120.0
+    assert (_lag(status, 72 + 24) or 0.0) > 120.0  # the first slot after that counts again
+
+
+def test_a_status_file_of_an_older_build_gives_no_false_alarm(tmp_path: Path) -> None:
+    job = _job("j", "", cron_expr="30 * * * *", minutes=(30,))
+    path = tmp_path / "paper" / "hl_worker_status.json"
+    status = _worker(tmp_path, job).publish_status()
+    del status["jobs"][0]["enabled_since_utc"]
+    path.write_text(json.dumps(status), encoding="utf-8")
+    fresh = _parse(_worker(tmp_path, job).publish_status()["jobs"][0]["enabled_since_utc"])
+    assert abs((datetime.now(tz=timezone.utc) - fresh).total_seconds()) < 60
+
+
+def _parse(raw: str) -> datetime:
+    return datetime.strptime(raw, "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+
+
+def test_a_job_switched_off_or_gone_has_an_alert_of_its_own() -> None:
+    prom, graf = _alert_rules()
+    p, g = prom["HLWorkerJobSwitchedOff"], graf["hl-warn-worker-job-switched-off"]
+    # ``unless`` and not ``== 0``: an opt-in job without its variable is not in the list at all.
+    for expr in (" ".join(p["expr"].split()), g["data"][0]["model"]["expr"]):
+        assert "max_over_time(hl_worker_job_enabled[1d])" in expr
+        assert "unless on(worker_job) hl_worker_job_enabled == 1" in expr
+        assert expr.endswith("and on() hl_worker_up == 1")
+    assert p["for"] == g["for"] == "10m"

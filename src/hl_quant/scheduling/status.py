@@ -166,8 +166,10 @@ class StatusMixin(SchedulerBase):
                 "runs_failed": int(prev.get("runs_failed", 0)),
                 "alerted_failed": job.name in self._alerted_failed_jobs,
                 "last_failure_alert_utc": prev_alert_utc if isinstance(prev_alert_utc, str) else None,
+                "enabled_since_utc": prev.get("enabled_since_utc") if prev.get("enabled") else None,
                 "next_run_utc": _fmt_next_run_utc(job.next_run_utc(now)),
             }
+            self._note_gate(self._state[job.name], enabled, reason, now)
             if job.name == "autopilot_allocator" and prev.get("deferred_for"):
                 self._state[job.name]["deferred_for"] = prev["deferred_for"]
 
@@ -180,6 +182,14 @@ class StatusMixin(SchedulerBase):
                 for label, run in prev_partial.items():
                     if isinstance(run, dict) and run.get("alerted_failed"):
                         self._alerted_failed_jobs.add(f"{job.name}:{label}")
+
+    @staticmethod
+    def _note_gate(entry: dict[str, Any], enabled: bool, reason: str, now: datetime) -> None:
+        """Is the job on, why, and since when: a job that has never started is late counting from that moment."""
+        entry["enabled"] = enabled
+        entry["status_reason"] = reason
+        since = entry.get("enabled_since_utc") or now.strftime("%Y-%m-%d %H:%M:%S UTC")
+        entry["enabled_since_utc"] = since if enabled else None
 
     def _run_entry(self, job: JobSpec) -> dict[str, Any]:
         """Where a run of ``job`` is recorded (``_status_lock`` held): the job's entry, or its partial run's own."""
@@ -275,8 +285,7 @@ class StatusMixin(SchedulerBase):
             for job in self.jobs:
                 enabled, reason = job.is_enabled()
                 entry = self._state[job.name]
-                entry["enabled"] = enabled
-                entry["status_reason"] = reason
+                self._note_gate(entry, enabled, reason, now)
                 preserve_forced_once = (
                     target_only == job.name and entry.get("state") in ("running", "ok", "failed", "interrupted")
                 )

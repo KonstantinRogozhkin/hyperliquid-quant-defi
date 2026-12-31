@@ -142,7 +142,7 @@
  "src/hl_quant/portfolio/regimes.py::extract_canonical_regime_features": 220,
  "src/hl_quant/portfolio/yield_stack_mix.py::resolve_held_mix": 263,
  "src/hl_quant/scheduling/runner.py::WorkerScheduler.run_job": 214,
- "src/hl_quant/scheduling/status.py::StatusMixin.publish_status": 238,
+ "src/hl_quant/scheduling/status.py::StatusMixin.publish_status": 237,
  "src/hl_quant/storage/ledger_sqlite.py::compact_and_rollover_db": 209,
  "src/hl_quant/storage/order_ledger.py::OrderLedger._reconcile_on_boot_locked": 325,
  "src/hl_quant/strategy_sandbox.py::evaluate_strategy_full": 367,

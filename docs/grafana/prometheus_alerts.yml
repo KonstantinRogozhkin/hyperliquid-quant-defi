@@ -509,7 +509,7 @@ groups:
           service: hyperliquid-quant-defi
         annotations:
           summary: "Worker job {{ $labels.worker_job }} domain cron phase lag is {{ $value }}s (>120s)"
-          description: "Job ran outside its target market window (e.g. :00 settlement capture) or stopped starting (the lag then counts from its first missed slot). Inspect GET /api/v1/scheduler/status domain_sla_status."
+          description: "Job ran outside its target market window (e.g. :00 settlement capture) or stopped starting, or has never started since it was switched on (the lag then counts from its first missed slot). Inspect GET /api/v1/scheduler/status domain_sla_status."
 
       - alert: HLQuantPaperVsLiveShortfallHigh
         expr: abs(hl_quant_paper_vs_live_shortfall_bps) > 15
@@ -624,3 +624,18 @@ groups:
         annotations:
           summary: "Only {{ $value | humanize1024 }}B are free on the disk of the paper ledgers"
           description: "Below 5 GB (HL_BACKUP_MIN_FREE_GB) the daily copy of the fund stops; on a full disk the fund cannot write its ticks. Look for old container images and logs first."
+
+      - alert: HLWorkerJobSwitchedOff
+        expr: >-
+          (
+            max_over_time(hl_worker_job_enabled[1d]) == 1
+            unless on(worker_job) hl_worker_job_enabled == 1
+          )
+          and on() hl_worker_up == 1
+        for: 10m
+        labels:
+          severity: warning
+          service: hyperliquid-quant-defi
+        annotations:
+          summary: "Worker job {{ $labels.worker_job }} was on within the last day and is off now"
+          description: "A lost environment variable switches a job off and mutes every other alert about it. Compare status_reason of the job in GET /api/v1/scheduler/status with what you wanted. After a change on purpose this alert ends by itself in a day."
