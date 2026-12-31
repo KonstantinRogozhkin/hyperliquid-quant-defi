@@ -9,6 +9,8 @@ import json
 import lzma
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 
 import pytest
@@ -274,6 +276,29 @@ def test_damaged_compressed_day(data: Path) -> None:
     plain.write_bytes(lzma.decompress(whole))  # next to a whole plain file it is written again
     assert closed_days.seal_closed_days(data, first_open_day=OPEN_DAY) == {"files": 1, "errors": []}
     assert lzma.decompress(sealed.read_bytes()) == lzma.decompress(whole) and not plain.exists()
+
+
+def test_runbook_command_prepares_a_rollback_to_a_build_without_compression(tmp_path: Path) -> None:
+    fund = Fund(tmp_path)
+    for _hour in range(24 * 36):
+        fund.tick(TARGET)
+    before, days = _history(tmp_path), sorted(p.name for p in (tmp_path / SNAPSHOTS).iterdir())
+    assert len(days) == 37
+    closed_days.seal_closed_days(tmp_path, first_open_day=arc._utc_day(fund.prev_ms - 3 * DAY))
+    sealed = _names(tmp_path)
+
+    runbook = (ROOT / "docs/wiki/Operations-Crons-and-Runbook.md").read_text(encoding="utf-8")
+    [command] = re.findall(r"python - <<'PY'\n(.*?)\nPY\n", runbook, flags=re.S)
+    assert command.count("/app/data/paper") == 1
+    for _again in range(2):
+        done = subprocess.run([sys.executable, "-"], input=command.replace("/app/data/paper", str(tmp_path)), text=True, check=False)
+        assert done.returncode == 0
+    plain = {n for n in _names(tmp_path) if n.endswith(".jsonl")}
+    assert plain == {f"{SNAPSHOTS}/{day}" for day in days[-31:]}  # as far back as any build reads
+    assert {n: (tmp_path / n).read_bytes() for n in plain} == {n: before[n] for n in plain}
+
+    closed_days.seal_closed_days(tmp_path, first_open_day=arc._utc_day(fund.prev_ms - 3 * DAY))  # the new build is back
+    assert _names(tmp_path) == sealed and _history(tmp_path) == before
 
 
 def test_full_disk_keeps_the_plain_files_and_fails_the_job(data: Path, monkeypatch: pytest.MonkeyPatch) -> None:
