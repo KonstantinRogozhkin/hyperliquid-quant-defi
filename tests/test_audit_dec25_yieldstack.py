@@ -347,7 +347,8 @@ def test_depeg_stop_sells_while_hyperliquid_is_down(
     assert after["risk_telemetry"]["rebalance_skip_reason"] == "stale_prices_stop_only"
     for name in XS_BOOKS:
         was = before["sleeve_allocations_usd"][name]
-        assert after["sleeve_allocations_usd"][name] == pytest.approx(was * 1.0005, rel=1e-6)
+        # The mark, plus half an hour of yield on the basket's idle margin: cents.
+        assert 0.0 < after["sleeve_allocations_usd"][name] - was * 1.0005 < 0.05
 
     # The stop is done: with Hyperliquid still down the fund waits for prices again.
     watch(now + 3 * MIN_MS, {})

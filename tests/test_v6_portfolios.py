@@ -20,6 +20,7 @@ from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.common.v6_books import BASIS, CLV, NFRC, PRIVATE, SHOCK, V6_ARMS, VR
 from hl_quant.portfolio.coin_risk import CoinRisk
+from tests.live_fund import live_fund_config
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 SPECS = [s for s in load_portfolio_specs(CONFIG) if s.cohort == "v6"]
@@ -73,7 +74,7 @@ def test_v6_tick_risk_watch_and_replay_are_isolated(tmp_path):
         write_json_atomic(root / path / "state.json", book(T, coin))
     write_json_atomic(root / PRIVATE / "basis/state.json", {**book(T, "ETH"), "positions": []})
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    cfg = AutopilotConfig(enforce_readiness_caps=False)
+    cfg = live_fund_config()
     for hour in (0, 1):
         result = run_portfolio_ticks(root, cfg, MARKET, SPECS, now_ms=T + hour * 3600000)
         assert {v["status"] for v in result.values()} == {"ok"}

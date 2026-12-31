@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -15,13 +16,18 @@ from hl_quant import hl_autopilot as ap
 from hl_quant.autopilot.rebalance_costs import RebalanceCosts
 from hl_quant.portfolio.yield_stack_mix import (
     InstrumentQuote,
+    PtMark,
     YieldStackMix,
     YieldStackSwitchPolicy,
     parse_instrument_quote,
+    pt_loop_apr_pct,
     pt_price,
     resolve_held_mix,
+    series_mark,
     target_mix,
 )
+from tests.test_audit_dec24_allocator import DAY_MS, T0, _lot, _mix
+from tests.test_pt_costs_and_cash_entry import LIMUSD, SUSDX, _quote
 
 T0_INFO = {
     "apr_pct": 7.0,
@@ -430,3 +436,76 @@ def test_forced_cap_trims_only_breaching_issuer_without_rebuilding_stack() -> No
     # 25 bps exit leg cost on the trimmed excess only (~$4 vs ~$540 full rebuild).
     assert mix.switch_cost_usd == pytest.approx(alloc_usd * expected_trim * 25.0 / 1e4, abs=0.05)
     assert mix.switch_cost_usd < 15.0
+
+
+# --------------------------------------------------------------------------- what a lot earns and what may replace it
+
+LOOP = "Pendle PT-sUSDx Loop 2x (Ethereum)"
+FLOATING = {**_lot(LIMUSD, 10.0, None), "chain": "HyperEVM"}
+
+
+def _limusd(apr: float) -> InstrumentQuote:
+    return _quote(LIMUSD, "liminal", apr, None, "HyperEVM")
+
+
+def test_cash_inside_the_stack_earns_the_tier0_rate() -> None:
+    def earned(tier0: float) -> float:
+        mix = _mix({"liminal": 0.4}, {"liminal": FLOATING}, {"liminal": 10.0}, [_limusd(10.0)], tier0_apr_pct=tier0, entries_open=False)
+        return mix.period_return
+
+    assert earned(8.76) - earned(0.0) == pytest.approx(0.6 * 0.0876 / 8760.0, rel=1e-6)
+
+
+def test_no_switch_while_the_price_of_an_issuer_is_unknown() -> None:
+    quotes = [_quote(SUSDX, "axis", 25.0, 90.0), _limusd(6.0)]
+    better: dict[str, Any] = {"target_fractions": {"axis": 1.0}, "target_apr_pct": 25.0}
+    args = ({"liminal": 1.0}, {"liminal": FLOATING}, {"axis": 25.0, "liminal": 6.0}, quotes)
+    assert _mix(*args, **better).reason == "switch_payback"
+    waiting = _mix(*args, unquoted=["usdai"], **better)
+    assert waiting.reason == "held_unquoted(usdai)" and waiting.switch_cost_usd == 0.0
+
+
+@pytest.mark.parametrize(("issuer_pays", "earns"), [(14.0, 10.0), (6.0, 6.0)])
+def test_a_floating_lot_without_a_quote_earns_no_more_than_it_did(issuer_pays: float, earns: float) -> None:
+    mix = _mix({"liminal": 1.0}, {"liminal": FLOATING}, {"liminal": issuer_pays}, [], entries_open=False)
+    assert mix.lots["liminal"]["mark_apr_pct"] == earns
+
+
+def test_a_lot_is_priced_by_its_own_series_only() -> None:
+    lot = _lot(SUSDX, 12.0, 30.0)
+    other, own = PtMark(SUSDX, 25.0, int(T0 + 90 * DAY_MS)), PtMark(SUSDX, 13.0, int(T0 + 31 * DAY_MS))
+    assert series_mark([other], lot) is None
+    assert series_mark([other, own], lot) is own
+
+
+def test_a_switch_keeps_the_rate_and_maturity_of_a_lot_it_does_not_trade() -> None:
+    lots = {"axis": {**_lot(SUSDX, 12.0, 90.4), "entry_apr_pct": 14.0}, "liminal": FLOATING}
+    quotes = [_quote(SUSDX, "axis", 12.0, 90.0), _limusd(3.0)]
+    mix = _mix(
+        {"axis": 0.5, "liminal": 0.5}, lots, {"axis": 12.0, "liminal": 3.0}, quotes, target_fractions={"axis": 1.0}, target_apr_pct=12.0,
+    )  # fmt: skip
+    assert mix.reason == "switch_payback" and set(mix.lots) == {"axis"}
+    assert mix.lots["axis"]["entry_apr_pct"] == 14.0 and mix.lots["axis"]["maturity_ms"] == lots["axis"]["maturity_ms"]
+
+
+@pytest.mark.parametrize(("over_plain", "kept"), [(0.5, False), (1.5, True)])
+def test_a_blocked_loop_must_beat_the_plain_pt_by_a_point(over_plain: float, kept: bool) -> None:
+    """Leverage and a loan that can no longer be reopened are paid for with at least 1% a year."""
+    plain = 12.0
+    borrow = next(b / 100 for b in range(2_000) if pt_loop_apr_pct(plain, b / 100, 2.0) <= plain + over_plain)
+    lot = {**_lot(LOOP, plain + over_plain, 90.0), "pt_yield_pct": plain, "borrow_apr_pct": borrow}
+    blocked = InstrumentQuote(LOOP, "axis", plain + over_plain, True, "Ethereum", 90.0, borrow, False)
+    held: dict[str, Any] = {"target_fractions": {"axis": 1.0}, "target_apr_pct": plain}
+    args = ({"axis": 1.0}, {"axis": lot}, {"axis": plain}, [_quote(SUSDX, "axis", plain, 90.0), blocked])
+    assert (_mix(*args, **held).lots["axis"]["instrument"] == LOOP) is kept
+    if not kept:
+        # Under a halt it still leaves, and nothing is opened in its place.
+        halted = _mix(*args, entries_open=False, **held)
+        assert halted.reason == "forced_blocked_loop(axis)" and halted.fractions == {}
+
+
+def test_a_loop_pays_the_swap_on_all_its_collateral() -> None:
+    lot = {**_lot(LOOP, 15.0, 90.0), "pt_yield_pct": 12.0, "borrow_apr_pct": 8.0}
+    mark = PtMark(SUSDX, 12.0, int(T0 + 90 * DAY_MS), swap_bps=20.0)
+    mix = _mix({"axis": 1.0}, {"axis": lot}, {"axis": 12.0}, [_quote(SUSDX, "axis", 12.0, 90.0)], marks=[mark], entries_open=False)
+    assert mix.lots["axis"]["instrument"] == LOOP and mix.lots["axis"]["swap_bps"] == 40.0

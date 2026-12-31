@@ -20,7 +20,6 @@ import pytest
 
 from hl_quant import hl_hyperevm_yield_stack as ys
 from hl_quant.autopilot import market_data, rebalance_decision, risk_budget, tick as tick_mod
-from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.evidence_allocation import sleeve_evidence
 from hl_quant.autopilot.expected_returns import realized_track_apr_pct
 from hl_quant.autopilot.portfolios.runner import read_tick_snapshot, write_tick_snapshot
@@ -47,6 +46,7 @@ from hl_quant.portfolio.yield_stack_mix import (
     resolve_held_mix,
 )
 from hl_quant.scheduler import JobSpec, WorkerScheduler, build_job_specs
+from tests.live_fund import live_fund_config, xs_leg
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_MS = 60_000
@@ -56,14 +56,7 @@ T0 = 20_500 * DAY_MS + 8 * HOUR_MS
 RESERVE, STACK = "tier0_lending_reserve", "hyperevm_yield_stack"
 XS_BOOKS = ("xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper")
 NAV = 250_000.0
-# The live fund's flags that matter here (config/strategies/autopilot.yaml).
-CFG = AutopilotConfig(
-    min_rebalance_interval_hours=12, rebalance_deadband_pct=5, rebalance_l1_deadband_pct=10,
-    max_rebalance_step_weight=0.12, max_yield_stack_weight=0.55, max_single_protocol_yield_stack_weight=0.2,
-    min_tier0_reserve_weight=0.05, min_lookthrough_tier0_weight=0.05, max_tier0_reserve_weight=0.08,
-    use_sleeve_maker_rebalance_costs=True, sweep_all_idle_cash=True, reserve_to_alpha_cooldown_hours=4,
-    reserve_to_alpha_deadband_pct=3, enable_scoped_cap_remediation=True,
-)
+CFG = live_fund_config()
 
 
 # --------------------------------------------------------------------------- one tick of the live policy
@@ -107,7 +100,7 @@ class Fund:
 
     def write_books(self, equity: float = 100_000.0, ts_ms: int = T0) -> None:
         for i, name in enumerate(XS_BOOKS):
-            legs = {f"C{i}{j}": {"coin": f"C{i}{j}", "signed_notional_usd": (1 if j % 2 else -1) * equity * 0.01} for j in range(10)}
+            legs = {f"C{i}{j}": xs_leg(f"C{i}{j}", (1 if j % 2 else -1) * equity * 0.01) for j in range(10)}
             write_json_atomic(self.root / f"hl_{name}/state.json", {"equity_usd": equity, "last_tick_ms": ts_ms - MIN_MS, "positions": legs})
 
     def tick(self, hour: float, sleeves: dict[str, dict[str, Any]]) -> dict[str, Any]:

@@ -229,7 +229,7 @@ def test_fund_sells_a_broken_issuer_out_of_cycle_and_books_the_loss(
     assert mix["reason"] == "forced_depeg(axis)" and after["risk_telemetry"]["nav_guard_triggered"] is False
     lost = before["gross_equity_usd"] - after["gross_equity_usd"]
     assert lost == pytest.approx(held_usd * (1 - price * (1 - SWAP_COST)), rel=0.02)
-    assert "axis" not in after["yield_stack_held_mix"] and list(after["yield_stack_stops"]) == ["axis"]
+    assert "axis" not in after["yield_stack_held_mix"] and after["yield_stack_stops"] == {"axis": after["last_tick_ms"]}
     assert {p: lot["instrument"] for p, lot in after["yield_stack_held_lots"].items()} == others
     assert not _urgent(book, second + 4 * MIN_MS)  # sold once
 
@@ -339,6 +339,17 @@ def test_weak_issuer_is_not_offered_and_a_held_one_is_not_topped_up() -> None:
     topped = shares_after_transfer(shares, IssuerPegs(no_buy=frozenset({"axis"})), before_usd=80_000.0, after_usd=100_000.0)
     assert topped == {"axis": pytest.approx(0.32), "tori": 0.6}  # still $32k of axis
     assert shares_after_transfer(shares, IssuerPegs(no_buy=frozenset({"axis"})), before_usd=100_000.0, after_usd=80_000.0) == shares
+
+
+@pytest.mark.parametrize(("name", "leverage"), [("Pendle PT-sUSDx (Ethereum)", 1), ("Pendle PT-sUSDx Loop 2x (Ethereum)", 2)])
+def test_the_stop_books_the_gap_on_all_the_collateral(name: str, leverage: int) -> None:
+    """A 2x loop holds two dollars of the coin per dollar of its own, so a sale at $0.90 costs it 20%."""
+    lot = {**_lot(name, 14.0, 90.0), "pt_yield_pct": 12.0, "borrow_apr_pct": 8.0}
+    pegs = IssuerPegs(marks={"axis": 1.0}, no_buy=frozenset({"axis"}), exits={"axis": 0.90}, settled=frozenset({"axis"}))
+    mix = _mix({"axis": 1.0}, {"axis": lot}, {"axis": 14.0}, [], pegs=pegs, target_fractions={}, target_apr_pct=6.0)
+    assert mix.stopped == ("axis",) and mix.fractions == {}
+    assert mix.switch_cost_usd == pytest.approx(100_000.0 * leverage * 0.10, rel=1e-3)
+    assert mix.settled_return == pytest.approx(-leverage * 0.10, rel=1e-3)  # the NAV guard judges the rest
 
 
 def test_a_stopped_issuer_returns_a_week_after_its_coin_did() -> None:
