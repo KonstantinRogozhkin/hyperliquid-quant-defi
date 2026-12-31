@@ -6,13 +6,16 @@ under ``config/portfolios/autopilot.yaml`` with the reserve guard on, and the vi
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 import json
 from pathlib import Path
+import shutil
 from typing import Any
 
 import pytest
 
+from hl_quant.autopilot import tick as tick_mod
+from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec, load_portfolio_specs, primary_policy
 from hl_quant.autopilot.risk_budget import AllocationBudget, FixedTargetPolicy, PaperRiskPolicy, check_paper_book
@@ -20,6 +23,7 @@ from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.domain.strategy_registry import allocator_tick_dirs
 from hl_quant.hl_cex_dex_paper import CexDexPaperConfig, run_cex_dex_paper_tick
 from hl_quant.hl_xs_funding_shock_paper import run_xs_funding_shock_paper_tick
 from tests.test_audit_dec24_allocator import CFG, HOUR_MS, MIN_MS, NAV, RESERVE, ROOT, _reserve_inputs
@@ -198,3 +202,71 @@ def test_every_policy_leaves_a_book_without_a_record_unfunded(desk: Desk) -> Non
     state = desk.tick("arena_llm_claude", 0)
     assert state["target_weights"]["micro_alpha_paper"] == 0.0 and _weight(state, "micro_alpha_paper") == 0.0
     assert _weight(state, CEX) > 0.05
+
+
+# --------------------------------------------------------------------------- the book of a funded sleeve is gone
+
+
+def _files(root: Path, pid: str) -> dict[str, bytes]:
+    store = portfolio_store(root, pid).root
+    return {name: (store / name).read_bytes() for name in ("state.json", "ticks.parquet")}
+
+
+def test_the_fund_does_not_sell_a_book_whose_file_is_missing(desk: Desk) -> None:
+    desk.write_books(0)
+    held = _weight(desk.tick_fund(0), CEX)
+    assert held > 0.05
+    before = _files(desk.root, "autopilot")
+    desk.write_books(1)
+    ledger = desk.cex_ledger()
+    ledger.rename(ledger.with_suffix(".lost"))
+    with pytest.raises(ValueError, match=CEX):
+        desk.tick_fund(1)
+    assert _files(desk.root, "autopilot") == before
+    ledger.with_suffix(".lost").rename(ledger)
+    after = desk.tick_fund(1)
+    assert _weight(after, CEX) == pytest.approx(held, abs=1e-4)
+    assert after["cum_rebalance_cost_usd"] == json.loads(before["state.json"])["cum_rebalance_cost_usd"]
+    assert after["sleeve_cum_pnl_usd"][CEX] > 0.0  # the interval's P&L is kept
+
+
+def test_a_missing_book_stops_only_the_portfolios_that_hold_it(desk: Desk) -> None:
+    """``trial_a`` is the control arm without a risk policy."""
+    holders, others = (VIRTUAL, "trial_a"), ("no_cex",)
+    spec = desk.specs[VIRTUAL]
+    assert isinstance(spec.policy, VolTargetSharpePolicy)
+    allowed = tuple(name for name in spec.policy.selection.allowed if name != CEX)
+    policy = replace(spec.policy, selection=replace(spec.policy.selection, allowed=allowed))
+    desk.specs["no_cex"] = replace(spec, id="no_cex", policy=policy)
+    desk.write_books(0)
+    assert {r["status"] for r in desk.tick_virtual(0, *holders, *others).values()} == {"ok"}
+    held = {pid: _weight(desk.state(pid), CEX) for pid in (*holders, *others)}
+    assert all(held[pid] > 0.05 for pid in holders) and all(held[pid] == 0.0 for pid in others)
+    before = {pid: _files(desk.root, pid) for pid in holders}
+    desk.write_books(1)
+    ledger = desk.cex_ledger()
+    ledger.rename(ledger.with_suffix(".lost"))
+    result = desk.tick_virtual(1, *holders, *others)
+    assert {pid: r["status"] for pid, r in result.items()} == {**dict.fromkeys(holders, "failed"), **dict.fromkeys(others, "ok")}
+    assert {pid: _files(desk.root, pid) for pid in holders} == before
+    ledger.with_suffix(".lost").rename(ledger)
+    desk.write_books(2)
+    assert {r["status"] for r in desk.tick_virtual(2, *holders, *others).values()} == {"ok"}
+    for pid in holders:
+        assert _weight(desk.state(pid), CEX) == pytest.approx(held[pid], abs=0.002), pid
+
+
+def test_the_money_of_a_strategy_removed_from_the_registry_returns_to_the_reserve(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desk.write_books(0)
+    before = desk.tick_fund(0)
+    assert _weight(before, CEX) > 0.05
+    kept = {name: folder for name, folder in allocator_tick_dirs().items() if name != CEX}
+    monkeypatch.setattr(tick_mod, "allocator_tick_dirs", lambda: kept)
+    desk.write_books(1)
+    shutil.rmtree(desk.cex_ledger().parent)
+    after = desk.tick_fund(1)
+    assert _weight(after, CEX) == 0.0
+    assert _weight(after, RESERVE) == pytest.approx(_weight(before, RESERVE) + _weight(before, CEX), abs=0.001)
+    assert after["net_equity_usd"] == pytest.approx(before["net_equity_usd"], abs=30.0)

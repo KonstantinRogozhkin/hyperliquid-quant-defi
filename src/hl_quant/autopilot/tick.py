@@ -40,10 +40,9 @@ from hl_quant.autopilot.state import (
     _load_or_init_autopilot_state,
 )
 from hl_quant.autopilot.tick_inputs import TickContext, _backfill_tick_history, _load_tick_market, _read_tick_sleeves
-from hl_quant.common.io import write_json_atomic
+from hl_quant.common.io import dict_or_empty, write_json_atomic
 from hl_quant.common.num import as_float, as_int
-from hl_quant.common.state_io import read_state
-from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
+from hl_quant.domain.strategy_registry import allocator_tick_dirs
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers, with_issuer_pegs
 from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
 from hl_quant.portfolio.pt_series import with_pt_series
@@ -92,6 +91,18 @@ def run_autopilot_tick(
             market_snapshot=market_snapshot,
             sleeve_snapshot=sleeve_snapshot,
         )
+
+
+def _require_funded_books(state: dict[str, Any], sleeves: dict[str, dict[str, Any]]) -> None:
+    """Stop the tick when a book the fund holds money in is missing or cannot be read.
+
+    Such a book looks like an empty sleeve, which is sold outside the cooldown and the payback gate with the interval's
+    P&L lost. A strategy that left the registry has no book to wait for: its money goes back to the reserve.
+    """
+    held = dict_or_empty(state.get("sleeve_allocations_usd"))
+    unread = [name for name in allocator_tick_dirs() if as_float(held.get(name)) > 1.0 and name not in sleeves]
+    if unread:
+        raise ValueError(f"Missing or unusable checkpoint of a funded sleeve: {', '.join(unread)}")
 
 
 def _run_autopilot_tick_locked(
@@ -144,12 +155,8 @@ def _run_autopilot_tick_locked(
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
     sleeves = _read_tick_sleeves(data_root, cfg) if sleeve_snapshot is None else sleeve_snapshot
-    for name, folder in telemetry_sleeve_folders().items() if risk_policy else ():
-        # An unread ledger looks like an empty sleeve, which is sold outside the cooldown and the payback gate with
-        # the interval's P&L lost. XS baskets already stop the tick the same way (``marked_xs_book``).
-        funded = as_float((state.get("sleeve_allocations_usd") or {}).get(name)) > 1.0
-        if funded and name not in sleeves and read_state(data_root / folder / "state.json"):
-            raise ValueError(f"Unusable funded sleeve checkpoint for {name}")
+    if risk_policy or sleeve_snapshot is not None:  # the trial's control arm has no policy, only the shared snapshot
+        _require_funded_books(state, sleeves)
     reserve_info = sleeves.get(RESERVE)
     if cfg.hold_yield_stack_mix and isinstance(reserve_info, dict):
         quoted = carry_unquoted_held_lots(state, reserve_info, now_ms=ts_ms)

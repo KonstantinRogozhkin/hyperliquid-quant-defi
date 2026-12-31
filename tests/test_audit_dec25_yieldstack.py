@@ -275,14 +275,16 @@ def test_a_drained_series_of_a_held_issuer_is_still_read(tmp_path: Path) -> None
     assert source.quotes == 0
 
 
-def _outage_tick(book: Fund, now_ms: int, requests: list[str], *, up: dict[str, float] | None = None) -> dict[str, Any]:
+def _outage_tick(
+    book: Fund, now_ms: int, requests: list[str], *, up: dict[str, float] | None = None, held: tuple[str, ...] = ()
+) -> dict[str, Any]:
     def handler(req: httpx.Request) -> httpx.Response:
         kind = json.loads(req.content)["type"]
         requests.append(kind)
         return httpx.Response(200, json={k: str(v) for k, v in up.items()}) if up and kind == "allMids" else httpx.Response(500)
 
     sleeves = {"cex_dex_paper": _sleeve(3, 8, 1, apr_pct=3.0), "micro_alpha_paper": _sleeve(35, 8, 2)}
-    sleeves |= {name: _sleeve(7, 8, 5 + i) for i, name in enumerate(XS_BOOKS)}
+    sleeves |= {name: _sleeve(7, 8, 5 + i) for i, name in enumerate((*XS_BOOKS, *held))}
     sleeves[RESERVE] = collect_desk_sleeve_metrics(book.root)[RESERVE]
     market: dict[str, Any] = {}
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
@@ -400,7 +402,7 @@ def test_a_stop_without_prices_moves_nothing_else_in_normal_mode(
         source.read(book.root, _at(1.5) + k * SAMPLE_INTERVAL_MS)
     now = _at(1.5) + SAMPLE_INTERVAL_MS + MIN_MS
     risk_budget.check_paper_book(book.root, now_ms=now, mids={}, policy=book.policy)
-    after = _outage_tick(book, now + 1000, [])
+    after = _outage_tick(book, now + 1000, [], held=("hip3_paper",))
     assert after["risk_telemetry"]["yield_stack_mix"]["reason"] == "forced_depeg(usdai)"
     assert after["risk_telemetry"]["loss_budget"]["mode"] == "normal"
     assert after["sleeve_allocations_usd"]["hip3_paper"] == 1000.0
