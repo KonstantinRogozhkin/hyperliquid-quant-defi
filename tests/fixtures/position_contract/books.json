@@ -2425,6 +2425,7 @@
           "mark_price_usd": 400.0,
           "net_pnl_usd": 10.0,
           "entry_iv_pct": 55.0,
+          "last_spot_px": 50000.0,
           "delta": 0.22
         }
       ]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any
 
 from hl_quant.autopilot.allocation_limits import AllocationSnapshot
@@ -49,6 +50,10 @@ class RebalanceCosts:
     stack_bps: float | None = None
     # One-way cost of Crisis-CTA's whole book at this tick's weights, in bps of its capital.
     cta_bps: float = 0.0
+    # ``portfolio.pt_series.unbooked_loss``: a loss on PT lots that is not in their marks yet.
+    stack_unbooked: tuple[float, float] = (math.inf, 0.0)
+    # ``portfolio.pt_series.stack_sale``: dollars of the stack in the order they leave it, each with its one-way cost in bps.
+    stack_sale: tuple[tuple[float, float], ...] = ()
 
     def bps(self, k_name: str) -> float:
         if self.cfg.use_sleeve_maker_rebalance_costs:
@@ -75,7 +80,7 @@ class RebalanceCosts:
     def yield_stack_leg_cost_usd(self, amount_usd: float) -> float:
         """One-way cost of moving ``amount_usd`` into or out of the Yield Stack (bridge, PT swap, mint/redeem).
 
-        A slice of the stack is a slice of each lot, so it costs what the lots cost by share. 0 when
+        Money that comes in is spread over the lots, so it costs what the lots cost by share. 0 when
         ``yield_stack_rebalance_cost_bps`` is 0 (legacy: the stack counted as a free reserve).
         """
         flat = max(0.0, float(self.cfg.yield_stack_rebalance_cost_bps))
@@ -83,10 +88,18 @@ class RebalanceCosts:
 
     def yield_stack_flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], gross_usd: float) -> float:
         """Cost of the stack's own leg in a rebalance. The stack stays in ``reserves`` so the
-        trading-fee sum never counts it; this charges its leg instead.
+        trading-fee sum never counts it; this charges its leg instead. The cash of the stack leaves first and for free,
+        lots whose loss is not booked yet leave last (``portfolio.issuer_peg.shares_after_transfer``), and what is
+        sold of them pays that loss here.
         """
-        dw = abs(as_float(tgt_w.get("hyperevm_yield_stack")) - as_float(act_w.get("hyperevm_yield_stack")))
-        return self.yield_stack_leg_cost_usd(max(0.0, gross_usd) * dw)
+        sold = as_float(act_w.get("hyperevm_yield_stack")) - as_float(tgt_w.get("hyperevm_yield_stack"))
+        booked_first, loss = self.stack_unbooked
+        gross = max(0.0, gross_usd)
+        left, cost = gross * abs(sold), 0.0
+        for usd, bps in self.stack_sale if sold > 0.0 else ():
+            cost += min(left, usd) * bps / 1e4
+            left -= min(left, usd)
+        return cost + self.yield_stack_leg_cost_usd(left) + loss * max(0.0, gross * sold - booked_first)
 
     def cta_flow_cost_usd(self, tgt_w: dict[str, float], act_w: dict[str, float], gross_usd: float) -> float:
         """Cost of giving Crisis-CTA more or less capital: every leg of its book is traded in proportion.

@@ -315,7 +315,7 @@ def _execution_targets(
             eff_target_weights = dict(limits.held)
             dust_unwound_sleeves = []
             budget_trim_only = True
-        eff_target_weights = limits.budget.limit(eff_target_weights, limits.held)
+    eff_target_weights = limits.clip(eff_target_weights)
     return ExecutableTransfers(
         eff_target_weights=eff_target_weights,
         scoped_cap_remediation_only=scoped_cap_remediation_only,
