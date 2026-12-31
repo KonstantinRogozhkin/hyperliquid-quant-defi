@@ -243,9 +243,13 @@ class ReconciliationBridgeResponse(_FlexibleModel):
     live_return_bps: float
     total_tracking_diff_bps: float
     bridge_components_bps: BridgeComponentsModel
+    not_measured_components: list[str] = Field(
+        default_factory=list,
+        description="Keys of ``bridge_components_bps`` that are 0 because nobody measures them, not because they are 0.",
+    )
     worst_offenders: list[BridgeOffenderModel] = Field(default_factory=list)
     data_completeness: dict[str, bool] = Field(default_factory=dict)
-    model_config = _always_sent("window_note", "worst_offenders", "data_completeness")
+    model_config = _always_sent("window_note", "not_measured_components", "worst_offenders", "data_completeness")
 
 
 class TkanHealthModel(_FlexibleModel):

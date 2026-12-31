@@ -35,9 +35,14 @@ def read_document(path: Path) -> dict[str, Any]:
     return doc
 
 
-def session_vol_book(data_root: Path, *, now_ms: int, btc_dvol: float, exit_only: bool = False) -> dict[str, Any]:
-    """Run one hour of the XS session-vol book, the second local source of BTC DVOL, and return its state."""
-    ctxs, candles, funding = make_synthetic_market(now_ms, n_hours=400)
+def session_vol_book(
+    data_root: Path, *, now_ms: int, btc_dvol: float = 60.0, exit_only: bool = False, seed: int = 0
+) -> dict[str, Any]:
+    """Run one tick of the XS session-vol book (the second local source of BTC DVOL) and return its state.
+
+    Another ``seed`` is another market, so that the book trades and earns between two ticks.
+    """
+    ctxs, candles, funding = make_synthetic_market(now_ms, n_hours=400, seed_offset=seed)
     result = run_xs_session_vol_paper_tick(
         state_dir=data_root / "hl_xs_session_vol_paper",
         now_ms=now_ms,
