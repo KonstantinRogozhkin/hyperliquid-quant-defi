@@ -45,7 +45,8 @@ def test_loss_latch_uses_utc_open_not_high_of_day():
     assert watch["mode"] == "defensive"
     assert mark(watch, 250000.0)["mode"] == "defensive"
     assert mark(watch, 250000.0, T0 + DAY_MS)["mode"] == "normal"
-    assert mark(mark({}, 251500.0), 250000.0, T0 + DAY_MS)["mode"] == "defensive"
+    high = mark(mark({}, 250600.0), 251200.0)  # ordinary rises: each is a peak at once
+    assert high["peak_net_usd"] == 251200.0 and mark(high, 249900.0, T0 + DAY_MS)["mode"] == "defensive"
 
 
 def test_budget_protects_paired_hedges_and_limits_net_coin(tmp_path):

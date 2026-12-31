@@ -64,6 +64,9 @@ MODES = ("normal", "freeze", "defensive")
 FREEZE_LOSS = 0.001
 DEFENSIVE_LOSS = 0.002
 DEFENSIVE_DRAWDOWN = 0.005
+# Largest rise of NAV in one tick that counts as a new peak at once. The largest in a month of the 41 journals of
+# production was 0.28%, so a real fall is measured from the same peak as before.
+PEAK_STEP = 0.005
 # Safety ceilings on the limits of every portfolio file (config/portfolios/*.yaml), the live fund's
 # included. They sit at profile F, the largest risk budget the fund owner approved (2026-12-16). A file
 # above any of them is rejected (PortfolioConfigError) and the fund does not tick on it: raising a ceiling
@@ -299,6 +302,7 @@ def opening_budget(
     budget: dict[str, Any] = {}
     for tick_ms, net in today[["tick_ms", "net_equity_usd"]].itertuples(index=False, name=None):
         budget = loss_budget(budget, now_ms=int(tick_ms), prev_net=base, marked_net=float(net), policy=policy)
+        base = float(net)
     return budget
 
 
@@ -313,16 +317,21 @@ def loss_budget(
 ) -> dict[str, Any]:
     """Latch breaches through UTC midnight, including across retries and worker restarts.
 
-    ``accepted=False`` marks the minute watch's estimate, which no NAV guard has checked. A fall in it tightens the
-    mode at once, but it never raises the peak: nothing lowers the peak, so one false price would keep the fund
-    defensive for good.
+    Nothing ever lowers the peak, so one false price in it would keep the fund defensive for good. A fall tightens the
+    mode at once whatever it was read from, but only the NAV of a tick raises the peak: an ordinary rise right away, a
+    jump above ``PEAK_STEP`` once a second tick has held it. ``accepted=False`` marks the minute watch's estimate,
+    which no NAV guard has checked: it never does.
     """
     limits = policy or PaperRiskPolicy()
     day = now_ms // DAY_MS
     same_day = as_int(previous.get("day_utc"), -1) == day
     opening = as_float(previous.get("opening_net_usd"), prev_net) if same_day else prev_net
     opening = max(1.0, opening)
-    peak = max(prev_net, as_float(previous.get("peak_net_usd")), marked_net if accepted else 0.0)
+    peak = as_float(previous.get("peak_net_usd")) or prev_net
+    if accepted:
+        peak = max(peak, min(prev_net, marked_net))
+        if marked_net <= peak * (1.0 + min(PEAK_STEP, limits.defensive_drawdown / 2.0)):
+            peak = max(peak, marked_net)
     intraday = (opening - marked_net) / opening
     drawdown = max(0.0, peak - marked_net) / max(peak, 1.0)
     level = (

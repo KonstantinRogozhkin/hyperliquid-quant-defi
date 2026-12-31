@@ -21,7 +21,7 @@ from hl_quant.autopilot import tick as tick_mod
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec, load_portfolio_specs, primary_policy
 from hl_quant.autopilot.reserve_guard import ReserveGuard
-from hl_quant.autopilot.risk_budget import AllocationBudget, FixedTargetPolicy, PaperRiskPolicy, check_paper_book, hold_frozen
+from hl_quant.autopilot.risk_budget import AllocationBudget, FixedTargetPolicy, PaperRiskPolicy, check_paper_book, hold_frozen, loss_budget
 from hl_quant.autopilot.sleeve_metrics import collect_desk_sleeve_metrics
 from hl_quant.autopilot.tick import run_autopilot_tick
 from hl_quant.common.io import read_json_safe, write_json_atomic
@@ -92,16 +92,18 @@ class Desk:
             data_root=self.root, cfg=CFG, now_ms=now, risk_policy=primary_policy(ROOT / "config"), market_snapshot=market
         )["state"]
 
-    def tick_virtual(self, h: int, *ids: str) -> dict[str, Any]:
-        now = T0 + h * HOUR_MS + MIN_MS
+    def tick_virtual(self, h: float, *ids: str, **mids: float) -> dict[str, Any]:
+        now = T0 + int(h * HOUR_MS) + MIN_MS
         _reserve_inputs(self.root, now)
+        market = self.market()
+        market["mids"].update(mids)
         specs: list[PortfolioSpec] = [self.specs[pid] for pid in ids]
-        return run_portfolio_ticks(self.root, CFG, self.market(), specs, now_ms=now)
+        return run_portfolio_ticks(self.root, CFG, market, specs, now_ms=now)
 
-    def tick(self, pid: str, h: int) -> dict[str, Any]:
+    def tick(self, pid: str, h: float, **mids: float) -> dict[str, Any]:
         if pid == "autopilot":
-            return self.tick_fund(h)
-        run = self.tick_virtual(h, pid)[pid]
+            return self.tick_fund(h, **mids)
+        run = self.tick_virtual(h, pid, **mids)[pid]
         state = self.state(pid)
         assert run["status"] == "ok" and run.get("frozen_books", []) == sorted(state["risk_telemetry"].get("frozen_books") or {})
         return state
@@ -156,6 +158,38 @@ def test_a_real_fall_still_turns_the_watch_defensive_in_the_same_minute(desk: De
     assert policy is not None
     assert fall["budget"]["daily_pnl_usd"] < -policy.defensive_loss * NAV and fall["budget"]["mode"] == "defensive"
     assert desk.watch(pid, 0.6)["budget"]["mode"] == "defensive"  # latched until midnight, prices back or not
+
+
+@pytest.mark.parametrize("pid,times", [("autopilot", 15), ("trial_n", 2.5)])  # drawdown limits of 2.5% and 1%
+def test_a_false_price_accepted_by_one_tick_does_not_stay_in_the_peak(desk: Desk, pid: str, times: float) -> None:
+    desk.write_books(0)
+    desk.tick(pid, 0)
+    false = desk.tick(pid, 0.5, HYPE=MIDS["HYPE"] * times)
+    jump = false["net_equity_usd"]
+    assert jump > 1.025 * NAV and not false["risk_telemetry"]["nav_guard_triggered"]
+    for h in (1, 2, 25, 49):
+        desk.write_books(int(h))
+        budget = desk.tick(pid, h)["risk_telemetry"]["loss_budget"]
+        assert budget["peak_net_usd"] < jump - 0.01 * NAV and budget["mode"] == "normal", (h, budget)
+
+
+def test_a_jump_becomes_the_peak_on_the_second_tick_that_holds_it() -> None:
+    policy = primary_policy(ROOT / "config")
+
+    def path(*nets: float, start: float = NAV) -> dict[str, Any]:
+        budget: dict[str, Any] = {}
+        for k, net in enumerate(nets):
+            budget = loss_budget(budget, now_ms=T0 + k * MIN_MS, prev_net=nets[k - 1] if k else start, marked_net=net, policy=policy)
+        return budget
+
+    assert path(NAV * 1.004)["peak_net_usd"] == NAV * 1.004  # an ordinary rise counts at once
+    assert path(NAV * 1.004, NAV * 1.004 * 0.974)["mode"] == "defensive"
+    assert path(NAV * 1.03)["peak_net_usd"] == NAV
+    assert path(NAV * 1.03, NAV)["drawdown_pct"] == 0.0  # it was gone on the next tick
+    held = path(NAV * 1.03, NAV * 1.028)
+    assert held["peak_net_usd"] == pytest.approx(NAV * 1.028)
+    assert path(NAV * 1.03, NAV * 1.028, NAV * 1.002)["mode"] == "defensive"  # a real rise given back
+    assert path(NAV * 0.99)["mode"] == "defensive" and path(NAV * 0.995)["mode"] == "freeze"  # the loss of the day waits for nothing
 
 
 def test_drawdown_from_an_accepted_peak_binds_in_the_watch(desk: Desk) -> None:
