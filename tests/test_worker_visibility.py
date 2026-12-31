@@ -5,13 +5,18 @@ Jobs here are real child processes of the real ``WorkerScheduler``; metrics come
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import subprocess
 import sys
+import threading
+import time
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -156,8 +161,6 @@ def test_a_child_of_the_job_counts_and_the_report_file_is_gone_afterwards(tmp_pa
 
 
 def test_a_process_outside_the_worker_only_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import subprocess
-
     env = {k: v for k, v in os.environ.items() if k != REPORT_ENV} | {"PYTHONPATH": str(ROOT / "src")}
     code = f"{NOTE}from hl_quant.common.degradation import degradation_counts\nnote('m', 'read'); print(degradation_counts())"
     run = subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, capture_output=True, text=True, check=True)
@@ -477,3 +480,79 @@ def test_free_disk_space_is_known_before_the_daily_copy_stops(tmp_path: Path, mo
 
     monkeypatch.setattr("hl_quant.scheduling.status.shutil.disk_usage", unreadable)
     assert "data_disk_free_bytes" not in worker.publish_status()
+
+
+# --------------------------------------------------------------------------- 5. stray processes and silent schedules
+
+_STUBBORN_CHILD = (
+    "import signal, sys, time, os, pathlib\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+    "time.sleep(60)\n"
+)
+
+
+def _family(pid_file: Path) -> list[str]:
+    """A job that obeys SIGTERM with a child that does not."""
+    code = (
+        "import subprocess, sys, time, pathlib\n"
+        f"subprocess.Popen([sys.executable, '-c', {_STUBBORN_CHILD!r}, {str(pid_file)!r}])\n"
+        "time.sleep(60)\n"
+    )
+    return [sys.executable, "-c", code]
+
+
+def _wait_for(condition: Callable[[], bool], seconds: float = 10.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return condition()
+
+
+def _is_gone(pid: int) -> bool:
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return not state or state.startswith("Z")  # an orphan waits for PID 1 to reap it
+
+
+@pytest.mark.parametrize("ending", ["timeout", "shutdown"])
+def test_a_child_that_ignores_sigterm_does_not_outlive_its_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    monkeypatch.setattr("hl_quant.scheduling.processes._TERM_GRACE_S", 1.0)
+    pid_file = tmp_path / "pid"
+    worker = _worker(tmp_path)
+    codes: list[int] = []
+    timeout_s = 3.0 if ending == "timeout" else 60.0
+    job = threading.Thread(target=lambda: codes.append(worker._subprocess_runner(_family(pid_file), dict(os.environ), timeout_s)))
+    job.start()
+    assert _wait_for(lambda: pid_file.is_file() and bool(pid_file.read_text()))
+    child = int(pid_file.read_text())
+    try:
+        assert not _is_gone(child)
+        if ending == "shutdown":
+            worker._stop_event.set()
+            worker.terminate_active_children(grace_sec=1.0)
+        job.join(timeout=15.0)
+        assert not job.is_alive() and codes == ([124] if ending == "timeout" else [-15])
+        assert _wait_for(lambda: _is_gone(child), 3.0)
+    finally:
+        if not _is_gone(child):
+            os.kill(child, signal.SIGKILL)
+
+
+def test_a_child_gets_the_rest_of_the_grace_after_its_job_has_exited(tmp_path: Path) -> None:
+    done = tmp_path / "done"
+    child = _STUBBORN_CHILD.replace("signal.SIG_IGN", "lambda *_: (time.sleep(1.5), pathlib.Path(sys.argv[2]).write_text('ok'), sys.exit())")
+    pid_file = tmp_path / "pid"
+    code = (
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}, {str(pid_file)!r}, {str(done)!r}])\n"
+        "time.sleep(60)\n"
+    )
+    assert _worker(tmp_path)._subprocess_runner([sys.executable, "-c", code], dict(os.environ), 3.0) == 124
+    assert done.read_text() == "ok"
+
+
+def test_pid_1_of_the_worker_container_reaps_orphans() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))
+    assert compose["services"]["worker"]["init"] is True
