@@ -149,11 +149,7 @@ def main(
                     else 0.0
                 )
                 base_max_gross = max(0.0, min(0.90, limits.max_gross_leverage) - mm_gross_w)
-                raw_alt_env = os.getenv("HL_TESTNET_MAX_ALT_WEIGHT", "").strip()
-                try:
-                    alt_cap = float(raw_alt_env) if raw_alt_env else 0.08
-                except ValueError:
-                    alt_cap = 0.08
+                alt_cap = env_testnet_limit("HL_TESTNET_MAX_ALT_WEIGHT", None, 0.08, opens_positions=False)
                 cap_limits = ex.RiskLimits(
                     max_single_coin_weight=limits.max_single_coin_weight,
                     max_alt_coin_weight=alt_cap,

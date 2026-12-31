@@ -46,10 +46,12 @@ def _env_float(name: str, fallback: float) -> float:
 
 
 def env_testnet_limit(name: str, given: float | None, unset: float, *, opens_positions: bool) -> float:
-    """The limit ``name``: the CLI value ``given``, else the env var, else ``unset``, within its ceiling in code.
+    """The limit or entry filter ``name``: the CLI value ``given``, else the env var, else ``unset``.
 
-    An unreadable value refuses the run (exit code 2, so the job is reported as failed) when it ``opens_positions``.
-    A run that only reduces or reports goes on with the fallback in code: it must not stop because of a typo.
+    A limit stays within its ceiling in code (``risk.testnet_limits``). An unreadable value refuses the run (exit
+    code 2, so the job is reported as failed) when it ``opens_positions``. A run that only reduces or reports goes on
+    with the fallback in code: it must not stop because of a typo. The setting is named in the log only: the text of
+    the refusal becomes the job's public ``last_error``.
     """
     raw: float | str = given if given is not None else env_str(name)
     if raw == "":
@@ -58,8 +60,9 @@ def env_testnet_limit(name: str, given: float | None, unset: float, *, opens_pos
         limit = bounded_limit(name, raw)
     except UnreadableLimitError as exc:
         if opens_positions:
-            raise typer.BadParameter(str(exc)) from exc
-        limit = TESTNET_LIMIT_BOUNDS[name].fallback
+            typer.echo(f"testnet_limit: {exc}", err=True)
+            raise typer.BadParameter("a Testnet limit or entry filter cannot be read, no new orders") from exc
+        limit = TESTNET_LIMIT_BOUNDS[name].fallback if name in TESTNET_LIMIT_BOUNDS else unset
         typer.echo(f"testnet_limit: {exc}; {limit:g} applies", err=True)
         return limit
     if limit != number_or_nan(raw):

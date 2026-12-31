@@ -117,11 +117,11 @@ def main(
         None, parser=number_or_nan, help="Flatten and stay halted once equity is this % below net deposited capital, at most 20 (default: HL_TESTNET_MAX_CAPITAL_LOSS_PCT or 10.0)",
     ),
     max_entry_spread_bps: float | None = typer.Option(
-        None,
+        None, parser=number_or_nan,
         help="Max BBO spread (bps) allowed when opening new exposure (default: HL_TESTNET_MAX_ENTRY_SPREAD_BPS or 10.0; 0 disables)",
     ),
     min_entry_top5_depth_usd: float | None = typer.Option(
-        None,
+        None, parser=number_or_nan,
         help="Min top-5 L2 USD depth per side required for new entries (default: HL_TESTNET_MIN_TOP5_DEPTH_USD or 5000.0)",
     ),
     min_entry_depth_order_mult: float = typer.Option(
@@ -133,7 +133,7 @@ def main(
         help="Max book-mid deviation (%) from oracle allowed for new entries (default: HL_TESTNET_MAX_ORACLE_DEV_PCT or 0.15)",
     ),
     max_major_oracle_dev_pct: float | None = typer.Option(
-        None,
+        None, parser=number_or_nan,
         help="Optional looser oracle deviation (%) for liquid majors BTC/ETH/SOL/HYPE (default: HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT or 0.0 = use max_entry_oracle_dev_pct)",
     ),
     max_alt_coin_weight: float | None = typer.Option(

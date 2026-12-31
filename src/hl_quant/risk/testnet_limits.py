@@ -9,6 +9,9 @@ executor, its reduce-only watchdog, the read-only risk probe and the live market
 * anything else (text, NaN, infinity) is unreadable: :func:`bounded_limit` raises. A job that opens positions
   refuses to run, a job that only reduces them works on ``fallback``.
 
+The entry filters (spread, depth, oracle distance and so on) have no ceiling here, only the last rule: a filter
+nobody can read must not let an entry through, and must not stop the job that closes positions.
+
 ``RiskLimits`` itself is not bounded: these are the rules for settings, not for the risk formulas.
 """
 
@@ -50,8 +53,12 @@ def number_or_nan(raw: object) -> float:
 
 def bounded_limit(name: str, raw: object) -> float:
     """The limit ``name`` as its setting may set it. Raises :class:`UnreadableLimitError` on an unusable value."""
-    bound = TESTNET_LIMIT_BOUNDS[name]
+    bound = TESTNET_LIMIT_BOUNDS.get(name)
     value = number_or_nan(raw)
+    if bound is None:
+        if not math.isfinite(value):
+            raise UnreadableLimitError(f"{name} must be a number")
+        return value
     if value <= 0.0 and bound.at_zero_or_less is not None and math.isfinite(value):
         return bound.at_zero_or_less
     if not math.isfinite(value) or value <= 0.0:

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,8 @@ from hl_quant import hl_testnet_executor as ex
 from hl_quant import mm_testnet_ledger as mtl
 from hl_quant import scheduler as sched
 from hl_quant.apps.testnet_executor import plan as plan_mod
+from hl_quant.scheduling.common import _extract_meaningful_stderr
+from tests.invariants import script_apps_golden as sag
 
 ROOT = Path(__file__).resolve().parents[1]
 EXECUTOR = "run_hl_testnet_executor"
@@ -240,3 +243,91 @@ def test_the_refusal_names_the_setting_and_never_its_value(
     res = CliRunner().invoke(_cli(EXECUTOR).app, _argv("testnet_executor", tmp_path))
     plain = " ".join(re.sub(r"\x1b\[[0-9;]*m|[─-╿]", " ", res.output).split())
     assert res.exit_code == 2 and "HL_TESTNET_MAX_CHILD_USD" in plain and "pasted-by-mistake" not in plain
+    # The worker keeps one line of it as the job's ``last_error``, which the API shows: the name stays in the log.
+    assert "HL_TESTNET" not in _extract_meaningful_stderr(res.stderr)
+    assert "cannot be read" in _extract_meaningful_stderr(res.stderr)
+
+
+# ----------------------------------------------------------------- entry filters
+
+ENTRY_FILTERS = (
+    "HL_TESTNET_MAX_ENTRY_SPREAD_BPS",
+    "HL_TESTNET_MIN_TOP5_DEPTH_USD",
+    "HL_TESTNET_MAX_ORACLE_DEV_PCT",
+    "HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT",
+    "HL_TESTNET_MAX_ALT_WEIGHT",
+    "HL_TESTNET_MAX_ABS_FUNDING_APR_PCT",
+    "HL_TESTNET_MAX_ABS_PREMIUM_BPS",
+    "HL_TESTNET_MIN_ENTRY_DAY_VOL_USD",
+    "HL_TESTNET_MIN_ENTRY_OI_USD",
+    "HL_TESTNET_MAX_POST_TRADE_NET_DELTA_PCT",
+    "HL_TESTNET_MAX_ACTIVE_COINS",
+)
+NOT_FILTERS = (
+    "HL_TESTNET_MAX_CHILD_USD",
+    "HL_TESTNET_MAX_CAPITAL_LOSS_PCT",
+    "HL_TESTNET_MAX_EXIT_COLLAR_PCT",
+    "HL_TESTNET_MAX_COIN_UNREALIZED_LOSS_PCT_EQUITY",
+    "HL_TESTNET_COIN_SL_COOLDOWN_HOURS",
+    "HL_TESTNET_IOC_SLIPPAGE_BPS",
+    "HL_TESTNET_MAX_IOC_SLIPPAGE_BPS",
+    "HL_TESTNET_SECOND_LEG_TIMEOUT_S",
+    "HL_TESTNET_MIN_PERPS_EQUITY_USD",
+    "HL_TESTNET_SPOT_USDC_BUFFER_USD",
+    "HL_TESTNET_MAX_RESIDUAL_DELTA_PCT_NAV",
+)
+
+
+def test_every_number_the_executor_reads_is_in_one_of_the_lists() -> None:
+    sources = ("src/hl_quant/apps/testnet_executor/plan.py", "src/hl_quant/scheduling/jobs/testnet.py")
+    names = {n for f in sources for n in re.findall(r'"(HL_TESTNET_[A-Z0-9_]+)"', (ROOT / f).read_text(encoding="utf-8"))}
+    not_numbers = {
+        "HL_TESTNET_ACCOUNT_ADDRESS",
+        "HL_TESTNET_ALLOW_COINS",
+        "HL_TESTNET_AUTO_TRANSFER_SPOT_USDC",
+        "HL_TESTNET_BLOCKED_COINS",
+        "HL_TESTNET_PRIVATE_KEY",
+        "HL_TESTNET_SIGNAL_SOURCE",
+        "HL_TESTNET_TWO_LEG_SEQUENTIAL",
+    }
+    assert names - not_numbers == {*ENTRY_FILTERS, *NOT_FILTERS}
+
+
+def _live_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, job: str) -> tuple[int, list[Any]]:
+    """The job's real argv against a fake Testnet whose account lost 30% of its deposits: ``(exit code, orders)``."""
+    for key, value in {"HL_TESTNET_ACCOUNT_ADDRESS": sag._FAKE_ADDRESS, "HL_TESTNET_PRIVATE_KEY": sag._FAKE_KEY}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(time, "time", lambda: sag._EXEC_NOW / 1000.0)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    account = sag._acct(positions_sz={"ETH": 0.4, "SOL": -2.0}, position_notional_usd={"ETH": 1_000.0, "SOL": -300.0})
+    sag._exec_market(monkeypatch, accounts=[account], calls=[], net_flow_usd=10_000.0 / 0.7)
+    sag.offline_http(monkeypatch)
+    sag._FakeLiveAdapter.log = []
+    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", sag._FakeLiveAdapter)
+    res = CliRunner().invoke(_cli(EXECUTOR).app, _argv(job, tmp_path))
+    return res.exit_code, [call[1:] for call in sag._FakeLiveAdapter.log if call[0] == "place_alo_order"]
+
+
+@pytest.mark.parametrize("value", ["500 USD", "nan", "inf"])
+def test_the_watchdog_reduces_risk_whatever_the_settings_hold(
+    worker_env: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
+) -> None:
+    worker_env()
+    code, clean = _live_run(monkeypatch, tmp_path / "clean", "testnet_orphan_watchdog")
+    assert code == 0 and {(coin, side, reduce_only) for coin, side, _sz, _px, reduce_only in clean} == {
+        ("ETH", "sell", True),
+        ("SOL", "buy", True),
+    }
+    for name in (*ENTRY_FILTERS, *NOT_FILTERS):
+        worker_env(**{name: value})
+        assert _live_run(monkeypatch, tmp_path / name, "testnet_orphan_watchdog") == (0, clean), name
+        monkeypatch.delenv(name)
+
+
+@pytest.mark.parametrize("name", ENTRY_FILTERS)
+def test_the_executor_opens_nothing_with_an_unreadable_entry_filter(
+    worker_env: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    for value in ("500 USD", "nan", "inf"):
+        worker_env(**{name: value})
+        assert _live_run(monkeypatch, tmp_path / value, "testnet_executor") == (2, []), value

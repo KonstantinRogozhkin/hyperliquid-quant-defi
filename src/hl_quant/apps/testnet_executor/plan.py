@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import dataclasses
+from functools import partial
 import math
 import os
 from pathlib import Path
@@ -312,66 +313,27 @@ def build_executor_plan(
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     priv_key = os.getenv("HL_TESTNET_PRIVATE_KEY", "").strip()
 
-    eff_max_child_usd = env_testnet_limit(
-        "HL_TESTNET_MAX_CHILD_USD", max_child_usd, 1_000.0, opens_positions=not watchdog_only
-    )
-    eff_cap_loss_pct = env_testnet_limit(
-        "HL_TESTNET_MAX_CAPITAL_LOSS_PCT", max_capital_loss_pct, 10.0, opens_positions=not watchdog_only
-    )
-    eff_spread_bps = (
-        max_entry_spread_bps
-        if max_entry_spread_bps is not None
-        else _env_float("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", 10.0)
-    )
+    env_limit = partial(env_testnet_limit, opens_positions=not watchdog_only)
+    eff_max_child_usd = env_limit("HL_TESTNET_MAX_CHILD_USD", max_child_usd, 1_000.0)
+    eff_cap_loss_pct = env_limit("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", max_capital_loss_pct, 10.0)
+    eff_spread_bps = env_limit("HL_TESTNET_MAX_ENTRY_SPREAD_BPS", max_entry_spread_bps, 10.0)
     explicit_top5_depth_override = (
         min_entry_top5_depth_usd is not None
         or bool(os.getenv("HL_TESTNET_MIN_TOP5_DEPTH_USD", "").strip())
     )
-    eff_top5_depth_usd = (
-        min_entry_top5_depth_usd
-        if min_entry_top5_depth_usd is not None
-        else _env_float("HL_TESTNET_MIN_TOP5_DEPTH_USD", 5_000.0)
-    )
-    eff_oracle_dev_pct = (
-        max_entry_oracle_dev_pct
-        if max_entry_oracle_dev_pct is not None
-        else _env_float("HL_TESTNET_MAX_ORACLE_DEV_PCT", 0.15)
-    )
-    eff_major_oracle_dev_pct = (
-        max(0.0, float(max_major_oracle_dev_pct))
-        if max_major_oracle_dev_pct is not None
-        else max(0.0, _env_float("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", 0.0))
-    )
-    eff_alt_weight = (
-        max_alt_coin_weight
-        if max_alt_coin_weight is not None
-        else _env_float("HL_TESTNET_MAX_ALT_WEIGHT", 0.05)
-    )
+    eff_top5_depth_usd = env_limit("HL_TESTNET_MIN_TOP5_DEPTH_USD", min_entry_top5_depth_usd, 5_000.0)
+    eff_oracle_dev_pct = env_limit("HL_TESTNET_MAX_ORACLE_DEV_PCT", max_entry_oracle_dev_pct, 0.15)
+    eff_major_oracle_dev_pct = max(0.0, env_limit("HL_TESTNET_MAX_MAJOR_ORACLE_DEV_PCT", max_major_oracle_dev_pct, 0.0))
+    eff_alt_weight = env_limit("HL_TESTNET_MAX_ALT_WEIGHT", max_alt_coin_weight, 0.05)
     eff_exit_collar_pct = (
         max_exit_oracle_collar_pct
         if max_exit_oracle_collar_pct is not None
         else _env_float("HL_TESTNET_MAX_EXIT_COLLAR_PCT", 3.0)
     )
-    eff_max_fund_apr = (
-        max_abs_funding_apr_pct
-        if max_abs_funding_apr_pct is not None
-        else _env_float("HL_TESTNET_MAX_ABS_FUNDING_APR_PCT", 50.0)
-    )
-    eff_max_prem_bps = (
-        max_abs_premium_bps
-        if max_abs_premium_bps is not None
-        else _env_float("HL_TESTNET_MAX_ABS_PREMIUM_BPS", 25.0)
-    )
-    eff_min_day_vol = (
-        min_entry_day_vol_usd
-        if min_entry_day_vol_usd is not None
-        else _env_float("HL_TESTNET_MIN_ENTRY_DAY_VOL_USD", 50_000_000.0)
-    )
-    eff_min_oi = (
-        min_entry_oi_usd
-        if min_entry_oi_usd is not None
-        else _env_float("HL_TESTNET_MIN_ENTRY_OI_USD", 15_000_000.0)
-    )
+    eff_max_fund_apr = env_limit("HL_TESTNET_MAX_ABS_FUNDING_APR_PCT", max_abs_funding_apr_pct, 50.0)
+    eff_max_prem_bps = env_limit("HL_TESTNET_MAX_ABS_PREMIUM_BPS", max_abs_premium_bps, 25.0)
+    eff_min_day_vol = env_limit("HL_TESTNET_MIN_ENTRY_DAY_VOL_USD", min_entry_day_vol_usd, 50_000_000.0)
+    eff_min_oi = env_limit("HL_TESTNET_MIN_ENTRY_OI_USD", min_entry_oi_usd, 15_000_000.0)
     eff_coin_sl_pct = (
         max_coin_unrealized_loss_pct_equity
         if max_coin_unrealized_loss_pct_equity is not None
@@ -382,11 +344,7 @@ def build_executor_plan(
         if coin_stop_loss_cooldown_hours is not None
         else _env_float("HL_TESTNET_COIN_SL_COOLDOWN_HOURS", 24.0)
     )
-    eff_net_delta_pct = (
-        max_post_trade_net_delta_pct
-        if max_post_trade_net_delta_pct is not None
-        else _env_float("HL_TESTNET_MAX_POST_TRADE_NET_DELTA_PCT", 3.0)
-    )
+    eff_net_delta_pct = env_limit("HL_TESTNET_MAX_POST_TRADE_NET_DELTA_PCT", max_post_trade_net_delta_pct, 3.0)
 
     raw_blocked = blocked_coins if blocked_coins is not None else os.getenv("HL_TESTNET_BLOCKED_COINS", "")
     if not raw_blocked.strip():
@@ -497,14 +455,8 @@ def build_executor_plan(
             min_perps_equity_usd=eff_min_perps_eq,
             spot_buffer_usd=eff_spot_buf,
         )
-        if max_active_coins is not None:
-            eff_max_active_coins = max(0, int(max_active_coins))
-        else:
-            raw_max_active = os.getenv("HL_TESTNET_MAX_ACTIVE_COINS", "").strip()
-            if raw_max_active:
-                eff_max_active_coins = max(0, int(raw_max_active))
-            else:
-                eff_max_active_coins = 10 if float(account.equity_usd or 0.0) <= 10_000.0 else 0
+        auto_max_active = 10.0 if float(account.equity_usd or 0.0) <= 10_000.0 else 0.0
+        eff_max_active_coins = max(0, int(env_limit("HL_TESTNET_MAX_ACTIVE_COINS", max_active_coins, auto_max_active)))
         limits = dataclasses.replace(limits, max_active_coins=eff_max_active_coins)
         eff_max_residual_delta_pct_nav = (
             max(0.0, float(max_residual_delta_pct_nav))
