@@ -7,21 +7,28 @@ loss of the server or of its disk.
   (``exclusive_directory``, ``.ledger.lock``), so a book is never caught in the middle of a tick. Books
   without that lock are copied while quiet and again if a file changed meanwhile.
 - **Verification.** The new archive is unpacked and read back before it gets its final name.
+- **History.** Files that are written once and then only kept (``_WRITE_ONCE``: compressed closed days, daily market data
+  and feed vintages) are not packed again every day. They lie next to the archives in ``history/``, one file per
+  content, named by its SHA-256, and an archive lists the ones that belong to it. Every run compares them with the live
+  files and replaces a damaged one, or reports it when the live file is gone; one that no archive lists any more is
+  removed.
 - **Disk.** The copy stops before it would leave less than the free-space reserve: a full disk stops the fund.
 - **Lost history.** Once the fund's data is gone or shorter than in a kept copy, every later copy stays ``partial``
   and that kept copy is never rotated out, until the history is restored or an operator accepts the loss.
-- **Secrets.** Key files and files that contain the value of a secret environment variable stay out.
+- **Secrets.** Key files and files that contain the value of a secret environment variable stay out. Every run searches
+  all of the history again, because a key can be new to this process while the file is old. A year of it takes minutes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
 import hashlib
 import logging
+import lzma
 import os
 from pathlib import Path
 import re
@@ -30,13 +37,14 @@ import sqlite3
 import tarfile
 import tempfile
 import time
-from typing import Any
+from typing import IO, Any
 import zlib
 
 import pyarrow.parquet as pq
 
 from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.portfolio_store import PRIMARY_DIR
+from hl_quant.common.sealed_files import SEALED_SUFFIX
 from hl_quant.common.state_io import read_state
 from hl_quant.storage.fund_ledger import _FILES as FUND_FILES
 from hl_quant.storage.paper_ledger import _FILES as BOOK_FILES
@@ -58,6 +66,17 @@ _SETTLE_PAUSE_S = 0.5
 
 # Written by ``--accept-history-loss``: copies up to the named one no longer say how much history there must be.
 _ACCEPTED_FILE = "history_accepted.json"
+
+# Files that never change once they are there. A copy in ``HISTORY_DIR`` serves every archive that lists it.
+HISTORY_DIR = "history"
+_WRITE_ONCE = re.compile(
+    r"hl_ai_council/episodes/[\d-]+/\d+\.json\.xz"
+    r"|hl_allocation_archive/snapshots/[\d-]+\.jsonl\.xz"
+    r"|hl_allocation_archive/market/[\d-]+/\w+\.parquet"
+    r"|hl_(?:uw|finzdata)_feed/vintage/\w+/[\d-]+\.(?:parquet|json)"
+)
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 _PENDING_TICK = ".pending-tick"
 _LEDGER_LOCK = ".ledger.lock"
@@ -86,6 +105,7 @@ class _Copy:
     """Outcome of one pass over the data directory."""
 
     files: dict[str, dict[str, Any]] = field(default_factory=dict)
+    shared: list[str] = field(default_factory=list)  # those of ``files`` that lie in the history store
     skipped: list[str] = field(default_factory=list)  # could not be read or stayed locked
     withheld: list[str] = field(default_factory=list)  # look like key files
     leaking: list[str] = field(default_factory=list)  # contain a secret of this process
@@ -221,28 +241,37 @@ def _require_space(directory: Path, need_bytes: int, min_free_bytes: int) -> Non
         )
 
 
-def _require_size(archive: Path, max_bytes: int) -> None:
-    if archive.stat().st_size > max_bytes:
+def _require_size(archive: Path, copy: _Copy, max_bytes: int) -> None:
+    stored = {copy.files[name]["sha256"]: int(copy.files[name]["bytes"]) for name in copy.shared}  # equal files lie there once
+    if archive.stat().st_size + sum(stored.values()) > max_bytes:
         raise BackupError(
             f"one backup is larger than the {max_bytes / _GB:.1f} GB allowed for all of them (HL_BACKUP_MAX_TOTAL_GB)"
         )
 
 
-def _copy_directory(root: Path, directory: Path, stage: Path, out: _Copy, *, min_free_bytes: int) -> list[Path]:
-    """Copy one ledger directory to ``stage`` as of one moment. Returns the copied files."""
+def _copy_directory(
+    root: Path, directory: Path, stage: Path, out: _Copy, *, history: Path, min_free_bytes: int
+) -> tuple[list[Path], dict[Path, dict[str, Any]]]:
+    """Copy one ledger directory to ``stage`` as of one moment. Returns the copied files.
+
+    Those the ``history`` store already has are not copied: they are the second result, with size and checksum.
+    """
     for attempt in range(1, _SETTLE_ATTEMPTS + 1):
         last = attempt == _SETTLE_ATTEMPTS
         with _shared_lock(root / directory):
             files = _list_files(root, directory)
             before = _signature(root, files)
             if last or _is_quiet(before):
-                size = sum(_stat_key(root / rel)[1] for rel in files)
+                stored = {rel: info for rel in files if (info := _find_stored(root, rel, history)) is not None}
+                size = sum(_stat_key(root / rel)[1] for rel in files if rel not in stored)
                 # The staged copy plus an archive that does not compress at all.
                 _require_space(stage.parent, 2 * size, min_free_bytes)
                 shutil.rmtree(stage, ignore_errors=True)
                 copied: list[Path] = []
                 skipped: list[str] = []
                 for rel in files:
+                    if rel in stored:
+                        continue
                     try:
                         _copy_file(root / rel, stage / rel)
                     except FileNotFoundError as exc:
@@ -257,7 +286,7 @@ def _copy_directory(root: Path, directory: Path, stage: Path, out: _Copy, *, min
                     out.skipped.extend(skipped)
                     if not settled:
                         out.unsettled.append(directory.as_posix())
-                    return copied
+                    return copied, stored
         time.sleep(_SETTLE_PAUSE_S)
     raise AssertionError("unreachable")
 
@@ -273,17 +302,25 @@ def _secret_values() -> list[bytes]:
     return sorted(values)
 
 
-def _contains_any(path: Path, needles: list[bytes]) -> bool:
+def _open_content(path: Path, name: str) -> IO[bytes]:
+    """What is in the file ``name``, kept at ``path``: a file of the history store has no suffix of its own."""
+    return lzma.open(path, "rb") if name.endswith(SEALED_SUFFIX) else path.open("rb")
+
+
+def _contains_any(path: Path, name: str, needles: list[bytes]) -> bool:
     if not needles:
         return False
     overlap = max(map(len, needles)) - 1
     tail = b""
-    with path.open("rb") as stream:
-        while chunk := stream.read(_CHUNK):
-            block = tail + chunk
-            if any(needle in block for needle in needles):
-                return True
-            tail = block[-overlap:]
+    try:
+        with _open_content(path, name) as stream:
+            while chunk := stream.read(_CHUNK):
+                block = tail + chunk
+                if any(needle in block for needle in needles):
+                    return True
+                tail = block[-overlap:]
+    except (lzma.LZMAError, EOFError) as exc:  # nothing more can be read of it, now or later
+        logger.warning("backup found a damaged file %s: %s", name, exc)
     return False
 
 
@@ -292,7 +329,35 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _write_archive(root: Path, archive: Path, *, max_bytes: int, min_free_bytes: int) -> _Copy:
+def _is_intact(stored: Path) -> bool:
+    try:
+        return _digest(stored) == stored.name
+    except OSError:
+        return False
+
+
+def _find_stored(root: Path, rel: Path, history: Path) -> dict[str, Any] | None:
+    """Size and checksum of a write-once file that ``history`` has undamaged."""
+    if _WRITE_ONCE.fullmatch(rel.as_posix()) is None:
+        return None
+    try:
+        info = {"bytes": (root / rel).stat().st_size, "sha256": _digest(root / rel)}
+    except OSError:  # the copy that follows reports it
+        return None
+    return info if _is_intact(history / info["sha256"]) else None
+
+
+def _store(path: Path, digest: str, history: Path) -> None:
+    """Move a staged file into ``history``. Killed before the archive is there, it leaves a file the next run reuses."""
+    if not history.is_dir():
+        history.mkdir(mode=0o700)
+        _fsync(history.parent)
+    path.chmod(0o400)
+    _fsync(path)
+    os.replace(path, history / digest)
+
+
+def _write_archive(root: Path, archive: Path, *, history: Path, max_bytes: int, min_free_bytes: int) -> _Copy:
     """Pack every ledger directory, one at a time, so a book is locked only while its own files are copied."""
     out = _Copy()
     secrets = _secret_values()
@@ -304,58 +369,85 @@ def _write_archive(root: Path, archive: Path, *, max_bytes: int, min_free_bytes:
             busy: list[Path] = []
             for directory in waiting:
                 try:
-                    copied = _copy_directory(root, directory, stage, out, min_free_bytes=min_free_bytes)
+                    copied, stored = _copy_directory(root, directory, stage, out, history=history, min_free_bytes=min_free_bytes)
                 except _LedgerBusy:
                     busy.append(directory)
                     continue
+                for rel, info in stored.items():
+                    name = rel.as_posix()
+                    if _contains_any(history / info["sha256"], name, secrets):
+                        out.leaking.append(name)
+                    else:
+                        out.files[name] = info
+                        out.shared.append(name)
                 for rel in copied:
                     name, path = rel.as_posix(), stage / rel
                     if rel.name.endswith(_SECRET_ENDINGS):
                         out.withheld.append(name)
-                    elif _contains_any(path, secrets):
+                    elif _contains_any(path, name, secrets):
                         out.leaking.append(name)
                     else:
-                        tar.add(path, arcname=name, recursive=False)
                         out.files[name] = {"bytes": path.stat().st_size, "sha256": _digest(path)}
+                        if _WRITE_ONCE.fullmatch(name) and not _check_file(path, name):
+                            _store(path, out.files[name]["sha256"], history)
+                            out.shared.append(name)
+                        else:
+                            tar.add(path, arcname=name, recursive=False)
                 shutil.rmtree(stage, ignore_errors=True)
-                _require_size(archive, max_bytes)
+                _require_size(archive, out, max_bytes)
             if busy and time.monotonic() >= deadline:
                 out.skipped.extend(f"{directory.as_posix()}/ (locked)" for directory in busy)
                 break
             if busy:
                 time.sleep(1.0)
             waiting = busy
-    _require_size(archive, max_bytes)  # with the last buffered block
+    _require_size(archive, out, max_bytes)  # with the last buffered block
+    if out.shared:
+        _fsync(history)
     return out
 
 
 # --------------------------------------------------------------------------- reading a copy back
 
 
+def _problems_of(label: str, read: Callable[[], object]) -> list[str]:
+    try:
+        read()
+    except Exception as exc:  # noqa: BLE001 - every failure means the same: this file cannot be restored
+        return [f"{label}: {type(exc).__name__}: {exc}"[:200]]
+    return []
+
+
+def _check_file(path: Path, label: str) -> list[str]:
+    if path.name == "state.json":
+        return _problems_of(label, lambda: read_state(path))
+    if path.suffix == ".parquet":
+        return _problems_of(label, lambda: _read_parquet(path))
+    if path.suffix == SEALED_SUFFIX:
+        return _problems_of(label, lambda: _read_sealed(path))
+    if _is_sqlite(path):
+        return _problems_of(label, lambda: _check_sqlite(path))
+    return []
+
+
 def _check_directory(directory: Path, name: str) -> list[str]:
     """Read one unpacked ledger directory the way the fund does. Returns what is wrong with it."""
     problems: list[str] = []
-
-    def _try(label: str, read: Callable[[], object]) -> None:
-        try:
-            read()
-        except Exception as exc:  # noqa: BLE001 - every failure means the same: this file cannot be restored
-            problems.append(f"{name}/{label}: {type(exc).__name__}: {exc}"[:200])
-
     if (directory / _PENDING_TICK).is_dir():
         fund_only = set(FUND_FILES) - set(BOOK_FILES)
         is_fund = any((base / name).exists() for base in (directory, directory / _PENDING_TICK) for name in fund_only)
         # ``ledger.jsonl`` is the journal of the NMR hedge book, published the same way.
         files = FUND_FILES if is_fund else ("ledger.jsonl", *BOOK_FILES)
-        _try(_PENDING_TICK, lambda: recover_tick(directory, files))
+        problems += _problems_of(f"{name}/{_PENDING_TICK}", lambda: recover_tick(directory, files))
     for path in sorted(directory.iterdir()):
-        if path.name == "state.json":
-            _try(path.name, lambda p=path: read_state(p))
-        elif path.suffix == ".parquet":
-            _try(path.name, lambda p=path: _read_parquet(p))
-        elif _is_sqlite(path):
-            _try(path.name, lambda p=path: _check_sqlite(p))
+        problems += _check_file(path, f"{name}/{path.name}")
     return problems
+
+
+def _read_sealed(path: Path) -> None:
+    with _open_content(path, path.name) as stream:
+        while stream.read(_CHUNK):
+            pass
 
 
 def _read_parquet(path: Path) -> int:
@@ -413,14 +505,17 @@ def _longest_lost_history(times: list[int], older: dict[str, dict[str, Any]]) ->
 
 
 def verify_archive(
-    archive: Path, *, scratch: Path | None = None, min_free_bytes: int = 0, older: dict[str, dict[str, Any]] | None = None
+    archive: Path, *, history: Path | None = None, scratch: Path | None = None, min_free_bytes: int = 0,
+    older: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Unpack ``archive`` directory by directory into a temporary place and read every ledger back.
 
     Raises ``BackupError`` when the archive itself is damaged. ``problems`` lists ledgers that were copied
     faithfully but cannot be read, which means the live file is damaged too, and what the copy was missing from the
     start (its manifest says so). ``lost_history`` names the longest of the
-    ``older`` copies (see ``_fund_histories``) whose fund history is not in this one any more.
+    ``older`` copies (see ``_fund_histories``) whose fund history is not in this one any more. ``shared`` are the files
+    that come from ``history``, by default the store next to the archive. What is missing or damaged there is a problem
+    and not in ``files``: the rest of the copy can still be restored.
     """
     manifest = read_json_safe(_sidecar(archive)) or {}
     expected = manifest.get("files")
@@ -462,9 +557,15 @@ def verify_archive(
             raise BackupError(f"{archive.name} is damaged: {type(exc).__name__}: {exc}") from exc
         if current is not None:
             _finish(current)
-    if isinstance(expected, dict) and expected != seen:
-        changed = sorted(name for name in {*expected, *seen} if expected.get(name) != seen.get(name))
-        raise BackupError(f"{archive.name} does not match its checksums: {', '.join(changed[:5])}")
+    listed, store = _shared_files(archive, manifest), history or archive.parent / HISTORY_DIR
+    shared = {name: info for name, info in sorted(listed.items()) if _is_intact(store / info["sha256"])}
+    seen |= shared
+    if lost := [name for name in sorted(listed) if name not in shared]:
+        problems.append(f"{len(lost)} files missing or damaged in {HISTORY_DIR}/ next to the archive: {', '.join(lost[:5])}")
+    if isinstance(expected, dict):
+        changed = sorted(name for name in {*expected, *seen}.difference(lost) if expected.get(name) != seen.get(name))
+        if changed:
+            raise BackupError(f"{archive.name} does not match its checksums: {', '.join(changed[:5])}")
     lost_history, had, left = _longest_lost_history(times, older or {})
     if lost_history and fund is None:
         problems.append(f"the fund is gone from the data directory, {lost_history} still has it")
@@ -477,6 +578,7 @@ def verify_archive(
     problems.extend(str(p) for p in (recorded if isinstance(recorded, list) else []) if str(p) not in problems)
     return {
         "files": seen,
+        "shared": list(shared),
         "fund": fund,
         "problems": problems,
         "lost_history": lost_history,
@@ -489,6 +591,56 @@ def verify_archive(
 
 def _sidecar(archive: Path) -> Path:
     return archive.with_name(archive.name.removesuffix(".tar.gz") + ".json")
+
+
+def _shared_files(archive: Path, manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The files of a copy that lie in the history store, by name. A copy made before the store has none.
+
+    ``BackupError`` when the list names something this build does not keep there: a newer build made the copy.
+    """
+    files, out = manifest.get("files") or {}, {}
+    for name in manifest.get("shared") or []:
+        info = files.get(name) or {}
+        # Both become paths.
+        known = _WRITE_ONCE.fullmatch(str(name)) and _SHA256.fullmatch(str(info.get("sha256")))
+        if not known or not isinstance(info.get("bytes"), int):
+            raise BackupError(f"{_sidecar(archive).name}: unexpected history file {name!r}")
+        out[name] = info
+    return out
+
+
+def _shared_by_copy(info: dict[Path, dict[str, Any]]) -> dict[Path, dict[str, dict[str, Any]]]:
+    """``_shared_files`` of each copy, but not of a copy whose list this build does not know."""
+    out: dict[Path, dict[str, dict[str, Any]]] = {}
+    for archive, manifest in info.items():
+        try:
+            out[archive] = _shared_files(archive, manifest)
+        except (BackupError, AttributeError, TypeError) as exc:
+            logger.warning("backup keeps %s and all of %s/: %s", archive.name, HISTORY_DIR, exc)
+    return out
+
+
+def _copies_bytes(archives: Iterable[Path], shared: dict[Path, dict[str, dict[str, Any]]]) -> int:
+    """Disk space of these copies: what they share counts once."""
+    kept = list(archives)
+    stored = {f["sha256"]: int(f["bytes"]) for archive in kept for f in shared.get(archive, {}).values()}
+    return sum(a.stat().st_size for a in kept) + sum(stored.values())
+
+
+def _lost_for_good(shared: dict[Path, dict[str, dict[str, Any]]], history: Path, *, checked: set[str]) -> list[str]:
+    """History files of the older copies that are missing or damaged and that no live file can replace any more.
+
+    Usually there are none to read: the data directory still has everything the older copies list (``checked``).
+    """
+    others = {f["sha256"]: name for files in shared.values() for name, f in files.items() if f["sha256"] not in checked}
+    lost = {digest: name for digest, name in others.items() if not _is_intact(history / digest)}
+    if not lost:
+        return []
+    copies = sorted(a.name for a, files in shared.items() if any(f["sha256"] in lost for f in files.values()))
+    return [
+        f"the new copy is complete, but {len(copies)} older ones cannot be restored in full ({', '.join(copies[:3])}): missing or "
+        f"damaged in {HISTORY_DIR}/ and gone from the data directory: {', '.join(sorted(lost.values())[:5])}"
+    ]
 
 
 def list_archives(backup_dir: Path) -> list[Path]:
@@ -522,14 +674,39 @@ def _stamp(archive: Path) -> datetime:
     return datetime.strptime(archive.name, "hl_data_%Y%m%d_%H%M%S.tar.gz").replace(tzinfo=timezone.utc)
 
 
+def _drop_unlisted_history(backup_dir: Path, info: dict[Path, dict[str, Any]], shared: dict[Path, dict[str, Any]]) -> None:
+    """Remove the history files that none of these copies lists. ``info`` is what is known of every copy there is."""
+    if not all(known.get("status") and archive in shared for archive, known in info.items()):
+        return  # without its list, a copy may need any of them
+    needed = {f["sha256"] for archive in info for f in shared[archive].values()}
+    for name in _names(backup_dir / HISTORY_DIR):
+        if _SHA256.fullmatch(name) and name not in needed:
+            (backup_dir / HISTORY_DIR / name).unlink()
+
+
+@contextmanager
+def _nothing_left_of_a_rejected_copy(backup_dir: Path) -> Iterator[None]:
+    """A copy that was refused has already put its new files into the history store: they would stay for good."""
+    try:
+        yield
+    except Exception:
+        info = {a: read_json_safe(_sidecar(a)) or {} for a in list_archives(backup_dir)}
+        _drop_unlisted_history(backup_dir, info, _shared_by_copy(info))
+        raise
+
+
 def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
     """Keep one copy a day for a week and one a week for a month, within ``max_total_bytes``.
 
     A complete copy beats a partial one of the same day or week. The newest copy and the newest complete copy always
     stay, and so do the copy whose fund history the newest one lacks and the copy with the longest history until then.
+    History files that no remaining copy lists go too. A copy with a list this build does not know stays with all of
+    the history until a newer build rotates it.
     """
     archives = list_archives(backup_dir)
-    complete = {a for a in archives if _is_complete(a)}
+    # Read once: a copy whose list cannot be read must not look like one that needs no history.
+    info = {a: read_json_safe(_sidecar(a)) or {} for a in archives}
+    complete = {a for a in archives if info[a].get("status") == "ok"}
     keep: set[Path] = set()
     for bucket, count in (("%Y-%m-%d", DAILY_KEEP), ("%G-%V", WEEKLY_KEEP)):
         best: dict[str, Path] = {}
@@ -538,24 +715,24 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
             if key not in best or (archive in complete and best[key] not in complete):
                 best[key] = archive
         keep.update(best[key] for key in sorted(best, reverse=True)[:count])
-    info = {a: read_json_safe(_sidecar(a)) or {} for a in archives}
     lost_history = next((info[a].get("lost_history") for a in archives[:1]), None)
     protected = {*archives[:1], *[a for a in archives if a in complete][:1]}
     if lost_history:
         protected.update(a for a in archives if a.name == lost_history)
         # A second loss while the first one is still open: the copies in between have more ticks than that one.
         protected.add(max(archives, key=lambda a: int((info[a].get("fund") or {}).get("ticks") or 0)))
+    shared = _shared_by_copy(info)
+    protected.update(a for a in archives if a not in shared)
     keep |= protected
-    total = sum(a.stat().st_size for a in keep)
     for archive in sorted(keep - protected):  # oldest first
-        if total <= max_total_bytes:
+        if _copies_bytes(keep, shared) <= max_total_bytes:
             break
-        total -= archive.stat().st_size
         keep.remove(archive)
     pruned = [a for a in archives if a not in keep]
     for archive in pruned:
         archive.unlink(missing_ok=True)
         _sidecar(archive).unlink(missing_ok=True)
+    _drop_unlisted_history(backup_dir, {a: info[a] for a in keep}, shared)
     return [a.name for a in pruned]
 
 
@@ -579,11 +756,12 @@ def _writable(backup_dir: Path) -> Iterator[None]:
         os.close(fd)
 
 
-def _chmod(path: Path, mode: int) -> None:
-    try:
-        path.chmod(mode)
-    except PermissionError:  # a directory owned by someone else but writable for us still works
-        logger.warning("cannot change the mode of %s", path)
+def _chmod(backup_dir: Path, mode: int) -> None:
+    for path in filter(Path.is_dir, (backup_dir, backup_dir / HISTORY_DIR)):
+        try:
+            path.chmod(mode)
+        except PermissionError:  # a directory owned by someone else but writable for us still works
+            logger.warning("cannot change the mode of %s", path)
 
 
 def _fsync(path: Path) -> None:
@@ -629,12 +807,14 @@ def create_data_backup(
             shutil.rmtree(stale, ignore_errors=True)
         if accept_history_loss and (kept := list_archives(dest)):
             write_json_atomic(dest / _ACCEPTED_FILE, {"archive": kept[0].name, "at_ms": int(now.timestamp() * 1000)})
-        with tempfile.TemporaryDirectory(prefix=_WORK_PREFIX, dir=dest) as tmp:
+        with _nothing_left_of_a_rejected_copy(dest), tempfile.TemporaryDirectory(prefix=_WORK_PREFIX, dir=dest) as tmp:
             archive = Path(tmp) / final.name
-            copy = _write_archive(root, archive, max_bytes=max_total_bytes, min_free_bytes=min_free_bytes)
-            write_json_atomic(_sidecar(archive), {"files": copy.files})
+            history = dest / HISTORY_DIR
+            copy = _write_archive(root, archive, history=history, max_bytes=max_total_bytes, min_free_bytes=min_free_bytes)
+            listed = {"files": copy.files, "shared": sorted(copy.shared)}
+            write_json_atomic(_sidecar(archive), listed)
             older = _fund_histories(dest)
-            check = verify_archive(archive, scratch=Path(tmp), min_free_bytes=min_free_bytes, older=older)
+            check = verify_archive(archive, history=history, scratch=Path(tmp), min_free_bytes=min_free_bytes, older=older)
             problems = [
                 *(f"not copied: {name}" for name in copy.skipped),
                 *(f"kept changing while it was copied, its files may be of different ticks: {name}" for name in copy.unsettled),
@@ -649,6 +829,8 @@ def create_data_backup(
                 "files_count": len(copy.files),
                 "bytes": archive.stat().st_size,
                 "source_bytes": sum(int(info["bytes"]) for info in copy.files.values()),
+                "history_files": len(copy.shared),
+                "history_bytes": sum(int(copy.files[name]["bytes"]) for name in copy.shared),
                 "largest_directories": _largest_directories(copy.files),
                 "fund": check["fund"],
                 "problems": problems,
@@ -656,7 +838,7 @@ def create_data_backup(
                 "withheld": copy.withheld,
                 "unsettled": copy.unsettled,
             }
-            write_json_atomic(_sidecar(archive), {**report, "files": copy.files})
+            write_json_atomic(_sidecar(archive), {**report, **listed})
             for path, target in ((_sidecar(archive), _sidecar(final)), (archive, final)):
                 path.chmod(0o400)
                 _fsync(path)
@@ -665,7 +847,11 @@ def create_data_backup(
         report["pruned"] = prune_archives(dest, max_total_bytes=max_total_bytes)
         kept = list_archives(dest)
         report["copies_kept"] = len(kept)
-        report["copies_bytes"] = sum(a.stat().st_size for a in kept)
+        shared = _shared_by_copy({a: read_json_safe(_sidecar(a)) or {} for a in kept})
+        report["copies_bytes"] = _copies_bytes(kept, shared)
+        # Not in the new copy's own list of problems: it is as good as any.
+        checked = {copy.files[name]["sha256"] for name in copy.shared}
+        report["problems"] = [*problems, *_lost_for_good(shared, history, checked=checked)]
         report["free_bytes"] = shutil.disk_usage(dest).free
     report["duration_s"] = round(time.monotonic() - started, 1)
     return report
@@ -689,6 +875,9 @@ def restore_archive(archive: Path, target: Path, *, allow_partial: bool = False)
     _require_space(target, sum(int(info["bytes"]) for info in check["files"].values()), 0)
     with tarfile.open(archive, "r:gz") as tar:
         tar.extractall(target, filter="data")
+    for name in check["shared"]:
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(archive.parent / HISTORY_DIR / check["files"][name]["sha256"], target / name)
     return check
 
 

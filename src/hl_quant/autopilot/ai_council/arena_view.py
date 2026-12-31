@@ -19,6 +19,7 @@ from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.jsonl_log import iter_jsonl_reverse, jsonl_generations
 from hl_quant.common.num import opt_finite_float
 from hl_quant.common.portfolio_store import VIRTUAL_PREFIX, cohort_summary_path
+from hl_quant.common.sealed_files import list_files
 
 AI_ARENA_COHORT = "ai_arena"
 BASELINE_ARM = "A"
@@ -223,10 +224,7 @@ def _read_audit_stats(data_root: Path, portfolio_id: str, *, min_ts_ms: int | No
 
 
 def _count_episodes(data_root: Path) -> int:
-    ep_dir = Path(data_root) / "hl_ai_council" / "episodes"
-    if not ep_dir.is_dir():
-        return 0
-    return sum(1 for _ in ep_dir.rglob("*.json"))
+    return len(list_files(Path(data_root) / "hl_ai_council" / "episodes", ".json"))
 
 
 def _sanitize_decision(doc: Any) -> dict[str, Any] | None:
