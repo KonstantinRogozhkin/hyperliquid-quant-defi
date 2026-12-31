@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hl_quant.autopilot import risk_budget
+from hl_quant.autopilot import overlay_settlement, risk_budget
 from hl_quant.autopilot import tick as tick_mod
 from hl_quant.autopilot.portfolios.runner import run_portfolio_ticks
 from hl_quant.autopilot.portfolios.spec import PortfolioSpec, load_portfolio_specs, primary_policy
@@ -644,3 +644,17 @@ def test_a_held_book_that_stopped_ticking_is_marked_and_the_doctor_shows_it(
     desk.write_books(7)
     assert not {CEX, SHOCK} & set(gaps(7))  # the books are back before the fund's next tick
     assert "stale_books" not in desk.tick_fund(7)["risk_telemetry"]
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ({"a": 90.0, "b": 60.0}, {"a": 60.0, "b": 40.0, "lost": 50.0}),
+        ({"a": 30.0, "b": 20.0, "lost": 0.0}, {"a": 30.0, "b": 20.0, "lost": 50.0}),
+    ],
+    ids=["over the cap", "inside it"],
+)
+def test_the_overlay_of_a_lost_book_counts_against_the_cap(target: dict[str, float], expected: dict[str, float]) -> None:
+    kept = overlay_settlement._around_frozen(target, {"a": 80.0, "lost": 50.0}, {"lost"}, cap_usd=150.0)
+    assert kept == pytest.approx(expected)
+    assert overlay_settlement._around_frozen(target, {"a": 80.0, "lost": 50.0}, (), cap_usd=150.0) == target

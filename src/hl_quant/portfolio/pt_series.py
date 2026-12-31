@@ -95,8 +95,9 @@ def _yield_to_book(
     at the usual yield. A series read fewer than ``MIN_YIELD_SAMPLES`` times has no usual yield: its last mark decides.
 
     * Only the part of a jump that an earlier snapshot has shown too is booked; the rest waits for the next one.
-    * Nothing waits longer than ``JUMP_WAIT_MS``. Then the last reading is booked, whether the next one is late, the
-      series is gone or Pendle is down.
+    * A reading that no later snapshot follows is booked after ``JUMP_WAIT_MS``: the next one is late, the series is
+      gone or Pendle is down. When a part of it is booked, the rest waits from its own first sight.
+    * Readings that jump to opposite sides confirm nothing about each other: the lot keeps its mark between them.
     * A calm reading ends the wait, but the jump is remembered for ``JUMP_MEMORY_MS``: a price that is down in every
       other snapshot is down. An older one vouches for nothing.
 
@@ -108,16 +109,18 @@ def _yield_to_book(
     if last is None or (own is None and not jump):
         return None
     behind = last != jump.get("apr_pct") and last in (jump.get("from_apr_pct"), jump.get("held_apr_pct"))
-    overdue = behind and now_ms - as_int(jump.get("since_ms")) >= JUMP_WAIT_MS
+    # A tick that booked a part and was accepted left the lot at ``held_apr_pct``: what waits since then is the rest.
+    part = last == jump.get("held_apr_pct") != jump.get("from_apr_pct")
+    since_ms = as_int(jump.get("rest_ms" if part else "since_ms")) if behind else now_ms
     if own is None or (quotes_ms and quotes_ms == as_int(jump.get("quotes_ms"))):
         if not behind:
             return None
-        booked = float(jump["apr_pct"]) if overdue else last
+        booked = float(jump["apr_pct"]) if now_ms - since_ms >= JUMP_WAIT_MS else last
         # Both marks: the tick may be thrown away (the NAV guard, a paused reserve), and the wait must outlive it.
-        lot["pt_jump"] = {**jump, "from_apr_pct": last, "held_apr_pct": booked}
+        lot["pt_jump"] = {**jump, "from_apr_pct": last, "held_apr_pct": booked, "since_ms": since_ms}
         return booked
     if now_ms - as_int(jump.get("seen_ms")) > JUMP_MEMORY_MS:
-        jump, behind, overdue = {}, False, False
+        jump, since_ms = {}, now_ms
         lot.pop("pt_jump", None)
     anchors = [last, median(yields)] if len(yields) >= MIN_YIELD_SAMPLES else [last]
     if any(abs(pt_discount(own, usual, now_ms)) <= MAX_PT_DISCOUNT for usual in anchors):
@@ -126,14 +129,15 @@ def _yield_to_book(
         return None
     low, high = sorted((last, own.apr_pct))
     agreed = min(max(as_float(jump.get("apr_pct"), last), low), high)
-    whole = overdue or abs(pt_discount(own, agreed, now_ms)) <= MAX_PT_DISCOUNT
+    whole = abs(pt_discount(own, agreed, now_ms)) <= MAX_PT_DISCOUNT
     booked = own.apr_pct if whole else round(agreed, 4)
     lot["pt_jump"] = {
         "apr_pct": own.apr_pct,
         "from_apr_pct": last,
         "agreed_apr_pct": agreed,
         "held_apr_pct": booked,
-        "since_ms": as_int(jump["since_ms"]) if behind and booked == last else now_ms,  # what waits now is newer
+        "since_ms": since_ms,
+        "rest_ms": now_ms,
         "seen_ms": now_ms,
         "quotes_ms": quotes_ms,
     }

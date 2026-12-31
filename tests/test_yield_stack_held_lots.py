@@ -24,6 +24,7 @@ from hl_quant.autopilot.yield_stack import _effective_yield_stack_cap
 from hl_quant.common.io import write_json_atomic
 from hl_quant.hl_hyperevm_yield_stack import parse_pendle_v2_pt_marks
 from hl_quant.portfolio.issuer_peg import IssuerPegs, shares_after_transfer, with_issuer_pegs
+from hl_quant.portfolio import pt_series
 from hl_quant.portfolio.pt_series import unbooked_loss, with_confirmed_pt_marks
 from hl_quant.portfolio.yield_stack_feed import held_pt_marks, with_held_lots
 from hl_quant.portfolio.yield_stack_mix import InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price
@@ -275,6 +276,35 @@ def test_a_new_strange_yield_after_a_real_fall_waits_its_own_time(tmp_path: Path
         world.feeds.axis_implied = _fallen_implied(drop, hour)
         lost.append((before["gross_equity_usd"] - world.tick(hour)["gross_equity_usd"]) / _lot_usd(before))
     assert lost == [pytest.approx(share, abs=0.002) for share in (0.0, 0.03, 0.06, 0.09, 0.09)]
+
+
+def test_a_strange_yield_after_an_outage_is_not_booked_for_the_reading_before_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    feeds = LeavingFeeds("Pendle is down")
+    world = World(tmp_path, monkeypatch, feeds=feeds)
+    before = world.tick(1)
+    lost = []
+    for hour, drop in ((2, 0.03), (3, None), (4, None), (5, 0.20), (6, 0.03)):
+        feeds.gone = drop is None
+        if drop is not None:
+            feeds.axis_implied = _fallen_implied(drop, hour)
+        state = world.tick(hour)
+        lost.append((before["gross_equity_usd"] - state["gross_equity_usd"]) / _lot_usd(before))
+        assert _mode(state) != "defensive"
+    assert lost == [pytest.approx(share, abs=0.002) for share in (0.0, 0.0, 0.0, 0.03, 0.03)]
+
+
+def test_the_wait_goes_on_through_ticks_that_are_thrown_away() -> None:
+    """The second sight books all of it, but the reserve is paused for hours, and then the series is gone."""
+    lot: dict[str, Any] = {"instrument": "Pendle PT-sUSDx (Ethereum)", "maturity_ms": T0 + 90 * DAY_MS, "mark_apr_pct": 13.0}
+
+    def _booked(hour: float, apr: float | None) -> float | None:
+        now = T0 + int(hour * HOUR_MS)
+        own = None if apr is None else PtMark("Pendle PT-sUSDx (Ethereum)", apr, lot["maturity_ms"])
+        return pt_series._yield_to_book(lot, own, [], quotes_ms=now if own else 0, now_ms=now)
+
+    assert _booked(0, 40.0) == 13.0
+    assert [_booked(hour, 40.0) for hour in (1, 2)] == [40.0, 40.0]  # neither tick counts: the mark stays at 13
+    assert _booked(2.6, None) == 40.0
 
 
 def test_a_fall_seen_in_every_other_snapshot_is_booked_on_its_second_sight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

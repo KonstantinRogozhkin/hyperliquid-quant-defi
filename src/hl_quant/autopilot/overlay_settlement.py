@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,6 +40,16 @@ class GrossSettlement:
     pre_rebalance_l1_drift_pct: float
     post_drift_pct: float
     post_l1_drift_pct: float
+
+
+def _around_frozen(target: dict[str, float], held: dict[str, float], frozen: Collection[str], *, cap_usd: float) -> dict[str, float]:
+    """``target`` with the overlay of every frozen book left as it is: the others share what that leaves of the cap."""
+    kept = {k: v for k, v in held.items() if k in frozen}
+    others = {k: v for k, v in target.items() if k not in kept}
+    total, room = sum(others.values()), max(0.0, cap_usd - sum(kept.values()))
+    if kept and total > room:
+        others = {k: v * room / total for k, v in others.items()}
+    return others | kept
 
 
 def _settle_overlay(
@@ -205,8 +216,8 @@ def _settle_overlay(
                 pa_post_overlay_usd = dict(limited_metrics["overlay_usd"])
                 pa_telemetry.update(limited_metrics)
                 pa_telemetry["risk_limit_mult"] = round(overlay_scale, 4)
+        pa_post_overlay_usd = _around_frozen(pa_post_overlay_usd, prev_overlay_usd, ctx.frozen_books, cap_usd=_max_ov_cap_eff * pre_ov_gross)
     pa_telemetry["realized_port_vol_pct"] = realized_port_vol_pct
-    pa_post_overlay_usd |= {k_f: v_f for k_f, v_f in prev_overlay_usd.items() if k_f in ctx.frozen_books}
 
     overlay_rebal_cost_usd = 0.0
     overlay_turnover_usd = overlay_exec_notional_usd = 0.0
