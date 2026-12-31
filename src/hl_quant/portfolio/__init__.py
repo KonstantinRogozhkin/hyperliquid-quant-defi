@@ -27,8 +27,6 @@ from hl_quant.portfolio.regimes import (
     SLEEVE_FAMILIES,
     RegimeFeatures,
     RegimePosterior,
-    blend_regime_alpha,
-    blend_regime_covariance,
     classify_market_regime,
 )
 
@@ -44,8 +42,6 @@ __all__ = [
     "RegimeFeatures",
     "RegimePosterior",
     "classify_market_regime",
-    "blend_regime_covariance",
-    "blend_regime_alpha",
     "CusumDecayConfig",
     "CusumDecayState",
     "evaluate_cusum_alpha_decay",

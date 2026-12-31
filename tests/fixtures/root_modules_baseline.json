@@ -19,7 +19,7 @@
  "hl_circuit_breaker.py": 255,
  "hl_counterfactual.py": 818,
  "hl_cross_dex_paper.py": 51,
- "hl_diagnostics_doctor.py": 69,
+ "hl_diagnostics_doctor.py": 67,
  "hl_frontier_persistence.py": 356,
  "hl_funding_settlement_study.py": 1281,
  "hl_hip3_builder_arb.py": 722,

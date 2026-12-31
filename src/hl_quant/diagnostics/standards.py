@@ -130,22 +130,6 @@ def _fmt_utc(ts_ms: int) -> str | None:
         return None
 
 
-def stamp_epoch_metadata(
-    target: dict[str, Any],
-    *,
-    cfg: Any = None,
-    config_hash: str | None = None,
-    build_sha: str | None = None,
-) -> dict[str, Any]:
-    """Attach ``build_sha`` and ``config_hash`` to a state/trade/rebalance record in-place."""
-    sha = str(build_sha or current_build_sha()).strip() or "dev"
-    cfg_h = str(config_hash or (compute_config_hash(cfg) if cfg is not None else "")).strip()
-    target["build_sha"] = sha
-    if cfg_h:
-        target["config_hash"] = cfg_h
-    return target
-
-
 def ensure_deploy_epoch_file(
     data_root: Path,
     *,
@@ -481,7 +465,6 @@ __all__ = [
     "strategy_mode",
     "current_build_sha",
     "compute_config_hash",
-    "stamp_epoch_metadata",
     "ensure_deploy_epoch_file",
     "resolve_deploy_epoch",
     "resolve_window_cutoff_ms",

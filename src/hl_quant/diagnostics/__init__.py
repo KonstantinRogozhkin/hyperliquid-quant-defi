@@ -30,7 +30,6 @@ from hl_quant.diagnostics.standards import (
     resolve_deploy_epoch as resolve_deploy_epoch,
     resolve_tier0_benchmark_apr as resolve_tier0_benchmark_apr,
     resolve_window_cutoff_ms as resolve_window_cutoff_ms,
-    stamp_epoch_metadata as stamp_epoch_metadata,
     strategy_mode as strategy_mode,
 )
 
@@ -56,6 +55,5 @@ __all__ = [
     "resolve_tier0_benchmark_apr",
     "resolve_window_cutoff_ms",
     "run_diagnostics_doctor",
-    "stamp_epoch_metadata",
     "strategy_mode",
 ]
