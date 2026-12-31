@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if report["problems"]:
-        print(f"Error: backup is incomplete: {'; '.join(report['problems'])}", file=sys.stderr)
+        print(f"Error: {'older copies are' if report.get('status') == 'ok' else 'backup is'} incomplete: {'; '.join(report['problems'])}", file=sys.stderr)
     return int(bool(report["problems"]) and not (args.restore_to and args.allow_partial))  # the operator took it as it is
 
 

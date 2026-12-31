@@ -10,7 +10,8 @@ loss of the server or of its disk.
 - **History.** Files that are written once and then only kept (``_WRITE_ONCE``: compressed closed days, daily market data
   and feed vintages) are not packed again every day. They lie next to the archives in ``history/``, one file per
   content, named by its SHA-256, and an archive lists the ones that belong to it. Every run compares them with the live
-  files and replaces a damaged one; one that no archive lists any more is removed.
+  files and replaces a damaged one, or reports it when the live file is gone; one that no archive lists any more is
+  removed.
 - **Disk.** The copy stops before it would leave less than the free-space reserve: a full disk stops the fund.
 - **Lost history.** Once the fund's data is gone or shorter than in a kept copy, every later copy stays ``partial``
   and that kept copy is never rotated out, until the history is restored or an operator accepts the loss.
@@ -600,28 +601,45 @@ def _shared_files(archive: Path, manifest: dict[str, Any]) -> dict[str, dict[str
     for name in manifest.get("shared") or []:
         info = files.get(name) or {}
         # Both become paths.
-        if not _WRITE_ONCE.fullmatch(str(name)) or not _SHA256.fullmatch(str(info.get("sha256"))):
+        known = _WRITE_ONCE.fullmatch(str(name)) and _SHA256.fullmatch(str(info.get("sha256")))
+        if not known or not isinstance(info.get("bytes"), int):
             raise BackupError(f"{_sidecar(archive).name}: unexpected history file {name!r}")
         out[name] = info
     return out
 
 
-def _copies_bytes(archives: Iterable[Path], shared: dict[Path, dict[str, int]]) -> int:
+def _shared_by_copy(info: dict[Path, dict[str, Any]]) -> dict[Path, dict[str, dict[str, Any]]]:
+    """``_shared_files`` of each copy, but not of a copy whose list this build does not know."""
+    out: dict[Path, dict[str, dict[str, Any]]] = {}
+    for archive, manifest in info.items():
+        try:
+            out[archive] = _shared_files(archive, manifest)
+        except (BackupError, AttributeError, TypeError) as exc:
+            logger.warning("backup keeps %s and all of %s/: %s", archive.name, HISTORY_DIR, exc)
+    return out
+
+
+def _copies_bytes(archives: Iterable[Path], shared: dict[Path, dict[str, dict[str, Any]]]) -> int:
     """Disk space of these copies: what they share counts once."""
     kept = list(archives)
-    stored = {digest: size for archive in kept for digest, size in shared.get(archive, {}).items()}
+    stored = {f["sha256"]: int(f["bytes"]) for archive in kept for f in shared.get(archive, {}).values()}
     return sum(a.stat().st_size for a in kept) + sum(stored.values())
 
 
-def _shared_sizes(info: dict[Path, dict[str, Any]]) -> dict[Path, dict[str, int]]:
-    """Checksum and size of the history files of each copy, but not of a copy whose list this build does not know."""
-    out: dict[Path, dict[str, int]] = {}
-    for archive, manifest in info.items():
-        try:
-            out[archive] = {f["sha256"]: int(f["bytes"]) for f in _shared_files(archive, manifest).values()}
-        except (BackupError, AttributeError, KeyError, TypeError, ValueError) as exc:
-            logger.warning("backup keeps %s and all of %s/: %s", archive.name, HISTORY_DIR, exc)
-    return out
+def _lost_for_good(shared: dict[Path, dict[str, dict[str, Any]]], history: Path, *, checked: set[str]) -> list[str]:
+    """History files of the older copies that are missing or damaged and that no live file can replace any more.
+
+    Usually there are none to read: the data directory still has everything the older copies list (``checked``).
+    """
+    others = {f["sha256"]: name for files in shared.values() for name, f in files.items() if f["sha256"] not in checked}
+    lost = {digest: name for digest, name in others.items() if not _is_intact(history / digest)}
+    if not lost:
+        return []
+    copies = sorted(a.name for a, files in shared.items() if any(f["sha256"] in lost for f in files.values()))
+    return [
+        f"the new copy is complete, but {len(copies)} older ones cannot be restored in full ({', '.join(copies[:3])}): missing or "
+        f"damaged in {HISTORY_DIR}/ and gone from the data directory: {', '.join(sorted(lost.values())[:5])}"
+    ]
 
 
 def list_archives(backup_dir: Path) -> list[Path]:
@@ -681,7 +699,7 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
         protected.update(a for a in archives if a.name == lost_history)
         # A second loss while the first one is still open: the copies in between have more ticks than that one.
         protected.add(max(archives, key=lambda a: int((info[a].get("fund") or {}).get("ticks") or 0)))
-    shared = _shared_sizes(info)
+    shared = _shared_by_copy(info)
     protected.update(a for a in archives if a not in shared)
     keep |= protected
     for archive in sorted(keep - protected):  # oldest first
@@ -693,7 +711,7 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
         archive.unlink(missing_ok=True)
         _sidecar(archive).unlink(missing_ok=True)
     if all(info[a].get("status") and a in shared for a in keep):  # without its list, a copy may need any of them
-        needed = {digest for a in keep for digest in shared[a]}
+        needed = {f["sha256"] for a in keep for f in shared[a].values()}
         for name in _names(backup_dir / HISTORY_DIR):
             if _SHA256.fullmatch(name) and name not in needed:
                 (backup_dir / HISTORY_DIR / name).unlink()
@@ -811,7 +829,11 @@ def create_data_backup(
         report["pruned"] = prune_archives(dest, max_total_bytes=max_total_bytes)
         kept = list_archives(dest)
         report["copies_kept"] = len(kept)
-        report["copies_bytes"] = _copies_bytes(kept, _shared_sizes({a: read_json_safe(_sidecar(a)) or {} for a in kept}))
+        shared = _shared_by_copy({a: read_json_safe(_sidecar(a)) or {} for a in kept})
+        report["copies_bytes"] = _copies_bytes(kept, shared)
+        # Not in the new copy's own list of problems: it is as good as any.
+        checked = {copy.files[name]["sha256"] for name in copy.shared}
+        report["problems"] = [*problems, *_lost_for_good(shared, history, checked=checked)]
         report["free_bytes"] = shutil.disk_usage(dest).free
     report["duration_s"] = round(time.monotonic() - started, 1)
     return report

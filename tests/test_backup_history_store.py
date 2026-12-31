@@ -265,6 +265,36 @@ def test_damaged_history_is_reported_and_replaced_by_the_next_copy(data: Path, t
     assert _tree(tmp_path / "restored") == tree
 
 
+@pytest.mark.parametrize("damage", ["flip", "remove"])
+def test_damage_that_no_live_file_can_repair_is_reported_every_day(data: Path, tmp_path: Path, damage: str) -> None:
+    dest = tmp_path / "backups"
+    first = _backup(data, dest)["archive"]
+    victim = dest / db.HISTORY_DIR / _listed(dest / first)[EPISODE.format(10)]["sha256"]
+    (data / EPISODE.format(10)).unlink()
+    assert _backup(data, dest, days=1)["problems"] == []  # gone from the data, whole in the store
+    victim.parent.chmod(0o700)
+    victim.chmod(0o600)
+    if damage == "flip":
+        victim.write_bytes(b"\0" * victim.stat().st_size)
+    else:
+        victim.unlink()
+
+    for day in (2, 3):
+        report = _backup(data, dest, days=day)
+        (problem,) = report["problems"]
+        assert f"1 older ones cannot be restored in full ({first})" in problem and EPISODE.format(10) in problem
+        # The new copy has nothing to do with it: it can be restored, and it is the one to restore.
+        assert report["status"] == "ok" and db.newest_archive(dest).name == report["archive"]
+        assert db.verify_archive(dest / report["archive"])["problems"] == []
+    env = {"HL_BACKUP_DIR": str(dest), "HL_BACKUP_MIN_FREE_GB": "0.5"}
+    failed = _run_cli("--data-root", str(data), env=env)  # the job fails, so somebody hears of it
+    assert failed.returncode == 1 and "Error: older copies are incomplete: the new copy is complete" in failed.stderr
+    assert json.loads((data / db.STATUS_FILE).read_text())["status"] == "ok"
+    for day in range(4, 40):
+        report = _backup(data, dest, days=day)
+    assert not (dest / first).exists() and report["problems"] == []
+
+
 class _Killed(BaseException):
     """The process is gone: nothing below catches it."""
 
