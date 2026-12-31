@@ -653,9 +653,13 @@ def test_a_child_gets_the_rest_of_the_grace_after_its_job_has_exited(tmp_path: P
     assert done.read_text() == "ok"
 
 
-def test_pid_1_of_the_worker_container_reaps_orphans() -> None:
-    compose = yaml.safe_load((ROOT / "docker-compose.dokploy.yml").read_text(encoding="utf-8"))
-    assert compose["services"]["worker"]["init"] is True
+@pytest.mark.parametrize(
+    ("name", "schedulers"),
+    [("docker-compose.dokploy.yml", {"worker"}), ("docker-compose.yml", {"worker", "worker-exec", "worker-batch"})],
+)
+def test_pid_1_of_the_worker_container_reaps_orphans(name: str, schedulers: set[str]) -> None:
+    services = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["services"]
+    assert {service for service, spec in services.items() if spec.get("init") is True} == schedulers
 
 
 def _lag(status: dict[str, Any], hours: float, name: str = "j") -> float | None:
