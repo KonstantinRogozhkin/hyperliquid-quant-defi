@@ -12,7 +12,7 @@ import pandas as pd
 
 from hl_quant.autopilot.config import AutopilotConfig
 from hl_quant.autopilot.reserve_guard import CASH, reserve_guard
-from hl_quant.common.io import read_json_safe, write_json_atomic
+from hl_quant.common.io import dict_or_empty, read_json_safe, write_json_atomic
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
@@ -20,6 +20,7 @@ from hl_quant.common.parquet import first_tick_ms
 from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, measured_sleeves, risk_underlying
 from hl_quant.common.v6_books import book_path
 from hl_quant.common.portfolio_store import portfolio_store
+from hl_quant.portfolio.book_ledger import book_start_ms, started_again
 from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, coin_cap, load_coin_risk
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE, IssuerPegs, held_issuers
 from hl_quant.portfolio.shadow_sleeve_exposures import SHADOW_ORTHOGONAL_SLEEVE_FOLDERS
@@ -377,14 +378,6 @@ def coin_weights(weights: dict[str, float], exposures: dict[str, dict[str, float
         for coin, leg in legs.items():
             result[coin] = result.get(coin, 0.0) + weights.get(sleeve, 0.0) * leg
     return result
-
-
-def started_again(base: float, capital: float, *, first_ms: int, fund_ms: int) -> bool:
-    """True when the book's first tick is newer than the fund's last one, so ``base`` is the equity of the book before.
-
-    A base equal to the starting capital is this book's own: it is only on its first tick.
-    """
-    return 0 < fund_ms < first_ms and abs(base - capital) > 0.01
 
 
 def hold_frozen(weights: dict[str, float], held: dict[str, float], frozen: Collection[str]) -> dict[str, float]:
@@ -791,9 +784,12 @@ def check_paper_book(
                 if name not in XS:  # the tick keeps this book as it is, so it cannot be a reason to wake the fund
                     frozen.append(name)
                 continue
-        if (first_ms := first_tick_ms(root / book_path(portfolio_id, f"{folder}/ticks.parquet"))) > last_ms:
-            capital = as_float((read_json_safe(root / book_path(portfolio_id, f"{folder}/state.json")) or {}).get("starting_capital_usd"))
-            if started_again(base, capital, first_ms=first_ms, fund_ms=last_ms):
+        ticks = root / book_path(portfolio_id, f"{folder}/ticks.parquet")
+        if first_tick_ms(ticks) > last_ms:
+            child = read_json_safe(ticks.with_name("state.json")) or {}
+            book = {**child, "ledger_start_ms": book_start_ms(child, ticks), "reported_costs_usd": child.get("cum_costs_usd")}
+            totals = [dict_or_empty(state.get(key)).get(name) for key in ("last_sleeve_costs_usd", "last_sleeve_idle_yield_usd")]
+            if started_again(book, base, fund_ms=last_ms, costs_usd=totals[0], idle_yield_usd=totals[1]):
                 equity = base  # the fund's next tick takes the new book's equity as the base
         phys_delta = (size * equity / base - size) if size > 0 else 0.0
         ov_delta = (ov_size * equity / base - ov_size) if ov_size > 0 else 0.0

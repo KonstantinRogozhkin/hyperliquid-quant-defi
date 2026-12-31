@@ -292,7 +292,7 @@ from hl_quant.autopilot.risk_budget import (
     V1_TARGETS as V1_TARGETS,
     WATCH_PRICE_TTL_MS as WATCH_PRICE_TTL_MS,
     XS as XS,
-    _position_mark as _position_mark, hold_frozen as hold_frozen, started_again as started_again,
+    _position_mark as _position_mark, hold_frozen as hold_frozen,
     _watch_for_tick as _watch_for_tick,
     check_paper_book as check_paper_book,
     coin_weights as coin_weights,

@@ -23,7 +23,7 @@ from typing import Any, NamedTuple
 from hl_quant.common.frames import string_records
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
-from hl_quant.common.parquet import first_tick_ms, read_parquet_cached
+from hl_quant.common.parquet import read_parquet_cached
 from hl_quant.domain.positions import position_rows, position_schema, to_snapshot
 from hl_quant.domain.strategy_registry import PAPER_SLEEVE_ENGINES, STRATEGY_REGISTRY
 from hl_quant.log_safety import safe_exc_summary
@@ -241,8 +241,6 @@ def accrue_open_leg_pnl(
         equity = as_float(equities.get(sleeve))
         book = read_json_safe(data_root / path) if path else None
         before = dict_or_empty(prior.get("sleeves")).get(sleeve) if known else None
-        if path and first_tick_ms((data_root / path).with_name("ticks.parquet")) > prev_ms > 0:
-            before = None  # the book started again: its legs and its idle yield count from zero
         if not isinstance(book, dict) or equity <= 0.0:
             if before:
                 sleeves[sleeve] = before
@@ -259,8 +257,8 @@ def accrue_open_leg_pnl(
             for key, (opened_ms, now) in legs.items():
                 was = before["legs"].get(key)
                 leg_share = as_float(before["idle_share" if key == IDLE_LEG else "share"])
-                if was is None or as_int(was[0]) != opened_ms:
-                    fund[key] = LegPnl().plus(now, LegPnl(), leg_share)  # opened by the book during the interval
+                if was is None or as_int(was[0]) != opened_ms or (key == IDLE_LEG and now.net < was[1][0] - 0.01):
+                    fund[key] = LegPnl().plus(now, LegPnl(), leg_share)  # opened by the book during the interval, or a book that started again
                 else:
                     fund[key] = None if was[2] is None else LegPnl(*was[2]).plus(now, LegPnl(*was[1]), leg_share)
         sleeves[sleeve] = {

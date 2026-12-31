@@ -584,6 +584,32 @@ def test_a_book_started_again_is_a_new_base_not_a_loss(desk: Desk, pid: str, mis
     assert paid["sleeve_cum_pnl_usd"][name] - after["sleeve_cum_pnl_usd"][name] == pytest.approx(share * 1_000.0, rel=0.02)
 
 
+GOES_ON: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "a position older than the ledger": lambda doc: None,
+    "costs went on growing": lambda doc: doc.update(positions={}, cum_costs_usd=doc["cum_costs_usd"] + 3.0),
+    "idle yield went on growing": lambda doc: doc.update(positions={}, cum_idle_yield_usd=doc["cum_idle_yield_usd"] + 0.5),
+}
+
+
+@pytest.mark.parametrize("sign", GOES_ON)
+def test_a_loss_is_not_hidden_when_only_the_tick_history_is_lost(desk: Desk, sign: str) -> None:
+    """Without ``ticks.parquet`` a working book looks as young as a new one."""
+    ledger = desk.cex_ledger()
+    for h in (0, 1):
+        desk.write_books(h)
+        _spoil(lambda doc: doc.update(equity_usd=110_000.0, cum_idle_yield_usd=20.0))(ledger)
+        before = desk.tick_fund(h)
+    ledger.with_name("ticks.parquet").unlink()
+    desk.write_books(2)
+    _spoil(lambda doc: (GOES_ON[sign](doc), doc.update(equity_usd=104_500.0)))(ledger)
+    lost = 0.05 * before["sleeve_allocations_usd"][CEX]
+    assert lost > 1_000.0
+    assert desk.watch("autopilot", 2.01)["since_tick_usd"][CEX] == pytest.approx(-lost, rel=0.01)
+    after = desk.tick_fund(2)
+    assert after["sleeve_cum_pnl_usd"][CEX] - before["sleeve_cum_pnl_usd"][CEX] == pytest.approx(-lost, rel=0.01)
+    assert after["risk_telemetry"]["loss_budget"]["mode"] == "freeze"
+
+
 # --------------------------------------------------------------------------- a book that stopped ticking
 
 

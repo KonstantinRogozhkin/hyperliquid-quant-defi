@@ -101,7 +101,10 @@ def test_the_allocator_and_the_portfolio_snapshot_read_the_book(name: str, root:
     assert len(record["returns"]) == len(record["full_returns"]) == TICKS - 1, f"{name}: its ticks.parquet is not read"
     last = int(fixture["now_ms"]) - 300_000
     clock = (record.get("ledger_start_ms"), record.get("ledger_tick_ms"))
-    assert clock == (last - (TICKS - 1) * HOUR_MS, last), f"{name}: not in _state_docs_by_sleeve of autopilot/sleeve_metrics.py, so stale_books stays silent"
+    # A position opened before the first tick on file means that only the file is new.
+    rows = state["positions"].values() if isinstance(state["positions"], dict) else state["positions"]
+    start = min([last - (TICKS - 1) * HOUR_MS, *(int(p["opened_ms"]) for p in rows if p.get("opened_ms"))])
+    assert clock == (start, last), f"{name}: not in _state_docs_by_sleeve of autopilot/sleeve_metrics.py, so stale_books stays silent"
     freeze_inputs(root, tmp_path / "frozen", {})
     for file in ("state.json", "ticks.parquet"):
         frozen = tmp_path / "frozen" / FOLDERS[name] / file

@@ -17,10 +17,11 @@ from hl_quant.autopilot.tick_history import _accepted_ticks, _numeric_column, _o
 from hl_quant.log_safety import safe_exc_summary
 from hl_quant.common.io import dict_or_empty, read_json_safe
 from hl_quant.common.num import as_float, as_int
-from hl_quant.common.parquet import first_tick_ms, read_parquet_file
+from hl_quant.common.parquet import read_parquet_file
 from hl_quant.domain.mm_universe import last_mm_universe, markout_60s_of_all_fills_bps
 from hl_quant.domain.strategy_registry import allocator_tick_dirs, carry_sleeve_ids
 from hl_quant.autopilot.config import logger
+from hl_quant.portfolio.book_ledger import book_start_ms
 from hl_quant.portfolio.carry_forecast import projected_spread_apr
 from hl_quant.portfolio.issuer_peg import ISSUER_PRICE_FILE
 from hl_quant.portfolio.pt_series import PT_SERIES_FILE
@@ -320,9 +321,9 @@ def _read_book(folder: Path) -> dict[str, Any] | None:
 
 
 def _ledger_clock(doc: dict[str, Any], ticks: Path) -> dict[str, int]:
-    """The book's first and last full tick. A first tick newer than the fund's own last one means a new book."""
+    """The book's first and last full tick (``portfolio.book_ledger``)."""
     last = max(as_int(doc.get("last_tick_ms")), as_int(doc.get("last_clamped_ms")))
-    return {"ledger_start_ms": first_tick_ms(ticks), "ledger_tick_ms": last}
+    return {"ledger_start_ms": book_start_ms(doc, ticks), "ledger_tick_ms": last}
 
 
 def collect_desk_sleeve_metrics(
