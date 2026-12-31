@@ -48,7 +48,7 @@ def test_every_trade_goes_to_the_epoch_a_full_scan_finds() -> None:
                 segments[-1]["end_ms"] = ms
             else:
                 segments.append({"build_sha": key[0], "config_hash": key[1], "start_ms": ms, "end_ms": ms})
-        find = deploy_epochs._segment_finder(segments)
+        find = deploy_epochs.segment_finder(segments)
         for t_ms in range(1, 45):
             for key in ((b, c) for b in (*builds, "gone") for c in ("x", "unknown")):
                 want = _scan(segments, t_ms, key)
