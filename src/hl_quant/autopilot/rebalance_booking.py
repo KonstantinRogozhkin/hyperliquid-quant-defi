@@ -458,7 +458,7 @@ def _book_residuals(
                         dv_f * costs.traded_notional_per_usd(dk, 0.0, 1.0) * (costs.bps(dk) / 1e4), 4
                     )
                 elif dk == "hyperevm_yield_stack":
-                    exit_cost_d = round(costs.yield_stack_leg_cost_usd(dv_f), 4)
+                    exit_cost_d = round(costs.yield_stack_flow_cost_usd({}, {dk: 1.0}, dv_f), 4)
                 elif dk == "crisis_cta":
                     exit_cost_d = round(costs.cta_flow_cost_usd({}, {dk: 1.0}, dv_f), 4)
                 else:
