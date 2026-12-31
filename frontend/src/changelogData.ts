@@ -113,10 +113,10 @@ export interface ChangelogHeroMetrics {
 }
 
 export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
-  activeSleeves: 20,
+  activeSleeves: 21,
   venues: 17,
   invariants: 12,
-  automatedTests: 7307, // 6,814 backend in CI + 493 frontend
+  automatedTests: 8257, // 7,753 backend in CI + 504 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–29, 2026", ru: "18–29 дек 2026" },
+    range: { en: "Dec 18–30, 2026", ru: "18–30 дек 2026" },
     label: {
       en: "V5 demo fund and V6 virtual portfolios",
       ru: "Демофонд V5 и виртуальные портфели V6",
     },
     subtitle: {
-      en: "Strategy comparisons, risk limits and forecast testing",
-      ru: "Сравнение стратегий, лимиты риска и проверка прогнозов",
+      en: "Strategy comparisons, reserve earnings and forecast tracking",
+      ru: "Сравнение стратегий, доход резервов и контроль прогнозов",
     },
     accent: "violet",
   },
@@ -616,16 +616,139 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Пять виртуальных портфелей V6 и прогнозы колебаний цен четырёх активов",
     },
   },
+  {
+    date: "2026-12-30",
+    shortLabel: "30 Dec",
+    prs: 23,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Results for individual reserves, Counter-NMR in the catalog and Allora delivery status",
+      ru: "Результат по каждой позиции Yield Stack, Counter-NMR в каталоге и статус отправки прогнозов Allora",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-30",
+    era: "ai-arena-v3",
+    date: "2026-12-30",
+    versionTag: "2026-12-30 · 23 PRs",
+    categories: ["ui", "yield", "safety", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "See what each Yield Stack position earned in the demo fund",
+      ru: "В демофонде виден результат каждой позиции Yield Stack",
+    },
+    summary: {
+      en: "Open “Autopilot Fund” and select “Reserves” above the open positions. The “Net PnL” column now shows the gain or loss on each Yield Stack position. Closed positions are excluded from this table.",
+      ru: "Откройте «Автопилот-фонд» и выберите «Резервы» над списком открытых сделок. В столбце «Чистый PnL» теперь видна прибыль или убыток по каждой позиции Yield Stack. Закрытые сделки в эту таблицу не входят.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "In “System”, the Allora Forge card shows how many forecast submissions the test network confirmed over the last 12 hours. “Partial” means the scan reached its limit and the actual count may be higher.",
+        ru: "В разделе «Система» карточка Allora Forge показывает, сколько отправок прогнозов подтвердила тестовая сеть за последние 12 часов. Пометка «Частично» означает, что проверка достигла лимита и подтверждений может быть больше.",
+      },
+      {
+        category: "yield",
+        en: "Open “Counter-NMR Hedge” in the strategy catalog. Its chart combines changes in the value of NMR with gains and losses on the hedge. The 30-day trial uses simulated trades and has a 0% allocation from Autopilot.",
+        ru: "В каталоге стратегий откройте «Хедж Counter-NMR». На графике видно, как меняется общий результат с учётом цены NMR и защитных позиций. Сделки в 30-дневном испытании виртуальные. Доля стратегии в Автопилоте — 0%.",
+      },
+      {
+        category: "safety",
+        en: "Four virtual accounts compare V5 with variants that leave out Funding Shock. The fund keeps its existing rules. A separate check matches simulated targets with orders and fills on the test network.",
+        ru: "На четырёх виртуальных счетах сравниваем V5 с вариантами без Funding Shock. Правила фонда сохранились. Отдельная проверка сопоставляет расчётные позиции с заявками и их исполнением в тестовой сети.",
+      },
+      {
+        category: "architecture",
+        en: "The daily Telegram digest brings together Counter-NMR, Allora, CrowdCent and Numerai. It adds market indicators when FinzData is available. The optional filter for stocks with heavy short selling is off by default.",
+        ru: "В ежедневной сводке Telegram собраны Counter-NMR, Allora, CrowdCent и Numerai. При наличии данных FinzData в ней появляются рыночные показатели. Дополнительный фильтр акций с высокой долей коротких позиций по умолчанию выключен.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Yield Stack positions on Dec 30", ru: "Позиций Yield Stack на 30 декабря" }, value: "5", tone: "info" },
+      { label: { en: "Counter-NMR trial", ru: "Испытание Counter-NMR" }, value: { en: "30 days", ru: "30 дней" }, tone: "violet" },
+      { label: { en: "V5 demo accounts", ru: "Демосчетов V5 в сравнении" }, value: "4", tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "flow",
+        title: { en: "How a reserve position enters the total", ru: "Как результат позиции попадает в итог" },
+        subtitle: {
+          en: "A dash means the result is unknown. The fund checks the history before including a past gain or loss.",
+          ru: "Прочерк означает, что результат неизвестен. Прежде чем включить в итог прибыль или убыток за прошлые дни, фонд проверяет историю позиции.",
+        },
+        steps: [
+          {
+            label: { en: "Starting point", ru: "Начало расчёта" },
+            value: { en: "Purchase date", ru: "Дата покупки" },
+            detail: { en: "For a Pendle PT that stopped using leverage, counting starts when leverage was removed.", ru: "Если у позиции Pendle PT убрали плечо, отсчёт идёт с этого дня." },
+            tone: "info",
+          },
+          {
+            label: { en: "History check", ru: "Проверка истории" },
+            value: { en: "Hourly records", ru: "Архив по часам" },
+            detail: { en: "The reconstructed results must add up to the amount recorded for Yield Stack.", ru: "Сумма восстановленных результатов должна совпасть с итогом Yield Stack в учёте фонда." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Total", ru: "Строка «Итого»" },
+            value: { en: "Known amounts", ru: "Учтённые суммы" },
+            detail: { en: "If the total excludes reserves, a note shows how many were left out.", ru: "Если в итог не вошли резервы, рядом указано их количество." },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "23 updates by topic", ru: "23 обновления по направлениям" },
+        subtitle: {
+          en: "Updates include clearer fund reports, checks on test orders and backup connections for delivering forecasts.",
+          ru: "В числе изменений — отчёты демофонда, сверка тестовых заявок и резервные каналы для отправки прогнозов.",
+        },
+        diffSummary: { en: "932 files changed", ru: "Изменено 932 файла" },
+        segments: [
+          { category: "ui", count: 5 },
+          { category: "yield", count: 6 },
+          { category: "safety", count: 4 },
+          { category: "architecture", count: 8 },
+        ],
+      },
+    ],
+    prs: [
+      { number: 560, title: "feat(finzdata): HIP-3 squeeze guard, блок в Telegram-дайджесте, Doctor check и MET", date: "2026-12-30" },
+      { number: 559, title: "fix(payback): P&L резервных лотов восстанавливается на живом фонде", date: "2026-12-30" },
+      { number: 558, title: "fix(finzdata): живые схемы REST/MCP (ts, settlement_date, prob_stressed), fallback и pacing", date: "2026-12-30" },
+      { number: 557, title: "feat(finzdata): интеграция FinzData (данные, макро-фильтр, fallback и Creator/Verified CLI)", date: "2026-12-30" },
+      { number: 556, title: "feat(ui,analytics): integrate Counter-NMR Hedge into unified strategy catalog", date: "2026-12-30" },
+      { number: 555, title: "feat(payback): P&L резервных лотов Yield Stack на странице фонда", date: "2026-12-30" },
+      { number: 554, title: "fix(allora): clamp tx wait timeout >= 65s, REST failover & duplicate telemetry", date: "2026-12-30" },
+      { number: 553, title: "feat(digest): unified daily 4-system Telegram digest in Dokploy worker", date: "2026-12-30" },
+      { number: 552, title: "feat(allora): Live Desk status card and read-only API (/api/v1/allora/status)", date: "2026-12-30" },
+      { number: 551, title: "fix: алерт о сломанной проверке Doctor и другие замечания ревью #548", date: "2026-12-30" },
+      { number: 550, title: "feat(allora): доставка прогнозов с gRPC-фейловером и признаками V4", date: "2026-12-30" },
+      { number: 549, title: "fix(numerai,crowdcent): prevent silent degradation on cache refresh, NaN masks, and partial Colab failures", date: "2026-12-30" },
+      { number: 548, title: "fix: старые ошибки, найденные при рефакторинге (исполнитель, книги, фонд, диагностика)", date: "2026-12-30" },
+      { number: 547, title: "fix(tests): замер задержки на остановленных часах не переживает эталонный тест", date: "2026-12-30" },
+      { number: 546, title: "feat(nmr-hedge): подключить бумажный хедж Counter-NMR к воркеру, API и Live Desk", date: "2026-12-30" },
+      { number: 545, title: "refactor: разрезать монолиты, разорвать цикл импортов, версия формата состояния", date: "2026-12-30" },
+      { number: 544, title: "Сопоставить составной сигнал Paper и исполнения Testnet по заявкам", date: "2026-12-30" },
+      { number: 543, title: "Проверить V5 без Funding Shock на текущих лимитах фонда", date: "2026-12-30" },
+      { number: 541, title: "fix(allora): eliminate closed-window retry storms, EMA/ASM false errors, and UTC log drift", date: "2026-12-30" },
+      { number: 540, title: "feat(nmr-hedge): funding-gated NMR proxy, Bear CTA 3 ATR, actual HL funding & alerts", date: "2026-12-30" },
+      { number: 542, title: "feat(allora): strictly-causal inner-OOF cal_ratio calibration (v3 schema)", date: "2026-12-30" },
+      { number: 539, title: "feat(nmr-hedge): audited multi-cycle Counter-NMR hedge system and 30d paper ledger", date: "2026-12-30" },
+      { number: 538, title: "fix(allora): retry transient submit errors and add on-chain status verification", date: "2026-12-30" },
+    ],
+  },
   {
     id: "daily-2026-12-29",
     era: "ai-arena-v3",
     date: "2026-12-29",
     versionTag: "2026-12-29 · 7 PRs",
     categories: ["ui", "safety", "yield", "architecture"],
-    isFeatured: true,
     title: {
       en: "Compare five V6 virtual portfolios side by side",
       ru: "Пять виртуальных портфелей V6 теперь в одной таблице",
