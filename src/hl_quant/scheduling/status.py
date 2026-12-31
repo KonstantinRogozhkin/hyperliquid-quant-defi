@@ -433,7 +433,7 @@ class StatusMixin(SchedulerBase):
                         "build_sha": cur_build_sha,
                         "started_at_utc": self.started_at_utc.strftime("%Y-%m-%d %H:%M UTC"),
                         "heartbeat_utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
-                        "telegram_enabled": self.telegram_enabled,
+                        "telegram_enabled": self.telegram_enabled, **self._env_status,
                         "testnet_execution_enabled": _testnet_exec_enabled()[0],
                         "flock_skips_total": total_flock_skips,
                         "jobs": merged_jobs_out,

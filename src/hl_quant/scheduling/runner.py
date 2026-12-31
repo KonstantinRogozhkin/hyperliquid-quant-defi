@@ -24,6 +24,7 @@ from hl_quant.scheduling.alerts import AlertsMixin
 from hl_quant.scheduling.bootstrap import BootstrapMixin
 from hl_quant.scheduling.common import ROOT_DIR, _env_flag, _env_float, _redact_worker_error
 from hl_quant.scheduling.dependencies import DependenciesMixin
+from hl_quant.scheduling.env_check import env_status, report_env_status
 from hl_quant.scheduling.locking import LockingMixin
 from hl_quant.scheduling.processes import ProcessMixin
 from hl_quant.scheduling.specs import (
@@ -191,6 +192,7 @@ class WorkerScheduler(
         )
         self._runner = runner or self._subprocess_runner
         self.started_at_utc = datetime.now(tz=timezone.utc)
+        self._env_status = env_status()
         self._stop_event = threading.Event()
         self._risk_wakeup = threading.Event()
         self._status_lock = threading.Lock()
@@ -628,6 +630,7 @@ class WorkerScheduler(
         signal.signal(signal.SIGTERM, _handle_stop)
         signal.signal(signal.SIGINT, _handle_stop)
 
+        report_env_status(self._env_status)
         self.publish_status()
         allocator = next((job for job in self.jobs if job.name == "autopilot_allocator"), None)
         if allocator is not None:
