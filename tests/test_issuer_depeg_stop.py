@@ -31,7 +31,7 @@ from hl_quant.portfolio.issuer_peg import (
     IssuerPegs,
     confirmed_price,
     with_issuer_pegs,
-    without_new_money,
+    shares_after_transfer,
 )
 from hl_quant.portfolio.yield_stack_mix import InstrumentQuote
 from hl_quant.scheduler import WorkerScheduler, build_job_specs
@@ -336,9 +336,9 @@ def test_weak_issuer_is_not_offered_and_a_held_one_is_not_topped_up() -> None:
     assert "axis" not in _mix(**gone, quotes=other, pegs=held["yield_stack_pegs"]).fractions
 
     shares = {"axis": 0.4, "tori": 0.6}
-    topped = without_new_money(shares, {"axis"}, before_usd=80_000.0, after_usd=100_000.0)
+    topped = shares_after_transfer(shares, IssuerPegs(no_buy=frozenset({"axis"})), before_usd=80_000.0, after_usd=100_000.0)
     assert topped == {"axis": pytest.approx(0.32), "tori": 0.6}  # still $32k of axis
-    assert without_new_money(shares, {"axis"}, before_usd=100_000.0, after_usd=80_000.0) == shares
+    assert shares_after_transfer(shares, IssuerPegs(no_buy=frozenset({"axis"})), before_usd=100_000.0, after_usd=80_000.0) == shares
 
 
 def test_a_stopped_issuer_returns_a_week_after_its_coin_did() -> None:

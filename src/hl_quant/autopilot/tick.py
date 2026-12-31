@@ -47,7 +47,7 @@ from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import allocator_tick_dirs
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers, with_issuer_pegs
 from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
-from hl_quant.portfolio.pt_series import with_confirmed_pt_marks, with_pt_series
+from hl_quant.portfolio.pt_series import unbooked_loss, with_confirmed_pt_marks, with_pt_series
 from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots, with_held_lots
 from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, stack_leg_cost_bps
 from hl_quant.storage.fund_ledger import FUND_FORMAT, fund_tick
@@ -289,7 +289,8 @@ def _run_autopilot_tick_locked(
     stack = book.ys_mix
     stack_bps = stack_leg_cost_bps(cfg, stack.fractions, stack.lots) if stack else None
     costs = RebalanceCosts(
-        cfg, sleeves, holdings.gross_before_rebal, stack_bps, cta_bps=_cta_cost_bps(cfg, cta.cta_snap["weights"])
+        cfg, sleeves, holdings.gross_before_rebal, stack_bps, cta_bps=_cta_cost_bps(cfg, cta.cta_snap["weights"]),
+        stack_unbooked=unbooked_loss(stack, pegs, ts_ms),
     )
     quote = _price_rotation(ctx, allocation, bands, plan, costs)
     decision = _decide_rebalance(ctx, allocation, bands, plan, quote)

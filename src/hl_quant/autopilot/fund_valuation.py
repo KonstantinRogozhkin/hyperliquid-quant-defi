@@ -27,12 +27,12 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import YieldCollateralConfig
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers
 from hl_quant.portfolio.projection import _apply_hlp_lockup_constraint
+from hl_quant.portfolio.pt_series import resolve_priced_mix
 from hl_quant.portfolio.yield_stack_feed import held_pt_marks
 from hl_quant.portfolio.yield_stack_mix import (
     InstrumentQuote,
     YieldStackMix,
     YieldStackSwitchPolicy,
-    resolve_held_mix,
     target_mix,
 )
 
@@ -263,7 +263,7 @@ def _mark_portfolio(
                     ys_single_cap = max(
                         0.0, min(ys_cfg.max_yield_stack_weight, ys_cfg.max_single_protocol_yield_stack_weight)
                     )
-                    staged_ys_mix = resolve_held_mix(
+                    staged_ys_mix = resolve_priced_mix(
                         target_fractions=ys_frac,
                         target_apr_pct=ys_apr,
                         protocol_aprs={

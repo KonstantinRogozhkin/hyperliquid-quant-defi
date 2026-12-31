@@ -389,7 +389,7 @@ def _book_residuals(
     holdings = allocation.holdings
     breaches = allocation.breaches
     limits = allocation.limits
-    # A copy: ``without_new_money`` compares the stack after the sweep with the one marked before it.
+    # A copy: ``shares_after_transfer`` compares the stack after the sweep with the one marked before it.
     alloc_usd = dict(book.alloc_usd)
     actual_weights = limits.actual_weights
     hlp_tranches = holdings.hlp_tranches
@@ -470,7 +470,7 @@ def _book_residuals(
                         dv_f * costs.traded_notional_per_usd(dk, 0.0, 1.0) * (costs.bps(dk) / 1e4), 4
                     )
                 elif dk == "hyperevm_yield_stack":
-                    exit_cost_d = round(costs.yield_stack_leg_cost_usd(dv_f), 4)
+                    exit_cost_d = round(costs.yield_stack_flow_cost_usd({}, {dk: 1.0}, dv_f), 4)
                 elif dk == "crisis_cta":
                     exit_cost_d = round(costs.cta_flow_cost_usd({}, {dk: 1.0}, dv_f), 4)
                 else:

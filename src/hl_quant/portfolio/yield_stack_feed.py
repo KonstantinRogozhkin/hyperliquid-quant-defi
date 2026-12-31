@@ -17,9 +17,9 @@ from hl_quant.common.num import as_float, as_int
 from hl_quant.portfolio.issuer_peg import IssuerPegs
 from hl_quant.portfolio.yield_stack_mix import (
     MS_PER_DAY,
-    PT_SERIES_TOLERANCE_MS,
     InstrumentQuote,
     PtMark,
+    in_series,
     runs_off,
     series_mark,
 )
@@ -47,7 +47,6 @@ def carry_unquoted_lots(
     protocol_aprs: Mapping[str, float],
     *,
     pt_feed_ok: bool,
-    unconfirmed: Iterable[str] = (),
     marks: Iterable[PtMark] = (),
     closed: Iterable[str] = (),
     quotes_ms: int = 0,
@@ -56,19 +55,18 @@ def carry_unquoted_lots(
 ) -> tuple[dict[str, InstrumentQuote], dict[str, dict[str, Any]]]:
     """Held lots without a quote that must be kept at their last mark: ``(issuer -> quote, updated lots)``.
 
-    A PT lot is kept for as long as the Pendle feed is down: no answer is not a missing issuer. So is one whose price
-    jumped in this snapshot alone (``unconfirmed``, from ``portfolio.pt_series``). Any other lot is kept until
-    ``MISSING_CONFIRM_SNAPSHOTS`` different snapshots (``quotes_ms``) in a row leave its issuer out.
+    A PT lot is kept for as long as the Pendle feed is down: no answer is not a missing issuer. Any other lot is
+    kept until ``MISSING_CONFIRM_SNAPSHOTS`` different snapshots (``quotes_ms``) in a row leave its issuer out.
     ``closed`` issuers have a rate that is not open to new money, zero or negative too: they are quoted, not missing.
     """
-    marks, jumped = list(marks), set(unconfirmed)
+    marks = list(marks)
     quoted = {*protocol_aprs, *closed}
     carried: dict[str, InstrumentQuote] = {}
     lots = {str(p): dict(lot) for p, lot in held_lots.items() if isinstance(lot, Mapping)}
     for p, lot in lots.items():
         if float(held_fractions.get(p) or 0.0) <= 1e-9:
             continue
-        feed_down = bool(lot.get("fixed")) and (not pt_feed_ok or p in jumped)
+        feed_down = bool(lot.get("fixed")) and not pt_feed_ok
         if not feed_down:
             if p in quoted or series_mark(marks, lot) is not None or runs_off(lot, now_ms, runoff_days):
                 lot.pop("missing_snapshots", None)
@@ -117,7 +115,6 @@ def carry_unquoted_held_lots(state: dict[str, Any], t0_info: dict[str, Any], *, 
         lots,
         aprs,
         pt_feed_ok=t0_info.get("yield_stack_pt_feed_ok") is not False,
-        unconfirmed=t0_info.get("yield_stack_pt_unconfirmed") or (),
         marks=held_pt_marks(t0_info),
         closed={str(q.get("group")) for q in quotes if isinstance(q, dict) and q.get("tradable") is False},
         quotes_ms=as_int(t0_info.get("yield_stack_quotes_ms")),
@@ -147,12 +144,12 @@ def _takes_new_money(p: str, lot: Mapping[str, Any], quotes: Iterable[Mapping[st
     if not rows or not lot.get("instrument"):
         return offered
     maturity = as_int(lot.get("maturity_ms"))
-
-    def same_series(q: Mapping[str, Any]) -> bool:
-        days = q.get("days_to_maturity")
-        return not maturity or days is None or abs(now_ms + days * MS_PER_DAY - maturity) <= PT_SERIES_TOLERANCE_MS
-
-    return any(q.get("tradable") and q.get("instrument_id") == lot.get("instrument") and same_series(q) for q in rows)
+    return any(
+        q.get("tradable")
+        and q.get("instrument_id") == lot.get("instrument")
+        and (not maturity or in_series(q.get("days_to_maturity"), maturity, now_ms))
+        for q in rows
+    )
 
 
 def with_held_lots(
@@ -164,6 +161,7 @@ def with_held_lots(
     in one hour took their issuers out of the stack's cap, and the fund sold 15% of its NAV for good. A lot counts while
     it has a live quote or runs to its maturity, the same lots ``resolve_held_mix`` holds; one whose coin broke does not.
     Lots closed to new money are named in the pegs (``IssuerPegs.closed``), so that a larger stack leaves them alone.
+    One without a quote of its own is closed too: its last mark is not a price to buy at.
     A stack with offers that still reads as unhealthy is under a peg alert: it is left as before.
     """
     stack_usd = as_float(dict_or_empty(state.get("sleeve_allocations_usd")).get("hyperevm_yield_stack"))
@@ -175,7 +173,7 @@ def with_held_lots(
         return t0_info
     quotes = [q for q in dict_or_empty(t0_info.get("yield_stack_instrument_quotes")).values() if isinstance(q, dict)]
     quoted = {*aprs, *(str(q.get("group")) for q in quotes)}
-    marks = held_pt_marks(t0_info)
+    marks, unquoted = held_pt_marks(t0_info), set(t0_info.get("yield_stack_unquoted") or ())
     pegs = t0_info.get("yield_stack_pegs") or IssuerPegs()
     weights: dict[str, float] = {}
     closed: set[str] = set()
@@ -186,7 +184,7 @@ def with_held_lots(
             continue
         if p in quoted or runs_off(lot, now_ms, runoff_days) or series_mark(marks, lot) is not None:
             weights[p] = as_float(share) * stack_usd / nav
-            if not _takes_new_money(p, lot, quotes, offered=p in aprs, now_ms=now_ms):
+            if p in unquoted or not _takes_new_money(p, lot, quotes, offered=p in aprs, now_ms=now_ms):
                 closed.add(p)
     out = {**t0_info, "yield_stack_held_weights": weights}
     return {**out, "yield_stack_pegs": replace(pegs, closed=frozenset(closed))} if closed else out

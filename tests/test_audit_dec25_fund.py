@@ -30,6 +30,7 @@ from hl_quant.autopilot.trial_inputs import freeze_inputs
 from hl_quant.common.io import write_json_atomic
 from hl_quant.diagnostics.telemetry._shared import normalize_rebalance_reason
 from hl_quant.portfolio.coin_risk import CoinRisk
+from hl_quant.portfolio.issuer_peg import IssuerPegs
 from hl_quant.portfolio.sleeve_trades import funded_intervals
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -249,13 +250,13 @@ def test_sweep_of_idle_cash_is_new_money_for_a_weak_issuer(tmp_path: Path, monke
     weights = {**target, STACK: target[STACK] - 0.06, CASH: 0.06}
     swept = Fund(tmp_path / "swept", weights, last_rebalance_h=1.0, target_weights=target)
     seen: list[tuple[float, float]] = []
-    real = fund_checkpoint.without_new_money
+    real = fund_checkpoint.shares_after_transfer
 
-    def spy(fractions: Any, _no_buy: Any, *, before_usd: float, after_usd: float) -> dict[str, float]:
+    def spy(fractions: Any, _pegs: Any, *, before_usd: float, after_usd: float) -> dict[str, float]:
         seen.append((before_usd, after_usd))
-        return real(fractions, {"axis"}, before_usd=before_usd, after_usd=after_usd)
+        return real(fractions, IssuerPegs(no_buy=frozenset({"axis"})), before_usd=before_usd, after_usd=after_usd)
 
-    monkeypatch.setattr(fund_checkpoint, "without_new_money", spy)
+    monkeypatch.setattr(fund_checkpoint, "shares_after_transfer", spy)
     st = swept.tick(0, _sleeves())
     assert st["risk_telemetry"]["rebalance_reason"] == "zero_target_tail_sweep"
     before, after = seen[0]

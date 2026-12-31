@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -18,15 +19,16 @@ import pytest
 
 from hl_quant.autopilot import reserve_guard as guard_mod
 from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.rebalance_costs import RebalanceCosts
 from hl_quant.autopilot.yield_stack import _effective_yield_stack_cap
 from hl_quant.common.io import write_json_atomic
 from hl_quant.hl_hyperevm_yield_stack import parse_pendle_v2_pt_marks
-from hl_quant.portfolio.issuer_peg import IssuerPegs
-from hl_quant.portfolio.pt_series import with_confirmed_pt_marks
-from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots, with_held_lots
-from hl_quant.portfolio.yield_stack_mix import JUMP_CONFIRM_SNAPSHOTS, InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price
+from hl_quant.portfolio.issuer_peg import IssuerPegs, shares_after_transfer, with_issuer_pegs
+from hl_quant.portfolio.pt_series import unbooked_loss, with_confirmed_pt_marks
+from hl_quant.portfolio.yield_stack_feed import held_pt_marks, with_held_lots
+from hl_quant.portfolio.yield_stack_mix import InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price
 from tests.test_audit_dec24_allocator import DAY_MS, HOUR_MS, MIN_MS, NAV, RESERVE, STACK, T0, W_STACK, XS_BOOKS, Fund, _lot, _mix, _stack_tick
-from tests.test_issuer_depeg_stop import PAR, Market, PricedFeeds, _cost, _crash
+from tests.test_issuer_depeg_stop import MODEL, PAR, Market, PricedFeeds, _cost, _crash
 from tests.test_pt_costs_and_cash_entry import Pools
 
 SUSDX, STRUSD = "Pendle PT-sUSDx (Ethereum)", "Pendle PT-strUSD (Monad)"
@@ -108,10 +110,11 @@ def test_one_strange_pt_yield_changes_neither_the_nav_nor_a_weight(
     # The state says which reading is waited on.
     assert _stack(got)["reason"] == "held_unconfirmed_mark(axis)" and _stack(want)["reason"] == "held"
     lot = got["yield_stack_held_lots"]["axis"]
-    assert lot["mark_apr_pct"] == 12.6
-    assert lot["pt_jump"]["snapshots"] == 1 and lot["pt_jump"]["apr_pct"] == pytest.approx(implied * 100 - 0.4, abs=0.01)
+    assert lot["mark_apr_pct"] == lot["pt_jump"]["held_apr_pct"] == 12.6
+    assert lot["pt_jump"]["apr_pct"] == pytest.approx(implied * 100 - 0.4, abs=0.01)
     hit.feeds.axis_implied = 0.13
     want, got = calm.tick(3), hit.tick(3)
+    got["yield_stack_held_lots"]["axis"].pop("pt_jump")  # remembered for a few hours, but nothing waits
     assert got["net_equity_usd"] == want["net_equity_usd"] and got["yield_stack_held_lots"] == want["yield_stack_held_lots"]
     assert got["yield_stack_held_mix"] == want["yield_stack_held_mix"] and _stack(got)["reason"] == "held"
 
@@ -137,21 +140,19 @@ def test_a_real_move_is_in_the_nav_on_the_second_snapshot(
     lost = before["gross_equity_usd"] - second["gross_equity_usd"] - _stack(second)["switch_cost_usd"]
     assert lost == pytest.approx(held_usd * drop, rel=0.02, abs=40.0)
     assert _mode(second) == ("defensive" if held_usd * drop > 0.008 * NAV else "freeze" if drop > 0 else "normal")
-    if drop > 0:  # a PT this dear is sold at a profit, which now is one
-        assert second["yield_stack_held_lots"]["axis"]["pt_jump"]["snapshots"] == JUMP_CONFIRM_SNAPSHOTS
+    assert "unconfirmed" not in _stack(second)["reason"]
     third = world.tick(4)
-    assert "pt_jump" not in third["yield_stack_held_lots"].get("axis", {})
     assert third["gross_equity_usd"] == pytest.approx(second["gross_equity_usd"], abs=30.0)
 
 
-def test_a_fall_that_goes_on_is_booked_every_hour_after_the_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_fall_that_goes_on_is_booked_one_snapshot_late(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     world = World(tmp_path, monkeypatch)
     before = world.tick(1)
     held_usd, lost = _lot_usd(before), []
-    for hour, drop in ((2, 0.03), (3, 0.07), (4, 0.12)):
+    for hour, drop in ((2, 0.03), (3, 0.07), (4, 0.12), (5, 0.12)):
         world.feeds.axis_implied = _fallen_implied(drop, hour)
         lost.append((before["gross_equity_usd"] - world.tick(hour)["gross_equity_usd"]) / held_usd)
-    assert lost == [pytest.approx(0.0, abs=0.001), pytest.approx(0.07, abs=0.001), pytest.approx(0.12, abs=0.001)]
+    assert lost == [pytest.approx(share, abs=0.001) for share in (0.0, 0.03, 0.07, 0.12)]
 
 
 def test_neither_a_repeated_snapshot_nor_the_opposite_jump_confirms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,10 +161,9 @@ def test_neither_a_repeated_snapshot_nor_the_opposite_jump_confirms(tmp_path: Pa
     world.feeds.axis_implied = 0.44
     world.tick(2)
     again = world.tick(2.4, rescan=False)
-    assert again["yield_stack_held_lots"]["axis"]["pt_jump"]["snapshots"] == 1
     world.feeds.axis_implied = 0.013
     other = world.tick(3)
-    assert other["yield_stack_held_lots"]["axis"]["pt_jump"]["snapshots"] == 1
+    assert _stack(again)["reason"] == _stack(other)["reason"] == "held_unconfirmed_mark(axis)"
     assert _mode(other) == "normal" and other["gross_equity_usd"] == pytest.approx(before["gross_equity_usd"], abs=30.0)
 
 
@@ -179,18 +179,167 @@ def test_the_stop_of_a_broken_coin_does_not_wait_for_the_pt_yield(tmp_path: Path
     assert before["gross_equity_usd"] - after["gross_equity_usd"] == pytest.approx(_lot_usd(before) * (1 - 0.8 * 0.992), rel=0.02)
 
 
-def test_a_waiting_lot_gets_no_new_money_and_the_mix_is_not_traded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_waiting_lot_gets_no_new_money(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     world = World(tmp_path, monkeypatch, history=False)
-    world.feeds.lend_borrow = httpx.Response(500, json={})  # Tier-0 pays 5.9%, so spare cash buys strUSD
+    world.feeds.lend_borrow = httpx.Response(500, json={})  # Tier-0 pays 5.9%, so spare cash buys sUSDx and strUSD
     path = tmp_path / "hl_autopilot/state.json"
     state = json.loads(path.read_text(encoding="utf-8"))
-    state["yield_stack_held_mix"]["tori"] = 0.05  # cash the stack would spend on an ordinary hour
+    state["yield_stack_held_mix"] |= {"axis": 0.30, "tori": 0.20}
     write_json_atomic(path, state)
     world.feeds.axis_implied = 0.44
-    waits = world.tick(1)
-    assert _stack(waits)["reason"] == "held_unconfirmed_mark(axis)" and _stack(waits)["switch_cost_usd"] == 0.0
+    assert _stack(world.tick(1))["reason"] == "cash_entry(liminal,tori)"
     world.feeds.axis_implied = 0.13
-    assert _stack(world.tick(2))["reason"].startswith("cash_entry(")
+    assert _stack(world.tick(2))["reason"] == "cash_entry(axis)"
+
+
+# --------------------------------------------------------------------------- a loss may wait, it is never dropped
+
+
+class LeavingFeeds(PricedFeeds):
+    """sUSDx disappears after its first strange yield: from a drained pool's marks, or with all of Pendle."""
+
+    def __init__(self, how: str) -> None:
+        super().__init__()
+        self.how, self.gone = how, False
+        self.pendle = lambda now: httpx.Response(500, json={}) if self.gone and how == "Pendle is down" else httpx.Response(200, json={"markets": self.pts(now)})
+
+    def pts(self, now_ms: int) -> list[dict[str, Any]]:
+        rows = super().pts(now_ms)
+        if self.gone:
+            rows[0]["details"]["liquidity"] = 0.0
+        return rows
+
+
+def _ledger_gap(state: dict[str, Any]) -> float:
+    """P&L of the sleeve less what the lots' own ledger adds up to; the ledger starts a tick after the sleeve."""
+    lots = state["open_leg_pnl"]["yield_stack"].values()
+    return state["sleeve_cum_pnl_usd"][STACK] - sum(entry["pnl"][0] for entry in lots)
+
+
+@pytest.mark.parametrize("how", ["the series is gone", "Pendle is down"])
+def test_a_jump_nobody_repeats_or_denies_is_booked_within_three_hours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    feeds = LeavingFeeds(how)
+    world = World(tmp_path, monkeypatch, feeds=feeds)
+    before = world.tick(1)
+    feeds.axis_implied = _fallen_implied(0.10, 2)
+    states = [world.tick(2)]
+    feeds.gone = True
+    states += [world.tick(hour) for hour in (3, 4, 5)]
+    lost = [(before["gross_equity_usd"] - s["gross_equity_usd"]) / _lot_usd(before) for s in states]
+    assert lost == [pytest.approx(share, abs=0.001) for share in (0.0, 0.0, 0.0, 0.10)]
+    assert _ledger_gap(states[-1]) == pytest.approx(_ledger_gap(before), abs=0.05)
+
+
+def test_only_the_repeated_part_of_a_jump_is_booked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch)
+    before = world.tick(1)
+    states = []
+    for hour, drop in ((2, 0.025), (3, 0.12), (4, 0.0)):
+        world.feeds.axis_implied = _fallen_implied(drop, hour)
+        states.append(world.tick(hour))
+    lost = [(before["gross_equity_usd"] - s["gross_equity_usd"]) / _lot_usd(before) for s in states]
+    assert lost == [pytest.approx(share, abs=0.001) for share in (0.0, 0.025, 0.0)]
+    assert _mode(states[1]) == "freeze" and _stack(states[1])["reason"] == "held_unconfirmed_mark(axis)"
+    assert _ledger_gap(states[-1]) == pytest.approx(_ledger_gap(before), abs=0.05)
+
+
+def test_a_fall_seen_in_every_other_snapshot_is_booked_on_its_second_sight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch)
+    before = world.tick(1)
+    lost = []
+    for hour, drop in ((2, 0.05), (3, 0.0), (4, 0.05), (5, 0.0), (6, 0.05)):
+        world.feeds.axis_implied = _fallen_implied(drop, hour)
+        lost.append((before["gross_equity_usd"] - world.tick(hour)["gross_equity_usd"]) / _lot_usd(before))
+    assert lost == [pytest.approx(share, abs=0.001) for share in (0.0, 0.0, 0.05, 0.0, 0.05)]
+
+
+def test_an_old_sight_confirms_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch)
+    before = world.tick(1)
+    world.feeds.axis_implied = 0.44
+    world.tick(2)
+    later = world.tick(30)  # the fund was down for a day
+    assert _stack(later)["reason"] == "held_unconfirmed_mark(axis)"
+    assert later["gross_equity_usd"] == pytest.approx(before["gross_equity_usd"], abs=100.0)
+    assert before["gross_equity_usd"] - world.tick(31)["gross_equity_usd"] == pytest.approx(_lot_usd(before) * 0.058, rel=0.03)
+
+
+def test_a_sight_left_by_another_build_is_not_booked_over_a_newer_mark() -> None:
+    """A build without this rule took the reading, and later ones, and left the record on the lot."""
+    jump = {"apr_pct": 43.6, "from_apr_pct": 12.6, "held_apr_pct": 12.6, "since_ms": T0 - DAY_MS, "seen_ms": T0 - DAY_MS, "quotes_ms": 1}
+    down: dict[str, Any] = {"yield_stack_pt_feed_ok": False, "yield_stack_quotes_ms": T0}
+    for mark, booked in ((12.6, [43.6]), (13.1, []), (43.6, [])):
+        state = {"yield_stack_held_mix": {"axis": 1.0}, "yield_stack_held_lots": {"axis": _lot(SUSDX, mark, 90, pt_jump=dict(jump))}}
+        seen = with_confirmed_pt_marks(state, down, now_ms=T0)
+        assert [m["apr_pct"] for m in seen.get("yield_stack_pt_marks") or []] == booked
+
+
+def test_the_stop_sells_a_waiting_lot_for_what_its_quote_pays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The PT is 6% cheaper in a coin that is itself at $0.80, and the quote was taken against that cheaper PT."""
+    world = World(tmp_path, monkeypatch)
+    before = world.tick(1)
+    world.feeds.axis_implied = _fallen_implied(0.06, 2)
+    monkeypatch.setitem(MODEL, "axis", lambda now: pt_price(12.6, (90 - (now - T0) / DAY_MS) / 365) * 0.94)
+    crash = _crash(0.80, start_h=1.5)
+    world.prices.llama, world.prices.pendle, world.prices.sale = crash, crash, _cost(crash)
+    world.prices.read(tmp_path, T0 + 96 * MIN_MS)
+    write_json_atomic(tmp_path / SNAPSHOT, world.feeds.scan(T0 + 102 * MIN_MS, monkeypatch))
+    world.prices.read(tmp_path, T0 + 108 * MIN_MS)
+    after = world.tick(2, rescan=False)
+    assert _stack(after)["reason"] == "forced_depeg(axis)"
+    lost = before["gross_equity_usd"] - after["gross_equity_usd"] - after["risk_telemetry"]["tick_rebalance_cost_usd"]
+    assert lost == pytest.approx(_lot_usd(before) * (1 - 0.94 * 0.8 * 0.992), rel=0.001)
+
+
+def test_a_waiting_lot_over_its_cap_is_trimmed_at_the_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch)
+    before = world.tick(1)
+    path = tmp_path / "hl_autopilot/state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["yield_stack_held_mix"] = {"axis": 0.60, "tori": 0.40}
+    state["yield_stack_held_lots"] = {p: state["yield_stack_held_lots"][p] for p in ("axis", "tori")}
+    write_json_atomic(path, state)
+    world.feeds.axis_implied = _fallen_implied(0.05, 2)
+    after = world.tick(2)
+    assert _stack(after)["reason"] == "forced_cap(axis)" and "pt_jump" not in after["yield_stack_held_lots"]["axis"]
+    paid = _stack(after)["switch_cost_usd"] + after["risk_telemetry"]["tick_rebalance_cost_usd"]
+    lost = before["gross_equity_usd"] - after["gross_equity_usd"] - paid
+    assert lost == pytest.approx(before["sleeve_allocations_usd"][STACK] * 0.60 * 0.05, rel=0.005)
+
+
+def test_a_smaller_stack_gives_its_cash_first_and_a_waiting_lot_last() -> None:
+    waits, shut = IssuerPegs(waiting=frozenset({"axis"})), IssuerPegs(closed=frozenset({"axis"}))
+
+    def usd(after: float, shares: dict[str, float], pegs: IssuerPegs | None = None) -> dict[str, float]:
+        left = shares_after_transfer(shares, pegs or IssuerPegs(), before_usd=100.0, after_usd=after)
+        return {p: round(f * after, 6) for p, f in left.items()}
+
+    with_cash = {"axis": 0.5, "tori": 0.3}
+    assert usd(85.0, with_cash) == {"axis": 50.0, "tori": 30.0}  # the cash covers it
+    assert usd(60.0, with_cash) == {"axis": 37.5, "tori": 22.5}  # then the lots alike
+    assert usd(60.0, with_cash, waits) == {"axis": 50.0, "tori": 10.0}
+    assert usd(40.0, with_cash, waits) == {"axis": 40.0}
+    assert usd(200.0, with_cash, shut) == {"axis": 50.0, "tori": 60.0}
+    whole = {"axis": 0.4, "tori": 0.6}
+    assert shares_after_transfer(whole, IssuerPegs(), before_usd=100.0, after_usd=80.0) == whole
+
+
+def test_a_rebalance_that_sells_a_waiting_lot_pays_its_loss() -> None:
+    lot = _lot(SUSDX, 13.0, 90, pt_jump={"apr_pct": 40.0, "held_apr_pct": 13.0, "from_apr_pct": 13.0})
+    mix = _mix({"axis": 0.5, "tori": 0.5}, {"axis": lot, "tori": _lot(STRUSD, 11.0, 90)}, {"axis": 13.0, "tori": 11.0}, [])
+    outside, loss = unbooked_loss(mix, IssuerPegs(waiting=frozenset({"axis"})), T0)
+    assert outside == pytest.approx(50_000.0, rel=0.001)
+    assert loss == pytest.approx(1 - (1.13 / 1.40) ** (90 / 365), rel=1e-6)
+    costs = RebalanceCosts(AutopilotConfig(yield_stack_rebalance_cost_bps=0.0), {}, 1e5, stack_unbooked=(outside, loss))
+
+    def paid(to: float) -> float:
+        return costs.yield_stack_flow_cost_usd({STACK: to}, {STACK: 0.40}, 250_000.0)
+
+    assert paid(0.25) == paid(0.50) == 0.0  # the other lot covers it, and a purchase loses nothing
+    assert paid(0.10) == pytest.approx((75_000.0 - outside) * loss)
+    assert unbooked_loss(mix, IssuerPegs(), T0) == (math.inf, 0.0)
 
 
 def test_a_loop_waits_at_the_yield_of_its_pt_and_keeps_paying_its_loan() -> None:
@@ -204,25 +353,29 @@ def test_a_loop_waits_at_the_yield_of_its_pt_and_keeps_paying_its_loan() -> None
         "yield_stack_instrument_quotes": {name: asdict(loop), SUSDX: asdict(replace(loop, instrument_id=SUSDX, apr_pct=44.0, borrow_apr_pct=None))},
         "yield_stack_pt_marks": [asdict(PtMark(SUSDX, 44.0, T0 + 90 * DAY_MS))], "yield_stack_quotes_ms": T0,
     }
-    seen = carry_unquoted_held_lots(state, with_confirmed_pt_marks(state, info, now_ms=T0), now_ms=T0)
-    assert seen["yield_stack_protocol_aprs"] == {"axis": net} and seen["yield_stack_pt_marks"] == []
+    seen = with_confirmed_pt_marks(state, info, now_ms=T0)
+    assert seen["yield_stack_protocol_aprs"] == {"axis": net} and seen["yield_stack_pt_waiting"] == ["axis"]
     quotes = [InstrumentQuote(**q) for q in seen["yield_stack_instrument_quotes"].values()]
-    mix = _mix({"axis": 1.0}, state["yield_stack_held_lots"], {"axis": net}, quotes, unquoted=seen["yield_stack_unquoted"])
+    assert {q.instrument_id: q.apr_pct for q in quotes} == {name: net, SUSDX: 13.0}
+    pegs = with_issuer_pegs(state, seen, now_ms=T0)["yield_stack_pegs"]
+    mix = _mix({"axis": 1.0}, state["yield_stack_held_lots"], {"axis": net}, quotes, marks=held_pt_marks(seen), pegs=pegs)
     assert mix.reason == "held_unconfirmed_mark(axis)" and mix.lots["axis"]["pt_yield_pct"] == 13.0
     assert 0.0 < mix.period_return < 1e-4  # an hour of carry, not twice the fall of the PT
 
 
-def test_the_guard_judges_what_only_the_second_snapshot_shows() -> None:
-    """A mild jump followed by a wild one: two snapshots agree on the mild part alone."""
+def test_the_guard_judges_what_no_second_snapshot_shows() -> None:
+    """A fall booked because no other reading came in time was not looked at twice, one that was repeated was."""
     years = 90.0 / 365.0
-    jump = {"from_apr_pct": 13.0, "apr_pct": 900.0, "agreed_apr_pct": 25.0, "snapshots": 2, "quotes_ms": T0}
-    marks = [PtMark(SUSDX, 900.0, T0 + 90 * DAY_MS)]
-    lot = _lot(SUSDX, 13.0, 90, pt_jump=jump)
-    mix = _mix({"axis": 1.0}, {"axis": lot}, {"axis": 13.0}, [], marks=marks)
-    assert mix.period_return < -0.4
-    assert mix.settled_return == pytest.approx(pt_price(25.0, years) / pt_price(13.0, years) - 1.0)
-    # Booked once: the next tick on the same snapshot has nothing left to settle.
-    assert _mix(mix.fractions, mix.lots, {"axis": 13.0}, [], marks=marks).settled_return == 0.0
+    jump = {"from_apr_pct": 13.0, "apr_pct": 25.0, "agreed_apr_pct": 25.0, "held_apr_pct": 25.0, "since_ms": T0, "seen_ms": T0}
+    marks = [PtMark(SUSDX, 25.0, T0 + 90 * DAY_MS)]
+
+    def settled(**changes: Any) -> float:
+        lot = _lot(SUSDX, 13.0, 90, pt_jump={**jump, **changes})
+        return _mix({"axis": 1.0}, {"axis": lot}, {"axis": 13.0}, [], marks=marks).settled_return
+
+    assert settled() == pytest.approx(pt_price(25.0, years) / pt_price(13.0, years) - 1.0)
+    assert settled(agreed_apr_pct=13.0) == 0.0
+    assert settled(from_apr_pct=25.0) == 0.0  # booked an hour ago
 
 
 def test_scanner_marks_a_yield_of_44_percent_as_it_is() -> None:
@@ -301,6 +454,21 @@ def test_a_larger_stack_puts_nothing_into_the_closed_lots(tmp_path: Path, monkey
     later = world.tick(12)
     assert _issuer_usd(later)["axis"] == pytest.approx(was["axis"], rel=0.003)
     assert _issuer_usd(later)["liminal"] > was["liminal"]
+
+
+def test_an_outage_closes_every_lot_to_new_money(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    weights = {**W_STACK, "micro_alpha_paper": 0.03, STACK: 0.28, RESERVE: 0.4401}
+    feeds = LeavingFeeds("Pendle is down")
+    world = World(tmp_path, monkeypatch, history=False, weights=weights, feeds=feeds)
+    world.feeds.lend_borrow = httpx.Response(500, json={})
+    world.feeds.POOLS = [(p, s, tvl, 18.0 if pid == "li" else apy, pid) for p, s, tvl, apy, pid in world.feeds.POOLS]  # type: ignore[misc]
+    before = world.tick(1)
+    feeds.gone = True
+    after = world.tick(11)
+    assert after["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert after["actual_weights"][STACK] > before["actual_weights"][STACK] + 0.05
+    was, now = _issuer_usd(before), _issuer_usd(after)
+    assert all(now[p] == pytest.approx(was[p], rel=0.003) for p in ("axis", "tori", "usdai"))
 
 
 def test_a_closed_lot_still_leaves_for_a_real_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
