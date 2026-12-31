@@ -140,7 +140,7 @@ def main(
         "--record-shadow-ledger/--no-record-shadow-ledger",
         help=(
             "Opt-in shadow/paper OrderLedger telemetry recording into hl_order_ledger/order_ledger.sqlite3 "
-            "and hl_order_ledger/summary.json (honors HL_LL_RECORD_SHADOW_LEDGER env var; default: False)"
+            "and hl_order_ledger/shadow_summary.json (honors HL_LL_RECORD_SHADOW_LEDGER env var; default: False)"
         ),
     ),
 ) -> None:

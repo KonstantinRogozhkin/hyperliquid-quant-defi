@@ -8,10 +8,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import time
 from typing import Any
+
+import pytest
+from typer.testing import CliRunner
 
 from hl_quant.autopilot.risk_budget import PaperRiskPolicy
 from hl_quant.hl_xs_session_vol_paper import run_xs_session_vol_paper_tick
+from hl_quant.market_data_bus import MarketDataBus, SharedMarketSnapshotStore, default_market_snapshot_path
+from scripts.ops import run_hl_low_latency_runner as ll_cli
 from tests.invariants import carry_golden, test_autopilot_golden as fund_golden
 from tests.synthetic_xs import make_synthetic_market
 
@@ -54,3 +60,19 @@ def session_vol_book(
     )
     assert not result["skipped"], result
     return read_document(data_root / "hl_xs_session_vol_paper" / "state.json")
+
+
+def low_latency_daemon(data_root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Run the daemon for a moment with its shadow order ledger on, quotes cancelled on exit; return what it exports."""
+    now_ms = int(time.time() * 1000)
+    bus = MarketDataBus(snapshot_store=SharedMarketSnapshotStore(default_market_snapshot_path(data_root)), max_stale_ms=10_000)
+    bus.ws_connected = True
+    levels = [[{"px": str(px), "sz": "50.0"}, {"px": str(px * next_level), "sz": "200.0"}] for px, next_level in ((140.0, 0.999), (140.14, 1.001))]
+    bus.ingest_ws_message({"channel": "l2Book", "data": {"coin": "xyz:NVDA", "time": now_ms, "levels": levels}}, now_ms=now_ms)
+    assert bus.flush_to_store(now_ms=now_ms) is not None
+    monkeypatch.delenv("HL_ENABLE_TESTNET_EXECUTION", raising=False)
+    args = ["--data-root", data_root, "--coins", "xyz:NVDA", "--record-shadow-ledger", "--max-quote-age-ms", 60_000]
+    args += ["--poll-interval-ms", 15, "--state-flush-interval-ms", 5_000, "--duration-sec", 0.06]
+    result = CliRunner().invoke(ll_cli.app, [str(a) for a in args])
+    assert result.exit_code == 0, result.output
+    return read_document(data_root / "hl_order_ledger" / "shadow_summary.json")

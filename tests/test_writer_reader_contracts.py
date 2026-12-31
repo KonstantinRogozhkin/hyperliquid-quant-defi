@@ -23,7 +23,10 @@ from hl_quant.diagnostics.telemetry.lookthrough import _compute_lookthrough_metr
 from hl_quant.diagnostics.reconciliation import build_live_reconciliation_bridge_payload
 from hl_quant.hl_portfolio_compare import build_portfolio_compare_payload
 from hl_quant.hl_post_trade_attribution import compute_post_trade_attribution
-from tests.writer_documents import read_document, replay_book, replay_fund, session_vol_book
+from hl_quant.metrics import build_openmetrics_text
+from hl_quant.storage.order_ledger import OrderLedger, default_order_ledger_path
+from hl_quant.telemetry.v2_summary import read_v2_architecture_summary
+from tests.writer_documents import low_latency_daemon, read_document, replay_book, replay_fund, session_vol_book
 
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
@@ -169,3 +172,33 @@ def test_bridge_does_not_pass_unmeasured_costs_for_zero(tmp_path: Path) -> None:
     ).to_dict()["windowed_attribution"]["7d"]
     assert exchange_free["paper_fees_bps"] is None
     assert exchange_free["paper_funding_bps"] == report["windowed_attribution"]["7d"]["paper_funding_bps"]
+
+
+def test_executor_export_does_not_reset_the_order_timing_of_the_daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both write one ledger. The daemon also measures ACK times and cancels, and the executor's export has neither."""
+
+    def slo() -> dict[str, float]:
+        names = ("hl_quant_execution_signal_to_ack_ms", "hl_quant_mm_quote_cancel_ratio", "hl_quant_alo_reject_cancel_ratio")
+        lines = (line.rsplit(" ", 1) for line in build_openmetrics_text(tmp_path).splitlines() if line.startswith(names))
+        return {name: float(value) for name, value in lines}
+
+    daemon = low_latency_daemon(tmp_path, monkeypatch)
+    before = slo()
+    assert before['hl_quant_execution_signal_to_ack_ms{stat="p95"}'] == pytest.approx(daemon["signal_to_ack_ms"]["p95"])
+    assert before["hl_quant_mm_quote_cancel_ratio"] == daemon["mm_quote_cancel_ratio"] > 0.0
+    later = daemon["observed_at_ms"] + HOUR_MS
+    with OrderLedger(default_order_ledger_path(tmp_path)) as ledger:
+        ledger.export_summary_json(default_order_ledger_path(tmp_path).parent / "summary.json", now_ms=later)
+    assert slo() == before
+    # What both files hold comes from the later export.
+    summary = read_v2_architecture_summary(tmp_path)["order_ledger"]
+    assert summary["observed_at_ms"] == later and summary["total_events"] == daemon["total_events"] > 0
+
+
+def test_order_timing_is_read_from_the_file_of_an_older_daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    daemon = low_latency_daemon(tmp_path, monkeypatch)
+    folder = default_order_ledger_path(tmp_path).parent
+    (folder / "shadow_summary.json").rename(folder / "summary.json")
+    p95 = f'hl_quant_execution_signal_to_ack_ms{{stat="p95"}} {daemon["signal_to_ack_ms"]["p95"]:g}'
+    assert p95 in build_openmetrics_text(tmp_path)
+    assert read_v2_architecture_summary(tmp_path)["order_ledger"]["total_events"] == daemon["total_events"]
