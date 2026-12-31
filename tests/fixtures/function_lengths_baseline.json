@@ -112,7 +112,6 @@
  "src/hl_quant/execution/testnet/planner.py::plan_rebalance_orders": 211,
  "src/hl_quant/hl_boros_paper.py::_evaluate_candidate_full": 297,
  "src/hl_quant/hl_boros_paper.py::run_boros_paper_tick": 941,
- "src/hl_quant/hl_capital_efficiency.py::run_portfolio_regime_and_stress_audit": 205,
  "src/hl_quant/hl_counterfactual.py::evaluate_counterfactuals": 300,
  "src/hl_quant/hl_funding_settlement_study.py::fetch_settlement_dataset": 334,
  "src/hl_quant/hl_hyperevm_yield_stack.py::build_hyperevm_yield_strategies": 367,
