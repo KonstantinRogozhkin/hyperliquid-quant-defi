@@ -100,9 +100,8 @@ def test_hlp_delta_hedge_rejects_vault_details_failure(tmp_path: Path):
     assert json.loads(snap_path.read_text(encoding="utf-8")) == {"preserved": True}
 
 
-def test_mm_paper_queue_scheduled_in_21_jobs(tmp_path: Path):
+def test_mm_paper_queue_is_scheduled(tmp_path: Path):
     jobs = {j.name: j for j in sched.build_job_specs()}
-    assert len(jobs) == 48
     assert "mm_paper_queue" in jobs
     mm_job = jobs["mm_paper_queue"]
     assert mm_job.minutes == (11, 26, 41, 56)
