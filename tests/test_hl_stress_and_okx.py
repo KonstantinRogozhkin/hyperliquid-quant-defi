@@ -70,15 +70,6 @@ def test_execution_monte_carlo_monotonically_degrades_with_friction():
     assert aprs[0] > aprs[1] > aprs[2] > aprs[3]
 
 
-def test_margin_buffer_audit_scales_with_leverage():
-    idx = pd.Index(T0 + np.arange(200) * H, name="hour_ms")
-    ret = pd.DataFrame({"A": np.full(200, -0.001)}, index=idx)
-    w = pd.DataFrame({"A": np.full(200, 0.5)}, index=idx)
-    rows = es.margin_buffer_audit(ret, w, leverages=(1.0, 2.0, 3.0))
-    assert abs(rows[2]["worst_72h_single_leg_pct"]) > abs(rows[0]["worst_72h_single_leg_pct"])
-    assert rows[2]["recommended_free_margin_pct"] >= rows[0]["recommended_free_margin_pct"]
-
-
 def test_metamodel_stream_matches_sleeve_simulators_and_scales_cross_venue_turnover():
     rng = np.random.default_rng(3)
     n_hours, coins = 400, [f"C{i}" for i in range(12)]

@@ -189,12 +189,6 @@ def fetch_perp_funding_rates_hourly(client: httpx.Client, *, info_url: str = HL_
         return None
 
 
-def fetch_hlp_child_addresses(client: httpx.Client, *, info_url: str = HL_INFO_URL) -> list[str]:
-    """Fetch HLP child strategy vault addresses via ``vaultDetails`` (raises on transport/HTTP error)."""
-    child_addrs, _ = fetch_hlp_vault_details(client, info_url=info_url)
-    return child_addrs
-
-
 def merge_clearinghouse_states(states: list[dict[str, Any]]) -> dict[str, Any]:
     """Sum account equity and net signed position notionals across parent + child HLP vaults."""
     total_eq = 0.0

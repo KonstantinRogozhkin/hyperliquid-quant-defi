@@ -302,52 +302,6 @@ def run_execution_monte_carlo(
     return results
 
 
-def margin_buffer_audit(
-    hl_ret_next: pd.DataFrame,
-    hl_weights: pd.DataFrame,
-    *,
-    leverages: tuple[float, ...] = (1.0, 2.0, 3.0),
-    cross_venue_short_hl: bool = False,
-    hl_fund_next: pd.DataFrame | None = None,
-) -> list[dict[str, float]]:
-    """Audit worst-case single-leg HL drawdown (for cross-exchange collateral transfer sizing).
-
-    Pass ``cross_venue_short_hl=True`` when ``hl_weights`` uses the cross-venue convention
-    ``w > 0`` = short HL / long CEX (whose HL leg return is ``-w * hl_ret_next``).
-    """
-    w = hl_weights.reindex_like(hl_ret_next).fillna(0.0)
-    signed_hl_w = -w if cross_venue_short_hl else w
-    hl_only_ret = (signed_hl_w * hl_ret_next).sum(axis=1)
-    if hl_fund_next is not None:
-        f_df = hl_fund_next.reindex_like(hl_ret_next).fillna(0.0)
-        hl_only_ret = hl_only_ret + (-signed_hl_w * f_df).sum(axis=1)
-    # 24h and 72h worst single-leg cumulative drop (before collateral can be rebalanced)
-    if hl_only_ret.empty:
-        w24 = w72 = max_single_leg_dd = 0.0
-    else:
-        w24 = float(hl_only_ret.rolling(24, min_periods=1).sum().min())
-        w72 = float(hl_only_ret.rolling(72, min_periods=1).sum().min())
-        eq = hl_only_ret.cumsum()
-        peak = np.maximum.accumulate(np.concatenate([[0.0], eq.to_numpy()]))[1:]
-        max_single_leg_dd = float(min(0.0, (eq.to_numpy() - peak).min()))
-
-    rows = []
-    for lev in leverages:
-        w24_pct = max(-99.99, w24 * lev * 100.0)
-        w72_pct = max(-99.99, w72 * lev * 100.0)
-        max_dd_pct = max(-99.99, max_single_leg_dd * lev * 100.0)
-        rows.append(
-            {
-                "leverage": lev,
-                "worst_24h_single_leg_pct": w24_pct,
-                "worst_72h_single_leg_pct": w72_pct,
-                "max_single_leg_dd_pct": max_dd_pct,
-                "recommended_free_margin_pct": min(99.0, max(15.0, abs(w72_pct) * 2.5)),
-            }
-        )
-    return rows
-
-
 def metamodel_stream(
     market: af.WideMarket,
     sleeve_weights: dict[str, float],

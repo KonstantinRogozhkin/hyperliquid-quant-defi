@@ -169,7 +169,6 @@ from hl_quant.autopilot.market_data import (
     _load_local_funding_apr_map as _load_local_funding_apr_map,
     _metamodel_position_gross as _metamodel_position_gross,
     _post_info_with_retry as _post_info_with_retry,
-    fetch_hypercore_daily_closes as fetch_hypercore_daily_closes,
     fetch_hypercore_daily_closes_with_dates as fetch_hypercore_daily_closes_with_dates,
 )
 from hl_quant.autopilot.sleeve_metrics import (

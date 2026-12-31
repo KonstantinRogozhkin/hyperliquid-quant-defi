@@ -418,17 +418,10 @@ def test_spot_perp_nav_guard_reverts_mutated_position_equity(tmp_path: Path) -> 
     assert st["positions"]["HYPE"]["last_spot_px"] == pytest.approx(20.0)
 
 
-def test_execution_stress_short_series_and_initial_dd() -> None:
+def test_execution_monte_carlo_accepts_an_empty_series() -> None:
     import pandas as pd
 
     from hl_quant import execution_stress as es
-
-    idx = pd.Index([1, 2, 3], name="hour_ms")
-    ret_df = pd.DataFrame({"BTC": [-0.10, -0.05, 0.02]}, index=idx)
-    w_df = pd.DataFrame({"BTC": [1.0, 1.0, 1.0]}, index=idx)
-    rows = es.margin_buffer_audit(ret_df, w_df, leverages=(1.0,))
-    assert math.isfinite(rows[0]["worst_72h_single_leg_pct"])
-    assert rows[0]["max_single_leg_dd_pct"] == pytest.approx(-15.0, abs=0.01)
 
     empty_mc = es.run_execution_monte_carlo(
         pd.Series(dtype=float),

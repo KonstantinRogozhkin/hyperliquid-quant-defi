@@ -1055,33 +1055,6 @@ async def fetch_settlement_dataset(
     return combined, meta
 
 
-async def fetch_17d_settlement_dataset(
-    *,
-    max_coins: int = 45,
-    min_oi_usd: float = 2_000_000.0,
-    min_vol_usd: float = 500_000.0,
-    lookback_days: int = 18,
-    info_url: str = HYPERCORE_INFO_URL,
-    output_dir: Path | str | None = None,
-    checkpoint_ttl_hours: float = DEFAULT_CHECKPOINT_TTL_HOURS,
-    funding_cache_dir: Path | str | None = None,
-    now_ms: int | None = None,
-) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Backward-compatible wrapper for 17-day 5m collection."""
-    return await fetch_settlement_dataset(
-        bar_interval="5m",
-        max_coins=max_coins,
-        min_oi_usd=min_oi_usd,
-        min_vol_usd=min_vol_usd,
-        lookback_days=lookback_days,
-        info_url=info_url,
-        output_dir=output_dir,
-        checkpoint_ttl_hours=checkpoint_ttl_hours,
-        funding_cache_dir=funding_cache_dir,
-        now_ms=now_ms,
-    )
-
-
 # --------------------------------------------------------------------------- Reporting
 
 

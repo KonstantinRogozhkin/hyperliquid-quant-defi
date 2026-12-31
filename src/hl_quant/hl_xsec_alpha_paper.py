@@ -41,7 +41,6 @@ from hl_quant.alpha.xsec.config import default_rl_alpha_ensemble_config as defau
 from hl_quant.alpha.xsec.features import _compute_coin_btc_betas as _compute_coin_btc_betas
 from hl_quant.alpha.xsec.features import _compute_coin_liquidity_cap as _compute_coin_liquidity_cap
 from hl_quant.alpha.xsec.features import _compute_one_way_cost_bps as _compute_one_way_cost_bps
-from hl_quant.alpha.xsec.features import _compute_realized_funding_rate_sum as _compute_realized_funding_rate_sum
 from hl_quant.alpha.xsec.features import _cross_sectional_rank_scores as _cross_sectional_rank_scores
 from hl_quant.alpha.xsec.features import _extract_closed_hourly_closes as _extract_closed_hourly_closes
 from hl_quant.alpha.xsec.features import _extract_closed_hourly_ohlc as _extract_closed_hourly_ohlc
