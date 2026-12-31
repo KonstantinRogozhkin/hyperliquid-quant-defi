@@ -48,7 +48,6 @@ ENTRYPOINTS: tuple[str, ...] = (
     "compute_tier0_lending_apr_from_snapshots",
     "reserve_yield_blocked",
     "compute_carry_net_roe_apr",
-    "evaluate_carry_survival_ev",
 )
 
 __all__ = [
