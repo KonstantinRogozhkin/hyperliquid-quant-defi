@@ -250,25 +250,45 @@ def test_bridge_does_not_pass_unmeasured_costs_for_zero(tmp_path: Path) -> None:
     assert exchange_free["paper_funding_bps"] == report["windowed_attribution"]["7d"]["paper_funding_bps"]
 
 
+def _order_slo(root: Path) -> dict[str, float]:
+    names = ("hl_quant_execution_signal_to_ack_ms", "hl_quant_mm_quote_cancel_ratio", "hl_quant_alo_reject_cancel_ratio")
+    lines = (line.rsplit(" ", 1) for line in build_openmetrics_text(root).splitlines() if line.startswith(names))
+    return {name: float(value) for name, value in lines}
+
+
 def test_executor_export_does_not_reset_the_order_timing_of_the_daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Both write one ledger. The daemon also measures ACK times and cancels, and the executor's export has neither."""
-
-    def slo() -> dict[str, float]:
-        names = ("hl_quant_execution_signal_to_ack_ms", "hl_quant_mm_quote_cancel_ratio", "hl_quant_alo_reject_cancel_ratio")
-        lines = (line.rsplit(" ", 1) for line in build_openmetrics_text(tmp_path).splitlines() if line.startswith(names))
-        return {name: float(value) for name, value in lines}
-
     daemon = low_latency_daemon(tmp_path, monkeypatch)
-    before = slo()
+    before = _order_slo(tmp_path)
     assert before['hl_quant_execution_signal_to_ack_ms{stat="p95"}'] == pytest.approx(daemon["signal_to_ack_ms"]["p95"])
     assert before["hl_quant_mm_quote_cancel_ratio"] == daemon["mm_quote_cancel_ratio"] > 0.0
     later = daemon["observed_at_ms"] + HOUR_MS
     with OrderLedger(default_order_ledger_path(tmp_path)) as ledger:
         ledger.export_summary_json(default_order_ledger_path(tmp_path).parent / "summary.json", now_ms=later)
-    assert slo() == before
+    assert _order_slo(tmp_path) == before
     # What both files hold comes from the later export.
     summary = read_v2_architecture_summary(tmp_path)["order_ledger"]
     assert summary["observed_at_ms"] == later and summary["total_events"] == daemon["total_events"] > 0
+
+
+@pytest.mark.parametrize(("age_h", "counts"), [(5, True), (7, False), (30 * 24, False)], ids=["5 hours", "7 hours", "30 days"])
+def test_a_stopped_daemon_does_not_keep_its_last_order_timing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, age_h: int, counts: bool
+) -> None:
+    """Its last p95 would hold the latency alert for as long as the file lies there."""
+    low_latency_daemon(tmp_path, monkeypatch)
+    folder = default_order_ledger_path(tmp_path).parent
+    with OrderLedger(folder / "order_ledger.sqlite3") as ledger:
+        ledger.export_summary_json(folder / "summary.json")
+    shadow = read_document(folder / "shadow_summary.json")
+    shadow |= {"observed_at_ms": shadow["observed_at_ms"] - age_h * HOUR_MS, "alo_reject_ratio": 0.6}
+    shadow["signal_to_ack_ms"] = {"p50": 700.0, "p95": 900.0, "latest": 900.0}  # both alerts would fire
+    write_json_atomic(folder / "shadow_summary.json", shadow)
+    seen = _order_slo(tmp_path)
+    (folder / "shadow_summary.json").unlink()
+    assert (seen == _order_slo(tmp_path)) is not counts
+    p95, rejected = seen['hl_quant_execution_signal_to_ack_ms{stat="p95"}'], seen["hl_quant_alo_reject_cancel_ratio"]
+    assert (p95, rejected) == (900.0, 0.6) if counts else (p95 < 1.0 and rejected == 0.0)
 
 
 def test_order_timing_is_read_from_the_file_of_an_older_daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
