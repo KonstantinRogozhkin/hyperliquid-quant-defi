@@ -232,6 +232,22 @@ def test_size_limit_counts_the_shared_history_once(data: Path, tmp_path: Path) -
     assert db.verify_archive(db.newest_archive(dest))["problems"] == []
 
 
+@pytest.mark.parametrize("copies", [0, 1])
+def test_rejected_copy_leaves_nothing_in_the_store(data: Path, tmp_path: Path, copies: int) -> None:
+    dest = tmp_path / "backups"
+    limit = 1_000
+    for day in range(copies):
+        limit = _backup(data, dest, days=day)["copies_bytes"]  # no room for one more day
+    before = _stored(dest) if copies else set()
+    _add_day(data, 13)
+    with pytest.raises(db.BackupError, match="HL_BACKUP_MAX_TOTAL_GB"):
+        _backup(data, dest, days=1, max_total_bytes=limit)
+    assert _stored(dest) == before
+    for archive in db.list_archives(dest):
+        assert db.verify_archive(archive)["problems"] == []
+    assert _backup(data, dest, days=2)["status"] == "ok"
+
+
 def test_size_limit_counts_equal_history_files_once(data: Path, tmp_path: Path) -> None:
     folder = data / "hl_uw_feed/vintage/calendar"
     folder.mkdir(parents=True)

@@ -674,6 +674,27 @@ def _stamp(archive: Path) -> datetime:
     return datetime.strptime(archive.name, "hl_data_%Y%m%d_%H%M%S.tar.gz").replace(tzinfo=timezone.utc)
 
 
+def _drop_unlisted_history(backup_dir: Path, info: dict[Path, dict[str, Any]], shared: dict[Path, dict[str, Any]]) -> None:
+    """Remove the history files that none of these copies lists. ``info`` is what is known of every copy there is."""
+    if not all(known.get("status") and archive in shared for archive, known in info.items()):
+        return  # without its list, a copy may need any of them
+    needed = {f["sha256"] for archive in info for f in shared[archive].values()}
+    for name in _names(backup_dir / HISTORY_DIR):
+        if _SHA256.fullmatch(name) and name not in needed:
+            (backup_dir / HISTORY_DIR / name).unlink()
+
+
+@contextmanager
+def _nothing_left_of_a_rejected_copy(backup_dir: Path) -> Iterator[None]:
+    """A copy that was refused has already put its new files into the history store: they would stay for good."""
+    try:
+        yield
+    except Exception:
+        info = {a: read_json_safe(_sidecar(a)) or {} for a in list_archives(backup_dir)}
+        _drop_unlisted_history(backup_dir, info, _shared_by_copy(info))
+        raise
+
+
 def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
     """Keep one copy a day for a week and one a week for a month, within ``max_total_bytes``.
 
@@ -711,11 +732,7 @@ def prune_archives(backup_dir: Path, *, max_total_bytes: int) -> list[str]:
     for archive in pruned:
         archive.unlink(missing_ok=True)
         _sidecar(archive).unlink(missing_ok=True)
-    if all(info[a].get("status") and a in shared for a in keep):  # without its list, a copy may need any of them
-        needed = {f["sha256"] for a in keep for f in shared[a].values()}
-        for name in _names(backup_dir / HISTORY_DIR):
-            if _SHA256.fullmatch(name) and name not in needed:
-                (backup_dir / HISTORY_DIR / name).unlink()
+    _drop_unlisted_history(backup_dir, {a: info[a] for a in keep}, shared)
     return [a.name for a in pruned]
 
 
@@ -790,7 +807,7 @@ def create_data_backup(
             shutil.rmtree(stale, ignore_errors=True)
         if accept_history_loss and (kept := list_archives(dest)):
             write_json_atomic(dest / _ACCEPTED_FILE, {"archive": kept[0].name, "at_ms": int(now.timestamp() * 1000)})
-        with tempfile.TemporaryDirectory(prefix=_WORK_PREFIX, dir=dest) as tmp:
+        with _nothing_left_of_a_rejected_copy(dest), tempfile.TemporaryDirectory(prefix=_WORK_PREFIX, dir=dest) as tmp:
             archive = Path(tmp) / final.name
             history = dest / HISTORY_DIR
             copy = _write_archive(root, archive, history=history, max_bytes=max_total_bytes, min_free_bytes=min_free_bytes)
