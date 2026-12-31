@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from hl_quant.autopilot.config import DEFAULT_BASE_WEIGHTS, PORTABLE_ALPHA_ELIGIBLE_SLEEVES
@@ -30,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests" / "fixtures" / "position_contract" / "books.json"
 SPECS = load_portfolio_specs(ROOT / "config")
 FOLDERS = allocator_tick_dirs()
+HOUR_MS, TICKS = 3_600_000, 240
 # Held without a paper book: the reserves and the CTA the fund runs itself.
 NOT_BOOKS = frozenset({"tier0_lending_reserve", "hyperevm_yield_stack", "hlp_savings_reserve", "crisis_cta"})
 # Boros swaps funding rates and holds no coin: known to the limits, with nothing to add to a coin.
@@ -66,6 +68,14 @@ def root(tmp_path: Path, fixture: dict[str, Any]) -> Path:
         path = tmp_path / "paper" / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(body), encoding="utf-8")
+    last = int(fixture["now_ms"]) - 300_000
+    for folder in FOLDERS.values():  # ten days of hourly ticks, the last one five minutes ago
+        path = tmp_path / "paper" / folder / "state.json"
+        if path.is_file():
+            state = {**json.loads(path.read_text(encoding="utf-8")), "last_tick_ms": last}
+            path.write_text(json.dumps(state), encoding="utf-8")
+            rows = [{"tick_ms": last - k * HOUR_MS, "equity_usd": state["equity_usd"] * (1.0 - 1e-5 * k)} for k in range(TICKS - 1, -1, -1)]
+            pd.DataFrame(rows).to_parquet(path.with_name("ticks.parquet"), index=False)
     return tmp_path / "paper"
 
 
@@ -87,9 +97,15 @@ def test_the_allocator_and_the_portfolio_snapshot_read_the_book(name: str, root:
     record = collect_desk_sleeve_metrics(root).get(name)
     assert record and record["active"] and record["positions_count"] > 0, f"{name}: autopilot/sleeve_metrics.py does not read it"
     assert record["equity_usd"] == pytest.approx(state["equity_usd"])
+    # Its track sizes the weight, and its clock tells a stopped book and a new one from a working one.
+    assert len(record["returns"]) == len(record["full_returns"]) == TICKS - 1, f"{name}: its ticks.parquet is not read"
+    last = int(fixture["now_ms"]) - 300_000
+    clock = (record.get("ledger_start_ms"), record.get("ledger_tick_ms"))
+    assert clock == (last - (TICKS - 1) * HOUR_MS, last), f"{name}: not in _state_docs_by_sleeve of autopilot/sleeve_metrics.py, so stale_books stays silent"
     freeze_inputs(root, tmp_path / "frozen", {})
-    frozen = tmp_path / "frozen" / FOLDERS[name] / "state.json"
-    assert frozen.is_file(), f"{name}: autopilot/trial_inputs.py does not copy it for the virtual portfolios"
+    for file in ("state.json", "ticks.parquet"):
+        frozen = tmp_path / "frozen" / FOLDERS[name] / file
+        assert frozen.is_file(), f"{name}: autopilot/trial_inputs.py does not copy {file} for the virtual portfolios"
 
 
 @pytest.mark.parametrize("name", LIMITED)
