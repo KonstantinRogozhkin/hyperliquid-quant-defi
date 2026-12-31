@@ -98,8 +98,11 @@ class Fund:
             legs = {f"C{i}{j}": xs_leg(f"C{i}{j}", (1 if j % 2 else -1) * 100_000.0 * leg) for j in range(10)}
             write_json_atomic(self.root / f"hl_{name}/state.json", {"equity_usd": 100_000.0, "last_tick_ms": ts_ms - MIN_MS, "positions": legs})
 
-    def tick(self, hour: float, sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig = CFG, closes: Any = None) -> dict[str, Any]:
-        market = {"closes": closes or {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0}, "funding": {}, "btc_dvol": 50.0}
+    def tick(
+        self, hour: float, sleeves: dict[str, dict[str, Any]], *, cfg: AutopilotConfig = CFG, closes: Any = None,
+        mids: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        market = {"closes": closes or {"BTC": [100.0] * 75}, "mids": {"BTC": 100.0, **(mids or {})}, "funding": {}, "btc_dvol": 50.0}
         return tick_mod.run_autopilot_tick(
             data_root=self.root, cfg=cfg, now_ms=T0 + int(hour * HOUR_MS), risk_policy=self.policy,
             market_snapshot=copy.deepcopy(market), sleeve_snapshot=sleeves, durable=False,
