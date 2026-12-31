@@ -62,12 +62,6 @@ _MOVED: dict[str, tuple[str, ...]] = {
     ),
     "hl_quant.portfolio.reserve_sweep": ("apply_idle_cash_reserve_sweep_to_state",),
     "hl_quant.portfolio.carry_forecast": ("compute_carry_net_roe_apr",),
-    "hl_quant.hl_funding_survival": (
-        "CarryLifetimeEV",
-        "FundingSurvivalResult",
-        "compute_expected_lifetime_carry_ev",
-        "estimate_funding_survival_curve",
-    ),
 }
 
 
@@ -76,7 +70,7 @@ def test_facade_reexports_every_old_name() -> None:
         owner = importlib.import_module(module)
         for name in names:
             assert getattr(facade, name) is getattr(owner, name), f"hl_payback.{name} is not {module}.{name}"
-    assert callable(facade.build_payback_payload) and callable(facade.evaluate_carry_survival_ev)
+    assert callable(facade.build_payback_payload)
 
 
 def _imports(path: Path) -> set[str]:

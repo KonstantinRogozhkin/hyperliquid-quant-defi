@@ -13,7 +13,6 @@ import pytest
 from hl_quant import alpha_families as af
 from hl_quant import cex_perp_public as cex
 from hl_quant import cross_usdc_micro_execution as micro
-from hl_quant import execution_stress as es
 from hl_quant import funding_arb as fa
 from hl_quant import hl_liquidation_and_funding_alpha as lfa
 from hl_quant import hl_microstructure as ms
@@ -313,14 +312,7 @@ def test_c05_settlement_microstructure_no_phantom_compounding_or_future_leak() -
     assert row.net_capture_5m_bps == pytest.approx(0.0, abs=1e-4)
 
 
-def test_h06_h07_margin_audit_short_hl_and_perold_microstructure_no_double_count() -> None:
-    idx = pd.RangeIndex(10)
-    # +5% hourly rally on HL hurts a cross-venue short-HL position (w > 0)
-    ret_up = pd.DataFrame({"BTC": np.full(10, 0.05)}, index=idx)
-    w_pos = pd.DataFrame({"BTC": np.full(10, 0.5)}, index=idx)
-    mb = es.margin_buffer_audit(ret_up, w_pos, leverages=(1.0,), cross_venue_short_hl=True)
-    assert mb[0]["worst_24h_single_leg_pct"] < -20.0
-
+def test_h07_perold_microstructure_no_double_count() -> None:
     # Fair martingale 100 -> 99 (fill) vs 100 -> 101 (nofill) with 0 spread and 0 fees -> -50 bps, NOT -100 bps!
     l2_rows = []
     tr_rows = []

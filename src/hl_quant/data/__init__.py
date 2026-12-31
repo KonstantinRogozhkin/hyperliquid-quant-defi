@@ -25,7 +25,6 @@ if TYPE_CHECKING:
         UsdtUsdcFxQuote,
         build_fx_quote_from_sources,
         clear_fx_cache,
-        compute_fx_adjusted_basis_bps,
         fetch_usdt_usdc_fx_rate,
         normalize_cex_l2_book_to_usdc,
         normalize_usdt_price_to_usdc,
@@ -54,7 +53,6 @@ _EXPORTS: dict[str, str] = {
     "UsdtUsdcFxQuote": "hl_quant.data.fx_usdt_usdc",
     "build_fx_quote_from_sources": "hl_quant.data.fx_usdt_usdc",
     "clear_fx_cache": "hl_quant.data.fx_usdt_usdc",
-    "compute_fx_adjusted_basis_bps": "hl_quant.data.fx_usdt_usdc",
     "fetch_usdt_usdc_fx_rate": "hl_quant.data.fx_usdt_usdc",
     "normalize_cex_l2_book_to_usdc": "hl_quant.data.fx_usdt_usdc",
     "normalize_usdt_price_to_usdc": "hl_quant.data.fx_usdt_usdc",
@@ -91,7 +89,6 @@ __all__ = [
     "fetch_usdt_usdc_fx_rate",
     "resolve_usdt_per_usdc",
     "normalize_usdt_price_to_usdc",
-    "compute_fx_adjusted_basis_bps",
     "normalize_cex_l2_book_to_usdc",
 ]
 

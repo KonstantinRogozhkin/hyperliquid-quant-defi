@@ -23,8 +23,6 @@ from hl_quant.diagnostics.health_sla import (
     _get_job_specs_by_name as _get_job_specs_by_name,
     _opt_f as _opt_f,
     _parse_cron_expr_minutes_hours as _parse_cron_expr_minutes_hours,
-    _parse_cron_field as _parse_cron_field,
-    _parse_utc_dt as _parse_utc_dt,
     build_mm_feature_health as build_mm_feature_health,
     build_testnet_alo_diagnostics as build_testnet_alo_diagnostics,
     compute_job_phase_sla as compute_job_phase_sla,

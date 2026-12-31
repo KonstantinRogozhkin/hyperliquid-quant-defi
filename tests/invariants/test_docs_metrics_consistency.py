@@ -1,9 +1,11 @@
-"""Docs drift guard: structural counts quoted in README/AGENTS/wiki/skills match the live code.
+"""Docs drift guard: README/AGENTS/wiki/skills describe the live code without totals that change every PR.
 
-Fast-moving counts (pytest/Vitest totals, module counts) must not be hard-coded in docs at all:
-they went stale within days (`1,999` vs `2,627+` vs real `2,730`). Counts that describe the
-architecture (scheduler jobs, public API routes, wiki pages, agent skills) are allowed but must
-stay in sync with the code.
+Fast-moving counts (scheduler jobs, API routes, pytest/Vitest totals, module counts) must not be hard-coded in
+docs: they went stale within days (`1,999` vs `2,627+` vs real `2,730`), and one new job meant editing 16 files
+only to replace 47 with 48 (#546). The lists themselves are checked instead: the Runbook table names every job
+(below), and ``ApiWorkspace.tsx`` documents every route (``test_openapi_ts_contract.py``).
+
+Counts that rarely change (wiki pages, agent skills) are allowed but must stay in sync with the repository.
 """
 
 from __future__ import annotations
@@ -43,6 +45,9 @@ VOLATILE_RE = re.compile(
     r"|reusable modules|automated)"
     rf"|\b\d+{_Q}(?:-panel\b|-панельн)",
 )
+# Files only the owner edits (AGENTS.md, "Code & Security Review Guidelines"). A job or route total may stay there
+# while it is true; once the phrase is gone, a new job or route needs no edit in them.
+OWNER_DOCS = ("AGENTS.md", "docs/threat-model.md", ".agents/skills/")
 WORKER_TABLE_PAGE = ROOT / "docs" / "wiki" / "Operations-Crons-and-Runbook.md"
 WORKER_ROW_RE = re.compile(r"^\|[^|]*\| `(\w+)` \| `([^`]+)` \|", re.MULTILINE)
 
@@ -55,39 +60,32 @@ def _mentions(pattern: re.Pattern[str]) -> list[tuple[str, int]]:
     return [(name, int(m.group(1))) for name, text in _doc_texts().items() for m in pattern.finditer(text)]
 
 
-def test_doc_job_counts_match_default_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in list(os.environ):
-        if key.startswith("HL_"):
-            monkeypatch.delenv(key, raising=False)
-    from hl_quant.scheduler import build_job_specs
-
-    n_jobs = len(build_job_specs())
-    mentions = _mentions(JOB_RE)
-    assert mentions, "expected at least one scheduler job count in docs"
-    stale = [(doc, n) for doc, n in mentions if n != n_jobs]
-    assert not stale, f"docs quote stale scheduler job counts (live default = {n_jobs}): {stale}"
+def _quoted_totals(pattern: re.Pattern[str], live: int) -> list[str]:
+    """Totals to delete: any in the ordinary docs, only the wrong ones in ``OWNER_DOCS``."""
+    return [
+        f"{name}: {m.group(0)!r}"
+        for name, text in _doc_texts().items()
+        for m in pattern.finditer(text)
+        if not (name.startswith(OWNER_DOCS) and int(m.group(1)) == live)
+    ]
 
 
-def test_scheduler_docstring_job_count_matches_default_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The ``hl_quant.scheduler`` module docstring quoted 21 UTC jobs long after there were 36."""
+def test_docs_do_not_quote_job_or_route_totals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for key in list(os.environ):
         if key.startswith("HL_"):
             monkeypatch.delenv(key, raising=False)
     from hl_quant import scheduler
-
-    counts = [int(m.group(1)) for m in JOB_RE.finditer(scheduler.__doc__ or "")]
-    assert counts == [len(scheduler.build_job_specs())]
-
-
-def test_doc_route_counts_match_public_api_routes(tmp_path: Path) -> None:
     from hl_quant.api.app import create_app
 
-    app = create_app(data_root=tmp_path)
-    n_routes = sum(1 for r in app.routes if isinstance(r, APIRoute) and r.path.startswith("/api/v1/"))
-    mentions = _mentions(ROUTE_RE)
-    assert mentions
-    stale = [(doc, n) for doc, n in mentions if n != n_routes]
-    assert not stale, f"docs quote stale /api/v1 route counts (live = {n_routes}): {stale}"
+    routes = create_app(data_root=tmp_path).routes
+    n_routes = sum(1 for r in routes if isinstance(r, APIRoute) and r.path.startswith("/api/v1/"))
+    n_jobs = len(scheduler.build_job_specs())
+    quoted = _quoted_totals(JOB_RE, n_jobs) + _quoted_totals(ROUTE_RE, n_routes)
+    quoted += [f"hl_quant/scheduler.py docstring: {m.group(0)!r}" for m in JOB_RE.finditer(scheduler.__doc__ or "")]
+    assert not quoted, (
+        f"delete these totals instead of updating them (live: {n_jobs} jobs, {n_routes} routes); "
+        f"the Runbook table lists the jobs, the API page lists the routes: {quoted}"
+    )
 
 
 def test_doc_wiki_page_and_skill_counts_match_repo() -> None:

@@ -10,34 +10,8 @@ import pytest
 import yaml
 
 from hl_quant import hl_autopilot as ap
-from hl_quant.domain.contracts import TargetIntent
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _make_intent(
-    strategy_id: str,
-    symbol: str,
-    signed_notional_usd: float,
-    *,
-    alpha_bps: float = 20.0,
-    horizon_hours: float = 24.0,
-) -> TargetIntent:
-    side = "long" if signed_notional_usd >= 0.0 else "short"
-    signed_alpha = abs(alpha_bps) if signed_notional_usd >= 0.0 else -abs(alpha_bps)
-    return TargetIntent(
-        strategy_id=strategy_id,
-        symbol=symbol,
-        side=side,
-        alpha_bps=signed_alpha,
-        horizon_hours=horizon_hours,
-        risk_budget_usd=abs(signed_notional_usd),
-        target_signed_notional_usd=signed_notional_usd,
-        confidence=1.0,
-        urgency="batch_hourly",
-        max_slip_bps=8.0,
-        ts_ms=1_796_700_000_000,
-    )
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -242,5 +216,3 @@ def test_docker_compose_v2_dev_enables_dynamic_idle_floor_release_safely() -> No
 
     backend_vols = services["backend"]["volumes"]
     assert any(str(v).endswith(":ro") for v in backend_vols)
-
-

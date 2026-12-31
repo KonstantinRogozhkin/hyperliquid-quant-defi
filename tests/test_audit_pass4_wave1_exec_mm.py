@@ -743,15 +743,6 @@ def test_exec15_and_exec16_stress_unlisted_nan_vol_margin_cap_and_okx_kilo_scali
     _, _, leg_vol, _ = es.metamodel_stream(mkt, {"xs_rev_L24_r12": 1.0})
     assert float(leg_vol.iloc[-1]) > 0.005  # true ~1% vol, NOT 0.0!
 
-    # Margin buffer audit caps all percentages < 100%
-    crash_idx = pd.RangeIndex(72)
-    crash_ret = pd.DataFrame({"A": np.full(72, -0.02)}, index=crash_idx)
-    crash_w = pd.DataFrame({"A": np.full(72, 1.0)}, index=crash_idx)
-    mb = es.margin_buffer_audit(crash_ret, crash_w, leverages=(3.0,))
-    assert mb[0]["recommended_free_margin_pct"] < 100.0
-    assert abs(mb[0]["worst_72h_single_leg_pct"]) < 100.0
-    assert abs(mb[0]["max_single_leg_dd_pct"]) < 100.0
-
     # 2. OKX kFloki symbol, 1000x price scaling on k* swaps, and crossed-book rejection
     assert cex.okx_symbol("kFloki") == "FLOKI-USDT-SWAP"
     assert cex.okx_symbol("kPEPE") == "PEPE-USDT-SWAP"

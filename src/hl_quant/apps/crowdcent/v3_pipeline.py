@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
@@ -139,30 +138,6 @@ def _eval_pair(df: pd.DataFrame, p10: str, p30: str, *, with_meta: bool) -> dict
         "30d": _clean_metrics_dict(m30),
         "composite": round(comp, 5) if math.isfinite(comp) else None,
     }
-
-
-def _safe_load_ablation_winner(cfg: CrowdCentConfig) -> dict[str, Any]:
-    defaults: dict[str, Any] = {
-        "winner_preset": "v3_grandmaster",
-        "winner_neutralization": 0.0,
-        "winner_hl_weight": 0.10,
-        "winner_cross_horizon": cfg.cross_horizon_blend,
-    }
-    path = cfg.cache_dir / "v3_ablation_report.json"
-    if not path.is_file():
-        return defaults
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        winner = data.get("winner") or {}
-        return {
-            "winner_preset": str(winner.get("preset") or "v3_grandmaster"),
-            "winner_neutralization": float(winner.get("neutralization_prop", 0.0)),
-            "winner_hl_weight": float(winner.get("hl_weight", 0.10)),
-            "winner_cross_horizon": float(winner.get("cross_horizon_blend", cfg.cross_horizon_blend)),
-        }
-    except Exception as exc:
-        note_degraded(__name__, "load_ablation_winner", exc)
-        return defaults
 
 
 def run_v3_ablation(

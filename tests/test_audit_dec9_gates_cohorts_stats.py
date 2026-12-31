@@ -9,8 +9,7 @@
 4. T-KAN calibration strict temporal purge/embargo and removal of in-sample IC fallback.
 5. Market Making non-finite maker_fee_bps fail-closed (blocking flat/accumulating sides
    while permitting conservative reduce-only inventory unwinding).
-6. Gate Ablation cluster-stationary block bootstrap under timestamp clustering & serial correlation.
-7. Unified 20.0% primary APY target in yield_target.py and unified_portfolio.yaml.
+6. Unified 20.0% primary APY target in yield_target.py and unified_portfolio.yaml.
 """
 
 from __future__ import annotations
@@ -24,11 +23,6 @@ import pandas as pd
 
 from hl_quant.alpha.mm.quoting import ASParams, L2BookSnapshot, compute_as_quotes
 from hl_quant.execution_core import L2TopBook
-from hl_quant.hl_gate_counterfactual import (
-    SignalAuditRecord,
-    _bootstrap_ev_stats,
-    run_oos_gate_ablation,
-)
 from hl_quant.hl_mm_ev_model import (
     ConditionalMMCalibration,
     ConditionalMMCellParams,
@@ -340,133 +334,6 @@ def test_mm_ev_and_quoting_block_inventory_increase_on_nan_fee_but_allow_reduce_
     assert q_short.bid_px is not None and q_short.bid_sz > 0.0 and q_short.bid_reduce_only is True
 
 
-# =========================================================================== 6. Gate Ablation Block/Cluster Bootstrap
-
-
-def test_gate_ablation_cluster_stationary_bootstrap_widens_se_under_clustering_and_autocorr() -> None:
-    # 1. Cross-sectional timestamp clustering: 10 coins sharing the exact same outcome per bar
-    bar_vals = np.asarray([20.0, -10.0, 18.0, -8.0, 15.0, -5.0, 22.0, -12.0], dtype=float)
-    pnls_clustered = np.repeat(bar_vals, 10)
-    ts_clustered = np.repeat(np.arange(len(bar_vals), dtype=np.int64) * HOUR_MS, 10)
-    ts_distinct = np.arange(pnls_clustered.size, dtype=np.int64) * HOUR_MS
-
-    se_clust, lo_clust, hi_clust, _ = _bootstrap_ev_stats(
-        pnls_clustered,
-        n_bootstrap=800,
-        rng=np.random.default_rng(11),
-        timestamps_ms=ts_clustered,
-    )
-    se_unclust, lo_unclust, hi_unclust, _ = _bootstrap_ev_stats(
-        pnls_clustered,
-        n_bootstrap=800,
-        rng=np.random.default_rng(11),
-        timestamps_ms=ts_distinct,
-        expected_block_len=1.0,
-    )
-    assert se_clust > se_unclust * 2.0
-    assert (hi_clust - lo_clust) > (hi_unclust - lo_unclust) * 2.0
-
-    # 2. End-to-end run_oos_gate_ablation preserves cluster dependence on simultaneous blocked signals
-    base_ts = 1_796_000_000_000
-    recs: list[SignalAuditRecord] = []
-    # IS warmup
-    for i in range(60):
-        recs.append(
-            SignalAuditRecord(
-                sleeve="test",
-                symbol="BTC",
-                direction="long",
-                ts_ms=base_ts + i * HOUR_MS,
-                passed=True,
-                evaluated_gates=["g1"],
-                failed_gates=[],
-                outcomes_net_pnl_bps={24.0: 5.0},
-            )
-        )
-    # OOS: 6 timestamps x 10 simultaneous coins per timestamp (mean +3.0, high bar-level variance)
-    oos_bar_pnls = [25.0, -19.0, 22.0, -16.0, 24.0, -18.0]
-    for b_idx, bar_pnl in enumerate(oos_bar_pnls):
-        ts_b = base_ts + (60 + b_idx) * HOUR_MS
-        recs.append(
-            SignalAuditRecord(
-                sleeve="test",
-                symbol="BTC",
-                direction="long",
-                ts_ms=ts_b,
-                passed=True,
-                evaluated_gates=["g1"],
-                failed_gates=[],
-                outcomes_net_pnl_bps={24.0: 5.0},
-            )
-        )
-        for c_idx in range(10):
-            recs.append(
-                SignalAuditRecord(
-                    sleeve="test",
-                    symbol=f"ALT{c_idx}",
-                    direction="long",
-                    ts_ms=ts_b,
-                    passed=False,
-                    evaluated_gates=["g1"],
-                    failed_gates=["g1"],
-                    outcomes_net_pnl_bps={24.0: bar_pnl},
-                )
-            )
-    rep = run_oos_gate_ablation(recs, train_frac=0.5, min_oos_samples=15, n_bootstrap=600, bootstrap_seed=9)
-    g1 = rep.gates_by_name["g1"]
-    # With 6 noisy timestamp clusters (+/-22 bps), true 95% CI must straddle 0 (NOT falsely CANDIDATE_RELAX!)
-    assert g1.ev_ci_low_bps < 0.0 < g1.ev_ci_high_bps
-    assert g1.verdict != "CANDIDATE_RELAX"
-
-    # 3. Single timestamp cluster (20 simultaneous symbols at 1 timestamp: 9 x -100 bps, 11 x +100 bps -> mean +10 bps)
-    #    MUST NOT report a zero-width positive CI or CANDIDATE_RELAX -> must be INSUFFICIENT_OOS_DATA!
-    single_recs: list[SignalAuditRecord] = [
-        SignalAuditRecord(
-            sleeve="test",
-            symbol="BTC",
-            direction="long",
-            ts_ms=base_ts + i * HOUR_MS,
-            passed=True,
-            evaluated_gates=["g_one_ts"],
-            failed_gates=[],
-            outcomes_net_pnl_bps={24.0: 5.0},
-        )
-        for i in range(40)
-    ]
-    ts_single = base_ts + 41 * HOUR_MS
-    single_recs.append(
-        SignalAuditRecord(
-            sleeve="test",
-            symbol="BTC",
-            direction="long",
-            ts_ms=ts_single,
-            passed=True,
-            evaluated_gates=["g_one_ts"],
-            failed_gates=[],
-            outcomes_net_pnl_bps={24.0: 5.0},
-        )
-    )
-    single_outcomes = [-100.0] * 9 + [100.0] * 11
-    for c_idx, pnl_v in enumerate(single_outcomes):
-        single_recs.append(
-            SignalAuditRecord(
-                sleeve="test",
-                symbol=f"SYM{c_idx}",
-                direction="long",
-                ts_ms=ts_single,
-                passed=False,
-                evaluated_gates=["g_one_ts"],
-                failed_gates=["g_one_ts"],
-                outcomes_net_pnl_bps={24.0: pnl_v},
-            )
-        )
-    rep_single = run_oos_gate_ablation(single_recs, train_frac=40 / len(single_recs), min_oos_samples=15, n_bootstrap=400)
-    g_one = rep_single.gates_by_name["g_one_ts"]
-    assert g_one.exclusively_blocked_oos == 20
-    assert g_one.ev_ci_low_bps <= 0.0
-    assert g_one.verdict == "INSUFFICIENT_OOS_DATA"
-
-
-# =========================================================================== 7. Unified 20% Primary Yield Target
+# =========================================================================== 6. Unified 20% Primary Yield Target
 
 

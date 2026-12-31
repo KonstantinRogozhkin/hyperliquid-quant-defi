@@ -17,9 +17,9 @@
 A standalone full-stack Hyperliquid suite for quantitative DeFi research, market making, paper trading and Testnet execution. It does not depend on external monorepos, PyTorch or DuckDB.
 
 - **Python package `hl_quant`** (`src/hl_quant/`): strategies, microstructure, market making, the fund allocator, risk controls and diagnostics.
-- **45-route FastAPI backend**: read-only telemetry (`/api/v1/overview`, `/analytics`, `/portfolios`, `/trades`, `/payback`, `/diagnostics/doctor` with invariants `INV-01..INV-12`), OpenMetrics at `/metrics`, MetaMask **SIWE** sessions and revocable read-only `hlro_...` tokens.
+- **FastAPI backend**: read-only telemetry (`/api/v1/overview`, `/analytics`, `/portfolios`, `/trades`, `/payback`, `/diagnostics/doctor` with invariants `INV-01..INV-12`), OpenMetrics at `/metrics`, MetaMask **SIWE** sessions and revocable read-only `hlro_...` tokens.
 - **React + TypeScript Live Desk**: EN/RU, a full **PRO** menu (the short **Simple** mode is switched off for now, see `frontend/src/uiMode.ts`), funding spreads across 17 venues, strategy catalog, portfolio comparison and AI Arena.
-- **48-job Docker `worker`** (`hl_quant.scheduler`): paper books, scanners, the fund tick, virtual portfolios, Testnet probes and Telegram alerts. A separate `market-data` daemon streams live prices.
+- **Docker `worker`** (`hl_quant.scheduler`): paper books, scanners, the fund tick, virtual portfolios, Testnet probes and Telegram alerts. A separate `market-data` daemon streams live prices.
 - **CI/CD**: protected `main`, required checks `tests` and `frontend`, immutable `:sha-<commit>` images in GHCR, deployment through Dokploy.
 
 ### The live paper fund
@@ -70,7 +70,7 @@ flowchart LR
         EVM["HyperEVM Chain 999<br/>L1Read · V3 Pools · Boros · HLP"]
     end
 
-    subgraph Worker["Docker Worker (48 UTC Jobs · hl_quant.scheduler)"]
+    subgraph Worker["Docker Worker (UTC jobs · hl_quant.scheduler)"]
         MM["A-S MM v3.1 + T-KAN LOB<br/>Non-Adv κ · asym α_tox · <8µs"]
         EXEC["Testnet ALO Executor<br/>STP · IOC Hedge · Concave Slicing"]
         CARRY["Spot+Perp · 5-DEX · CEXxDEX<br/>Stat-Arb · HIP-3 · 5 XS Sleeves"]
@@ -81,7 +81,7 @@ flowchart LR
 
     subgraph Web["Dokploy Stack (GHCR Immutable :sha-*)"]
         VOL[("Shared Volume<br/>/app/data (Atomic Parquet/JSON)")]
-        API["FastAPI Backend (:8000)<br/>45 Routes · SIWE · Bearer · /metrics (opt. Bearer)"]
+        API["FastAPI Backend (:8000)<br/>/api/v1 · SIWE · Bearer · /metrics (opt. Bearer)"]
         SPA["React/TS Live Desk (:80)<br/>Fund · Markets · Strategies · Tools"]
     end
 
@@ -126,7 +126,7 @@ For production Dokploy setup with GHCR immutable `:sha-<commit>` images, Grafana
 
 ## Automated Operations & Workspace Agent Skills
 
-Copy `.env.example` to `.env` for optional Testnet/Telegram keys. The single `worker` container runs the **48 UTC jobs** of `hl_quant.scheduler` (production lists fewer: one `xs_meta_combiner` job runs the XS books and the promoted pool); for local macOS cron setups, 7 lock-aware wrappers (`hl_quant.ops_lock`) can be installed via `zsh scripts/ops/install_all_hl_crons.sh` and cleanly cut over to Dokploy via `scripts/ops/cutover_local_crons_to_dokploy.py`.
+Copy `.env.example` to `.env` for optional Testnet/Telegram keys. The single `worker` container runs all UTC jobs of `hl_quant.scheduler`, listed in the [Runbook](docs/wiki/Operations-Crons-and-Runbook.md) (production lists fewer: one `xs_meta_combiner` job runs the XS books and the promoted pool); for local macOS cron setups, 7 lock-aware wrappers (`hl_quant.ops_lock`) can be installed via `zsh scripts/ops/install_all_hl_crons.sh` and cleanly cut over to Dokploy via `scripts/ops/cutover_local_crons_to_dokploy.py`.
 
 Coding agents (Antigravity, Claude Code, Codex, Gemini CLI) automatically discover **5 specialized project skills** in **[`.agents/skills/`](.agents/skills/)**:
 

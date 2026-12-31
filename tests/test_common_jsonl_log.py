@@ -18,11 +18,6 @@ from hl_quant.common.jsonl_log import (
     jsonl_lock,
     read_jsonl_tail,
 )
-from hl_quant.hl_gate_counterfactual import (
-    append_signal_audit_record,
-    append_signal_audit_records,
-    load_signal_audit_records,
-)
 
 
 def _gen(path: Path, n: int) -> Path:
@@ -150,22 +145,23 @@ def test_concurrent_append_from_two_processes_never_tears_lines(tmp_path: Path) 
     assert seqs[1] == list(range(n)) and seqs[2] == list(range(n))  # nothing lost, order kept
 
 
-def _signal_writer(path: str, n: int) -> None:
+def _unique_writer(path: str, n: int) -> None:
     for i in range(n):
-        append_signal_audit_record(path, _signal(i))
+        with jsonl_lock(path):  # read-check-append, as the research trial ledger does
+            if all(r["i"] != i for r in read_jsonl_tail(path)):
+                append_jsonl(path, [{"i": i}], max_bytes=0)
 
 
-def test_concurrent_counterfactual_appends_dedupe_across_processes(tmp_path: Path) -> None:
-    log = tmp_path / "signals.jsonl"
+def test_read_check_append_under_the_lock_is_atomic_across_processes(tmp_path: Path) -> None:
+    log = tmp_path / "unique.jsonl"
     ctx = mp.get_context("spawn")
-    procs = [ctx.Process(target=_signal_writer, args=(str(log), 60)) for _ in range(2)]
+    procs = [ctx.Process(target=_unique_writer, args=(str(log), 60)) for _ in range(2)]
     for p in procs:
         p.start()
     for p in procs:
         p.join(timeout=120)
         assert p.exitcode == 0
-    uids = [json.loads(x)["signal_uid"] for x in log.read_text().splitlines()]
-    assert len(uids) == 60 and len(set(uids)) == 60
+    assert [r["i"] for r in read_jsonl_tail(log)] == list(range(60))
 
 
 def test_jsonl_lock_is_reentrant_within_a_thread(tmp_path: Path) -> None:
@@ -192,63 +188,14 @@ def test_env_mb_bytes_and_policy_overrides(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("HL_X_MAX_MB", "0")
     assert env_mb_bytes("HL_X_MAX_MB", 2) == 0
 
-    for env in ("HL_EXECUTOR_AUDIT_MAX_MB", "HL_MM_AUDIT_MAX_MB", "HL_GATE_SIGNAL_AUDIT_MAX_MB", "HL_AUDIT_OID_SCAN_MB", "HL_GATE_SIGNAL_DEDUPE_MB"):
+    for env in ("HL_EXECUTOR_AUDIT_MAX_MB", "HL_MM_AUDIT_MAX_MB", "HL_AUDIT_OID_SCAN_MB"):
         monkeypatch.delenv(env, raising=False)
     assert jl.EXECUTOR_AUDIT_LOG.max_bytes() == 64 * 1024 * 1024 and jl.EXECUTOR_AUDIT_LOG.fsync
     assert jl.MM_AUDIT_LOG.max_bytes() == 32 * 1024 * 1024
     assert jl.MM_AUDIT_LOG.scan_bytes() == 16 * 1024 * 1024
-    assert jl.GATE_SIGNAL_AUDIT_LOG.max_bytes() == 64 * 1024 * 1024
-    assert jl.GATE_SIGNAL_AUDIT_LOG.scan_bytes() == 8 * 1024 * 1024
     assert jl.EXECUTOR_AUDIT_LOG.scan_bytes() is None
     monkeypatch.setenv("HL_AUDIT_OID_SCAN_MB", "0")
     assert jl.MM_AUDIT_LOG.scan_bytes() is None  # 0 -> whole retained history
-
-
-# --------------------------------------------------------------------------- counterfactual dedupe
-
-
-def _signal(i: int, *, passed: bool = True) -> dict[str, object]:
-    return {
-        "sleeve": "carry",
-        "symbol": f"C{i}",
-        "direction": "long",
-        "ts_ms": 1_797_000_000_000 + i * 1000,
-        "passed": passed,
-        "rejected_by": [] if passed else ["edge"],
-    }
-
-
-def test_counterfactual_dedupe_holds_within_horizon_across_rotation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    log = tmp_path / "signals.jsonl"
-    monkeypatch.setenv("HL_GATE_SIGNAL_AUDIT_MAX_MB", str(4096 / (1024 * 1024)))  # rotate every ~4 KiB
-    assert append_signal_audit_records(log, [_signal(i) for i in range(60)]) == 60
-    for i in range(60, 120):
-        assert append_signal_audit_record(log, _signal(i)) is True
-    assert _gen(log, 1).exists()  # history now spans rotated generations
-
-    # Every record inside the (default 8 MiB) horizon is a duplicate, whichever generation holds it.
-    assert append_signal_audit_record(log, _signal(119, passed=False)) is False
-    oldest_retained = read_jsonl_tail(log, max_lines=1_000)[0]
-    first_i = int(str(oldest_retained["symbol"])[1:])
-    assert append_signal_audit_record(log, _signal(first_i)) is False
-    assert append_signal_audit_records(log, [_signal(i) for i in range(first_i, 120)] + [_signal(500)]) == 1
-
-    uids = [r["signal_uid"] for r in read_jsonl_tail(log)]
-    assert len(uids) == len(set(uids))
-    loaded = load_signal_audit_records(log)
-    assert [r.symbol for r in loaded][-1] == "C500"
-    assert len(loaded) == len(uids)
-
-
-def test_counterfactual_dedupe_horizon_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    log = tmp_path / "signals.jsonl"
-    monkeypatch.setenv("HL_GATE_SIGNAL_AUDIT_MAX_MB", "0")
-    monkeypatch.setenv("HL_GATE_SIGNAL_DEDUPE_MB", str(2048 / (1024 * 1024)))  # ~2 KiB horizon
-    append_signal_audit_records(log, [_signal(i) for i in range(200)])
-    assert append_signal_audit_record(log, _signal(199)) is False  # inside the horizon
-    assert append_signal_audit_record(log, _signal(0)) is True  # far outside it: scan stays bounded
 
 
 # --------------------------------------------------------------------------- executor readers

@@ -73,8 +73,6 @@ _ECONOMIC_FILES = (
     "hl_boros_fixed_funding.py",
     "hl_capital_efficiency.py",  # yield on locked margin, stressed margin of the overlay
     "hl_circuit_breaker.py",
-    "hl_funding_survival.py",
-    "hl_gate_counterfactual.py",
     "hl_hip3_builder_arb.py",
     "hl_hyperevm_defi.py",  # the peg behind the reserve guard
     "hl_hyperevm_yield_stack.py",  # Tier-0 pools and the rates of the Yield Stack

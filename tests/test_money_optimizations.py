@@ -23,33 +23,8 @@ from hl_quant import hl_cex_dex_paper as cdp
 from hl_quant import hl_spot_perp_arb as spa
 from hl_quant.data.borrow_rates_public import clear_borrow_cache
 from hl_quant.data.fx_usdt_usdc import UsdtUsdcFxQuote, clear_fx_cache
-from hl_quant.domain.contracts import TargetIntent
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _make_intent(
-    strategy_id: str,
-    symbol: str,
-    signed_notional_usd: float,
-    *,
-    alpha_bps: float = 20.0,
-) -> TargetIntent:
-    side = "long" if signed_notional_usd > 0.0 else "short"
-    signed_alpha = abs(alpha_bps) if signed_notional_usd > 0.0 else -abs(alpha_bps)
-    return TargetIntent(
-        strategy_id=strategy_id,
-        symbol=symbol,
-        side=side,
-        alpha_bps=signed_alpha,
-        horizon_hours=24.0,
-        risk_budget_usd=abs(signed_notional_usd),
-        target_signed_notional_usd=signed_notional_usd,
-        confidence=1.0,
-        urgency="batch_hourly",
-        max_slip_bps=8.0,
-        ts_ms=1_796_600_000_000,
-    )
 
 
 # =========================================================================== 1. Optimizer Incremental Netting

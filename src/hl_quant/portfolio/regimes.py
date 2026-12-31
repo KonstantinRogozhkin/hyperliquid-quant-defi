@@ -1,4 +1,4 @@
-"""Probabilistic 4-regime soft classifier and regime-blended covariance/alpha helpers.
+"""Probabilistic 4-regime soft classifier.
 
 Implements an interpretable, strictly deterministic soft market-regime model for
 the Smart Autopilot allocator using pure NumPy + stdlib (zero I/O or black-box ML):
@@ -8,10 +8,7 @@ the Smart Autopilot allocator using pure NumPy + stdlib (zero I/O or black-box M
 - :class:`RegimePosterior`: normalized posterior probabilities, dominant regime,
   covariance stress multiplier, and smooth per-family alpha multipliers;
 - :func:`classify_market_regime`: temperature-controlled softmax over interpretable
-  z-score logits;
-- :func:`blend_regime_covariance`: convex mixture :math:`\\Sigma = \\sum_r p_r \\Sigma_r`
-  with stressed correlation inflation, guaranteed symmetric positive semidefinite;
-- :func:`blend_regime_alpha`: smooth family-level alpha scaling by posterior weights.
+  z-score logits.
 """
 
 from __future__ import annotations
@@ -35,8 +32,6 @@ __all__ = [
     "RegimePosterior",
     "extract_canonical_regime_features",
     "classify_market_regime",
-    "blend_regime_covariance",
-    "blend_regime_alpha",
 ]
 
 REGIME_NAMES: tuple[str, ...] = (
@@ -60,14 +55,6 @@ _REGIME_COV_STRESS: dict[str, float] = {
     "negative_funding_squeeze": 1.55,
     "vol_shock_deleveraging": 2.20,
     "low_vol_chop": 1.10,
-}
-
-# Regime-conditional off-diagonal correlation inflation toward 1.0 (convex PSD mix).
-_REGIME_CORR_INFLATION: dict[str, float] = {
-    "calm_positive_carry": 0.00,
-    "negative_funding_squeeze": 0.25,
-    "vol_shock_deleveraging": 0.45,
-    "low_vol_chop": 0.05,
 }
 
 # Regime-conditional alpha multipliers by sleeve family.
@@ -245,85 +232,6 @@ def classify_market_regime(
         cov_stress_multiplier=float(cov_stress),
         sleeve_alpha_multipliers=sleeve_multipliers,
     )
-
-
-def _normalized_posterior_weights(posterior: RegimePosterior) -> dict[str, float]:
-    raw = {r: max(0.0, as_float(posterior.probabilities.get(r, 0.0), 0.0)) for r in REGIME_NAMES}
-    total = sum(raw.values())
-    if total <= 0.0:
-        u = 1.0 / len(REGIME_NAMES)
-        return {r: u for r in REGIME_NAMES}
-    return {r: v / total for r, v in raw.items()}
-
-
-def _project_psd(mat: np.ndarray) -> np.ndarray:
-    sym = 0.5 * (mat + mat.T)
-    eigvals, eigvecs = np.linalg.eigh(sym)
-    clipped = np.maximum(eigvals, 0.0)
-    psd = (eigvecs * clipped) @ eigvecs.T
-    return 0.5 * (psd + psd.T)
-
-
-def blend_regime_covariance(
-    base_cov: np.ndarray,
-    posterior: RegimePosterior,
-) -> np.ndarray:
-    """Blend base covariance with regime-stressed correlation-inflated matrices.
-
-    Computes :math:`\\Sigma = \\sum_r p_r \\Sigma_r` where each regime matrix
-    :math:`\\Sigma_r` scales variance by :math:`s_r` and inflates correlations via a
-    convex combination with the all-ones rank-1 matrix :math:`\\mathbf{1}\\mathbf{1}^\\top`,
-    preserving symmetry and positive semidefiniteness.
-    """
-    arr = np.asarray(base_cov, dtype=float)
-    if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
-        raise ValueError(f"base_cov must be a square 2D array, got shape {arr.shape}")
-    n = arr.shape[0]
-    if n == 0:
-        return np.zeros((0, 0), dtype=float)
-
-    clean = np.where(np.isfinite(arr), arr, 0.0)
-    base_psd = _project_psd(clean)
-
-    diag = np.maximum(np.diag(base_psd), 0.0)
-    std = np.sqrt(diag)
-    outer_std = np.outer(std, std)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        base_corr = np.where(outer_std > 0.0, base_psd / outer_std, 0.0)
-    np.fill_diagonal(base_corr, np.where(std > 0.0, 1.0, 0.0))
-    base_corr = np.clip(0.5 * (base_corr + base_corr.T), -1.0, 1.0)
-
-    ones = np.ones((n, n), dtype=float)
-    weights = _normalized_posterior_weights(posterior)
-
-    blended = np.zeros((n, n), dtype=float)
-    for regime in REGIME_NAMES:
-        p_r = weights[regime]
-        if p_r <= 0.0:
-            continue
-        stress_r = _REGIME_COV_STRESS[regime]
-        rho_r = _REGIME_CORR_INFLATION[regime]
-        corr_r = (1.0 - rho_r) * base_corr + rho_r * ones
-        np.fill_diagonal(corr_r, np.where(std > 0.0, 1.0, 0.0))
-        sigma_r = stress_r * (outer_std * corr_r)
-        blended += p_r * sigma_r
-
-    return _project_psd(blended)
-
-
-def blend_regime_alpha(
-    base_alpha_by_family: Mapping[str, float],
-    posterior: RegimePosterior,
-) -> dict[str, float]:
-    """Scale base family alphas smoothly by regime posterior multipliers."""
-    mults = posterior.sleeve_alpha_multipliers
-    blended: dict[str, float] = {}
-    for family, alpha in base_alpha_by_family.items():
-        key = str(family)
-        a_val = as_float(alpha, 0.0)
-        mult = as_float(mults.get(key, mults.get(key.lower(), 1.0)), 1.0)
-        blended[key] = float(a_val * mult)
-    return blended
 
 
 # --------------------------------------------------------------------------- Canonical Feature Extractor

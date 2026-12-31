@@ -264,8 +264,3 @@ def score_sequential(
         violation_details=violation_details[:10],
         regret_vs_oracle_bps=regret_bps,
     )
-
-
-def score_single_step(episode: Episode, decision: DecisionOutput) -> ReplayScore:
-    """Score a single-step diagnostic episode against a precomputed decision."""
-    return score_sequential(episode, lambda _pkt: decision, compute_oracle=True)

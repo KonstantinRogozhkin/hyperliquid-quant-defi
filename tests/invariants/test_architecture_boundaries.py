@@ -884,7 +884,6 @@ FLAT_SHIM_MODULES: tuple[str, ...] = (
     "hl_quant.hl_diagnostics_doctor",
     "hl_quant.hl_telemetry_diagnostics",
     "hl_quant.instrument_registry",
-    "hl_quant.low_latency_runner",
     "hl_quant.market_data_bus",
     "hl_quant.order_ledger",
 )
