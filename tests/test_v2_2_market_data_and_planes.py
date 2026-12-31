@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 from hl_quant.execution_core import ExecutionCore, L2TopBook, PaperL2QueueAdapter
 from hl_quant.hl_testnet_executor import AssetSpec, PlannedOrder
 from hl_quant.instrument_registry import FactorStore, InstrumentRegistry, InstrumentSpec
-from hl_quant.low_latency_runner import (
+from hl_quant.apps.low_latency_runner import (
     LowLatencyExecutionRunner,
     LowLatencyRunnerConfig,
     is_in_pre_settlement_window,
