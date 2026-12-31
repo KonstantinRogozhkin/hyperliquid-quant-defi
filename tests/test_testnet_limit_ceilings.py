@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import importlib.util
-import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +16,7 @@ import time
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import pandas as pd
 import pytest
 from typer.testing import CliRunner
 import yaml
@@ -25,6 +25,7 @@ from hl_quant import hl_testnet_executor as ex
 from hl_quant import mm_testnet_ledger as mtl
 from hl_quant import scheduler as sched
 from hl_quant.apps.testnet_executor import plan as plan_mod
+from hl_quant.execution import mm_testnet_halted
 from hl_quant.scheduling.common import _extract_meaningful_stderr
 from tests.invariants import script_apps_golden as sag
 
@@ -132,19 +133,36 @@ def _probe_floor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> float:
     return seen[0]
 
 
-def _mm_stop_pct(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> float | None:
-    """The drawdown stop the live market maker's ledger is updated with, or ``None`` when it refuses to run."""
+def _mm_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, halted: bool) -> dict[str, Any]:
+    """The live market maker's job on an account with leftovers of a cut-off session.
+
+    ``closed``: the leftovers were closed; ``quoted``: a session started; ``stop``: the drawdown stop in use.
+    """
     cli = _cli(MM)
-    seen: list[float] = []
-    monkeypatch.setattr(mtl, "resolve_mm_testnet_account", lambda: (SimpleNamespace(address="0x" + "22" * 20, key_env="HL_X", vault_address=None), ""))
-    monkeypatch.setattr(mtl, "is_halted", lambda _out: (True, "test"))
-    monkeypatch.setattr(cli, "halted_status_payload", lambda _o, _a, _r, _l, pct, _c: seen.append(pct) or {})
+    seen: dict[str, Any] = {"closed": False, "quoted": False, "stop": None}
+
+    def _close(_address: str, _make_adapter: Any, _log: Path) -> bool:
+        seen["closed"] = True
+        return True
+
+    def _ledger(_out: Path, *, address: str, now_ms: int, max_drawdown_pct: float) -> dict[str, Any]:
+        seen["stop"] = max_drawdown_pct
+        return {}
+
+    async def _session(_coins: list[str], **_k: Any) -> dict[str, Any]:
+        seen["quoted"] = True
+        return {"summaries": {}, "fills_df": pd.DataFrame(), "quotes_df": pd.DataFrame()}
+
+    account = SimpleNamespace(address="0x" + "22" * 20, key_env="HL_X", vault_address=None)
+    monkeypatch.setattr(mtl, "resolve_mm_testnet_account", lambda: (account, ""))
+    monkeypatch.setattr(mtl, "is_halted", lambda _out: (halted, "test"))
+    monkeypatch.setattr(mtl, "update_mm_testnet_ledger", _ledger)
+    monkeypatch.setattr(mm_testnet_halted, "close_leftovers", _close)
+    monkeypatch.setattr(cli.mm, "run_multi_coin_mm_ws_session", _session)
+    monkeypatch.setattr(ex, "HyperliquidTestnetSDKAdapter", lambda *_a, **_k: object())
     res = CliRunner().invoke(cli.app, _argv("mm_testnet_live", tmp_path))
-    if res.exit_code == 0:
-        assert json.loads(res.stdout.strip().splitlines()[-1]) == {}
-        return seen[0]
-    assert res.exit_code == 2, res.output
-    return None
+    assert res.exit_code in (0, 2), res.output
+    return {**seen, "exit": res.exit_code, "last_error": _extract_meaningful_stderr(res.stderr), "log": res.stderr}
 
 
 # ----------------------------------------------------------------- today's production values
@@ -159,7 +177,7 @@ def test_compose_values_reach_every_consumer_unchanged(
         assert limits is not None
         assert (limits.max_child_usd, limits.max_capital_loss_pct, limits.max_alt_coin_weight) == (250.0, 10.0, 0.08)
     assert _probe_floor(monkeypatch, tmp_path) == 10.0
-    assert _mm_stop_pct(monkeypatch, tmp_path) == 5.0
+    assert _mm_run(monkeypatch, tmp_path, halted=False)["stop"] == 5.0
 
 
 def test_a_value_within_the_ceiling_is_used_as_written(
@@ -169,7 +187,7 @@ def test_a_value_within_the_ceiling_is_used_as_written(
     limits = _executor_limits(monkeypatch, tmp_path, "testnet_executor")
     assert limits is not None and (limits.max_child_usd, limits.max_capital_loss_pct) == (1_000.0, 18.5)
     assert _probe_floor(monkeypatch, tmp_path) == 18.5
-    assert _mm_stop_pct(monkeypatch, tmp_path) == 0.5
+    assert _mm_run(monkeypatch, tmp_path, halted=False)["stop"] == 0.5
 
 
 # ----------------------------------------------------------------- above the ceiling
@@ -204,11 +222,25 @@ def test_the_child_order_size_stops_at_its_ceiling(
 def test_the_market_maker_stop_stays_within_its_ceiling(
     worker_env: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    for value, used in {"500": 20.0, "nan": 5.0, "inf": 5.0, "0": 0.0, "-5": 0.0}.items():
+    for value, used in {"500": 20.0, "0": 0.0, "-5": 0.0}.items():
         worker_env(HL_MM_TESTNET_MAX_DD_PCT=value)
-        assert _mm_stop_pct(monkeypatch, tmp_path) == used, value
-    worker_env(HL_MM_TESTNET_MAX_DD_PCT="10%")
-    assert _mm_stop_pct(monkeypatch, tmp_path) is None  # not a number: no quoting
+        run = _mm_run(monkeypatch, tmp_path, halted=False)
+        assert (run["stop"], run["quoted"], run["exit"]) == (used, True, 0), value
+
+
+@pytest.mark.parametrize("name", ["HL_MM_TESTNET_MAX_DD_PCT", "HL_MM_TESTNET_MIN_BOOK_SPREAD_BPS"])
+@pytest.mark.parametrize("value", ["5%", "nan", "inf"])
+def test_an_unreadable_market_maker_setting_stops_the_quotes_and_never_the_cleanup(
+    worker_env: Callable[..., None], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, value: str
+) -> None:
+    worker_env(**{name: value})
+    halted = _mm_run(monkeypatch, tmp_path, halted=True)
+    assert (halted["closed"], halted["quoted"], halted["stop"], halted["exit"]) == (True, False, 5.0, 0)
+    # Not halted: it would have quoted. Leftovers are closed here too, then the job fails and the operator is told.
+    refused = _mm_run(monkeypatch, tmp_path, halted=False)
+    assert (refused["closed"], refused["quoted"], refused["stop"], refused["exit"]) == (True, False, 5.0, 2)
+    assert "cannot be read" in refused["last_error"] and "HL_MM" not in refused["last_error"]
+    assert name in refused["log"]
 
 
 # ----------------------------------------------------------------- unreadable values

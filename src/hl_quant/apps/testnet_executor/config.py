@@ -70,6 +70,18 @@ def env_testnet_limit(name: str, given: float | None, unset: float, *, opens_pos
     return limit
 
 
+# Becomes the public ``last_error`` of the market maker's job, so it names no setting.
+MM_REFUSAL = "a market maker setting cannot be read, no quotes"
+
+
+def unreadable_numbers(**settings: float) -> list[str]:
+    """Names of the ``settings`` that are not finite numbers, also written to the log."""
+    names = [name for name, value in settings.items() if not math.isfinite(value)]
+    if names:
+        typer.echo(f"not a number: {', '.join(names)}", err=True)
+    return names
+
+
 def _liquidity_ctx_source() -> str:
     """Where the 24h volume / OI entry floors read from: ``mainnet`` (default) or ``testnet``."""
     raw = os.getenv("HL_TESTNET_LIQUIDITY_CTX_SOURCE", "").strip().lower()
