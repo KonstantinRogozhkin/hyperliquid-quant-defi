@@ -13,6 +13,7 @@
    "elapsed_days": 0.0,
    "equity_usd": 50120.0,
    "expected_roe_pct": 17.0,
+   "ledger_tick_ms": 0,
    "leverage": 1.0,
    "locked_roe_positions_count": 2,
    "net_exposure_frac": 0.0,

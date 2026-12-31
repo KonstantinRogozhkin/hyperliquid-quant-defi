@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -15,7 +16,7 @@ from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import strategy_ids_by_engine, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.common.num import as_float, as_int
-from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, risk_underlying
+from hl_quant.hl_portfolio_netting import extract_sleeve_exposures_per_usd, measured_sleeves, risk_underlying
 from hl_quant.common.v6_books import book_path
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.portfolio.coin_risk import CoinRisk, cap_usage, coin_cap, load_coin_risk
@@ -85,6 +86,11 @@ SAFETY_CEILINGS = MappingProxyType(
 # allocator's per-sleeve cap). The Tier-0 reserve and the yield stack keep their own limits.
 MAX_ACTIVE_SLEEVE_WEIGHT = 0.40
 
+
+# Lending, vaults and cash: no paper book behind them and no coin legs.
+_RESERVES = frozenset({RESERVE, "hyperevm_yield_stack", "hlp_savings_reserve", CASH})
+# Books whose coin legs the limits know. Boros swaps a floating funding rate for a fixed one and holds no coin.
+MEASURED = measured_sleeves() | {"boros_paper"}
 
 # Leave a buffer below coin/net-delta/XS caps (default 1%; live V5 opts into 5% via coin_cap_headroom=0.95).
 
@@ -302,16 +308,22 @@ def loss_budget(
     prev_net: float,
     marked_net: float,
     policy: PaperRiskPolicy | None = None,
+    accepted: bool = True,
 ) -> dict[str, Any]:
-    """Latch breaches through UTC midnight, including across retries and worker restarts."""
+    """Latch breaches through UTC midnight, including across retries and worker restarts.
+
+    ``accepted=False`` marks the minute watch's estimate, which no NAV guard has checked. A fall in it tightens the
+    mode at once, but it never raises the peak: nothing lowers the peak, so one false price would keep the fund
+    defensive for good.
+    """
     limits = policy or PaperRiskPolicy()
     day = now_ms // DAY_MS
     same_day = as_int(previous.get("day_utc"), -1) == day
     opening = as_float(previous.get("opening_net_usd"), prev_net) if same_day else prev_net
     opening = max(1.0, opening)
-    peak = max(prev_net, marked_net, as_float(previous.get("peak_net_usd")))
+    peak = max(prev_net, as_float(previous.get("peak_net_usd")), marked_net if accepted else 0.0)
     intraday = (opening - marked_net) / opening
-    drawdown = (peak - marked_net) / max(peak, 1.0)
+    drawdown = max(0.0, peak - marked_net) / max(peak, 1.0)
     level = (
         2
         if intraday >= limits.defensive_loss or drawdown >= limits.defensive_drawdown
@@ -365,6 +377,8 @@ class AllocationBudget:
     nav_ratio: float
     reserve_blocked: bool = False
     coin_risk: CoinRisk = field(default_factory=CoinRisk)
+    # Sleeves with a record this tick; ``None`` when the caller only checks what is held.
+    books: frozenset[str] | None = None
 
     @classmethod
     def from_book(
@@ -378,17 +392,32 @@ class AllocationBudget:
         *,
         reserve_blocked: bool = False,
         now_ms: int,
+        books: Iterable[str] | None = None,
     ) -> AllocationBudget:
         exposures, _ = extract_sleeve_exposures_per_usd(root, cta_state=cta, include_hedges=True)
         exposures.update(xs_exposures or {})
         risk = load_coin_risk(root, now_ms) if policy.coin_risk_cap > 0.0 else CoinRisk()
-        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)), reserve_blocked, risk)
+        ticked = None if books is None else frozenset(books)
+        return cls(policy, exposures, mode, min(1.0, max(0.0, nav_ratio)), reserve_blocked, risk, ticked)
+
+    def unmeasured(self, sleeves: Iterable[str]) -> list[str]:
+        """Those of ``sleeves`` whose coins nobody can count: no reader for their legs, or no book at all.
+
+        Read as a flat book, such a sleeve would pass every coin and net delta limit at any size.
+        """
+        closed = self.policy.quarantined_sleeves() | _RESERVES
+        return sorted(
+            name for name in set(sleeves) - closed
+            if name not in MEASURED or (self.books is not None and name not in self.books)
+        )
 
     def cap_for(self, coin: str) -> float:
         """Largest net delta one coin may have now, as a share of gross equity."""
         return coin_cap(self.coin_risk.daily_vol(coin), self.policy.coin_cap, self.policy.coin_risk_cap) * self.nav_ratio
 
     def limit(self, proposed: dict[str, float], held: dict[str, float]) -> dict[str, float]:
+        unknown = {key: min(proposed[key], held.get(key, 0.0)) for key in self.unmeasured(proposed)}
+        proposed = {**proposed, **unknown}
         w = dict(proposed)
         w.pop(CASH, None)
         if self.reserve_blocked and "hyperevm_yield_stack" in w:
@@ -758,7 +787,7 @@ def check_paper_book(
 
         policy = primary_policy()
     seed = watch.get("budget") or prior or opening_budget(out_dir, now_ms, net, policy)
-    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy)
+    budget = loss_budget(seed, now_ms=now_ms, prev_net=net, marked_net=estimate, policy=policy, accepted=False)
     held = {k: v / max(1.0, gross + change) for k, v in marked_alloc.items()}
     guard = reserve_guard(root, now_ms)
     last_guard = (state.get("risk_telemetry") or {}).get("reserve_guard") or {}

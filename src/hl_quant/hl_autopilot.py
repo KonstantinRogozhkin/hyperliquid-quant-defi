@@ -174,7 +174,7 @@ from hl_quant.autopilot.market_data import (
 )
 from hl_quant.autopilot.sleeve_metrics import (
     HIP3_MAX_POSITION_QUOTE_APR_PCT as HIP3_MAX_POSITION_QUOTE_APR_PCT,
-    _mm_as_dir as _mm_as_dir,
+    _mm_as_dir as _mm_as_dir, _read_book as _read_book,
     _read_sleeve_daily_returns_and_days as _read_sleeve_daily_returns_and_days,
     _read_sleeve_tick_returns as _read_sleeve_tick_returns,
     _read_sleeve_tick_returns_with_dt as _read_sleeve_tick_returns_with_dt,
@@ -255,8 +255,8 @@ from hl_quant.autopilot.state import (
 from hl_quant.autopilot.tick import (
     _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES,
     _rebalance_step_limit_reason as _rebalance_step_limit_reason,
-    _run_autopilot_tick_locked as _run_autopilot_tick_locked,
-    run_autopilot_tick as run_autopilot_tick,
+    _run_autopilot_tick_locked as _run_autopilot_tick_locked, _require_funded_books as _require_funded_books,
+    run_autopilot_tick as run_autopilot_tick, _BOOK_TICK_HOURS as _BOOK_TICK_HOURS, _stale_books as _stale_books,
 )
 from hl_quant.autopilot.report import (
     format_autopilot_markdown as format_autopilot_markdown,
@@ -282,7 +282,7 @@ from hl_quant.autopilot.risk_budget import (
     FREEZE_LOSS as FREEZE_LOSS,
     FixedTargetPolicy as FixedTargetPolicy,
     MAX_ACTIVE_SLEEVE_WEIGHT as MAX_ACTIVE_SLEEVE_WEIGHT,
-    MODES as MODES,
+    MODES as MODES, MEASURED as MEASURED, _RESERVES as _RESERVES,
     NEUTRAL as NEUTRAL,
     PaperRiskPolicy as PaperRiskPolicy,
     QUARANTINE as QUARANTINE,

@@ -70,13 +70,15 @@ def _own_states(outcome: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _plain(value: Any) -> Any:
-    """Without what ``BASE`` does not know: the field, which it carries along, and the ledger of the Yield Stack lots.
+    """Without what ``BASE`` does not know: the field, which it carries along, the ledger of the Yield Stack lots and
+    ``risk_telemetry.stale_books``.
 
-    The ledger is for display only: old code drops it, and the current code rebuilds it from the archive.
+    The ledger and the mark are for display only: old code drops them, and the current code rebuilds the ledger from
+    the archive and the mark from the books on every tick.
     """
     if isinstance(value, dict):
         lots = {"yield_stack"} if {"as_of_ms", "sleeves"} <= set(value) else set()
-        return {k: _plain(v) for k, v in without_state_format(value).items() if k not in lots}
+        return {k: _plain(v) for k, v in without_state_format(value).items() if k not in lots | {"stale_books"}}
     return [_plain(v) for v in value] if isinstance(value, list) else value
 
 
