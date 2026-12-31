@@ -3,17 +3,21 @@
 version: "2.2.0"
 strategy_id: "autopilot"
 
+# A knob marked "# live fund: ..." does nothing for the live fund: its policy, config/portfolios/autopilot.yaml, sets
+# that value after these flags (the mark says where). It still acts on a portfolio whose policy leaves it alone, such
+# as arm A of the forward trial, which has no limits. tests/test_config_keys_have_readers.py keeps the marks true.
+
 value_flags:
-  min-stat-arb-weight:
+  min-stat-arb-weight:  # live fund: 0 in code (PaperRiskPolicy.configure)
     env: "HL_AP_MIN_STAT_ARB_WEIGHT"
     default: "0.0"
-  stat-arb-pre-gate-cap-weight:
+  stat-arb-pre-gate-cap-weight:  # live fund: 0 in code (PaperRiskPolicy.configure)
     env: "HL_AP_STAT_ARB_PRE_CAP"
     default: "0.08"
-  stat-arb-post-gate-target-weight:
+  stat-arb-post-gate-target-weight:  # live fund: 0 in code (PaperRiskPolicy.configure)
     env: "HL_AP_STAT_ARB_POST_TARGET"
     default: "0.24"
-  stat-arb-post-gate-cap-weight:
+  stat-arb-post-gate-cap-weight:  # live fund: 0 in code (PaperRiskPolicy.configure)
     env: "HL_AP_STAT_ARB_POST_CAP"
     default: "0.28"
   min-micro-alpha-weight:
@@ -34,7 +38,7 @@ value_flags:
   min-healthy-cross-dex-weight:
     env: "HL_AP_MIN_CROSS_DEX_WEIGHT"
     default: "0.0"
-  min-xs-funding-shock-weight:
+  min-xs-funding-shock-weight:  # live fund: 0 in code (PaperRiskPolicy.configure)
     env: "HL_AP_MIN_XS_FUNDING_SHOCK_WEIGHT"
     default: "0.06"
   min-xs-session-vol-weight:
@@ -43,7 +47,7 @@ value_flags:
   min-xs-clv-pressure-weight:
     env: "HL_AP_MIN_XS_CLV_PRESSURE_WEIGHT"
     default: "0.0"
-  min-xs-funding-vr-weight:
+  min-xs-funding-vr-weight:  # live fund: 0 in code (PaperRiskPolicy.configure)
     env: "HL_AP_MIN_XS_FUNDING_VR_WEIGHT"
     default: "0.06"
   min-xsec-alpha-weight:
@@ -135,13 +139,13 @@ value_flags:
   min-rebalance-cost-deployed-frac:
     env: "HL_AP_MIN_REBAL_COST_DEPLOYED_FRAC"
     default: "0.25"
-  min-rebalance-gain-to-cost-ratio:
+  min-rebalance-gain-to-cost-ratio:  # live fund: allocator.params.min_rebalance_gain_to_cost_ratio, 0 when not listed
     env: "HL_AP_MIN_REBAL_GAIN_COST_RATIO"
     default: "2.0"
   reserve-to-alpha-gain-horizon-days:
     env: "HL_AP_RESERVE_TO_ALPHA_GAIN_HORIZON_DAYS"
     default: "14.0"
-  target-weight-ewma-alpha:
+  target-weight-ewma-alpha:  # live fund: allocator.params.target_weight_ewma_alpha, 0.5 when not listed
     env: "HL_AP_TARGET_WEIGHT_EWMA_ALPHA"
     default: "0.25"
   reserve-to-alpha-deadband-pct:
@@ -153,7 +157,7 @@ value_flags:
   min-crisis-cta-floor-weight:
     env: "HL_AP_MIN_CRISIS_CTA_FLOOR_WEIGHT"
     default: "0.0"
-  max-directional-weight:
+  max-directional-weight:  # live fund: limits.cta_cap
     env: "HL_AP_MAX_DIRECTIONAL_WEIGHT"
     default: "0.05"
   cta-universe:
@@ -216,7 +220,7 @@ value_flags:
   yield-collateral-max-susde-nav-share:
     env: "HL_AP_MAX_SUSDE_NAV_SHARE"
     default: "0.15"
-  max-portable-alpha-overlay-weight:
+  max-portable-alpha-overlay-weight:  # live fund: limits.portable_alpha_overlay_cap
     env: "HL_AP_MAX_PORTABLE_ALPHA_OVERLAY_WEIGHT"
     default: "0.15"
   portable-alpha-target-port-vol-pct:
@@ -234,7 +238,7 @@ value_flags:
   portable-alpha-zero-netting-margin-cap:
     env: "HL_AP_PORTABLE_ALPHA_ZERO_NET_CAP"
     default: "0.55"
-  portable-alpha-rebal-deadband-pct:
+  portable-alpha-rebal-deadband-pct:  # live fund: 0 while limits.portable_alpha_overlay_cap is 0
     env: "HL_AP_PORTABLE_ALPHA_REBAL_DEADBAND_PCT"
     default: "1.5"
   portable-alpha-max-single-sleeve-weight:
@@ -243,9 +247,8 @@ value_flags:
   portable-alpha-max-phys-ratio:
     env: "HL_AP_PORTABLE_ALPHA_MAX_PHYS_RATIO"
     default: "0.75"
-  # Combined cap across the correlated xs_momentum_cluster: every xs sleeve trades the same LIQ30 set,
-  # so 0.32 never bound (prod xs total was 18.5%). 0.15 keeps the cluster below one sandbox sleeve + floor.
-  max-xs-cluster-weight:
+  # Combined cap across the correlated xs_momentum_cluster: every xs sleeve trades the same LIQ30 set.
+  max-xs-cluster-weight:  # live fund: limits.xs_cap
     env: "HL_AP_MAX_XS_CLUSTER_WEIGHT"
     default: "0.15"
   max-daily-hlp-inflow-weight:
@@ -303,7 +306,7 @@ bool_flags:
     default: true
     true_flag: "--enable-standing-margin-netting-recycle"
     false_flag: "--no-standing-margin-netting-recycle"
-  enable_portable_alpha_overlay:
+  enable_portable_alpha_overlay:  # live fund: off while limits.portable_alpha_overlay_cap is 0
     env: "HL_AP_ENABLE_PORTABLE_ALPHA_OVERLAY"
     default: true
     true_flag: "--enable-portable-alpha-overlay"

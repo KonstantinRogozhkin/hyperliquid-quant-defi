@@ -6,8 +6,7 @@ strategy_id: "mm_hip3"
 max_quote_age_ms: 1500.0
 max_feed_stale_ms: 5000.0
 hip3_growth_only: true
-hip3_growth_maker_fee_bps: 0.30
-btc_dvol_warn: 60.0
-btc_dvol_halt: 75.0
+# Not set here: the BTC DVOL guard (warn above 60, halt above 75) is in code, alpha/mm/toxicity.py
+# (evaluate_dvol_mm_guard); the Growth Mode maker fee is in the fee tables of domain/instruments.py.
 settlement_window_start_s: 300
 settlement_window_end_s: 5
