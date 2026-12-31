@@ -8,6 +8,7 @@ live policy and the reserve guard on.
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,15 @@ import httpx
 import pytest
 
 from hl_quant.autopilot import reserve_guard as guard_mod
+from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.yield_stack import _effective_yield_stack_cap
 from hl_quant.common.io import write_json_atomic
 from hl_quant.hl_hyperevm_yield_stack import parse_pendle_v2_pt_marks
+from hl_quant.portfolio.issuer_peg import IssuerPegs
 from hl_quant.portfolio.pt_series import with_confirmed_pt_marks
-from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
+from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots, with_held_lots
 from hl_quant.portfolio.yield_stack_mix import JUMP_CONFIRM_SNAPSHOTS, InstrumentQuote, PtMark, pt_loop_apr_pct, pt_price
-from tests.test_audit_dec24_allocator import DAY_MS, HOUR_MS, MIN_MS, NAV, STACK, T0, W_STACK, XS_BOOKS, Fund, _lot, _mix, _stack_tick
+from tests.test_audit_dec24_allocator import DAY_MS, HOUR_MS, MIN_MS, NAV, RESERVE, STACK, T0, W_STACK, XS_BOOKS, Fund, _lot, _mix, _stack_tick
 from tests.test_issuer_depeg_stop import PAR, Market, PricedFeeds, _cost, _crash
 from tests.test_pt_costs_and_cash_entry import Pools
 
@@ -32,12 +36,15 @@ SNAPSHOT = "hl_hyperevm_yield_stack/snapshot.json"
 class World:
     """The live policy on mocked Pendle, DefiLlama and peg answers; the stack was bought an hour ago."""
 
-    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, *, history: bool = True) -> None:
+    def __init__(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, *, history: bool = True, weights: dict[str, float] = W_STACK,
+        feeds: PricedFeeds | None = None,
+    ) -> None:
         self.root, self.patch = root, monkeypatch
-        self.feeds = PricedFeeds()
+        self.feeds = feeds or PricedFeeds()
         self.prices = Market(PAR, PAR, PAR)
         monkeypatch.setattr(guard_mod, "fetch_stable_peg_usdt0_per_usdc", lambda _c, **_kw: (1.0002, None, "test"))
-        self.fund = Fund(root, W_STACK, last_rebalance_h=2.0)
+        self.fund = Fund(root, weights, last_rebalance_h=2.0)
         if history:
             for k in range(5, 0, -1):  # five rounds eight hours apart, one series per call
                 now = T0 - 8 * k * HOUR_MS
@@ -223,3 +230,130 @@ def test_scanner_marks_a_yield_of_44_percent_as_it_is() -> None:
     row = PricedFeeds()
     row.axis_implied = 0.44
     assert parse_pendle_v2_pt_marks(row.pts(T0), now_ms=T0)[0]["net_apr_pct"] == pytest.approx(43.6)
+
+
+# --------------------------------------------------------------------------- an entry filter does not sell
+
+
+class ClosingFeeds(PricedFeeds):
+    """The PTs of sUSDx and strUSD, which carry 34% of the NAV, stop being offered after the purchase."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__()
+        self.why = why
+
+    def pts(self, now_ms: int) -> list[dict[str, Any]]:
+        rows = super().pts(now_ms)
+        for row in rows[:2]:
+            if self.why == "two weeks to maturity":  # 14.02 days when bought: one hour later the scanner drops both
+                expiry = datetime.fromtimestamp((T0 + 14.02 * DAY_MS) / 1000, tz=timezone.utc)
+                row["expiry"] = expiry.isoformat()
+            if self.why == "thin pools" and now_ms > T0:
+                row["details"]["liquidity"] = 1.5e6
+        return rows
+
+    def scan(self, now_ms: int, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+        snap = super().scan(now_ms, monkeypatch)
+        if self.why == "no strategies" and now_ms > T0:
+            snap["strategies"] = []
+        if self.why == "rates under another name" and now_ms > T0:
+            snap["strategies"] = [{("apr" if k == "net_deposit_apr_pct" else k): v for k, v in r.items()} for r in snap["strategies"]]
+        return snap
+
+
+CLOSED_BY = ("two weeks to maturity", "thin pools", "no strategies", "rates under another name")
+
+
+def _issuer_usd(state: dict[str, Any]) -> dict[str, float]:
+    return {p: _lot_usd(state, p) for p in state["yield_stack_held_mix"]}
+
+
+@pytest.mark.parametrize("why", CLOSED_BY)
+def test_lots_closed_to_new_money_are_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str) -> None:
+    world = World(tmp_path, monkeypatch, history=False, feeds=ClosingFeeds(why))
+    bought = json.loads((tmp_path / "hl_autopilot/state.json").read_text(encoding="utf-8"))
+    # At 11 the rebalance cooldown is over. Without any row LIMUSD, which has no mark of its own, is gone by the third hour.
+    for hour in (1, 11) if why == "no strategies" else (1, 2, 11):
+        state = world.tick(hour)
+        assert state["actual_weights"][STACK] == pytest.approx(bought["actual_weights"][STACK], abs=0.005), hour
+        assert state["target_weights"][STACK] == pytest.approx(0.40, abs=0.005)
+        assert state["cum_yield_stack_switch_cost_usd"] == 0.0
+        assert "missing" not in _stack(state)["reason"]
+    before, after = _issuer_usd(bought), _issuer_usd(state)
+    assert {"axis", "tori"} <= set(after) and after == {p: pytest.approx(usd, rel=0.003) for p, usd in before.items()}
+    # They go on earning their own yield.
+    assert after["axis"] / before["axis"] - 1.0 == pytest.approx(1.126 ** (11 / 8760) - 1.0, rel=0.2)
+
+
+def test_a_larger_stack_puts_nothing_into_the_closed_lots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    weights = {**W_STACK, "micro_alpha_paper": 0.03, STACK: 0.28, RESERVE: 0.4401}
+    world = World(tmp_path, monkeypatch, history=False, weights=weights, feeds=ClosingFeeds("thin pools"))
+    before = world.tick(1)
+    # Tier-0 pays 5.9% and LIMUSD 18%: now more money in the stack repays its entry.
+    world.feeds.lend_borrow = httpx.Response(500, json={})
+    world.feeds.POOLS = [(p, s, tvl, 18.0 if pid == "li" else apy, pid) for p, s, tvl, apy, pid in world.feeds.POOLS]  # type: ignore[misc]
+    after = world.tick(11)
+    assert after["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert after["actual_weights"][STACK] > before["actual_weights"][STACK] + 0.05  # the fund topped the stack up
+    was, now = _issuer_usd(before), _issuer_usd(after)
+    assert all(now[p] == pytest.approx(was[p], rel=0.003) for p in ("axis", "tori"))
+    # The rest waits in Tier-0 for an issuer that is open.
+    later = world.tick(12)
+    assert _issuer_usd(later)["axis"] == pytest.approx(was["axis"], rel=0.003)
+    assert _issuer_usd(later)["liminal"] > was["liminal"]
+
+
+def test_a_closed_lot_still_leaves_for_a_real_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(tmp_path, monkeypatch, history=False, feeds=ClosingFeeds("thin pools"))
+    before = world.tick(1)
+    # Its PT falls: booked on the second snapshot, and the lot is not sold for it.
+    world.feeds.axis_implied = _fallen_implied(0.05, 2)
+    world.tick(2)
+    fell = world.tick(3)
+    assert before["gross_equity_usd"] - fell["gross_equity_usd"] == pytest.approx(_lot_usd(before) * 0.05, rel=0.05)
+    assert "axis" in fell["yield_stack_held_mix"]
+    # Over its issuer's cap it is trimmed to it.
+    path = tmp_path / "hl_autopilot/state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["yield_stack_held_mix"] = {"axis": 0.36, "tori": 0.60}
+    state["yield_stack_held_lots"] = {p: state["yield_stack_held_lots"][p] for p in ("axis", "tori")}
+    write_json_atomic(path, state)
+    trimmed = world.tick(4)
+    assert _stack(trimmed)["reason"] == "forced_cap(tori)"
+    # Its coin breaks: sold on the second reading.
+    world.prices.llama = _crash(0.80, start_h=4.2)
+    world.prices.sale = _cost(_crash(0.80, start_h=4.2))
+    world.prices.read(world.root, T0 + 280 * MIN_MS)
+    assert _stack(world.tick(5))["reason"] == "forced_depeg(axis)"
+
+
+def test_only_lots_that_need_not_be_sold_hold_the_cap_up() -> None:
+    cfg = AutopilotConfig(max_yield_stack_weight=0.40, max_single_protocol_yield_stack_weight=0.20)
+    names = {"axis": SUSDX, "tori": STRUSD, "usdai": "Pendle PT-sUSDai (Arbitrum)"}
+    state = {
+        "gross_equity_usd": 100_000.0, "sleeve_allocations_usd": {STACK: 40_000.0},
+        "yield_stack_held_mix": {"axis": 0.45, "tori": 0.35, "usdai": 0.20},
+        "yield_stack_held_lots": {p: _lot(name, 12.0, days) for (p, name), days in zip(names.items(), (60.0, 10.0, 60.0), strict=True)},
+    }
+    info: dict[str, Any] = {"apr_pct": 6.0, "yield_stack_healthy": True, "yield_stack_protocol_aprs": {"liminal": 9.0},
+                            "yield_stack_pt_marks": [asdict(PtMark(SUSDX, 12.0, T0 + 60 * DAY_MS))]}
+
+    def cap(**changes: Any) -> float:
+        return _effective_yield_stack_cap(cfg, with_held_lots(state, {**info, **changes}, now_ms=T0))
+
+    assert _effective_yield_stack_cap(cfg, info) == pytest.approx(0.20)  # what is on offer alone
+    # axis has a live mark (18%), tori runs to its maturity (14%); nobody quotes usdai any more.
+    seen = with_held_lots(state, info, now_ms=T0)
+    assert seen["yield_stack_held_weights"] == {"axis": pytest.approx(0.18), "tori": pytest.approx(0.14)}
+    assert seen["yield_stack_pegs"].closed == {"axis", "tori"} and not seen["yield_stack_pegs"].no_buy
+    assert cap() == pytest.approx(0.40)
+    assert cap(yield_stack_protocol_aprs={}) == pytest.approx(0.32)  # nothing on offer at all
+    assert _effective_yield_stack_cap(cfg, seen, buying=False) == pytest.approx(0.32)
+    assert _effective_yield_stack_cap(cfg, info, buying=False) == 0.0
+    assert cap(yield_stack_pegs=IssuerPegs(exits={"axis": 0.6})) == pytest.approx(0.34)  # its coin broke
+    assert cap(yield_stack_healthy=False) == pytest.approx(0.20)  # offers, yet unhealthy: a peg alert works as before
+    state["yield_stack_held_lots"]["tori"]["maturity_ms"] = T0
+    assert cap() == pytest.approx(0.38)  # redeemed this hour
+    # An issuer never holds the cap above its own.
+    state["yield_stack_held_mix"] = {"axis": 1.0}
+    assert cap(yield_stack_protocol_aprs={}) == pytest.approx(0.20)

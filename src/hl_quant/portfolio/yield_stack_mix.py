@@ -44,7 +44,7 @@ _PT_DAYS_RE = re.compile(r",?\s*(\d+(?:\.\d+)?)d\)")
 _PT_LOOP_RE = re.compile(r"\s+Loop\s+(\d+(?:\.\d+)?)x")
 _ANY_LOOP_RE = re.compile(r"\bloop\s+(\d+(?:\.\d+)?)x", re.IGNORECASE)
 # A lot's maturity comes from whole days in the row name; two series of one PT are at least a week apart.
-_PT_SERIES_TOLERANCE_MS = 3 * MS_PER_DAY
+PT_SERIES_TOLERANCE_MS = 3 * MS_PER_DAY
 # A dearer quote is an empty pool or a broken route (PT-sUSDe on Monad: 44% on $10k in a $15M pool). It closes a
 # series to new money, but nobody would sell a held lot at it.
 MAX_EXIT_SWAP_BPS = 1_000.0
@@ -169,7 +169,7 @@ def series_mark(marks: Iterable[PtMark], lot: Mapping[str, Any]) -> PtMark | Non
     if not lot.get("fixed") or not maturity:
         return None
     base, _ = split_pt_loop(str(lot.get("instrument") or ""))
-    near = [m for m in marks if m.instrument_id == base and abs(m.maturity_ms - int(maturity)) <= _PT_SERIES_TOLERANCE_MS]
+    near = [m for m in marks if m.instrument_id == base and abs(m.maturity_ms - int(maturity)) <= PT_SERIES_TOLERANCE_MS]
     return min(near, key=lambda m: abs(m.maturity_ms - int(maturity))) if near else None
 
 
@@ -749,7 +749,7 @@ def resolve_held_mix(
         _with_swap_cost(new_lot, series_mark(marks, new_lot))
         if pegs.marks.get(p, 1.0) < 1.0:
             new_lot["asset_px"] = round(pegs.marks[p], 6)
-    if not protocol_aprs or alloc_usd <= 0.0:
+    if alloc_usd <= 0.0 or not (protocol_aprs or any(series_mark(marks, lot) for lot in (held_lots or {}).values())):
         # No quotes to price the held mix: keep it for the next tick and accrue the fallback rate.
         frac = dict(target_fractions) if adopts_target else held
         lots = target_lots if adopts_target else {p: dict(v) for p, v in (held_lots or {}).items() if p in frac}
@@ -915,7 +915,7 @@ def resolve_held_mix(
                 continue
             if lot is not None and (
                 lot.get("instrument") != new["instrument"]
-                or abs(int(lot.get("maturity_ms") or 0) - int(new.get("maturity_ms") or 0)) > _PT_SERIES_TOLERANCE_MS
+                or abs(int(lot.get("maturity_ms") or 0) - int(new.get("maturity_ms") or 0)) > PT_SERIES_TOLERANCE_MS
             ):
                 continue
             cap = protocol_cap(p) / alloc_weight if alloc_weight > 0.0 else 0.0

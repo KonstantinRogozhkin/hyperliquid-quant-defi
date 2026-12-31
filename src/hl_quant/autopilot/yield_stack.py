@@ -34,23 +34,34 @@ def _protocol_cap(proto: str, single_cap: float) -> float:
     return min(single_cap, _CREDIT_PROTOCOL_CAP.get(proto, single_cap))
 
 
-def _effective_yield_stack_cap(cfg: AutopilotConfig, t0_info: dict[str, Any]) -> float:
+def _effective_yield_stack_cap(cfg: AutopilotConfig, t0_info: dict[str, Any], *, buying: bool = True) -> float:
     """Resolve effective Yield Stack weight cap honoring single-protocol issuer limits.
 
     Retains the single-protocol cap unless distinct qualifying protocols (each beating Tier-0
     and ``yield_stack_min_apr_pct``) have explicit per-protocol APRs so issuer-capped blended
     allocations and returns can be modeled accurately.
+
+    What may be bought does not decide what is sold. A lot that need not be sold
+    (``yield_stack_held_weights`` of ``portfolio.yield_stack_feed.with_held_lots``) keeps its place, up to its
+    issuer's cap, when that issuer is not on offer. ``buying=False``: nothing is worth buying at all, so only
+    those lots count. Leaving them for Tier-0 has to pay, and ``resolve_held_mix`` decides when it does.
     """
     base_cap = max(0.0, float(cfg.max_yield_stack_weight))
     single_cap = max(0.0, float(cfg.max_single_protocol_yield_stack_weight))
-    if single_cap >= base_cap:
+    if buying and single_cap >= base_cap:
         return base_cap
-    qual_protos = _yield_stack_qualifying_protocols(cfg, t0_info)
+    qual_protos = _yield_stack_qualifying_protocols(cfg, t0_info) if buying else []
+    offered = {proto for proto, _ in qual_protos}
+    held = sum(
+        min(as_float(weight), _protocol_cap(proto, single_cap))
+        for proto, weight in (t0_info.get("yield_stack_held_weights") or {}).items()
+        if proto not in offered
+    )
     if not qual_protos:
-        return min(base_cap, single_cap)
+        return min(base_cap, max(single_cap if buying else 0.0, held))
     # Capacity is what the allocator can place. Counting usdai at the full single cap left 5% NAV
     # labelled as stack but booked at the Tier-0 rate.
-    return min(base_cap, sum(_protocol_cap(proto, single_cap) for proto, _ in qual_protos))
+    return min(base_cap, sum(_protocol_cap(proto, single_cap) for proto in offered) + held)
 
 
 def _compute_yield_stack_blended_apr(

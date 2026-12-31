@@ -124,7 +124,7 @@ def _record_portfolio(
                         else (
                             without_new_money(
                                 book.ys_mix.fractions,
-                                pegs.no_buy,
+                                pegs.no_buy | pegs.closed,
                                 before_usd=as_float(book.alloc_usd.get("hyperevm_yield_stack")),
                                 after_usd=as_float(gross.alloc_usd.get("hyperevm_yield_stack")),
                             )

@@ -47,7 +47,7 @@ from hl_quant.domain.strategy_registry import telemetry_sleeve_folders
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers, with_issuer_pegs
 from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
 from hl_quant.portfolio.pt_series import with_confirmed_pt_marks, with_pt_series
-from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots
+from hl_quant.portfolio.yield_stack_feed import carry_unquoted_held_lots, with_held_lots
 from hl_quant.portfolio.yield_stack_mix import YieldStackSwitchPolicy, stack_leg_cost_bps
 from hl_quant.storage.fund_ledger import FUND_FORMAT, fund_tick
 from hl_quant.common.portfolio_store import portfolio_store
@@ -156,6 +156,7 @@ def _run_autopilot_tick_locked(
         quoted = carry_unquoted_held_lots(state, quoted, now_ms=ts_ms)
         quoted = with_pt_series(quoted, now_ms=ts_ms)
         quoted = with_issuer_pegs(state, quoted, now_ms=ts_ms)
+        quoted = with_held_lots(state, quoted, now_ms=ts_ms)
         if quoted is not reserve_info:  # a snapshot shared by several portfolios stays as it was
             sleeves = {**sleeves, RESERVE: quoted}
     guard = None

@@ -104,6 +104,8 @@ class IssuerPegs:
     ``marks``: stablecoin price per issuer, 1.0 at par. ``exits``: what a dollar of the stablecoin's face sells for,
     only for issuers to be sold now. ``settled``: issuers whose price passed the stop's two readings, so the NAV
     guard need not wait an hour for a second look. ``discounted``: issuers in ``no_buy`` for the price of their PT.
+    ``closed``: held lots whose own instrument is no longer on offer (``portfolio.yield_stack_feed``); nothing is wrong
+    with them, so the mix is free to move, but money added to the stack does not go into them.
     """
 
     marks: dict[str, float] = field(default_factory=dict)
@@ -111,6 +113,7 @@ class IssuerPegs:
     exits: dict[str, float] = field(default_factory=dict)
     settled: frozenset[str] = frozenset()
     discounted: frozenset[str] = frozenset()
+    closed: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, doc: Mapping[str, Any] | None, *, stopped: Mapping[str, Any], now_ms: int) -> IssuerPegs:
