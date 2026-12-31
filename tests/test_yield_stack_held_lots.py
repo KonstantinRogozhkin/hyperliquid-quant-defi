@@ -456,6 +456,21 @@ def test_a_larger_stack_puts_nothing_into_the_closed_lots(tmp_path: Path, monkey
     assert _issuer_usd(later)["liminal"] > was["liminal"]
 
 
+def test_an_outage_closes_every_lot_to_new_money(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    weights = {**W_STACK, "micro_alpha_paper": 0.03, STACK: 0.28, RESERVE: 0.4401}
+    feeds = LeavingFeeds("Pendle is down")
+    world = World(tmp_path, monkeypatch, history=False, weights=weights, feeds=feeds)
+    world.feeds.lend_borrow = httpx.Response(500, json={})
+    world.feeds.POOLS = [(p, s, tvl, 18.0 if pid == "li" else apy, pid) for p, s, tvl, apy, pid in world.feeds.POOLS]  # type: ignore[misc]
+    before = world.tick(1)
+    feeds.gone = True
+    after = world.tick(11)
+    assert after["risk_telemetry"]["rebalanced_this_tick"] is True
+    assert after["actual_weights"][STACK] > before["actual_weights"][STACK] + 0.05
+    was, now = _issuer_usd(before), _issuer_usd(after)
+    assert all(now[p] == pytest.approx(was[p], rel=0.003) for p in ("axis", "tori", "usdai"))
+
+
 def test_a_closed_lot_still_leaves_for_a_real_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     world = World(tmp_path, monkeypatch, history=False, feeds=ClosingFeeds("thin pools"))
     before = world.tick(1)

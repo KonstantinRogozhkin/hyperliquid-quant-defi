@@ -161,6 +161,7 @@ def with_held_lots(
     in one hour took their issuers out of the stack's cap, and the fund sold 15% of its NAV for good. A lot counts while
     it has a live quote or runs to its maturity, the same lots ``resolve_held_mix`` holds; one whose coin broke does not.
     Lots closed to new money are named in the pegs (``IssuerPegs.closed``), so that a larger stack leaves them alone.
+    One without a quote of its own is closed too: its last mark is not a price to buy at.
     A stack with offers that still reads as unhealthy is under a peg alert: it is left as before.
     """
     stack_usd = as_float(dict_or_empty(state.get("sleeve_allocations_usd")).get("hyperevm_yield_stack"))
@@ -172,7 +173,7 @@ def with_held_lots(
         return t0_info
     quotes = [q for q in dict_or_empty(t0_info.get("yield_stack_instrument_quotes")).values() if isinstance(q, dict)]
     quoted = {*aprs, *(str(q.get("group")) for q in quotes)}
-    marks = held_pt_marks(t0_info)
+    marks, unquoted = held_pt_marks(t0_info), set(t0_info.get("yield_stack_unquoted") or ())
     pegs = t0_info.get("yield_stack_pegs") or IssuerPegs()
     weights: dict[str, float] = {}
     closed: set[str] = set()
@@ -183,7 +184,7 @@ def with_held_lots(
             continue
         if p in quoted or runs_off(lot, now_ms, runoff_days) or series_mark(marks, lot) is not None:
             weights[p] = as_float(share) * stack_usd / nav
-            if not _takes_new_money(p, lot, quotes, offered=p in aprs, now_ms=now_ms):
+            if p in unquoted or not _takes_new_money(p, lot, quotes, offered=p in aprs, now_ms=now_ms):
                 closed.add(p)
     out = {**t0_info, "yield_stack_held_weights": weights}
     return {**out, "yield_stack_pegs": replace(pegs, closed=frozenset(closed))} if closed else out
