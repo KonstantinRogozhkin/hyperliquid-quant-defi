@@ -40,7 +40,7 @@ def _sample_full_metrics_names() -> set[str]:
                 }
             ],
         },
-        "artifact_freshness": {"spot_perp_paper": {"exists": True, "age_minutes": 1.0}},
+        "artifact_freshness": {"spot_perp_paper": {"exists": True, "age_minutes": 1.0, "expected_sla_minutes": 300}},
         "fund_portfolios": {
             "last_run_ms": 1_764_252_000_000,
             "portfolios": {

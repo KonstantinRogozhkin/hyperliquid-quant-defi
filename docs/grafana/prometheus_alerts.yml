@@ -237,17 +237,18 @@ groups:
       - alert: HLArtifactStale
         expr: >-
           (
-            hl_artifact_age_minutes{artifact!~"autopilot_watch|mm_calibration|settlement_study|data_backup|uw_feed|onchain_events|testnet_.*"} > 360
+            hl_artifact_age_minutes{artifact!~"autopilot_watch|mm_calibration|settlement_study|data_backup|uw_feed|onchain_events|testnet_.*"} > hl_artifact_sla_minutes
             or hl_artifact_exists{artifact!~"autopilot_watch|mm_calibration|settlement_study|data_backup|uw_feed|onchain_events|testnet_.*"} == 0
           )
           and on(artifact) hl_artifact_enabled == 1
+          and on() hl_worker_up == 1
         for: 15m
         labels:
           severity: warning
           service: hyperliquid-quant-defi
         annotations:
-          summary: "Telemetry artifact stale (> 6h) or missing: {{ $labels.artifact }}"
-          description: "Artifact {{ $labels.artifact }} is missing or has not refreshed for > 360 minutes."
+          summary: "Telemetry artifact stale or missing: {{ $labels.artifact }}"
+          description: "Artifact {{ $labels.artifact }} is missing or older than its own limit (hl_artifact_sla_minutes, 30 minutes to 7 hours by the cadence of its job). Its job may still end with 0. A stopped worker makes every artifact old; that is HLWorkerDown, not this rule."
 
       - alert: HLDailyArtifactStale
         expr: >-

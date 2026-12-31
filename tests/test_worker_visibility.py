@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -16,8 +17,16 @@ from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from hl_quant.api.app import create_app
+from hl_quant.api.app import (
+    ARTIFACT_FILES,
+    ARTIFACT_SLA_MINUTES,
+    ARTIFACT_TO_JOB_NAME,
+    collect_artifact_freshness,
+    create_app,
+)
 from hl_quant.common.degradation import REPORT_ENV, public_name, read_report
+from hl_quant.common.job_schedule import JOB_SCHEDULE_BY_NAME
+from hl_quant.diagnostics.health_sla import _JOB_ARTIFACT_KEY
 from hl_quant.metrics import render_worker_health_metrics
 from hl_quant.scheduler import JobSpec, WorkerScheduler, build_job_specs
 from hl_quant.scheduling.degradations import MAX_ROWS, merge_degradations
@@ -255,3 +264,63 @@ def test_a_long_series_has_a_soft_alert() -> None:
     assert g["data"][0]["model"]["expr"] == "hl_degradation_streak_seconds"
     assert g["data"][1]["model"]["conditions"][0]["evaluator"] == {"type": "gt", "params": [21600]}
     assert p["labels"]["severity"] == g["labels"]["severity"] == "warning" and p["for"] == g["for"]
+
+
+# --------------------------------------------------------------------------- 2. every artifact has its own limit
+
+
+def _stale_by_the_shared_rule(data: Path, now: datetime) -> set[str]:
+    """The artifacts ``HLArtifactStale`` would name, from the metrics of a real data directory."""
+    got = _worker_samples(_status(data), collect_artifact_freshness(data / "paper", now_utc=now), now_utc=now)
+
+    def by_artifact(metric: str) -> dict[str, float]:
+        return {k.split('"')[1]: v for k, v in got.items() if k.startswith(metric + "{")}
+
+    age, limit, on = (by_artifact(f"hl_artifact_{m}") for m in ("age_minutes", "sla_minutes", "enabled"))
+    skipped = re.findall(r'hl_artifact_age_minutes{artifact!~"([^"]+)"}', _alert_rules()[0]["HLArtifactStale"]["expr"])[0]
+    return {a for a in age if age[a] > limit[a] and on[a] == 1 and not re.fullmatch(skipped, a)}
+
+
+def test_a_job_that_writes_nothing_is_stale_by_the_limit_of_its_own_artifact(tmp_path: Path) -> None:
+    now = datetime.now(tz=timezone.utc)
+    ages = {"mm_paper_queue": 40, "carry_risk_monitor": 70, "stat_arb_paper": 100, "autopilot": 100, "ai_council_tick": 400}
+    for key, minutes in ages.items():
+        path = tmp_path / "paper" / ARTIFACT_FILES[key]
+        path.parent.mkdir(parents=True)
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (now.timestamp() - minutes * 60,) * 2)
+    _worker(tmp_path).publish_status(now)
+    # All of them were quiet under the shared limit of 360 minutes, except the council, which had the right to its 400.
+    assert _stale_by_the_shared_rule(tmp_path, now) == {"mm_paper_queue", "carry_risk_monitor", "stat_arb_paper"}
+
+
+def test_the_artifact_rule_uses_the_limits_in_both_files() -> None:
+    prom, graf = _alert_rules()
+    for expr in (prom["HLArtifactStale"]["expr"], graf["hl-warn-artifact-stale"]["data"][0]["model"]["expr"]):
+        assert "> hl_artifact_sla_minutes" in expr and "360" not in expr
+        assert expr.rstrip().endswith("and on() hl_worker_up == 1")
+
+
+def _producers() -> dict[str, tuple[str, ...]]:
+    """Artifact -> the jobs that write it."""
+    books = {"xsec_alpha_paper", "xs_funding_shock_paper", "xs_session_vol_paper", "xs_clv_pressure_paper", "xs_funding_vr_paper", "promoted_alpha_pool_paper"}
+    out = {key: (job,) for job, key in _JOB_ARTIFACT_KEY.items()}
+    out |= {key: (job,) for key, job in ARTIFACT_TO_JOB_NAME.items()}
+    out |= {key: (key, "xs_meta_combiner") for key in books}
+    return out | {"benchmarks": ("autopilot_allocator",), "circuit_breaker": ("testnet_risk_probe",)}
+
+
+def test_no_artifact_is_stale_between_two_runs_of_its_job() -> None:
+    """The slowest slots of every job, so a new job cannot get a limit it breaks on schedule."""
+    timeouts = {j.name: j.timeout_s for j in build_job_specs()} | {"xs_meta_combiner": 300.0}
+    producers = _producers()
+    checked = 0
+    for key in ARTIFACT_FILES.keys() - {"worker_status", "autopilot_watch"}:
+        for job in producers.get(key, (key,)):
+            slots = JOB_SCHEDULE_BY_NAME[job]
+            starts = [h * 60 + m for h in (slots.hours or range(24)) for m in slots.minutes]
+            gap = max(b - a for a, b in zip(starts, [*starts[1:], starts[0] + 1440], strict=True))
+            # The alert waits 15 minutes more; without them there is still room for a run that uses its whole timeout.
+            assert ARTIFACT_SLA_MINUTES.get(key, 300) >= gap + min(15.0, timeouts[job] / 60), (key, job, gap)
+            checked += 1
+    assert checked >= len(ARTIFACT_FILES) - 2

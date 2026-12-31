@@ -276,6 +276,12 @@ def collect_artifact_freshness(b: _PromBuilder, ctx: MetricsContext) -> None:
             b.emit("hl_artifact_exists", bool(info.get("exists")), help_text="1 if telemetry artifact exists", labels=lbl)
             b.emit("hl_artifact_age_minutes", info.get("age_minutes"), help_text="Artifact age in minutes", labels=lbl)
             b.emit(
+                "hl_artifact_sla_minutes",
+                info.get("expected_sla_minutes"),
+                help_text="Age in minutes past which this artifact counts as stale",
+                labels=lbl,
+            )
+            b.emit(
                 "hl_artifact_enabled",
                 1.0 if art_enabled else 0.0,
                 help_text="1 if telemetry artifact producer job is enabled, 0 if disabled",

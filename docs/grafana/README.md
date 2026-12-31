@@ -59,7 +59,7 @@ Critical alerts covered, among others:
 - `HLYieldStackIssuerDepegCritical` (stablecoin of a Yield Stack issuer below `$0.97`; the fund sells a held lot after a second such reading)
 
 Warning alerts covered, among others:
-- `HLArtifactStale`, `HLDailyArtifactStale` (`mm_calibration` / `settlement_study` > 1620 min, `data_backup` / `uw_feed` > 1800 min, or missing), `HLSettlementStudyDegraded`, `HLTestnetALOFillRateLow`
+- `HLArtifactStale` (older than the limit of that artifact, `hl_artifact_sla_minutes`, or missing), `HLDailyArtifactStale` (`mm_calibration` / `settlement_study` > 1620 min, `data_backup` / `uw_feed` > 1800 min, or missing), `HLSettlementStudyDegraded`, `HLTestnetALOFillRateLow`
 - `HLUnfundedStrategyDrawdown` (a book the fund holds none of is more than `5%` below its peak), `HLGlobalCircuitBreakerTripped` (Testnet is stopped; the fund has the critical rule), `HLDoctorWarningChecks` (one alert per check)
 - `HLTestnetDrawdownWarning`, `HLTestnetOrphanPositions`, `HLTestnetMarkOracleDislocation`, `HLTestnetCoinMarkOracleDislocation`
 - `HLTestnetRiskProbeStale`, `HLTestnetAttributionStale`, `HLTestnetExecutorStale` (audit log > 300 min), `HLOnchainEventsStale` (> 45 min)
