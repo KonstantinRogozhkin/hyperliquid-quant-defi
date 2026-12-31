@@ -377,7 +377,7 @@ def _book_residuals(
     holdings = allocation.holdings
     breaches = allocation.breaches
     limits = allocation.limits
-    # A copy: ``without_new_money`` compares the stack after the sweep with the one marked before it.
+    # A copy: ``shares_after_transfer`` compares the stack after the sweep with the one marked before it.
     alloc_usd = dict(book.alloc_usd)
     actual_weights = limits.actual_weights
     hlp_tranches = holdings.hlp_tranches

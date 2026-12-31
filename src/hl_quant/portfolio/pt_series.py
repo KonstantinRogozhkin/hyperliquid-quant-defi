@@ -10,28 +10,35 @@ The usual yield is the median of the last week. A PT that fell 5% in a panic off
 would be the first one to buy; nothing is bought of an issuer whose PT is that far below the price at its usual yield.
 
 The mark of a held PT is one number of one Pendle answer. A jump of its price is booked once a second snapshot shows
-it too, as a stablecoin's crash is (``portfolio.issuer_peg``); until then the lot stays at its last mark.
+it too, as a stablecoin's crash is (``portfolio.issuer_peg``). That puts a loss off by a snapshot, or by hours when no
+other comes; it never drops one.
 
 Pure logic: ``apps.pt_quotes`` does the reading.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, replace
+import math
 from statistics import median
 from typing import Any
 
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int, opt_finite_float
-from hl_quant.portfolio.issuer_peg import held_issuers
+from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers
 from hl_quant.portfolio.yield_stack_feed import held_pt_marks
 from hl_quant.portfolio.yield_stack_mix import (
-    JUMP_CONFIRM_SNAPSHOTS,
     MS_PER_YEAR,
+    PT_SERIES_TOLERANCE_MS,
     PtMark,
-    jump_snapshots,
+    YieldStackMix,
+    in_series,
+    instrument_leverage,
+    lot_mark,
+    pt_loop_apr_pct,
     pt_price,
+    resolve_held_mix,
     series_mark,
     split_pt_loop,
 )
@@ -43,6 +50,9 @@ COST_SAMPLES = 3
 YIELD_SAMPLES = 21
 MIN_YIELD_SAMPLES = 3
 MAX_PT_DISCOUNT = 0.02
+# A jump seen once is booked at the third hourly tick at the latest, and a tick may start a little early.
+JUMP_WAIT_MS = 9_000_000
+JUMP_MEMORY_MS = 4 * 3_600_000
 
 
 def half_round_trip_bps(usd_in: float, usd_back: float) -> float:
@@ -76,79 +86,154 @@ def pt_discount(mark: PtMark, usual_apr_pct: float, now_ms: int) -> float:
     return 1.0 - pt_price(mark.apr_pct, years) / pt_price(usual_apr_pct, years)
 
 
-def _is_confirmed(lot: dict[str, Any], mark: PtMark, yields: list[float], *, quotes_ms: int, now_ms: int) -> bool:
-    """Whether a held lot may be priced at ``mark`` now. A jump is counted on the lot itself (``pt_jump``).
+def _yield_to_book(
+    lot: dict[str, Any], own: PtMark | None, yields: list[float], *, quotes_ms: int, now_ms: int
+) -> float | None:
+    """The yield a held PT is priced at now, ``None`` where the snapshot is taken as it is.
 
     A jump is a price more than ``MAX_PT_DISCOUNT`` away, up or down, both from the lot's last mark and from the price
     at the usual yield. A series read fewer than ``MIN_YIELD_SAMPLES`` times has no usual yield: its last mark decides.
-    Consecutive snapshots that go on in the same direction are one jump, however deep it gets.
+
+    * Only the part of a jump that an earlier snapshot has shown too is booked; the rest waits for the next one.
+    * Nothing waits longer than ``JUMP_WAIT_MS``. Then the last reading is booked, whether the next one is late, the
+      series is gone or Pendle is down.
+    * A calm reading ends the wait, but the jump is remembered for ``JUMP_MEMORY_MS``: a price that is down in every
+      other snapshot is down. An older one vouches for nothing.
+
+    The record is ``pt_jump`` of the lot in the fund's state, so a restart does not turn one reading into two. The lot
+    is behind it for as long as its mark is one the record left it at, also when the NAV guard threw a tick away.
     """
-    is_loop = split_pt_loop(str(lot.get("instrument") or ""))[1] > 1.0
-    last = opt_finite_float(lot.get("pt_yield_pct" if is_loop else "mark_apr_pct"))
-    if last is None:
-        return True
-    seen = dict_or_empty(lot.get("pt_jump"))
-    known = bool(quotes_ms) and quotes_ms == as_int(seen.get("quotes_ms"))  # an out-of-cycle tick on the same snapshot
+    last = opt_finite_float(lot.get("pt_yield_pct" if instrument_leverage(lot.get("instrument")) > 1.0 else "mark_apr_pct"))
+    jump = dict_or_empty(lot.get("pt_jump"))
+    if last is None or (own is None and not jump):
+        return None
+    behind = last != jump.get("apr_pct") and last in (jump.get("from_apr_pct"), jump.get("held_apr_pct"))
+    overdue = behind and now_ms - as_int(jump.get("since_ms")) >= JUMP_WAIT_MS
+    if own is None or (quotes_ms and quotes_ms == as_int(jump.get("quotes_ms"))):
+        if not behind:
+            return None
+        booked = float(jump["apr_pct"]) if overdue else last
+        lot["pt_jump"] = {**jump, "held_apr_pct": booked}
+        return booked
+    if now_ms - as_int(jump.get("seen_ms")) > JUMP_MEMORY_MS:
+        jump, behind, overdue = {}, False, False
+        lot.pop("pt_jump", None)
     anchors = [last, median(yields)] if len(yields) >= MIN_YIELD_SAMPLES else [last]
-    if any(abs(pt_discount(mark, usual, now_ms)) <= MAX_PT_DISCOUNT for usual in anchors):
-        if not known:
-            lot.pop("pt_jump", None)
-        return True
-    goes_on = bool(seen) and (as_float(seen.get("apr_pct")) > as_float(seen.get("from_apr_pct"))) == (mark.apr_pct > last)
-    if not (known and goes_on):
-        lot["pt_jump"] = {
-            "from_apr_pct": last,
-            "apr_pct": mark.apr_pct,
-            # The milder of two readings in a row: what both of them stand behind.
-            "agreed_apr_pct": min((as_float(seen.get("apr_pct")), mark.apr_pct), key=lambda y: abs(y - last)) if goes_on else None,
-            "snapshots": jump_snapshots(lot) + 1 if goes_on else 1,
-            "quotes_ms": quotes_ms,
-        }
-    return jump_snapshots(lot) >= JUMP_CONFIRM_SNAPSHOTS
-
-
-def _without_readings(t0_info: dict[str, Any], lots: Mapping[str, Any], waiting: Mapping[str, PtMark]) -> dict[str, Any]:
-    """``t0_info`` as if Pendle had not quoted the ``waiting`` series: neither their marks nor the offers made of them."""
-    drop = {(m.instrument_id, m.maturity_ms) for m in waiting.values()}
-    bases = {m.instrument_id for m in waiting.values()}
-    quotes = {
-        k: q
-        for k, q in dict_or_empty(t0_info.get("yield_stack_instrument_quotes")).items()
-        if split_pt_loop(str(k))[0] not in bases
+    if any(abs(pt_discount(own, usual, now_ms)) <= MAX_PT_DISCOUNT for usual in anchors):
+        if jump:
+            lot["pt_jump"] = {k: jump[k] for k in ("apr_pct", "seen_ms", "quotes_ms")}
+        return None
+    low, high = sorted((last, own.apr_pct))
+    agreed = min(max(as_float(jump.get("apr_pct"), last), low), high)
+    whole = overdue or abs(pt_discount(own, agreed, now_ms)) <= MAX_PT_DISCOUNT
+    booked = own.apr_pct if whole else round(agreed, 4)
+    lot["pt_jump"] = {
+        "apr_pct": own.apr_pct,
+        "from_apr_pct": last,
+        "agreed_apr_pct": agreed,
+        "held_apr_pct": booked,
+        "since_ms": as_int(jump["since_ms"]) if behind else now_ms,
+        "seen_ms": now_ms,
+        "quotes_ms": quotes_ms,
     }
-    aprs = dict_or_empty(t0_info.get("yield_stack_protocol_aprs"))
-    for p in set(waiting) & set(aprs):
-        offers = [as_float(q.get("apr_pct")) for q in quotes.values() if q.get("group") == p and q.get("tradable")]
-        aprs = {**aprs, p: max([as_float(lots[p].get("mark_apr_pct")), *offers])}
+    return booked
+
+
+def _priced_at(t0_info: dict[str, Any], priced: Mapping[str, PtMark], waiting: list[str], *, now_ms: int) -> dict[str, Any]:
+    """``t0_info`` with the ``priced`` series at those yields, in their marks and in the offers made of them."""
+    marks = {(m.instrument_id, m.maturity_ms): m for m in [*held_pt_marks(t0_info), *priced.values()]}
+    quotes = dict(dict_or_empty(t0_info.get("yield_stack_instrument_quotes")))
+    aprs = dict(dict_or_empty(t0_info.get("yield_stack_protocol_aprs")))
+    for p, mark in priced.items():
+        for name, q in quotes.items():
+            base, leverage = split_pt_loop(str(name))
+            if base != mark.instrument_id or not in_series(q.get("days_to_maturity"), mark.maturity_ms, now_ms):
+                continue
+            borrow = opt_finite_float(q.get("borrow_apr_pct"))
+            net = mark.apr_pct if borrow is None else pt_loop_apr_pct(mark.apr_pct, borrow, leverage)
+            quotes[name] = {**q, "apr_pct": net}
+        if p in aprs:
+            offers = [as_float(q.get("apr_pct")) for q in quotes.values() if q.get("group") == p and q.get("tradable")]
+            aprs[p] = max(offers, default=mark.apr_pct)
     return {
         **t0_info,
-        "yield_stack_pt_marks": [asdict(m) for m in held_pt_marks(t0_info) if (m.instrument_id, m.maturity_ms) not in drop],
+        "yield_stack_pt_marks": [asdict(m) for m in marks.values()],
         "yield_stack_instrument_quotes": quotes,
         "yield_stack_protocol_aprs": aprs,
         "yield_stack_apr_pct": round(max((as_float(a) for a in aprs.values()), default=0.0), 2),
-        "yield_stack_pt_unconfirmed": sorted(waiting),
+        "yield_stack_pt_waiting": waiting,
     }
 
 
 def with_confirmed_pt_marks(state: dict[str, Any], t0_info: dict[str, Any], *, now_ms: int) -> dict[str, Any]:
-    """``t0_info`` without the jumps of held PTs that only one snapshot has shown so far.
+    """``t0_info`` with the held PTs at the yields that may be booked now (``_yield_to_book``).
 
     One hour of 44% in place of 13% took 1.2% off the NAV and sold every risk book until midnight, while the price had
-    not moved. The caller keeps such a lot at its last mark (``carry_unquoted_held_lots``) and closes its issuer to
-    new money. The count lives in the lot of ``state``, so a restart does not turn one reading into two.
+    not moved. A lot whose reading is not booked in full is named in ``yield_stack_pt_waiting``: it takes no new money,
+    and if it has to be sold, ``resolve_priced_mix`` books the reading first.
     """
     lots = dict_or_empty(state.get("yield_stack_held_lots"))
     marks = held_pt_marks(t0_info)
     series = dict_or_empty(dict_or_empty(t0_info.get("yield_stack_pt_series")).get("series"))
-    waiting: dict[str, PtMark] = {}
+    priced: dict[str, PtMark] = {}
+    waiting: list[str] = []
     for p in held_issuers(state):
         lot = lots.get(p)
-        if not isinstance(lot, dict) or (own := series_mark(marks, lot)) is None:
+        if not isinstance(lot, dict) or not lot.get("maturity_ms"):
             continue
-        yields = _samples(dict_or_empty(series.get(own.pt)), "net_apr_pct")
-        if not _is_confirmed(lot, own, yields, quotes_ms=as_int(t0_info.get("yield_stack_quotes_ms")), now_ms=now_ms):
-            waiting[p] = own
-    return _without_readings(t0_info, lots, waiting) if waiting else t0_info
+        own = series_mark(marks, lot)
+        yields = _samples(dict_or_empty(series.get(own.pt)), "net_apr_pct") if own else []
+        booked = _yield_to_book(lot, own, yields, quotes_ms=as_int(t0_info.get("yield_stack_quotes_ms")), now_ms=now_ms)
+        if booked is None:
+            continue
+        waits = booked != lot["pt_jump"]["apr_pct"]
+        if waits:
+            waiting.append(p)
+        if own is not None:
+            priced[p] = replace(own, apr_pct=booked)
+        elif not waits:
+            priced[p] = lot_mark(lot, booked)
+    return _priced_at(t0_info, priced, sorted(waiting), now_ms=now_ms) if priced or waiting else t0_info
+
+
+def resolve_priced_mix(
+    *, held_lots: Mapping[str, Mapping[str, Any]], marks: Iterable[PtMark], pegs: IssuerPegs, **given: Any
+) -> YieldStackMix:
+    """``resolve_held_mix``, where a lot sold while its reading waits is sold at that reading, never at the old mark.
+
+    A loss that waits is booked later; a lot that is gone has no later. The depeg stop sells at a quote measured against
+    the yield of its own reading, so such a lot is priced at that yield.
+    """
+    marks = list(marks)
+    mix = resolve_held_mix(held_lots=held_lots, marks=marks, pegs=pegs, **given)
+    sold: dict[str, PtMark] = {}
+    for p in pegs.waiting & set(mix.lot_ticks) - set(mix.matured):
+        kept = mix.lot_ticks[p].usd_before + mix.lot_ticks[p].pnl
+        if mix.stack_usd > 0.0 and mix.fractions.get(p, 0.0) * mix.stack_usd < kept * (1.0 - 1e-6):
+            lot = held_lots[p]
+            quoted, maturity = pegs.exit_yields.get(p, (0.0, 0)) if p in mix.stopped else (0.0, 0)
+            same = abs(maturity - as_int(lot.get("maturity_ms"))) <= PT_SERIES_TOLERANCE_MS
+            sold[p] = lot_mark(lot, quoted if same else float(lot["pt_jump"]["apr_pct"]))
+    if not sold:
+        return mix
+    others = [m for m in marks if not any(series_mark([m], held_lots[p]) for p in sold)]
+    lots = {p: {k: v for k, v in lot.items() if k != "pt_jump"} if p in sold else lot for p, lot in held_lots.items()}
+    left = replace(pegs, waiting=pegs.waiting - set(sold))
+    return resolve_priced_mix(held_lots=lots, marks=[*others, *sold.values()], pegs=left, **given)
+
+
+def unbooked_loss(mix: YieldStackMix | None, pegs: IssuerPegs, now_ms: int) -> tuple[float, float]:
+    """``(dollars of the stack outside the lots that wait, what a dollar of those lots loses at its last reading)``."""
+    waiting = {p: lot for p in pegs.waiting if mix and p in mix.fractions and "pt_jump" in (lot := mix.lots[p])}
+    held = sum(mix.fractions[p] for p in waiting) if mix else 0.0
+    if not mix or held <= 0.0:
+        return math.inf, 0.0
+    lost = 0.0
+    for p, lot in waiting.items():
+        jump, years = lot["pt_jump"], (int(lot["maturity_ms"]) - now_ms) / MS_PER_YEAR
+        fall = 1.0 - pt_price(jump["apr_pct"], years) / pt_price(jump["held_apr_pct"], years)
+        lost += mix.fractions[p] * instrument_leverage(lot.get("instrument")) * fall
+    return mix.stack_usd * (1.0 - held), max(0.0, lost / held)
 
 
 def with_pt_series(t0_info: dict[str, Any], *, now_ms: int) -> dict[str, Any]:

@@ -18,7 +18,7 @@ from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int
 from hl_quant.hl_capital_efficiency import compute_yield_collateral_layer
 from hl_quant.hl_portfolio_netting import build_autopilot_netting_snapshot
-from hl_quant.portfolio.issuer_peg import IssuerPegs, without_new_money
+from hl_quant.portfolio.issuer_peg import IssuerPegs, shares_after_transfer
 
 
 def _record_portfolio(
@@ -122,9 +122,9 @@ def _record_portfolio(
                         {}
                         if as_float(gross.alloc_usd.get("hyperevm_yield_stack")) <= 0.0
                         else (
-                            without_new_money(
+                            shares_after_transfer(
                                 book.ys_mix.fractions,
-                                pegs.no_buy | pegs.closed,
+                                pegs,
                                 before_usd=as_float(book.alloc_usd.get("hyperevm_yield_stack")),
                                 after_usd=as_float(gross.alloc_usd.get("hyperevm_yield_stack")),
                             )
