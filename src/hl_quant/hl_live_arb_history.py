@@ -72,11 +72,6 @@ def _f(v: Any) -> float | None:
     return out if math.isfinite(out) else None
 
 
-def clear_venue_funding_cache() -> None:
-    with _funding_lock:
-        _funding_cache.clear()
-
-
 def _fetch_aster_funding_events(
     client: httpx.Client,
     raw_symbol: str,

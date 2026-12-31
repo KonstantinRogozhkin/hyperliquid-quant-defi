@@ -123,11 +123,6 @@ def _daily_close_series(dates_dt: list[datetime], shares: list[float]) -> pd.Ser
     return pd.Series([by_day[k] for k in keys], index=keys, dtype=float)
 
 
-def _daily_closes(dates_dt: list[datetime], shares: list[float]) -> list[float]:
-    """Resample an (possibly intraday) share series to one UTC calendar-day close per day."""
-    return _daily_close_series(dates_dt, shares).tolist()
-
-
 def _consecutive_day_step_mask(idx: pd.Index) -> np.ndarray | None:
     """Return boolean mask of length ``len(idx) - 1`` marking consecutive ~1-day steps, or ``None`` on NaT."""
     if isinstance(idx, pd.DatetimeIndex):

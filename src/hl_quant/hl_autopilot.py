@@ -175,7 +175,6 @@ from hl_quant.autopilot.sleeve_metrics import (
     HIP3_MAX_POSITION_QUOTE_APR_PCT as HIP3_MAX_POSITION_QUOTE_APR_PCT,
     _mm_as_dir as _mm_as_dir,
     _read_sleeve_daily_returns_and_days as _read_sleeve_daily_returns_and_days,
-    _read_sleeve_tick_returns as _read_sleeve_tick_returns,
     _read_sleeve_tick_returns_with_dt as _read_sleeve_tick_returns_with_dt,
     _read_sleeve_tick_track as _read_sleeve_tick_track,
     _read_sleeve_trailing_dd_pct as _read_sleeve_trailing_dd_pct,

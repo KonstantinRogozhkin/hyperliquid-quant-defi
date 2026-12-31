@@ -107,11 +107,6 @@ def _extract_exchange_state_with_marks(ch: dict[str, Any]) -> tuple[dict[str, fl
     return pos_map, eq, mark_map
 
 
-def _extract_exchange_state(ch: dict[str, Any]) -> tuple[dict[str, float], float]:
-    pos_map, eq, _ = _extract_exchange_state_with_marks(ch)
-    return pos_map, eq
-
-
 def _extract_orphan_coins(rec: dict[str, Any]) -> set[str]:
     raw_orph = rec.get("orphan_positions")
     out: set[str] = set()

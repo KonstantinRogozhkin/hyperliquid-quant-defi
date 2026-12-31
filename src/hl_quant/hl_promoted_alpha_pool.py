@@ -1006,8 +1006,6 @@ from hl_quant.portfolio.promoted_pool_allocation import (  # noqa: E402
     cap_direction_shares as _cap_direction_shares, model_count_fields as _model_count_fields,  # noqa: F401
     partition_model_counts as _partition_model_counts, select_ensemble,  # noqa: F401
 )
-def _apply_display_sharpe_floor(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return _sharpe_floor(models, min_hours=MIN_DISPLAY_SHARPE_HOURS)
 
 
 def _persist_tracker(tracker_path: Path | None, tracker_models: Mapping[str, Any], *, now_ms: int) -> None:

@@ -95,11 +95,6 @@ def _weighted_positions_carry_apr_pct(
     return round(max(-25.0, min(100.0, total_apr)), 2)
 
 
-def _read_sleeve_tick_returns(ticks_path: Path, eq_col: str = "equity_usd") -> list[float]:
-    """Raw per-tick sleeve returns (see :func:`_read_sleeve_tick_returns_with_dt` for intervals)."""
-    return _read_sleeve_tick_returns_with_dt(ticks_path, eq_col)[0]
-
-
 def _read_sleeve_tick_returns_with_dt(
     ticks_path: Path,
     eq_col: str = "equity_usd",
