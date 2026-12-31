@@ -530,22 +530,21 @@ def test_recovered_shadow_sleeve_is_not_capped_by_its_worst_drawdown(tmp_path: P
     assert metrics["hlp_flow_liq_paper"]["trailing_dd_pct"] == pytest.approx((1 - equity[299] / 50_000) * 100, abs=0.01)
 
 
-def test_unreadable_ledger_of_a_funded_sleeve_stops_the_tick(tmp_path: Path, healthy_reserve: None) -> None:
+def test_unreadable_ledger_of_a_funded_sleeve_is_not_sold(tmp_path: Path, healthy_reserve: None) -> None:
     fund = Fund(tmp_path, {**W_NORMAL, "cex_dex_paper": 0.10, "micro_alpha_paper": 0.32}, last_rebalance_h=2.0)
     ledger = tmp_path / "hl_cex_dex_paper/state.json"
     write_json_atomic(ledger, {"equity_usd": 100_000.0})
     assert fund.tick(0, _normal_sleeves(100_000.0))["actual_weights"]["cex_dex_paper"] > 0.09
-    before = (tmp_path / "hl_autopilot/state.json").read_bytes()
     unread = {k: v for k, v in _normal_sleeves(100_000.0).items() if k != "cex_dex_paper"}  # what read_json_safe leaves
     ledger.write_text('{"equity_usd": 1000', encoding="utf-8")
-    with pytest.raises(ValueError):
-        fund.tick(1, dict(unread))
-    write_json_atomic(ledger, {"equity_usd": 100_000.0})  # readable again a moment later: still not an empty sleeve
-    with pytest.raises(ValueError, match="cex_dex_paper"):
-        fund.tick(1, dict(unread))
-    assert (tmp_path / "hl_autopilot/state.json").read_bytes() == before
-    st = fund.tick(1, _normal_sleeves(100_000.0))
+    st = fund.tick(1, dict(unread))
+    assert st["risk_telemetry"]["frozen_books"]["cex_dex_paper"]["reason"] == "unreadable"
     assert st["actual_weights"]["cex_dex_paper"] > 0.09 and st["cum_rebalance_cost_usd"] == 0.0
+    write_json_atomic(ledger, {"equity_usd": 100_000.0})  # readable again a moment later: still not an empty sleeve
+    assert fund.tick(2, dict(unread))["actual_weights"]["cex_dex_paper"] > 0.09
+    st = fund.tick(3, _normal_sleeves(100_000.0))
+    assert st["actual_weights"]["cex_dex_paper"] > 0.09 and st["cum_rebalance_cost_usd"] == 0.0
+    assert "frozen_books" not in st["risk_telemetry"]
 
 
 def test_nav_jump_is_confirmed_by_an_hourly_tick_that_starts_a_second_early(tmp_path: Path, healthy_reserve: None) -> None:

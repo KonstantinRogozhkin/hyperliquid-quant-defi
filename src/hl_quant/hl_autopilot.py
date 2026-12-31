@@ -255,7 +255,7 @@ from hl_quant.autopilot.state import (
 from hl_quant.autopilot.tick import (
     _STEP_CLAMP_EXEMPT_SLEEVES as _STEP_CLAMP_EXEMPT_SLEEVES,
     _rebalance_step_limit_reason as _rebalance_step_limit_reason,
-    _run_autopilot_tick_locked as _run_autopilot_tick_locked, _require_funded_books as _require_funded_books,
+    _run_autopilot_tick_locked as _run_autopilot_tick_locked, _frozen_books as _frozen_books,
     run_autopilot_tick as run_autopilot_tick, _BOOK_TICK_HOURS as _BOOK_TICK_HOURS, _stale_books as _stale_books,
 )
 from hl_quant.autopilot.report import (
@@ -292,7 +292,7 @@ from hl_quant.autopilot.risk_budget import (
     V1_TARGETS as V1_TARGETS,
     WATCH_PRICE_TTL_MS as WATCH_PRICE_TTL_MS,
     XS as XS,
-    _position_mark as _position_mark,
+    _position_mark as _position_mark, hold_frozen as hold_frozen,
     _watch_for_tick as _watch_for_tick,
     check_paper_book as check_paper_book,
     coin_weights as coin_weights,
@@ -390,7 +390,7 @@ from hl_quant.autopilot.overlay_settlement import (
 from hl_quant.autopilot.rebalance_booking import (
     BookedTransfers as BookedTransfers,
     ExecutionQuote as ExecutionQuote,
-    _book_rebalance as _book_rebalance,
+    _book_rebalance as _book_rebalance, _allocate_around_frozen as _allocate_around_frozen,
     _book_residuals as _book_residuals,
     _price_execution as _price_execution,
 )

@@ -14,6 +14,7 @@ from hl_quant.autopilot.allocation_targets import _model_targets
 from hl_quant.autopilot.config import (
     HL_INFO_URL,
     AutopilotConfig,
+    logger,
 )
 from hl_quant.autopilot.cta_settlement import _settle_cta
 from hl_quant.autopilot.cta_tick import _cta_cost_bps, _mark_cta
@@ -42,6 +43,7 @@ from hl_quant.autopilot.state import (
 from hl_quant.autopilot.tick_inputs import TickContext, _backfill_tick_history, _load_tick_market, _read_tick_sleeves
 from hl_quant.common.io import dict_or_empty, write_json_atomic
 from hl_quant.common.num import as_float, as_int
+from hl_quant.common.state_io import read_state
 from hl_quant.domain.strategy_registry import allocator_tick_dirs
 from hl_quant.portfolio.issuer_peg import IssuerPegs, held_issuers, with_issuer_pegs
 from hl_quant.portfolio.open_leg_pnl import book_open_leg_pnl
@@ -97,16 +99,30 @@ def run_autopilot_tick(
         )
 
 
-def _require_funded_books(state: dict[str, Any], sleeves: dict[str, dict[str, Any]]) -> None:
-    """Stop the tick when a book the fund holds money in is missing or cannot be read.
+def _frozen_books(
+    state: dict[str, Any], sleeves: dict[str, dict[str, Any]], data_root: Path, now_ms: int
+) -> dict[str, dict[str, Any]]:
+    """Held books without a usable checkpoint: why, and since which tick.
 
-    Such a book looks like an empty sleeve, which is sold outside the cooldown and the payback gate with the interval's
-    P&L lost. A strategy that left the registry has no book to wait for: its money goes back to the reserve.
+    Read as empty, such a book would be sold outside the cooldown and the payback gate with the interval's P&L lost;
+    a tick that waited for it would hold up the stops of the whole fund. So the fund keeps the book at its last
+    accepted equity, trades none of it and goes on. Its next good checkpoint brings the P&L of the time in between.
+    A strategy that left the registry has no book to wait for: its money goes back to the reserve.
     """
     held = dict_or_empty(state.get("sleeve_allocations_usd"))
-    unread = [name for name in allocator_tick_dirs() if as_float(held.get(name)) > 1.0 and name not in sleeves]
-    if unread:
-        raise ValueError(f"Missing or unusable checkpoint of a funded sleeve: {', '.join(unread)}")
+    before = dict_or_empty(dict_or_empty(state.get("risk_telemetry")).get("frozen_books"))
+    frozen: dict[str, dict[str, Any]] = {}
+    for name, folder in allocator_tick_dirs().items():
+        if as_float(held.get(name)) <= 1.0 or name in sleeves:
+            continue
+        try:
+            reason = "missing" if read_state(data_root / folder / "state.json") is None else "no_equity"
+        except (OSError, ValueError):
+            reason = "unreadable"
+        since = as_int(dict_or_empty(before.get(name)).get("since_ms"), now_ms)
+        frozen[name] = {"reason": reason, "since_ms": since, "hours": round((now_ms - since) / 3_600_000, 1)}
+        logger.warning("fund book %s is frozen: checkpoint %s, since %d", name, reason, since)
+    return frozen
 
 
 def _stale_books(state: dict[str, Any], sleeves: dict[str, dict[str, Any]], now_ms: int) -> dict[str, dict[str, Any]]:
@@ -173,8 +189,9 @@ def _run_autopilot_tick_locked(
     ):
         return {"state": state, "status": "duplicate_tick_skipped"}
     sleeves = _read_tick_sleeves(data_root, cfg) if sleeve_snapshot is None else sleeve_snapshot
-    if risk_policy or sleeve_snapshot is not None:  # the trial's control arm has no policy, only the shared snapshot
-        _require_funded_books(state, sleeves)
+    # The trial's control arm has no policy, only the shared snapshot.
+    guarded = risk_policy is not None or sleeve_snapshot is not None
+    frozen_books = _frozen_books(state, sleeves, data_root, ts_ms) if guarded else {}
     reserve_info = sleeves.get(RESERVE)
     if cfg.hold_yield_stack_mix and isinstance(reserve_info, dict):
         quoted = with_confirmed_pt_marks(state, reserve_info, now_ms=ts_ms)
@@ -255,6 +272,7 @@ def _run_autopilot_tick_locked(
         cb_halt_reason=cb_halt_reason,
         reserve_blocked=bool(guard and guard.blocked),
         stop_only=hl_down or market.prices_expired,
+        frozen_books=frozenset(frozen_books),
     )
 
     cta = _mark_cta(market, ctx, offline_closes, watch_marks)
@@ -312,6 +330,8 @@ def _run_autopilot_tick_locked(
         }
     if stale := _stale_books(state, sleeves, ts_ms):
         state["risk_telemetry"]["stale_books"] = stale
+    if frozen_books:
+        state["risk_telemetry"]["frozen_books"] = frozen_books
     _append_tick_row(ctx, allocation, rotation, closing, weighted_lev, reserve_paused=reserve_paused)
     write_json_atomic(state_path, FUND_FORMAT.dump(state))
     return {"state": state}

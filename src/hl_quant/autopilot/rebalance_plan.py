@@ -101,8 +101,7 @@ def _rebalance_bands(
         min_tier0_floor_under_lockup=holdings.lockup_t0_floor,
     )
 
-    if limits.budget:
-        exec_target_weights = limits.budget.limit(exec_target_weights, limits.held)
+    exec_target_weights = limits.clip(exec_target_weights)
     model_max_drift_pct = round(
         max((abs(actual_weights.get(k, 0.0) - target_weights[k]) * 100.0 for k in target_weights), default=0.0), 3
     )

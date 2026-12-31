@@ -552,6 +552,8 @@ class TickContext:
     reserve_blocked: bool = False
     # No fresh prices, and a broken issuer to sell: every other position stays as it is.
     stop_only: bool = False
+    # Held books without a usable checkpoint: marked at their last accepted equity and not traded.
+    frozen_books: frozenset[str] = frozenset()
 
     @property
     def pause_reserve_accrual(self) -> bool:
