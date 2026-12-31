@@ -7,6 +7,7 @@ from functools import wraps
 import hashlib
 import html
 import json
+import math
 from pathlib import Path
 from typing import Any, Callable, Concatenate, ParamSpec
 
@@ -121,51 +122,56 @@ def _is_bybit_floor_disabled(account: VenueAccountState, cfg: NmrHedgeConfig) ->
     return cfg.bybit_min_equity_floor_usd > 0.0 and account.equity_usd <= cfg.bybit_min_equity_floor_usd
 
 
+def _legacy_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
 def _infer_legacy_bar_counts(
-    cache_dir: Path,
+    started_ms: int,
+    last_ms: int,
     cfg: NmrHedgeConfig,
     bybit: VenueAccountState,
 ) -> tuple[int, int, int]:
-    """Backfill continuity counters for checkpoints created before bar-continuity tracking."""
-    ledger_path = cache_dir / "ledger.jsonl"
+    """Only a recorded close can prove a position. A catch-up row describes its last bar alone."""
+    if started_ms <= 0 or last_ms < started_ms or (last_ms - started_ms) % FOUR_HOURS_MS:
+        raise ValueError("Invalid legacy NMR forward interval; restore the original checkpoint.")
+    total_bars = (last_ms - started_ms) // FOUR_HOURS_MS + 1
+    # The checkpoint stores actual positions (including proxy legs) for the final close.
+    active = {last_ms} if _has_active_bybit_hedge(bybit) else set()
+    disabled = {last_ms} if _is_bybit_floor_disabled(bybit, cfg) else set()
+    ledger_path = cfg.cache_dir / "ledger.jsonl"
     if not ledger_path.is_file():
-        active = 1 if _has_active_bybit_hedge(bybit) else 0
-        disabled = 1 if _is_bybit_floor_disabled(bybit, cfg) else 0
-        return 1, active, disabled
-    total_bars = 0
-    active_bars = 0
-    disabled_bars = 0
-    for line in ledger_path.read_text(encoding="utf-8").splitlines():
-        raw = line.strip()
-        if not raw:
-            continue
-        try:
-            row = json.loads(raw)
-        except ValueError as exc:
-            note_degraded(__name__, "infer_legacy_nmr_ledger_row", exc)
-            continue
-        if not isinstance(row, dict):
-            continue
-        bars = max(1, int(row.get("bars_processed") or 1))
-        total_bars += bars
-        bb_eq = float(row.get("bybit_eq_usd") or 0.0)
-        row_disabled = cfg.bybit_min_equity_floor_usd > 0.0 and bb_eq <= cfg.bybit_min_equity_floor_usd
-        if row_disabled:
-            disabled_bars += bars
-        row_active = row.get("active_hedge")
-        if isinstance(row_active, bool):
-            if row_active:
-                active_bars += bars
-        elif not row_disabled and (
-            abs(float(row.get("nmr_short_qty") or 0.0)) > 1e-12
-            or cfg.nmr_hedge_mode in ("funding_gated_proxy", "funding_gated_reserve")
-        ):
-            active_bars += bars
-    if total_bars <= 0:
-        active = 1 if _has_active_bybit_hedge(bybit) else 0
-        disabled = 1 if _is_bybit_floor_disabled(bybit, cfg) else 0
-        return 1, active, disabled
-    return total_bars, active_bars, disabled_bars
+        return total_bars, len(active - disabled), len(disabled)
+    with ledger_path.open(encoding="utf-8") as ledger:
+        for line in ledger:
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict) or not isinstance(row.get("bar_utc"), str):
+                    continue
+                stamp = datetime.strptime(row["bar_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            except ValueError as exc:
+                note_degraded(__name__, "infer_legacy_nmr_ledger_row", exc)
+                continue
+            ms = int(stamp.timestamp()) * 1000
+            if not started_ms <= ms < last_ms or (ms - started_ms) % FOUR_HOURS_MS:
+                continue
+            equity = _legacy_number(row.get("bybit_eq_usd"))
+            if equity is None:
+                continue
+            if cfg.bybit_min_equity_floor_usd > 0 and equity <= cfg.bybit_min_equity_floor_usd:
+                disabled.add(ms)
+                continue
+            # Old rows did not store the proxy balance. The mode alone proves nothing.
+            direct = _legacy_number(row.get("nmr_short_qty"))
+            confirmed_direct = direct is not None and direct > 1e-12
+            if row.get("active_hedge", confirmed_direct) is True:
+                active.add(ms)
+    return total_bars, len(active - disabled), len(disabled)
 
 
 def _load_continuity_counts(
@@ -182,7 +188,7 @@ def _load_continuity_counts(
             max(0, int(state.get("active_hedge_bars") or 0)),
             max(0, int(state.get("disabled_floor_bars") or 0)),
         ]
-    return list(_infer_legacy_bar_counts(cfg.cache_dir, cfg, bybit))
+    return list(_infer_legacy_bar_counts(int(state.get("started_at_ms") or 0), last_ms, cfg, bybit))
 
 
 def _record_continuity_bar(counts: list[int], bybit: VenueAccountState, cfg: NmrHedgeConfig) -> None:
@@ -211,7 +217,8 @@ def _evaluate_forward_gate(
         and hl.deleverage_events == 0
         and not _is_bybit_floor_disabled(bybit, cfg)
         and disabled_bars == 0
-        and active_pct >= min_active_pct
+        and total_bars > 0
+        and active_bars * 100 >= min_active_pct * total_bars
     )
     return active_pct, ready
 

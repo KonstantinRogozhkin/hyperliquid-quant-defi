@@ -829,3 +829,65 @@ def test_forward_gate_blocks_floor_disabled_or_deleveraged_hedge_and_upgrades_le
     assert res_up["active_hedge_bars"] == 7
     assert res_up["active_hedge_pct"] == 100.0
     assert res_up["disabled_floor_bars"] == 0
+
+
+def test_legacy_proxy_mode_without_positions_cannot_pass_gate(tmp_path: Path) -> None:
+    import json
+
+    # Every contract has negative funding. Neither the direct short nor a proxy is available.
+    n = 182
+    cfg = NmrHedgeConfig(cache_dir=tmp_path)
+    panel = _make_panel(n, funding={c: np.full(n, -0.0001) for c in ALL_ASSETS})
+    run_paper_tick(cfg, panel=panel)
+    state_path = tmp_path / "state.json"
+    state = json.loads(state_path.read_text())
+    for key in ("bars_tracked_total", "active_hedge_bars", "active_hedge_pct", "disabled_floor_bars"):
+        state.pop(key)
+    state["started_at_ms"] = int(panel.close_4h.index[1].timestamp() * 1000)
+    state_path.write_text(json.dumps(state))
+    rows = [
+        json.dumps({"bar_utc": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "bybit_eq_usd": 1500, "nmr_short_qty": 0})
+        for ts in panel.close_4h.index[1:]
+    ]
+    (tmp_path / "ledger.jsonl").write_text("\n".join(rows) + "\n")
+    upgraded = run_paper_tick(cfg, panel=panel)
+    assert upgraded["days_tracked"] == 30
+    assert upgraded["bars_tracked_total"] == 181
+    assert upgraded["gate_ready"] is False
+    assert upgraded["active_hedge_bars"] == 0
+    assert run_paper_tick(cfg, panel=panel)["active_hedge_pct"] == 0
+
+
+def test_legacy_migration_only_counts_confirmed_bar_closes(tmp_path: Path) -> None:
+    import json
+
+    from hl_quant.apps.nmr_hedge.paper_ledger import _load_continuity_counts
+
+    cfg = NmrHedgeConfig(cache_dir=tmp_path)
+    idx = pd.date_range("2026-01-01", periods=10, freq="4h", tz="UTC")
+    state = {"started_at_ms": int(idx[0].timestamp() * 1000)}
+    last_ms = int(idx[-1].timestamp() * 1000)
+    bybit = VenueAccountState(venue="bybit", equity_usd=1500, positions_qty={"BTC": -0.001})
+    # A missing ledger leaves only the checkpoint's final position confirmed.
+    assert _load_continuity_counts(state, last_ms, cfg, bybit) == [10, 1, 0]
+
+    def row(i: int, **fields: object) -> str:
+        return json.dumps({"bar_utc": idx[i].strftime("%Y-%m-%dT%H:%M:%SZ"), "bybit_eq_usd": 1500, **fields})
+
+    (tmp_path / "ledger.jsonl").write_text("\n".join([
+        row(0, nmr_short_qty=84.1), row(0, nmr_short_qty=84.1),
+        row(1, nmr_short_qty=0), row(2, nmr_short_qty="invalid"),
+        row(3, active_hedge=True), row(4, bybit_eq_usd=449.57, nmr_short_qty=0),
+        row(8, bars_processed=4, nmr_short_qty=84.1), row(9, nmr_short_qty=0),
+    ]))
+    assert _load_continuity_counts(state, last_ms, cfg, bybit) == [10, 4, 1]
+
+
+def test_forward_gate_uses_exact_coverage_before_display_rounding() -> None:
+    from hl_quant.apps.nmr_hedge.paper_ledger import _evaluate_forward_gate
+
+    bybit = VenueAccountState(venue="bybit", equity_usd=1500)
+    hl = VenueAccountState(venue="hyperliquid", equity_usd=709)
+    cfg = NmrHedgeConfig()
+    assert _evaluate_forward_gate(833, bybit, hl, cfg, [4999, 3999, 0]) == (80.0, False)
+    assert _evaluate_forward_gate(833, bybit, hl, cfg, [5000, 4000, 0]) == (80.0, True)
