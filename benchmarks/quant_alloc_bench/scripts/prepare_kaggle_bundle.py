@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import lzma
 from pathlib import Path
 import shutil
 import sys
@@ -68,8 +69,10 @@ def prepare_bundle(
     if live_episodes_dir is not None and live_episodes_dir.is_dir():
         live_out = output_dir / "live_recorded_packets.jsonl"
         with live_out.open("w", encoding="utf-8") as fh:
-            for path in sorted(live_episodes_dir.rglob("*.json")):
-                doc = json.loads(path.read_text(encoding="utf-8"))
+            # The desk compresses the episodes of closed days one by one (``<ts>.json.xz``).
+            sealed = {path.with_suffix(""): path for path in live_episodes_dir.rglob("*.json.xz")}
+            for _, path in sorted((sealed | {path: path for path in live_episodes_dir.rglob("*.json")}).items()):
+                doc = json.loads(lzma.decompress(path.read_bytes()) if path.suffix == ".xz" else path.read_bytes())
                 anon = doc.get("anonymized_packet") if isinstance(doc, dict) else None
                 if isinstance(anon, dict):
                     pkt = FundStatePacket.model_validate(anon)

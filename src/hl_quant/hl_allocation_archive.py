@@ -12,8 +12,8 @@ autopilot history; this archive adds the rest, which is otherwise replaced on ev
 * once per UTC day, 1m candles and hourly funding for the coins the cross-sectional sleeves held
   that day, under ``market/<UTC day>/``.
 
-Only the public Hyperliquid ``/info`` endpoint is called. Files use backed-up suffixes
-(``.jsonl``, ``.json``, ``.parquet``).
+Only the public Hyperliquid ``/info`` endpoint is called. Files use backed-up suffixes. Each run also compresses the
+snapshots older than ``MARKET_BACKLOG_DAYS`` and the AI Arena episodes of the same days (``storage.closed_days``).
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from hl_quant.diagnostics.telemetry.risk_stress import build_risk_stress_payload
 from hl_quant.domain.strategy_registry import STRATEGY_REGISTRY, telemetry_sleeve_folders, xsec_engine_ids
 from hl_quant.hyperliquid import HyperliquidInfoClient, collect_candles, collect_funding
 from hl_quant.publication import STATUS_COMPLETE
+from hl_quant.storage.closed_days import seal_closed_days
 from hl_quant.common.portfolio_store import cohort_summary_path, portfolio_store
 
 ARCHIVE_DIR = "hl_allocation_archive"
@@ -263,13 +264,8 @@ def archive_market_day(
     return {"day": day, "status": "archived", "coins": coins, "missing": missing, "rows": counts}
 
 
-def run_archive(
-    data_root: Path,
-    *,
-    now_ms: int,
-    client: HyperliquidInfoClient | None,
-) -> dict[str, Any]:
-    """Hourly entry point: append a snapshot, then archive yesterday's market data if missing."""
+def run_archive(data_root: Path, *, now_ms: int, client: HyperliquidInfoClient | None) -> dict[str, Any]:
+    """Hourly entry point: append a snapshot, archive yesterday's market data if missing, compress the closed days."""
     archive = data_root / ARCHIVE_DIR
     snap = build_snapshot(data_root, now_ms=now_ms, info=client.info if client is not None else None)
     written = append_snapshot(data_root, snap)
@@ -292,6 +288,7 @@ def run_archive(
             coins = held_xs_coins(held or [snap])
             days.append(archive_market_day(data_root, day=day, coins=coins, client=client, now_ms=now_ms, delisted=delisted))
         summary["market_days"] = days
+    summary["sealed"] = seal_closed_days(data_root, first_open_day=_utc_day(now_ms - MARKET_BACKLOG_DAYS * DAY_MS))
     write_json_atomic(archive / "latest.json", summary)
     return summary
 
