@@ -408,6 +408,25 @@ def test_a_watch_that_fails_on_every_pass_is_seen(tmp_path: Path, monkeypatch: p
     assert got["hl_live_stop_watch_failed_passes"] == 0.0 and got["hl_live_stop_watch_ok_age_seconds"] <= 2.0
 
 
+@pytest.mark.parametrize("torn", ['{"equity_usd": 50000.0, "positions": {"SOL"', "", "[]", "{}"])
+def test_a_book_that_cannot_be_read_is_not_a_checked_book(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, torn: str) -> None:
+    worker, ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
+    (worker.paper_dir / "hl_xs_funding_shock_paper" / "state.json").write_text(torn, encoding="utf-8")
+    _run_watch(worker, monkeypatch, now_ms, passes=2)
+    status = worker.publish_status()
+    assert status["live_stop_watch"]["last_error"].startswith("xs_funding_shock_paper: ")
+    assert _worker_samples(status)["hl_live_stop_watch_failed_passes"] == 2.0
+    assert ticked == ["xs_funding_vr_paper"]
+
+
+def test_a_book_that_does_not_exist_yet_is_no_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker, ticked, now_ms = _live_stop_worker(tmp_path, monkeypatch)
+    shutil.rmtree(worker.paper_dir / "hl_xs_funding_shock_paper")
+    _run_watch(worker, monkeypatch, now_ms, passes=1)
+    assert _worker_samples(worker.publish_status())["hl_live_stop_watch_failed_passes"] == 0.0
+    assert ticked == ["xs_funding_vr_paper"]
+
+
 def test_another_plane_keeps_what_the_stop_watch_said(tmp_path: Path) -> None:
     books = [j for j in build_job_specs() if j.name == "xs_funding_shock_paper"]
     batch = _worker(tmp_path, *books, plane="batch")
