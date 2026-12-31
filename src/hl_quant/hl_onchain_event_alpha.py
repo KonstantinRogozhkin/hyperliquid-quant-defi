@@ -500,17 +500,6 @@ def fetch_hlp_vault_telemetry(
     return states, tvl, cum_pnl
 
 
-def fetch_hlp_child_clearinghouse_states(
-    client: httpx.Client,
-    *,
-    vault_address: str = evm.HLP_VAULT_ADDRESS,
-    info_url: str = evm.HYPERCORE_INFO_URL,
-) -> tuple[list[dict[str, Any]], float]:
-    """Backward-compatible wrapper returning ``(child_states, tvl_usd)``."""
-    states, tvl, _ = fetch_hlp_vault_telemetry(client, vault_address=vault_address, info_url=info_url)
-    return states, tvl
-
-
 def _load_fresh_hyperevm_snapshot(
     state_dir: Path,
     *,

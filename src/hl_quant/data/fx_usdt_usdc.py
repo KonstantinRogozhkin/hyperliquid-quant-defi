@@ -224,27 +224,6 @@ def normalize_usdt_price_to_usdc(
     return px / rate
 
 
-def compute_fx_adjusted_basis_bps(
-    hl_usdc_price: float,
-    cex_usdt_price: float,
-    fx: UsdtUsdcFxQuote | float,
-    *,
-    short_hl: bool = True,
-) -> float:
-    """Compute basis in bps after normalizing the CEX USDT price into USDC.
-
-    * ``short_hl=True`` (short HL / long CEX): ``(hl_usdc - cex_usdc) / cex_usdc * 1e4``.
-    * ``short_hl=False`` (long HL / short CEX): ``(cex_usdc - hl_usdc) / hl_usdc * 1e4``.
-    """
-    hl_px = opt_finite_float(hl_usdc_price)
-    cex_usdc = normalize_usdt_price_to_usdc(cex_usdt_price, fx)
-    if hl_px is None or hl_px <= 0.0 or not math.isfinite(cex_usdc) or cex_usdc <= 0.0:
-        return 0.0
-    if short_hl:
-        return (hl_px - cex_usdc) / cex_usdc * 1e4
-    return (cex_usdc - hl_px) / hl_px * 1e4
-
-
 def normalize_cex_l2_book_to_usdc(
     bids: Sequence[tuple[float, float]] | Any,
     asks: Sequence[tuple[float, float]] | Any,
@@ -281,6 +260,5 @@ __all__ = [
     "fetch_usdt_usdc_fx_rate",
     "resolve_usdt_per_usdc",
     "normalize_usdt_price_to_usdc",
-    "compute_fx_adjusted_basis_bps",
     "normalize_cex_l2_book_to_usdc",
 ]

@@ -5,7 +5,6 @@ Zero I/O, zero network, zero database, and zero framework dependencies.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from enum import Enum
 import hashlib
 from typing import Any
@@ -16,7 +15,6 @@ __all__ = [
     "OrderEventType",
     "generate_cloid",
     "fill_dedup_key",
-    "TargetIntent",
 ]
 
 
@@ -97,20 +95,3 @@ class OrderEventType(str, Enum):
     LOST_IN_FLIGHT = "LOST_IN_FLIGHT"
     UNTRACKED_EXCHANGE_ORDER = "UNTRACKED_EXCHANGE_ORDER"
     UNTRACKED_EXCHANGE_POSITION = "UNTRACKED_EXCHANGE_POSITION"
-
-
-@dataclass(frozen=True, slots=True)
-class TargetIntent:
-    """Canonical strategy signal emission contract."""
-
-    strategy_id: str
-    symbol: str
-    side: str
-    alpha_bps: float
-    horizon_hours: float
-    risk_budget_usd: float
-    target_signed_notional_usd: float
-    confidence: float = 1.0
-    urgency: str = "batch_hourly"
-    max_slip_bps: float = 8.0
-    ts_ms: int = 0

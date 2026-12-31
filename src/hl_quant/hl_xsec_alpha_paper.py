@@ -41,7 +41,6 @@ from hl_quant.alpha.xsec.config import default_rl_alpha_ensemble_config as defau
 from hl_quant.alpha.xsec.features import _compute_coin_btc_betas as _compute_coin_btc_betas
 from hl_quant.alpha.xsec.features import _compute_coin_liquidity_cap as _compute_coin_liquidity_cap
 from hl_quant.alpha.xsec.features import _compute_one_way_cost_bps as _compute_one_way_cost_bps
-from hl_quant.alpha.xsec.features import _compute_realized_funding_rate_sum as _compute_realized_funding_rate_sum
 from hl_quant.alpha.xsec.features import _cross_sectional_rank_scores as _cross_sectional_rank_scores
 from hl_quant.alpha.xsec.features import _extract_closed_hourly_closes as _extract_closed_hourly_closes
 from hl_quant.alpha.xsec.features import _extract_closed_hourly_ohlc as _extract_closed_hourly_ohlc
@@ -54,9 +53,6 @@ from hl_quant.alpha.xsec.features import estimate_passive_alo_fill_probability a
 from hl_quant.alpha.xsec.projection import _clamp_directional_exposure_targets as _clamp_directional_exposure_targets
 from hl_quant.alpha.xsec.projection import _compute_alt_index_betas as _compute_alt_index_betas
 from hl_quant.alpha.xsec.projection import _project_dollar_and_beta_neutral as _project_dollar_and_beta_neutral
-from hl_quant.alpha.xsec.projection import (
-    _project_dollar_and_beta_neutral_core as _project_dollar_and_beta_neutral_core,
-)
 from hl_quant.alpha.xsec.risk import _apply_opposite_leg_neutrality_trim as _apply_opposite_leg_neutrality_trim
 from hl_quant.alpha.xsec.risk import _estimate_coin_horizon_sigma_bps as _estimate_coin_horizon_sigma_bps
 from hl_quant.alpha.xsec.risk import _normalize_dvol_snapshot as _normalize_dvol_snapshot
@@ -66,7 +62,6 @@ from hl_quant.apps.entry_halt import stop_entries
 from hl_quant.apps.xsec.intents import build_intents
 from hl_quant.apps.xsec.market import _candle_row_ts_ms as _candle_row_ts_ms
 from hl_quant.apps.xsec.market import _fetch_paginated_funding_history as _fetch_paginated_funding_history
-from hl_quant.apps.xsec.market import _funding_row_ts_ms as _funding_row_ts_ms
 from hl_quant.apps.xsec.market import _load_ts_cache as _load_ts_cache
 from hl_quant.apps.xsec.market import _parse_meta_and_asset_ctxs as _parse_meta_and_asset_ctxs
 from hl_quant.apps.xsec.market import _safe_cache_coin_name as _safe_cache_coin_name
@@ -75,7 +70,6 @@ from hl_quant.apps.xsec.market import fetch_hypercore_candles_cached as fetch_hy
 from hl_quant.apps.xsec.market import (
     fetch_hypercore_funding_history_paginated as fetch_hypercore_funding_history_paginated,
 )
-from hl_quant.apps.xsec.market import fetch_hypercore_xsec_panel as fetch_hypercore_xsec_panel
 from hl_quant.apps.xsec.market import fetch_xsec_live_inputs as fetch_xsec_live_inputs
 from hl_quant.apps.xsec.neutrality import recenter_drift, trim_after_stops
 from hl_quant.apps.xsec.rebalance import plan_targets, schedule_rebalance

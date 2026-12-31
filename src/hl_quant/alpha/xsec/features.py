@@ -259,21 +259,5 @@ def _last_funding_ts(rows: list[dict[str, Any]], *, now_ms: int) -> int:
     return max((ts for ts in stamps if ts <= now_ms), default=0)
 
 
-def _compute_realized_funding_rate_sum(
-    rows: list[dict[str, Any]],
-    *,
-    start_ms: int,
-    end_ms: int,
-    fallback_hourly_rate: float,
-    cap_hours: float,
-) -> tuple[float, int]:
-    """Compatibility adapter. Only confirmed settlements enter the sum and count."""
-    from hl_quant.portfolio.funding import hourly_settlements, settlement_hours
-
-    rates = hourly_settlements(rows, end_ms)
-    confirmed = [rates[h] for h in settlement_hours(start_ms, end_ms, cap_hours) if h in rates]
-    return sum(confirmed), len(confirmed)
-
-
 def _pos_margin_locked_usd(notional_usd: float, leverage: float) -> float:
     return round(abs(as_float(notional_usd, 0.0)) / max(as_float(leverage, 1.0), 1.0), 2)

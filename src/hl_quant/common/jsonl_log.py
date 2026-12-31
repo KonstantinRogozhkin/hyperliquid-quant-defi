@@ -2,8 +2,7 @@
 
 Stdlib-only. Generalises the scheduler's ``hl_worker_runs.jsonl`` approach (cross-process
 ``flock`` + a size cap) for the audit logs that used to grow without bound and were read whole
-on every cycle (executor ``hl_testnet_audit.jsonl``, MM ``mm_audit.jsonl``, gate counterfactual
-signal audit).
+on every cycle (executor ``hl_testnet_audit.jsonl``, MM ``mm_audit.jsonl``).
 
 Writing - :func:`append_jsonl`
     All lines of one call are written with a single ``O_APPEND`` write while an exclusive
@@ -33,8 +32,8 @@ Reading - :func:`iter_jsonl_reverse` / :func:`read_jsonl_tail`
     generation the writer deletes anyway - never a record that is still on disk.
 
 Audit-log policies
-    :data:`EXECUTOR_AUDIT_LOG`, :data:`MM_AUDIT_LOG` and :data:`GATE_SIGNAL_AUDIT_LOG` pin the cap,
-    generation count and env override of each bounded log in one place.
+    :data:`EXECUTOR_AUDIT_LOG` and :data:`MM_AUDIT_LOG` pin the cap, generation count and env override
+    of each bounded log in one place.
 """
 
 from __future__ import annotations
@@ -51,7 +50,6 @@ from typing import Any
 
 __all__ = [
     "EXECUTOR_AUDIT_LOG",
-    "GATE_SIGNAL_AUDIT_LOG",
     "MM_AUDIT_LOG",
     "JsonlLogPolicy",
     "append_jsonl",
@@ -423,14 +421,4 @@ MM_AUDIT_LOG = JsonlLogPolicy(
     keep=1,
     scan_mb_env="HL_AUDIT_OID_SCAN_MB",
     default_scan_mb=16.0,
-)
-
-# Gate counterfactual signal audit: one record per (sleeve, symbol, direction, hour) candidate.
-# ``scan_bytes`` is the dedupe horizon of ``append_signal_audit_record(s)``.
-GATE_SIGNAL_AUDIT_LOG = JsonlLogPolicy(
-    max_mb_env="HL_GATE_SIGNAL_AUDIT_MAX_MB",
-    default_max_mb=64.0,
-    keep=2,
-    scan_mb_env="HL_GATE_SIGNAL_DEDUPE_MB",
-    default_scan_mb=8.0,
 )

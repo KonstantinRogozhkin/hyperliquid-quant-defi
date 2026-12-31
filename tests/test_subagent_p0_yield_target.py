@@ -12,7 +12,6 @@ from typer.testing import CliRunner
 
 from hl_quant import hl_autopilot as ap
 from hl_quant import hl_xsec_alpha_paper as xsec
-from hl_quant.portfolio.bayes_cusum import extract_ticks_parquet_sharpe_stats
 from scripts.analytics import run_hl_xsec_alpha_paper_tick as xsec_cli
 
 
@@ -210,11 +209,7 @@ def test_epoch_slicer_ignores_per_tick_hash_churn_and_isolates_discrete_upgrade(
     sliced = ap._slice_current_config_epoch(df_in, carry_dir)
     assert len(sliced) == 30  # full history preserved!
 
-    sh_carry, n_carry = extract_ticks_parquet_sharpe_stats(carry_dir / "ticks.parquet")
-    assert sh_carry is not None and sh_carry > 0.0
-    assert n_carry >= 10.0
-
-    # B. Discrete upgrade sleeve (10 old ticks + 1 new tick + 10 losing old trades in trades.parquet)
+    # B. Discrete upgrade sleeve (10 old ticks + 1 new tick)
     xs_dir = tmp_path / "hl_xsec_alpha_paper"
     xs_dir.mkdir(parents=True)
     up_rows = [
@@ -224,9 +219,6 @@ def test_epoch_slicer_ignores_per_tick_hash_churn_and_isolates_discrete_upgrade(
         {"ts_ms": base_ms + 10 * 3_600_000, "equity_usd": 48_500.0, "config_hash": "new_rl_hash"}
     ]
     pd.DataFrame(up_rows).to_parquet(xs_dir / "ticks.parquet", index=False)
-    pd.DataFrame(
-        [{"ts_ms": base_ms + i * 3_600_000, "ret_bps": -80.0} for i in range(10)]
-    ).to_parquet(xs_dir / "trades.parquet", index=False)
     _write_json(
         xs_dir / "state.json",
         {
@@ -239,11 +231,6 @@ def test_epoch_slicer_ignores_per_tick_hash_churn_and_isolates_discrete_upgrade(
 
     sliced_xs = ap._slice_current_config_epoch(pd.read_parquet(xs_dir / "ticks.parquet"), xs_dir)
     assert len(sliced_xs) == 1  # discrete epoch isolated cleanly
-
-    # Must NOT leak old pre-RL trades or pre-RL equity drawdown into EB Sharpe
-    sh_xs, n_xs = extract_ticks_parquet_sharpe_stats(xs_dir / "ticks.parquet")
-    assert sh_xs is None
-    assert n_xs == 0.0
 
 
 # --------------------------------------------------------------------------- 3. Autopilot Cold-Start Ramp & Scoped Cooldown

@@ -32,6 +32,7 @@ from hl_quant.diagnostics.activity_sources import (
 )
 from hl_quant.hl_analytics_risk import _read_parquet_cached, is_dry_run_audit_rec
 from hl_quant.diagnostics.standards import CANONICAL_STRATEGY_MAP, canonical_strategy_id
+from hl_quant.domain.strategy_registry import trade_ledgers
 from hl_quant.common.portfolio_store import portfolio_store
 
 LEVELS: tuple[str, ...] = ("error", "warn", "success", "info")
@@ -53,22 +54,8 @@ _WORKER_RUNS_NON_OK_CAP = 100
 _TRADES_TAIL = 60
 _LIST_CAP = 12
 
-TRADE_LEDGERS: tuple[tuple[str, str], ...] = (
-    ("spot_perp", "hl_spot_perp_paper/trades.parquet"),
-    ("cross_dex", "hl_cross_dex_paper/trades.parquet"),
-    ("cex_dex_paper", "hl_cex_dex_paper/trades.parquet"),
-    ("stat_arb_paper", "hl_stat_arb_paper/trades.parquet"),
-    ("hip3_paper", "hl_hip3_paper/trades.parquet"),
-    ("micro_alpha_paper", "hl_micro_alpha_paper/trades.parquet"),
-    ("xsec_alpha_paper", "hl_xsec_alpha_paper/trades.parquet"),
-    ("xs_funding_shock_paper", "hl_xs_funding_shock_paper/trades.parquet"),
-    ("xs_session_vol_paper", "hl_xs_session_vol_paper/trades.parquet"),
-    ("xs_clv_pressure_paper", "hl_xs_clv_pressure_paper/trades.parquet"),
-    ("xs_funding_vr_paper", "hl_xs_funding_vr_paper/trades.parquet"),
-    ("listing_short_paper", "hl_listing_short_paper/trades.parquet"),
-    ("promoted_alpha_pool_paper", "hl_promoted_alpha_pool_paper/trades.parquet"),
-    ("boros_paper", "hl_boros_paper/trades.parquet"),
-)
+# The feed sorts events by time and id, so the order of the ledgers does not matter.
+TRADE_LEDGERS: tuple[tuple[str, str], ...] = tuple(trade_ledgers().items())
 
 _BLOCK_LISTS: tuple[tuple[str, str, str], ...] = (
     ("thin_book_blocked_coins", "thin book", "тонкий стакан"),

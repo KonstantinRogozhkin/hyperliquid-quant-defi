@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import math
 import os
 from pathlib import Path
 import time
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import pytest
 
 from hl_quant import hl_mm_avellaneda_stoikov as mm
@@ -37,71 +35,6 @@ def _flat_book(
     return [(bid_px, sz)], [(ask_px, sz)]
 
 
-def _make_two_regime_l2_and_trades() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Synthetic L2 + trades stream with a quiet mean-reverting off_hours block and a toxic us_open cascade."""
-    rows: list[dict[str, Any]] = []
-    trades: list[dict[str, Any]] = []
-    rng = np.random.default_rng(42)
-
-    # Regime 1: off_hours benign oscillations (2026-07-08 21:00 UTC -> 17:00 EDT = off_hours)
-    t_off = _ts_utc(2026, 7, 8, 21, 0)
-    mid = 100.0
-    for i in range(180):
-        ts = t_off + i * 500
-        # Mean-reverting oscillation around 100.0
-        osc = 0.04 * math.sin(i * 0.65) + float(rng.normal(0.0, 0.008))
-        mid = 100.0 + osc
-        half = mid * 3.0 * 1e-4  # 6 bps full spread
-        bb = mid - half
-        ba = mid + half
-        imb = float(np.clip(-osc * 8.0, -0.9, 0.9))
-        bsz = 5.0 * (1.0 + 0.5 * imb)
-        asz = 5.0 * (1.0 - 0.5 * imb)
-        rows.append(
-            {
-                "recv_ms": ts,
-                "best_bid": bb,
-                "best_ask": ba,
-                "bid_sz1": max(0.5, bsz),
-                "ask_sz1": max(0.5, asz),
-                "imbalance5": imb,
-                "mid_px": mid,
-            }
-        )
-        # Non-adverse two-sided queue touches at BBO
-        if i % 3 == 0:
-            trades.append({"recv_ms": ts + 100, "side": "sell", "px": bb, "sz": 15.0})
-        elif i % 3 == 1:
-            trades.append({"recv_ms": ts + 100, "side": "buy", "px": ba, "sz": 15.0})
-
-    # Regime 2: us_open toxic directional sell-off sweeps (2026-07-09 13:45 UTC -> 09:45 EDT = us_open)
-    t_open = _ts_utc(2026, 7, 9, 13, 45)
-    mid = 100.0
-    for i in range(180):
-        ts = t_open + i * 500
-        # Persistent toxic downward drift punctuated by sharp sweeps
-        drift = -0.025 if (i % 4 != 0) else -0.075
-        mid = max(50.0, mid + drift)
-        half = mid * 3.5 * 1e-4
-        bb = mid - half
-        ba = mid + half
-        rows.append(
-            {
-                "recv_ms": ts,
-                "best_bid": bb,
-                "best_ask": ba,
-                "bid_sz1": 1.5,
-                "ask_sz1": 8.0,
-                "imbalance5": -0.75,
-                "mid_px": mid,
-            }
-        )
-        # Aggressive sell sweeps crossing below resting bids
-        trades.append({"recv_ms": ts + 100, "side": "sell", "px": bb * 0.9992, "sz": 20.0})
-
-    return pd.DataFrame(rows), pd.DataFrame(trades)
-
-
 # --------------------------------------------------------------------------- Wave 7 P1: Conditional MM Quote-EV
 
 
@@ -124,105 +57,28 @@ def test_session_bucket_and_vol_regime_classification():
     assert evm.classify_vol_regime(float("nan")) == "low_vol"
 
 
-def test_fit_conditional_mm_calibration_empirical_bayes_shrinkage_and_roundtrip():
-    rng = np.random.default_rng(123)
-    records: list[dict[str, Any]] = []
-
-    # Well-sampled benign cell (n = 180 >= 30) on PENDLE bid off_hours low_vol
-    true_a = 0.60
-    true_k = 0.25
-    true_as_base = 2.4
-    true_as_decay = 0.12
-    tau = 5.0
-    for delta in (2.0, 4.0, 6.0, 8.0, 10.0, 12.0):
-        p_fill = 1.0 - math.exp(-true_a * math.exp(-true_k * delta) * tau)
-        as_mean = true_as_base * math.exp(-true_as_decay * delta)
-        for _ in range(30):
-            is_filled = bool(rng.random() < p_fill)
-            records.append(
-                {
-                    "coin": "PENDLE",
-                    "side": "bid",
-                    "session_bucket": "off_hours",
-                    "vol_regime": "low_vol",
-                    "half_spread_bps": delta,
-                    "filled": is_filled,
-                    "adverse_bps": max(0.0, as_mean + float(rng.normal(0.0, 0.15))) if is_filled else None,
-                    "horizon_sec": tau,
-                }
-            )
-
-    # Sparse extreme cell (n = 6 < 30) on PENDLE bid us_open high_vol
-    for delta in (2.0, 4.0, 6.0):
-        for _ in range(2):
-            records.append(
-                {
-                    "coin": "PENDLE",
-                    "side": "bid",
-                    "session_bucket": "us_open",
-                    "vol_regime": "high_vol",
-                    "half_spread_bps": delta,
-                    "filled": True,
-                    "adverse_bps": 20.0,
-                    "horizon_sec": tau,
-                }
-            )
-
-    cal = evm.fit_conditional_mm_calibration(records, min_context_samples=30, default_horizon_sec=tau)
-    benign_ctx = evm.ConditionalMMContext("PENDLE", "bid", "off_hours", "low_vol")
-    sparse_ctx = evm.ConditionalMMContext("PENDLE", "bid", "us_open", "high_vol")
-    unseen_same_coin = evm.ConditionalMMContext("PENDLE", "ask", "asia", "normal_vol")
-    unseen_other_coin = evm.ConditionalMMContext("WIF", "bid", "asia", "normal_vol")
-
-    benign_cell = cal.resolve(benign_ctx)
-    sparse_cell = cal.resolve(sparse_ctx)
-    raw_sparse = cal.raw_cells[sparse_ctx.canonical_key()]
-    coin_prior = cal.coin_priors["PENDLE"]
-
-    assert benign_cell.source == "context"
-    assert benign_cell.shrinkage_weight == pytest.approx(1.0)
-    assert benign_cell.sample_count == 180
-    assert benign_cell.as_base_bps == pytest.approx(true_as_base, abs=0.7)
-    assert benign_cell.k_fill == pytest.approx(true_k, abs=0.12)
-
-    # Sparse cell (n=6 < 30 -> w=0.2) must be strictly shrunk toward PENDLE coin prior
-    assert sparse_cell.source == "shrunk_to_coin"
-    assert sparse_cell.shrinkage_weight == pytest.approx(6.0 / 30.0)
-    assert coin_prior.as_base_bps < sparse_cell.as_base_bps < raw_sparse.as_base_bps
-
-    # Unseen contexts fall back cleanly to coin prior / global prior
-    assert cal.resolve(unseen_same_coin).source == "coin_prior"
-    assert cal.resolve(unseen_other_coin).source == "global_prior"
-
-    # Serialization round-trip
+def test_conditional_calibration_lookup_hierarchy_and_roundtrip() -> None:
+    """``resolve``: context cell, then coin prior, then global prior; the JSON form keeps all three."""
+    cell = evm.ConditionalMMCellParams(
+        a_fill=0.6, k_fill=0.25, as_base_bps=2.4, as_decay_per_bp=0.12, sample_count=180, shrinkage_weight=1.0, source="context"
+    )
+    coin_prior = evm.ConditionalMMCellParams(as_base_bps=3.0, sample_count=186, source="coin_prior")
+    cal = evm.ConditionalMMCalibration(
+        cells={("PENDLE", "bid", "off_hours", "low_vol"): cell},
+        coin_priors={"PENDLE": coin_prior},
+        min_context_samples=25,
+        total_samples=186,
+    )
     restored = evm.ConditionalMMCalibration.from_dict(cal.to_dict())
-    assert restored.resolve(benign_ctx) == benign_cell
-    assert restored.resolve(sparse_ctx) == sparse_cell
-
-
-def test_fit_conditional_mm_calibration_from_fills_only_markout_records():
-    t0 = _ts_utc(2026, 7, 8, 21, 0)
-    fills_only = [
-        {
-            "coin": "ENA",
-            "side": "buy",  # alias for "bid"
-            "ts_ms": t0 + i * 2_000,
-            "sigma_tau_bps": 6.0,
-            "half_spread_bps": 4.0 if i % 2 == 0 else 8.0,
-            # markout_5s_bps = delta - AS -> AS = 4 - 1 = 3.0 at d=4; AS = 8 - 6.5 = 1.5 at d=8
-            "markout_5s_bps": 1.0 if i % 2 == 0 else 6.5,
-        }
-        for i in range(40)
-    ]
-    cal = evm.fit_conditional_mm_calibration(fills_only, min_context_samples=30)
-    cell = cal.resolve(evm.ConditionalMMContext("ENA", "bid", "off_hours", "low_vol"))
-    assert cell.sample_count == 40
-    assert cell.source == "context"
-    # Adverse selection decreases with spread (3.0 bps at d=4 vs 1.5 bps at d=8)
-    assert cell.as_decay_per_bp > 0.05
-    as_at_4 = cell.as_base_bps * math.exp(-cell.as_decay_per_bp * 4.0)
-    as_at_8 = cell.as_base_bps * math.exp(-cell.as_decay_per_bp * 8.0)
-    assert as_at_4 > as_at_8
+    assert restored == cal
+    for c in (cal, restored):
+        assert c.resolve(evm.ConditionalMMContext("PENDLE", "bid", "off_hours", "low_vol")) == cell
+        # side aliases and the case of the coin do not matter
+        assert c.resolve(evm.ConditionalMMContext(" pendle", "Buy", "off_hours", "low_vol")) == cell
+        assert c.resolve(evm.ConditionalMMContext("PENDLE", "ask", "asia", "normal_vol")) == coin_prior
+        assert c.resolve(evm.ConditionalMMContext("WIF", "bid", "asia", "normal_vol")).source == "global_prior"
+    with pytest.raises(ValueError):
+        evm.ConditionalMMContext("PENDLE", "hold", "off_hours", "low_vol")
 
 
 def test_optimize_quote_ev_behavior_refusal_tkan_tilt_and_latency():
@@ -435,94 +291,6 @@ def test_compute_as_quotes_opt_in_conditional_ev_hook_and_latency_gate():
     bench = mm.benchmark_tick_to_quote_latency(2_000)
     gate_us = 40.0 if os.environ.get("CI") else 20.0
     assert bench["p50_us"] < gate_us, f"Default MM p50 latency regressed: {bench}"
-
-
-def test_compare_mm_model_variants_four_way_harness():
-    l2_df, trades_df = _make_two_regime_l2_and_trades()
-    spec = AssetSpec("PENDLE", sz_decimals=2, max_leverage=10)
-    params = mm.ASParams(
-        gamma=0.03,
-        kappa=0.35,
-        horizon_sec=5.0,
-        maker_fee_bps=0.5,
-        min_edge_bps=0.5,
-        min_half_spread_bps=1.5,
-        max_half_spread_bps=12.0,
-        base_order_usd=30.0,
-        max_inventory_usd=120.0,
-        max_session_drawdown_usd=500.0,
-        requote_threshold_bps=0.5,
-    )
-
-    # Explicit regime calibration: benign off_hours vs toxic us_open sell-off on bids
-    benign = evm.ConditionalMMCellParams(
-        a_fill=0.85, k_fill=0.22, as_base_bps=0.8, as_decay_per_bp=0.15, sample_count=100, source="context"
-    )
-    toxic_bid = evm.ConditionalMMCellParams(
-        a_fill=0.85, k_fill=0.22, as_base_bps=25.0, as_decay_per_bp=0.01, sample_count=100, source="context"
-    )
-    cal = evm.ConditionalMMCalibration(
-        cells={
-            ("PENDLE", "bid", "off_hours", "low_vol"): benign,
-            ("PENDLE", "ask", "off_hours", "low_vol"): benign,
-            ("PENDLE", "bid", "off_hours", "normal_vol"): benign,
-            ("PENDLE", "ask", "off_hours", "normal_vol"): benign,
-            ("PENDLE", "bid", "us_open", "low_vol"): toxic_bid,
-            ("PENDLE", "bid", "us_open", "normal_vol"): toxic_bid,
-            ("PENDLE", "bid", "us_open", "high_vol"): toxic_bid,
-            ("PENDLE", "ask", "us_open", "low_vol"): benign,
-            ("PENDLE", "ask", "us_open", "normal_vol"): benign,
-            ("PENDLE", "ask", "us_open", "high_vol"): benign,
-        },
-        global_prior=benign,
-        min_context_samples=30,
-    )
-
-    report = evm.compare_mm_model_variants(
-        l2_df,
-        spec,
-        trades_df=trades_df,
-        params=params,
-        calibration=cal,
-        queue_aware_adverse_fills=True,
-    )
-
-    assert set(report["variants"].keys()) == set(evm.MM_COMPARISON_VARIANTS)
-    assert report["winner"] in evm.MM_COMPARISON_VARIANTS
-    required_metrics = {
-        "net_pnl_usd",
-        "fills",
-        "vw_markout_5s_bps",
-        "positive_ev_quote_share",
-        "max_abs_inv_usd",
-        "sharpe_proxy",
-        "p50_latency_us",
-    }
-    for v_name, m_row in report["variants"].items():
-        assert required_metrics.issubset(m_row.keys()), f"Missing keys for {v_name}"
-        assert 0.0 <= m_row["positive_ev_quote_share"] <= 1.0
-        assert m_row["p50_latency_us"] >= 0.0
-
-    # Conditional markout EV gating skips toxic us_open bids -> strictly higher PnL & positive-EV quote share
-    base_m = report["variants"]["as_baseline"]
-    cond_m = report["variants"]["as_plus_conditional_markout"]
-    assert cond_m["net_pnl_usd"] > base_m["net_pnl_usd"]
-    assert cond_m["positive_ev_quote_share"] >= base_m["positive_ev_quote_share"]
-    assert cond_m["positive_ev_quote_share"] > 0.90
-
-    # Also verify causal auto-calibration mode (calibration=None, tkan_forecaster=None) runs cleanly end-to-end
-    auto_report = evm.compare_mm_model_variants(
-        l2_df,
-        spec,
-        trades_df=trades_df,
-        params=params,
-        calibration=None,
-        tkan_forecaster=None,
-        train_split_frac=0.4,
-    )
-    assert auto_report["causal_split_applied"] is True
-    assert set(auto_report["variants"].keys()) == set(evm.MM_COMPARISON_VARIANTS)
-    assert auto_report["winner"] in evm.MM_COMPARISON_VARIANTS
 
 
 # --------------------------------------------------------------------------- Wave 7 P2: Wick Ladder Sandbox
@@ -1000,66 +768,6 @@ def test_reverse_carry_scan_and_paper_tick_strict_live_borrow_gate(tmp_path: Pat
 # --------------------------------------------------------------------------- Codex PR #151 Regression Tests
 
 
-def test_codex_all_filled_quote_outcome_logs_use_quote_outcome_estimator() -> None:
-    """30 explicit filled=True quotes without timestamps must use the quote-outcome estimator (~98%), not fills-only (~39%)."""
-    all_true = [
-        {
-            "coin": "HYPE",
-            "side": "bid",
-            "session_bucket": "off_hours",
-            "vol_regime": "normal_vol",
-            "half_spread_bps": 4.0,
-            "horizon_sec": 5.0,
-            "filled": True,
-            "adverse_bps": 1.0,
-        }
-        for _ in range(30)
-    ]
-    one_false = list(all_true[:-1]) + [{**all_true[-1], "filled": False}]
-    ctx = evm.ConditionalMMContext("HYPE", "bid", "off_hours", "normal_vol")
-
-    cal_all = evm.fit_conditional_mm_calibration(all_true, min_context_samples=30, default_horizon_sec=5.0)
-    cal_one = evm.fit_conditional_mm_calibration(one_false, min_context_samples=30, default_horizon_sec=5.0)
-
-    cell_all = cal_all.resolve(ctx)
-    cell_one = cal_one.resolve(ctx)
-    p_all = 1.0 - math.exp(-cell_all.a_fill * math.exp(-cell_all.k_fill * 4.0) * 5.0)
-    p_one = 1.0 - math.exp(-cell_one.a_fill * math.exp(-cell_one.k_fill * 4.0) * 5.0)
-    assert p_all > 0.95
-    assert p_all > p_one > 0.90
-
-
-def test_codex_short_l2_input_never_trains_on_evaluation_slice(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Inputs shorter than 40 rows must never fit calibration or T-KAN on the evaluation slice (strictly leak-free)."""
-    l2_full, tr_full = _make_two_regime_l2_and_trades()
-    l2_short = l2_full.iloc[:35].copy()
-    t_end = int(l2_short["recv_ms"].iloc[-1])
-    tr_short = tr_full[tr_full["recv_ms"] <= t_end].copy()
-    spec = AssetSpec("HYPE", sz_decimals=2, max_leverage=10)
-
-    def _forbid_fit(*_a: Any, **_kw: Any) -> Any:
-        raise AssertionError("Automatic fitting must never run on the evaluation slice when len < 40!")
-
-    monkeypatch.setattr(evm, "_build_causal_probe_records", _forbid_fit)
-    monkeypatch.setattr(evm, "_fit_causal_tkan_on_l2", _forbid_fit)
-
-    rep_auto = evm.compare_mm_model_variants(l2_short, spec, trades_df=tr_short)
-    assert rep_auto["causal_split_applied"] is False
-    assert rep_auto["ticks_evaluated"] == 35
-
-    # Must match an explicit unfitted global-prior calibration identically (proving zero fitting on eval_df!)
-    unfitted_prior = evm.fit_conditional_mm_calibration([], default_horizon_sec=mm.ASParams().horizon_sec)
-    rep_prior = evm.compare_mm_model_variants(
-        l2_short,
-        spec,
-        trades_df=tr_short,
-        calibration=unfitted_prior,
-    )
-    for k in ("net_pnl_usd", "fills", "vw_markout_5s_bps", "positive_ev_quote_share", "max_abs_inv_usd", "sharpe_proxy"):
-        assert rep_auto["variants"]["as_plus_conditional_markout"][k] == rep_prior["variants"]["as_plus_conditional_markout"][k]
-        assert rep_auto["variants"]["as_plus_tkan"][k] == rep_prior["variants"]["as_plus_tkan"][k]
-
-
 def test_codex_compute_as_quotes_rechecks_conditional_ev_at_emitted_price() -> None:
     """Recheck conditional EV after inventory skew, BBO clamping, and tick rounding (exact Codex scenario)."""
     const_as_cell = evm.ConditionalMMCellParams(
@@ -1076,7 +784,6 @@ def test_codex_compute_as_quotes_rechecks_conditional_ev_at_emitted_price() -> N
         coin_priors={},
         global_prior=const_as_cell,
         min_context_samples=30,
-        raw_cells={},
         total_samples=100,
     )
     spec = AssetSpec("HYPE", sz_decimals=2, max_leverage=10)
@@ -1329,40 +1036,6 @@ def test_codex_proxy_borrow_exclusion_and_size_qualified_borrow_quote_recheck(tm
     assert res_ok["trades_this_tick"][0]["borrow_apr_pct"] == pytest.approx(18.0)
 
 
-def test_codex_probe_excludes_incomplete_quote_and_markout_horizons() -> None:
-    """Right-censored quote windows must be excluded, and fills whose 5s markout exceeds training end must emit adverse_bps=None."""
-    t0 = _ts_utc(2026, 7, 8, 21, 0)
-    # 16 ticks spaced 500ms apart -> total span = 7.5s.
-    # For horizon_sec=5.0 (5,000ms), ONLY ticks with t0 <= last_ts - 5,000ms (0..2.5s -> indices 0..5) have full quote windows!
-    # A sharp drop occurs at t=3.5s (idx 7) -> fills bid probes, but 3.5s + 5.0s = 8.5s > 7.5s -> markout is right-censored!
-    rows = []
-    for i in range(16):
-        ts = t0 + i * 500
-        mid = 100.0 if i < 7 else 99.80
-        rows.append({"recv_ms": ts, "best_bid": mid - 0.01, "best_ask": mid + 0.01})
-    df = pd.DataFrame(rows)
-    recs = evm._build_causal_probe_records(
-        df,
-        "HYPE",
-        ts_col="recv_ms",
-        horizon_sec=5.0,
-        markout_horizon_ms=5_000,
-        probe_half_spreads_bps=(5.0,),
-    )
-    assert len(recs) > 0
-    last_ts = int(df["recv_ms"].iloc[-1])
-    # 1) Every probe record must have a fully observed 5s quote window inside df!
-    assert all(int(r["ts_ms"]) + 5_000 <= last_ts for r in recs)
-    # 2) Bid probes that filled at t=3.5s (markout at 8.5s > 7.5s) MUST have adverse_bps=None (never clamped to last row!)
-    filled_bids = [r for r in recs if r["side"] == "bid" and r["filled"]]
-    assert len(filled_bids) > 0
-    assert all(r["adverse_bps"] is None for r in filled_bids)
-
-    # 3) If total span < horizon_sec (e.g. 2s span for 5s horizon), zero truncated probes are emitted!
-    df_tiny = df.iloc[:5].copy()
-    assert evm._build_causal_probe_records(df_tiny, "HYPE", ts_col="recv_ms", horizon_sec=5.0) == []
-
-
 def test_codex_ex_top_k_aggregates_by_event_and_missing_correlation_blocks_stress_gate() -> None:
     """Codex P2: (1) ex-top-k aggregates multi-coin trades by event_id before stripping top K; (2) missing correlation blocks oos_stress_gates_passed."""
     # Exact Codex concentration example: 4 profitable cascades with 3x $100 trades each + 10 separate -$10 losing cascades
@@ -1551,48 +1224,6 @@ def test_conditional_ev_reapplies_wide_spread_adverse_pause() -> None:
     assert dec.halt_reason == "wide_spread_adverse_pause"
     assert dec.bid_px is None
     assert dec.ask_px is None
-
-
-def test_compare_mm_model_variants_filters_historical_trades_before_recording_start() -> None:
-    """Codex P2: delayed historical trades (trade_time_ms < min(book_time_ms)-1000) must not create fills."""
-    eval_df = pd.DataFrame(
-        [
-            {
-                "recv_ms": 10_000,
-                "book_time_ms": 9_000,
-                "best_bid": 100.0,
-                "best_ask": 100.2,
-                "bid_sz1": 10.0,
-                "ask_sz1": 10.0,
-            },
-            {
-                "recv_ms": 12_000,
-                "book_time_ms": 11_000,
-                "best_bid": 100.0,
-                "best_ask": 100.2,
-                "bid_sz1": 10.0,
-                "ask_sz1": 10.0,
-            },
-        ]
-    )
-    trades_df = pd.DataFrame(
-        [
-            {
-                "recv_ms": 11_000,
-                "trade_time_ms": 1_000,  # historical trade before recording started!
-                "side": "A",
-                "px": 99.0,
-                "sz": 5.0,
-            }
-        ]
-    )
-    rep = evm.compare_mm_model_variants(
-        eval_df,
-        trades_df=trades_df,
-        spec=AssetSpec("ETH", sz_decimals=3, max_leverage=20),
-        params=mm.ASParams(horizon_sec=5.0),
-    )
-    assert rep["variants"]["as_baseline"]["fills"] == 0
 
 
 def test_wick_ladder_sandbox_requires_correlation_coverage_for_every_traded_coin() -> None:

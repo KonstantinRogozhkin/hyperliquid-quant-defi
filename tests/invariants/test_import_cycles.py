@@ -35,7 +35,7 @@ PACKAGE = "hl_quant"
 MAX_COMPONENT_MODULES = 7
 
 # All modules that are part of some cycle.
-MAX_CYCLIC_MODULES = 29
+MAX_CYCLIC_MODULES = 26
 # Largest component when ``import a.b.c`` also counts as an import of ``a`` and ``a.b``.
 MAX_COMPONENT_WITH_PACKAGES = 46
 

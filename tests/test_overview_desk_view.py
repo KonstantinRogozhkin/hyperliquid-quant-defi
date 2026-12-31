@@ -14,6 +14,7 @@ from hl_quant.api import overview_payload
 from hl_quant.api.app import create_app
 from hl_quant.api.overview_views import DESK_OMITTED_BOOK_KEYS, DESK_OMITTED_PATHS, desk_view
 from hl_quant.api.routers import overview as overview_router
+from tests.invariants.registry_golden import recorded
 
 _BOT_TOKEN = "bot123456:" + "A" * 30
 
@@ -77,10 +78,10 @@ def client(tmp_path: Path) -> TestClient:
 
 
 def test_books_and_their_key_order_are_the_former_ones(client: TestClient) -> None:
-    assert tuple(overview_payload.PAPER_BOOK_FILES.items()) == tuple(
+    assert tuple(recorded(overview_payload.PAPER_BOOK_FILES).items()) == tuple(
         (book, f"hl_{book}/state.json") for book in (*_SLEEVES, *_SANDBOX)
     )
-    assert overview_router._SUMMARY_KEYS == (
+    assert recorded(overview_router._SUMMARY_KEYS) == (
         "generated_at_utc",
         "autopilot",
         "hlp_metrics",
@@ -91,7 +92,7 @@ def test_books_and_their_key_order_are_the_former_ones(client: TestClient) -> No
         *_SANDBOX,
         "paper",
     )
-    body = client.get("/api/v1/overview").json()
+    body = recorded(client.get("/api/v1/overview").json())
     after_queue = list(body)[list(body).index("mm_paper_queue") + 1 :]
     read_here = [book for book in (*_SLEEVES, *_SANDBOX) if book in after_queue]
     # The dashboard document brings the carry and stat-arb books; the rest follow the MM queue without a gap.

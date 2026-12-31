@@ -33,7 +33,6 @@ from hl_quant.alpha.mm.toxicity import (
     OrderFlowToxicityEstimator,
     ToxicCoinEvictionConfig,
     evaluate_calibration_toxicity,
-    evaluate_ev_session_vol_guard,
     evaluate_toxic_coin_eviction,
     is_calibration_entry_healthy,
 )
@@ -632,14 +631,7 @@ def test_opp9_vpin_500_60s_defaults_ev_guards_and_priority_weighting() -> None:
     est.update(t0 + 45_000, "B", 300.0)  # 45s later (still inside 60s window, total $600 >= $500!)
     assert est.signed_vpin(t0 + 45_000) == pytest.approx(1.0)
 
-    # 2. evaluate_ev_session_vol_guard & compute_as_quotes guards + priority sizing
-    gd_wknd = evaluate_ev_session_vol_guard(session_bucket="weekend", sigma_tau_bps=4.0, pause_on_weekend=True)
-    assert gd_wknd.should_pause is True and gd_wknd.pause_reason == "weekend_negative_ev_pause"
-    gd_nvol = evaluate_ev_session_vol_guard(session_bucket="off_hours", sigma_tau_bps=10.0, pause_on_normal_vol=True)
-    assert gd_nvol.should_pause is True and "normal_vol_negative_ev_pause" in str(gd_nvol.pause_reason)
-    gd_asia_ic = evaluate_ev_session_vol_guard(session_bucket="asia", sigma_tau_bps=4.0, tkan_ic=0.08)
-    assert gd_asia_ic.should_pause is False and gd_asia_ic.priority_weight == pytest.approx(1.5625)
-
+    # 2. compute_as_quotes guards + priority sizing
     book = L2BookSnapshot(
         coin="xyz:NVDA",
         observed_ms=t0,

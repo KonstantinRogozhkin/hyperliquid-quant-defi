@@ -38,15 +38,12 @@ from hl_quant.apps.allora.onchain import (
 )
 from hl_quant.apps.allora.submit_guard import (
     _STATE_LOCK,
-    _attach_submit_meta as _attach_submit_meta,
     _classify_transient_submit_error as _classify_transient_submit_error,
     _is_already_submitted_error,
-    _is_submission_window_closed as _is_submission_window_closed,
     _is_transport_failure,
     _is_window_closed_error,
     _record_submission,
     _record_submit_telemetry,
-    _to_already_submitted_error as _to_already_submitted_error,
     _to_tx_expired_error as _to_tx_expired_error,
     _wrap_tx_manager_wait_timeout,
     _wrap_use_case_transient_retry,

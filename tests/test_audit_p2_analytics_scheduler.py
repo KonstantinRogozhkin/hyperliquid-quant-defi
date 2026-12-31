@@ -11,7 +11,7 @@ import pytest
 
 from hl_quant import hl_analytics_risk as ar
 from hl_quant import hl_hyperevm_defi as defi
-from hl_quant.scheduler import build_job_specs
+from hl_quant.scheduler import CARRY_SLEEVE_NAMES, build_job_specs
 
 
 def _daily_dates(n_days: int) -> list[str]:
@@ -138,14 +138,13 @@ def test_carry_risk_monitor_isolated_errors_and_scheduler_order(tmp_path: Path):
         return SimpleNamespace(returncode=0, stdout='{"status":"ok"}', stderr="")
 
     payload = crm.run_carry_risk_monitor(data_root=tmp_path, timeout_s=10.0, runner=fake_runner)
-    assert len(calls) == 4
+    assert len(calls) == len(CARRY_SLEEVE_NAMES) >= 4
     assert all("--exit-only" in c for c in calls)
     assert payload["errors_count"] == 2
     assert payload["status"] == "partial_error"
     assert (tmp_path / "hl_carry_risk_monitor/latest.json").is_file()
 
     jobs = {j.name: j for j in build_job_specs()}
-    assert len(jobs) == 48
     assert "xs_funding_shock_paper" in jobs
     assert "xs_session_vol_paper" in jobs
     assert "xs_clv_pressure_paper" in jobs

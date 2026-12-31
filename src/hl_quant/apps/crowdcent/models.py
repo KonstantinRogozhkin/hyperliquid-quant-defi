@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -324,11 +323,3 @@ class GrandmasterEnsemble:
                 acc += (w / total_w) * _rank_01(heads[k][pos])
             out[pos] = acc
         return out
-
-
-def describe_heads(heads: dict[str, np.ndarray]) -> dict[str, Any]:
-    """Compact summary diagnostics for fitted head predictions."""
-    return {
-        k: {"mean": round(float(np.mean(v)), 5), "std": round(float(np.std(v)), 5)}
-        for k, v in heads.items()
-    }

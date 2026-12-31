@@ -21,6 +21,7 @@ from hl_quant import hl_hlp_delta_hedge as hdh
 from hl_quant import hl_hyperevm_defi as evm
 from hl_quant import hl_listing_short_paper as lsp
 from hl_quant import scheduler as sched
+from hl_quant.domain.strategy_registry import summary_metrics_rows
 
 ROOT = Path(__file__).resolve().parents[1]
 DAY = lsp.DAY_MS
@@ -185,9 +186,7 @@ def test_listing_short_registered_in_scheduler_api_and_metrics() -> None:
     from hl_quant.api import app as api_app
 
     assert api_app.ARTIFACT_SLA_MINUTES["listing_short_paper"] == 180
-    # The exporter is split into hl_quant.metrics (facade) + hl_quant.telemetry collectors.
-    metrics_sources = [ROOT / "src/hl_quant/metrics.py", *sorted((ROOT / "src/hl_quant/telemetry").rglob("*.py"))]
-    assert any("listing_short_paper" in p.read_text() for p in metrics_sources)
+    assert summary_metrics_rows()["listing_short_paper"] == "Event Driven"  # its row in /metrics
 
 
 def test_funding_is_valued_at_settlement_price_not_tick_mark(tmp_path: Path) -> None:

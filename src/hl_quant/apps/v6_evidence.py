@@ -8,10 +8,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from hl_quant.autopilot.portfolios.excess import MAX_TICK_GAP_MS
+from hl_quant.autopilot.portfolios.excess import MAX_TICK_GAP_MS, stationary_bootstrap_indices
 from hl_quant.autopilot.risk_budget import DAY_MS
 from hl_quant.common.v6_books import NFRC, VR
-from hl_quant.hl_gate_counterfactual import _stationary_bootstrap_cluster_indices
 
 
 def nfrc_evidence(root: Path, now: int) -> dict[str, Any]:
@@ -42,7 +41,7 @@ def nfrc_evidence(root: Path, now: int) -> dict[str, Any]:
         return result
     daily = closes.pct_change().dropna()
     r = daily.nfrc.to_numpy()
-    indices = _stationary_bootstrap_cluster_indices(90, n_bootstrap=2000, rng=np.random.default_rng(6027))
+    indices = stationary_bootstrap_indices(90, n_bootstrap=2000, rng=np.random.default_rng(6027))
     samples = r[indices]
     sd = samples.std(axis=1, ddof=1)
     if np.any(sd <= 0):

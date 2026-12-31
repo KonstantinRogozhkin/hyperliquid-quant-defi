@@ -21,6 +21,7 @@ from hl_quant import (
     hl_position_spread,
     hl_promoted_alpha_pool,
 )
+from hl_quant.portfolio.promoted_pool_allocation import apply_display_sharpe_floor
 
 
 def _write_json(path: Path, data: Any) -> None:
@@ -567,7 +568,7 @@ def test_promoted_pool_count_reconciliation_and_sharpe_floor(tmp_path: Path) -> 
     }
     assert sum(part.values()) == len(models)
 
-    floored = hl_promoted_alpha_pool._apply_display_sharpe_floor(models)
+    floored = apply_display_sharpe_floor(models, min_hours=hl_promoted_alpha_pool.MIN_DISPLAY_SHARPE_HOURS)
     by_id = {m["public_id"]: m for m in floored}
     assert by_id["m_act_0"]["live_sharpe"] is None  # 120h < 168h
     assert by_id["m_def_0"]["live_sharpe"] == 1.5  # 200h >= 168h

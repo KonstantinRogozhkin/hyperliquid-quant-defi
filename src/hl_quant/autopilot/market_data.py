@@ -151,21 +151,6 @@ def fetch_hypercore_daily_closes_with_dates(
     return out
 
 
-def fetch_hypercore_daily_closes(
-    client: httpx.Client,
-    coins: tuple[str, ...] = CTA_UNIVERSE,
-    *,
-    lookback_days: int = 60,
-    now_ms: int | None = None,
-    info_url: str = HL_INFO_URL,
-) -> dict[str, list[float]]:
-    """Fetch strictly completed daily closes (up to ``lookback_days``) from HyperCore ``candleSnapshot``."""
-    dated = fetch_hypercore_daily_closes_with_dates(
-        client, coins, lookback_days=lookback_days, now_ms=now_ms, info_url=info_url
-    )
-    return {c: [float(p["close"]) for p in pts] for c, pts in dated.items() if pts}
-
-
 def _load_local_funding_apr_map(data_root: Path | None) -> dict[str, float]:
     """Load latest per-coin funding APR (%) from local desk snapshots without network calls."""
     if data_root is None:

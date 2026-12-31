@@ -45,7 +45,7 @@ def test_shared_contracts_are_the_same_objects() -> None:
     assert facade.RiskLimits is violations.RiskLimits
 
 
-# Every top-level definition of the module before the split.
+# Every top-level definition of the module before the split that is still in use.
 FORMER_NAMES = """
     TESTNET_API_URL TESTNET_INFO_URL SubAccountRegistry ExchangeAdapter _post_testnet_info fetch_testnet_meta
     _top_n_depth_usd _level_px strip_own_orders_from_l2_levels fetch_testnet_book_tops_and_depth
@@ -53,8 +53,7 @@ FORMER_NAMES = """
     PAIR_STATUS_PARTIAL_UNHEDGED PAIR_STATUS_HEDGED PAIR_STATUS_TTL_EXPIRED_UNWIND PAIR_STATUS_CLOSED
     VALID_PAIR_STATUSES PAIR_ACTION_HOLD PAIR_ACTION_CHASE_SECOND_LEG PAIR_ACTION_TTL_UNWIND_FIRST_LEG
     DEFAULT_PAIR_UNHEDGED_TTL_S DEFAULT_PAIR_MAX_RESIDUAL_USD canonical_pair_id _extract_mid_from_bbo_or_px
-    _normalize_trade_side_sign PairExecutionState PairExecutionController compute_execution_shortfall_breakdown
-    audit_paired_universe_parity fetch_testnet_funding_apr load_mm_calibration_kappa _emit_sliced_alo_leg
+    PairExecutionState PairExecutionController audit_paired_universe_parity fetch_testnet_funding_apr load_mm_calibration_kappa _emit_sliced_alo_leg
     _passive_alo_limit_px plan_rebalance_orders ORPHAN_MIN_CLOSE_USD plan_orphan_unwind_orders
     orphan_residual_notional_usd load_logged_order_coins load_logged_order_oids leverage_update_ok
     _entry_leverage_set DryRunAdapter HyperliquidTestnetSDKAdapter load_high_water_mark _atomic_write_json
