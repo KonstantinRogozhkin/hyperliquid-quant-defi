@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.verify or args.restore_to:
             archive = Path(args.archive) if args.archive else newest_archive(Path(args.backup_dir))
             check = restore_archive(archive, Path(args.restore_to), allow_partial=args.allow_partial) if args.restore_to else verify_archive(archive)
-            report = {"archive": str(archive), **check, "files": len(check["files"])}
+            report = {"archive": str(archive), **check, "files": len(check["files"]), "shared": len(check["shared"])}
         else:
             os.nice(10)  # the ticks of the same container go first
             report = create_data_backup(
@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if report["problems"]:
-        print(f"Error: backup is incomplete: {'; '.join(report['problems'])}", file=sys.stderr)
+        print(f"Error: {'older copies are' if report.get('status') == 'ok' else 'backup is'} incomplete: {'; '.join(report['problems'])}", file=sys.stderr)
     return int(bool(report["problems"]) and not (args.restore_to and args.allow_partial))  # the operator took it as it is
 
 

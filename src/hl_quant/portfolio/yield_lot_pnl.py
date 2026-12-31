@@ -30,6 +30,7 @@ from hl_quant.common.degradation import note_degraded, warn_degraded
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.num import as_float, as_int, opt_finite_float
 from hl_quant.common.parquet import read_parquet_cached
+from hl_quant.common.sealed_files import read_file
 from hl_quant.portfolio.yield_stack_mix import YieldStackMix, YieldStackSwitchPolicy, lot_interval_return
 
 __all__ = ["STACK_KEY", "accrue_lot_pnl", "retry_unknown", "seed_lot_pnl"]
@@ -170,12 +171,11 @@ def _point(fund: Mapping[str, Any]) -> _Point:
 
 def _points_of_day(path: Path) -> list[_Point]:
     points: list[_Point] = []
-    with path.open(encoding="utf-8") as lines:
-        for line in lines:
-            try:
-                points.append(_point(dict_or_empty(dict_or_empty(json.loads(line)).get("autopilot"))))
-            except ValueError as exc:  # a torn line of an interrupted write
-                note_degraded(__name__, "archive_line", exc)
+    for line in read_file(path).splitlines():
+        try:
+            points.append(_point(dict_or_empty(dict_or_empty(json.loads(line)).get("autopilot"))))
+        except ValueError as exc:  # a torn line of an interrupted write
+            note_degraded(__name__, "archive_line", exc)
     return points
 
 
@@ -184,13 +184,14 @@ def _read_points(archive: Path, lots: Mapping[str, Mapping[str, Any]], now_ms: i
     today = datetime.fromtimestamp(now_ms / 1000.0, tz=timezone.utc).date()
     points: dict[int, _Point] = {}
     for back in range(_MAX_DAYS):
-        path = archive / "snapshots" / f"{(today - timedelta(days=back)).isoformat()}.jsonl"
-        if not path.is_file():
+        try:
+            archived = _points_of_day(archive / "snapshots" / f"{(today - timedelta(days=back)).isoformat()}.jsonl")
+        except FileNotFoundError:
             if back == 0:
                 continue  # the first hour of a UTC day has no line yet
             break
         # Two lines of one tick are the same state: the archive runs more often than the fund on a slow hour.
-        day = {p.tick_ms: p for p in _points_of_day(path) if 0 < p.tick_ms < now_ms}
+        day = {p.tick_ms: p for p in archived if 0 < p.tick_ms < now_ms}
         points |= day
         first = next((day[ms] for ms in sorted(day) if not day[ms].silent), None)
         if first is not None and not any(_same_lot(first.lots.get(g), lot) for g, lot in lots.items()):
