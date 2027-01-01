@@ -7,6 +7,4 @@ mode: "mainnet"
 read_only: true
 enable_testnet_execution: false
 enable_mainnet_execution: false
-equity_usd: 50000.0
-max_child_usd: 0.0
 worker_plane: "batch"

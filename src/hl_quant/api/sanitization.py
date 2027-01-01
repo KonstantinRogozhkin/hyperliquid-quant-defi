@@ -43,6 +43,11 @@ _ERROR_TEXT_KEYS = frozenset(
 )
 
 
+# Lists of the worker's status file that go out only as ``<key>_count``. Which protective setting is not in effect
+# is the operator's business: the names stay in the worker log and in the file.
+_COUNT_ONLY_KEYS = frozenset({"env_unreadable"})
+
+
 def _mask_evm_address(addr: str) -> str:
     """Mask 42-character EVM hex addresses (``0x1234...abcd``) in public HTTP payloads."""
     s = addr.strip()
@@ -80,7 +85,9 @@ def _sanitize_json_inner(value: Any, expose_addr: bool) -> Any:
         out: dict[str, Any] = {}
         for k, v in value.items():
             ks = str(k)
-            if ks in _ADDRESS_KEYS and isinstance(v, str):
+            if ks in _COUNT_ONLY_KEYS:
+                out[f"{ks}_count"] = len(v) if isinstance(v, (list, tuple)) else 0
+            elif ks in _ADDRESS_KEYS and isinstance(v, str):
                 redacted = _redact_secrets(v)
                 out[ks] = redacted if expose_addr else _mask_evm_address(redacted)
             elif ks in _ERROR_TEXT_KEYS and isinstance(v, str):

@@ -184,16 +184,6 @@ def _req_mapping(parent: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return raw
 
 
-def _req_float(section: Mapping[str, Any], key: str, default: float) -> float:
-    raw = section.get(key, default)
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise ValueError(f"invalid_float_field:{key}={raw!r}")
-    fval = float(raw)
-    if not math.isfinite(fval):
-        raise ValueError(f"non_finite_float_field:{key}={raw!r}")
-    return fval
-
-
 def _req_bool(section: Mapping[str, Any], key: str, default: bool) -> bool:
     raw = section.get(key, default)
     if not isinstance(raw, bool):
@@ -223,7 +213,10 @@ def load_yaml_config(path: Path) -> dict[str, Any]:
         cached = _YAML_CACHE.get(cache_key)
     if cached is not None:
         return copy.deepcopy(cached)
-    parsed = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    try:
+        parsed = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:  # not a ValueError: every caller catches this loader's ValueError for a bad file
+        raise ValueError(f"invalid YAML syntax: {file_path.name}: {' '.join(str(exc).split())}") from exc
     if not isinstance(parsed, dict):
         raise ValueError(f"YAML root must be a mapping: {file_path}")
     validated = _validate_yaml_tree(parsed)
@@ -313,24 +306,13 @@ def load_scheduler_param_defaults(config_root: Path | None = None) -> dict[str, 
 
 
 def build_eligibility_policy_from_config(config_root: Path | None = None) -> EligibilityPolicy:
-    """Build a canonical :class:`EligibilityPolicy` from ``config/instruments.yaml``."""
+    """The default :class:`EligibilityPolicy` with the ``toxic_blacklist`` of ``config/instruments.yaml``.
+
+    Its callers use only the blacklist. The liquidity limits are the defaults in code, not settings of the file.
+    """
     doc = load_instruments_config(config_root=config_root)
-    sec = _req_mapping(doc, "default_eligibility_policy")
-    raw_bl = list(doc.get("toxic_blacklist") or [])
-    if isinstance(sec.get("blacklist"), list):
-        raw_bl.extend(sec["blacklist"])
-    blacklist = frozenset(canon for sym in raw_bl if (canon := canonicalize_coin(str(sym))))
-    d = EligibilityPolicy()
-    return EligibilityPolicy(
-        min_oi_usd=_req_float(sec, "min_oi_usd", d.min_oi_usd),
-        min_day_vol_usd=_req_float(sec, "min_day_vol_usd", d.min_day_vol_usd),
-        max_impact_spread_bps=_req_float(sec, "max_impact_spread_bps", d.max_impact_spread_bps),
-        require_impact_spread=_req_bool(sec, "require_impact_spread", d.require_impact_spread),
-        allow_hip3=_req_bool(sec, "allow_hip3", d.allow_hip3),
-        hip3_growth_only=_req_bool(sec, "hip3_growth_only", d.hip3_growth_only),
-        block_off_hours_tradfi=_req_bool(sec, "block_off_hours_tradfi", d.block_off_hours_tradfi),
-        blacklist=blacklist,
-    )
+    raw_bl = doc.get("toxic_blacklist") or []
+    return EligibilityPolicy(blacklist=frozenset(canon for sym in raw_bl if (canon := canonicalize_coin(str(sym)))))
 
 
 def _normalize_cli_flag(raw_flag: str) -> str:

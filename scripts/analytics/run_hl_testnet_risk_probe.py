@@ -27,10 +27,12 @@ if str(SRC) not in sys.path:
 from hl_quant import hl_post_trade_attribution as pta  # noqa: E402
 from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant import hl_testnet_risk as risk  # noqa: E402
+from hl_quant.apps.testnet_executor.config import env_testnet_limit  # noqa: E402
 from hl_quant.apps.testnet_executor.plan import resolve_foreign_scope  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
 from hl_quant.hl_circuit_breaker import evaluate_global_circuit_breaker  # noqa: E402
 from hl_quant.execution.breaker_freshness import refresh_circuit_breaker  # noqa: E402
+from hl_quant.risk.testnet_limits import number_or_nan  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -47,7 +49,7 @@ def main(
         help="Probe-owned all-time peak/max-drawdown tracker (defaults to hwm_state.parent / hl_testnet_drawdown.json)",
     ),
     max_capital_loss_pct: float | None = typer.Option(
-        None, help="Executor capital-floor limit, for headroom reporting only"
+        None, parser=number_or_nan, help="Executor capital-floor limit, for headroom reporting only"
     ),
     capital_floor_state: Path | None = typer.Option(
         None,
@@ -55,13 +57,9 @@ def main(
     ),
 ) -> None:
     _load_dotenv(ROOT / ".env")
-    eff_max_cap_loss = max_capital_loss_pct
-    if eff_max_cap_loss is None:
-        raw_env_cap = os.getenv("HL_TESTNET_MAX_CAPITAL_LOSS_PCT", "").strip()
-        try:
-            eff_max_cap_loss = float(raw_env_cap) if raw_env_cap else ex.RiskLimits().max_capital_loss_pct
-        except ValueError:
-            eff_max_cap_loss = ex.RiskLimits().max_capital_loss_pct
+    eff_max_cap_loss = env_testnet_limit(
+        "HL_TESTNET_MAX_CAPITAL_LOSS_PCT", max_capital_loss_pct, ex.RiskLimits().max_capital_loss_pct, opens_positions=False
+    )
     refresh_circuit_breaker(output_json.parent.parent)
     account_addr = os.getenv("HL_TESTNET_ACCOUNT_ADDRESS", "").strip()
     if not account_addr:
@@ -151,11 +149,7 @@ def main(
                     else 0.0
                 )
                 base_max_gross = max(0.0, min(0.90, limits.max_gross_leverage) - mm_gross_w)
-                raw_alt_env = os.getenv("HL_TESTNET_MAX_ALT_WEIGHT", "").strip()
-                try:
-                    alt_cap = float(raw_alt_env) if raw_alt_env else 0.08
-                except ValueError:
-                    alt_cap = 0.08
+                alt_cap = env_testnet_limit("HL_TESTNET_MAX_ALT_WEIGHT", None, 0.08, opens_positions=False)
                 cap_limits = ex.RiskLimits(
                     max_single_coin_weight=limits.max_single_coin_weight,
                     max_alt_coin_weight=alt_cap,

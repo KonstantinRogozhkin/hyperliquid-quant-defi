@@ -17,6 +17,9 @@ rejected with ``PortfolioConfigError``, never clipped. The one exception is ``ri
 forward trial (profile A). It never trades, the live fund's file cannot take it (the live fund lists every
 limit), and the Promotion Gate never marks it ready.
 
+An unknown key in any section and a value of another type (``enabled: "false"``) are rejected too: nothing is
+coerced or left at its default because of a typo. A section left empty (``null``) is the same as no section.
+
 A portfolio may belong to a cohort: ``cohort: {id: forward_trial, arm: A}`` makes it one arm of the forward
 trial of Autopilot risk profiles (``config/portfolios/trial_*.yaml``). The arms tick like every other virtual
 portfolio; :mod:`.cohort` scores them together.
@@ -113,10 +116,76 @@ _AI_PARAMS = frozenset(
     }
 )
 _AI_STRATEGY_KINDS = frozenset({"solo", "median", "council_3stage", "champion"})
+# The keys of a file, per section. An unknown key is a typo: left alone, its setting silently became the default.
+_TOP_KEYS = frozenset(
+    {
+        "id",
+        "name",
+        "runner",
+        "enabled",
+        "description",
+        "capital_usd",
+        "cohort",
+        "risk_profile",
+        "limits",
+        "allocator",
+        "selection",
+    }
+)
+_ALLOCATOR_KEYS = {"model": frozenset({"type"}), "fixed": frozenset({"type", "name", "preset", "targets"})}
+_PARAMS_ALLOCATOR_KEYS = frozenset({"type", "name", "params"})  # every other allocator
+# The policy whose fields declare the types of ``allocator.params`` (``StatisticalPolicy`` for the rest).
+_PARAM_OWNERS: dict[str, type] = {
+    "evidence": EvidencePortfolioPolicy,
+    "ai_decision": AiDecisionPolicy,
+    "vol_target_sharpe": VolTargetSharpePolicy,
+}
+# Allowed ranges of the ``vol_target_sharpe`` numbers that no other check covers.
+_VOL_TARGET_RANGES = {
+    "reserve_floor": (0.0, 1.0),
+    "target_ann_vol_pct": (0.1, 20.0),
+    "vol_floor_pct": (0.1, 50.0),
+    "min_vol_scale": (0.0, 1.0),
+    "sharpe_blend": (0.0, 1.0),
+}
 
 
 class PortfolioConfigError(ValueError):
     """A portfolio file that cannot be run as written."""
+
+
+def _is_number(raw: Any) -> bool:
+    return isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw)
+
+
+def _check_types(section: dict[str, Any], owner: type, where: str) -> None:
+    """Every scalar of ``section`` has the type its field of the dataclass ``owner`` declares; nothing is coerced.
+
+    ``where`` is the prefix of a key in the error message, separator included.
+    """
+    declared = {f.name: str(f.type) for f in fields(owner)}
+    for key, raw in section.items():
+        kind, _, optional = declared.get(key, "").partition(" | ")
+        if raw is None and optional:
+            continue
+        if kind == "bool" and not isinstance(raw, bool):
+            raise PortfolioConfigError(f"{where}{key} must be true or false")
+        if kind == "int" and (isinstance(raw, bool) or not isinstance(raw, int)):
+            raise PortfolioConfigError(f"{where}{key} must be an integer")
+        if kind == "float" and not _is_number(raw):
+            raise PortfolioConfigError(f"{where}{key} must be a finite number")
+        if kind == "str" and not isinstance(raw, str):
+            raise PortfolioConfigError(f"{where}{key} must be text")
+
+
+def _section(doc: dict[str, Any], key: str, where: str) -> dict[str, Any]:
+    """The mapping under ``key``; ``{}`` when the file has no such key or left the section empty (``null``)."""
+    raw = doc.get(key)
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise PortfolioConfigError(f"{where}: {key} must be a mapping")
+    return raw
 
 
 @dataclass(frozen=True)
@@ -155,7 +224,7 @@ def _sleeve_weights(
         name = str(key)
         if name not in allowed_set:
             raise PortfolioConfigError(f"{where}: unknown sleeve {name!r}")
-        weight = float(value)
+        weight = float(value) if _is_number(value) else math.nan
         if not 0.0 <= weight <= 1.0:
             raise PortfolioConfigError(f"{where}: weight of {name} must be within [0, 1]")
         out.append((name, weight))
@@ -164,14 +233,15 @@ def _sleeve_weights(
     return tuple(out) if keep_order else tuple(sorted(out))
 
 
-def _selection(raw: Any, where: str, *, allow_shadow: bool = False) -> SleeveSelection:
-    raw = raw or {}
-    if not isinstance(raw, dict):
-        raise PortfolioConfigError(f"{where}: expected a mapping")
+def _selection(raw: dict[str, Any], where: str, *, allow_shadow: bool = False) -> SleeveSelection:
     unknown = set(raw) - {"allowed", "min_track_days", "min_sharpe", "max_drawdown_pct"}
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown keys {sorted(unknown)}")
-    allowed = tuple(sorted(str(s) for s in raw.get("allowed") or ()))
+    _check_types(raw, SleeveSelection, f"{where}.")
+    listed = raw.get("allowed", [])
+    if not isinstance(listed, list):
+        raise PortfolioConfigError(f"{where}.allowed must be a list of sleeves")
+    allowed = tuple(sorted(str(s) for s in listed))
     allowed_set = SLEEVES | SHADOW_ORTHOGONAL_SLEEVES if allow_shadow else SLEEVES
     bad = [s for s in allowed if s not in allowed_set]
     if bad:
@@ -187,9 +257,7 @@ def _selection(raw: Any, where: str, *, allow_shadow: bool = False) -> SleeveSel
 
 
 def _limits(doc: dict[str, Any], where: str, *, primary: bool = False) -> dict[str, Any] | None:
-    overrides = doc.get("limits") or {}
-    if not isinstance(overrides, dict):
-        raise PortfolioConfigError(f"{where}: limits must be a mapping")
+    overrides = _section(doc, "limits", where)
     unknown = set(overrides) - _LIMIT_FIELDS
     if unknown:
         raise PortfolioConfigError(f"{where}: unknown limits {sorted(unknown)}")
@@ -209,7 +277,9 @@ def _limits(doc: dict[str, Any], where: str, *, primary: bool = False) -> dict[s
         values: dict[str, Any] = {k: v if k in _BOOL_LIMITS else float(v) for k, v in overrides.items()}
         base = PaperRiskPolicy(**values)
     else:
-        profile = str(doc.get("risk_profile") or "neutral")
+        profile = doc.get("risk_profile", "neutral")
+        if not isinstance(profile, str):
+            raise PortfolioConfigError(f"{where}: risk_profile must be text")
         if profile == NO_LIMITS:
             if overrides:
                 raise PortfolioConfigError(f"{where}: risk_profile none takes no limits")
@@ -318,18 +388,19 @@ def _validate_finzdata_macro_params(vts: dict[str, Any], where: str) -> None:
 
 
 def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[str, PaperRiskPolicy | None]:
-    alloc = doc.get("allocator") or {}
-    if not isinstance(alloc, dict):
-        raise PortfolioConfigError(f"{where}: allocator must be a mapping")
+    alloc = _section(doc, "allocator", where)
     kind = str(alloc.get("type") or "")
     if kind not in ALLOCATORS:
         raise PortfolioConfigError(f"{where}: allocator.type must be one of {list(ALLOCATORS)}")
-    params = alloc.get("params") or {}
-    if not isinstance(params, dict):
-        raise PortfolioConfigError(f"{where}: allocator.params must be a mapping")
+    unknown = set(alloc) - _ALLOCATOR_KEYS.get(kind, _PARAMS_ALLOCATOR_KEYS)
+    if unknown:
+        raise PortfolioConfigError(f"{where}: a {kind} allocator takes no {', '.join(sorted(unknown))}")
+    params = _section(alloc, "params", f"{where}: allocator")
+    _check_types(alloc, FixedTargetPolicy, f"{where}: allocator.")
+    _check_types(params, _PARAM_OWNERS.get(kind, StatisticalPolicy), f"{where}: allocator.params.")
     limits = _limits(doc, where, primary=primary)
     allow_shadow_early = kind == "vol_target_sharpe" and not primary and bool(params.get("allow_shadow_sleeves", False))
-    selection = _selection(doc.get("selection"), f"{where}: selection", allow_shadow=allow_shadow_early)
+    selection = _selection(_section(doc, "selection", where), f"{where}: selection", allow_shadow=allow_shadow_early)
     if kind == "model":
         # The Autopilot model's own targets: nothing to configure but the limits.
         if params or selection != SleeveSelection() or set(alloc) - {"type"}:
@@ -338,13 +409,13 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
     if limits is None:
         raise PortfolioConfigError(f"{where}: risk_profile none is only for the model allocator")
     # The policy name is recorded in the tick journal and in the config hash; it defaults to the id.
-    name = str(alloc.get("name") or doc["id"])
+    name = alloc["name"] if "name" in alloc else str(doc["id"])
     if not is_portfolio_id(name):
         raise PortfolioConfigError(f"{where}: allocator.name must match ^[a-z][a-z0-9_]{{1,39}}$")
     if kind == "fixed":
         preset = alloc.get("preset")
         if preset is not None:
-            if preset not in FIXED_PRESETS:
+            if not isinstance(preset, str) or preset not in FIXED_PRESETS:
                 raise PortfolioConfigError(f"{where}: unknown fixed preset {preset!r}")
             targets = FIXED_PRESETS[preset]
         else:
@@ -375,12 +446,12 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown ai_decision params {sorted(unknown)}")
         ai_params = dict(params)
-        strategy_kind = str(ai_params.get("strategy_kind") or "solo")
+        strategy_kind = ai_params.get("strategy_kind", "solo")
         if strategy_kind not in _AI_STRATEGY_KINDS:
             raise PortfolioConfigError(f"{where}: strategy_kind must be one of {sorted(_AI_STRATEGY_KINDS)}")
         ai_params["strategy_kind"] = strategy_kind
         ai_params["base_weights"] = _sleeve_weights(ai_params.get("base_weights"), f"{where}: allocator.params.base_weights")
-        if "stage_models" in ai_params and ai_params["stage_models"] is not None:
+        if "stage_models" in ai_params:
             raw_stages = ai_params["stage_models"]
             if not isinstance(raw_stages, (list, tuple)) or any(
                 not isinstance(m, str) or not m.strip() for m in raw_stages
@@ -447,9 +518,9 @@ def _build_policy(doc: dict[str, Any], where: str, *, primary: bool) -> tuple[st
         if unknown:
             raise PortfolioConfigError(f"{where}: unknown {kind} params {sorted(unknown)}")
         vts = dict(params)
-        for flag in ("enable_dvol_vrp_filter", "enable_cboe_skew_filter", "enable_xs_payback_alignment", "freeze_allows_carry_swaps", "limit_holdings_vol"):
-            if flag in vts and not isinstance(vts[flag], bool):
-                raise PortfolioConfigError(f"{where}: allocator.params.{flag} must be true or false")
+        for key, (low, high) in _VOL_TARGET_RANGES.items():
+            if key in vts and not low <= vts[key] <= high:
+                raise PortfolioConfigError(f"{where}: allocator.params.{key} must be within [{low:g}, {high:g}]")
         if "evidence_full_t" in vts:
             raw_t = vts["evidence_full_t"]
             if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)) or not 0.0 <= float(raw_t) <= 10.0:
@@ -579,6 +650,10 @@ def _cohort(raw: Any, where: str) -> tuple[str | None, str | None]:
 def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
     if not isinstance(doc, dict):
         raise PortfolioConfigError(f"{where}: expected a mapping")
+    unknown = set(doc) - _TOP_KEYS
+    if unknown:
+        raise PortfolioConfigError(f"{where}: unknown keys {sorted(unknown)}")
+    _check_types({k: v for k, v in doc.items() if k not in ("allocator", "cohort")}, PortfolioSpec, f"{where}: ")
     pid = str(doc.get("id") or "")
     if not is_portfolio_id(pid):
         raise PortfolioConfigError(f"{where}: id must match ^[a-z][a-z0-9_]{{1,39}}$")
@@ -615,7 +690,7 @@ def parse_portfolio(doc: Any, where: str) -> PortfolioSpec:
         allocator=allocator,
         policy=policy,
         description=str(doc.get("description") or "").strip(),
-        enabled=bool(doc.get("enabled", True)),
+        enabled=doc.get("enabled", True),
         capital_usd=None if capital is None else float(capital),
         cohort=cohort,
         arm=arm,

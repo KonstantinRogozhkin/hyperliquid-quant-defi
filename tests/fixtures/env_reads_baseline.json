@@ -8,7 +8,7 @@
  "apps/low_latency_daemon/shadow_ledger.py": 1,
  "apps/mm_paper/universe.py": 2,
  "apps/testnet_executor/config.py": 2,
- "apps/testnet_executor/plan.py": 8,
+ "apps/testnet_executor/plan.py": 7,
  "autopilot/sleeve_quality.py": 2,
  "common/dotenv.py": 1,
  "common/jsonl_log.py": 1,

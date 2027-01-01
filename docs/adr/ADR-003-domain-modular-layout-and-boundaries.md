@@ -43,10 +43,12 @@ Organize v2.x capabilities into cohesive, bounded subpackages under `src/hl_quan
 
 ### 2.2 Declarative Versioned `config/` Layer
 Introduce a secret-free, versioned YAML layer loaded exclusively through `hl_quant.common.config_loader`:
-- `config/instruments.yaml`: canonical `hip3_standard_fee_markets`, `toxic_blacklist`, and `default_eligibility_policy`.
-- `config/strategies/mm_hip3.yaml`: low-latency HIP-3 Growth Mode MM parameters (`max_quote_age_ms`, `max_feed_stale_ms`, `hip3_growth_only`, `hip3_growth_maker_fee_bps`, `btc_dvol_warn`, `btc_dvol_halt`).
+- `config/instruments.yaml`: canonical `toxic_blacklist` with its TTL review metadata.
+- `config/strategies/mm_hip3.yaml`: low-latency HIP-3 Growth Mode MM parameters (`max_quote_age_ms`, `max_feed_stale_ms`, `hip3_growth_only`, settlement window).
 - `config/strategies/scheduler_defaults.yaml`: `jobs.<job>.HL_*` string defaults for scheduler job CLI parameters, resolved in `build_job_specs()` as `os.environ.get(name, default)` (explicit env always wins). Loaded by `load_scheduler_param_defaults()`, which additionally rejects any env name matching `SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS` (execution opt-in / job gates, the whole `HL_TESTNET_*` surface, mainnet, kill-switch / circuit breaker / capital-loss, credentials, worker infrastructure), non-string values and duplicates.
-- `config/envs/{paper,testnet,mainnet}.yaml`: environment profiles with `mode`, `equity_usd`, `max_child_usd`, `worker_plane`, and mandatory `enable_testnet_execution: false` / `enable_mainnet_execution: false` (`mainnet.yaml` additionally mandates `read_only: true`).
+- `config/envs/{paper,testnet,mainnet}.yaml`: environment profiles with `mode`, `worker_plane`, and mandatory `enable_testnet_execution: false` / `enable_mainnet_execution: false` (`mainnet.yaml` additionally mandates `read_only: true`).
+
+A key that nothing reads does not stay in these files (`tests/test_config_keys_have_readers.py`): on 2026-12-30 the DVOL thresholds, the default liquidity policy, the HIP-3 fee list and the profile sizes were removed, because changing them changed nothing.
 
 `src/hl_quant/common/config_loader.py` enforces:
 1. Strict `yaml.safe_load` parsing only (never `yaml.load`).

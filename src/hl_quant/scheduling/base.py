@@ -40,6 +40,7 @@ class SchedulerBase:
     startup_catchup_minutes: int
     telegram_enabled: bool
     started_at_utc: datetime
+    _env_status: dict[str, list[str]]
     inprocess_fast_jobs_enabled: bool
 
     _alert_sender: Callable[[str], Any] | None

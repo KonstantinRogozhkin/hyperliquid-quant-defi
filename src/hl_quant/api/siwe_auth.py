@@ -148,8 +148,27 @@ def parse_wallet_env_list(raw: str | None) -> list[str]:
     return out
 
 
+# Stands for "a list nobody can read": no checksummed address equals it, so it admits no wallet.
+_NOBODY = "unreadable:HL_ADMIN_WALLETS"
+_reported_admin_lists: set[str] = set()
+
+
 def get_admin_wallets() -> list[str]:
-    return parse_wallet_env_list(os.environ.get("HL_ADMIN_WALLETS"))
+    """The sign-in allowlist. Empty only when the variable is unset or blank (every wallet then sees its own account).
+
+    A value that is set but holds no valid address admits nobody: a typo must not turn the closed mode into the open one.
+    """
+    raw = (os.environ.get("HL_ADMIN_WALLETS") or "").strip()
+    wallets = parse_wallet_env_list(raw)
+    entries = [part for part in re.split(r"[,\s]+", raw) if part]
+    unreadable = sum(1 for part in entries if normalize_evm_address(part) is None)
+    if raw and (unreadable or not wallets) and raw not in _reported_admin_lists:
+        _reported_admin_lists.add(raw)
+        logger.error(
+            "HL_ADMIN_WALLETS: %d of %d entries are not 0x addresses and admit nobody%s",
+            unreadable, len(entries), "" if wallets else "; every sign-in is refused until it is fixed",
+        )
+    return wallets or ([_NOBODY] if raw else [])
 
 
 def get_mainnet_watch_wallets() -> list[str]:

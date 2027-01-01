@@ -36,7 +36,6 @@ def test_default_config_root_and_raw_loaders() -> None:
     assert (root / "instruments.yaml").is_file()
 
     instruments = load_instruments_config()
-    assert "XYZ:GOLD" in instruments["hip3_standard_fee_markets"]
     assert set(instruments["toxic_blacklist"]) == {
         "WLFI",
         "TRUMP",
@@ -50,9 +49,6 @@ def test_default_config_root_and_raw_loaders() -> None:
     assert mm["max_quote_age_ms"] == pytest.approx(1500.0)
     assert mm["max_feed_stale_ms"] == pytest.approx(5000.0)
     assert mm["hip3_growth_only"] is True
-    assert mm["hip3_growth_maker_fee_bps"] == pytest.approx(0.30)
-    assert mm["btc_dvol_warn"] == pytest.approx(60.0)
-    assert mm["btc_dvol_halt"] == pytest.approx(75.0)
 
     for env_name in ("paper", "testnet", "mainnet"):
         env_doc = load_env_config(env_name)
@@ -63,7 +59,6 @@ def test_default_config_root_and_raw_loaders() -> None:
 
     mainnet_doc = load_env_config("mainnet")
     assert mainnet_doc["read_only"] is True
-    assert mainnet_doc["max_child_usd"] == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize(

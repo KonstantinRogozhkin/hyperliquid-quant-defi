@@ -65,8 +65,11 @@ HL_TESTNET_MAX_CHILD_USD=250
 
 # Optional backend SIWE & diagnostics flags
 HL_AUTH_SECRET=
+# Comma-separated 0x addresses. Empty: any wallet may sign in and sees only its own account.
+# Set but unreadable: nobody can sign in until it is fixed.
 HL_ADMIN_WALLETS=
 HL_METRICS_BEARER_TOKEN=
+# Anything except empty, 0, false, no and off requires HL_METRICS_BEARER_TOKEN.
 HL_REQUIRE_METRICS_AUTH=false
 HL_EXPOSE_ACCOUNT_ADDRESS=false
 HL_ENABLE_API_DOCS=false

@@ -1,14 +1,10 @@
-# Canonical Hyperliquid instrument metadata & fail-closed eligibility defaults.
+# Canonical toxic-coin list of the paper books, the market-data daemon and Testnet.
 # Versioned declarative configuration — ZERO secrets, ZERO execution toggles.
 version: "2.2.0"
 
-# HIP-3 builder markets confirmed to run on Standard fee tier (3.0/9.0 bps, NOT Growth Mode).
-hip3_standard_fee_markets:
-  - "XYZ:GOLD"
-  - "XYZ:MSTR"
-  - "XYZ:STRC"
-  - "XYZ:PURRDAT"
-  - "MKTS:BVIV"
+# Not set here: HIP-3 markets on the Standard fee tier (KNOWN_HIP3_STANDARD_FEE_MARKETS in domain/instruments.py)
+# and the liquidity limits of a coin. Every book has its own limits (config/strategies/scheduler_defaults.yaml,
+# the config class of the sleeve); the defaults of EligibilityPolicy are in domain/instruments.py.
 
 # Canonical toxic / adverse-selection symbols (unified across Paper & Testnet).
 # Kept backward-compatible for fail-closed EligibilityPolicy readers; see
@@ -56,13 +52,3 @@ toxic_blacklist_meta:
     ttl_days: 90
     evidence_status: "ttl_review_eligible"
     review_reason: "Low-OI squeeze & thin cross-venue depth; re-evaluate after 90d OI/depth recovery"
-
-# Default fail-closed eligibility policy mapped to EligibilityPolicy.
-default_eligibility_policy:
-  min_oi_usd: 10000000.0
-  min_day_vol_usd: 10000000.0
-  max_impact_spread_bps: 12.0
-  require_impact_spread: true
-  allow_hip3: true
-  hip3_growth_only: false
-  block_off_hours_tradfi: false

@@ -46,7 +46,7 @@
  "scripts/analytics/run_hl_stat_arb_paper_tick.py": 282,
  "scripts/analytics/run_hl_testnet_attribution.py": 136,
  "scripts/analytics/run_hl_testnet_executor.py": 265,
- "scripts/analytics/run_hl_testnet_risk_probe.py": 338,
+ "scripts/analytics/run_hl_testnet_risk_probe.py": 332,
  "scripts/analytics/run_hl_xs_clv_pressure_paper_tick.py": 89,
  "scripts/analytics/run_hl_xs_funding_shock_paper_tick.py": 85,
  "scripts/analytics/run_hl_xs_funding_vr_paper_tick.py": 91,

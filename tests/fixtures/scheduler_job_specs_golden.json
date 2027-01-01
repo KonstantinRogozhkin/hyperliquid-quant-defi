@@ -3092,22 +3092,7 @@
    },
    {
     "name": "mm_calibration",
-    "description": "Avellaneda-Stoikov Empirical Kappa WS Calibration (2h :18)",
-    "cron_expr": "18 */2 * * *",
-    "minutes": [18],
-    "hours": [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22],
-    "timeout_s": 480,
-    "readonly": true,
-    "bootstrap_eligible": true,
-    "retries": null,
-    "minute_seconds": [],
-    "minute_max_catchup_lag_s": [],
-    "ledger_lock_name": null,
-    "plane": "batch",
-    "is_enabled": [true, "active"],
-    "has_required_credentials": [true, "active"],
-    "command": ["<PYTHON>", "<ROOT>/scripts/analytics/run_hl_mm_calibration.py", "--coins", "AUTO", "--duration-sec", "abc", "--horizon-sec", "5.0", "--adverse-horizon-sec", "30.0", "--ws-network", "mainnet", "--min-book-spread-bps", "1.2", "--capture-dir", "<DATA>/paper/hl_mm_calibration", "--hip3-growth-mode", "--sync-paper-universe"],
-    "command_telegram": null
+    "same_as_baseline": true
    },
    {
     "name": "boros_paper",

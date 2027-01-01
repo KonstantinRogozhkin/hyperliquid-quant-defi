@@ -32,7 +32,9 @@ from hl_quant import hl_testnet_executor as ex  # noqa: E402
 from hl_quant.execution.mm_testnet_halted import halted_status_payload, refresh_ledger  # noqa: E402
 from hl_quant import mm_testnet_ledger as mtl  # noqa: E402
 from hl_quant import paper_tracker as pt  # noqa: E402
+from hl_quant.apps.testnet_executor.config import MM_REFUSAL, env_testnet_limit, unreadable_numbers  # noqa: E402
 from hl_quant.common.dotenv import load_dotenv as _load_dotenv  # noqa: E402
+from hl_quant.risk.testnet_limits import number_or_nan  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -117,15 +119,11 @@ def main(
     min_half_spread_bps: float = typer.Option(2.5, help="Floor on half-spread in bps (>= maker fee + edge)"),
     requote_threshold_bps: float = typer.Option(1.0, help="Price move threshold in bps before modify/replace"),
     hip3_growth_mode: bool = typer.Option(
-        True,
-        "--hip3-growth-mode/--no-hip3-growth-mode",
-        envvar="HL_MM_HIP3_GROWTH_MODE",
+        True, "--hip3-growth-mode/--no-hip3-growth-mode", envvar="HL_MM_HIP3_GROWTH_MODE",
         help="Enable HIP-3 Growth Mode 0.30 bps maker fee tier",
     ),
     min_book_spread_bps: float = typer.Option(
-        5.0,
-        "--min-book-spread-bps",
-        envvar="HL_MM_MIN_BOOK_SPREAD_BPS",
+        5.0, "--min-book-spread-bps", envvar="HL_MM_MIN_BOOK_SPREAD_BPS", parser=number_or_nan,
         help="Minimum L2 book spread in bps to quote (0 disables)",
     ),
     replay_l2: Path | None = typer.Option(None, help="Optional local L2 parquet file for offline replay"),
@@ -134,15 +132,12 @@ def main(
     data_root: Path | None = typer.Option(None, "--data-root", help="Optional data root containing circuit_breaker.json (defaults to output_dir.parent)"),
     telegram: bool = typer.Option(False, help="Send Rich HTML MM session report to Telegram"),
     live_ledger: bool = typer.Option(
-        True,
-        "--live-ledger/--no-live-ledger",
+        True, "--live-ledger/--no-live-ledger",
         help="With --execute-testnet: read the MM sub-account from Testnet after the session and update ledger.json/ticks.parquet",
     ),
     max_drawdown_pct: float = typer.Option(
-        mtl.DEFAULT_MAX_DRAWDOWN_PCT,
-        "--max-drawdown-pct",
-        envvar="HL_MM_TESTNET_MAX_DD_PCT",
-        help="Latch the live MM halt when P&L falls this far (% of net flows) below its peak",
+        mtl.DEFAULT_MAX_DRAWDOWN_PCT, "--max-drawdown-pct", envvar="HL_MM_TESTNET_MAX_DD_PCT", parser=number_or_nan,
+        help="Latch the live MM halt when P&L falls this far (% of net flows) below its peak, at most 20",
     ),
 ) -> None:
     if benchmark_latency:
@@ -151,6 +146,9 @@ def main(
         return
 
     _load_dotenv(ROOT / ".env")
+    unreadable = unreadable_numbers(HL_MM_TESTNET_MAX_DD_PCT=max_drawdown_pct, HL_MM_TESTNET_MIN_BOOK_SPREAD_BPS=min_book_spread_bps)
+    if unreadable and not execute_testnet: raise typer.BadParameter(MM_REFUSAL)
+    max_drawdown_pct = env_testnet_limit("HL_MM_TESTNET_MAX_DD_PCT", max_drawdown_pct, mtl.DEFAULT_MAX_DRAWDOWN_PCT, opens_positions=False)
     params = mm.ASParams(
         gamma=gamma,
         kappa=kappa,
@@ -199,9 +197,11 @@ def main(
             if not halted:
                 halted, cb_reason = cb.is_entries_halted(eff_data_root)
                 halt_reason = f"circuit_breaker:{cb_reason}"
-            if halted:
-                closer = make_adapter if flatten_on_exit else None
-                typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, halt_reason, live_ledger, max_drawdown_pct, closer))); return
+            if halted or unreadable:  # no quotes, but what a cut-off session left is closed and the ledger read
+                closer, why = make_adapter if flatten_on_exit else None, halt_reason if halted else "unreadable_setting"
+                typer.echo(json.dumps(halted_status_payload(output_dir, mm_acct.address, why, live_ledger, max_drawdown_pct, closer)))
+                if halted: return
+                raise typer.BadParameter(MM_REFUSAL)
             adapter = make_adapter()
             account_addr = mm_acct.address
         else:

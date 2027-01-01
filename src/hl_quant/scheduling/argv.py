@@ -11,6 +11,9 @@ Where a default lives:
 * ``env_value`` / ``env_nonblank`` / ``env_optional`` / ``env_toggle``: here in code. The whole
   ``HL_TESTNET_*`` surface, execution switches and boolean toggles stay in code and never move to YAML
   (``SCHEDULER_DEFAULTS_DENIED_ENV_TOKENS``, ``SECURITY.md``).
+
+A number of the production compose file that nobody can read becomes its production default here
+(``env_check.argv_number``), so a typo does not stop the job.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Callable, TypeAlias
 
 from hl_quant.common.env import env_bool_strict, env_raw, env_str
 from hl_quant.scheduling.common import _env_flag
+from hl_quant.scheduling.env_check import argv_number
 
 
 def resolve_param(param_defaults: Mapping[str, str], name: str) -> str:
@@ -30,7 +34,7 @@ def resolve_param(param_defaults: Mapping[str, str], name: str) -> str:
         default = param_defaults[name]
     except KeyError:
         raise KeyError(f"scheduler_param_default_missing:{name}") from None
-    return env_raw(name, default)
+    return argv_number(name, env_raw(name, default))
 
 
 @dataclass(frozen=True)
@@ -81,7 +85,7 @@ def _env_toggle(
 
 def _env_optional(flag: str, name: str, default: str = "") -> list[str]:
     """``[flag, value]``, or nothing when the value (the env var, else ``default``) is blank."""
-    raw = env_raw(name, default).strip()
+    raw = argv_number(name, env_raw(name, default).strip())
     return [flag, raw] if raw else []
 
 
@@ -115,12 +119,12 @@ def param_nonblank(flag: str, name: str) -> ArgvBuilder:
 
 def env_value(name: str, default: str) -> ArgvBuilder:
     """The env var exactly as set, else ``default``."""
-    return lambda _ctx: [env_raw(name, default)]
+    return lambda _ctx: [argv_number(name, env_raw(name, default))]
 
 
 def env_nonblank(name: str, default: str) -> ArgvBuilder:
     """The stripped env var, else ``default`` (also when blank)."""
-    return lambda _ctx: [env_str(name, default)]
+    return lambda _ctx: [argv_number(name, env_str(name, default))]
 
 
 def env_optional(flag: str, name: str, default: str = "") -> ArgvBuilder:
