@@ -28,6 +28,8 @@ from hl_quant.apps.nmr_hedge.margin import (
     rebalance_venue_bar_4h,
     step_venue_bar_4h,
 )
+from hl_quant.apps.nmr_hedge.price_grid import PriceGrid
+from hl_quant.apps.nmr_hedge.signals import SignalDecision
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import write_json_atomic
 from hl_quant.common.state_io import exclusive_directory, read_state
@@ -111,6 +113,8 @@ def _config_fingerprint(cfg: NmrHedgeConfig) -> str:
     if cfg.nmr_hedge_mode == "funding_gated_reserve":
         payload["bybit_floor_headroom_mult"] = cfg.bybit_floor_headroom_mult
         payload["bybit_reserve_proxy_surplus_mult"] = cfg.bybit_reserve_proxy_surplus_mult
+    if cfg.grid_steps > 0:
+        payload |= {k: getattr(cfg, k) for k in ("grid_steps", "grid_step_log", "grid_nmr_cut", "grid_bear_cut")}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -384,6 +388,7 @@ def format_nmr_hedge_alert_html(new_state: dict[str, Any], reasons: list[str]) -
     bear_reg = str(dec.get("bear_regime") or "OFF")
     bar_utc = str(new_state.get("last_bar_utc") or "")
     book = "Counter-NMR V3" if dec.get("nmr_hedge_mode") == "funding_gated_reserve" else "Counter-NMR"
+    book += " Grid" if new_state.get("grid") else ""
     return (
         f"<h1>🛡 {book} Paper Alert</h1>"
         f"<ul>{items}</ul>"
@@ -395,6 +400,20 @@ def format_nmr_hedge_alert_html(new_state: dict[str, Any], reasons: list[str]) -
         f"<b>Цель NMR:</b> -{nmr_q:.1f} · <b>Прокси:</b> {proxy_flag} · <b>Bear CTA:</b> {html.escape(bear_reg)}</p>"
         "<footer>Read-only forward-paper (реальные ордера отключены)</footer>"
     )
+
+
+def _decide(
+    panel: MarketPanel, cfg: NmrHedgeConfig, bybit: VenueAccountState, hl: VenueAccountState, grid: PriceGrid
+) -> SignalDecision:
+    """Targets at the last close of ``panel`` for the book as it stands."""
+    decision = compute_live_target_positions(
+        panel,
+        cfg,
+        bybit_equity_usd=bybit.equity_usd,
+        hl_equity_usd=hl.equity_usd,
+        current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
+    )
+    return grid.apply(decision, bybit.equity_usd)
 
 
 @_serialized
@@ -432,6 +451,7 @@ def run_paper_tick(
     last_ms = int(state.get("last_bar_ms") or 0)
     started_at_ms = int(state.get("started_at_ms") or 0)
     continuity = _load_continuity_counts(state, last_ms, cfg, bybit)
+    grid = PriceGrid.from_checkpoint(cfg, state)
     bars_processed = 0
     collected_alerts: list[str] = []
     running_prev_state: dict[str, Any] | None = prev_state
@@ -443,13 +463,8 @@ def run_paper_tick(
         # First tick initializes the paper position at the latest closed bar close.
         started_at_ms = latest_ms
         px = {str(c): float(live_panel.close_4h[c].iloc[-1]) for c in live_panel.close_4h.columns}
-        decision = compute_live_target_positions(
-            live_panel,
-            cfg,
-            bybit_equity_usd=bybit.equity_usd,
-            hl_equity_usd=hl.equity_usd,
-            current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
-        )
+        grid.advance(px)
+        decision = _decide(live_panel, cfg, bybit, hl, grid)
         step_venue_bar_4h(
             bybit, px, px, px, px, {c: 0.0 for c in px},
             decision.bybit_target_signed_qty(cfg.bear_cta_venue),
@@ -504,13 +519,7 @@ def run_paper_tick(
             if live_panel.hl_funding_4h is not None
             else None
         )
-        decision = compute_live_target_positions(
-            live_panel,
-            cfg,
-            bybit_equity_usd=bybit.equity_usd,
-            hl_equity_usd=hl.equity_usd,
-            current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
-        )
+        decision = _decide(live_panel, cfg, bybit, hl, grid)
         for pos in new_positions:
             prev_i = max(0, pos - 1)
             prev_c = {str(c): float(live_panel.close_4h[c].iloc[prev_i]) for c in live_panel.close_4h.columns}
@@ -556,13 +565,8 @@ def run_paper_tick(
                 free_cash_earn_apr=cfg.free_cash_earn_apr,
                 conservative_intrabar_funding=True,
             )
-            decision = compute_live_target_positions(
-                sub_panel,
-                cfg,
-                bybit_equity_usd=bybit.equity_usd,
-                hl_equity_usd=hl.equity_usd,
-                current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
-            )
+            grid.advance(b_cl)
+            decision = _decide(sub_panel, cfg, bybit, hl, grid)
             rebalance_venue_bar_4h(
                 bybit, b_cl,
                 decision.bybit_target_signed_qty(cfg.bear_cta_venue),
@@ -613,6 +617,7 @@ def run_paper_tick(
         "bybit": _account_to_dict(bybit),
         "hyperliquid": _account_to_dict(hl),
         "last_decision": decision.to_dict(),
+        **grid.to_state(),
     }
     with stage_tick(cfg.cache_dir, _LEDGER_FILES) as stage:
         if bars_processed > 0:

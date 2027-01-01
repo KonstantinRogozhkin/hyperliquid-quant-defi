@@ -49,6 +49,6 @@ goes through `apps/forward_paper.py`, which publishes both files with `stage_tic
   version 2, do not roll back past this change.
 - Readers other than the ledger's own tick (API, metrics, the fund looking at its books) open the file directly and
   neither check nor upgrade it. A new format must keep the fields they use, or they must learn both versions first.
-- Files with another writer keep their own rules: `hl_xs_meta_combiner`, `hl_cex_dex_canary_dry`, `hl_nmr_hedge` and `hl_nmr_hedge_v3`,
+- Files with another writer keep their own rules: `hl_xs_meta_combiner`, `hl_cex_dex_canary_dry`, `hl_nmr_hedge*`,
   the market maker, the low-latency runner and Allora.
 - How to roll back and how to raise a version: section 2c of `docs/wiki/Operations-Crons-and-Runbook.md`.

@@ -220,4 +220,11 @@ def build_nmr_hedge_payload(
         "history": history,
         "history_count": len(history),
     }
+    grid = raw_state.get("grid")
+    if isinstance(grid, dict):
+        payload["grid"] = {
+            "anchor_px": _as_float(grid.get("anchor_px")),
+            "nmr_level": _as_int(grid.get("nmr_level"), 0),
+            "bear_index": _as_float(grid.get("bear_index")),
+        }
     return sanitize_fn(payload)

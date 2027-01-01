@@ -55,6 +55,7 @@
 |  | `forward_paper_tracker` | `50 */4 * * *` | OOS-проверка кандидатов C3 |
 |  | `nmr_hedge_paper` | `7 */4 * * *` | Бумажный журнал хеджа Counter-NMR (`Bybit UTA` + `HL Bear CTA`, 0% фонда) |
 |  | `nmr_hedge_v3_paper` | `13 */4 * * *` | Тот же хедж с резервом маржи на Bybit, под наблюдением (0% фонда) |
+|  | `nmr_hedge_v3_grid_paper` | `17 */4 * * *` | V3 с ценовой сеткой на шортах NMR и Bear CTA, под наблюдением (0% фонда) |
 | **Быстрые выходы** | `carry_risk_monitor` | `12,42 * * * *` | Carry-книги, только выход |
 |  | `stat_arb_exit_monitor` | `14,44,59 * * * *` | Stat-Arb, только выход |
 | **Данные и сканеры** | `market_snapshot` | `50 * * * *` | Рынки Hyperliquid и прогноз фандинга |

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 from collections import Counter
 import re
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from hl_quant.common.env import expose_account_address
 from hl_quant.api.context import ApiContext
 from hl_quant.api.execution_dry_run import read_execution_dry_run
+from hl_quant.portfolio.nmr_hedge_desk import NMR_HEDGE_BOOKS
 
 
 def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
@@ -30,13 +31,14 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
     def nmr_hedge_status(
         response: Response,
         max_history: int = Query(default=180, ge=1),
-        strategy: Literal["nmr_hedge_paper", "nmr_hedge_v3_paper"] = Query(default="nmr_hedge_paper"),
+        strategy: str = Query(default="nmr_hedge_paper", json_schema_extra={"enum": [*NMR_HEDGE_BOOKS]}),
     ) -> dict[str, Any]:
         """Read-only Counter-NMR forward-paper hedge state and ledger history."""
         from hl_quant.api.nmr_hedge import build_nmr_hedge_payload
-        from hl_quant.portfolio.nmr_hedge_desk import NMR_HEDGE_BOOKS
 
         api._no_store(response)
+        if strategy not in NMR_HEDGE_BOOKS:
+            raise HTTPException(status_code=422, detail="Unknown Counter-NMR book")
         eff_max = min(int(max_history), 500)
         return _cached_subroute(
             f"{strategy}:{eff_max}",

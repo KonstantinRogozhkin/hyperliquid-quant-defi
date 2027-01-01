@@ -247,6 +247,7 @@ _BATCH_EXTRA_CACHE_PATHS: tuple[str, ...] = (
     "hl_order_ledger/shadow_summary.json",
     "hl_nmr_hedge/ledger.jsonl",
     "hl_nmr_hedge_v3/ledger.jsonl",
+    "hl_nmr_hedge_v3_grid/ledger.jsonl",
 )
 
 # Full non-SLA cache catalog (union of batch + realtime v2 paths) preserved for contract checks.

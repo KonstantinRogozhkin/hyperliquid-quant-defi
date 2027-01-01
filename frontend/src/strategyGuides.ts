@@ -958,6 +958,45 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Цена резерва — меньший шорт: в обычные месяцы V3 закрывает меньшую часть падения. Скачок цены внутри одного 4-часового бара всё ещё может дойти до порога и закрыть позицию. Только бумажный режим и та же 30-дневная проверка, что хедж действительно работал.",
     },
   },
+  nmr_hedge_v3_grid_paper: {
+    group: "hedge",
+    tagline: {
+      en: "V3 that takes profit like a grid bot: it closes the shorts in steps as the price falls and opens them again as it rises.",
+      ru: "V3, которая фиксирует прибыль как сеточный бот: закрывает шорты шагами, пока цена падает, и открывает снова, когда она растёт.",
+    },
+    neutrality: {
+      en: "Observation book — 0% of the fund. It follows the same 112.16 NMR as the other two Counter-NMR hedges, so they must not be added up.",
+      ru: "Портфель под наблюдением — 0% фонда. Он защищает те же 112,16 NMR, что и два других хеджа Counter-NMR, поэтому складывать их нельзя.",
+    },
+    howItWorks: {
+      en: "The signals, the margin reserve and the schedule are those of V3. Two grids are added. NMR: every 5% below the price of the first day takes a twelfth off the short, down to half of it after six steps; the same steps back up restore it. Market: every 5% that BTC, ETH and SOL fall from the entry of the Hyperliquid short closes a sixth of that short. The grids never make a short larger than in V3.",
+      ru: "Сигналы, резерв маржи и расписание те же, что у V3. Добавлены две сетки. NMR: каждые 5% ниже цены первого дня убирают двенадцатую часть шорта, после шести шагов остаётся половина; на обратном пути те же шаги его возвращают. Рынок: каждые 5% падения BTC, ETH и SOL от входа закрывают шестую часть шорта на Hyperliquid. Больше, чем в V3, шорт из-за сеток не бывает.",
+    },
+    howItEarns: {
+      en: [
+        "Takes part of the profit before a rebound: small coins often return after a fall.",
+        "Closes the market short on the way down instead of waiting for the trend signal to end after the bounce.",
+        "Is still insurance: in history the average year stays slightly negative.",
+      ],
+      ru: [
+        "Забирает часть прибыли до отскока: небольшие монеты после падения часто возвращаются.",
+        "Закрывает шорт рынка по пути вниз, а не ждёт конца трендового сигнала уже после отскока.",
+        "Остаётся страховкой: на истории средний год немного отрицательный.",
+      ],
+    },
+    example: {
+      en: "The book starts with NMR at $7 and a short of 73 NMR. At $6 three steps are done and the wanted share is 56% of the tokens instead of 75%. If NMR returns to $7, the short is restored.",
+      ru: "Портфель стартует при цене NMR $7 с шортом 73 NMR. При $6 пройдено три шага, и нужная доля шорта 56% токенов вместо 75%. Если NMR вернётся к $7, шорт восстановится.",
+    },
+    whenItShines: {
+      en: "NMR and the market swing widely but come back.",
+      ru: "NMR и рынок сильно колеблются, но возвращаются.",
+    },
+    risksAndGuards: {
+      en: "The price is a weaker hedge in a one-way crash: the short is smaller exactly when the fall continues. The grid of NMR is tied to the first price and does not move. Few market downtrends stand behind the second grid, so its benefit is less certain. Paper only, with the same 30-day check.",
+      ru: "Цена сетки — более слабая защита в безостановочном обвале: шорт меньше как раз тогда, когда падение продолжается. Сетка NMR привязана к первой цене и не сдвигается. За второй сеткой стоит мало рыночных спадов, поэтому её польза доказана слабее. Только бумажный режим и та же 30-дневная проверка.",
+    },
+  },
 };
 
 /** Full guides in the display order defined by `STRATEGY_GUIDE_META`. */

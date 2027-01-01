@@ -155,6 +155,14 @@ export const STRATEGY_GUIDE_META = [
     },
   },
   {
+    id: "nmr_hedge_v3_grid_paper",
+    hasDetailModal: true,
+    title: {
+      en: "Counter-NMR V3 Grid (Two Price Grids)",
+      ru: "Counter-NMR V3 Grid (две ценовые сетки)",
+    },
+  },
+  {
     id: "hyperevm_yield_stack",
     hasDetailModal: false,
     title: {
