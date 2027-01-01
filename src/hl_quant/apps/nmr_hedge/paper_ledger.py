@@ -403,9 +403,15 @@ def format_nmr_hedge_alert_html(new_state: dict[str, Any], reasons: list[str]) -
 
 
 def _decide(
-    panel: MarketPanel, cfg: NmrHedgeConfig, bybit: VenueAccountState, hl: VenueAccountState, grid: PriceGrid
+    panel: MarketPanel,
+    cfg: NmrHedgeConfig,
+    bybit: VenueAccountState,
+    hl: VenueAccountState,
+    grid: PriceGrid,
+    *,
+    new_bar: dict[str, float] | None = None,
 ) -> SignalDecision:
-    """Targets at the last close of ``panel`` for the book as it stands."""
+    """Targets at the last close of ``panel`` for the book as it stands. ``new_bar``: that close, when the grid has not seen it."""
     decision = compute_live_target_positions(
         panel,
         cfg,
@@ -413,7 +419,7 @@ def _decide(
         hl_equity_usd=hl.equity_usd,
         current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
     )
-    return grid.apply(decision, bybit.equity_usd)
+    return grid.apply(decision, bybit.equity_usd) if new_bar is None else grid.step(new_bar, decision, bybit.equity_usd)
 
 
 @_serialized
@@ -463,8 +469,7 @@ def run_paper_tick(
         # First tick initializes the paper position at the latest closed bar close.
         started_at_ms = latest_ms
         px = {str(c): float(live_panel.close_4h[c].iloc[-1]) for c in live_panel.close_4h.columns}
-        grid.advance(px)
-        decision = _decide(live_panel, cfg, bybit, hl, grid)
+        decision = _decide(live_panel, cfg, bybit, hl, grid, new_bar=px)
         step_venue_bar_4h(
             bybit, px, px, px, px, {c: 0.0 for c in px},
             decision.bybit_target_signed_qty(cfg.bear_cta_venue),
@@ -565,8 +570,7 @@ def run_paper_tick(
                 free_cash_earn_apr=cfg.free_cash_earn_apr,
                 conservative_intrabar_funding=True,
             )
-            grid.advance(b_cl)
-            decision = _decide(sub_panel, cfg, bybit, hl, grid)
+            decision = _decide(sub_panel, cfg, bybit, hl, grid, new_bar=b_cl)
             rebalance_venue_bar_4h(
                 bybit, b_cl,
                 decision.bybit_target_signed_qty(cfg.bear_cta_venue),

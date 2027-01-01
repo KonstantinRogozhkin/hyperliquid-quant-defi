@@ -24,7 +24,7 @@ _EPS = 1e-9  # a price exactly on a level has reached it
 
 @dataclass
 class PriceGrid:
-    """State of both grids between two bars. ``advance`` takes a new close, ``apply`` shrinks the targets of that close."""
+    """State of both grids between two bars. ``step`` takes a new bar; ``apply`` shrinks targets and never changes the state."""
 
     cfg: NmrHedgeConfig
     anchor_px: float = 0.0
@@ -39,6 +39,8 @@ class PriceGrid:
         if cfg.grid_steps <= 0 or not state:
             return cls(cfg)
         raw = state.get("grid")
+        if not isinstance(raw, dict):
+            raise ValueError(f"Missing or invalid price grid in the checkpoint: {raw!r}")
         try:
             anchor, level = float(raw["anchor_px"]), int(raw["nmr_level"])
             index = None if raw["bear_index"] is None else float(raw["bear_index"])
@@ -56,8 +58,19 @@ class PriceGrid:
             return {}
         return {"grid": {"anchor_px": self.anchor_px, "nmr_level": self.nmr_level, "bear_index": self.bear_index, "marks": dict(self.marks)}}
 
+    def step(self, close: Mapping[str, float], decision: SignalDecision, bybit_equity_usd: float) -> SignalDecision:
+        """Move both grids to a new bar close and return its targets. Once per bar, bars in their order: the signal of a
+        later bar must not open or close an episode of the Bear CTA before the bars in between."""
+        self.advance(close)
+        short = any(q > 0.0 for q in decision.bear_targets_short_qty.values())
+        if not short:
+            self.bear_index = None
+        elif self.bear_index is None:
+            self.bear_index = 1.0
+        return self.apply(decision, bybit_equity_usd)
+
     def advance(self, close: Mapping[str, float]) -> None:
-        """Move both grids to a new bar close. Call once per bar."""
+        """Take the prices of a new bar; the part of ``step`` that needs no signal."""
         if self.cfg.grid_steps <= 0:
             return
         if self.marks is None:
@@ -82,12 +95,9 @@ class PriceGrid:
         return 1.0 - self.cfg.grid_bear_cut * level / self.cfg.grid_steps
 
     def apply(self, decision: SignalDecision, bybit_equity_usd: float) -> SignalDecision:
-        """Targets of the last bar with the grid on. Repeating it on the same bar gives the same answer."""
+        """Targets with the grid as it stands. Changes nothing, so it can be asked at any time."""
         if self.cfg.grid_steps <= 0:
             return decision
-        active = any(q > 0.0 for q in decision.bear_targets_short_qty.values())
-        self.bear_index = (self.bear_index or 1.0) if active else None
-
         cfg, spec, px = self.cfg, BYBIT_RISK_SPECS["NMR"], decision.nmr_mark_price
         wanted = cfg.nmr_total_tokens * cfg.nmr_base_hedge_ratio * self.nmr_share
         qty = min(decision.nmr_target_short_qty, round_qty_step(wanted, spec.qty_step, spec.min_qty))

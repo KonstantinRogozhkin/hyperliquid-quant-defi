@@ -287,9 +287,17 @@ class BacktestResult:
 
 
 def _decide_bar(
-    row: dict[Any, Any], ts: pd.Timestamp, close: dict[str, float], cfg: NmrHedgeConfig, bybit: VenueAccountState, hl: VenueAccountState, grid: PriceGrid
+    row: dict[Any, Any],
+    ts: pd.Timestamp,
+    close: dict[str, float],
+    cfg: NmrHedgeConfig,
+    bybit: VenueAccountState,
+    hl: VenueAccountState,
+    grid: PriceGrid,
+    *,
+    new_bar: bool = False,
 ) -> SignalDecision:
-    """Targets at one bar close for the accounts as they stand."""
+    """Targets at one bar close for the accounts as they stand. ``new_bar``: the grid has not seen this close yet."""
     decision = compute_target_positions_from_row(
         {str(k): float(v) for k, v in row.items()},
         close,
@@ -300,7 +308,7 @@ def _decide_bar(
         as_of_ms=int(ts.timestamp() * 1000),
         as_of_utc=ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
-    return grid.apply(decision, bybit.equity_usd)
+    return grid.step(close, decision, bybit.equity_usd) if new_bar else grid.apply(decision, bybit.equity_usd)
 
 
 def run_backtest(
@@ -361,8 +369,7 @@ def run_backtest(
     start_tot = start_nmr_usd + start_hedge_usd
 
     grid = PriceGrid(cfg)
-    grid.advance(px0)
-    decision = _decide_bar(ind_records[0], idx[0], px0, cfg, bybit, hl, grid)
+    decision = _decide_bar(ind_records[0], idx[0], px0, cfg, bybit, hl, grid, new_bar=True)
     step_venue_bar_4h(
         bybit, px0, px0, px0, px0, {c: 0.0 for c in close_np},
         decision.bybit_target_signed_qty(cfg.bear_cta_venue),
@@ -415,8 +422,7 @@ def run_backtest(
             conservative_intrabar_funding=True,
         )
         # 2. Size close-of-bar targets using UPDATED post-mark equities and held quantities.
-        grid.advance(b_cl)
-        cur_decision = _decide_bar(ind_records[t], idx[t], b_cl, cfg, bybit, hl, grid)
+        cur_decision = _decide_bar(ind_records[t], idx[t], b_cl, cfg, bybit, hl, grid, new_bar=True)
         # 3. Execute rebalance unless an intrabar stop/liquidation/deleverage already fired on this bar.
         rebalance_venue_bar_4h(
             bybit, b_cl,

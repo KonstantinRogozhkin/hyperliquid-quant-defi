@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import replace
+from itertools import pairwise
 import json
 from pathlib import Path
 from typing import Any
@@ -63,24 +65,15 @@ def test_bear_grid_starts_over_with_every_episode() -> None:
     panel = _falling_market(400)
     short = compute_live_target_positions(panel, CFG, bybit_equity_usd=1_500.0, hl_equity_usd=709.0)
     flat = replace(short, bear_targets_short_qty={c: 0.0 for c in short.bear_targets_short_qty})
-    assert sum(short.bear_targets_short_qty.values()) > 0.0
+    full = short.bear_targets_notional_usd["BTC"]
+    assert full > 0.0
 
-    grid = PriceGrid(CFG)
-    grid.advance(_close(7.0, 1.0))
-    assert grid.apply(short, 1_500.0).bear_targets_short_qty == short.bear_targets_short_qty  # the entry: a full short
-    grid.advance(_close(7.0, 0.90))  # two steps below it
-    assert grid.bear_share == pytest.approx(4 / 6)
-    assert grid.apply(short, 1_500.0).bear_targets_notional_usd["BTC"] == pytest.approx(short.bear_targets_notional_usd["BTC"] * 4 / 6, rel=0.01)
-    grid.advance(_close(7.0, 1.0))
-    assert grid.bear_share == 1.0  # refilled
-    grid.advance(_close(7.0, 0.5))
-    assert sum(grid.apply(short, 1_500.0).bear_targets_short_qty.values()) == 0.0  # all taken, the episode goes on
-    assert grid.bear_index == pytest.approx(0.5)
-    grid.apply(flat, 1_500.0)
-    assert grid.bear_index is None
-    grid.advance(_close(7.0, 0.4))
-    grid.apply(short, 1_500.0)
-    assert grid.bear_share == 1.0  # a new entry at the lower price
+    grid, left = PriceGrid(CFG), []
+    for index, signal in ((1.0, flat), (0.8, short), (0.8 * 0.9, short), (0.8, short), (0.4, short), (0.4, flat), (0.3, short)):
+        left.append(grid.step(_close(7.0, index), signal, 1_500.0).bear_targets_notional_usd["BTC"] / full)
+    # no short | entry at the close of a falling bar: full | two steps lower | refilled | all taken | exit | a new entry: full
+    assert left == pytest.approx([0.0, 1.0, 4 / 6, 1.0, 0.0, 0.0, 1.0], abs=0.01)
+    assert grid.bear_index == 1.0
 
 
 def test_grid_only_makes_targets_smaller_and_is_repeatable() -> None:
@@ -89,8 +82,9 @@ def test_grid_only_makes_targets_smaller_and_is_repeatable() -> None:
     grid = PriceGrid(CFG)
     grid.advance(_close(7.0))
     grid.advance(_close(5.0))
+    before = replace(grid)
     once, twice = grid.apply(full, 1_500.0), grid.apply(full, 1_500.0)
-    assert once == twice
+    assert once == twice and grid == before  # asking for targets changes nothing
     assert once.nmr_target_short_qty == 42.0 < full.nmr_target_short_qty  # half of 84.1 in whole lots
     assert once.nmr_target_notional_usd == pytest.approx(42.0 * full.nmr_mark_price)
     assert once.nmr_squeeze_mult_to_liq is not None and full.nmr_squeeze_mult_to_liq is not None
@@ -162,3 +156,25 @@ def test_three_books_live_side_by_side(tmp_path: Path, monkeypatch: pytest.Monke
     assert payload["grid"]["nmr_level"] == states["hl_nmr_hedge_v3_grid"]["grid"]["nmr_level"] > 0
     assert "grid" not in client.get("/api/v1/nmr-hedge").json()
     assert client.get(f"/api/v1/strategies/{GRID}").json()["updates"][0]["title_en"].startswith("Counter-NMR V3 Grid")
+
+
+def test_bear_entry_and_exit_do_not_depend_on_when_the_worker_ran(tmp_path: Path) -> None:
+    """The latest signal must not open or close an episode before the bars in between are replayed (review of #571)."""
+    t = np.arange(480)
+    wave = np.exp(-0.0022 * np.minimum(t, 420) + 0.0045 * np.clip(t - 420, 0, None))  # a downtrend that turns: the CTA flickers
+    panel = _make_panel(480, maj_prices={"BTC": 50_000.0 * wave, "ETH": 2_000.0 * wave, "SOL": 100.0 * wave})
+    frames = ("open_4h", "high_4h", "low_4h", "close_4h", "funding_4h")
+
+    def run(name: str, stops: Iterable[int]) -> list[dict[str, Any]]:
+        cfg = replace(CFG, cache_dir=tmp_path / name)
+        return [run_paper_tick(cfg, panel=replace(panel, **{f: getattr(panel, f).iloc[:b] for f in frames})) for b in stops]
+
+    each = run("each bar", range(425, 481))
+    index = [book["grid"]["bear_index"] for book in each]
+    entries = [b for a, b in pairwise(index) if a is None and b is not None]
+    assert entries == [1.0, 1.0, 1.0]  # every entry is the start of its own grid
+    assert sum(b is None and a is not None for a, b in pairwise(index)) == 4
+
+    for name, stops in (("two days late", (*range(425, 480, 12), 480)), ("a week late", (425, 480))):
+        late = run(name, stops)[-1]
+        assert late["grid"] == each[-1]["grid"] and late["hyperliquid"] == each[-1]["hyperliquid"], name
