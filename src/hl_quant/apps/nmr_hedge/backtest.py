@@ -223,6 +223,58 @@ def _numerai_stake_sensitivity(cfg: NmrHedgeConfig, nmr_end_px: float) -> list[d
     return out
 
 
+@dataclass
+class _HedgeContinuityTracker:
+    """Tracks Bybit hedge continuity and floor-disablement bars across a backtest."""
+
+    active_hedge_bars: int = 0
+    direct_nmr_bars: int = 0
+    disabled_floor_bars: int = 0
+
+    def record(self, bybit: VenueAccountState, cfg: NmrHedgeConfig) -> None:
+        if abs(bybit.positions_qty.get("NMR", 0.0)) > 1e-12:
+            self.direct_nmr_bars += 1
+            self.active_hedge_bars += 1
+        elif any(abs(bybit.positions_qty.get(c, 0.0)) > 1e-12 for c in MAJOR_ASSETS):
+            self.active_hedge_bars += 1
+        if cfg.bybit_min_equity_floor_usd > 0.0 and bybit.equity_usd <= cfg.bybit_min_equity_floor_usd:
+            self.disabled_floor_bars += 1
+
+    def to_summary(self, total_bars: int) -> dict[str, Any]:
+        denom = float(max(1, total_bars))
+        return {
+            "active_hedge_pct": round((self.active_hedge_bars / denom) * 100.0, 2),
+            "direct_nmr_hedge_pct": round((self.direct_nmr_bars / denom) * 100.0, 2),
+            "disabled_floor_bars": int(self.disabled_floor_bars),
+            "disabled_floor_pct": round((self.disabled_floor_bars / denom) * 100.0, 2),
+        }
+
+
+def _build_hl_summary_with_notes(
+    hl: VenueAccountState,
+    panel: MarketPanel,
+    cfg: NmrHedgeConfig,
+    hl_actual_coverage_pct: float,
+) -> tuple[dict[str, Any], list[str]]:
+    hl_summary: dict[str, Any] = dict(hl.to_summary())
+    extra_notes: list[str] = []
+    if cfg.bear_cta_venue != "hyperliquid":
+        hl_summary["funding_source"] = "unused"
+    elif panel.hl_funding_4h is None or hl_actual_coverage_pct <= 0.0:
+        hl_summary["funding_source"] = f"{panel.dataset_name}_perp_funding_proxy"
+        extra_notes.append(f"Hyperliquid sleeve uses {panel.dataset_name} perp funding as a cross-venue proxy.")
+    elif hl_actual_coverage_pct >= 99.9:
+        hl_summary["funding_source"] = "hyperliquid_actual"
+        hl_summary["hl_funding_coverage_pct"] = round(hl_actual_coverage_pct, 1)
+    else:
+        hl_summary["funding_source"] = "hyperliquid_actual_plus_proxy"
+        hl_summary["hl_funding_coverage_pct"] = round(hl_actual_coverage_pct, 1)
+        extra_notes.append(
+            f"Hyperliquid sleeve uses actual funding ({hl_actual_coverage_pct:.1f}% covered) with {panel.dataset_name} proxy pre-listing."
+        )
+    return hl_summary, extra_notes
+
+
 @dataclass(frozen=True)
 class BacktestResult:
     """Complete audited backtest output with daily return series and exact last-bar decision."""
@@ -258,7 +310,7 @@ def run_backtest(
     bybit_bands = {"NMR": cfg.nmr_rebalance_band_tokens}
     bybit_usd_bands = (
         {c: cfg.nmr_proxy_rebalance_band_usd for c in MAJOR_ASSETS}
-        if cfg.nmr_hedge_mode == "funding_gated_proxy"
+        if cfg.nmr_hedge_mode in ("funding_gated_proxy", "funding_gated_reserve")
         else None
     )
 
@@ -266,6 +318,7 @@ def run_backtest(
     bybit_eq_arr = np.zeros(n, dtype=np.float64)
     hl_eq_arr = np.zeros(n, dtype=np.float64)
     nmr_short_arr = np.zeros(n, dtype=np.float64)
+    continuity = _HedgeContinuityTracker()
 
     close_np = {c: panel.close_4h[c].to_numpy(dtype=np.float64) for c in panel.close_4h.columns}
     high_np = {c: panel.high_4h[c].to_numpy(dtype=np.float64) for c in panel.high_4h.columns}
@@ -321,6 +374,7 @@ def run_backtest(
     bybit_eq_arr[0] = bybit.equity_usd
     hl_eq_arr[0] = hl.equity_usd
     nmr_short_arr[0] = abs(bybit.positions_qty.get("NMR", 0.0))
+    continuity.record(bybit, cfg)
 
     last_decision = decision
     for t in range(1, n):
@@ -381,6 +435,7 @@ def run_backtest(
         bybit_eq_arr[t] = bybit.equity_usd
         hl_eq_arr[t] = hl.equity_usd
         nmr_short_arr[t] = abs(bybit.positions_qty.get("NMR", 0.0))
+        continuity.record(bybit, cfg)
         last_decision = cur_decision
 
     # Compute exact last-bar decision with FINAL venue equities (matches compute_live_target_positions).
@@ -434,22 +489,7 @@ def run_backtest(
         }
     )
 
-    hl_summary = hl.to_summary()
-    extra_notes: list[str] = []
-    if cfg.bear_cta_venue != "hyperliquid":
-        hl_summary["funding_source"] = "unused"
-    elif panel.hl_funding_4h is None or hl_actual_coverage_pct <= 0.0:
-        hl_summary["funding_source"] = f"{panel.dataset_name}_perp_funding_proxy"
-        extra_notes.append(f"Hyperliquid sleeve uses {panel.dataset_name} perp funding as a cross-venue proxy.")
-    elif hl_actual_coverage_pct >= 99.9:
-        hl_summary["funding_source"] = "hyperliquid_actual"
-        hl_summary["hl_funding_coverage_pct"] = round(hl_actual_coverage_pct, 1)
-    else:
-        hl_summary["funding_source"] = "hyperliquid_actual_plus_proxy"
-        hl_summary["hl_funding_coverage_pct"] = round(hl_actual_coverage_pct, 1)
-        extra_notes.append(
-            f"Hyperliquid sleeve uses actual funding ({hl_actual_coverage_pct:.1f}% covered) with {panel.dataset_name} proxy pre-listing."
-        )
+    hl_summary, extra_notes = _build_hl_summary_with_notes(hl, panel, cfg, hl_actual_coverage_pct)
 
     summary: dict[str, Any] = {
         "name": name,
@@ -464,6 +504,8 @@ def run_backtest(
         "total_pnl_usd": round(end_tot - start_tot, 2),
         "nmr_pnl_usd": round(float(nmr_eq.iloc[-1] - start_nmr_usd), 2),
         "hedge_pnl_usd": round(end_hedge - start_hedge_usd, 2),
+        "bybit_pnl_usd": round(bybit.equity_usd - cfg.bybit_usdt_capital, 2),
+        "hl_pnl_usd": round(hl.equity_usd - cfg.hl_usdt_capital, 2),
         "total_sharpe": round(_sharpe_from_returns(tot_ret_d), 3),
         "hedge_sharpe": round(_sharpe_from_returns(hedge_ret_d), 3),
         "total_max_dd_usd": round(dd_usd, 2),
@@ -471,6 +513,7 @@ def run_backtest(
         "hedge_max_dd_usd": round(hedge_dd_usd, 2),
         "hedge_max_dd_pct": round(hedge_dd_pct, 2),
         "avg_nmr_short_tokens": round(float(nmr_short_arr.mean()), 2),
+        **continuity.to_summary(n),
         "max_nmr_high_to_start_ratio": round(max_nmr_ratio, 2),
         "bybit": bybit.to_summary(),
         "hyperliquid": hl_summary,

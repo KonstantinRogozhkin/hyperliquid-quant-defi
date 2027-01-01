@@ -250,13 +250,15 @@ def compute_target_positions_from_row(
             squeeze_throttled = True
         else:
             raw_ratio = cfg.nmr_base_hedge_ratio
-    elif cfg.nmr_hedge_mode == "funding_gated_proxy":
+    elif cfg.nmr_hedge_mode in ("funding_gated_proxy", "funding_gated_reserve"):
         if nmr_f24_apr >= cfg.nmr_funding_gate_min_apr_pct:
             raw_ratio = cfg.nmr_base_hedge_ratio
         else:
             raw_ratio = 0.0
             nmr_proxy_active = True
 
+    reserve_mode = cfg.nmr_hedge_mode == "funding_gated_reserve"
+    surplus_equity_usd = max(0.0, bybit_equity_usd - cfg.bybit_min_equity_floor_usd)
     raw_qty = round_qty_step(cfg.nmr_total_tokens * raw_ratio, nmr_spec.qty_step, nmr_spec.min_qty)
     safe_cap_qty = max_safe_short_qty(
         bybit_equity_usd,
@@ -266,15 +268,36 @@ def compute_target_positions_from_row(
         nmr_spec.qty_step,
         nmr_spec.min_qty,
     )
+    if reserve_mode:
+        floor_cap_qty = max_safe_short_qty(
+            surplus_equity_usd,
+            nmr_px,
+            nmr_spec.mmr,
+            cfg.bybit_floor_headroom_mult,
+            nmr_spec.qty_step,
+            nmr_spec.min_qty,
+        )
+        effective_cap_qty = min(safe_cap_qty, floor_cap_qty)
+    else:
+        effective_cap_qty = safe_cap_qty
+
     if cfg.bybit_min_equity_floor_usd > 0.0 and bybit_equity_usd <= cfg.bybit_min_equity_floor_usd:
         nmr_qty = 0.0
-        nmr_capped = raw_qty > 0.0
+        nmr_capped = raw_qty > 0.0 or nmr_proxy_active
+        nmr_proxy_active = False
     elif nmr_proxy_active:
         nmr_qty = 0.0
         nmr_capped = False
+        if reserve_mode:
+            proxy_eq_cap = min(
+                max(0.0, bybit_equity_usd) * cfg.nmr_proxy_max_equity_mult,
+                surplus_equity_usd * cfg.bybit_reserve_proxy_surplus_mult,
+            )
+        else:
+            proxy_eq_cap = max(0.0, bybit_equity_usd) * cfg.nmr_proxy_max_equity_mult
         proxy_notional = min(
             cfg.nmr_total_tokens * cfg.nmr_base_hedge_ratio * nmr_px,
-            max(0.0, bybit_equity_usd) * cfg.nmr_proxy_max_equity_mult,
+            proxy_eq_cap,
         )
         cands = [c for c in MAJOR_ASSETS if float(ind_row.get(f"{c}_fund_24h_apr_pct", 0.0)) >= 0.0]
         if cands and proxy_notional > 0.0:
@@ -288,13 +311,18 @@ def compute_target_positions_from_row(
     elif raw_qty <= 0.0:
         nmr_qty = 0.0
         nmr_capped = False
+    elif reserve_mode:
+        # Dual-constraint dynamic reserve: enforce both liquidation headroom and floor-surplus headroom
+        # symmetrically (with token deadband handled in rebalance_venue_bar_4h to avoid micro-churn).
+        nmr_capped = raw_qty > effective_cap_qty + 1e-12
+        nmr_qty = min(raw_qty, effective_cap_qty)
     elif current_nmr_short_qty <= 1e-12:
         # Apply headroom cap strictly on fresh entry.
-        nmr_capped = raw_qty > safe_cap_qty + 1e-12
-        nmr_qty = min(raw_qty, safe_cap_qty)
+        nmr_capped = raw_qty > effective_cap_qty + 1e-12
+        nmr_qty = min(raw_qty, effective_cap_qty)
     elif raw_qty > current_nmr_short_qty + 1e-12:
         # Apply headroom cap only to additions, never forcing a pro-cyclical cut mid-squeeze.
-        max_target = max(current_nmr_short_qty, safe_cap_qty)
+        max_target = max(current_nmr_short_qty, effective_cap_qty)
         nmr_capped = raw_qty > max_target + 1e-12
         nmr_qty = min(raw_qty, max_target)
     else:
