@@ -5808,6 +5808,20 @@
                 "title": "Max History",
                 "type": "integer"
               }
+            },
+            {
+              "in": "query",
+              "name": "strategy",
+              "required": false,
+              "schema": {
+                "default": "nmr_hedge_paper",
+                "enum": [
+                  "nmr_hedge_paper",
+                  "nmr_hedge_v3_paper"
+                ],
+                "title": "Strategy",
+                "type": "string"
+              }
             }
           ],
           "responses": {
@@ -12380,6 +12394,20 @@
                 "minimum": 1,
                 "title": "Max History",
                 "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "strategy",
+              "required": false,
+              "schema": {
+                "default": "nmr_hedge_paper",
+                "enum": [
+                  "nmr_hedge_paper",
+                  "nmr_hedge_v3_paper"
+                ],
+                "title": "Strategy",
+                "type": "string"
               }
             }
           ],

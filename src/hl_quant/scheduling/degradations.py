@@ -18,7 +18,7 @@ from hl_quant.common.degradation import read_report
 
 Pair = tuple[str, str]
 
-# Rows per job. With 48 jobs a metric family stays below ``telemetry.core.MAX_SERIES_PER_FAMILY``.
+# Rows per job. With 49 jobs a metric family stays below ``telemetry.core.MAX_SERIES_PER_FAMILY``.
 MAX_ROWS = 20
 OTHER: Pair = ("other", "other")
 

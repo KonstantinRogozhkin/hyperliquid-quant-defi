@@ -176,8 +176,7 @@ def build_strategy_updates_feed(
             }
         )
 
-    if selected in (None, "nmr_hedge_paper"):
-        events.extend(build_nmr_hedge_updates(data_root, limit=limit))
+    events.extend(build_nmr_hedge_updates(data_root, selected, limit=limit))
     events.sort(key=lambda e: -int(e.get("ts_ms") or 0))
     return events[: max(1, int(limit))]
 

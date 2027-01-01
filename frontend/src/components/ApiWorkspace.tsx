@@ -263,7 +263,7 @@ export const API_ENDPOINTS: EndpointDoc[] = [
     method: "GET",
     path: "/api/v1/nmr-hedge",
     auth: "public",
-    params: "max_history=180 (max 500)",
+    params: "max_history=180 (max 500), strategy=nmr_hedge_paper|nmr_hedge_v3_paper",
     summaryEn: "Read-only Counter-NMR forward-paper hedge state (Numerai stake, Bybit UTA hedge, Hyperliquid Bear CTA, liquidation headroom, and ledger history).",
     summaryRu: "Read-only состояние бумажного хеджа Counter-NMR (стейк Numerai, хедж Bybit UTA, Bear CTA Hyperliquid, запас до ликвидации и история журнала).",
   },

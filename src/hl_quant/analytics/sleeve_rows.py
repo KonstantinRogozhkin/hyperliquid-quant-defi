@@ -198,10 +198,10 @@ def _compute_row_pnl_bridge(
         idle_reserve_yield = cta_ledger.collateral_yield_usd
         fees_abs = cta_ledger.fees_usd
         net_total_pnl = cta_ledger.net_usd
-    elif rid == "nmr_hedge_paper":
+    elif engine_of(rid) == "nmr_hedge":
         from hl_quant.portfolio.nmr_hedge_desk import compute_nmr_hedge_pnl_bridge
 
-        return compute_nmr_hedge_pnl_bridge(data_root)
+        return compute_nmr_hedge_pnl_bridge(data_root, rid)
     elif rid == "testnet_alo_live":
         attr = _read_json(data_root / "hl_testnet_attribution" / "attribution.json") or {}
         gross_funding = _f(attr.get("funding_pnl_usd"))
@@ -435,10 +435,10 @@ def _compute_row_neutrality_audit(
         max_dir_usd = net_inv
         max_dir_pct = (net_inv / eq) * 100.0 if eq > 0.0 else 0.0
         is_hedged = False
-    elif rid == "nmr_hedge_paper":
-        from hl_quant.portfolio.nmr_hedge_desk import compute_nmr_hedge_exposure
+    elif engine_of(rid) == "nmr_hedge":
+        from hl_quant.portfolio.nmr_hedge_desk import compute_nmr_hedge_exposure, read_nmr_hedge_state
 
-        nmr_st = _read_json(data_root / "hl_nmr_hedge" / "state.json") or {}
+        nmr_st = read_nmr_hedge_state(data_root, rid)
         _lev, net_pct = compute_nmr_hedge_exposure(nmr_st)
         eq = max(
             eq,

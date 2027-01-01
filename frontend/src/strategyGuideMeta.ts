@@ -147,6 +147,14 @@ export const STRATEGY_GUIDE_META = [
     },
   },
   {
+    id: "nmr_hedge_v3_paper",
+    hasDetailModal: true,
+    title: {
+      en: "Counter-NMR V3 (Margin Reserve)",
+      ru: "Counter-NMR V3 (с резервом маржи)",
+    },
+  },
+  {
     id: "hyperevm_yield_stack",
     hasDetailModal: false,
     title: {

@@ -659,7 +659,7 @@ def build_desk_analytics_payload(
         tn_ser = pd.Series(tn_gross, index=tn_day_keys).groupby(level=0).last()
         corr_inputs["testnet_alo_live"] = tn_ser
         ols_strat_inputs["testnet_alo_live"] = (STRATEGY_NAMES["testnet_alo_live"], tn_ser)
-    append_nmr_hedge_series(data_root, leaderboard, curves, intraday_map, window_ticks, corr_inputs, ols_strat_inputs, strategy_name=STRATEGY_NAMES["nmr_hedge_paper"], compute_perf_fn=compute_series_performance, with_anchor_fn=_with_inception_anchor, canonical_id_fn=canonical_strategy_id, mode_fn=strategy_mode, series_cls=pd.Series)
+    append_nmr_hedge_series(data_root, leaderboard, curves, intraday_map, window_ticks, corr_inputs, ols_strat_inputs, strategy_names=STRATEGY_NAMES, compute_perf_fn=compute_series_performance, with_anchor_fn=_with_inception_anchor, canonical_id_fn=canonical_strategy_id, mode_fn=strategy_mode, series_cls=pd.Series)
 
     # Buy & Hold benchmarks (no fees), aligned to latest observed strategy UTC calendar day
     latest_strat_day = max(

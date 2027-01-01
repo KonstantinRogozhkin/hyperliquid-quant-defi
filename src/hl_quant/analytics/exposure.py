@@ -12,7 +12,7 @@ from typing import Any
 
 import pandas as pd
 
-from hl_quant.portfolio.nmr_hedge_desk import append_nmr_hedge_leverage_row
+from hl_quant.portfolio.nmr_hedge_desk import append_nmr_hedge_leverage_rows
 from hl_quant.common.io import dict_or_empty
 from hl_quant.common.parquet import read_parquet_cached as _read_parquet_cached
 from hl_quant.common.num import as_float as _f
@@ -541,7 +541,7 @@ def build_consolidated_risk_exposure(
                 }
             )
 
-    append_nmr_hedge_leverage_row(data_root, leverage_rows, STRATEGY_NAMES["nmr_hedge_paper"])
+    append_nmr_hedge_leverage_rows(data_root, leverage_rows, STRATEGY_NAMES)
     # Asset-tier concentration must describe the SAME portfolio as venue concentration. When the
     # Autopilot master vault exists, both are derived from its sleeve allocations (look-through into
     # each sleeve's own deployed vs idle cash mix, scaled to the USD the Autopilot allocates to it).

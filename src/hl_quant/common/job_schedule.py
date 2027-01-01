@@ -94,6 +94,7 @@ DEFAULT_JOB_SCHEDULES: tuple[JobSchedule, ...] = (
     JobSchedule("hlp_flow_liq_paper", "48 * * * *"),
     JobSchedule("forward_paper_tracker", "50 */4 * * *"),
     JobSchedule("nmr_hedge_paper", "7 */4 * * *"),
+    JobSchedule("nmr_hedge_v3_paper", "13 */4 * * *"),
     JobSchedule("uw_feed_daily", "45 21 * * *"),
     JobSchedule("data_backup", "58 10 * * *"),
 )

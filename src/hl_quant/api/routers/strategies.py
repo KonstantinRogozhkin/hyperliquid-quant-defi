@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 import re
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
@@ -27,19 +27,25 @@ def register_strategies_routes(router: APIRouter, ctx: ApiContext) -> None:
     should_warmup = ctx.should_warmup
 
     @router.get("/api/v1/nmr-hedge")
-    def nmr_hedge_status(response: Response, max_history: int = Query(default=180, ge=1)) -> dict[str, Any]:
+    def nmr_hedge_status(
+        response: Response,
+        max_history: int = Query(default=180, ge=1),
+        strategy: Literal["nmr_hedge_paper", "nmr_hedge_v3_paper"] = Query(default="nmr_hedge_paper"),
+    ) -> dict[str, Any]:
         """Read-only Counter-NMR forward-paper hedge state and ledger history."""
         from hl_quant.api.nmr_hedge import build_nmr_hedge_payload
+        from hl_quant.portfolio.nmr_hedge_desk import NMR_HEDGE_BOOKS
 
         api._no_store(response)
         eff_max = min(int(max_history), 500)
         return _cached_subroute(
-            f"nmr_hedge:{eff_max}",
+            f"{strategy}:{eff_max}",
             lambda: build_nmr_hedge_payload(
                 resolved_data_root,
                 tail_fn=lambda path, n: api._tail_jsonl_lines(path, max_lines=n),
                 sanitize_fn=api.sanitize_json,
                 max_history=eff_max,
+                artifact_dir=NMR_HEDGE_BOOKS[strategy],
             ),
             include_worker_status=False,
         )

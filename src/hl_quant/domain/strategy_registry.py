@@ -832,6 +832,23 @@ STRATEGY_REGISTRY = StrategyRegistry(
                 fee_structure="Paper (10 bps roundtrip + live 4h/8h funding)",
             ),
         ),
+        StrategySpec(
+            id="nmr_hedge_v3_paper",
+            engine="nmr_hedge",
+            display_name="Counter-NMR V3 (Margin Reserve)",
+            analytics_id="nmr_hedge_v3_paper",
+            artifact_dir="hl_nmr_hedge_v3",
+            artifact_key="nmr_hedge_v3_paper",
+            experimental=True,
+            mandate=StrategyMandate(
+                max_leverage="NMR/proxy shorts sized from the Bybit equity above the floor + Bear CTA capped by venue headroom",
+                max_dd_pct="Shrinks with the Bybit margin reserve; equity floor stop-out as the last resort",
+                venue_caps="Numerai Spot NMR (112.16) · Bybit UTA (funding-gated NMR/proxy) · Hyperliquid Bear CTA (BTC/ETH/SOL)",
+                redemption_window_en="4h paper rebalance (30-day forward gate)",
+                redemption_window_ru="Ребаланс раз в 4ч (бумажный тест 30 дней)",
+                fee_structure="Paper (10 bps roundtrip + live 4h/8h funding)",
+            ),
+        ),
     )
 )
 

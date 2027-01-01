@@ -261,6 +261,7 @@ ARTIFACT_FILES: dict[str, str] = dict(
         ("fund_portfolios", "hl_portfolios/last_run.json"),
         ("forward_paper", "hl_forward_paper/state.json"),
         artifact_file_entry("nmr_hedge_paper"),
+        artifact_file_entry("nmr_hedge_v3_paper"),
         ("uw_feed", "hl_uw_feed/snapshot.json"),
         ("ai_council_tick", "hl_ai_council/last_run.json"),
         ("data_backup", "hl_data_backup/latest.json"),
@@ -486,6 +487,7 @@ ARTIFACT_SLA_MINUTES: dict[str, int] = {
     "ai_council_tick": 420,
     "forward_paper": 360,
     "nmr_hedge_paper": 300,
+    "nmr_hedge_v3_paper": 300,
     "uw_feed": 1800,
     "data_backup": 1800,
 }

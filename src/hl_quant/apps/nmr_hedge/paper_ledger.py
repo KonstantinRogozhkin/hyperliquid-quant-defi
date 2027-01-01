@@ -383,8 +383,9 @@ def format_nmr_hedge_alert_html(new_state: dict[str, Any], reasons: list[str]) -
     proxy_flag = "да" if dec.get("nmr_proxy_active") else "нет"
     bear_reg = str(dec.get("bear_regime") or "OFF")
     bar_utc = str(new_state.get("last_bar_utc") or "")
+    book = "Counter-NMR V3" if dec.get("nmr_hedge_mode") == "funding_gated_reserve" else "Counter-NMR"
     return (
-        "<h1>🛡 Counter-NMR Paper Alert</h1>"
+        f"<h1>🛡 {book} Paper Alert</h1>"
         f"<ul>{items}</ul>"
         f"<p><b>Бар:</b> <code>{html.escape(bar_utc)}</code> · "
         f"<b>Дней:</b> {float(new_state.get('days_tracked') or 0.0):.1f}/{int(new_state.get('forward_gate_days') or 30)}<br>"

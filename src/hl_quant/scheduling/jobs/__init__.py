@@ -65,6 +65,7 @@ SCHEDULED_JOBS: tuple[JobDef, ...] = (
     alpha.HLP_FLOW_LIQ_PAPER,
     fund.FORWARD_PAPER_TRACKER,
     fund.NMR_HEDGE_PAPER,
+    fund.NMR_HEDGE_V3_PAPER,
     research.UW_FEED_DAILY,
     research.DATA_BACKUP,
 )

@@ -51,7 +51,7 @@
  "hl_spot_perp_arb.py": 391,
  "hl_spot_perp_backtest.py": 358,
  "hl_stat_arb_paper.py": 50,
- "hl_strategy_updates.py": 275,
+ "hl_strategy_updates.py": 274,
  "hl_tear_sheet.py": 280,
  "hl_telemetry_diagnostics.py": 276,
  "hl_testnet_executor.py": 958,
