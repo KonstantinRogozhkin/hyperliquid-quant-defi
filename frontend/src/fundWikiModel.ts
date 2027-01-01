@@ -13,7 +13,6 @@ export const POOL = "promoted_alpha_pool_paper";
 /** Sleeves in the order the page lists them; any other sleeve that holds money is appended. */
 export const FUND_SLEEVES: ReadonlyArray<{ id: string; color: string }> = [
   { id: YIELD_STACK, color: "#10b981" },
-  { id: "xs_funding_shock_paper", color: "#38bdf8" },
   { id: "xs_funding_vr_paper", color: "#0ea5e9" },
   { id: "xs_clv_pressure_paper", color: "#7dd3fc" },
   { id: "cex_dex_paper", color: "#818cf8" },

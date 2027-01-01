@@ -46,7 +46,7 @@ from hl_quant.portfolio.yield_stack_mix import (
     resolve_held_mix,
 )
 from hl_quant.scheduler import JobSpec, WorkerScheduler, build_job_specs
-from tests.live_fund import live_fund_config, xs_leg
+from tests.live_fund import dec30_policy, live_fund_config, xs_leg
 from tests.writer_documents import session_vol_book
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +58,7 @@ RESERVE, STACK = "tier0_lending_reserve", "hyperevm_yield_stack"
 XS_BOOKS = ("xs_funding_shock_paper", "xs_funding_vr_paper", "xs_clv_pressure_paper")
 NAV = 250_000.0
 CFG = live_fund_config()
+POLICY = dec30_policy()
 
 
 # --------------------------------------------------------------------------- one tick of the live policy
@@ -88,7 +89,7 @@ class Fund:
 
     def __init__(self, root: Path, weights: dict[str, float], *, last_rebalance_h: float = 20.0) -> None:
         self.root = root
-        self.policy = primary_policy(ROOT / "config")
+        self.policy = POLICY
         self.write_books()
         write_json_atomic(root / "hl_autopilot/state.json", {
             "starting_capital_usd": NAV, "gross_equity_usd": NAV, "net_equity_usd": NAV, "pre_perf_net_equity_usd": NAV,

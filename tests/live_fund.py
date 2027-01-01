@@ -9,6 +9,7 @@ config the fund never has: 97 of its 204 fields differ from the defaults (2026-1
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import lru_cache
 import json
 import os
@@ -20,6 +21,8 @@ from unittest import mock
 from typer.testing import CliRunner
 
 from hl_quant.autopilot.config import AutopilotConfig
+from hl_quant.autopilot.portfolios.allocators import SleeveSelection, VolTargetSharpePolicy
+from hl_quant.autopilot.portfolios.spec import primary_policy
 from hl_quant.hl_autopilot_scenarios import config_from_dict
 from hl_quant.scheduler import build_job_specs
 from scripts.analytics import run_hl_autopilot_tick as tick_cli
@@ -40,6 +43,21 @@ def live_fund_config() -> AutopilotConfig:
         result = CliRunner().invoke(tick_cli.app, [*flags, "--dump-config-json", str(out)], catch_exceptions=False)
         assert result.exit_code == 0, result.output
         return config_from_dict(json.loads(out.read_text(encoding="utf-8")))
+
+
+def dec30_policy() -> VolTargetSharpePolicy:
+    """The live policy as it stood on 2026-12-30: every sleeve at its whole weight, Funding Shock among them.
+
+    The controls of the running studies are frozen on it. Tests of the other rules use it too, so that what they check
+    does not depend on how much a hand-made track proves; weight by evidence is tested in ``test_evidence_weight.py``.
+    """
+    live = primary_policy(ROOT / "config")
+    assert isinstance(live, VolTargetSharpePolicy)
+    shock = "xs_funding_shock_paper"
+    return replace(
+        live, evidence_full_t=0.0, selection=SleeveSelection(allowed=tuple(sorted((*live.selection.allowed, shock)))),
+        prior_weights=tuple(sorted((*live.prior_weights, (shock, 0.16)))),
+    )  # fmt: skip
 
 
 def xs_leg(coin: str, notional_usd: float, *, px: float = 100.0) -> dict[str, Any]:

@@ -7,7 +7,7 @@ under ``config/portfolios/autopilot.yaml`` with the reserve guard on, and the vi
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime
 import json
 from pathlib import Path
@@ -41,6 +41,7 @@ from tests.test_audit_dec24_allocator import T0 as STACK_T0
 from tests.test_audit_dec24_allocator import Fund as StackFund
 from tests.test_cex_dex_paper import _deep_book, _q
 from tests.test_hl_xsec_alpha_paper import _make_synthetic_market
+from tests.live_fund import dec30_policy
 from tests.test_issuer_depeg_stop import PAR, Market, PricedFeeds, _cost, _crash
 
 T0 = 1_796_256_000_000  # 2026-12-03 00:00 UTC
@@ -61,6 +62,7 @@ class Desk:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.specs = {spec.id: spec for spec in load_portfolio_specs(ROOT / "config")}
+        self.specs["autopilot"] = replace(self.specs["autopilot"], policy=dec30_policy())  # it holds both books
 
     def cex_ledger(self) -> Path:
         return self.root / "hl_cex_dex_paper/state.json"
@@ -112,7 +114,7 @@ class Desk:
         market = self.market()
         market["mids"].update(mids)
         return run_autopilot_tick(
-            data_root=self.root, cfg=CFG, now_ms=now, risk_policy=primary_policy(ROOT / "config"), market_snapshot=market
+            data_root=self.root, cfg=CFG, now_ms=now, risk_policy=self.specs["autopilot"].policy, market_snapshot=market
         )["state"]
 
     def tick_virtual(self, h: float, *ids: str, **mids: float) -> dict[str, Any]:
@@ -414,6 +416,21 @@ def test_the_rest_of_the_fund_trades_while_a_book_is_lost(desk: Desk, pid: str) 
         assert state["sleeve_allocations_usd"][CEX] == held["sleeve_allocations_usd"][CEX], h
     assert state["rebalances_count"] > held["rebalances_count"]
     assert sum(state["sleeve_allocations_usd"].values()) == pytest.approx(state["gross_equity_usd"], abs=0.02)
+
+
+def test_a_strategy_off_the_list_waits_for_its_book_before_it_is_sold(desk: Desk) -> None:
+    """Leaving the list sells a basket past the payback gate, but not at a price nobody can read: the tick waits."""
+    held = desk.open("autopilot")
+    desk.specs["autopilot"] = replace(desk.specs["autopilot"], policy=primary_policy(ROOT / "config"))
+    ledger = desk.root / "hl_xs_funding_shock_paper/state.json"
+    whole = ledger.read_text(encoding="utf-8")
+    ledger.unlink()
+    with pytest.raises(ValueError, match="Unusable funded basket checkpoint"):
+        desk.tick_fund(1)
+    assert desk.state()["sleeve_allocations_usd"] == held["sleeve_allocations_usd"]
+    ledger.write_text(whole, encoding="utf-8")
+    desk.write_books(2)
+    assert _weight(desk.tick_fund(2), SHOCK) == 0.0
 
 
 @pytest.mark.parametrize("kind", LOST)

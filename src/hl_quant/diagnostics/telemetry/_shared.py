@@ -292,6 +292,10 @@ def normalize_exit_reason(raw: str | None) -> str:
     return "other"
 
 
+# Reasons of a cut that a risk rule of the allocator made on its own (``_risk_cuts`` in autopilot/rebalance_decision.py).
+RISK_CUT_REASONS = frozenset({"drawdown_brake", "evidence_weight", "sleeve_removed", "volatility_target"})
+
+
 def normalize_rebalance_reason(raw: str | None) -> str:
     """Map raw Autopilot rebalance reason strings into a bounded Prometheus label."""
     s = str(raw or "").strip().lower()
@@ -303,7 +307,7 @@ def normalize_rebalance_reason(raw: str | None) -> str:
         return "initial"
     if s == "paper_risk_budget":
         return "risk_budget"
-    if "hard_limit" in s or "cap" in s or "breach" in s or s in {"drawdown_brake", "volatility_target"}:
+    if "hard_limit" in s or "cap" in s or "breach" in s or s in RISK_CUT_REASONS:
         return "cap_breach"
     if "readiness" in s or "gate" in s:
         return "readiness_change"

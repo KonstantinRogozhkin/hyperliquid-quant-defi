@@ -401,7 +401,7 @@ from hl_quant.autopilot.rebalance_decision import (
     RebalanceDecision as RebalanceDecision,
     RebalanceProposal as RebalanceProposal,
     _below_reserve_donors as _below_reserve_donors, XS_VOL_TOLERANCE as XS_VOL_TOLERANCE,
-    _decide_rebalance as _decide_rebalance, _risk_cuts as _risk_cuts,
+    _decide_rebalance as _decide_rebalance, _risk_cuts as _risk_cuts, EVIDENCE_TOLERANCE as EVIDENCE_TOLERANCE, EVIDENCE_MIN_EXCESS as EVIDENCE_MIN_EXCESS,
 )
 from hl_quant.autopilot.rebalance_plan import (
     PlannedTransfers as PlannedTransfers,

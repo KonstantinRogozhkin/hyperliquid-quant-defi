@@ -113,12 +113,13 @@ def test_v5_graduated_limits_and_overlay_governors() -> None:
 
 def test_v5_core_pre_rounding_netting_excludes_non_core_and_separates_alo_savings() -> None:
     intents = [
-        SleeveOrderIntent("1", "xs_funding_shock_paper", "hypercore", "ETH", 1000.0, 0.0, 1000.0),
+        SleeveOrderIntent("1", "xs_clv_pressure_paper", "hypercore", "ETH", 1000.0, 0.0, 1000.0),
         SleeveOrderIntent("2", "xs_funding_vr_paper", "hypercore", "ETH", -600.0, 0.0, -600.0),
         SleeveOrderIntent("3", "xs_clv_pressure_paper", "hypercore", "SOL", 400.0, 0.0, 400.0),
         # Non-core/quarantined sleeves must be ignored completely (zero phantom crossing credit).
         SleeveOrderIntent("4", "xsec_alpha_paper", "hypercore", "SOL", -400.0, 0.0, -400.0),
         SleeveOrderIntent("5", "promoted_alpha_pool_paper", "hypercore", "ETH", -400.0, 0.0, -400.0),
+        SleeveOrderIntent("6", "xs_funding_shock_paper", "hypercore", "ETH", -400.0, 0.0, -400.0),
     ]
     res = compute_v5_core_pre_rounding_netting(intents, taker_fee_bps=6.0, maker_alo_fee_bps=4.1)
     assert res["core_sleeves"] == sorted(ACTIVE_V5_CORE_XS_SLEEVES)
@@ -156,8 +157,9 @@ def test_build_xs_combiner_target_vectors_keeps_funding_core_and_adds_v5_core() 
     )
     assert "SOL" not in vecs["active_core_target_weights"]
     assert vecs["active_core_target_weights"]["ETH"] == pytest.approx(0.05)
-    assert vecs["v5_core_target_weights"]["ETH"] == pytest.approx(5_000.0 / 150_000.0, abs=1e-6)
-    assert vecs["v5_core_target_weights"]["SOL"] == pytest.approx(0.1)
+    # The fund holds Funding VR and CLV Pressure. Funding Shock is only a part of the Testnet signal.
+    assert vecs["v5_core_target_weights"]["ETH"] == pytest.approx(-5_000.0 / 100_000.0)
+    assert vecs["v5_core_target_weights"]["SOL"] == pytest.approx(0.15)
 
 
 def test_effective_flow_bps_respects_maker_cost_flag() -> None:

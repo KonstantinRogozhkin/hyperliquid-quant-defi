@@ -32,7 +32,7 @@ from hl_quant.diagnostics.telemetry._shared import normalize_rebalance_reason
 from hl_quant.portfolio.coin_risk import CoinRisk
 from hl_quant.portfolio.issuer_peg import IssuerPegs
 from hl_quant.portfolio.sleeve_trades import funded_intervals
-from tests.live_fund import live_fund_config, xs_leg
+from tests.live_fund import dec30_policy, live_fund_config, xs_leg
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_MS = 60_000
@@ -44,6 +44,7 @@ SHOCK, VR, CLV = XS_BOOKS = ("xs_funding_shock_paper", "xs_funding_vr_paper", "x
 CEX, MICRO = "cex_dex_paper", "micro_alpha_paper"
 NAV = 250_000.0
 CFG = live_fund_config()
+POLICY = dec30_policy()
 WEIGHTS = {CEX: 0.29, MICRO: 0.10, SHOCK: 0.045, VR: 0.045, CLV: 0.045, STACK: 0.40, RESERVE: 0.075}
 
 
@@ -83,7 +84,7 @@ class Fund:
         self, root: Path, weights: dict[str, float], *, last_rebalance_h: float = 20.0, policy: Any = None, **state: Any
     ) -> None:
         self.root = root
-        self.policy = policy or primary_policy(ROOT / "config")
+        self.policy = policy or POLICY
         self.write_books()
         write_json_atomic(root / "hl_autopilot/state.json", {
             "starting_capital_usd": NAV, "gross_equity_usd": NAV, "net_equity_usd": NAV, "pre_perf_net_equity_usd": NAV,
@@ -476,7 +477,7 @@ def test_idle_reserve_put_to_work_has_its_own_reason(tmp_path: Path) -> None:
 
 def test_risk_cuts_count_as_protective_costs() -> None:
     # The state counts these cuts as cap breaches; the diagnostics page must not count them again under another name.
-    assert {normalize_rebalance_reason(r) for r in ("drawdown_brake", "volatility_target")} == {"cap_breach"}
+    assert {normalize_rebalance_reason(r) for r in ("drawdown_brake", "volatility_target", "evidence_weight", "sleeve_removed")} == {"cap_breach"}
     ticks = pd.DataFrame({"tick_ms": [T0, T0 + HOUR_MS], "config_hash": "a", "rebalance_cost_usd": [1.0, 2.0], "overlay_rebal_cost_usd": 0.0})
     rows = pd.DataFrame({"tick_ms": [T0, T0 + HOUR_MS], "reason": ["drawdown_brake", "deadband_drift(6.00%)"], "trigger_reason": ["paper_risk_budget", "drift_band_breach"]})
     spent = transfer_costs(ticks, rows, T0 + HOUR_MS)["1"]["physical_by_reason_usd"]

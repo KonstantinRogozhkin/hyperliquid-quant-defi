@@ -74,7 +74,6 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
             "micro_alpha_paper",
             "promoted_alpha_pool_paper",
             "xs_clv_pressure_paper",
-            "xs_funding_shock_paper",
             "xs_funding_vr_paper",
         )
     ),
@@ -89,12 +88,12 @@ REFERENCE_PRIMARY = VolTargetSharpePolicy(
     enable_xs_payback_alignment=True,
     freeze_allows_carry_swaps=True,
     micro_alpha_unproven_cap_weight=0.03,
+    evidence_full_t=2.0,
     prior_weights=(
         ("cex_dex_paper", 0.10),
         ("micro_alpha_paper", 0.05),
         ("promoted_alpha_pool_paper", 0.00),
         ("xs_clv_pressure_paper", 0.10),
-        ("xs_funding_shock_paper", 0.16),
         ("xs_funding_vr_paper", 0.14),
     ),
     allow_shadow_sleeves=False,

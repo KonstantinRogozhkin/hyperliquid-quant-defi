@@ -1,4 +1,4 @@
-"""Weight by evidence (``evidence_full_t``): off for the live fund, on for its shadow copy ``lab_live_evidence``."""
+"""Weight by evidence (``evidence_full_t``): the live fund and its shadow copy ``lab_live_evidence`` use it."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from hl_quant.autopilot.portfolios.allocators import VolTargetSharpePolicy, evidence_share
-from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfolio_specs, parse_portfolio
+from hl_quant.autopilot.portfolios.spec import PortfolioConfigError, load_portfolio_specs, parse_portfolio, primary_policy
+from tests.test_audit_dec25_fund import CEX, CLV, HOUR_MS, MICRO, SHOCK, STACK, T0, VR, Fund, _sleeve, healthy_reserve  # noqa: F401
 
 REPO_CONFIG = Path(__file__).resolve().parents[1] / "config"
 RESERVE = "tier0_lending_reserve"
@@ -80,13 +81,14 @@ def test_evidence_share_is_linear_between_zero_and_full_t(t_stat: float, share: 
     assert evidence_share(t_stat, 2.0) == pytest.approx(share)
 
 
-def test_the_live_fund_does_not_use_it_and_its_shadow_copy_differs_only_by_it() -> None:
+def test_the_live_fund_uses_it_and_its_shadow_copy_differs_only_by_funding_shock() -> None:
     specs = {s.id: s for s in load_portfolio_specs(REPO_CONFIG)}
     live, lab = specs["autopilot"].policy, specs["lab_live_evidence"].policy
     assert isinstance(live, VolTargetSharpePolicy) and isinstance(lab, VolTargetSharpePolicy)
-    assert live.evidence_full_t == 0.0 and "evidence_full_t" not in live.epoch_fields()
-    assert lab.epoch_fields()["evidence_full_t"] == 2.0
-    assert lab == replace(live, name="lab_live_evidence", evidence_full_t=2.0)
+    assert live.epoch_fields()["evidence_full_t"] == lab.epoch_fields()["evidence_full_t"] == 2.0
+    assert set(lab.selection.allowed) - set(live.selection.allowed) == {SHOCK}
+    priors = tuple((k, w) for k, w in lab.prior_weights if k != SHOCK)
+    assert live == replace(lab, name=live.name, selection=live.selection, prior_weights=priors)
     assert specs["lab_live_evidence"].runner == "virtual" and specs["lab_live_evidence"].enabled
 
 
@@ -99,3 +101,70 @@ def test_evidence_full_t_is_validated(bad: Any) -> None:
     }
     with pytest.raises(PortfolioConfigError, match="evidence_full_t"):
         parse_portfolio(doc, "test")
+
+
+# --------------------------------------------------------------------------- the live fund's tick
+
+LIVE = primary_policy(REPO_CONFIG)
+# What the fund held on 2026-12-28, the evening before the switch.
+HELD = {CEX: 0.2116, MICRO: 0.0299, SHOCK: 0.0186, VR: 0.1042, CLV: 0.0508, STACK: 0.3989, RESERVE: 0.186}
+
+
+def _hourly(excess_t: float, vol_pct: float, seed: int, days: int = 24) -> dict[str, Any]:
+    """An hourly track whose complete UTC days have exactly this t-statistic over Tier-0."""
+    x = np.random.default_rng(seed).normal(size=days)
+    x = (x - x.mean()) / x.std(ddof=1)
+    idle = TIER0_APR / 100.0 / 8760.0
+    daily = DAY + vol_pct / 100.0 / np.sqrt(365.0) * (x + excess_t / np.sqrt(days))
+    rets = [idle] * 16 + [float(r) / 24.0 for r in np.repeat(daily, 24)] + [idle] * 8  # T0 is 08:00 UTC
+    n = len(rets)
+    return {
+        "returns": rets, "returns_dt_hours": [1.0] * n, "full_returns": rets, "full_returns_dt_hours": [1.0] * n,
+        "full_returns_end_ms": [float(T0 - (n - 1 - i) * HOUR_MS) for i in range(n)],
+    }  # fmt: skip
+
+
+def _books(vr: float = 1.07, clv: float = 0.41) -> dict[str, dict[str, Any]]:
+    """The live books with the t-statistics of that evening. XS still "expects" tens of percent a year."""
+    reserve = {"active": True, "apr_pct": TIER0_APR, "yield_stack_healthy": True, "yield_stack_apr_pct": 11.4,
+               "yield_stack_protocol_aprs": {"axis": 12.6, "tori": 11.1, "liminal": 10.3}}  # fmt: skip
+    tracks = {CEX: (2.54, 1.3), MICRO: (-0.01, 0.034), SHOCK: (0.33, 28.4), VR: (vr, 24.1), CLV: (clv, 23.3)}
+    out = {k: {**_sleeve(5, 5, 1), **_hourly(t, vol, i)} for i, (k, (t, vol)) in enumerate(tracks.items())}
+    out[CEX]["apr_pct"] = 4.63
+    return {RESERVE: reserve, **out}
+
+
+def test_the_fund_sells_what_the_track_does_not_prove(tmp_path: Path) -> None:
+    fund = Fund(tmp_path, HELD, policy=LIVE)
+    for hour in range(4):
+        st = fund.tick(hour, _books())
+    held, wanted = st["actual_weights"], st["target_weights"]
+    assert wanted[VR] < 0.085 and wanted[CLV] < 0.03
+    for name in (VR, CLV):
+        assert held[name] <= max(wanted[name] * 1.25, wanted[name] + 0.01) + 1e-3, name
+    assert held[SHOCK] == 0.0 and held[MICRO] == 0.0
+    # Nothing else is traded: the money waits in Tier-0 and the clock of planned rebalances stays where it was.
+    assert held[CEX] == pytest.approx(HELD[CEX], abs=3e-3) and held[STACK] == pytest.approx(HELD[STACK], abs=3e-3)
+    assert held[RESERVE] == pytest.approx(1.0 - sum(v for k, v in held.items() if k != RESERVE), abs=1e-3)
+    assert set(fund.journal["reason"]) == {"evidence_weight"}
+    assert set(fund.journal["trigger_reason"]) == {"paper_risk_budget"}
+    assert fund.journal["cost_usd"].sum() < 15.0
+
+
+def test_a_day_of_noise_in_the_evidence_trades_nothing(tmp_path: Path) -> None:
+    held = {**HELD, SHOCK: 0.0, MICRO: 0.0, VR: 0.078, CLV: 0.022}
+    held[RESERVE] = 1.0 - sum(v for k, v in held.items() if k != RESERVE)
+    fund = Fund(tmp_path, held, policy=LIVE)
+    for hour, shift in ((0, 0.0), (24, 0.15), (48, -0.15)):
+        st = fund.tick(hour, _books(1.07 + shift, 0.41 + shift))
+        assert st["risk_telemetry"]["rebalanced_this_tick"] is False, hour
+
+
+def test_a_strategy_off_the_list_leaves_at_any_size(tmp_path: Path) -> None:
+    held = {**HELD, SHOCK: 0.10, MICRO: 0.0, VR: 0.06, CLV: 0.02}  # above the size the tail sweep takes on its own
+    held[RESERVE] = 1.0 - sum(v for k, v in held.items() if k != RESERVE)
+    fund = Fund(tmp_path, held, policy=LIVE)
+    for hour in range(2):
+        st = fund.tick(hour, _books())
+    assert st["actual_weights"][SHOCK] == 0.0
+    assert "sleeve_removed" in set(fund.journal["reason"])

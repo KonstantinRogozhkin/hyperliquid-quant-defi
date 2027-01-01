@@ -358,8 +358,8 @@ def test_live_sleeve_gets_no_discount_from_a_sleeve_the_fund_does_not_hold(tmp_p
     from hl_quant import hl_portfolio_netting as pn
     from hl_quant.portfolio.xs_netting import ACTIVE_V5_CORE_XS_SLEEVES
 
-    assert {"xs_funding_shock_paper", "xs_funding_vr_paper"} <= ACTIVE_V5_CORE_XS_SLEEVES
-    assert not {"xsec_alpha_paper", "xs_session_vol_paper"} & ACTIVE_V5_CORE_XS_SLEEVES
+    assert {"xs_clv_pressure_paper", "xs_funding_vr_paper"} <= ACTIVE_V5_CORE_XS_SLEEVES
+    assert not {"xsec_alpha_paper", "xs_session_vol_paper", "xs_funding_shock_paper"} & ACTIVE_V5_CORE_XS_SLEEVES
 
     def costs(deltas: dict[str, float]) -> tuple[dict[str, float], dict[str, Any], float]:
         intents = [pn.SleeveOrderIntent("i", sid, "hypercore", "ETH", d, 0.0, d) for sid, d in deltas.items()]
@@ -372,10 +372,10 @@ def test_live_sleeve_gets_no_discount_from_a_sleeve_the_fund_does_not_hold(tmp_p
         )
         return {sid: o["ETH"]["cost_usd"] for sid, o in overrides.items()}, batch, external
 
-    alone, _, _ = costs({"xs_funding_shock_paper": -3_000.0})
-    crossed, batch, external = costs({"xs_funding_shock_paper": -3_000.0, "xs_session_vol_paper": 3_000.0})
-    assert alone["xs_funding_shock_paper"] > 0.5
-    assert crossed["xs_funding_shock_paper"] == pytest.approx(alone["xs_funding_shock_paper"])
+    alone, _, _ = costs({"xs_clv_pressure_paper": -3_000.0})
+    crossed, batch, external = costs({"xs_clv_pressure_paper": -3_000.0, "xs_session_vol_paper": 3_000.0})
+    assert alone["xs_clv_pressure_paper"] > 0.5
+    assert crossed["xs_clv_pressure_paper"] == pytest.approx(alone["xs_clv_pressure_paper"])
     assert external == pytest.approx(sum(crossed.values()), abs=1e-3)
     assert batch["internal_matched_one_way_usd"] == 0.0
     # Two real orders on one coin: both reach the order ledger.
@@ -386,7 +386,7 @@ def test_live_sleeve_gets_no_discount_from_a_sleeve_the_fund_does_not_hold(tmp_p
     assert len(ids) == 2
 
     # Sleeves of the fund still cross each other at mid.
-    inside, batch, _ = costs({"xs_funding_shock_paper": -3_000.0, "xs_funding_vr_paper": 3_000.0})
+    inside, batch, _ = costs({"xs_clv_pressure_paper": -3_000.0, "xs_funding_vr_paper": 3_000.0})
     assert set(inside.values()) == {0.0}
     assert batch["netting_efficiency_pct"] == 100.0
 

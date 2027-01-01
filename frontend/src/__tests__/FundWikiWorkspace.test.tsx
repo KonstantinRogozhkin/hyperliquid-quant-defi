@@ -55,7 +55,7 @@ function livePayload(overrides: Record<string, unknown> = {}): OverviewPayload {
       observed_at_utc: "2026-12-22 16:40 UTC",
       sleeves: [
         sleeve("hyperevm_yield_stack", 40),
-        sleeve("xs_funding_shock_paper", 5.7, 5.5),
+        sleeve("xs_funding_vr_paper", 5.7, 5.5),
         sleeve("xs_clv_pressure_paper", 13.1),
         sleeve("cex_dex_paper", 10.8),
         sleeve("micro_alpha_paper", 8.7),
@@ -98,7 +98,7 @@ describe("FundWikiWorkspace", () => {
   it("shows live shares, the limit usage and the fund's own schedule", () => {
     const { onNavigate } = renderWiki(livePayload());
     const table = screen.getByTestId("fw-capital-table");
-    const row = within(table).getByRole("button", { name: /Funding-Shock/ }).closest("tr")!;
+    const row = within(table).getByRole("button", { name: /Variance-Ratio/ }).closest("tr")!;
     expect(row).toHaveTextContent("5.7%");
     expect(row).toHaveTextContent("5.5%");
     expect(within(table).queryByText(/stat arb/i)).not.toBeInTheDocument();
@@ -107,7 +107,7 @@ describe("FundWikiWorkspace", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     fireEvent.click(within(row).getByRole("button"));
-    expect(onNavigate).toHaveBeenCalledWith("strategies", "strategy:xs_funding_shock_paper");
+    expect(onNavigate).toHaveBeenCalledWith("strategies", "strategy:xs_funding_vr_paper");
   });
 
   it("warns when the fund runs another policy than the page describes", () => {

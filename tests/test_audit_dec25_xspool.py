@@ -239,7 +239,7 @@ def test_broken_book_outside_the_fund_does_not_stop_the_books_of_the_fund(tmp_pa
         assert CliRunner().invoke(script.app, ["--data-root", str(tmp_path)]).exit_code == 2
 
     # A book the fund holds is not skipped in silence.
-    (tmp_path / "hl_xs_funding_shock_paper" / "state.json").write_text('{"broken', encoding="utf-8")
+    (tmp_path / "hl_xs_clv_pressure_paper" / "state.json").write_text('{"broken', encoding="utf-8")
     now += HOUR_MS
     with pytest.raises(ValueError):
         xmc.run_xs_meta_combiner_tick(data_root=tmp_path, now_ms=now, **_market(now))

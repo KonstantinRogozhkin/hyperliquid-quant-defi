@@ -29,6 +29,10 @@ from hl_quant.portfolio.sleeve_trades import (
 
 # How far over the volatility target the held XS baskets may drift before they are cut back to it.
 XS_VOL_TOLERANCE = 0.10
+# How far over its evidence weight a sleeve may stand: a quarter of that weight, and at least 1% of NAV. One new day moves
+# the t-statistic of a month-old track by about 0.2, a tenth of the sleeve's whole weight. A smaller band trades that noise.
+EVIDENCE_TOLERANCE = 0.25
+EVIDENCE_MIN_EXCESS = 0.01
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +81,7 @@ def _below_reserve_donors(
 
 
 def _risk_cuts(
-    allocation: AllocationSnapshot, actual_weights: dict[str, float], planned_exec_weights: dict[str, float]
+    ctx: TickContext, allocation: AllocationSnapshot, actual_weights: dict[str, float], planned_exec_weights: dict[str, float]
 ) -> dict[str, str]:
     """Sleeves held above a weight that a risk rule of the allocator cut, with the rule.
 
@@ -88,6 +92,22 @@ def _risk_cuts(
     over = {k: v - planned_exec_weights.get(k, 0.0) for k, v in actual_weights.items()}
     cuts: dict[str, str] = {}
     record = allocation.model.evidence_allocation
+    # A strategy taken off the portfolio's list leaves at any size, not only when it is small enough for the tail sweep.
+    selection = getattr(ctx.risk_policy, "selection", None)
+    if selection is not None:
+        cuts.update({
+            k: "sleeve_removed"
+            for k, excess in over.items()
+            if excess > MIN_SLEEVE_TRADE_WEIGHT and k in _ALPHA_SLEEVES and not selection.admits(k)
+        })
+    # Without this cut a weight by evidence could only grow: purchases pass the payback gate, sales never do.
+    for k, share in dict_or_empty(dict_or_empty(record.get("evidence")).get("share")).items():
+        excess = over.get(k, 0.0)
+        if (
+            as_float(share, 1.0) < 1.0
+            and excess > max(EVIDENCE_MIN_EXCESS, planned_exec_weights.get(k, 0.0) * EVIDENCE_TOLERANCE)
+        ):
+            cuts[k] = "evidence_weight"
     vol_scale = min(
         as_float(record.get("vol_scale"), 1.0), as_float(dict_or_empty(record.get("holdings_vol")).get("scale"), 1.0)
     )
@@ -323,7 +343,7 @@ def _decide_rebalance(
                     derisk_blocked_payback_donors.add(sk)
     risk_cuts: dict[str, str] = {}
     if not (is_initial or book.nav_guard_triggered or ctx.cb_halted or hard_breach or normal_rebal_due):
-        risk_cuts = _risk_cuts(allocation, actual_weights, planned_exec_weights)
+        risk_cuts = _risk_cuts(ctx, allocation, actual_weights, planned_exec_weights)
         derisk_blocked_payback_donors |= risk_cuts.keys()
     derisk_blocked_payback_only = bool(derisk_blocked_payback_donors)
 

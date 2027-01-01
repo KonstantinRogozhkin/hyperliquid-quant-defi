@@ -20,7 +20,7 @@ from hl_quant.common.io import read_json_safe, write_json_atomic
 from hl_quant.common.portfolio_store import portfolio_store
 from hl_quant.common.v6_books import BASIS, CLV, NFRC, PRIVATE, SHOCK, V6_ARMS, VR
 from hl_quant.portfolio.coin_risk import CoinRisk
-from tests.live_fund import live_fund_config
+from tests.live_fund import dec30_policy, live_fund_config
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 SPECS = [s for s in load_portfolio_specs(CONFIG) if s.cohort == "v6"]
@@ -42,7 +42,7 @@ def test_exact_v5_control_and_limits_in_every_arm():
         assert s.policy.target_ann_vol_pct == 4 and s.policy.limit_holdings_vol
         assert s.policy.portable_alpha_overlay_cap == 0 and s.policy.reserve_floor == 0.05
         if s.arm == "A":
-            assert s.policy == live
+            assert s.policy == dec30_policy()  # frozen: the live fund has moved on since
         assert (BASIS in s.policy.quarantined_sleeves()) == (s.arm not in ("D", "E"))
     doc = load_yaml_config(CONFIG / "portfolios/v6_arbitrage.yaml")
     doc["selection"]["allowed"].append("options_vrp_paper")

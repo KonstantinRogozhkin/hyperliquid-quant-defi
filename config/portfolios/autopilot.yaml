@@ -10,8 +10,9 @@ name: "Autopilot · V5 Graduated"
 runner: primary
 description: >
   Live paper fund on graduation-gated Vol-Target Sharpe (V5 Graduated): 40% HyperEVM Yield Stack core,
-  5% Tier-0 reserve floor, up to 55% active Vol-Target Sharpe at 4% target vol. XS sleeves (Funding Shock,
-  Funding VR, CLV Pressure) take at most 20% together, sized by the coins they hold now, plus CEX x DEX and Micro-Alpha,
+  5% Tier-0 reserve floor, up to 55% active Vol-Target Sharpe at 4% target vol, each sleeve weighted by the evidence of
+  its track (whole weight at t = 2 over Tier-0). XS sleeves (Funding VR, CLV Pressure) take at most 20% together, sized
+  by the coins they hold now, plus CEX x DEX and Micro-Alpha. Funding Shock is out: no edge over 18 months.
   0% sub-Tier-0 Spot+Perp, graduation-gated Promoted Alpha Pool (0% in shadow, <=6% sandbox, <=15% core),
   no Portable Alpha Overlay (cap 0), and anti-churn 14d payback + non-protective regime_shift_guard.
   All limits stay within SAFETY_CEILINGS.
@@ -49,6 +50,9 @@ allocator:
     min_history_days: 7
     lookback_days: 45
     mean_shrink_days: 21
+    # A sleeve gets its whole weight only at t = 2 of its mean excess over Tier-0. Below it the weight falls in
+    # proportion, at t <= 0 it is zero; what is taken away stays in Tier-0.
+    evidence_full_t: 2.0
     incubation_weight: 0.05
     max_rebalance_payback_days: 14.0
     enable_regime_shift_guard: true
@@ -56,7 +60,6 @@ allocator:
     freeze_allows_carry_swaps: true
     micro_alpha_unproven_cap_weight: 0.03
     prior_weights:
-      xs_funding_shock_paper: 0.16
       xs_funding_vr_paper: 0.14
       xs_clv_pressure_paper: 0.10
       cex_dex_paper: 0.10
@@ -68,5 +71,4 @@ selection:
     - micro_alpha_paper
     - promoted_alpha_pool_paper
     - xs_clv_pressure_paper
-    - xs_funding_shock_paper
     - xs_funding_vr_paper

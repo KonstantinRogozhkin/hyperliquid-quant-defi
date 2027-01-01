@@ -33,10 +33,10 @@ MIN_MS = 60_000
 COINS = {"BTC": 60_000.0, "ETH": 2_500.0, "SOL": 150.0, "HYPE": 40.0, "AVAX": 20.0, "LINK": 12.0}
 DAILY_VOL = {"BTC": 0.02, "ETH": 0.03, "SOL": 0.045, "HYPE": 0.06, "AVAX": 0.04, "LINK": 0.04}
 # Where the live allocator holds this market once it has settled.
-SETTLED = {CEX: 0.075, MICRO: 0.03, SHOCK: 0.047, VR: 0.066, CLV: 0.052, STACK: 0.40, RESERVE: 0.33}
+SETTLED = {CEX: 0.135, VR: 0.116, CLV: 0.0735, STACK: 0.40, RESERVE: 0.2755}
 LEGS = {  # signed notional per $100k of the book
-    SHOCK: {"BTC": 20_000.0, "SOL": -30_000.0, "HYPE": -9_000.0, "LINK": 8_000.0},
-    VR: {"ETH": -15_000.0, "BTC": 8_000.0, "AVAX": 12_000.0},
+    SHOCK: {"BTC": 20_000.0, "HYPE": -9_000.0, "LINK": 8_000.0},  # ticks as research, the fund holds none of it
+    VR: {"SOL": -30_000.0, "BTC": 20_000.0, "ETH": -15_000.0, "AVAX": 12_000.0},
     CLV: {"HYPE": 9_000.0, "LINK": -8_000.0, "SOL": 6_000.0, "ETH": -6_000.0},
 }
 
@@ -81,7 +81,8 @@ class LiveFund(Fund):
 
     def hour(self, hour: float) -> dict[str, Any]:
         now = T0 + int(hour * HOUR_MS)
-        for i, (name, apr, vol) in enumerate(((CEX, 9.0, 3.0), (MICRO, 8.0, 4.0), (SHOCK, 28.0, 10.0), (VR, 26.0, 10.0), (CLV, 22.0, 9.0))):
+        # Tracks that prove a whole weight (CEX x DEX), a part of one (the baskets) and none (Micro-Alpha).
+        for i, (name, apr, vol) in enumerate(((CEX, 32.0, 3.0), (MICRO, 8.0, 4.0), (SHOCK, 28.0, 10.0), (VR, 60.0, 10.0), (CLV, 45.0, 9.0))):
             _book(self.root, name, apr, vol, 5 + i, equity=self.equity.get(name, 100_000.0))
         write_json_atomic(self.root / QUOTE_FILE, {"observed_ms": now - MIN_MS, "deviation_bps": self.peg_bps})
         write_json_atomic(self.root / "hl_hyperevm_defi/snapshot.json", {"observed_at_ms": now - 5 * MIN_MS})
@@ -116,7 +117,7 @@ def _halted(fund: LiveFund) -> dict[str, Any]:
 
 def _loss(fund: LiveFund) -> dict[str, Any]:
     fund.hour(0)
-    fund.equity[CEX] = 94_000.0
+    fund.equity[CEX] = 96_000.0
     return fund.hour(1)
 
 
@@ -142,7 +143,7 @@ class Scene:
     last_rebalance_h: float = 3.0
 
 
-UNDERINVESTED = {CEX: 0.073, MICRO: 0.03, STACK: 0.40, RESERVE: 0.497}
+UNDERINVESTED = {CEX: 0.135, STACK: 0.40, RESERVE: 0.465}
 SCENES: dict[str, Scene] = {
     "live_steady": Scene(_steady, lambda s, r: not r["rebalanced_this_tick"] and r["loss_budget"]["max_coin_risk"] == "SOL", SETTLED),
     "live_rebalance": Scene(_rebalance, lambda s, r: r["rebalanced_this_tick"] and r["tick_rebalance_cost_usd"] > 0.1, UNDERINVESTED, 20.0),
@@ -150,7 +151,7 @@ SCENES: dict[str, Scene] = {
     "live_loss": Scene(_loss, lambda s, r: r["loss_budget"]["mode"] == "freeze", SETTLED),
     "live_broken_reserve": Scene(
         _broken_reserve, lambda s, r: r["reserve_guard"]["reason"] == "peg_deviation" and s["sleeve_allocations_usd"][CASH] > 5_000.0,
-        {**SETTLED, SHOCK: 0.08, VR: 0.09, CLV: 0.08, RESERVE: 0.245},  # over the 20% XS cap: what is sold may not be lent
+        {**SETTLED, VR: 0.14, CLV: 0.10, RESERVE: 0.225},  # over the 20% XS cap: what is sold may not be lent
     ),  # fmt: skip
     "live_depeg": Scene(_depeg, lambda s, r: r["yield_stack_mix"]["reason"] == "forced_depeg(axis)", SETTLED),
 }

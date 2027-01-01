@@ -73,6 +73,8 @@ export const RISK_REASON_LABELS: Record<string, { en: string; ru: string }> = {
   paper_risk_budget: { en: "Risk limit", ru: "Лимит риска" },
   drawdown_brake: { en: "Strategy drawdown, weight halved", ru: "Просадка стратегии, вес вдвое меньше" },
   volatility_target: { en: "XS volatility above target", ru: "Волатильность XS выше цели" },
+  sleeve_removed: { en: "Strategy removed from the portfolio", ru: "Стратегия исключена из портфеля" },
+  evidence_weight: { en: "Weight above what the track proves", ru: "Вес больше, чем доказывает история" },
   reserve_to_alpha_drift: { en: "Idle reserve put to work", ru: "Свободный резерв вложен в стратегии" },
 };
 
