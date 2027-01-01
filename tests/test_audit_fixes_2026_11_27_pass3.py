@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import time
 
 import httpx
 import numpy as np
@@ -142,7 +143,7 @@ def test_sanitize_json_normalizes_negative_zero():
 
 
 def test_risk_exposure_leverage_history_metamodel_and_canonical_tiers(tmp_path: Path):
-    t0 = 1_796_200_000_000
+    t0 = int(time.time() * 1000) - 12 * 3_600_000  # the average covers the last 30 days: a fixed date would leave them
     cd_dir = tmp_path / "hl_cross_dex_paper"
     cd_dir.mkdir(parents=True)
     pd.DataFrame(
