@@ -116,7 +116,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 21,
   venues: 17,
   invariants: 12,
-  automatedTests: 8257, // 7,753 backend in CI + 504 frontend
+  automatedTests: 8634, // 8,125 backend in CI + 509 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -152,14 +152,14 @@ export const CHANGELOG_CATEGORIES: Array<{
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
   {
     id: "ai-arena-v3",
-    range: { en: "Dec 18–30, 2026", ru: "18–30 дек 2026" },
+    range: { en: "Dec 18–31, 2026", ru: "18–31 дек 2026" },
     label: {
       en: "V5 demo fund and V6 virtual portfolios",
       ru: "Демофонд V5 и виртуальные портфели V6",
     },
     subtitle: {
-      en: "Strategy comparisons, reserve earnings and forecast tracking",
-      ru: "Сравнение стратегий, доход резервов и контроль прогнозов",
+      en: "Strategy comparisons, reserve earnings and price checks",
+      ru: "Сравнение стратегий, доход резервов и проверка цен",
     },
     accent: "violet",
   },
@@ -627,16 +627,134 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Результат по каждой позиции Yield Stack, Counter-NMR в каталоге и статус отправки прогнозов Allora",
     },
   },
+  {
+    date: "2026-12-31",
+    shortLabel: "31 Dec",
+    prs: 4,
+    devWaves: 0,
+    era: "ai-arena-v3",
+    note: {
+      en: "Smaller page updates and a second look at unusual prices in the demo fund",
+      ru: "Меньше трафика при обновлении страниц и перепроверка цен в демофонде",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2026-12-31",
+    era: "ai-arena-v3",
+    date: "2026-12-31",
+    versionTag: "2026-12-31 · 4 PRs",
+    categories: ["ui", "safety", "yield", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Three pages now use less data on refresh",
+      ru: "Три раздела теперь загружают меньше данных",
+    },
+    summary: {
+      en: "“Activity Log”, “Read-Only API” and “My Wallet” now fetch only the overview data needed for the header and notifications. Each page still loads its own details separately.",
+      ru: "Разделы «Лог работы», «API и токены» и «Мой кошелёк» теперь запрашивают из обзора только данные для шапки и уведомлений. Содержимое каждого раздела по-прежнему загружается отдельно.",
+    },
+    highlights: [
+      {
+        category: "ui",
+        en: "In the test, the overview used 73% less data per refresh. Page load time also depends on the connection and other requests.",
+        ru: "В тесте на обновление обзора ушло на 73% меньше трафика. Время загрузки страницы зависит ещё и от скорости соединения и других запросов.",
+      },
+      {
+        category: "safety",
+        en: "The demo fund now uses scheduled valuations to update its peak. A brief spike in the minute estimate cannot raise that peak, but a fall can still trigger protection immediately.",
+        ru: "Максимум капитала демофонда теперь меняется только при плановой оценке. Минутный всплеск его не завышает, а при падении защита по-прежнему может сработать сразу.",
+      },
+      {
+        category: "yield",
+        en: "Micro-Alpha no longer counts unfilled orders as open positions. Monitoring now records when a data source fails even if the calculation finishes.",
+        ru: "В Micro-Alpha неисполненная заявка больше не считается открытой позицией. Если источник данных дал сбой, система отмечает это, даже когда расчёт удалось завершить.",
+      },
+      {
+        category: "architecture",
+        en: "Backups now share one copy of unchanged history. Each backup still contains its own fund records. A full restore requires the shared history as well as the backup.",
+        ru: "Неизменившаяся история теперь хранится в одном экземпляре для всех резервных копий. Записи о состоянии фонда остаются в каждой копии. Для полного восстановления нужны и архив, и общая история.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Pages updated", ru: "Обновлено разделов" }, value: "3", tone: "info" },
+      { label: { en: "Saved per refresh in the test", ru: "Экономия за обновление в тесте" }, value: { en: "107 KB", ru: "107 КБ" }, tone: "ok" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: { en: "Data per refresh", ru: "Сколько данных приходит за обновление" },
+        subtitle: {
+          en: "The test measured one compressed overview response. Its size varies as the data changes.",
+          ru: "Замер для одного обновления обзора после сжатия. Размер зависит от состава данных.",
+        },
+        rows: [
+          {
+            label: { en: "Overview", ru: "Обзор" },
+            beforeLabel: { en: "147 KB", ru: "147 КБ" },
+            afterLabel: { en: "40 KB", ru: "40 КБ" },
+            beforePct: 100,
+            afterPct: 27,
+            deltaLabel: { en: "73% less", ru: "на 73% меньше" },
+            tone: "ok",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: { en: "How the demo fund checks a price jump", ru: "Как демофонд проверяет скачок цены" },
+        subtitle: {
+          en: "For Pendle PT positions in Yield Stack, a second quote helps filter out a bad price. A real loss can appear in the fund value with a delay.",
+          ru: "Для позиций Pendle PT в Yield Stack повторная котировка помогает отсеять ошибочную цену. Из-за проверки реальный убыток может отразиться в стоимости фонда с задержкой.",
+        },
+        steps: [
+          {
+            label: { en: "First quote", ru: "Первая котировка" },
+            value: { en: "Unusual price", ru: "Резкий скачок" },
+            detail: { en: "The fund flags an unusual price move of more than 2% for review.", ru: "Фонд перепроверяет нетипичное изменение цены больше чем на 2%." },
+            tone: "info",
+          },
+          {
+            label: { en: "Price check", ru: "Проверка цены" },
+            value: { en: "Wait for a quote", ru: "Ждём котировку" },
+            detail: { en: "If a new quote arrives, the fund counts the part of the move both quotes confirm.", ru: "Если придёт новая цена, фонд учтёт ту часть скачка, которую подтвердили обе котировки." },
+            tone: "violet",
+          },
+          {
+            label: { en: "No new quote", ru: "Нет новой цены" },
+            value: { en: "After 2 h 30 min", ru: "Через 2 ч 30 мин" },
+            detail: { en: "The next valuation uses the original quote. If the fund sells sooner, it records any loss immediately.", ru: "При следующем расчёте фонд применит первую цену. При продаже до этого момента убыток учтут сразу." },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Four updates by topic", ru: "Четыре обновления по направлениям" },
+        diffSummary: { en: "281 files changed", ru: "Изменён 281 файл" },
+        segments: [
+          { category: "ui", count: 1 },
+          { category: "safety", count: 1 },
+          { category: "yield", count: 1 },
+          { category: "architecture", count: 1 },
+        ],
+      },
+    ],
+    prs: [
+      { number: 564, title: "fix(backup): история сжимается и хранится в копиях один раз", date: "2026-12-31" },
+      { number: 562, title: "fix: молчаливые сбои видны, поля между модулями совпадают", date: "2026-12-31" },
+      { number: 561, title: "refactor: удалить мёртвый код, удешевить новую стратегию, ускорить задачи и сайт", date: "2026-12-31" },
+      { number: 566, title: "fix(фонд): испорченные входы не распродают книги и не прячут убыток", date: "2026-12-31" },
+    ],
+  },
   {
     id: "daily-2026-12-30",
     era: "ai-arena-v3",
     date: "2026-12-30",
     versionTag: "2026-12-30 · 23 PRs",
     categories: ["ui", "yield", "safety", "architecture"],
-    isFeatured: true,
     title: {
       en: "See what each Yield Stack position earned in the demo fund",
       ru: "В демофонде виден результат каждой позиции Yield Stack",

@@ -6,6 +6,7 @@ import os
 import socket
 import sys
 import threading
+from pathlib import Path
 from time import monotonic as _monotonic  # bound here: tests patch the ``time`` module
 from typing import Any
 
@@ -67,6 +68,18 @@ def _forbid_local_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
     A test that exercises the loader itself may ``monkeypatch.delenv`` it; teardown restores ``1``.
     """
     monkeypatch.setenv(_DOTENV_DISABLE_ENV, "1")
+
+
+@pytest.fixture
+def isolated_data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Send what a run mirrors for the paper books to ``tmp_path``.
+
+    Without ``HL_DATA_ROOT`` it lands in the repo's own ``data/paper``: the test overwrites the local feed, and
+    ``test_security_invariants_and_isolated_typer_cli`` fails when it runs in another worker at that moment.
+    """
+    root = tmp_path / "paper"
+    monkeypatch.setenv("HL_DATA_ROOT", str(root))
+    return root
 
 
 @pytest.fixture(autouse=True)

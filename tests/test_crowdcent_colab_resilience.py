@@ -21,6 +21,8 @@ from hl_quant.apps.crowdcent.colab_runner import (
 )
 from hl_quant.apps.crowdcent.config import CrowdCentConfig
 
+pytestmark = pytest.mark.usefixtures("isolated_data_root")
+
 
 def test_resolve_colab_auth_mode_prefers_adc_when_present(
     tmp_path: Path,
@@ -491,6 +493,7 @@ def test_cli_submit_daily_colab_fallback_local_default_true(
 
 def test_run_daily_multi_slot_filters_only_slots_and_respects_predict_only(
     tmp_path: Path,
+    isolated_data_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cache_dir = tmp_path / "cache"
@@ -549,6 +552,7 @@ def test_run_daily_multi_slot_filters_only_slots_and_respects_predict_only(
     assert res["predict_only"] is True
     assert [int(s["slot"]) for s in res["submitted_slots"]] == [1]
     assert "receipt" not in res["submitted_slots"][0]
+    assert (isolated_data_root / "hl_crowdcent" / "meta_model.parquet").read_bytes() == meta_pq.read_bytes()
 
 
 def test_gpu_batch_never_falls_back_to_colab_cpu(
