@@ -530,6 +530,7 @@ class _CrowdCent:
 
 
 def _colab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: _CrowdCent, batch: Callable[[int, list[int]], None]) -> dict[str, Any]:
+    monkeypatch.setenv("HL_DATA_ROOT", str(tmp_path / "paper"))  # the run mirrors its feed there, not into the repo
     cfg = CrowdCentConfig(cache_dir=tmp_path / "cc", hypercore_cache_dir=tmp_path / "cc" / "hc")
     monkeypatch.setattr(colab_runner, "_build_src_archive", lambda _r, dest: dest.write_bytes(b"x"))
 

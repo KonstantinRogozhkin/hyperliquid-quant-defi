@@ -58,6 +58,8 @@ from hl_quant.apps.crowdcent.v3_pipeline import (
     _submitted_slots_for_current_period,
 )
 
+pytestmark = pytest.mark.usefixtures("isolated_data_root")
+
 
 def _make_parquet_bytes(df: pd.DataFrame) -> bytes:
     buf = io.BytesIO()
