@@ -175,6 +175,12 @@ class NmrHedgeConfig:
     bear_cta_atr_days: int = 14
     bear_cta_atr_trail_mult: float = 3.0
 
+    # Layer 3: price grid on both shorts (``price_grid``). 0 steps = off.
+    grid_steps: int = 0
+    grid_step_log: float = 0.05
+    grid_nmr_cut: float = 0.50
+    grid_bear_cut: float = 1.0
+
     forward_gate_days: int = 30
     cache_dir: Path = Path("data/paper/hl_nmr_hedge")
 
@@ -245,5 +251,9 @@ class NmrHedgeConfig:
             raise ValueError(
                 f"bear_cta_atr_trail_mult must be >= 0, got {self.bear_cta_atr_trail_mult}"
             )
+        if self.grid_steps < 0 or self.grid_step_log <= 0.0:
+            raise ValueError("grid_steps must be >= 0 and grid_step_log > 0")
+        if not (0.0 <= self.grid_nmr_cut <= 1.0 and 0.0 <= self.grid_bear_cut <= 1.0):
+            raise ValueError("grid_nmr_cut and grid_bear_cut must be in [0, 1]")
         if self.forward_gate_days < 1:
             raise ValueError("forward_gate_days must be >= 1")

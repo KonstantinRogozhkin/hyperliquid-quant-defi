@@ -106,7 +106,14 @@ def test_api_returns_the_book_it_is_asked_for(two_books: Path) -> None:
     assert client.get("/api/v1/nmr-hedge?strategy=../secrets").status_code == 422
 
 
-@pytest.mark.parametrize(("mode", "title"), [("funding_gated_proxy", "Counter-NMR Paper"), ("funding_gated_reserve", "Counter-NMR V3 Paper")])
-def test_alert_names_its_book(mode: str, title: str) -> None:
-    state: dict[str, Any] = {"last_decision": {"nmr_hedge_mode": mode}}
+@pytest.mark.parametrize(
+    ("mode", "extra", "title"),
+    [
+        ("funding_gated_proxy", {}, "Counter-NMR Paper"),
+        ("funding_gated_reserve", {}, "Counter-NMR V3 Paper"),
+        ("funding_gated_reserve", {"grid": {"nmr_level": 1}}, "Counter-NMR V3 Grid Paper"),
+    ],
+)
+def test_alert_names_its_book(mode: str, extra: dict[str, Any], title: str) -> None:
+    state: dict[str, Any] = {"last_decision": {"nmr_hedge_mode": mode}, **extra}
     assert title in format_nmr_hedge_alert_html(state, ["reason"])

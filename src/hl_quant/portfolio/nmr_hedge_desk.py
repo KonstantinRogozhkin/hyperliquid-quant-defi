@@ -16,7 +16,7 @@ from hl_quant.domain.strategy_registry import analytics_artifact_dirs, experimen
 
 DEFAULT_BOOK = "nmr_hedge_paper"
 NMR_HEDGE_BOOKS: dict[str, str] = analytics_artifact_dirs("nmr_hedge")
-_UPDATE_TITLES: dict[str, str] = {"nmr_hedge_v3_paper": "Counter-NMR V3"}
+_UPDATE_TITLES: dict[str, str] = {"nmr_hedge_v3_paper": "Counter-NMR V3", "nmr_hedge_v3_grid_paper": "Counter-NMR V3 Grid"}
 
 
 def read_nmr_hedge_state(data_root: Path, strategy_id: str = DEFAULT_BOOK) -> dict[str, Any]:

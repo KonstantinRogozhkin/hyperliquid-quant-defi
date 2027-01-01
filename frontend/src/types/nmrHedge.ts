@@ -74,4 +74,6 @@ export interface NmrHedgePayload {
   last_decision: NmrHedgeDecision | null;
   history: NmrHedgeHistoryPoint[];
   history_count: number;
+  /** Only for the book with a price grid (`strategy=nmr_hedge_v3_grid_paper`). */
+  grid?: { anchor_px: number | null; nmr_level: number; bear_index: number | null };
 }

@@ -142,3 +142,30 @@ NMR_HEDGE_V3_PAPER = JobDef(
         lambda ctx: ["--notify"] if ctx.telegram else [],
     ),
 )
+
+# V3 whose shorts are closed in six steps of 5% on the way down and refilled on the way up (``apps.nmr_hedge.price_grid``).
+# The anchor is the NMR price of the first tick, kept in ``state.json``.
+NMR_HEDGE_V3_GRID_PAPER = JobDef(
+    name="nmr_hedge_v3_grid_paper",
+    description="4h Counter-NMR V3 Grid forward-paper ledger: V3 with a price grid on the NMR and Bear CTA shorts (observation, 0% capital)",
+    timeout_s=240,
+    readonly=True,
+    bootstrap=True,
+    gate="always",
+    plane="batch",
+    script="scripts/analytics/run_hl_nmr_hedge.py",
+    args=(
+        "paper-tick",
+        "--cache-dir",
+        paper("hl_nmr_hedge_v3_grid"),
+        "--hedge-mode",
+        "funding_gated_reserve",
+        "--floor-headroom-mult",
+        "3.0",
+        "--reserve-proxy-surplus-mult",
+        "2.0",
+        "--grid-steps",
+        "6",
+        lambda ctx: ["--notify"] if ctx.telegram else [],
+    ),
+)

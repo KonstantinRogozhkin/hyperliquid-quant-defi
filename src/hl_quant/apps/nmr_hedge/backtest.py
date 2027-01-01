@@ -22,6 +22,7 @@ from hl_quant.apps.nmr_hedge.margin import (
     rebalance_venue_bar_4h,
     step_venue_bar_4h,
 )
+from hl_quant.apps.nmr_hedge.price_grid import PriceGrid
 from hl_quant.apps.nmr_hedge.signals import (
     SignalDecision,
     compute_target_positions_from_row,
@@ -285,6 +286,31 @@ class BacktestResult:
     last_decision: SignalDecision
 
 
+def _decide_bar(
+    row: dict[Any, Any],
+    ts: pd.Timestamp,
+    close: dict[str, float],
+    cfg: NmrHedgeConfig,
+    bybit: VenueAccountState,
+    hl: VenueAccountState,
+    grid: PriceGrid,
+    *,
+    new_bar: bool = False,
+) -> SignalDecision:
+    """Targets at one bar close for the accounts as they stand. ``new_bar``: the grid has not seen this close yet."""
+    decision = compute_target_positions_from_row(
+        {str(k): float(v) for k, v in row.items()},
+        close,
+        cfg,
+        bybit_equity_usd=bybit.equity_usd,
+        hl_equity_usd=hl.equity_usd,
+        current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
+        as_of_ms=int(ts.timestamp() * 1000),
+        as_of_utc=ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    return grid.step(close, decision, bybit.equity_usd) if new_bar else grid.apply(decision, bybit.equity_usd)
+
+
 def run_backtest(
     panel: MarketPanel,
     cfg: NmrHedgeConfig,
@@ -342,15 +368,8 @@ def run_backtest(
     start_hedge_usd = cfg.bybit_usdt_capital + cfg.hl_usdt_capital
     start_tot = start_nmr_usd + start_hedge_usd
 
-    decision = compute_target_positions_from_row(
-        {str(k): float(v) for k, v in ind_records[0].items()},
-        px0,
-        cfg,
-        bybit_equity_usd=bybit.equity_usd,
-        hl_equity_usd=hl.equity_usd,
-        as_of_ms=int(idx[0].timestamp() * 1000),
-        as_of_utc=idx[0].strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
+    grid = PriceGrid(cfg)
+    decision = _decide_bar(ind_records[0], idx[0], px0, cfg, bybit, hl, grid, new_bar=True)
     step_venue_bar_4h(
         bybit, px0, px0, px0, px0, {c: 0.0 for c in close_np},
         decision.bybit_target_signed_qty(cfg.bear_cta_venue),
@@ -403,17 +422,7 @@ def run_backtest(
             conservative_intrabar_funding=True,
         )
         # 2. Size close-of-bar targets using UPDATED post-mark equities and held quantities.
-        cur_nmr_short = abs(bybit.positions_qty.get("NMR", 0.0))
-        cur_decision = compute_target_positions_from_row(
-            {str(k): float(v) for k, v in ind_records[t].items()},
-            b_cl,
-            cfg,
-            bybit_equity_usd=bybit.equity_usd,
-            hl_equity_usd=hl.equity_usd,
-            current_nmr_short_qty=cur_nmr_short,
-            as_of_ms=int(idx[t].timestamp() * 1000),
-            as_of_utc=idx[t].strftime("%Y-%m-%dT%H:%M:%SZ"),
-        )
+        cur_decision = _decide_bar(ind_records[t], idx[t], b_cl, cfg, bybit, hl, grid, new_bar=True)
         # 3. Execute rebalance unless an intrabar stop/liquidation/deleverage already fired on this bar.
         rebalance_venue_bar_4h(
             bybit, b_cl,
@@ -440,16 +449,7 @@ def run_backtest(
 
     # Compute exact last-bar decision with FINAL venue equities (matches compute_live_target_positions).
     final_px = {c: float(close_np[c][-1]) for c in close_np}
-    last_decision = compute_target_positions_from_row(
-        {str(k): float(v) for k, v in ind_records[-1].items()},
-        final_px,
-        cfg,
-        bybit_equity_usd=bybit.equity_usd,
-        hl_equity_usd=hl.equity_usd,
-        current_nmr_short_qty=abs(bybit.positions_qty.get("NMR", 0.0)),
-        as_of_ms=int(idx[-1].timestamp() * 1000),
-        as_of_utc=idx[-1].strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
+    last_decision = _decide_bar(ind_records[-1], idx[-1], final_px, cfg, bybit, hl, grid)
 
     nmr_eq = pd.Series(nmr_eq_arr, index=idx)
     bybit_eq = pd.Series(bybit_eq_arr, index=idx)

@@ -308,6 +308,20 @@ class StrategyRegistry:
 # Declaration order == ``STRATEGY_NAMES`` order (leaderboard order); specs without an
 # analytics id are appended at the end.
 
+def _nmr_hedge_book(book_id: str, folder: str, name: str, leverage: str, drawdown: str, **extra: Any) -> StrategySpec:
+    """Counter-NMR paper books: one engine on the same venues, they differ in the rules of the shorts."""
+    mandate = StrategyMandate(
+        max_leverage=leverage,
+        max_dd_pct=drawdown,
+        venue_caps="Numerai Spot NMR (112.16) · Bybit UTA (funding-gated NMR/proxy) · Hyperliquid Bear CTA (BTC/ETH/SOL)",
+        redemption_window_en="4h paper rebalance (30-day forward gate)",
+        redemption_window_ru="Ребаланс раз в 4ч (бумажный тест 30 дней)",
+        fee_structure="Paper (10 bps roundtrip + live 4h/8h funding)",
+    )
+    ids = {"id": book_id, "analytics_id": book_id, "artifact_key": book_id}
+    return StrategySpec(**ids, engine="nmr_hedge", display_name=name, artifact_dir=folder, mandate=mandate, **extra)
+
+
 STRATEGY_REGISTRY = StrategyRegistry(
     (
         StrategySpec(
@@ -813,41 +827,21 @@ STRATEGY_REGISTRY = StrategyRegistry(
                 fee_structure="Paper (1.5 bps maker fee + 2.0 bps slippage)",
             ),
         ),
-        StrategySpec(
-            id="nmr_hedge_paper",
-            engine="nmr_hedge",
-            display_name="Counter-NMR Hedge (Bybit UTA + HL Bear CTA)",
-            analytics_id="nmr_hedge_paper",
-            aliases=("nmr_hedge",),
-            route_aliases=("nmr_hedge",),
-            artifact_dir="hl_nmr_hedge",
-            artifact_key="nmr_hedge_paper",
-            experimental=False,
-            mandate=StrategyMandate(
-                max_leverage="1.0x NMR hedge + Bear CTA capped by venue headroom",
-                max_dd_pct="Bybit equity floor stop-out + independent venue liquidation guard",
-                venue_caps="Numerai Spot NMR (112.16) · Bybit UTA (funding-gated NMR/proxy) · Hyperliquid Bear CTA (BTC/ETH/SOL)",
-                redemption_window_en="4h paper rebalance (30-day forward gate)",
-                redemption_window_ru="Ребаланс раз в 4ч (бумажный тест 30 дней)",
-                fee_structure="Paper (10 bps roundtrip + live 4h/8h funding)",
-            ),
+        _nmr_hedge_book(
+            "nmr_hedge_paper", "hl_nmr_hedge", "Counter-NMR Hedge (Bybit UTA + HL Bear CTA)",
+            "1.0x NMR hedge + Bear CTA capped by venue headroom",
+            "Bybit equity floor stop-out + independent venue liquidation guard",
+            aliases=("nmr_hedge",), route_aliases=("nmr_hedge",),
         ),
-        StrategySpec(
-            id="nmr_hedge_v3_paper",
-            engine="nmr_hedge",
-            display_name="Counter-NMR V3 (Margin Reserve)",
-            analytics_id="nmr_hedge_v3_paper",
-            artifact_dir="hl_nmr_hedge_v3",
-            artifact_key="nmr_hedge_v3_paper",
-            experimental=True,
-            mandate=StrategyMandate(
-                max_leverage="NMR/proxy shorts sized from the Bybit equity above the floor + Bear CTA capped by venue headroom",
-                max_dd_pct="Shrinks with the Bybit margin reserve; equity floor stop-out as the last resort",
-                venue_caps="Numerai Spot NMR (112.16) · Bybit UTA (funding-gated NMR/proxy) · Hyperliquid Bear CTA (BTC/ETH/SOL)",
-                redemption_window_en="4h paper rebalance (30-day forward gate)",
-                redemption_window_ru="Ребаланс раз в 4ч (бумажный тест 30 дней)",
-                fee_structure="Paper (10 bps roundtrip + live 4h/8h funding)",
-            ),
+        _nmr_hedge_book(
+            "nmr_hedge_v3_paper", "hl_nmr_hedge_v3", "Counter-NMR V3 (Margin Reserve)",
+            "NMR/proxy shorts sized from the Bybit equity above the floor + Bear CTA capped by venue headroom",
+            "Shrinks with the Bybit margin reserve; equity floor stop-out as the last resort", experimental=True,
+        ),
+        _nmr_hedge_book(
+            "nmr_hedge_v3_grid_paper", "hl_nmr_hedge_v3_grid", "Counter-NMR V3 Grid (Two Price Grids)",
+            "V3 shorts, closed step by step as NMR and the BTC/ETH/SOL index fall, never larger than V3",
+            "Shrinks with the Bybit margin reserve; equity floor stop-out as the last resort", experimental=True,
         ),
     )
 )

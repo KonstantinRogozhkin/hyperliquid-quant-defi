@@ -5817,7 +5817,8 @@
                 "default": "nmr_hedge_paper",
                 "enum": [
                   "nmr_hedge_paper",
-                  "nmr_hedge_v3_paper"
+                  "nmr_hedge_v3_paper",
+                  "nmr_hedge_v3_grid_paper"
                 ],
                 "title": "Strategy",
                 "type": "string"
@@ -12404,7 +12405,8 @@
                 "default": "nmr_hedge_paper",
                 "enum": [
                   "nmr_hedge_paper",
-                  "nmr_hedge_v3_paper"
+                  "nmr_hedge_v3_paper",
+                  "nmr_hedge_v3_grid_paper"
                 ],
                 "title": "Strategy",
                 "type": "string"

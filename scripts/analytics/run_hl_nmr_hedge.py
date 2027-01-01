@@ -63,6 +63,8 @@ def _build_variant_matrix(base: NmrHedgeConfig) -> list[tuple[str, str, NmrHedge
         ("H5_funding_gated_75pct_plus_structural_bear", "funding-gated 75% NMR/proxy + structural crisis Bear CTA", replace(base, nmr_hedge_mode="funding_gated_proxy", nmr_base_hedge_ratio=0.75, bear_cta_mode="structural_crisis")),
         ("H5b_dual_reserve_75pct_plus_structural_bear", "dual-constraint reserve (3x liq, 2x floor) 75% NMR/proxy + $75 proxy band + structural Bear CTA", replace(base, nmr_hedge_mode="funding_gated_reserve", nmr_base_hedge_ratio=0.75, bybit_floor_headroom_mult=2.0, bybit_reserve_proxy_surplus_mult=1.25, nmr_proxy_rebalance_band_usd=75.0, bear_cta_mode="structural_crisis")),
         ("H5c_strict_reserve_75pct_plus_structural_bear", "strict floor-surplus reserve (3x floor) 75% NMR/proxy + $75 proxy band + structural Bear CTA", replace(base, nmr_hedge_mode="funding_gated_reserve", nmr_base_hedge_ratio=0.75, bybit_floor_headroom_mult=3.0, bybit_reserve_proxy_surplus_mult=0.75, nmr_proxy_rebalance_band_usd=75.0, bear_cta_mode="structural_crisis")),
+        ("V3_reserve_3x_floor", "forward book nmr_hedge_v3_paper: reserve with 3x headroom above the floor", replace(base, nmr_hedge_mode="funding_gated_reserve", bybit_floor_headroom_mult=3.0, bybit_reserve_proxy_surplus_mult=2.0)),
+        ("V3_reserve_3x_floor_price_grid", "forward book nmr_hedge_v3_grid_paper: V3 + price grid on the NMR and the Bear CTA shorts", replace(base, nmr_hedge_mode="funding_gated_reserve", bybit_floor_headroom_mult=3.0, bybit_reserve_proxy_surplus_mult=2.0, grid_steps=6)),
         ("H6_structural_bear_only", "structural crisis Bear CTA only (breadth>=2, 3 ATR)", replace(base, nmr_hedge_mode="none", bear_cta_mode="structural_crisis")),
         ("Audit_Legacy_V4_only", "reproduction of legacy B1_V4 vol-targeted Bear CTA (no NMR short)", replace(base, nmr_hedge_mode="none", bear_cta_mode="legacy_v4_audit")),
     ]
@@ -213,6 +215,7 @@ def paper_tick(
     floor_headroom_mult: Annotated[float, typer.Option("--floor-headroom-mult")] = 2.0,
     reserve_proxy_surplus_mult: Annotated[float, typer.Option("--reserve-proxy-surplus-mult")] = 1.25,
     proxy_band_usd: Annotated[float, typer.Option("--proxy-band-usd")] = 15.0,
+    grid_steps: Annotated[int, typer.Option("--grid-steps", help="Steps of the price grid on both shorts, 0 = off")] = 0,
     notify: Annotated[bool, typer.Option("--notify/--no-notify")] = False,
 ) -> None:
     """Advance the isolated 30-day forward-paper ledger by any newly closed 4h bars."""
@@ -229,6 +232,7 @@ def paper_tick(
         nmr_proxy_rebalance_band_usd=proxy_band_usd,
         bybit_floor_headroom_mult=floor_headroom_mult,
         bybit_reserve_proxy_surplus_mult=reserve_proxy_surplus_mult,
+        grid_steps=grid_steps,
         bear_cta_mode=b_mode,
         cache_dir=cache_dir or default_nmr_hedge_cache_dir(),
     )
