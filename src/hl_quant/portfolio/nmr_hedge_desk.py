@@ -1,4 +1,6 @@
-"""Adapter mapping ``hl_nmr_hedge`` artifacts onto the unified desk analytics & updates contracts."""
+"""Adapter mapping the Counter-NMR paper books onto the unified desk analytics & updates contracts.
+
+Every strategy of the ``nmr_hedge`` engine in the registry has the same artifacts in a folder of its own."""
 
 from __future__ import annotations
 
@@ -6,13 +8,19 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from hl_quant.common.degradation import note_degraded
 from hl_quant.common.io import dict_or_empty, read_json_safe
+from hl_quant.domain.strategy_registry import analytics_artifact_dirs, experimental_analytics_ids
 
-NMR_HEDGE_STATE_REL = "hl_nmr_hedge/state.json"
-NMR_HEDGE_LEDGER_REL = "hl_nmr_hedge/ledger.jsonl"
+DEFAULT_BOOK = "nmr_hedge_paper"
+NMR_HEDGE_BOOKS: dict[str, str] = analytics_artifact_dirs("nmr_hedge")
+_UPDATE_TITLES: dict[str, str] = {"nmr_hedge_v3_paper": "Counter-NMR V3"}
+
+
+def read_nmr_hedge_state(data_root: Path, strategy_id: str = DEFAULT_BOOK) -> dict[str, Any]:
+    return dict_or_empty(read_json_safe(data_root / NMR_HEDGE_BOOKS[strategy_id] / "state.json"))
 
 
 def _clean_zero(v: float) -> float:
@@ -103,10 +111,11 @@ def _implied_mark_px(coin: str, dec: dict[str, Any], qty_key: str, ntl_key: str)
 
 def load_nmr_hedge_series(
     data_root: Path,
+    strategy_id: str = DEFAULT_BOOK,
 ) -> tuple[list[str], list[float], list[str], list[float], float | None, dict[str, Any] | None]:
-    """Load daily & intraday total-equity share curve for ``nmr_hedge_paper``."""
-    st = read_json_safe(data_root / NMR_HEDGE_STATE_REL)
-    if not isinstance(st, dict) or not st.get("last_bar_ms"):
+    """Load daily & intraday total-equity share curve of one Counter-NMR book."""
+    st = read_nmr_hedge_state(data_root, strategy_id)
+    if not st.get("last_bar_ms"):
         return [], [], [], [], None, None
 
     bb = dict_or_empty(st.get("bybit"))
@@ -118,7 +127,7 @@ def load_nmr_hedge_series(
     if cur_total <= 0.0:
         return [], [], [], [], None, st
 
-    rows = _read_ledger_rows(data_root / NMR_HEDGE_LEDGER_REL)
+    rows = _read_ledger_rows(data_root / NMR_HEDGE_BOOKS[strategy_id] / "ledger.jsonl")
     intra_pts: list[tuple[str, str, float]] = []
     for rec in rows:
         parsed = _parse_iso_day_and_ts(rec.get("bar_utc") or rec.get("tick_utc"))
@@ -159,14 +168,14 @@ def load_nmr_hedge_series(
     return daily_dates, daily_shares, intra_dates, intra_shares, round(cur_total, 2), st
 
 
-def compute_nmr_hedge_pnl_bridge(data_root: Path) -> dict[str, Any]:
-    """Sum venue-level funding, price MTM (incl. Spot NMR), Earn yield, and fees for ``nmr_hedge_paper``."""
-    st_dict = dict_or_empty(read_json_safe(data_root / NMR_HEDGE_STATE_REL))
+def compute_nmr_hedge_pnl_bridge(data_root: Path, strategy_id: str = DEFAULT_BOOK) -> dict[str, Any]:
+    """Sum venue-level funding, price MTM (incl. Spot NMR), Earn yield, and fees of one Counter-NMR book."""
+    st_dict = read_nmr_hedge_state(data_root, strategy_id)
     bb = dict_or_empty(st_dict.get("bybit"))
     hl = dict_or_empty(st_dict.get("hyperliquid"))
 
     cur_nmr_eq = _num(st_dict.get("nmr_eq_usd"))
-    rows = _read_ledger_rows(data_root / NMR_HEDGE_LEDGER_REL)
+    rows = _read_ledger_rows(data_root / NMR_HEDGE_BOOKS[strategy_id] / "ledger.jsonl")
     nmr_start = _first_ledger_eq(rows, "nmr_eq_usd")
     nmr_spot_mtm = (cur_nmr_eq - nmr_start) if nmr_start is not None else 0.0
     bb_start = _infer_venue_start(bb, _num(bb.get("equity_usd")), _first_ledger_eq(rows, "bybit_eq_usd"))
@@ -240,11 +249,22 @@ def compute_nmr_hedge_exposure(state_doc: dict[str, Any]) -> tuple[float, float]
     return gross_lev, net_pct
 
 
-def build_nmr_hedge_updates(data_root: Path, *, limit: int = 50) -> list[dict[str, Any]]:
-    """Build chronological bilingual updates from ``hl_nmr_hedge/ledger.jsonl``."""
-    rows = _read_ledger_rows(data_root / NMR_HEDGE_LEDGER_REL)
+def build_nmr_hedge_updates(data_root: Path, selected: str | None = None, *, limit: int = 50) -> list[dict[str, Any]]:
+    """Bilingual updates of the Counter-NMR books: of ``selected`` alone (none for another strategy), or of them all."""
+    return [
+        event
+        for strategy_id in NMR_HEDGE_BOOKS
+        if selected in (None, strategy_id)
+        for event in _book_updates(data_root, strategy_id, limit=limit)
+    ]
+
+
+def _book_updates(data_root: Path, strategy_id: str, *, limit: int) -> list[dict[str, Any]]:
+    """Build chronological bilingual updates from the ``ledger.jsonl`` of one book."""
+    rows = _read_ledger_rows(data_root / NMR_HEDGE_BOOKS[strategy_id] / "ledger.jsonl")
     if not rows:
         return []
+    label = _UPDATE_TITLES.get(strategy_id, "Counter-NMR")
     out: list[dict[str, Any]] = []
     for rec in rows[-max(1, int(limit)):]:
         bar_utc = str(rec.get("bar_utc") or rec.get("tick_utc") or "")
@@ -262,36 +282,37 @@ def build_nmr_hedge_updates(data_root: Path, *, limit: int = 50) -> list[dict[st
             {
                 "ts_ms": ts_ms,
                 "observed_at_utc": bar_utc,
-                "strategy_id": "nmr_hedge_paper",
+                "strategy_id": strategy_id,
                 "category": "hedge",
-                "title_en": f"Counter-NMR 4h Tick (${tot:,.0f} NAV, short {nmr_short:.1f} NMR, MMR {mmr:.1f}%)",
-                "title_ru": f"Тик Counter-NMR 4ч (${tot:,.0f} NAV, шорт {nmr_short:.1f} NMR, MMR {mmr:.1f}%)",
+                "title_en": f"{label} 4h Tick (${tot:,.0f} NAV, short {nmr_short:.1f} NMR, MMR {mmr:.1f}%)",
+                "title_ru": f"Тик {label} 4ч (${tot:,.0f} NAV, шорт {nmr_short:.1f} NMR, MMR {mmr:.1f}%)",
             }
         )
     return out
 
 
-def append_nmr_hedge_leverage_row(
+def append_nmr_hedge_leverage_rows(
     data_root: Path,
     leverage_rows: list[dict[str, Any]],
-    strategy_name: str,
+    strategy_names: Mapping[str, str],
 ) -> None:
-    """Append ``nmr_hedge_paper`` leverage summary when its state checkpoint exists."""
-    st = read_json_safe(data_root / NMR_HEDGE_STATE_REL)
-    if not isinstance(st, dict) or not st.get("last_bar_ms"):
-        return
-    lev, net_pct = compute_nmr_hedge_exposure(st)
-    leverage_rows.append(
-        {
-            "id": "nmr_hedge_paper",
-            "strategy": strategy_name,
-            "current_leverage": lev,
-            "leverage_30d_avg": lev,
-            "leverage_30d_max": lev,
-            "net_exposure_pct": net_pct,
-            "nav_guard_triggers": 0,
-        }
-    )
+    """Append the leverage summary of every Counter-NMR book that has a state checkpoint."""
+    for strategy_id in NMR_HEDGE_BOOKS:
+        st = read_nmr_hedge_state(data_root, strategy_id)
+        if not st.get("last_bar_ms"):
+            continue
+        lev, net_pct = compute_nmr_hedge_exposure(st)
+        leverage_rows.append(
+            {
+                "id": strategy_id,
+                "strategy": strategy_names[strategy_id],
+                "current_leverage": lev,
+                "leverage_30d_avg": lev,
+                "leverage_30d_max": lev,
+                "net_exposure_pct": net_pct,
+                "nav_guard_triggers": 0,
+            }
+        )
 
 
 def append_nmr_hedge_series(
@@ -303,54 +324,58 @@ def append_nmr_hedge_series(
     corr_inputs: dict[str, Any],
     ols_strat_inputs: dict[str, tuple[str, Any]],
     *,
-    strategy_name: str,
+    strategy_names: Mapping[str, str],
     compute_perf_fn: Any,
     with_anchor_fn: Any,
     canonical_id_fn: Any,
     mode_fn: Any,
     series_cls: Any,
 ) -> None:
-    """Append ``nmr_hedge_paper`` row and curve to desk analytics accumulators."""
-    nmr_dates, nmr_shares, nmr_intra_d, nmr_intra_g, nmr_eq, _nmr_st = load_nmr_hedge_series(data_root)
-    if not (nmr_dates and nmr_shares):
-        return
-    nmr_row = compute_perf_fn(
-        strategy_id="nmr_hedge_paper",
-        name=strategy_name,
-        category="Tail Hedge",
-        dates=nmr_dates,
-        gross_shares=nmr_shares,
-        net_shares=nmr_shares,
-        equity_usd=nmr_eq,
-        mgmt_fee_pct=0.0,
-        perf_fee_pct=0.0,
-        is_benchmark=False,
-        inception_share=1.0,
-        intraday_dates=nmr_intra_d or None,
-        intraday_gross_shares=nmr_intra_g or None,
-        intraday_net_shares=nmr_intra_g or None,
-    )
-    nmr_row["fee_schedule"] = "Paper (10 bps RT + live funding)"
-    nmr_row["is_experimental"] = False
-    leaderboard.append(nmr_row)
-    if nmr_intra_d and nmr_intra_g:
-        intraday_map["nmr_hedge_paper"] = (list(nmr_intra_d), list(nmr_intra_g))
-        window_ticks["nmr_hedge_paper"] = (list(nmr_intra_d), list(nmr_intra_g), None)
-    nmr_c_dates, nmr_c_g, nmr_c_n = with_anchor_fn(nmr_dates, nmr_shares, nmr_shares)
-    curves["nmr_hedge_paper"] = {
-        "id": "nmr_hedge_paper",
-        "strategy_id": canonical_id_fn("nmr_hedge_paper"),
-        "mode": mode_fn("nmr_hedge_paper"),
-        "name": strategy_name,
-        "category": "Tail Hedge",
-        "is_benchmark": False,
-        "is_experimental": False,
-        "dates": nmr_c_dates,
-        "gross_shares": nmr_c_g,
-        "net_shares": nmr_c_n,
-        "inception_share": 1.0,
-    }
-    if len(nmr_dates) >= 2:
-        nmr_ser = series_cls(nmr_shares, index=[d[:10] for d in nmr_dates]).groupby(level=0).last()
-        corr_inputs["nmr_hedge_paper"] = nmr_ser
-        ols_strat_inputs["nmr_hedge_paper"] = (strategy_name, nmr_ser)
+    """Append the row and the curve of every Counter-NMR book to the desk analytics accumulators."""
+    experimental_ids = experimental_analytics_ids()
+    for strategy_id in NMR_HEDGE_BOOKS:
+        dates, shares, intra_d, intra_g, equity, _state = load_nmr_hedge_series(data_root, strategy_id)
+        if not (dates and shares):
+            continue
+        name = strategy_names[strategy_id]
+        experimental = strategy_id in experimental_ids
+        row = compute_perf_fn(
+            strategy_id=strategy_id,
+            name=name,
+            category="Tail Hedge",
+            dates=dates,
+            gross_shares=shares,
+            net_shares=shares,
+            equity_usd=equity,
+            mgmt_fee_pct=0.0,
+            perf_fee_pct=0.0,
+            is_benchmark=False,
+            inception_share=1.0,
+            intraday_dates=intra_d or None,
+            intraday_gross_shares=intra_g or None,
+            intraday_net_shares=intra_g or None,
+        )
+        row["fee_schedule"] = "Paper (10 bps RT + live funding)"
+        row["is_experimental"] = experimental
+        leaderboard.append(row)
+        if intra_d and intra_g:
+            intraday_map[strategy_id] = (list(intra_d), list(intra_g))
+            window_ticks[strategy_id] = (list(intra_d), list(intra_g), None)
+        c_dates, c_gross, c_net = with_anchor_fn(dates, shares, shares)
+        curves[strategy_id] = {
+            "id": strategy_id,
+            "strategy_id": canonical_id_fn(strategy_id),
+            "mode": mode_fn(strategy_id),
+            "name": name,
+            "category": "Tail Hedge",
+            "is_benchmark": False,
+            "is_experimental": experimental,
+            "dates": c_dates,
+            "gross_shares": c_gross,
+            "net_shares": c_net,
+            "inception_share": 1.0,
+        }
+        if len(dates) >= 2:
+            daily = series_cls(shares, index=[d[:10] for d in dates]).groupby(level=0).last()
+            corr_inputs[strategy_id] = daily
+            ols_strat_inputs[strategy_id] = (name, daily)

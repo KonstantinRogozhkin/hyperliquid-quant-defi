@@ -919,6 +919,45 @@ const GUIDE_BODIES: Record<StrategyGuideId, StrategyGuideBody> = {
       ru: "Главные риски — резкие шорт-сквизы NMR, всплески отрицательного фандинга и раздельная маржа на двух биржах. Защита: отсечка по фандингу с переходом на прокси, независимый расчёт внутридневных ликвидаций Bybit и Hyperliquid, стоп-пол по балансу Bybit и обязательный 30-дневный бумажный прогон до любых реальных сделок.",
     },
   },
+  nmr_hedge_v3_paper: {
+    group: "hedge",
+    tagline: {
+      en: "The Counter-NMR hedge with a margin reserve: when NMR jumps, the short shrinks step by step instead of closing for good.",
+      ru: "Хедж Counter-NMR с резервом маржи: когда NMR резко растёт, шорт уменьшается шаг за шагом, а не закрывается навсегда.",
+    },
+    neutrality: {
+      en: "Observation book — 0% of the fund. It follows the same 112.16 NMR as the main Counter-NMR hedge, so the two must not be added up.",
+      ru: "Портфель под наблюдением — 0% фонда. Он защищает те же 112,16 NMR, что и основной хедж Counter-NMR, поэтому складывать их нельзя.",
+    },
+    howItWorks: {
+      en: "The signals are the same as in the main hedge: an NMR short while 24h funding pays it, a BTC/ETH/SOL basket while it does not, and the Bear CTA on Hyperliquid. The difference is the size. Both Bybit legs are sized from the balance above the $450 floor: the NMR short must survive a threefold rise on that money alone. As the balance falls, the short is cut; as it recovers, the short is built up again.",
+      ru: "Сигналы те же, что у основного хеджа: шорт NMR, пока 24-часовой фандинг платит шорту, корзина BTC/ETH/SOL, пока не платит, и Bear CTA на Hyperliquid. Отличается размер. Обе ноги на Bybit считаются от баланса выше порога $450: шорт NMR должен пережить рост цены втрое только на эти деньги. Баланс падает — шорт сокращается, баланс восстанавливается — шорт растёт обратно.",
+    },
+    howItEarns: {
+      en: [
+        "Does not aim to earn: in history the average result matches the main hedge.",
+        "Keeps the hedge alive in a squeeze, so the next fall of NMR is still covered.",
+        "Receives funding on the NMR short while the rate is positive.",
+      ],
+      ru: [
+        "Не рассчитан на заработок: на истории средний итог такой же, как у основного хеджа.",
+        "Сохраняет хедж во время сквиза, поэтому следующее падение NMR остаётся прикрытым.",
+        "Получает фандинг по шорту NMR, пока ставка положительная.",
+      ],
+    },
+    example: {
+      en: "With $1 500 on Bybit and NMR at $7 the short is about 73 NMR against 84 in the main hedge. If NMR doubles, V3 cuts the short further and keeps the rest.",
+      ru: "При $1 500 на Bybit и цене NMR $7 шорт составляет около 73 NMR против 84 у основного хеджа. Если NMR вырастет вдвое, V3 сократит шорт ещё и сохранит остаток.",
+    },
+    whenItShines: {
+      en: "A sharp NMR rally followed by a fall: the main hedge may already be switched off by then, V3 is still running.",
+      ru: "Резкий рост NMR, после которого цена падает: основной хедж к этому моменту может быть уже отключён, а V3 продолжает работать.",
+    },
+    risksAndGuards: {
+      en: "The price of the reserve is a smaller short: in ordinary months V3 covers less of a fall. A price gap within one 4-hour bar can still reach the floor and close the position. Paper only, with the same 30-day check that the hedge was really on.",
+      ru: "Цена резерва — меньший шорт: в обычные месяцы V3 закрывает меньшую часть падения. Скачок цены внутри одного 4-часового бара всё ещё может дойти до порога и закрыть позицию. Только бумажный режим и та же 30-дневная проверка, что хедж действительно работал.",
+    },
+  },
 };
 
 /** Full guides in the display order defined by `STRATEGY_GUIDE_META`. */

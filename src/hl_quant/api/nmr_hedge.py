@@ -8,8 +8,7 @@ from typing import Any, Callable
 
 from hl_quant.common.degradation import note_degraded
 
-NMR_HEDGE_STATE_REL = "hl_nmr_hedge/state.json"
-NMR_HEDGE_LEDGER_REL = "hl_nmr_hedge/ledger.jsonl"
+NMR_HEDGE_DIR = "hl_nmr_hedge"
 
 _DEFAULT_FORWARD_GATE_DAYS = 30
 _MAX_HISTORY_CAP = 500
@@ -149,12 +148,13 @@ def build_nmr_hedge_payload(
     tail_fn: Callable[[Path, int], list[str]],
     sanitize_fn: Callable[[Any], Any],
     max_history: int = 180,
+    artifact_dir: str = NMR_HEDGE_DIR,
 ) -> dict[str, Any]:
     """Build sanitized read-only Counter-NMR forward-paper hedge payload from ``data_root``."""
-    state_path = data_root / NMR_HEDGE_STATE_REL
+    state_path = data_root / artifact_dir / "state.json"
     if not state_path.is_file():
         # A journal without its state: the book was running and its next tick refuses to start over.
-        lost = (data_root / NMR_HEDGE_LEDGER_REL).is_file()
+        lost = (data_root / artifact_dir / "ledger.jsonl").is_file()
         return _empty_payload("malformed_state" if lost else "awaiting_first_tick")
 
     try:
@@ -168,7 +168,7 @@ def build_nmr_hedge_payload(
         return _empty_payload("malformed_state")
 
     eff_max = max(1, min(int(max_history), _MAX_HISTORY_CAP))
-    ledger_path = data_root / NMR_HEDGE_LEDGER_REL
+    ledger_path = data_root / artifact_dir / "ledger.jsonl"
     history: list[dict[str, Any]] = []
     if ledger_path.is_file():
         try:

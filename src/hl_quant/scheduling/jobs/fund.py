@@ -117,3 +117,28 @@ NMR_HEDGE_PAPER = JobDef(
         lambda ctx: ["--notify"] if ctx.telegram else [],
     ),
 )
+
+# The same book with a margin reserve: shorts are sized from the Bybit equity above its $450 floor, so a squeeze shrinks the
+# hedge step by step instead of closing it for good. Any change of these options starts the 30-day forward over.
+NMR_HEDGE_V3_PAPER = JobDef(
+    name="nmr_hedge_v3_paper",
+    description="4h Counter-NMR V3 forward-paper ledger: the H5 rules with a Bybit margin reserve (observation, 0% capital)",
+    timeout_s=240,
+    readonly=True,
+    bootstrap=True,
+    gate="always",
+    plane="batch",
+    script="scripts/analytics/run_hl_nmr_hedge.py",
+    args=(
+        "paper-tick",
+        "--cache-dir",
+        paper("hl_nmr_hedge_v3"),
+        "--hedge-mode",
+        "funding_gated_reserve",
+        "--floor-headroom-mult",
+        "3.0",
+        "--reserve-proxy-surplus-mult",
+        "2.0",
+        lambda ctx: ["--notify"] if ctx.telegram else [],
+    ),
+)

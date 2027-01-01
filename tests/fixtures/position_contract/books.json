@@ -2550,6 +2550,39 @@
           "SOL": 2.37
         }
       }
+    },
+    "hl_nmr_hedge_v3/state.json": {
+      "updated_at_utc": "2026-12-30T16:08:56Z",
+      "last_bar_ms": 1798632000000,
+      "nmr_total_tokens": 112.16,
+      "nmr_eq_usd": 782.43,
+      "bybit": {
+        "venue": "bybit",
+        "equity_usd": 1500.41,
+        "positions_qty": {
+          "NMR": -72.8
+        }
+      },
+      "hyperliquid": {
+        "venue": "hyperliquid",
+        "equity_usd": 709.21,
+        "positions_qty": {
+          "BTC": -0.0029,
+          "SOL": -2.37
+        }
+      },
+      "last_decision": {
+        "nmr_mark_price": 6.976,
+        "nmr_target_notional_usd": 507.85,
+        "bear_targets_notional_usd": {
+          "BTC": 141.72,
+          "SOL": 142.06
+        },
+        "bear_targets_short_qty": {
+          "BTC": 0.0029,
+          "SOL": 2.37
+        }
+      }
     }
   },
   "parquet": {

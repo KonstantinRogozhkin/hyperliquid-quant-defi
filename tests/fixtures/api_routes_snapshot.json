@@ -619,7 +619,8 @@
         "endpoint": "nmr_hedge_status",
         "endpoint_params": [
           "response",
-          "max_history"
+          "max_history",
+          "strategy"
         ],
         "include_in_schema": true,
         "kind": "APIRoute",
@@ -1625,7 +1626,8 @@
         "endpoint": "nmr_hedge_status",
         "endpoint_params": [
           "response",
-          "max_history"
+          "max_history",
+          "strategy"
         ],
         "include_in_schema": true,
         "kind": "APIRoute",
