@@ -88,6 +88,7 @@ describe("ChangelogWorkspace & Release Timeline", () => {
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-29" && d.prs === 7)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-30" && d.prs === 23)).toBe(true);
     expect(DAILY_VELOCITY.some((d) => d.date === "2026-12-31" && d.prs === 4)).toBe(true);
+    expect(DAILY_VELOCITY.some((d) => d.date === "2027-01-01" && d.prs === 4)).toBe(true);
   });
 
   it("maps /whats-new and /changelog routes bidirectionally", () => {
@@ -114,6 +115,15 @@ describe("ChangelogWorkspace & Release Timeline", () => {
       within(screen.getByTestId("changelog-velocity-chart")).getByText(/ТЕМП РАЗРАБОТКИ ЗА \d+ Д(?:ЕНЬ|НЯ|НЕЙ)/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId(`changelog-entry-${CHANGELOG_ENTRIES[0].id}`)).toBeInTheDocument();
+
+    const jan1 = screen.getByTestId("changelog-entry-daily-2027-01-01");
+    expect(within(jan1).getByText("1 янв 2027")).toBeVisible();
+    const grid = within(jan1).getByTestId("changelog-vis-comparison-daily-2027-01-01");
+    expect(within(grid).getByText("75%")).toBeVisible();
+    expect(within(grid).getByText("50%")).toBeVisible();
+    const activity = within(jan1).getByTestId("changelog-vis-flow-daily-2027-01-01");
+    expect(within(activity).getByText("144 из 180")).toBeVisible();
+    expect(within(jan1).getByTestId("changelog-vis-breakdown-daily-2027-01-01")).toBeInTheDocument();
 
     const dec31 = screen.getByTestId("changelog-entry-daily-2026-12-31");
     const traffic = within(dec31).getByTestId("changelog-vis-comparison-daily-2026-12-31");

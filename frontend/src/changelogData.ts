@@ -5,6 +5,7 @@ export const REPO_BASE_URL = "https://github.com/KonstantinRogozhkin/hyperliquid
 export type ChangelogCategory = "yield" | "architecture" | "ui" | "safety";
 
 export type ChangelogEraId =
+  | "counter-nmr"
   | "ai-arena-v3"
   | "alpha-pool-live"
   | "v2-waves"
@@ -116,7 +117,7 @@ export const CHANGELOG_HERO_METRICS: ChangelogHeroMetrics = {
   activeSleeves: 21,
   venues: 17,
   invariants: 12,
-  automatedTests: 8634, // 8,125 backend in CI + 509 frontend
+  automatedTests: 8668, // 8,159 backend in CI + 509 frontend
 };
 
 export interface ChangelogEraMeta {
@@ -150,6 +151,19 @@ export const CHANGELOG_CATEGORIES: Array<{
 ];
 
 export const CHANGELOG_ERAS: ChangelogEraMeta[] = [
+  {
+    id: "counter-nmr",
+    range: { en: "Jan 1, 2027", ru: "1 янв 2027" },
+    label: {
+      en: "Testing protection against a fall in NMR",
+      ru: "Проверка защиты от падения NMR",
+    },
+    subtitle: {
+      en: "Three demo portfolios and a 30-day check on how often the hedge was active",
+      ru: "Три демопортфеля и 30 дней наблюдений",
+    },
+    accent: "cyan",
+  },
   {
     id: "ai-arena-v3",
     range: { en: "Dec 18–31, 2026", ru: "18–31 дек 2026" },
@@ -638,16 +652,143 @@ export const DAILY_VELOCITY: DailyVelocityPoint[] = [
       ru: "Меньше трафика при обновлении страниц и перепроверка цен в демофонде",
     },
   },
+  {
+    date: "2027-01-01",
+    shortLabel: "1 Jan",
+    prs: 4,
+    devWaves: 0,
+    era: "counter-nmr",
+    note: {
+      en: "Two more Counter-NMR variants and stricter checks on hedge activity",
+      ru: "Два новых варианта Counter-NMR и проверка активности защиты",
+    },
+  },
 ];
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    id: "daily-2027-01-01",
+    era: "counter-nmr",
+    date: "2027-01-01",
+    versionTag: "2027-01-01 · 4 PRs",
+    categories: ["yield", "safety", "architecture"],
+    isFeatured: true,
+    title: {
+      en: "Compare three ways to hedge NMR in the strategy catalog",
+      ru: "В каталоге можно сравнить три варианта защиты NMR",
+    },
+    summary: {
+      en: "Counter-NMR V3 and V3 Grid join the original Counter-NMR Hedge. All three simulate protection for the same NMR holdings. Compare their results side by side. Adding them together would count the same tokens three times.",
+      ru: "В «Каталоге стратегий» рядом с базовым хеджем Counter-NMR появились V3 и V3 Grid. Все три демопортфеля моделируют защиту одних и тех же токенов. Сравнивайте результаты по отдельности, чтобы не посчитать один баланс трижды.",
+    },
+    highlights: [
+      {
+        category: "yield",
+        en: "V3 sizes the short position using only the Bybit balance above $450. When NMR rises sharply, it can reduce that position to keep the hedge running. A smaller position also offsets less of a later decline.",
+        ru: "V3 рассчитывает размер короткой позиции по остатку средств на Bybit сверх $450. При резком росте NMR позиция сокращается, чтобы дольше сохранять защиту. При последующем падении цены она покроет меньшую часть потерь.",
+      },
+      {
+        category: "yield",
+        en: "V3 Grid reduces the hedge in steps as prices fall. One set of price levels follows NMR and another follows BTC, ETH and SOL together. If the decline continues, the remaining hedge may be too small to offset it.",
+        ru: "V3 Grid сокращает защитные позиции по мере падения цен. Одна сетка ценовых уровней привязана к NMR, вторая — к индексу BTC, ETH и SOL. Если падение продолжится, защита может оказаться слабее, чем у V3.",
+      },
+      {
+        category: "safety",
+        en: "The 30-day check now requires evidence that the hedge was active. An interval with no record counts towards the total but earns no credit. Passing this check alone says nothing about how much money the hedge saved.",
+        ru: "Теперь для прохождения 30-дневной проверки нужно подтвердить, что защита работала. Интервал без записи не засчитывается как защищённый. Доля времени с активной защитой не показывает, сколько денег удалось сохранить.",
+      },
+      {
+        category: "architecture",
+        en: "CrowdCent tests now save forecasts in temporary folders so they cannot overwrite the working forecast history. The leverage test uses a rolling 30-day window.",
+        ru: "При проверке CrowdCent тестовые прогнозы теперь сохраняются во временных папках. Они не перезаписывают рабочую историю. Тест кредитного плеча использует последние 30 дней.",
+      },
+    ],
+    impacts: [
+      { label: { en: "Demo portfolios", ru: "Демопортфелей" }, value: "3", tone: "info" },
+      { label: { en: "Fund allocation to V3 and V3 Grid", ru: "Доля V3 и V3 Grid в фонде" }, value: "0%", tone: "violet" },
+      { label: { en: "Trial period", ru: "Срок проверки" }, value: { en: "30 days", ru: "30 дней" }, tone: "info" },
+    ],
+    visuals: [
+      {
+        kind: "comparison",
+        title: { en: "V3 Grid after three steps down", ru: "V3 Grid после трёх шагов вниз" },
+        subtitle: {
+          en: "Each grid has six levels. The bars show how much of the original short position limit remains at level three. Other limits can reduce the position further.",
+          ru: "В каждой сетке шесть уровней. Полосы показывают, сколько от исходного лимита короткой позиции остаётся на третьем уровне. Другие ограничения могут снизить размер позиции ещё сильнее.",
+        },
+        rows: [
+          {
+            label: { en: "NMR", ru: "NMR" },
+            beforeLabel: "100%",
+            afterLabel: "75%",
+            beforePct: 100,
+            afterPct: 75,
+            deltaLabel: { en: "−25%", ru: "−25%" },
+            tone: "info",
+          },
+          {
+            label: { en: "BTC, ETH, SOL", ru: "BTC, ETH, SOL" },
+            beforeLabel: "100%",
+            afterLabel: "50%",
+            beforePct: 100,
+            afterPct: 50,
+            deltaLabel: { en: "−50%", ru: "−50%" },
+            tone: "violet",
+          },
+        ],
+      },
+      {
+        kind: "flow",
+        title: { en: "What counts as an active hedge?", ru: "Как проверяют активность защиты" },
+        subtitle: {
+          en: "An example with 180 four-hour intervals over 30 days. Each demo portfolio has its own record.",
+          ru: "Пример для 180 четырёхчасовых интервалов за 30 дней. У каждого демопортфеля свой журнал.",
+        },
+        steps: [
+          {
+            label: { en: "Observation", ru: "Наблюдение" },
+            value: { en: "Every 4 hours", ru: "Каждые 4 часа" },
+            detail: { en: "Check whether the demo account held a hedge on Bybit at the end of the interval.", ru: "В конце интервала проверяем, была ли на демосчёте Bybit защитная позиция." },
+            tone: "info",
+          },
+          {
+            label: { en: "Minimum activity", ru: "Минимум 80%" },
+            value: { en: "144 of 180", ru: "144 из 180" },
+            detail: { en: "At least 80% of all expected intervals must show an active position.", ru: "В расчёт входят все интервалы, даже если часть записей пропущена." },
+            tone: "violet",
+          },
+          {
+            label: { en: "Risk check", ru: "Проверка риска" },
+            value: { en: "No liquidations", ru: "Без ликвидаций" },
+            detail: { en: "Forced position cuts or hitting the Bybit equity floor also fail the check.", ru: "Принудительное сокращение позиции или падение баланса Bybit до порога тоже не дают пройти проверку." },
+            tone: "warn",
+          },
+        ],
+      },
+      {
+        kind: "breakdown",
+        title: { en: "Four updates by topic", ru: "Четыре обновления по направлениям" },
+        diffSummary: { en: "46 files changed", ru: "Изменено 46 файлов" },
+        segments: [
+          { category: "yield", count: 2 },
+          { category: "safety", count: 1 },
+          { category: "architecture", count: 1 },
+        ],
+      },
+    ],
+    prs: [
+      { number: 571, title: "feat(nmr-hedge): V3 с двумя ценовыми сетками как третий бумажный портфель", date: "2027-01-01" },
+      { number: 570, title: "feat(nmr-hedge): V3 с резервом маржи как отдельный бумажный портфель рядом с H5", date: "2027-01-01" },
+      { number: 567, title: "fix(nmr-hedge): проверять фактическую защиту за 30 дней и добавить опциональный резерв", date: "2027-01-01" },
+      { number: 569, title: "fix(tests): тесты CrowdCent не пишут в data/, проверка плеча не зависит от даты", date: "2027-01-01" },
+    ],
+  },
   {
     id: "daily-2026-12-31",
     era: "ai-arena-v3",
     date: "2026-12-31",
     versionTag: "2026-12-31 · 4 PRs",
     categories: ["ui", "safety", "yield", "architecture"],
-    isFeatured: true,
     title: {
       en: "Three pages now use less data on refresh",
       ru: "Три раздела теперь загружают меньше данных",
